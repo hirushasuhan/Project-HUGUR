@@ -144,6 +144,12 @@ class TestUIStylelintGate(unittest.TestCase):
                 ".bad-font-size { font-size: 13px; }\n",
                 {"declaration-property-value-disallowed-list"},
             ),
+            (
+                "duplicate-selector",
+                ".dup-card { color: var(--text-main); }\n"
+                ".dup-card { background: var(--bg-surface); }\n",
+                {"no-duplicate-selectors"},
+            ),
         ]
 
         with tempfile.TemporaryDirectory(
