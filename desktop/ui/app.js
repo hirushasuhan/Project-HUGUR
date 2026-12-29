@@ -34379,7 +34379,8 @@ function closeMcpSecretModal(options = {}) {
       _modalA11yController &&
       typeof _modalA11yController.closeModalSync === "function"
     ) {
-      _modalA11yController.closeModalSync(modal, { skipRestoreFocus: !restoreFocus });
+      // closeMcpSecretModal handles focus restoration itself (including after registry re-renders).
+      _modalA11yController.closeModalSync(modal, { skipRestoreFocus: true });
     }
   }
   const prev = _mcpSecretModalState.previousFocus;
@@ -34389,18 +34390,33 @@ function closeMcpSecretModal(options = {}) {
   _mcpSecretModalState.hasExistingRef = false;
   _mcpSecretModalState.previousFocus = null;
   if (restoreFocus) {
-    let targetFocus = prev && prev.isConnected ? prev : null;
-    if (!targetFocus && registryItem && registryItem.name) {
-      const targetName = String(registryItem.name).trim().toLowerCase();
+    let targetFocus = prev && prev.isConnected && !prev.disabled ? prev : null;
+    if (!targetFocus && registryItem) {
+      const targetName = String(registryItem.name || "").trim().toLowerCase();
+      const targetTitle = String(registryItem.title || "").trim().toLowerCase();
       const cards = Array.from(document.querySelectorAll("#mcp-verified-registry-grid .mcp-registry-card"));
-      const matchCard = cards.find((c) => c.dataset && c.dataset.mcpRegName === targetName);
+      const matchCard = cards.find((c) => {
+        if (targetName && c.dataset && c.dataset.mcpRegName === targetName) return true;
+        if (targetTitle) {
+          const strongText = (c.querySelector("strong")?.textContent || "").trim().toLowerCase();
+          return strongText === targetTitle;
+        }
+        return false;
+      });
       if (matchCard) {
         const candidate = matchCard.querySelector(".btn-install-mcp-reg");
         if (candidate && !candidate.disabled) targetFocus = candidate;
       }
     }
-    if (targetFocus && typeof targetFocus.focus === "function") {
-      try { targetFocus.focus(); } catch (_) {}
+    const applyFocus = () => {
+      if (!targetFocus || !targetFocus.isConnected || targetFocus.disabled) return;
+      if (typeof targetFocus.focus === "function") {
+        try { targetFocus.focus(); } catch (_) {}
+      }
+    };
+    applyFocus();
+    if (document.activeElement !== targetFocus) {
+      Promise.resolve().then(applyFocus);
     }
   }
 }
@@ -53154,7 +53170,10 @@ function setupModalAccessibilityController() {
       modal.style.display = "";
     }
     const idx = openStack.findIndex((entry) => entry.modal === modal);
-    if (idx === -1) return null;
+    if (idx === -1) {
+      syncInertState();
+      return null;
+    }
     const [entry] = openStack.splice(idx, 1);
     syncInertState();
     if (!options.skipRestoreFocus) {
