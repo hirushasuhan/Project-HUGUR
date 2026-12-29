@@ -1510,13 +1510,25 @@ class TestAssistantPresetsExportImportUI(unittest.TestCase):
                             }
                         }"""
                     )
-                    page.wait_for_timeout(450)
+                    page.wait_for_function(
+                        "(presetId) => Array.isArray(assistantPresets) && assistantPresets.some((p) => p.id === presetId)",
+                        arg=existing_preset["id"],
+                        timeout=10000,
+                    )
 
                     # Open existing preset in editor drawer
                     page.evaluate(
-                        f"() => openPresetEditorDrawer(assistantPresets.find(p => p.id === '{existing_preset['id']}'))"
+                        "(presetId) => openPresetEditorDrawer(assistantPresets.find((p) => p.id === presetId))",
+                        existing_preset["id"],
                     )
-                    page.wait_for_timeout(200)
+                    page.wait_for_selector(
+                        "#preset-editor-drawer:not(.collapsed)", timeout=5000
+                    )
+                    page.wait_for_selector(
+                        "#btn-preset-export-single:not(.hidden)",
+                        state="visible",
+                        timeout=5000,
+                    )
 
                     # Verify header Import JSON, Export All, and footer Export JSON are visible
                     self.assertTrue(
@@ -1622,7 +1634,10 @@ class TestAssistantPresetsExportImportUI(unittest.TestCase):
                     # Switch back to Skip and confirm import
                     page.click('[data-conflict-mode="skip"]')
                     page.click("#btn-preset-import-confirm")
-                    page.wait_for_timeout(300)
+                    page.wait_for_function(
+                        "() => Boolean(document.getElementById('preset-import-preview-panel')?.classList.contains('hidden')) && Array.isArray(assistantPresets) && assistantPresets.length === 3",
+                        timeout=10000,
+                    )
 
                     # Verify preview closed and presets persisted (1 original + 2 new = 3)
                     self.assertTrue(
@@ -1639,9 +1654,12 @@ class TestAssistantPresetsExportImportUI(unittest.TestCase):
                         if p["name"] == "Python Refactor"
                     )
                     page.evaluate(
-                        f"() => selectAssistantPreset('{py_preset['id']}', {{ silent: true }})"
+                        "(presetId) => selectAssistantPreset(presetId, { silent: true })",
+                        py_preset["id"],
                     )
-                    page.wait_for_timeout(200)
+                    page.wait_for_selector(
+                        "#chat-preset-warning-banner:not(.hidden)", timeout=5000
+                    )
                     self.assertFalse(
                         page.locator("#chat-preset-warning-banner").evaluate(
                             "el => el.classList.contains('hidden')"
