@@ -1210,20 +1210,40 @@ class LocalRAGStore:
         conn: Optional[sqlite3.Connection] = None
         try:
             # 1. Gate embedding existence check on callable(embed_fn) and non-empty query
+            active_model = (
+                _resolve_active_embed_model(embed_fn)
+                if (callable(embed_fn) and query_str)
+                else None
+            )
             has_embeddings = False
             with self._lock:
                 conn = self._connect()
                 if callable(embed_fn) and query_str:
-                    exists_row = conn.execute(
-                        f"""
-                        SELECT 1
-                        FROM chunks c
-                        JOIN documents d ON d.id = c.doc_id
-                        WHERE ({scope_sql}) AND c.embedding IS NOT NULL AND c.embedding_dim > 0
-                        LIMIT 1
-                        """,
-                        scope_params,
-                    ).fetchone()
+                    if active_model:
+                        exists_row = conn.execute(
+                            f"""
+                            SELECT 1
+                            FROM chunks c
+                            JOIN documents d ON d.id = c.doc_id
+                            WHERE ({scope_sql})
+                              AND c.embedding IS NOT NULL
+                              AND c.embedding_dim > 0
+                              AND TRIM(COALESCE(c.embedding_model, '')) = ?
+                            LIMIT 1
+                            """,
+                            scope_params + [active_model],
+                        ).fetchone()
+                    else:
+                        exists_row = conn.execute(
+                            f"""
+                            SELECT 1
+                            FROM chunks c
+                            JOIN documents d ON d.id = c.doc_id
+                            WHERE ({scope_sql}) AND c.embedding IS NOT NULL AND c.embedding_dim > 0
+                            LIMIT 1
+                            """,
+                            scope_params,
+                        ).fetchone()
                     has_embeddings = exists_row is not None
 
             # 2. Vector similarity path if embeddings exist and query embedding succeeds
@@ -1233,14 +1253,16 @@ class LocalRAGStore:
                 try:
                     vecs, model_used = embed_fn([query_str])
                     if vecs and isinstance(vecs, list) and len(vecs) == 1 and vecs[0]:
-                        query_vec = [float(x) for x in vecs[0]]
-                        query_embed_model = model_used or ""
+                        query_embed_model = str(model_used or "").strip()
+                        if query_embed_model:
+                            query_vec = [float(x) for x in vecs[0]]
                 except Exception:
                     _log.debug(
                         "local_rag.retrieve: query embedding failed, falling back to FTS5 BM25",
                         exc_info=True,
                     )
                     query_vec = None
+                    query_embed_model = ""
 
             np_mod = _np
             q_unit = (
@@ -1252,21 +1274,26 @@ class LocalRAGStore:
             # 3. Reuse the single SQLite connection for vector scoring, hydration, and FTS5 fallback
             with self._lock:
                 assert conn is not None
-                if query_vec is not None and q_unit is not None:
+                if query_vec is not None and q_unit is not None and query_embed_model:
                     q_dim = len(query_vec)
                     expected_bytes = q_dim * 4
                     np_dtype = np_mod.dtype("<f4") if np_mod is not None else None
 
-                    # Detect whether any chunk in scope lacks a valid embedding matching q_dim
+                    # Detect whether any chunk in scope lacks a valid embedding matching q_dim and query_embed_model
                     uncovered_row = conn.execute(
                         f"""
                         SELECT 1
                         FROM chunks c
                         JOIN documents d ON d.id = c.doc_id
-                        WHERE ({scope_sql}) AND (c.embedding IS NULL OR c.embedding_dim != ?)
+                        WHERE ({scope_sql})
+                          AND (
+                              c.embedding IS NULL
+                              OR c.embedding_dim != ?
+                              OR TRIM(COALESCE(c.embedding_model, '')) != ?
+                          )
                         LIMIT 1
                         """,
-                        scope_params + [q_dim],
+                        scope_params + [q_dim, query_embed_model],
                     ).fetchone()
                     has_uncovered_chunks = uncovered_row is not None
                     rrf_pool_k = max(top_k * 3, 20)
@@ -1311,9 +1338,12 @@ class LocalRAGStore:
                             SELECT c.id, c.chunk_index, c.embedding, c.embedding_norm, c.embedding_model
                             FROM chunks c
                             JOIN documents d ON d.id = c.doc_id
-                            WHERE ({scope_sql}) AND c.embedding IS NOT NULL AND c.embedding_dim = ?
+                            WHERE ({scope_sql})
+                              AND c.embedding IS NOT NULL
+                              AND c.embedding_dim = ?
+                              AND TRIM(COALESCE(c.embedding_model, '')) = ?
                             """,
-                            scope_params + [q_dim],
+                            scope_params + [q_dim, query_embed_model],
                         )
                         while True:
                             batch = cur.fetchmany(_VECTOR_BATCH_SIZE)
@@ -1416,7 +1446,11 @@ class LocalRAGStore:
                                     fts_rows = conn.execute(
                                         f"""
                                         SELECT c.id, c.chunk_index, bm25(chunks_fts) AS rank,
-                                               (c.embedding IS NULL OR c.embedding_dim != ?) AS is_uncovered
+                                               (
+                                                   c.embedding IS NULL
+                                                   OR c.embedding_dim != ?
+                                                   OR TRIM(COALESCE(c.embedding_model, '')) != ?
+                                               ) AS is_uncovered
                                         FROM chunks_fts
                                         JOIN chunks c ON c.id = chunks_fts.rowid
                                         JOIN documents d ON d.id = c.doc_id
@@ -1424,7 +1458,9 @@ class LocalRAGStore:
                                         ORDER BY rank ASC, c.chunk_index ASC
                                         LIMIT ?
                                         """,
-                                        [q_dim, fts_expr] + scope_params + [rrf_pool_k],
+                                        [q_dim, query_embed_model, fts_expr]
+                                        + scope_params
+                                        + [rrf_pool_k],
                                     ).fetchall()
                                     for r in fts_rows:
                                         cid = int(r["id"])
@@ -1446,11 +1482,16 @@ class LocalRAGStore:
                                     SELECT c.id, c.chunk_index, c.heading, c.text
                                     FROM chunks c
                                     JOIN documents d ON d.id = c.doc_id
-                                    WHERE ({scope_sql}) AND (c.embedding IS NULL OR c.embedding_dim != ?)
+                                    WHERE ({scope_sql})
+                                      AND (
+                                          c.embedding IS NULL
+                                          OR c.embedding_dim != ?
+                                          OR TRIM(COALESCE(c.embedding_model, '')) != ?
+                                      )
                                     ORDER BY c.chunk_index ASC
                                     LIMIT 250
                                     """,
-                                    scope_params + [q_dim],
+                                    scope_params + [q_dim, query_embed_model],
                                 ).fetchall()
                                 scored_uncovered: List[Tuple[float, int, int, int]] = []
                                 for r in uncovered_fb_rows:
