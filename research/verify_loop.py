@@ -40,20 +40,28 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-# Ensure research root is on path
 _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
-if _CURR_DIR not in sys.path:
-    sys.path.insert(0, _CURR_DIR)
 
-from atomic_io import atomic_write_text  # noqa: E402
-from sandbox import get_sandbox, is_sandbox_supported  # noqa: E402
-from value_codec import (  # noqa: E402
-    MAX_COLLECTION_LENGTH,
-    MAX_INT64,
-    MAX_ITEM_COUNT,
-    MAX_RECURSION_DEPTH,
-    MIN_INT64,
-)
+if __package__:
+    from .atomic_io import atomic_write_text
+    from .sandbox import get_sandbox, is_sandbox_supported
+    from .value_codec import (
+        MAX_COLLECTION_LENGTH,
+        MAX_INT64,
+        MAX_ITEM_COUNT,
+        MAX_RECURSION_DEPTH,
+        MIN_INT64,
+    )
+else:
+    from atomic_io import atomic_write_text  # type: ignore[no-redef]
+    from sandbox import get_sandbox, is_sandbox_supported  # type: ignore[no-redef]
+    from value_codec import (  # type: ignore[no-redef]
+        MAX_COLLECTION_LENGTH,
+        MAX_INT64,
+        MAX_ITEM_COUNT,
+        MAX_RECURSION_DEPTH,
+        MIN_INT64,
+    )
 
 MAX_VERDICT_STREAM_BYTES = 1_048_576
 MAX_VERDICT_FRAME_BYTES = 262_144

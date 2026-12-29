@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,9 +11,6 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-for _p in (str(REPO_ROOT), str(RESEARCH_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 

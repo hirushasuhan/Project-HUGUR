@@ -4,17 +4,12 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-SCRIPTS_DIR = Path(__file__).resolve().parent
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from validate_tauri_config import validate_desktop_config  # noqa: E402
-from validate_tauri_ipc import validate_tauri_ipc  # noqa: E402
+from desktop.scripts.validate_tauri_config import validate_desktop_config
+from desktop.scripts.validate_tauri_ipc import validate_tauri_ipc
 
 
 def _make_valid_fixture(root: Path) -> tuple[Path, Path, Path]:

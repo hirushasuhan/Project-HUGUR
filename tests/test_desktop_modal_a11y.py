@@ -20,7 +20,6 @@ Verifies:
 """
 
 import json
-import sys
 import threading
 import unittest
 from collections import Counter
@@ -31,8 +30,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     start_playwright_chromium,

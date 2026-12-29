@@ -3,7 +3,10 @@ import tempfile
 import time
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 from agent_core import StatelessAgentCore
 from benchmark import OfflineNetwork
 from capabilities import Grant, PermissionDenied, Risk, Tool, ToolBroker

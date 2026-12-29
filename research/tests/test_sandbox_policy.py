@@ -3,7 +3,10 @@ import os
 import tempfile
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 from sandbox_policy import SandboxSpec, make_wsb, read_sandbox_results, validate_wsb
 
 SPEC = SandboxSpec(

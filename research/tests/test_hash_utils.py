@@ -5,7 +5,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import hash_utils
 import sidecar_installer
 import updater

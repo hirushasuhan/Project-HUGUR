@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import http.server
 import json
-import sys
 import tempfile
 import threading
 import time
@@ -16,9 +15,6 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-for _p in (str(REPO_ROOT), str(RESEARCH_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 import research.model_hub as model_hub  # noqa: E402

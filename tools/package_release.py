@@ -25,23 +25,18 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
-
-from check_release_version import (  # noqa: E402
-    SEMVER_REGEX,
-    normalize_version,
-    verify_release_versions,
-)
 
 from desktop.asset_manifest import (  # noqa: E402
     DESKTOP_BACKEND_FILES,
     DESKTOP_BACKEND_PACKAGES,
 )
 from packaging.build_portable_zip import create_deterministic_zip  # noqa: E402
+from tools.check_release_version import (  # noqa: E402
+    SEMVER_REGEX,
+    normalize_version,
+    verify_release_versions,
+)
 from tools.release_manifest import (  # noqa: E402
     ARTIFACT_MANIFEST_REL,
     ReleaseArtifactManifest,
@@ -111,8 +106,6 @@ def make_zip(source_dir: Path, zip_dest: Path) -> None:
 
 def verify_release_trust_root(repo_root: Path = REPO_ROOT) -> None:
     """Fail-closed trust-root integrity and Constitution SHA-256 parity check before packaging."""
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
     from tools.check_trust_root import verify_trust_root
 
     passed, report_lines = verify_trust_root(
@@ -414,8 +407,6 @@ def package_release(
     shutil.copy2(pai_core_bin, bin_dir / "pai-core.exe")
     shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
 
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
     from packaging.build_launcher import build_launcher
 
     built_pai_exe = build_launcher(bin_dir / "pai.exe")

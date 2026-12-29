@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -42,8 +41,6 @@ RICH_RENDER_JS = UI_DIR / "rich_render.js"
 AXE_DIR = REPO_ROOT / "tools" / "axe"
 AXE_JS = AXE_DIR / "node_modules" / "axe-core" / "axe.min.js"
 
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     start_playwright_chromium,

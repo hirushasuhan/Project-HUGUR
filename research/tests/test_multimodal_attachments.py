@@ -5,7 +5,6 @@ import shutil
 import socket
 import struct
 import subprocess
-import sys
 import threading
 import unittest
 
@@ -33,17 +32,11 @@ from pathlib import Path
 from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-if str(_REPO_ROOT / "desktop") not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT / "desktop"))
-if str(_REPO_ROOT / "research") not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT / "research"))
 
-import bridge_server  # noqa: E402
 import cloud_ai  # noqa: E402
 
 import desktop.attachment_vault as attachment_vault  # noqa: E402
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 
 def _extract_js_function(source: str, func_name: str) -> str:

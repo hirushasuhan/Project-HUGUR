@@ -7,7 +7,6 @@ import json
 import os
 import re
 import socketserver
-import sys
 import threading
 import unittest
 
@@ -33,8 +32,6 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 APP_JS_PATH = get_combined_ui_js_path()
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     BROWSER_TESTS_DESKTOP_CI_SKIP_REASON,

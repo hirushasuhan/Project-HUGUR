@@ -1,11 +1,16 @@
-"""Makes research/ importable when tests run via `python -m unittest discover -s tests`."""
+"""Makes repo root and research/ importable when tests run via `cd research && python -m unittest`."""
 
 import atexit
 import os
 import sys
 import tempfile
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_RESEARCH_DIR = Path(__file__).resolve().parent.parent
+_REPO_ROOT = _RESEARCH_DIR.parent
+for _path in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
 
 # Isolate all tests from the persistent default shadow log
 if (

@@ -12,12 +12,10 @@ Validates:
 
 import json
 import os
-import sys
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from hardware_telemetry import HardwareBudget
 from router import ModelCandidate, ModelRouter, RouteDecision
 

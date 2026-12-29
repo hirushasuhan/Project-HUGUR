@@ -94,31 +94,14 @@ _LINUX_TRUSTED_BIN_ROOTS: tuple[str, ...] = (
 )
 
 
-def _get_linux_portal():
-    """Import desktop.linux_portal lazily with flat-root and repo-root fallbacks."""
-    try:
-        from desktop import linux_portal
-
-        return linux_portal
-    except ImportError:
-        try:
-            import linux_portal
-
-            return linux_portal
-        except ImportError:
-            repo_root = Path(__file__).resolve().parent.parent
-            if (repo_root / "desktop" / "linux_portal.py").is_file():
-                repo_root_str = str(repo_root)
-                if repo_root_str not in sys.path:
-                    sys.path.insert(0, repo_root_str)
-            from desktop import linux_portal
-
-            return linux_portal
+if __package__:
+    from . import linux_binary_resolver
+else:
+    import linux_binary_resolver  # type: ignore[no-redef]
 
 
 def _get_linux_systemctl_path() -> Path | None:
-    linux_portal = _get_linux_portal()
-    return linux_portal.resolve_trusted_linux_binary_candidates(
+    return linux_binary_resolver.resolve_trusted_linux_binary_candidates(
         ("/usr/bin/systemctl", "/bin/systemctl"),
         allowed_roots=_LINUX_TRUSTED_BIN_ROOTS,
     )
@@ -211,8 +194,7 @@ def get_official_ollama_path() -> Path:
     - Linux: T53-validated pinned paths (/usr/local/bin/ollama, /usr/bin/ollama, /opt/ollama/bin/ollama, ~/.local/bin/ollama)
     """
     if sys.platform.startswith("linux"):
-        linux_portal = _get_linux_portal()
-        sys_bin = linux_portal.resolve_trusted_linux_binary_candidates(
+        sys_bin = linux_binary_resolver.resolve_trusted_linux_binary_candidates(
             _LINUX_OLLAMA_CANDIDATES,
             allowed_roots=_LINUX_TRUSTED_BIN_ROOTS,
         )
@@ -223,11 +205,13 @@ def get_official_ollama_path() -> Path:
         try:
             local_root = str((Path.home() / ".local").resolve())
             expected_uid = os.getuid() if hasattr(os, "getuid") else None
-            user_resolved = linux_portal.resolve_trusted_linux_binary_candidates(
-                (str(user_bin),),
-                allowed_roots=(local_root,),
-                require_root_owner=False,
-                allowed_uid=expected_uid,
+            user_resolved = (
+                linux_binary_resolver.resolve_trusted_linux_binary_candidates(
+                    (str(user_bin),),
+                    allowed_roots=(local_root,),
+                    require_root_owner=False,
+                    allowed_uid=expected_uid,
+                )
             )
             if user_resolved is not None:
                 return user_resolved

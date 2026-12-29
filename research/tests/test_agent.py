@@ -1,7 +1,10 @@
 import tracemalloc
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 from agent_core import StatelessAgentCore
 from benchmark import OfflineNetwork, run_purge_benchmark
 from data_verifier import VerifiedPayload

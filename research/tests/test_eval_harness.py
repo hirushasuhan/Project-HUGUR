@@ -31,7 +31,10 @@ import tempfile
 import threading
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import eval_harness
 from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 

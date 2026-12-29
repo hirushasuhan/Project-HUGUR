@@ -9,12 +9,10 @@ Verifies:
 """
 
 import os
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import safe_code_runner
 from safe_code_runner import (
     WORKER_SCRIPT,

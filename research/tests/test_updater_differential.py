@@ -15,7 +15,10 @@ import shutil
 import tempfile
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import ed25519_ref
 import pai_core_bridge
 from updater import (
@@ -1022,12 +1025,7 @@ class TestUpdaterDifferential(unittest.TestCase):
 
     def test_semver_conformance_vectors_differential(self):
         """Validates SemVer 2.0.0 ordering chains and invalid syntax rejections across Python, Rust, and desktop applicator."""
-        import sys
-        from pathlib import Path
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from updater import parse_version
 
         from desktop import apply_pending_update as apu

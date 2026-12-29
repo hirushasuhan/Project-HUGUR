@@ -44,9 +44,6 @@ from unittest import mock
 _TESTS_DIR = Path(__file__).resolve().parent
 _RESEARCH_DIR = _TESTS_DIR.parent
 _ROOT_DIR = _RESEARCH_DIR.parent
-for _p in (str(_TESTS_DIR), str(_RESEARCH_DIR), str(_ROOT_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 from desktop import bridge_server, linux_portal, platform_ops  # noqa: E402
 from research import hardware_deep_probe, memory_optimizer, service_manager  # noqa: E402

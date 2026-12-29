@@ -17,8 +17,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 from pai_setup import OllamaVerificationError  # noqa: E402
 from service_manager import (  # noqa: E402

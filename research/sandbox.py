@@ -12,17 +12,33 @@ import os
 import sys
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
-if _DIR not in sys.path:
-    sys.path.insert(0, _DIR)
 
 if sys.platform == "win32":
-    from sandbox_win32 import SandboxResult
-    from sandbox_win32 import Win32Sandbox as PlatformSandbox
-    from sandbox_win32 import probe_win32_boundary as _probe_boundary
+    if __package__:
+        from .sandbox_win32 import SandboxResult
+        from .sandbox_win32 import Win32Sandbox as PlatformSandbox
+        from .sandbox_win32 import probe_win32_boundary as _probe_boundary
+    else:
+        from sandbox_win32 import SandboxResult  # type: ignore[no-redef]
+        from sandbox_win32 import (  # type: ignore[no-redef]
+            Win32Sandbox as PlatformSandbox,
+        )
+        from sandbox_win32 import (  # type: ignore[no-redef]
+            probe_win32_boundary as _probe_boundary,
+        )
 elif sys.platform.startswith("linux"):
-    from sandbox_linux import LinuxSandbox as PlatformSandbox
-    from sandbox_linux import SandboxResult
-    from sandbox_linux import probe_linux_boundary as _probe_boundary
+    if __package__:
+        from .sandbox_linux import LinuxSandbox as PlatformSandbox
+        from .sandbox_linux import SandboxResult
+        from .sandbox_linux import probe_linux_boundary as _probe_boundary
+    else:
+        from sandbox_linux import (  # type: ignore[no-redef]
+            LinuxSandbox as PlatformSandbox,
+        )
+        from sandbox_linux import SandboxResult  # type: ignore[no-redef]
+        from sandbox_linux import (  # type: ignore[no-redef]
+            probe_linux_boundary as _probe_boundary,
+        )
 else:
     PlatformSandbox = None
     _probe_boundary = None

@@ -7,7 +7,6 @@ from __future__ import annotations
 import http.client
 import http.server
 import json
-import sys
 import tempfile
 import threading
 import unittest
@@ -20,8 +19,6 @@ import mcp_hub
 from capabilities import PermissionDenied
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 
 class _FakePolicyTransport(mcp_client.MCPTransport):

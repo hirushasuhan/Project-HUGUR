@@ -37,8 +37,6 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
 
 try:
     import _bootstrap  # noqa: F401
@@ -47,8 +45,6 @@ except ImportError:
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import ed25519_ref  # noqa: E402
 from pai_setup import (  # noqa: E402

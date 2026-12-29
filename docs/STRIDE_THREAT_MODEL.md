@@ -1251,6 +1251,16 @@ Residual: `confirm: true` on `/api/mcp/toggle` and `/api/mcp/call_tool` remains 
 - **Elevation of privilege:** No new HTTP routes, Tauri commands, or CSP relaxations are introduced; existing `X-PAI-Token` authentication (`B1`) and `num_ctx` resource clamping remain enforced.
 Residual: authenticated local callers holding `X-PAI-Token` can still select `truncate_middle` or `rolling_window` on large histories within existing `num_ctx` and runtime admission bounds (`B1`/`B5`). Verified by `tests/test_context_overflow_policy.py`.
 
+### T216 — Canonical Package Roots, Inverted `research/`->`desktop/` Boundary & Single-Root `*._pth` (`B1`/`B6`/`B8`)
+
+- **Spoofing:** Dual-root `*._pth` (`..` and `..\research`) and scattered `sys.path.insert` mutations previously allowed modules to be imported under both bare and package-qualified names (or shadowed by CWD entries). Normalizing `packaging/build_payload.py` to emit a single payload root (`..`), defining canonical package roots in `pyproject.toml`, and removing production `sys.path` mutations eliminates dual-module aliasing while keeping `sys.dont_write_bytecode = True` in `desktop/desktop_launcher.py`.
+- **Tampering:** `research/linux_binary_resolver.py` preserves T53 root-ownership, non-world-writable, and resolved-root containment checks in pure stdlib without importing `desktop/linux_portal.py`; `tools/check_import_boundaries.py` uses stdlib `ast` to fail closed if `research/` imports `desktop` or if non-allowlisted production files mutate `sys.path`.
+- **Repudiation:** `tools/check_import_boundaries.py` reports exact file paths, line numbers, and violation categories (reverse imports, `sys.path` mutations, retired shim references) so boundary regressions are auditable.
+- **Information disclosure:** No new network endpoints, credentials, or secret stores are introduced; `pyproject.toml` pins `dependencies = []` to preserve the zero-third-party offline air-gap posture.
+- **Denial of service:** Retiring `research/desktop_launcher.py` and `research/apply_pending_update.py` removes recursive/stale shim indirection; `research/desktop_hook.py` launches `desktop/desktop_launcher.py` via `subprocess.Popen` (`shell=False`, `no_window_kwargs()`) with bounded fail-closed error handling if the desktop script is absent.
+- **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
+Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

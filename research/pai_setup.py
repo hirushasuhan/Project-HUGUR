@@ -57,20 +57,21 @@ logger = logging.getLogger("pai_setup")
 
 MODULE_DIR = Path(__file__).resolve().parent
 DEFAULT_CATALOG_PATH = Path(__file__).parent / "catalog.json"
-if str(MODULE_DIR) not in sys.path:
-    sys.path.insert(0, str(MODULE_DIR))
 
-try:
-    import ed25519_ref
-except ImportError:
-    ed25519_ref = None  # Handled fail-closed during verification if missing
-
-if __package__ == "research":
-    from research import net_guard
-    from research.subprocess_win32 import no_window_kwargs
+if __package__:
+    try:
+        from . import ed25519_ref
+    except ImportError:
+        ed25519_ref = None  # Handled fail-closed during verification if missing
+    from . import net_guard
+    from .subprocess_win32 import no_window_kwargs
 else:
-    import net_guard
-    from subprocess_win32 import no_window_kwargs
+    try:
+        import ed25519_ref  # type: ignore[no-redef]
+    except ImportError:
+        ed25519_ref = None  # Handled fail-closed during verification if missing
+    import net_guard  # type: ignore[no-redef]
+    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
 
 
 # -----------------------------------------------------------------------------

@@ -14,14 +14,11 @@ Tests:
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
 import unittest
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_DIR)
-if _PARENT not in sys.path:
-    sys.path.insert(0, _PARENT)
 
 from forecast_engine import (  # noqa: E402
     InsufficientDataError,
