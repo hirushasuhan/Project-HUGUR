@@ -23953,9 +23953,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            probe_results = []
             for srv_cfg in target_servers:
-                s_name = str(srv_cfg.get("name") or "")
                 try:
                     _mcp_hub.validate_server_vault_scopes(
                         srv_cfg,
@@ -23963,27 +23961,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         allow_bind_unscoped=False,
                         allow_unscoped=False,
                     )
-                    res = _mcp_hub.probe_server_config(
-                        srv_cfg,
+                except PermissionError as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=403)
+                    return
+
+            probe_results: List[Dict[str, Any]] = []
+            if target_servers:
+                try:
+                    probe_results = _mcp_hub.probe_server_configs(
+                        target_servers,
                         confirm_fn=lambda _req: True,
                         allow_unpinned=True,
                         timeout_sec=15.0,
                     )
-                    probe_results.append(res)
                 except PermissionError as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=403)
                     return
-                except Exception as exc:
-                    probe_results.append(
-                        {
-                            "name": s_name,
-                            "transport": str(srv_cfg.get("transport") or "stdio"),
-                            "ok": False,
-                            "tools_count": 0,
-                            "tools": [],
-                            "error": str(exc),
-                        }
-                    )
             self._send_json(
                 {
                     "success": True,
