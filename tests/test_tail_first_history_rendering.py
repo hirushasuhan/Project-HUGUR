@@ -421,7 +421,7 @@ function createHarness(opts = {}) {
     rebuildChatHistoryFromSession: () => { metrics.rebuildHistoryCalls += 1; },
     getFollowUpPrefs: () => ({ autoGenerate: true, keepInChat: false }),
     syncComposerContextBarFromMessages: () => { metrics.syncContextBarCalls += 1; },
-    _scrollMessagesListToBottom: () => { messagesList.scrollTop = messagesList.scrollHeight; },
+    _scrollMessagesListToBottom: () => { messagesList.scrollTop = 1e9; },
     escapeHtml: (s) => String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
     buildFollowupChipsHtml: (fups) => `<div class="msg-followups-row">${fups.join(",")}</div>`,
     extractStructuredJsonFromReply: () => null,
@@ -720,7 +720,65 @@ function createHarness(opts = {}) {
   assert.ok(!finalHtml.includes("javascript:alert"), "Worker HTML must sanitize javascript: URLs");
 }
 
-console.log("PASS: all 6 tail-first history rendering & lazy rich hydration suites passed");
+// 7. Regression: DAG reconciliation cancels pending chunk prepend & sticky mode avoids scrollHeight reads
+{
+  const h = createHarness({ useWorker: true });
+  let scrollHeightReads = 0;
+  const origDesc = Object.getOwnPropertyDescriptor(h.messagesList, "scrollHeight") ||
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(h.messagesList), "scrollHeight");
+  Object.defineProperty(h.messagesList, "scrollHeight", {
+    get() {
+      scrollHeightReads += 1;
+      return origDesc && typeof origDesc.get === "function"
+        ? origDesc.get.call(this)
+        : this.children.length * 160;
+    },
+    configurable: true,
+  });
+
+  const s60 = makeTechnicalSession("sticky60", 60);
+  h.sandbox.loadSessionMessages(s60);
+  assert.equal(h.messagesList.children.length, 16);
+  assert.equal(h.sandbox.isMessagesListSticky, true);
+
+  // Sticky chunk prepend and sticky async worker HTML completion must perform 0 scrollHeight reads
+  scrollHeightReads = 0;
+  assert.equal(h.runNextTimer(), true);
+  assert.equal(h.messagesList.children.length, 32);
+  const workerInst = h.WorkerCtor.instances[0];
+  workerInst.flushResponses();
+  assert.equal(
+    scrollHeightReads,
+    0,
+    "Sticky chunk prepend and async worker completion must not read messagesList.scrollHeight"
+  );
+
+  // Stopping pending chunk prepend (as applyDagTreeToUi does) must prevent any further chunk timers from prepending
+  const countBeforeStop = h.messagesList.children.length;
+  h.sandbox._stopPendingHistoryChunkPrepend();
+  h.drainAllTimers();
+  assert.equal(
+    h.messagesList.children.length,
+    countBeforeStop,
+    "_stopPendingHistoryChunkPrepend must stop all remaining chunk prepends"
+  );
+
+  // Verify applyDagTreeToUi invokes _stopPendingHistoryChunkPrepend and _cancelPendingHistoryRender
+  const applyDagSrc = APP_SRC.slice(
+    APP_SRC.indexOf("function applyDagTreeToUi("),
+    APP_SRC.indexOf("async function fetchAndHydrateSessionDag(")
+  );
+  assert.ok(
+    applyDagSrc.includes("_stopPendingHistoryChunkPrepend()"),
+    "applyDagTreeToUi must stop pending history chunk prepends before reconciling activePath"
+  );
+  assert.ok(
+    applyDagSrc.includes("_cancelPendingHistoryRender()"),
+    "applyDagTreeToUi must cancel pending history renders on empty or cross-session DOM"
+  );
+}
+
+console.log("PASS: all 7 tail-first history rendering & lazy rich hydration suites passed");
 """
 
 

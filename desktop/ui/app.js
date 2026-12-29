@@ -12064,6 +12064,9 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
   messagesList.setAttribute("data-session-id", sessionId || "");
 
   if (activeDagState.activePath.length === 0) {
+    if (typeof _cancelPendingHistoryRender === "function") {
+      _cancelPendingHistoryRender();
+    }
     const existingNonWelcome = messagesList.querySelectorAll(".message:not(.welcome)");
     const hasWelcome = !!messagesList.querySelector(".message.welcome");
     if (isCrossSessionDom || existingNonWelcome.length > 0 || !hasWelcome) {
@@ -12088,6 +12091,14 @@ function applyDagTreeToUi(sessionId, dagData, options = {}) {
     setSendButtonState("idle");
     updateComposerContextBar(null);
     return;
+  }
+
+  if (isCrossSessionDom) {
+    if (typeof _cancelPendingHistoryRender === "function") {
+      _cancelPendingHistoryRender();
+    }
+  } else if (typeof _stopPendingHistoryChunkPrepend === "function") {
+    _stopPendingHistoryChunkPrepend();
   }
 
   // Remove welcome placeholder if transitioning from empty state to active turns
@@ -13443,12 +13454,16 @@ function _clearHistoryChunkTimer(state) {
   } catch (_) {}
 }
 
-function _cancelPendingHistoryRender() {
-  _historyRenderGen += 1;
+function _stopPendingHistoryChunkPrepend() {
   if (_historyRenderState) {
     _clearHistoryChunkTimer(_historyRenderState);
     _historyRenderState = null;
   }
+}
+
+function _cancelPendingHistoryRender() {
+  _historyRenderGen += 1;
+  _stopPendingHistoryChunkPrepend();
   if (_historyHydrationObserver && typeof _historyHydrationObserver.disconnect === "function") {
     try {
       _historyHydrationObserver.disconnect();
@@ -13493,16 +13508,16 @@ function _observeHistoryBodyForHydration(body) {
 
 function _anchorMessagesScrollAfterHeightChange(prevScrollHeight, prevScrollTop, wasSticky) {
   if (!messagesList) return;
-  const nextScrollHeight = messagesList.scrollHeight || 0;
-  const heightDelta = nextScrollHeight - prevScrollHeight;
   if (wasSticky) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else {
-      messagesList.scrollTop = nextScrollHeight;
+      messagesList.scrollTop = messagesList.scrollHeight || 0;
     }
     return;
   }
+  const nextScrollHeight = messagesList.scrollHeight || 0;
+  const heightDelta = nextScrollHeight - prevScrollHeight;
   if (heightDelta !== 0) {
     _ignoreProgrammaticMessagesScroll = true;
     messagesList.scrollTop = Math.max(0, prevScrollTop + heightDelta);
@@ -13521,9 +13536,14 @@ function _anchorMessagesScrollAfterHeightChange(prevScrollHeight, prevScrollTop,
 
 function _applyAsyncHistoryMarkdownHtml(body, slot, parsedHtml, msgEl) {
   if (!body || !slot) return;
-  const prevScrollHeight = messagesList ? (messagesList.scrollHeight || 0) : 0;
-  const prevScrollTop = messagesList ? (messagesList.scrollTop || 0) : 0;
   const wasSticky = !!isMessagesListSticky;
+  const prevScrollTop = !wasSticky && messagesList ? (messagesList.scrollTop || 0) : 0;
+  const shouldAnchorNonSticky =
+    !wasSticky &&
+    Boolean(messagesList) &&
+    typeof msgEl?.offsetTop === "number" &&
+    msgEl.offsetTop < prevScrollTop;
+  const prevScrollHeight = shouldAnchorNonSticky ? (messagesList.scrollHeight || 0) : 0;
 
   slot.innerHTML = typeof parsedHtml === "string" ? parsedHtml : "";
   if (typeof slot.removeAttribute === "function") {
@@ -13544,12 +13564,8 @@ function _applyAsyncHistoryMarkdownHtml(body, slot, parsedHtml, msgEl) {
 
   if (messagesList) {
     if (wasSticky) {
-      _anchorMessagesScrollAfterHeightChange(prevScrollHeight, prevScrollTop, true);
-    } else if (
-      typeof msgEl?.offsetTop === "number" &&
-      typeof prevScrollTop === "number" &&
-      msgEl.offsetTop < prevScrollTop
-    ) {
+      _anchorMessagesScrollAfterHeightChange(0, 0, true);
+    } else if (shouldAnchorNonSticky) {
       _anchorMessagesScrollAfterHeightChange(prevScrollHeight, prevScrollTop, false);
     }
   }
@@ -13625,9 +13641,9 @@ function _prependNextHistoryChunk(state, opts) {
   const chunkEnd = state.nextEndIdx;
   const chunkStart = Math.max(0, chunkEnd - chunkSize);
 
-  const prevScrollHeight = messagesList.scrollHeight || 0;
-  const prevScrollTop = messagesList.scrollTop || 0;
   const wasSticky = !!isMessagesListSticky;
+  const prevScrollHeight = !wasSticky ? (messagesList.scrollHeight || 0) : 0;
+  const prevScrollTop = !wasSticky ? (messagesList.scrollTop || 0) : 0;
 
   const frag = document.createDocumentFragment();
   _renderHistoryMessageRange(state.session, chunkStart, chunkEnd, frag, {
