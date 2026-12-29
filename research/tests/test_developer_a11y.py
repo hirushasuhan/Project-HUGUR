@@ -127,7 +127,12 @@ class TestDeveloperAccessibility(unittest.TestCase):
         tabs = self.parser.snippet_tabs
         self.assertEqual(
             [t.get("id") for t in tabs],
-            ["dev-tab-cursor", "dev-tab-continue", "dev-tab-curl"],
+            [
+                "dev-tab-cursor",
+                "dev-tab-continue",
+                "dev-tab-curl",
+                "dev-tab-claude-code",
+            ],
         )
         for idx, tab in enumerate(tabs):
             self.assertEqual(tab.get("role"), "tab")

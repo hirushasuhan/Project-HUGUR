@@ -88,6 +88,14 @@ export function _devBuildQuickConnectSnippet({ includeLiveKey = false } = {}) {
       `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`
     );
   }
+  if (_devServerState.snippetTab === "claude-code") {
+    const anthropicBaseUrl = baseUrl.replace(/\/v1\/?$/, "");
+    return (
+      `export ANTHROPIC_BASE_URL="${anthropicBaseUrl}"\n` +
+      `export ANTHROPIC_AUTH_TOKEN="${keyValue}"\n` +
+      `claude --model ${model}`
+    );
+  }
   return JSON.stringify(
     {
       "openai.apiBase": baseUrl,
@@ -417,6 +425,8 @@ export function _devExtractToolsView(detail) {
   let returnedToolCalls = [];
   if (resp && Array.isArray(resp.choices) && resp.choices[0]?.message?.tool_calls) {
     returnedToolCalls = resp.choices[0].message.tool_calls;
+  } else if (resp && Array.isArray(resp.content)) {
+    returnedToolCalls = resp.content.filter((blk) => blk && blk.type === "tool_use");
   }
   const count = returnedToolCalls.length > 0
     ? returnedToolCalls.length
@@ -454,7 +464,15 @@ export function _devBuildReplayCurl(detail) {
   const url = `${origin}${path.startsWith("/") ? path : `/${path}`}`;
   const lines = [`curl -X ${method} "${url}"`];
   lines.push(`  -H "Content-Type: application/json"`);
-  if (_devServerState.requireAuth || (detail.headers && detail.headers.Authorization)) {
+  if (path.startsWith("/v1/messages")) {
+    lines.push(`  -H "anthropic-version: 2023-06-01"`);
+    if (
+      _devServerState.requireAuth ||
+      (detail.headers && (detail.headers["x-api-key"] || detail.headers.Authorization))
+    ) {
+      lines.push(`  -H "x-api-key: <YOUR_HUGUR_API_KEY>"`);
+    }
+  } else if (_devServerState.requireAuth || (detail.headers && detail.headers.Authorization)) {
     lines.push(`  -H "Authorization: Bearer <YOUR_HUGUR_API_KEY>"`);
   }
   if (method !== "GET" && method !== "HEAD" && detail.request_payload !== null && detail.request_payload !== undefined) {

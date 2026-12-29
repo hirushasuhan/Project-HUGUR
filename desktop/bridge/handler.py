@@ -2345,7 +2345,6 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             "coverage",
             ".pytest_cache",
             ".cargo",
-            "target",
             "debug",
             "release",
             ".gemini",

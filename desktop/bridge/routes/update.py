@@ -16,8 +16,8 @@ def _get_route_78(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     body = ctx.body
     channel = query_params.get("channel", ["stable"])[0]
-    query_params.get("force", ["false"])[0].lower() == "true"
-    res = _update_manager.check_for_updates(channel=channel)
+    force = query_params.get("force", ["false"])[0].lower() == "true"
+    res = _update_manager.check_for_updates(channel=channel, force=force)
     self._send_json(res)
 
 
@@ -33,7 +33,8 @@ def _post_route_201(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     body = ctx.body
     channel = body.get("channel", "stable") if body else "stable"
-    res = _update_manager.check_for_updates(channel=channel)
+    force = bool(body.get("force", False)) if body else False
+    res = _update_manager.check_for_updates(channel=channel, force=force)
     self._send_json(res)
 
 

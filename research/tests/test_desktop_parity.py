@@ -506,7 +506,7 @@ class TestAntigravityRunSymbol(unittest.TestCase):
                 handler.wfile = io.BytesIO()
                 handler.headers = {}
                 sent = []
-                handler._send_json = lambda data, status=200: sent.append(
+                handler._send_json = lambda data, status=200, _sent=sent: _sent.append(
                     (status, data)
                 )
 

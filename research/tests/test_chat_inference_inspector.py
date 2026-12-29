@@ -934,6 +934,75 @@ class TestStructuredOutputValidationAndForwarding(unittest.TestCase):
         )
         self.assertEqual(captured[1]["generationConfig"]["responseSchema"], schema)
 
+    def test_cloud_ai_negative_controls_drop_malformed_oversized_and_deep_schemas(self):
+        captured = []
+
+        def _fake_urlopen(req, timeout=None):
+            captured.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"choices": [{"message": {"content": "ok"}}]})
+
+        openai_cand = {
+            "provider": "openai",
+            "model": "gpt-4o-mini",
+            "key": "test-placeholder-token",
+            "endpoint": "https://api.openai.com/v1",
+            "allow_private": False,
+        }
+        gemini_native_cand = {
+            "provider": "gemini",
+            "model": "gemini-2.0-flash",
+            "key": "test-placeholder-token",
+            "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+            "allow_private": False,
+        }
+
+        huge_schema = {"type": "object", "description": "x" * 40000}
+        deep: dict = {"type": "string"}
+        for _ in range(20):
+            deep = {"type": "object", "properties": {"a": deep}}
+
+        bad_formats = (
+            "json_object",
+            {"type": "xml"},
+            {"type": "json_schema", "json_schema": {"schema": ["not", "an", "object"]}},
+            {"type": "json_schema"},
+            {
+                "type": "json_schema",
+                "json_schema": {"name": "huge", "schema": huge_schema},
+            },
+            {
+                "type": "json_schema",
+                "json_schema": {"name": "deep", "schema": deep},
+            },
+        )
+
+        with (
+            patch.object(
+                cloud_ai,
+                "_validate_cloud_endpoint_url",
+                side_effect=lambda u, allow_private=False: u,
+            ),
+            patch("urllib.request.urlopen", side_effect=_fake_urlopen),
+        ):
+            for bad_rf in bad_formats:
+                ok_openai, _, _ = cloud_ai._execute_single_cloud_request(
+                    candidate=openai_cand,
+                    prompt="Classify",
+                    system_prompt="System",
+                    response_format=bad_rf,
+                )
+                self.assertTrue(ok_openai)
+                self.assertNotIn("response_format", captured[-1])
+
+                ok_gemini, _, _ = cloud_ai._execute_single_cloud_request(
+                    candidate=gemini_native_cand,
+                    prompt="Classify",
+                    system_prompt="System",
+                    response_format=bad_rf,
+                )
+                self.assertTrue(ok_gemini)
+                self.assertNotIn("generationConfig", captured[-1])
+
 
 if __name__ == "__main__":
     unittest.main()

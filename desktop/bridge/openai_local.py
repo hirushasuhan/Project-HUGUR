@@ -251,8 +251,314 @@ class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):
         super().server_bind()
 
 
+def _is_anthropic_messages_path(path: str) -> bool:
+    """Return True if path targets the Anthropic-compatible /v1/messages endpoint."""
+    return path in ("/v1/messages", "/v1/messages/")
+
+
+def _extract_anthropic_base64_image(source: Any) -> tuple[str, str]:
+    """Validate an Anthropic image block source (base64 only, SSRF guard) and return (media_type, raw_b64)."""
+    if not isinstance(source, dict):
+        raise ValueError("Anthropic image block 'source' must be a JSON object.")
+    src_type = str(source.get("type") or "").strip().lower()
+    if src_type != "base64":
+        raise ValueError(
+            "Remote or non-base64 image sources are rejected to prevent SSRF. "
+            "Only base64 image sources are accepted."
+        )
+    media_type = str(source.get("media_type") or "").strip().lower()
+    if not media_type.startswith("image/"):
+        raise ValueError(
+            "Anthropic image source 'media_type' must be a valid image/* MIME type."
+        )
+    raw_data = str(source.get("data") or "").strip()
+    data_uri = f"data:{media_type};base64,{raw_data}"
+    b64_clean = _extract_and_validate_base64_image(data_uri)
+    return media_type, b64_clean
+
+
+def _prepare_anthropic_messages(
+    system: Any,
+    messages: list[Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Translate Anthropic Messages API payload into Ollama and OpenAI-passthrough message lists.
+
+    Raises ValueError on malformed blocks or disallowed remote image sources (SSRF guard).
+    """
+    ollama_msgs: list[dict[str, Any]] = []
+    passthrough_msgs: list[dict[str, Any]] = []
+
+    if system is not None:
+        sys_parts: list[str] = []
+        if isinstance(system, str):
+            if system.strip():
+                sys_parts.append(system)
+        elif isinstance(system, list):
+            for blk in system:
+                if isinstance(blk, str) and blk:
+                    sys_parts.append(blk)
+                elif isinstance(blk, dict):
+                    btype = str(blk.get("type") or "").strip().lower()
+                    if btype == "text":
+                        txt = str(blk.get("text") or "")
+                        if txt:
+                            sys_parts.append(txt)
+                else:
+                    raise ValueError(
+                        "Anthropic 'system' blocks must be strings or objects."
+                    )
+        else:
+            raise ValueError("Anthropic 'system' must be a string or list of blocks.")
+        sys_text = "\n".join(sys_parts).strip()
+        if sys_text:
+            ollama_msgs.append({"role": "system", "content": sys_text})
+            passthrough_msgs.append({"role": "system", "content": sys_text})
+
+    for msg in messages:
+        if not isinstance(msg, dict):
+            raise ValueError("Each item in 'messages' must be a JSON object.")
+        raw_role = str(msg.get("role") or "").strip().lower()
+        if raw_role not in ("user", "assistant"):
+            raise ValueError(
+                "Anthropic message 'role' must be either 'user' or 'assistant'."
+            )
+        raw_content = msg.get("content")
+        if isinstance(raw_content, str):
+            ollama_msgs.append({"role": raw_role, "content": raw_content})
+            passthrough_msgs.append({"role": raw_role, "content": raw_content})
+            continue
+        if not isinstance(raw_content, list):
+            raise ValueError(
+                "Anthropic message 'content' must be a string or a list of content blocks."
+            )
+
+        text_parts: list[str] = []
+        image_b64s: list[str] = []
+        passthrough_parts: list[dict[str, Any]] = []
+        ollama_tcs: list[dict[str, Any]] = []
+        passthrough_tcs: list[dict[str, Any]] = []
+        tool_result_msgs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+
+        for blk in raw_content:
+            if isinstance(blk, str):
+                text_parts.append(blk)
+                passthrough_parts.append({"type": "text", "text": blk})
+                continue
+            if not isinstance(blk, dict):
+                raise ValueError(
+                    "Anthropic message content blocks must be strings or objects."
+                )
+            btype = str(blk.get("type") or "").strip().lower()
+            if btype == "text":
+                txt = str(blk.get("text") or "")
+                text_parts.append(txt)
+                passthrough_parts.append({"type": "text", "text": txt})
+            elif btype == "image":
+                media_type, b64_clean = _extract_anthropic_base64_image(
+                    blk.get("source")
+                )
+                image_b64s.append(b64_clean)
+                passthrough_parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{media_type};base64,{b64_clean}"},
+                    }
+                )
+            elif btype == "tool_use":
+                tc_id = (
+                    str(blk.get("id") or "").strip() or f"toolu_{uuid.uuid4().hex[:24]}"
+                )
+                fn_name = str(blk.get("name") or "").strip()
+                if not fn_name:
+                    raise ValueError(
+                        "Anthropic 'tool_use' block requires a non-empty 'name'."
+                    )
+                raw_input = blk.get("input", {})
+                if isinstance(raw_input, dict):
+                    parsed_args = raw_input
+                    args_str = json.dumps(raw_input, ensure_ascii=False)
+                elif isinstance(raw_input, str):
+                    args_str = raw_input
+                    try:
+                        decoded = json.loads(raw_input) if raw_input.strip() else {}
+                        parsed_args = (
+                            decoded if isinstance(decoded, dict) else {"value": decoded}
+                        )
+                    except Exception:
+                        parsed_args = {"raw": raw_input}
+                else:
+                    parsed_args = {}
+                    args_str = "{}"
+                ollama_tcs.append(
+                    {
+                        "id": tc_id,
+                        "type": "function",
+                        "function": {"name": fn_name, "arguments": parsed_args},
+                    }
+                )
+                passthrough_tcs.append(
+                    {
+                        "id": tc_id,
+                        "type": "function",
+                        "function": {"name": fn_name, "arguments": args_str},
+                    }
+                )
+            elif btype == "tool_result":
+                tool_use_id = str(blk.get("tool_use_id") or "").strip()
+                if not tool_use_id:
+                    raise ValueError(
+                        "Anthropic 'tool_result' block requires 'tool_use_id'."
+                    )
+                tr_raw = blk.get("content", "")
+                tr_texts: list[str] = []
+                tr_images: list[str] = []
+                if isinstance(tr_raw, str):
+                    tr_texts.append(tr_raw)
+                elif isinstance(tr_raw, list):
+                    for sub in tr_raw:
+                        if isinstance(sub, str):
+                            tr_texts.append(sub)
+                        elif isinstance(sub, dict):
+                            stype = str(sub.get("type") or "").strip().lower()
+                            if stype == "text":
+                                tr_texts.append(str(sub.get("text") or ""))
+                            elif stype == "image":
+                                _mt, sub_b64 = _extract_anthropic_base64_image(
+                                    sub.get("source")
+                                )
+                                tr_images.append(sub_b64)
+                        else:
+                            raise ValueError(
+                                "Anthropic 'tool_result' content items must be strings or objects."
+                            )
+                elif tr_raw is not None:
+                    tr_texts.append(str(tr_raw))
+                tr_text = "\n".join(t for t in tr_texts if t)
+                o_tr: dict[str, Any] = {
+                    "role": "tool",
+                    "tool_call_id": tool_use_id,
+                    "content": tr_text,
+                }
+                if tr_images:
+                    o_tr["images"] = tr_images
+                p_tr: dict[str, Any] = {
+                    "role": "tool",
+                    "tool_call_id": tool_use_id,
+                    "content": tr_text,
+                }
+                tool_result_msgs.append((o_tr, p_tr))
+            elif btype in ("thinking", "redacted_thinking"):
+                continue
+
+        if tool_result_msgs:
+            for o_tr, p_tr in tool_result_msgs:
+                ollama_msgs.append(o_tr)
+                passthrough_msgs.append(p_tr)
+            if text_parts or image_b64s:
+                o_extra: dict[str, Any] = {
+                    "role": raw_role,
+                    "content": "\n".join(p for p in text_parts if p),
+                }
+                if image_b64s:
+                    o_extra["images"] = image_b64s
+                ollama_msgs.append(o_extra)
+                passthrough_msgs.append(
+                    {
+                        "role": raw_role,
+                        "content": passthrough_parts
+                        if image_b64s
+                        else o_extra["content"],
+                    }
+                )
+            continue
+
+        o_msg: dict[str, Any] = {
+            "role": raw_role,
+            "content": "\n".join(p for p in text_parts if p),
+        }
+        if image_b64s:
+            o_msg["images"] = image_b64s
+        if raw_role == "assistant" and ollama_tcs:
+            o_msg["tool_calls"] = ollama_tcs
+
+        p_content: Any
+        if image_b64s:
+            p_content = passthrough_parts
+        elif raw_role == "assistant" and passthrough_tcs and not o_msg["content"]:
+            p_content = None
+        else:
+            p_content = o_msg["content"]
+        p_msg: dict[str, Any] = {
+            "role": raw_role,
+            "content": p_content,
+        }
+        if raw_role == "assistant" and passthrough_tcs:
+            p_msg["tool_calls"] = passthrough_tcs
+
+        ollama_msgs.append(o_msg)
+        passthrough_msgs.append(p_msg)
+
+    return ollama_msgs, passthrough_msgs
+
+
+def _translate_anthropic_tools(raw_tools: Any) -> list[dict[str, Any]] | None:
+    """Convert Anthropic tools array (with input_schema) to OpenAI/Ollama function tools."""
+    if not isinstance(raw_tools, list) or not raw_tools:
+        return None
+    out: list[dict[str, Any]] = []
+    for item in raw_tools:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        schema = item.get("input_schema")
+        params = (
+            schema if isinstance(schema, dict) else {"type": "object", "properties": {}}
+        )
+        fn_def: dict[str, Any] = {
+            "name": name,
+            "parameters": params,
+        }
+        desc = item.get("description")
+        if isinstance(desc, str) and desc:
+            fn_def["description"] = desc
+        out.append({"type": "function", "function": fn_def})
+    return out or None
+
+
+def _translate_anthropic_tool_choice(raw_choice: Any) -> Any | None:
+    """Convert Anthropic tool_choice object into OpenAI/Ollama tool_choice value."""
+    if not isinstance(raw_choice, dict):
+        return None
+    ctype = str(raw_choice.get("type") or "").strip().lower()
+    if ctype == "auto":
+        return "auto"
+    if ctype == "any":
+        return "required"
+    if ctype == "none":
+        return "none"
+    if ctype == "tool":
+        name = str(raw_choice.get("name") or "").strip()
+        if name:
+            return {"type": "function", "function": {"name": name}}
+    return None
+
+
+def _map_finish_reason_to_anthropic(finish_reason: str, has_tool_calls: bool) -> str:
+    """Map OpenAI/Ollama finish_reason to Anthropic Messages API stop_reason."""
+    if has_tool_calls:
+        return "tool_use"
+    norm = str(finish_reason or "").strip().lower()
+    if norm in ("tool_calls", "tool_use"):
+        return "tool_use"
+    if norm in ("length", "max_tokens"):
+        return "max_tokens"
+    return "end_turn"
+
+
 class OpenAILocalHandler(BaseHTTPRequestHandler):
-    """Isolated HTTP handler serving /v1/models, /v1/chat/completions, and /v1/embeddings only.
+    """Isolated HTTP handler serving /v1/models, /v1/chat/completions, /v1/embeddings, and /v1/messages.
 
     Never exposes internal /api/* routes, PAI_BRIDGE_TOKEN, or desktop filesystem actions.
     """
@@ -276,7 +582,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
-            "Authorization, Content-Type, X-Requested-With",
+            "Authorization, Content-Type, X-Requested-With, x-api-key, anthropic-version",
         )
         self.send_header("Access-Control-Max-Age", "600")
         self.send_header("Vary", "Origin")
@@ -346,6 +652,25 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             status=status,
         )
 
+    def _send_anthropic_error(
+        self,
+        status: int,
+        message: str,
+        err_type: str = "invalid_request_error",
+    ) -> None:
+        if getattr(self, "command", "") in ("POST", "PUT", "PATCH") and status != 413:
+            self._drain_small_request_body()
+        self._send_openai_json(
+            {
+                "type": "error",
+                "error": {
+                    "type": err_type,
+                    "message": message,
+                },
+            },
+            status=status,
+        )
+
     def _drain_small_request_body(self, max_bytes: int = 65536) -> None:
         """Drain small unread POST bodies before closing so Windows clients receive 401/403/404 instead of TCP RST."""
         try:
@@ -392,9 +717,12 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
-            self._send_openai_error(
-                403, msg, err_type="permission_error", code="invalid_host"
-            )
+            if _is_anthropic_messages_path(path):
+                self._send_anthropic_error(403, msg, err_type="permission_error")
+            else:
+                self._send_openai_error(
+                    403, msg, err_type="permission_error", code="invalid_host"
+                )
             return False
         return True
 
@@ -419,9 +747,15 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     error="Origin not allowed",
                     headers=self.headers,
                 )
-                self._send_openai_error(
-                    403, msg, err_type="permission_error", code="origin_not_allowed"
-                )
+                if _is_anthropic_messages_path(path):
+                    self._send_anthropic_error(403, msg, err_type="permission_error")
+                else:
+                    self._send_openai_error(
+                        403,
+                        msg,
+                        err_type="permission_error",
+                        code="origin_not_allowed",
+                    )
                 return False
             return True
 
@@ -444,9 +778,12 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error="CORS disabled",
                 headers=self.headers,
             )
-            self._send_openai_error(
-                403, msg, err_type="permission_error", code="cors_disabled"
-            )
+            if _is_anthropic_messages_path(path):
+                self._send_anthropic_error(403, msg, err_type="permission_error")
+            else:
+                self._send_openai_error(
+                    403, msg, err_type="permission_error", code="cors_disabled"
+                )
             return False
         return True
 
@@ -465,12 +802,15 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error="Unsupported Media Type",
                 headers=self.headers,
             )
-            self._send_openai_error(
-                415,
-                msg,
-                err_type="invalid_request_error",
-                code="unsupported_media_type",
-            )
+            if _is_anthropic_messages_path(path):
+                self._send_anthropic_error(415, msg, err_type="invalid_request_error")
+            else:
+                self._send_openai_error(
+                    415,
+                    msg,
+                    err_type="invalid_request_error",
+                    code="unsupported_media_type",
+                )
             return False
         return True
 
@@ -478,24 +818,53 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         if not self._owner.require_auth:
             return True
         auth_hdr = (self.headers.get("Authorization") or "").strip()
+        x_api_key = (self.headers.get("x-api-key") or "").strip()
         expected = self._owner.api_key
-        token = ""
+        bearer_token = ""
         if auth_hdr.lower().startswith("bearer "):
-            token = auth_hdr[7:].strip()
-        if not token or not expected or not hmac.compare_digest(token, expected):
+            bearer_token = auth_hdr[7:].strip()
+        bearer_ok = (
+            bool(bearer_token)
+            and bool(expected)
+            and hmac.compare_digest(bearer_token, expected)
+        )
+        x_api_key_ok = (
+            bool(x_api_key)
+            and bool(expected)
+            and hmac.compare_digest(x_api_key, expected)
+        )
+        if not (bearer_ok or x_api_key_ok):
             self._drain_small_request_body()
-            msg = "Incorrect API key provided or missing Authorization: Bearer header."
-            self._owner.record_log(
-                method=method,
-                path=path,
-                status=401,
-                latency_ms=(time.perf_counter() - started) * 1000.0,
-                error="Invalid or missing Bearer token",
-                headers=self.headers,
-            )
-            self._send_openai_error(
-                401, msg, err_type="invalid_request_error", code="invalid_api_key"
-            )
+            if _is_anthropic_messages_path(path):
+                msg = (
+                    "Invalid or missing API key. Provide a valid x-api-key "
+                    "or Authorization: Bearer header."
+                )
+                self._owner.record_log(
+                    method=method,
+                    path=path,
+                    status=401,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error="Invalid or missing API key",
+                    headers=self.headers,
+                )
+                self._send_anthropic_error(401, msg, err_type="authentication_error")
+            else:
+                msg = (
+                    "Incorrect API key provided or missing Authorization: Bearer "
+                    "or x-api-key header."
+                )
+                self._owner.record_log(
+                    method=method,
+                    path=path,
+                    status=401,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error="Invalid or missing Bearer token",
+                    headers=self.headers,
+                )
+                self._send_openai_error(
+                    401, msg, err_type="invalid_request_error", code="invalid_api_key"
+                )
             return False
         return True
 
@@ -629,6 +998,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             norm_path = "/v1/chat/completions"
         elif path in ("/v1/embeddings", "/v1/embeddings/"):
             norm_path = "/v1/embeddings"
+        elif path in ("/v1/messages", "/v1/messages/"):
+            norm_path = "/v1/messages"
         else:
             self._drain_small_request_body()
             msg = f"Unknown endpoint: {path}"
@@ -644,11 +1015,9 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if not self._validate_bearer_auth(started, "POST", norm_path):
             return
-        if not self._validate_origin(started, "POST", "/v1/chat/completions"):
+        if not self._validate_origin(started, "POST", norm_path):
             return
-        if not self._validate_json_content_type(
-            started, "POST", "/v1/chat/completions"
-        ):
+        if not self._validate_json_content_type(started, "POST", norm_path):
             return
 
         try:
@@ -665,7 +1034,10 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error=msg,
                 headers=self.headers,
             )
-            self._send_openai_error(413, msg, code="payload_too_large")
+            if _is_anthropic_messages_path(norm_path):
+                self._send_anthropic_error(413, msg, err_type="request_too_large")
+            else:
+                self._send_openai_error(413, msg, code="payload_too_large")
             return
 
         try:
@@ -684,11 +1056,17 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 error="Invalid JSON payload",
                 headers=self.headers,
             )
-            self._send_openai_error(400, msg, code="invalid_json")
+            if _is_anthropic_messages_path(norm_path):
+                self._send_anthropic_error(400, msg, err_type="invalid_request_error")
+            else:
+                self._send_openai_error(400, msg, code="invalid_json")
             return
 
         if norm_path == "/v1/embeddings":
             self._handle_embeddings(started, body)
+            return
+        if norm_path == "/v1/messages":
+            self._handle_anthropic_messages(started, body)
             return
         self._handle_chat_completions(started, body)
 
@@ -1609,6 +1987,723 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 OSError,
             ):
                 disconnected[0] = True
+
+    def _handle_anthropic_messages(self, started: float, body: dict[str, Any]) -> None:
+        model_name = str(body.get("model") or "").strip()
+        messages = body.get("messages")
+        if not model_name:
+            msg = "Missing required parameter: 'model'."
+            err_body = {
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": msg},
+            }
+            self._owner.record_log(
+                method="POST",
+                path="/v1/messages",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
+            )
+            self._send_anthropic_error(400, msg, err_type="invalid_request_error")
+            return
+        if not isinstance(messages, list) or len(messages) == 0:
+            msg = "Missing or invalid required parameter: 'messages' must be a non-empty list."
+            err_body = {
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": msg},
+            }
+            self._owner.record_log(
+                method="POST",
+                path="/v1/messages",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
+            )
+            self._send_anthropic_error(400, msg, err_type="invalid_request_error")
+            return
+
+        try:
+            ollama_messages, passthrough_messages = _prepare_anthropic_messages(
+                body.get("system"), messages
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            err_body = {
+                "type": "error",
+                "error": {"type": "invalid_request_error", "message": msg},
+            }
+            self._owner.record_log(
+                method="POST",
+                path="/v1/messages",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg[:240],
+                headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
+            )
+            self._send_anthropic_error(400, msg, err_type="invalid_request_error")
+            return
+
+        max_tokens: int | None = None
+        num_ctx = 4096
+        if "max_tokens" in body and body.get("max_tokens") is not None:
+            raw_mt = body.get("max_tokens")
+            if isinstance(raw_mt, bool) or not isinstance(raw_mt, int) or raw_mt <= 0:
+                msg = "Invalid parameter: 'max_tokens' must be a positive integer."
+                err_body = {
+                    "type": "error",
+                    "error": {"type": "invalid_request_error", "message": msg},
+                }
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/messages",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                    request_payload=body,
+                    response_payload=err_body,
+                )
+                self._send_anthropic_error(400, msg, err_type="invalid_request_error")
+                return
+            req_max = max(1, min(32768, int(raw_mt)))
+            max_tokens = req_max
+            num_ctx = max(num_ctx, min(32768, req_max * 2))
+
+        try:
+            temperature = float(body.get("temperature", 0.7))
+        except (TypeError, ValueError):
+            temperature = 0.7
+        temperature = max(0.0, min(2.0, temperature))
+
+        top_p: float | None = None
+        if body.get("top_p") is not None:
+            try:
+                top_p = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_anthropic_messages: ignoring invalid top_p")
+
+        top_k: int | None = None
+        if body.get("top_k") is not None and not isinstance(body.get("top_k"), bool):
+            try:
+                parsed_tk = int(body.get("top_k"))
+                if parsed_tk > 0:
+                    top_k = parsed_tk
+            except (TypeError, ValueError):
+                _log.debug("_handle_anthropic_messages: ignoring invalid top_k")
+
+        stop: list[str] | None = None
+        raw_stop = body.get("stop_sequences")
+        if isinstance(raw_stop, list):
+            stop_list = [str(s) for s in raw_stop if isinstance(s, str) and s]
+            if stop_list:
+                stop = stop_list
+
+        tools = _translate_anthropic_tools(body.get("tools"))
+        tool_choice = _translate_anthropic_tool_choice(body.get("tool_choice"))
+        stream = bool(body.get("stream", False))
+
+        prompt_text = _format_openai_messages_to_prompt(ollama_messages)
+        est_input_tokens = max(1, len(prompt_text) // 4)
+        message_id = f"msg_{uuid.uuid4().hex[:24]}"
+
+        if stream:
+            self._handle_anthropic_streaming_messages(
+                started=started,
+                message_id=message_id,
+                model_name=model_name,
+                prompt_text=prompt_text,
+                est_input_tokens=est_input_tokens,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                top_k=top_k,
+                stop=stop,
+                tools=tools,
+                tool_choice=tool_choice,
+                request_body=body,
+            )
+            return
+
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, reply_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if not ok:
+                err_msg = str(
+                    reply_text or "Local inference backend returned an error."
+                )
+                status_code = (
+                    404
+                    if "not found" in err_msg.lower()
+                    or "not installed" in err_msg.lower()
+                    else 502
+                )
+                res_obj: dict[str, Any] = {"error": err_msg, "status": status_code}
+            else:
+                res_obj = {
+                    "content": str(reply_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                top_k=top_k,
+                stop=stop,
+                tools=tools,
+                tool_choice=tool_choice,
+                stream=False,
+                include_usage=False,
+            )
+
+        if not ok:
+            err_msg = str(
+                res_obj.get("error") or "Local inference backend returned an error."
+            )
+            status_code = int(
+                res_obj.get("status")
+                or (
+                    404
+                    if "not found" in err_msg.lower()
+                    or "not installed" in err_msg.lower()
+                    else 502
+                )
+            )
+            err_type = (
+                "not_found_error"
+                if status_code == 404
+                else ("api_error" if status_code >= 500 else "invalid_request_error")
+            )
+            err_payload = {
+                "type": "error",
+                "error": {"type": err_type, "message": err_msg},
+            }
+            self._owner.record_log(
+                method="POST",
+                path="/v1/messages",
+                model=model_name,
+                stream=False,
+                status=status_code,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                token_estimate=est_input_tokens,
+                prompt_tokens=est_input_tokens,
+                completion_tokens=0,
+                total_tokens=est_input_tokens,
+                error=err_msg[:240],
+                headers=self.headers,
+                request_payload=body,
+                response_payload=err_payload,
+            )
+            self._send_anthropic_error(status_code, err_msg, err_type=err_type)
+            return
+
+        reply_text = str(res_obj.get("content") or "")
+        tool_calls = res_obj.get("tool_calls") or []
+        stop_reason = _map_finish_reason_to_anthropic(
+            str(res_obj.get("finish_reason") or "stop"), bool(tool_calls)
+        )
+
+        content_blocks: list[dict[str, Any]] = []
+        if reply_text:
+            content_blocks.append({"type": "text", "text": reply_text})
+        for tc in tool_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            fn_name = str(fn.get("name") or "").strip()
+            if not fn_name:
+                continue
+            tc_id = str(tc.get("id") or "").strip() or f"toolu_{uuid.uuid4().hex[:24]}"
+            raw_args = fn.get("arguments", {})
+            if isinstance(raw_args, dict):
+                parsed_input = raw_args
+            elif isinstance(raw_args, str):
+                try:
+                    decoded = json.loads(raw_args) if raw_args.strip() else {}
+                    parsed_input = (
+                        decoded if isinstance(decoded, dict) else {"value": decoded}
+                    )
+                except Exception:
+                    parsed_input = {"raw": raw_args}
+            else:
+                parsed_input = {}
+            content_blocks.append(
+                {
+                    "type": "tool_use",
+                    "id": tc_id,
+                    "name": fn_name,
+                    "input": parsed_input,
+                }
+            )
+        if not content_blocks:
+            content_blocks.append({"type": "text", "text": ""})
+
+        backend_usage = res_obj.get("usage")
+        if isinstance(backend_usage, dict):
+            input_tokens = int(backend_usage.get("prompt_tokens", est_input_tokens))
+            output_tokens = int(backend_usage.get("completion_tokens", 0))
+        else:
+            input_tokens = est_input_tokens
+            output_tokens = max(1, len(reply_text) // 4) if reply_text else 0
+        total_tokens = input_tokens + output_tokens
+
+        resp_payload = {
+            "id": message_id,
+            "type": "message",
+            "role": "assistant",
+            "model": model_name,
+            "content": content_blocks,
+            "stop_reason": stop_reason,
+            "stop_sequence": None,
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+            },
+        }
+        self._owner.record_log(
+            method="POST",
+            path="/v1/messages",
+            model=model_name,
+            stream=False,
+            status=200,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=total_tokens,
+            prompt_tokens=input_tokens,
+            completion_tokens=output_tokens,
+            total_tokens=total_tokens,
+            finish_reason=stop_reason,
+            tool_call_count=len(tool_calls),
+            headers=self.headers,
+            request_payload=body,
+            response_payload=resp_payload,
+        )
+        self._send_openai_json(resp_payload, status=200)
+
+    def _handle_anthropic_streaming_messages(
+        self,
+        started: float,
+        message_id: str,
+        model_name: str,
+        prompt_text: str,
+        est_input_tokens: int,
+        temperature: float,
+        num_ctx: int,
+        ollama_messages: list[dict[str, Any]],
+        passthrough_messages: list[dict[str, Any]],
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        top_k: int | None = None,
+        stop: list[str] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any | None = None,
+        request_body: dict[str, Any] | None = None,
+    ) -> None:
+        disconnected = [False]
+        emitted_chars = [0]
+        emitted_tool_calls = [False]
+        payload_byte_cap = max(
+            256,
+            int(getattr(self._owner, "_payload_max_bytes", _OPENAI_PAYLOAD_MAX_BYTES)),
+        )
+        acc_content_parts: list[str] = []
+        acc_content_bytes = [0]
+        acc_tool_calls: dict[int, dict[str, Any]] = {}
+        acc_tool_bytes = [0]
+        stream_truncated = [False]
+
+        next_block_index = [0]
+        text_block_idx: list[int | None] = [None]
+        started_tool_blocks: dict[int, int] = {}
+        open_tool_blocks: dict[int, int] = {}
+
+        def _write_anthropic_sse(event_name: str, data_obj: dict[str, Any]) -> None:
+            if disconnected[0]:
+                return
+            try:
+                frame = (
+                    f"event: {event_name}\n"
+                    f"data: {json.dumps(data_obj, ensure_ascii=False)}\n\n"
+                ).encode()
+                self.wfile.write(frame)
+                self.wfile.flush()
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                disconnected[0] = True
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self._emit_cors_headers()
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            disconnected[0] = True
+            return
+
+        _write_anthropic_sse(
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": message_id,
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [],
+                    "model": model_name,
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": {
+                        "input_tokens": est_input_tokens,
+                        "output_tokens": 0,
+                    },
+                },
+            },
+        )
+
+        def _on_token(tok: str) -> None:
+            if not tok or disconnected[0]:
+                return
+            emitted_chars[0] += len(tok)
+            if acc_content_bytes[0] < payload_byte_cap:
+                tok_bytes = tok.encode("utf-8", errors="ignore")
+                remaining = payload_byte_cap - acc_content_bytes[0]
+                if len(tok_bytes) <= remaining:
+                    acc_content_parts.append(tok)
+                    acc_content_bytes[0] += len(tok_bytes)
+                else:
+                    acc_content_parts.append(
+                        tok_bytes[:remaining].decode("utf-8", errors="ignore")
+                    )
+                    acc_content_bytes[0] = payload_byte_cap
+                    stream_truncated[0] = True
+            else:
+                stream_truncated[0] = True
+
+            if text_block_idx[0] is None:
+                b_idx = next_block_index[0]
+                next_block_index[0] += 1
+                text_block_idx[0] = b_idx
+                _write_anthropic_sse(
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": b_idx,
+                        "content_block": {"type": "text", "text": ""},
+                    },
+                )
+            _write_anthropic_sse(
+                "content_block_delta",
+                {
+                    "type": "content_block_delta",
+                    "index": text_block_idx[0],
+                    "delta": {"type": "text_delta", "text": tok},
+                },
+            )
+
+        def _on_delta(delta_obj: dict[str, Any]) -> None:
+            if disconnected[0] or not isinstance(delta_obj, dict):
+                return
+            tok = delta_obj.get("content")
+            if isinstance(tok, str) and tok:
+                _on_token(tok)
+            tc_deltas = delta_obj.get("tool_calls")
+            if isinstance(tc_deltas, list) and tc_deltas:
+                if text_block_idx[0] is not None:
+                    _write_anthropic_sse(
+                        "content_block_stop",
+                        {
+                            "type": "content_block_stop",
+                            "index": text_block_idx[0],
+                        },
+                    )
+                    text_block_idx[0] = None
+                emitted_tool_calls[0] = True
+                for pos, tc_delta in enumerate(tc_deltas):
+                    if not isinstance(tc_delta, dict):
+                        continue
+                    raw_idx = tc_delta.get("index", pos)
+                    try:
+                        tc_idx = int(raw_idx)
+                    except (TypeError, ValueError):
+                        tc_idx = pos
+                    fn_delta = (
+                        tc_delta.get("function")
+                        if isinstance(tc_delta.get("function"), dict)
+                        else {}
+                    )
+                    slot = acc_tool_calls.get(tc_idx)
+                    if slot is None:
+                        tc_id = (
+                            str(tc_delta.get("id") or "").strip()
+                            or f"toolu_{uuid.uuid4().hex[:24]}"
+                        )
+                        fn_name = str(fn_delta.get("name") or "").strip()
+                        slot = {
+                            "id": tc_id,
+                            "name": fn_name,
+                            "arguments": "",
+                        }
+                        acc_tool_calls[tc_idx] = slot
+                    else:
+                        if isinstance(tc_delta.get("id"), str) and tc_delta["id"]:
+                            slot["id"] = tc_delta["id"]
+                        if isinstance(fn_delta.get("name"), str) and fn_delta["name"]:
+                            slot["name"] += fn_delta["name"]
+
+                    if tc_idx not in started_tool_blocks:
+                        b_idx = next_block_index[0]
+                        next_block_index[0] += 1
+                        started_tool_blocks[tc_idx] = b_idx
+                        open_tool_blocks[tc_idx] = b_idx
+                        _write_anthropic_sse(
+                            "content_block_start",
+                            {
+                                "type": "content_block_start",
+                                "index": b_idx,
+                                "content_block": {
+                                    "type": "tool_use",
+                                    "id": slot["id"],
+                                    "name": slot["name"],
+                                    "input": {},
+                                },
+                            },
+                        )
+
+                    args_chunk = fn_delta.get("arguments")
+                    if isinstance(args_chunk, dict):
+                        args_chunk = json.dumps(args_chunk, ensure_ascii=False)
+                    if isinstance(args_chunk, str) and args_chunk:
+                        if acc_tool_bytes[0] < payload_byte_cap:
+                            chunk_b = args_chunk.encode("utf-8", errors="ignore")
+                            rem = payload_byte_cap - acc_tool_bytes[0]
+                            if len(chunk_b) <= rem:
+                                slot["arguments"] += args_chunk
+                                acc_tool_bytes[0] += len(chunk_b)
+                            else:
+                                slot["arguments"] += chunk_b[:rem].decode(
+                                    "utf-8", errors="ignore"
+                                )
+                                acc_tool_bytes[0] = payload_byte_cap
+                                stream_truncated[0] = True
+                        else:
+                            stream_truncated[0] = True
+                        _write_anthropic_sse(
+                            "content_block_delta",
+                            {
+                                "type": "content_block_delta",
+                                "index": started_tool_blocks[tc_idx],
+                                "delta": {
+                                    "type": "input_json_delta",
+                                    "partial_json": args_chunk,
+                                },
+                            },
+                        )
+
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, full_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                on_token=_on_token,
+                abort_fn=lambda: disconnected[0],
+            )
+            res_obj: dict[str, Any] = (
+                {
+                    "content": str(full_text or ""),
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+                if ok
+                else {
+                    "error": str(
+                        full_text or "Local inference backend returned an error."
+                    ),
+                    "status": 502,
+                }
+            )
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                top_k=top_k,
+                stop=stop,
+                tools=tools,
+                tool_choice=tool_choice,
+                stream=True,
+                include_usage=True,
+                on_delta=_on_delta,
+                abort_fn=lambda: disconnected[0],
+            )
+
+        err_msg = ""
+        stop_reason = "end_turn"
+        if ok:
+            full_text = str(res_obj.get("content") or "")
+            tool_calls = res_obj.get("tool_calls") or []
+            if emitted_chars[0] == 0 and full_text:
+                _on_token(full_text)
+            if not emitted_tool_calls[0] and tool_calls:
+                _on_delta(
+                    {
+                        "tool_calls": [
+                            {"index": i, **tc} for i, tc in enumerate(tool_calls)
+                        ]
+                    }
+                )
+            stop_reason = _map_finish_reason_to_anthropic(
+                str(res_obj.get("finish_reason") or "stop"),
+                bool(emitted_tool_calls[0] or tool_calls),
+            )
+        else:
+            err_msg = str(
+                res_obj.get("error") or "Local inference backend returned an error."
+            )
+            if not disconnected[0]:
+                _write_anthropic_sse(
+                    "error",
+                    {
+                        "type": "error",
+                        "error": {"type": "api_error", "message": err_msg},
+                    },
+                )
+
+        backend_usage = res_obj.get("usage") if ok else None
+        if isinstance(backend_usage, dict):
+            final_input_tokens = int(
+                backend_usage.get("prompt_tokens", est_input_tokens)
+            )
+            final_output_tokens = int(backend_usage.get("completion_tokens", 0))
+        else:
+            final_input_tokens = est_input_tokens
+            final_output_tokens = (
+                max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+            )
+        final_total_tokens = final_input_tokens + final_output_tokens
+
+        reconstructed_blocks: list[dict[str, Any]] = []
+        acc_text = "".join(acc_content_parts)
+        if acc_text:
+            reconstructed_blocks.append({"type": "text", "text": acc_text})
+        for tc_idx in sorted(acc_tool_calls.keys()):
+            slot = acc_tool_calls[tc_idx]
+            raw_a = slot.get("arguments", "")
+            try:
+                parsed_a = json.loads(raw_a) if raw_a.strip() else {}
+                if not isinstance(parsed_a, dict):
+                    parsed_a = {"value": parsed_a}
+            except Exception:
+                parsed_a = {"raw": raw_a} if raw_a else {}
+            reconstructed_blocks.append(
+                {
+                    "type": "tool_use",
+                    "id": slot.get("id", ""),
+                    "name": slot.get("name", ""),
+                    "input": parsed_a,
+                }
+            )
+
+        if ok:
+            stream_resp_payload: dict[str, Any] = {
+                "id": message_id,
+                "type": "message",
+                "role": "assistant",
+                "model": model_name,
+                "content": reconstructed_blocks,
+                "stop_reason": stop_reason,
+                "stop_sequence": None,
+                "usage": {
+                    "input_tokens": final_input_tokens,
+                    "output_tokens": final_output_tokens,
+                },
+            }
+        else:
+            stream_resp_payload = {
+                "type": "error",
+                "error": {"type": "api_error", "message": err_msg},
+            }
+
+        self._owner.record_log(
+            method="POST",
+            path="/v1/messages",
+            model=model_name,
+            stream=True,
+            status=200 if ok else int(res_obj.get("status") or 502),
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=final_total_tokens,
+            prompt_tokens=final_input_tokens,
+            completion_tokens=final_output_tokens,
+            total_tokens=final_total_tokens,
+            finish_reason=stop_reason if ok else "",
+            tool_call_count=len(acc_tool_calls),
+            error=err_msg[:240] if err_msg else "",
+            headers=self.headers,
+            request_payload=request_body,
+            response_payload=stream_resp_payload,
+            response_truncated_hint=stream_truncated[0],
+        )
+
+        if not disconnected[0] and ok:
+            if text_block_idx[0] is not None:
+                _write_anthropic_sse(
+                    "content_block_stop",
+                    {"type": "content_block_stop", "index": text_block_idx[0]},
+                )
+                text_block_idx[0] = None
+            for tc_idx in sorted(open_tool_blocks.keys()):
+                _write_anthropic_sse(
+                    "content_block_stop",
+                    {"type": "content_block_stop", "index": open_tool_blocks[tc_idx]},
+                )
+            open_tool_blocks.clear()
+            _write_anthropic_sse(
+                "message_delta",
+                {
+                    "type": "message_delta",
+                    "delta": {
+                        "stop_reason": stop_reason,
+                        "stop_sequence": None,
+                    },
+                    "usage": {"output_tokens": final_output_tokens},
+                },
+            )
+            _write_anthropic_sse("message_stop", {"type": "message_stop"})
 
 
 class OpenAILocalServer:

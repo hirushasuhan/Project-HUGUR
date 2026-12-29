@@ -24,6 +24,7 @@ class TestChatFindBar(unittest.TestCase):
         self.assertIn('role="search"', index_html)
         self.assertIn('id="chat-find-input"', index_html)
         self.assertIn('id="chat-find-count"', index_html)
+        self.assertIn('id="chat-find-context"', index_html)
         self.assertIn('id="btn-chat-find-prev"', index_html)
         self.assertIn('id="btn-chat-find-next"', index_html)
         self.assertIn('id="btn-chat-find-close"', index_html)
@@ -37,6 +38,7 @@ class TestChatFindBar(unittest.TestCase):
 
         # CSS invariants: design tokens, floating z-index, and WCAG target size
         self.assertIn(".chat-find-bar {", style_css)
+        self.assertIn(".chat-find-context {", style_css)
         self.assertIn("z-index: var(--z-floating);", style_css)
         self.assertIn("mark.chat-find-match {", style_css)
         self.assertIn("mark.chat-find-match.is-active {", style_css)

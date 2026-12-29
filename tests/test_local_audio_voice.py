@@ -591,8 +591,8 @@ class TestLocalAudioVoice(unittest.TestCase):
             for bin_name in ("whisper-cli", "whisper-cpp"):
                 recorded_cmds: list[list[str]] = []
 
-                def _fake_run(cmd, **kwargs):
-                    recorded_cmds.append(list(cmd))
+                def _fake_run(cmd, _recorded=recorded_cmds, **kwargs):
+                    _recorded.append(list(cmd))
                     return subprocess.CompletedProcess(
                         cmd, 0, stdout="  hello from whisper cpp  \n", stderr=""
                     )

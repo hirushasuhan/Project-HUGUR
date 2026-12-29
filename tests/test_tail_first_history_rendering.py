@@ -259,7 +259,12 @@ class MiniEl {
     return null;
   }
   querySelectorAll(sel) {
-    if (sel === ".msg-body") {
+    if (
+      sel === ".msg-body" ||
+      String(sel)
+        .split(",")
+        .some((part) => part.trim() === ".msg-body")
+    ) {
       return this.children.map((c) => c._bodyEl).filter(Boolean);
     }
     if (sel === '.msg-md-async-slot[data-md-pending="true"]') {
@@ -521,10 +526,15 @@ function createHarness(opts = {}) {
 
   const streamingSlice = extractSlice(APP_SRC, "let _streamingMarkdownClient = null;", "function resetStreamingContainerState(");
   const historySlice = extractSlice(APP_SRC, "function renderAssistantSessionRecord(", "async function switchChatSession(");
+  const surfaceSelectorDecl = extractSlice(APP_SRC, "const CHAT_CONTENT_SURFACE_SELECTOR =", "const CHAT_FIND_MAX_MATCHES =");
+  const surfaceContainersFn = extractFunction(APP_SRC, "getChatContentSurfaceContainers");
   const updateFn = extractFunction(APP_SRC, "updateAssistantMessage");
   const findHighlightFn = extractFunction(APP_SRC, "highlightChatFindBody");
   const findFn = extractFunction(APP_SRC, "applyChatFindHighlights");
-  vm.runInContext([streamingSlice, historySlice, updateFn, findHighlightFn, findFn].join("\n\n"), sandbox);
+  vm.runInContext(
+    [streamingSlice, historySlice, surfaceSelectorDecl, surfaceContainersFn, updateFn, findHighlightFn, findFn].join("\n\n"),
+    sandbox
+  );
 
   return {
     sandbox,

@@ -185,13 +185,10 @@ def verify_live_webapp(
                         _abort_route(route, req_msg)
                         return
                     req_origin = _resolve_loopback_origin(req_url)
-                    if (
-                        route.request.is_navigation_request()
-                        and req_origin != target_origin
-                    ):
+                    if req_origin != target_origin:
                         _abort_route(
                             route,
-                            "Navigation across loopback origin or port boundaries is blocked.",
+                            "Requests across loopback origin or port boundaries are blocked.",
                         )
                         return
                     current_url = req_url
@@ -218,7 +215,7 @@ def verify_live_webapp(
                             if not ok_redir:
                                 _abort_route(route, f"Redirect blocked: {redir_msg}")
                                 return
-                            if _resolve_loopback_origin(resolved) != req_origin:
+                            if _resolve_loopback_origin(resolved) != target_origin:
                                 _abort_route(
                                     route,
                                     "Redirect blocked: cross-origin or cross-port loopback redirect is not permitted.",

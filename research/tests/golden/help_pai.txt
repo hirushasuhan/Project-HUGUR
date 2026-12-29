@@ -1,4 +1,4 @@
-usage: hugur [-h]
+usage: hugur [-h] [-V]
              {doctor,clear-shadow,calibrate,models,route,code,analyze,docs,forecast,chat,generate}
              ...
 
@@ -28,3 +28,4 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
+  -V, --version         show program's version number and exit

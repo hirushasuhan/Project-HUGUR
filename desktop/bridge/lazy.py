@@ -407,6 +407,7 @@ resolve_local_virtual_model = _LazySymbolProxy(
     _cloud_ai_mod, "resolve_local_virtual_model"
 )
 run_model_fusion = _LazySymbolProxy(_cloud_ai_mod, "run_model_fusion")
+_sanitize_response_format = _LazySymbolProxy(_cloud_ai_mod, "sanitize_response_format")
 set_active_cloud_model = _LazySymbolProxy(_cloud_ai_mod, "set_active_cloud_model")
 set_custom_endpoint = _LazySymbolProxy(_cloud_ai_mod, "set_custom_endpoint")
 set_provider_key = _LazySymbolProxy(_cloud_ai_mod, "set_provider_key")

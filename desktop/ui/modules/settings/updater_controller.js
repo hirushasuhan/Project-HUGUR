@@ -1712,7 +1712,11 @@ export function setupMessageSelectionPopover() {
   function isEditableOrExcludedNode(node) {
     const el = node && node.nodeType === 1 ? node : node?.parentElement;
     if (!el || typeof el.closest !== "function") return true;
-    if (el.closest("input, textarea, [contenteditable='true'], .msg-footer-actions, .code-copy-btn, .btn-copy-code, button, #msg-selection-popover")) {
+    if (
+      el.closest(
+        "input, textarea, [contenteditable='true'], .msg-header, .msg-footer-actions, .code-copy-btn, .btn-copy-code, .compare-col-header, .compare-col-actions, .compare-toolbar, .compare-footer-bar, .compare-council-header, summary, button, #msg-selection-popover"
+      )
+    ) {
       return true;
     }
     return false;
@@ -1737,8 +1741,26 @@ export function setupMessageSelectionPopover() {
       hidePopover();
       return;
     }
-    const msgBody = commonEl.closest(".message .msg-body");
-    if (!msgBody || isEditableOrExcludedNode(range.startContainer) || isEditableOrExcludedNode(range.endContainer)) {
+    const surface = commonEl.closest(CHAT_CONTENT_SURFACE_SELECTOR);
+    const startEl = range.startContainer.nodeType === 1
+      ? range.startContainer
+      : range.startContainer.parentElement;
+    const endEl = range.endContainer.nodeType === 1
+      ? range.endContainer
+      : range.endContainer.parentElement;
+    const startCol = startEl && typeof startEl.closest === "function"
+      ? startEl.closest(".compare-column")
+      : null;
+    const endCol = endEl && typeof endEl.closest === "function"
+      ? endEl.closest(".compare-column")
+      : null;
+    if (
+      !surface ||
+      !surface.closest(".message") ||
+      startCol !== endCol ||
+      isEditableOrExcludedNode(range.startContainer) ||
+      isEditableOrExcludedNode(range.endContainer)
+    ) {
       hidePopover();
       return;
     }

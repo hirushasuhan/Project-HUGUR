@@ -22,6 +22,7 @@ const vm = require("node:vm");
 const REPO_ROOT = path.resolve(__dirname, "..");
 const UI_DIR = path.join(REPO_ROOT, "desktop", "ui");
 const APP_JS_SRC = readAllUiModulesSource();
+const SSE_STREAM_SRC = fs.readFileSync(path.join(UI_DIR, "sse_stream.js"), "utf8");
 const MARKDOWN_CORE_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8");
 const WORKER_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_worker.js"), "utf8");
 const HLJS_SRC = fs.readFileSync(path.join(UI_DIR, "assets", "vendor", "hljs.min.js"), "utf8");
@@ -41,6 +42,7 @@ class MockNode {
     this.className = "";
     this.id = "";
     this.attributes = new Map();
+    this.dataset = {};
     this.children = [];
     this.parentNode = null;
     this.style = {};
@@ -370,6 +372,7 @@ function createTestHarness({ workerMode = "sync", deferWorker = false } = {}) {
   sandbox.self = sandbox;
 
   vm.createContext(sandbox);
+  vm.runInContext(SSE_STREAM_SRC, sandbox);
   vm.runInContext(HLJS_SRC, sandbox);
   vm.runInContext(KATEX_SRC, sandbox);
   vm.runInContext(MARKDOWN_CORE_SRC, sandbox);
@@ -398,6 +401,7 @@ function createTestHarness({ workerMode = "sync", deferWorker = false } = {}) {
     "const _streamThinkStates = new WeakMap();",
     "let _streamingMarkdownClient = null;",
     extractFunctionSource(APP_JS_SRC, "escapeHtml"),
+    extractFunctionSource(APP_JS_SRC, "buildChatSubmitPayload"),
     extractFunctionSource(APP_JS_SRC, "_getStreamingMarkdownClient"),
     extractFunctionSource(APP_JS_SRC, "_invalidateStreamingMarkdownJob"),
     extractFunctionSource(APP_JS_SRC, "_cancelStreamingMarkdownJob"),
@@ -529,6 +533,15 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
 
   // Build 40 token events per column, delivered in bursts before a single rAF flush
   const sseChunksPerCol = [];
+  let releaseStreams;
+  const holdOpen = new Promise((resolve) => {
+    releaseStreams = resolve;
+  });
+  let flushedStreams = 0;
+  let allFlushed;
+  const allFlushedPromise = new Promise((resolve) => {
+    allFlushed = resolve;
+  });
   for (let i = 0; i < 4; i++) {
     const burst = [];
     for (let t = 0; t < 40; t++) {
@@ -543,8 +556,11 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
         return burst.slice(20).join("");
       },
       async () => {
-        // Flush second frame after remaining 20 tokens
+        // Flush second frame after remaining 20 tokens, then stay running until assertions complete
         h.flushTimersAndRaf(60);
+        flushedStreams += 1;
+        if (flushedStreams === 4) allFlushed();
+        await holdOpen;
         return null;
       },
     ]);
@@ -553,23 +569,23 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
   let fetchIdx = 0;
   sandbox._customFetch = async () => makeSseStream(sseChunksPerCol[fetchIdx++]);
 
-  await Promise.all(
-    models.map((m, i) => {
-      const taskId = `task-${i}`;
-      sandbox.activeChatJobs.set(taskId, {
-        taskId,
-        isCompareChild: true,
-        compareCardId: cardEl.id,
-        compareColIndex: i,
-        compareModel: m,
-        targetSessionId: "session-compare-1",
-        abortController: new AbortController(),
-        streamText: "",
-        streamOffset: 0,
-      });
-      return sandbox.streamCompareColumnJob(taskId, cardEl, i);
-    })
-  );
+  const streamPromises = models.map((m, i) => {
+    const taskId = `task-${i}`;
+    sandbox.activeChatJobs.set(taskId, {
+      taskId,
+      isCompareChild: true,
+      compareCardId: cardEl.id,
+      compareColIndex: i,
+      compareModel: m,
+      targetSessionId: "session-compare-1",
+      abortController: new AbortController(),
+      streamText: "",
+      streamOffset: 0,
+    });
+    return sandbox.streamCompareColumnJob(taskId, cardEl, i);
+  });
+
+  await allFlushedPromise;
 
   // 160 tokens total across 4 columns, but only 2 batched frames per column -> dramatically fewer parses
   assert.ok(
@@ -589,6 +605,9 @@ async function testBatchedRafAndNoActionTeardownAcross4Columns() {
   sandbox._applyCompareColumnUiState(cardEl, 0);
   assert.equal(colDoms[0].actionsEl._innerHtmlWrites, 0, "Direct running _applyCompareColumnUiState rebuilt actions");
   assert.equal(h.getFooterUpdateCalls(), 0, "Direct running _applyCompareColumnUiState called footer update");
+
+  releaseStreams();
+  await Promise.all(streamPromises);
 
   console.log("PASS: testBatchedRafAndNoActionTeardownAcross4Columns");
 }
@@ -800,9 +819,18 @@ async function testStopAndRetryCancelTimersAndBlockStaleWorkerCallbacks() {
   await sandbox.selectCompareWinner(selCard, "turn-2");
   assert.equal(selCard._compareState.columns[1]._dom.colEl.classList.contains("is-selected"), true);
   assert.equal(selCard._compareState.columns[0]._dom.colEl.classList.contains("is-selected"), false);
-  assert.ok(
-    selCard._compareState.columns[1]._dom.actionsEl._innerHtmlWrites >= 1,
-    "selectCompareWinner must rebuild column actions when selectedTurnId changes"
+  const col1ContBtn = selCard._compareState.columns[1]._dom.actionsEl.querySelector(".compare-btn-continue");
+  const col0ContBtn = selCard._compareState.columns[0]._dom.actionsEl.querySelector(".compare-btn-continue");
+  assert.ok(col1ContBtn, "Column 1 must have a Continue button");
+  assert.ok(col0ContBtn, "Column 0 must have a Continue button");
+  assert.equal(col1ContBtn.classList.contains("is-selected"), true);
+  assert.equal(col1ContBtn.getAttribute("aria-pressed"), "true");
+  assert.equal(col0ContBtn.classList.contains("is-selected"), false);
+  assert.equal(col0ContBtn.getAttribute("aria-pressed"), "false");
+  assert.equal(
+    selCard._compareState.columns[1]._dom.actionsEl._innerHtmlWrites,
+    0,
+    "selectCompareWinner must update settled column actions in place without innerHTML teardown"
   );
 
   console.log("PASS: testStopAndRetryCancelTimersAndBlockStaleWorkerCallbacks");

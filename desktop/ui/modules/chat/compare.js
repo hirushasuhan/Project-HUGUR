@@ -974,9 +974,13 @@ export function createCompareTurnCardElement({
       pEl.classList.toggle("is-active", isActivePill);
       pEl.setAttribute("aria-pressed", isActivePill ? "true" : "false");
     });
-    viewToggleBtn.textContent = state.isTabView ? "Columns view" : "Tab view";
+    const nextToggleLabel = state.isTabView ? "Columns view" : "Tab view";
+    if (viewToggleBtn.textContent !== nextToggleLabel) {
+      viewToggleBtn.textContent = nextToggleLabel;
+    }
     viewToggleBtn.setAttribute("aria-pressed", state.isTabView ? "true" : "false");
   };
+  state._syncTabViewUi = syncTabViewUi;
 
   const safeCardId = String(cardId || compareGroupId || `compare-card-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, "-");
 
@@ -1392,6 +1396,7 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     await consumeSseStream(res.body, {
       signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined,
       shouldContinue: () => !scheduler.isFinished(),
+      flushTailOnEof: true,
       onEvent: (evName, data) => {
         handleEvent(evName, data);
         if (scheduler.isFinished()) return false;

@@ -189,12 +189,18 @@ class TestOllamaPreinferenceLatency(unittest.TestCase):
                     sleep_calls: list[float] = []
                     sleep_lock = threading.Lock()
 
-                    def _isolated_sleep(seconds: float) -> None:
-                        if threading.get_ident() in preexisting_tids:
-                            real_sleep(seconds)
+                    def _isolated_sleep(
+                        seconds: float,
+                        _preexisting_tids=preexisting_tids,
+                        _real_sleep=real_sleep,
+                        _sleep_lock=sleep_lock,
+                        _sleep_calls=sleep_calls,
+                    ) -> None:
+                        if threading.get_ident() in _preexisting_tids:
+                            _real_sleep(seconds)
                             return
-                        with sleep_lock:
-                            sleep_calls.append(seconds)
+                        with _sleep_lock:
+                            _sleep_calls.append(seconds)
 
                     with (
                         patch.dict(os.environ, {"HUGUR_KV_PHYSICS_ADMISSION": "1"}),
