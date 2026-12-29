@@ -450,7 +450,9 @@ class TestMCPApprovalAndInspectorFrontendContracts(unittest.TestCase):
     """Static UI contract checks for inline approval card and Inspector per-tool switches."""
 
     def test_app_js_inline_approval_card_and_inspector_toggles(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        from _desktop_sources import read_desktop_ui_js
+
+        app_js = read_desktop_ui_js(REPO_ROOT)
 
         # Inline approval card has collapsible JSON args + 3 buttons, no showPaiConfirm modal
         self.assertIn("MCP Tool Approval Required", app_js)
