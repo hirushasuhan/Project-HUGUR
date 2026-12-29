@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,15 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+
+### T185 — Per-chat `context_overflow_policy` parameter tampering, silent constraint truncation & inline banner injection (B1 / B5)
+- **Spoofing:** Prevents silent context truncation from appearing as a complete prompt evaluation by surfacing `overflow_policy`, `compacted_turns`, `dropped_turns`, `context_length_exceeded`, and `stages_applied` on `ContextTelemetry` and returning `finish_reason: "context_length_reached"` when `stop_at_limit` halts inference.
+- **Tampering:** `_sanitize_context_overflow_policy` and `_parse_inference_params` (`desktop/bridge_server.py`), `normalize_overflow_policy` (`research/context_engine.py`), `_normalize_overflow_policy` (`research/model_resource_manager.py`), and `normalizeContextOverflowPolicy` (`desktop/ui/app.js`) enforce a strict 3-value allowlist (`truncate_middle`, `rolling_window`, `stop_at_limit`), falling back to `truncate_middle` for unknown or non-string values. The inline `#composer-overflow-banner` renders telemetry messages strictly via `textContent` (no `innerHTML`).
+- **Repudiation:** Bridge logs record `[ContextOverflow]` halts with estimated token counts and `num_ctx`, and responses include full `context_telemetry` and `finish_reason: "context_length_reached"` for auditability.
+- **Information disclosure:** No new external network egress or sensitive telemetry fields are added; `context_overflow_policy` is persisted only alongside existing per-session `inferenceParams` in local storage.
+- **Denial of service:** Under `stop_at_limit`, `_execute_chat_pipeline_sync_impl` short-circuits before invoking local Ollama, llama-server, Deep Think, or cloud backends whenever `context_length_exceeded` is true, avoiding wasted inference compute on oversized prompts.
+- **Elevation of privilege:** No new HTTP routes, Tauri commands, or CSP relaxations are introduced; existing `X-PAI-Token` authentication (`B1`) and `num_ctx` resource clamping remain enforced.
+Residual: authenticated local callers holding `X-PAI-Token` can still select `truncate_middle` or `rolling_window` on large histories within existing `num_ctx` and runtime admission bounds (`B1`/`B5`). Verified by `tests/test_context_overflow_policy.py`.
 
 ## 4. Feature-Change Sync Protocol
 
