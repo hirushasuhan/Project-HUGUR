@@ -136,6 +136,7 @@ jobs:
           cache-dependency-path: |
             desktop/openui_bundle/package-lock.json
             desktop/rich_bundle/package-lock.json
+            tools/eslint/package-lock.json
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -188,15 +189,24 @@ jobs:
             exit 1
           fi
 
+      - name: Install Locked ESLint Dependencies
+        run: npm ci --prefix tools/eslint
+
+      - name: Run Desktop UI ESLint Gate
+        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui
+
+      - name: Run UI ESLint Gate Unit Tests
+        run: python -m unittest tools/test_ui_eslint_gate.py -v
+
       - name: Validate Tauri Config, Capabilities Schema, and IPC Parity
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
-      - name: Run Root JavaScript Test Suites (Zero Skips)
+      - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
-          python tools/ci_gate_runner.py root-js-suite
+          python tools/ci_gate_runner.py js-suite
 
       - name: Install Playwright Chromium for Desktop UI Browser Tests
         run: |

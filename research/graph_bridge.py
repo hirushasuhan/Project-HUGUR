@@ -2474,10 +2474,12 @@ class WorkspaceGraphBridge:
             t.start()
 
     def _compact_snapshots_safe(self) -> None:
+        current = threading.current_thread()
         while True:
             with self._lock:
                 if self._persist_target_gen <= 0:
-                    self._compact_thread = None
+                    if self._compact_thread is current:
+                        self._compact_thread = None
                     return
                 gen = self._persist_gen
                 target_gen = self._persist_target_gen
@@ -2500,13 +2502,15 @@ class WorkspaceGraphBridge:
                 with self._lock:
                     if self._persist_target_gen <= target_gen:
                         self._persist_target_gen = 0
-                        self._compact_thread = None
+                        if self._compact_thread is current:
+                            self._compact_thread = None
                         return
                 continue
             with self._lock:
                 if self._persist_target_gen <= gen:
                     self._persist_target_gen = 0
-                    self._compact_thread = None
+                    if self._compact_thread is current:
+                        self._compact_thread = None
                     return
 
     def flush_compaction(self, timeout: float = 5.0) -> None:

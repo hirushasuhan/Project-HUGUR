@@ -3205,12 +3205,12 @@ function switchTab(tab) {
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
     loadTeamRoster();
-    if (typeof populateCoworkRunComposerSelectors === "function") {
-      populateCoworkRunComposerSelectors();
+    if (typeof window.populateCoworkRunComposerSelectors === "function") {
+      window.populateCoworkRunComposerSelectors();
     }
-    if (requestedSupervisorMode && typeof setCoworkRunMode === "function") {
+    if (requestedSupervisorMode && typeof window.setCoworkRunMode === "function") {
       window.switchCoworkSubnav?.("sessions");
-      setCoworkRunMode("supervisor");
+      window.setCoworkRunMode("supervisor");
     }
     if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
       flushVirtualOfficeRender({ forceWires: true });
@@ -3694,22 +3694,29 @@ function abortPendingFollowupRequest() {
   }
 }
 
+let isChatInputComposing = false;
+
 function syncComposerFollowupGhost() {
   const ghostEl = document.getElementById("chat-followup-ghost");
   const ghostTextEl = document.getElementById("chat-followup-ghost-text");
+  const ghostHintEl = document.getElementById("chat-followup-ghost-hint");
   if (!ghostEl || !ghostTextEl || !chatInput) return;
 
+  const GHOST_HINT_ID = "chat-followup-ghost-hint";
   const prefs = getFollowUpPrefs();
   const slashOpen = Boolean(slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden"));
   const mentionOpen = Boolean(mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden"));
+  const contextOpen = Boolean(contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden"));
   const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
   const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
   const canShow = Boolean(
     prefs.autoGenerate &&
     activeFollowupGhostText &&
     chatInput.value === "" &&
+    !isChatInputComposing &&
     !slashOpen &&
     !mentionOpen &&
+    !contextOpen &&
     !isRecording &&
     !isGenerating
   );
@@ -3718,10 +3725,31 @@ function syncComposerFollowupGhost() {
     ghostTextEl.textContent = activeFollowupGhostText;
     ghostEl.classList.remove("hidden");
     chatInput.classList.add("has-followup-ghost");
+    if (ghostHintEl) {
+      ghostHintEl.textContent = `Suggested follow-up: ${activeFollowupGhostText}. Press Right Arrow to insert or Escape to dismiss.`;
+      const describedByTokens = String(chatInput.getAttribute("aria-describedby") || "")
+        .split(/\s+/)
+        .filter(Boolean);
+      if (!describedByTokens.includes(GHOST_HINT_ID)) {
+        describedByTokens.push(GHOST_HINT_ID);
+        chatInput.setAttribute("aria-describedby", describedByTokens.join(" "));
+      }
+    }
   } else {
     ghostTextEl.textContent = "";
     ghostEl.classList.add("hidden");
     chatInput.classList.remove("has-followup-ghost");
+    if (ghostHintEl) {
+      ghostHintEl.textContent = "";
+    }
+    const remainingTokens = String(chatInput.getAttribute("aria-describedby") || "")
+      .split(/\s+/)
+      .filter((token) => token && token !== GHOST_HINT_ID);
+    if (remainingTokens.length > 0) {
+      chatInput.setAttribute("aria-describedby", remainingTokens.join(" "));
+    } else {
+      chatInput.removeAttribute("aria-describedby");
+    }
   }
 }
 
@@ -9350,7 +9378,7 @@ async function renderPresetAgencyPickerList(query = "") {
   const listEl = document.getElementById("preset-agency-picker-list");
   if (!listEl) return;
   let items = [];
-  if (typeof getFilteredAgencyAgents === "function" && typeof agencyCatalogCache !== "undefined" && Array.isArray(agencyCatalogCache) && agencyCatalogCache.length > 0) {
+  if (typeof getFilteredAgencyAgents === "function" && Array.isArray(agencyCatalog) && agencyCatalog.length > 0) {
     items = getFilteredAgencyAgents(query, "all", 25);
   } else {
     try {
@@ -11581,6 +11609,35 @@ function handleSidebarSearchBackfillUpdate() {
   }
 }
 
+function setChatHistoryCollapsed(collapsed, options = {}) {
+  if (!chatHistorySidebar) return;
+  const { persist = false, restoreFocus = true } = options;
+  const shouldCollapse = Boolean(collapsed);
+  const focusWasInsideSidebar =
+    shouldCollapse && chatHistorySidebar.contains(document.activeElement);
+
+  chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
+  chatHistorySidebar.inert = shouldCollapse;
+  chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
+
+  if (btnToggleChatHistory) {
+    btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
+  }
+
+  if (persist) {
+    localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
+  }
+
+  if (
+    focusWasInsideSidebar &&
+    restoreFocus &&
+    btnToggleChatHistory &&
+    typeof btnToggleChatHistory.focus === "function"
+  ) {
+    btnToggleChatHistory.focus();
+  }
+}
+
 function initChatHistory() {
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
@@ -11608,39 +11665,9 @@ function initChatHistory() {
     });
   }
 
-  function setChatHistoryCollapsed(collapsed, options = {}) {
-    if (!chatHistorySidebar) return;
-    const { persist = false, restoreFocus = true } = options;
-    const shouldCollapse = Boolean(collapsed);
-    const focusWasInsideSidebar =
-      shouldCollapse && chatHistorySidebar.contains(document.activeElement);
-
-    chatHistorySidebar.classList.toggle("collapsed", shouldCollapse);
-    chatHistorySidebar.inert = shouldCollapse;
-    chatHistorySidebar.setAttribute("aria-hidden", shouldCollapse ? "true" : "false");
-
-    if (btnToggleChatHistory) {
-      btnToggleChatHistory.setAttribute("aria-expanded", shouldCollapse ? "false" : "true");
-    }
-
-    if (persist) {
-      localStorage.setItem("pai_history_collapsed", String(shouldCollapse));
-    }
-
-    if (
-      focusWasInsideSidebar &&
-      restoreFocus &&
-      btnToggleChatHistory &&
-      typeof btnToggleChatHistory.focus === "function"
-    ) {
-      btnToggleChatHistory.focus();
-    }
-  }
-
   if (typeof window !== "undefined") {
     window.setChatHistoryCollapsed = setChatHistoryCollapsed;
   }
-
   const shouldAutoCollapseNarrow = window.innerWidth <= 900;
   const initialCollapsed =
     localStorage.getItem("pai_history_collapsed") === "true" || shouldAutoCollapseNarrow;
@@ -22794,6 +22821,7 @@ function _resetDictationUi() {
   const meterEl = document.getElementById("recording-level-meter");
 
   if (form) form.classList.remove("is-recording");
+  syncComposerFollowupGhost();
   if (recBar) recBar.classList.add("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
   if (btnConfirm) {
@@ -23239,6 +23267,7 @@ async function startLocalDictation() {
   const btnConfirm = document.getElementById("btn-recording-confirm");
   const btnCancel = document.getElementById("btn-recording-cancel");
   if (form) form.classList.add("is-recording");
+  syncComposerFollowupGhost();
   if (recBar) recBar.classList.remove("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
   if (btnSendEl) btnSendEl.disabled = true;
@@ -23618,7 +23647,7 @@ function setupChat() {
       chatInput.value = "";
       switchTab("cowork");
       window.switchCoworkSubnav?.("sessions");
-      if (typeof setCoworkRunMode === "function") setCoworkRunMode("team");
+      if (typeof window.setCoworkRunMode === "function") window.setCoworkRunMode("team");
       setTimeout(() => teamTaskInput?.focus(), 60);
       return;
     }
@@ -23852,30 +23881,54 @@ function setupChat() {
     await dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam);
   });
 
+  chatInput.addEventListener("compositionstart", () => {
+    isChatInputComposing = true;
+    syncComposerFollowupGhost();
+  });
+  chatInput.addEventListener("compositionend", () => {
+    isChatInputComposing = false;
+    syncComposerFollowupGhost();
+  });
+
   chatInput.addEventListener("keydown", (e) => {
     const slashOpen = slashCommandsPopup && !slashCommandsPopup.classList.contains("hidden");
     const mentionOpen = mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden");
     const contextOpen = contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden");
     if (slashOpen || mentionOpen || contextOpen) return;
-    if (
-      e.key === "Tab" &&
+    const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
+    const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+    const canActOnFollowupGhost = Boolean(
       !e.shiftKey &&
       !e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
+      !e.isComposing &&
+      !isChatInputComposing &&
       chatInput.value === "" &&
       activeFollowupGhostText &&
       getFollowUpPrefs().autoGenerate &&
-      !(typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId))
-    ) {
+      !isRecording &&
+      !isGenerating
+    );
+    if (e.key === "ArrowRight" && canActOnFollowupGhost) {
       e.preventDefault();
-      chatInput.value = activeFollowupGhostText;
+      const acceptedGhostText = activeFollowupGhostText;
+      clearFollowupGhostText();
+      chatInput.value = acceptedGhostText;
       resizeChatInput();
       setChatDraft(activeSessionId, chatInput.value);
       chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-      syncComposerFollowupGhost();
       if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
         window.HugurA11y.announceStatus("Follow-up suggestion inserted into composer.");
+      }
+      return;
+    }
+    if (e.key === "Escape" && canActOnFollowupGhost) {
+      e.preventDefault();
+      e.stopPropagation();
+      clearFollowupGhostText();
+      if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus("Follow-up suggestion dismissed.");
       }
       return;
     }
@@ -28442,7 +28495,7 @@ function updateAssistantTeamMessage(id, data, userPrompt = "", options = {}) {
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "")) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""))) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -30613,8 +30666,8 @@ function updateActiveProjectUI() {
       teamTargetProjNote.textContent = "Target: Active project directory";
     }
   }
-  if (typeof populateCoworkRunComposerSelectors === "function") {
-    populateCoworkRunComposerSelectors();
+  if (typeof window.populateCoworkRunComposerSelectors === "function") {
+    window.populateCoworkRunComposerSelectors();
   }
 }
 
@@ -30919,7 +30972,7 @@ function renderFileTree(files, basePath) {
   fileTreeContainer.innerHTML = "";
   const fragment = document.createDocumentFragment();
   const isDirtyOpen = typeof hasUnsavedProjectEditorChanges === "function" ? hasUnsavedProjectEditorChanges() : false;
-  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof currentOpenFile !== "undefined" ? currentOpenFile : "");
+  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""));
   const openEditorProj = typeof projectEditorState !== "undefined" ? projectEditorState.projectPath : "";
 
   files.forEach((f) => {
@@ -30985,8 +31038,10 @@ async function openProjectFile(basePath, filename, itemElem, options = {}) {
     editorState.isLoading = true;
     editorState.isSaving = false;
     editorState.loadError = "";
-  } else if (typeof currentOpenFile !== "undefined") {
-    currentOpenFile = relFile;
+  } else if (typeof globalThis.currentOpenFile !== "undefined") {
+    globalThis.currentOpenFile = relFile;
+  } else if (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined") {
+    window.currentOpenFile = relFile;
   }
 
   if (codeEditorTextarea) {
@@ -31230,8 +31285,8 @@ function setupTeam() {
       const willOpen = advancedPanel.classList.contains("hidden");
       advancedPanel.classList.toggle("hidden", !willOpen);
       advancedToggle.setAttribute("aria-expanded", String(willOpen));
-      if (willOpen && typeof populateCoworkRunComposerSelectors === "function") {
-        populateCoworkRunComposerSelectors();
+      if (willOpen && typeof window.populateCoworkRunComposerSelectors === "function") {
+        window.populateCoworkRunComposerSelectors();
       }
     });
   }
@@ -37926,7 +37981,8 @@ function setupModels() {
       btnChangePath.disabled = true;
       btnChangePath.textContent = "Browsing...";
       try {
-        const initPath = currentInstallTargetPath || (modelStoragePathValue ? modelStoragePathValue.textContent.trim() : "");
+        const modelStoragePathEl = document.getElementById("model-storage-path-display");
+        const initPath = currentInstallTargetPath || (modelStoragePathEl ? modelStoragePathEl.textContent.trim() : "");
         const picked = await openNativeFolderDialog("Select Custom Model Storage Directory", initPath);
         if (picked && picked.path) {
           try {
@@ -48415,7 +48471,7 @@ function regeneratePrompt(promptOrTarget, targetOpts = {}) {
   const historyCutoff = userIdx >= 0 ? userIdx : (targetIdx >= 0 ? targetIdx : messages.length);
   const effectiveHistory = buildCleanHistoryFromMessages(messages, historyCutoff);
   const attachments = (userRecord && Array.isArray(userRecord.attachments)) ? userRecord.attachments : [];
-  const isTeam = typeof opts.isTeam === "boolean" ? opts.isTeam : !!(targetRecord && targetRecord.is_team) || !!(toggleTeamMode && toggleTeamMode.checked);
+  const isTeam = typeof opts.isTeam === "boolean" ? opts.isTeam : !!(targetRecord && targetRecord.is_team) || !!(typeof toggleAgTeamMode !== "undefined" && toggleAgTeamMode && toggleAgTeamMode.checked);
 
   // Locate or reuse existing assistant bubble DOM element
   let botMsgId = opts.botMsgId || "";
@@ -48589,7 +48645,11 @@ function setupMessageSelectionPopover() {
   function isEditableOrExcludedNode(node) {
     const el = node && node.nodeType === 1 ? node : node?.parentElement;
     if (!el || typeof el.closest !== "function") return true;
-    if (el.closest("input, textarea, [contenteditable='true'], .msg-footer-actions, .code-copy-btn, .btn-copy-code, button, #msg-selection-popover")) {
+    if (
+      el.closest(
+        "input, textarea, [contenteditable='true'], .msg-header, .msg-footer-actions, .code-copy-btn, .btn-copy-code, .compare-col-header, .compare-col-actions, .compare-toolbar, .compare-footer-bar, .compare-council-header, summary, button, #msg-selection-popover"
+      )
+    ) {
       return true;
     }
     return false;
@@ -48614,8 +48674,26 @@ function setupMessageSelectionPopover() {
       hidePopover();
       return;
     }
-    const msgBody = commonEl.closest(".message .msg-body");
-    if (!msgBody || isEditableOrExcludedNode(range.startContainer) || isEditableOrExcludedNode(range.endContainer)) {
+    const surface = commonEl.closest(CHAT_CONTENT_SURFACE_SELECTOR);
+    const startEl = range.startContainer.nodeType === 1
+      ? range.startContainer
+      : range.startContainer.parentElement;
+    const endEl = range.endContainer.nodeType === 1
+      ? range.endContainer
+      : range.endContainer.parentElement;
+    const startCol = startEl && typeof startEl.closest === "function"
+      ? startEl.closest(".compare-column")
+      : null;
+    const endCol = endEl && typeof endEl.closest === "function"
+      ? endEl.closest(".compare-column")
+      : null;
+    if (
+      !surface ||
+      !surface.closest(".message") ||
+      startCol !== endCol ||
+      isEditableOrExcludedNode(range.startContainer) ||
+      isEditableOrExcludedNode(range.endContainer)
+    ) {
       hidePopover();
       return;
     }
@@ -51809,8 +51887,16 @@ async function executeMemoryOptimization({ stopAllEngines = true } = {}) {
   if (!res.ok || !data || !data.success) {
     throw new Error((data && data.error) || "Memory optimization failed");
   }
-  hwFitCache.memoryStatus = data;
-  renderMemoryOptimizerModalState(data);
+  _latestMemoryStatus = data;
+  if (typeof hwFitCache !== "undefined") {
+    hwFitCache.memoryStatus = data;
+  }
+  if (typeof updateUnifiedHeaderTrigger === "function") {
+    updateUnifiedHeaderTrigger();
+  }
+  if (typeof renderUnifiedMemoryPane === "function") {
+    renderUnifiedMemoryPane(data);
+  }
   await refreshMemoryOptimizerPill(false);
   await refreshHardwareFitCache({ force: true });
   showToast(
@@ -51821,6 +51907,32 @@ async function executeMemoryOptimization({ stopAllEngines = true } = {}) {
     "Memory Optimized"
   );
   return data;
+}
+
+function openMemoryOptimizerModal(options = {}) {
+  const triggerBtn = options && options.triggerBtn ? options.triggerBtn : null;
+  const idleLabel = (options && options.idleLabel) || (triggerBtn ? triggerBtn.textContent.trim() : "Optimize RAM / VRAM");
+  const refreshSettings = Boolean(options && options.refreshSettings);
+  return runSharedMemoryOptimization({
+    triggerBtn,
+    idleLabel,
+    busyLabel: "Optimizing RAM & VRAM...",
+    refreshSettings,
+  });
+}
+
+function closeMemoryOptimizerModal() {
+  const legacyModal = document.getElementById("memory-optimizer-modal");
+  if (legacyModal) {
+    legacyModal.classList.add("hidden");
+    legacyModal.setAttribute("aria-hidden", "true");
+  }
+  if (typeof closeCustomModelMenu === "function") {
+    const menu = document.getElementById("custom-model-menu");
+    if (menu && !menu.classList.contains("hidden")) {
+      closeCustomModelMenu({ restoreFocus: false });
+    }
+  }
 }
 
 function setupMemoryOptimizer() {
@@ -51845,31 +51957,38 @@ function setupMemoryOptimizer() {
   if (pill && !pill._boundMemOpt) {
     pill._boundMemOpt = true;
     pill.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({ triggerBtn: pill });
     });
   }
   if (btnModelsOpt && !btnModelsOpt._boundMemOpt) {
     btnModelsOpt._boundMemOpt = true;
     btnModelsOpt.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({
+        triggerBtn: btnModelsOpt,
+        idleLabel: btnModelsOpt.textContent.trim() || "Optimize RAM / VRAM",
+      });
     });
   }
   if (btnSettingsOpt && !btnSettingsOpt._boundMemOpt) {
     btnSettingsOpt._boundMemOpt = true;
     btnSettingsOpt.addEventListener("click", () => {
-      if (typeof openMemoryOptimizerModal === "function") openMemoryOptimizerModal();
+      openMemoryOptimizerModal({
+        triggerBtn: btnSettingsOpt,
+        idleLabel: "Optimize RAM / VRAM",
+        refreshSettings: true,
+      });
     });
   }
   if (btnClose && !btnClose._boundMemOpt) {
     btnClose._boundMemOpt = true;
     btnClose.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      closeMemoryOptimizerModal();
     });
   }
   if (btnCancel && !btnCancel._boundMemOpt) {
     btnCancel._boundMemOpt = true;
     btnCancel.addEventListener("click", () => {
-      if (typeof closeMemoryOptimizerModal === "function") closeMemoryOptimizerModal();
+      closeMemoryOptimizerModal();
     });
   }
   if (btnRun && !btnRun._boundMemOpt) {
@@ -54312,6 +54431,8 @@ function isEditableKeyboardTarget(target) {
 }
 
 // === IN-CHAT FIND BAR START ===
+const CHAT_CONTENT_SURFACE_SELECTOR =
+  ".msg-body, .compare-col-body, .compare-council-body, .council-collapsible";
 const CHAT_FIND_MAX_MATCHES = 2000;
 const CHAT_FIND_INPUT_DEBOUNCE_MS = 100;
 const CHAT_FIND_REINDEX_DEBOUNCE_MS = 120;
@@ -54354,11 +54475,161 @@ function getChatFindElements() {
     bar: document.getElementById("chat-find-bar"),
     input: document.getElementById("chat-find-input"),
     countEl: document.getElementById("chat-find-count"),
+    contextEl: document.getElementById("chat-find-context"),
     prevBtn: document.getElementById("btn-chat-find-prev"),
     nextBtn: document.getElementById("btn-chat-find-next"),
     closeBtn: document.getElementById("btn-chat-find-close"),
     list: document.getElementById("messages-list"),
   };
+}
+
+function isChatContentSurfaceElement(el) {
+  if (!el || el.nodeType !== 1 || !el.classList || typeof el.classList.contains !== "function") {
+    return false;
+  }
+  return (
+    el.classList.contains("msg-body") ||
+    el.classList.contains("compare-col-body") ||
+    el.classList.contains("compare-council-body") ||
+    el.classList.contains("council-collapsible")
+  );
+}
+
+function getChatContentSurfaceContainers(root) {
+  if (!root || typeof root.querySelectorAll !== "function") return [];
+  const raw = Array.from(root.querySelectorAll(CHAT_CONTENT_SURFACE_SELECTOR));
+  if (raw.length <= 1) return raw;
+  const seen = new Set(raw);
+  return raw.filter((el) => {
+    let cur = el.parentNode;
+    while (cur && cur !== root) {
+      if (seen.has(cur)) return false;
+      cur = cur.parentNode;
+    }
+    return true;
+  });
+}
+
+function findChatFindAncestorByClass(el, className) {
+  let cur = el && el.nodeType === 1 ? el : el?.parentNode;
+  while (cur && cur.nodeType === 1) {
+    if (cur.classList && typeof cur.classList.contains === "function" && cur.classList.contains(className)) {
+      return cur;
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function getChatFindMatchContextLabel(mark) {
+  if (!mark) return "";
+  const compareCol = findChatFindAncestorByClass(mark, "compare-column");
+  const thinkingDetails = findChatFindAncestorByClass(mark, "thinking-accordion");
+  const councilCollapsible = findChatFindAncestorByClass(mark, "council-collapsible");
+  const councilBlock =
+    findChatFindAncestorByClass(mark, "compare-council-body") ||
+    findChatFindAncestorByClass(mark, "compare-council-block");
+
+  if (compareCol) {
+    let modelName = typeof compareCol.getAttribute === "function"
+      ? String(compareCol.getAttribute("data-model") || "").trim()
+      : "";
+    if (!modelName && typeof compareCol.querySelector === "function") {
+      const modelEl = compareCol.querySelector(".compare-col-model");
+      modelName = String(modelEl?.textContent || "").trim();
+    }
+    if (thinkingDetails) {
+      return modelName ? `${modelName} \u00b7 Thinking` : "Thinking";
+    }
+    return modelName || "Compare";
+  }
+
+  if (councilCollapsible) {
+    return "Council \u00b7 Consensus";
+  }
+
+  if (councilBlock) {
+    return "Model Council";
+  }
+
+  if (thinkingDetails) {
+    return "Thinking";
+  }
+
+  return "";
+}
+
+function revealChatFindMatch(mark) {
+  if (!mark) return;
+  const prevMutating = chatFindState.isMutating;
+  chatFindState.isMutating = true;
+  try {
+    let cur = mark.parentNode;
+    while (cur && cur.nodeType === 1) {
+      if (String(cur.tagName || "").toUpperCase() === "DETAILS") {
+        if (!cur.open) {
+          cur.open = true;
+        }
+        if (typeof cur.setAttribute === "function" && !cur.hasAttribute?.("open")) {
+          cur.setAttribute("open", "");
+        }
+      }
+      cur = cur.parentNode;
+    }
+
+    const colEl = findChatFindAncestorByClass(mark, "compare-column");
+    if (colEl) {
+      const grid = findChatFindAncestorByClass(colEl, "compare-columns-grid");
+      const cardMsg = findChatFindAncestorByClass(colEl, "compare-turn-message");
+      const isTabView = Boolean(
+        (grid && grid.classList && grid.classList.contains("is-tab-view")) ||
+        (cardMsg && cardMsg._compareState && cardMsg._compareState.isTabView)
+      );
+      if (isTabView) {
+        const colIdxAttr = typeof colEl.getAttribute === "function"
+          ? colEl.getAttribute("data-col-index")
+          : null;
+        let colIdx = colIdxAttr !== null && colIdxAttr !== "" ? Number(colIdxAttr) : -1;
+        if (colIdx < 0 && grid && typeof grid.querySelectorAll === "function") {
+          colIdx = Array.from(grid.querySelectorAll(".compare-column")).indexOf(colEl);
+        }
+        if (
+          cardMsg &&
+          cardMsg._compareState &&
+          typeof cardMsg._compareState._syncTabViewUi === "function" &&
+          colIdx >= 0
+        ) {
+          cardMsg._compareState.activeTabIndex = colIdx;
+          cardMsg._compareState._syncTabViewUi();
+        } else if (grid && typeof grid.querySelectorAll === "function") {
+          const cols = Array.from(grid.querySelectorAll(".compare-column"));
+          cols.forEach((cEl) => {
+            cEl.classList?.toggle("is-tab-visible", cEl === colEl);
+          });
+          const cardRoot = cardMsg || grid.parentNode;
+          if (cardRoot && typeof cardRoot.querySelectorAll === "function" && colIdx >= 0) {
+            const pills = Array.from(cardRoot.querySelectorAll(".compare-tab-pill"));
+            pills.forEach((pEl, i) => {
+              const isActive = i === colIdx;
+              pEl.classList?.toggle("is-active", isActive);
+              if (typeof pEl.setAttribute === "function") {
+                pEl.setAttribute("aria-pressed", isActive ? "true" : "false");
+              }
+            });
+          }
+          if (cardMsg && cardMsg._compareState && colIdx >= 0) {
+            cardMsg._compareState.activeTabIndex = colIdx;
+          }
+        }
+      }
+    }
+
+    if (chatFindState.observer && typeof chatFindState.observer.takeRecords === "function") {
+      chatFindState.observer.takeRecords();
+    }
+  } finally {
+    chatFindState.isMutating = prevMutating;
+  }
 }
 
 function cancelPendingChatFindInput() {
@@ -54415,8 +54686,11 @@ function shouldSkipChatFindElement(el) {
     if (
       el.classList.contains("openui-host") ||
       el.classList.contains("btn-copy-code") ||
+      el.classList.contains("code-copy-btn") ||
       el.classList.contains("code-block-header") ||
       el.classList.contains("msg-actions") ||
+      el.classList.contains("msg-footer-actions") ||
+      el.classList.contains("compare-col-actions") ||
       el.classList.contains("chat-find-bar") ||
       el.classList.contains("chat-find-match")
     ) {
@@ -54518,7 +54792,7 @@ function collectChatFindTextNodes(root, out) {
 }
 
 function updateChatFindUi() {
-  const { countEl, prevBtn, nextBtn } = getChatFindElements();
+  const { countEl, contextEl, prevBtn, nextBtn } = getChatFindElements();
   const total = chatFindState.matches.length;
   const hasQuery = chatFindState.query.length > 0;
   if (countEl) {
@@ -54531,6 +54805,21 @@ function updateChatFindUi() {
     } else {
       countEl.textContent = `${chatFindState.activeIndex + 1} of ${total}`;
       countEl.classList?.remove("is-empty-result");
+    }
+  }
+  if (contextEl) {
+    const activeMark =
+      hasQuery && total > 0 && chatFindState.activeIndex >= 0 && chatFindState.activeIndex < total
+        ? chatFindState.matches[chatFindState.activeIndex]
+        : null;
+    const contextLabel = activeMark ? getChatFindMatchContextLabel(activeMark) : "";
+    contextEl.textContent = contextLabel;
+    if (typeof contextEl.setAttribute === "function") {
+      if (contextLabel) {
+        contextEl.setAttribute("title", contextLabel);
+      } else if (typeof contextEl.removeAttribute === "function") {
+        contextEl.removeAttribute("title");
+      }
     }
   }
   if (prevBtn) prevBtn.disabled = total === 0;
@@ -54605,6 +54894,9 @@ function clearChatFindHighlights() {
   chatFindState.isMutating = true;
   try {
     unwrapChatFindMarksInRoot(list);
+    if (chatFindState.observer && typeof chatFindState.observer.takeRecords === "function") {
+      chatFindState.observer.takeRecords();
+    }
   } finally {
     chatFindState.isMutating = false;
   }
@@ -54632,6 +54924,7 @@ function setActiveChatFindMatch(index, opts) {
   if (activeMark) {
     activeMark.classList?.add("is-active");
     if (!(opts && opts.skipScroll)) {
+      revealChatFindMatch(activeMark);
       scheduleChatFindScroll(activeMark);
     }
   }
@@ -54659,7 +54952,7 @@ function applyChatFindHighlights(rawQuery, opts) {
   const lowerQuery = query.toLowerCase();
   const queryLen = query.length;
   const matches = [];
-  const bodies = Array.from(list.querySelectorAll(".msg-body"));
+  const bodies = getChatContentSurfaceContainers(list);
   chatFindState.bodyOrder = bodies;
 
   chatFindState.isMutating = true;
@@ -54717,7 +55010,7 @@ function applyIncrementalChatFindHighlights(dirtyBodies, opts) {
   }
 
   if (hasUnknownBody) {
-    const freshBodies = Array.from(list.querySelectorAll(".msg-body"));
+    const freshBodies = getChatContentSurfaceContainers(list);
     const freshSet = new Set(freshBodies);
     chatFindState.bodyOrder = freshBodies;
     for (const existingBody of Array.from(chatFindState.matchesByBody.keys())) {
@@ -54800,18 +55093,14 @@ function applyIncrementalChatFindHighlights(dirtyBodies, opts) {
 
 function findEnclosingMsgBody(node, list) {
   let cur = node;
+  let match = null;
   while (cur && cur !== list) {
-    if (
-      cur.nodeType === 1 &&
-      cur.classList &&
-      typeof cur.classList.contains === "function" &&
-      cur.classList.contains("msg-body")
-    ) {
-      return cur;
+    if (isChatContentSurfaceElement(cur)) {
+      match = cur;
     }
     cur = cur.parentNode;
   }
-  return null;
+  return match;
 }
 
 function collectDirtyBodiesFromRecords(records, list) {
@@ -54845,7 +55134,7 @@ function collectDirtyBodiesFromRecords(records, list) {
         if (enclosing) {
           bodies.add(enclosing);
         } else if (added.nodeType === 1 && typeof added.querySelectorAll === "function") {
-          const nested = added.querySelectorAll(".msg-body");
+          const nested = getChatContentSurfaceContainers(added);
           for (let k = 0; k < nested.length; k++) {
             bodies.add(nested[k]);
           }
@@ -55807,6 +56096,14 @@ function _devBuildQuickConnectSnippet({ includeLiveKey = false } = {}) {
       `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`
     );
   }
+  if (_devServerState.snippetTab === "claude-code") {
+    const anthropicBaseUrl = baseUrl.replace(/\/v1\/?$/, "");
+    return (
+      `export ANTHROPIC_BASE_URL="${anthropicBaseUrl}"\n` +
+      `export ANTHROPIC_AUTH_TOKEN="${keyValue}"\n` +
+      `claude --model ${model}`
+    );
+  }
   return JSON.stringify(
     {
       "openai.apiBase": baseUrl,
@@ -56136,6 +56433,8 @@ function _devExtractToolsView(detail) {
   let returnedToolCalls = [];
   if (resp && Array.isArray(resp.choices) && resp.choices[0]?.message?.tool_calls) {
     returnedToolCalls = resp.choices[0].message.tool_calls;
+  } else if (resp && Array.isArray(resp.content)) {
+    returnedToolCalls = resp.content.filter((blk) => blk && blk.type === "tool_use");
   }
   const count = returnedToolCalls.length > 0
     ? returnedToolCalls.length
@@ -56173,7 +56472,15 @@ function _devBuildReplayCurl(detail) {
   const url = `${origin}${path.startsWith("/") ? path : `/${path}`}`;
   const lines = [`curl -X ${method} "${url}"`];
   lines.push(`  -H "Content-Type: application/json"`);
-  if (_devServerState.requireAuth || (detail.headers && detail.headers.Authorization)) {
+  if (path.startsWith("/v1/messages")) {
+    lines.push(`  -H "anthropic-version: 2023-06-01"`);
+    if (
+      _devServerState.requireAuth ||
+      (detail.headers && (detail.headers["x-api-key"] || detail.headers.Authorization))
+    ) {
+      lines.push(`  -H "x-api-key: <YOUR_HUGUR_API_KEY>"`);
+    }
+  } else if (_devServerState.requireAuth || (detail.headers && detail.headers.Authorization)) {
     lines.push(`  -H "Authorization: Bearer <YOUR_HUGUR_API_KEY>"`);
   }
   if (method !== "GET" && method !== "HEAD" && detail.request_payload !== null && detail.request_payload !== undefined) {
@@ -57053,7 +57360,7 @@ function _findActiveLocalGgufModel() {
   const indexed = (typeof _hubState !== "undefined" && Array.isArray(_hubState.indexedModels))
     ? _hubState.indexedModels
     : [];
-  const curName = (typeof currentModel === "string" && currentModel) ? currentModel.toLowerCase() : "";
+  const curName = (typeof activeModel === "string" && activeModel) ? activeModel.toLowerCase() : "";
   if (curName) {
     const matchInst = models.find((m) => _isLocalGgufModelEntry(m) && String(m.name || "").toLowerCase() === curName);
     if (matchInst) return matchInst.name;
@@ -58296,8 +58603,8 @@ function _renderCompareMarkdownInto(el, rawText) {
   const txt = String(rawText || "");
   if (typeof formatMarkdown === "function") {
     el.innerHTML = formatMarkdown(txt);
-  } else if (typeof renderMarkdown === "function") {
-    el.innerHTML = renderMarkdown(txt);
+  } else if (typeof globalThis.renderMarkdown === "function") {
+    el.innerHTML = globalThis.renderMarkdown(txt);
   } else {
     el.textContent = txt;
   }
@@ -58702,9 +59009,13 @@ function createCompareTurnCardElement({
       pEl.classList.toggle("is-active", isActivePill);
       pEl.setAttribute("aria-pressed", isActivePill ? "true" : "false");
     });
-    viewToggleBtn.textContent = state.isTabView ? "Columns view" : "Tab view";
+    const nextToggleLabel = state.isTabView ? "Columns view" : "Tab view";
+    if (viewToggleBtn.textContent !== nextToggleLabel) {
+      viewToggleBtn.textContent = nextToggleLabel;
+    }
     viewToggleBtn.setAttribute("aria-pressed", state.isTabView ? "true" : "false");
   };
+  state._syncTabViewUi = syncTabViewUi;
 
   const safeCardId = String(cardId || compareGroupId || `compare-card-${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, "-");
 
@@ -59119,6 +59430,7 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
 
     await consumeSseStream(res.body, {
       signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined,
+      flushTailOnEof: true,
       shouldContinue: () => !scheduler.isFinished(),
       onEvent: (evName, data) => {
         handleEvent(evName, data);

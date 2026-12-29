@@ -2413,6 +2413,15 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 "import test from 'node:test';\n",
                 encoding="utf-8",
             )
+            (root / "research" / "tests" / "test_synthetic_worker.mjs").write_text(
+                "import test from 'node:test';\n",
+                encoding="utf-8",
+            )
+            (root / "tools").mkdir(parents=True, exist_ok=True)
+            (root / "tools" / "test_synthetic_widget_js.js").write_text(
+                "console.log('ok');\n",
+                encoding="utf-8",
+            )
             (
                 root / "research" / "tests" / "test_synthetic_research_unit.py"
             ).write_text(
@@ -2450,20 +2459,21 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 ),
             )
 
-            root_js = self.helper.evaluate_changed_files(
-                ["tests/test_synthetic_poller.mjs"], repo_root=root
-            )
-            self.assertTrue(root_js.desktop)
-            self.assertFalse(root_js.fail_open)
-            self.assertEqual(
-                root_js.matches,
-                (
-                    (
-                        "tests/test_synthetic_poller.mjs",
-                        "root_js_suite:discover_root_js_test_files",
-                    ),
-                ),
-            )
+            for js_path in (
+                "tests/test_synthetic_poller.mjs",
+                "research/tests/test_synthetic_worker.mjs",
+                "tools/test_synthetic_widget_js.js",
+            ):
+                with self.subTest(js_path=js_path):
+                    js_res = self.helper.evaluate_changed_files(
+                        [js_path], repo_root=root
+                    )
+                    self.assertTrue(js_res.desktop)
+                    self.assertFalse(js_res.fail_open)
+                    self.assertEqual(
+                        js_res.matches,
+                        ((js_path, "js_suite:discover_js_test_files"),),
+                    )
 
             non_browser_research = self.helper.evaluate_changed_files(
                 ["research/tests/test_synthetic_research_unit.py"], repo_root=root
@@ -2505,6 +2515,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/nested/test_deleted_nested_suite.py",
             "tests/test_deleted_poller.mjs",
             "research/tests/test_deleted_research_suite.py",
+            "research/tests/test_deleted_worker.mjs",
+            "tools/test_deleted_suite_js.js",
         )
         for path in deleted_test_paths:
             with self.subTest(deleted_path=path):
@@ -2527,7 +2539,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/helper_removed.py",
             "tests/helper_removed.mjs",
             "research/tests/conftest_removed.py",
-            "research/tests/test_deleted_worker.mjs",
+            "tools/helper_removed.js",
+            "tools/node_modules/test_ignored_js.js",
             "research/tests/test_claims.py",
         )
         for path in non_matching_paths:
@@ -2666,7 +2679,8 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         )
         self.assertIn('"tools/ci_gate_runner.py"', filter_text)
         self.assertIn('"tools/playwright_test_helper.py"', filter_text)
-        self.assertIn("python tools/ci_gate_runner.py root-js-suite", frontend_block)
+        self.assertIn("python tools/ci_gate_runner.py js-suite", frontend_block)
+        self.assertNotIn("discover_root_js_test_files", frontend_block)
         self.assertNotIn("python -c", frontend_block)
 
     def test_windows_ci_runs_root_unit_and_js_suites_on_windows_and_linux(
@@ -2677,13 +2691,13 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             with self.subTest(job_id=job_id):
                 block = extract_job_block(wf_text, job_id)
                 self.assertIn("python tools/ci_gate_runner.py root-unit-suite", block)
-                self.assertIn("python tools/ci_gate_runner.py root-js-suite", block)
+                self.assertIn("python tools/ci_gate_runner.py js-suite", block)
+                self.assertIn("python tools/ci_gate_runner.py tools-unit-suite", block)
                 self.assertIn(
                     "python tools/ci_gate_runner.py terminal-security-suite", block
                 )
-                self.assertIn(
-                    "python tools/ci_gate_runner.py tooling-security-suite", block
-                )
+                self.assertNotIn("discover_root_js_test_files", block)
+                self.assertNotIn("node tools/test_mcp_app_host_js.js", block)
                 self.assertNotIn("python -c", block)
 
     def test_packaging_ci_uses_ci_gate_runner_and_keeps_build_helpers(self) -> None:
@@ -2713,6 +2727,127 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         desktop_text = DESKTOP_WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertNotIn("python -c", desktop_text)
         self.assertEqual(wf_text.count("python -c"), 2)
+
+    def test_tools_and_js_test_discovery_coverage_audit(self) -> None:
+        import ci_gate_runner
+
+        violations = ci_gate_runner.audit_tools_and_js_test_coverage(REPO_ROOT)
+        self.assertEqual(
+            violations,
+            [],
+            f"Uncovered tooling or JS test files detected: {violations}",
+        )
+
+        # Every excluded registry entry must point to a real tracked test file.
+        for registry_name, registry in (
+            ("TOOLS_UNIT_EXCLUDED_FILES", ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES),
+            ("TOOLS_JS_EXCLUDED_FILES", ci_gate_runner.TOOLS_JS_EXCLUDED_FILES),
+            ("JS_MJS_EXCLUDED_FILES", ci_gate_runner.JS_MJS_EXCLUDED_FILES),
+        ):
+            for rel_path, reason in registry.items():
+                self.assertTrue(
+                    reason.strip(),
+                    f"{registry_name}[{rel_path!r}] must include a non-empty reason",
+                )
+                self.assertTrue(
+                    (REPO_ROOT / rel_path).is_file(),
+                    f"Stale entry in {registry_name}: {rel_path!r} does not exist",
+                )
+
+        discovered_tools = {
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in ci_gate_runner.discover_tools_unit_test_files(REPO_ROOT)
+        }
+        for required_tool_suite in (
+            "tools/test_check_subprocess_win32.py",
+            "tools/test_ci_gate_runner_timeout.py",
+            "tools/test_release_gates.py",
+            "tools/test_release_packaging.py",
+            "tools/test_stitch_sync.py",
+            "tools/test_stitch_pr_review_sync.py",
+            "tools/test_docs_supported_exts.py",
+            "tools/test_make_catalog_input.py",
+            "tools/test_save_unit_test_evidence.py",
+            "tools/test_sign_catalog.py",
+            "tools/test_check_pins.py",
+            "tools/test_check_n_plus_1.py",
+            "tests/e2e_security/test_harness_smoke.py",
+        ):
+            self.assertIn(required_tool_suite, discovered_tools)
+        windows_ci_text = (
+            REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
+        ).read_text(encoding="utf-8")
+        for lint_suite in (
+            "tools/test_mypy_ratchet.py",
+            "tools/test_ruff_typing_gate.py",
+        ):
+            self.assertIn(lint_suite, ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES)
+            self.assertIn(lint_suite, windows_ci_text)
+        self.assertIn(
+            "tools/test_ui_eslint_gate.py", ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES
+        )
+
+        discovered_mjs = {
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in ci_gate_runner.discover_mjs_test_files(REPO_ROOT)
+        }
+        self.assertIn("research/tests/test_markdown_worker.mjs", discovered_mjs)
+        for root_mjs in ci_gate_runner.discover_root_js_test_files(REPO_ROOT):
+            self.assertIn(root_mjs.relative_to(REPO_ROOT).as_posix(), discovered_mjs)
+
+        discovered_standalone_js = {
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in ci_gate_runner.discover_tools_js_test_files(REPO_ROOT)
+        }
+        for required_js_suite in (
+            "tools/test_compare_stream_js.js",
+            "tools/test_compare_streaming_js.js",
+            "tools/test_mcp_app_host_js.js",
+            "tools/test_openui_host_js.js",
+            "tools/test_rich_render_js.js",
+            "tools/test_toast_timing_js.js",
+        ):
+            self.assertIn(required_js_suite, discovered_standalone_js)
+
+    def test_tools_and_js_coverage_audit_negative_controls(self) -> None:
+        import ci_gate_runner
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "tools").mkdir(parents=True)
+            (root / "desktop").mkdir(parents=True)
+
+            dummy_py = root / "tools" / "test_dummy.py"
+            dummy_js = root / "tools" / "test_dummy_js.js"
+            dummy_mjs = root / "desktop" / "test_dummy.mjs"
+            dummy_py.write_text("import unittest\n", encoding="utf-8")
+            dummy_js.write_text("// dummy\n", encoding="utf-8")
+            dummy_mjs.write_text("// dummy\n", encoding="utf-8")
+
+            # Unreferenced tools/test_dummy.py must fail coverage audit.
+            py_violations = ci_gate_runner.audit_tools_and_js_test_coverage(
+                root,
+                discovered_tools_unit=[],
+                discovered_standalone_js=[dummy_js],
+                discovered_mjs=[dummy_mjs],
+            )
+            self.assertEqual(len(py_violations), 1)
+            self.assertIn("tools/test_dummy.py", py_violations[0])
+
+            # Unreferenced tools/test_dummy_js.js must fail coverage audit.
+            js_violations = ci_gate_runner.audit_tools_and_js_test_coverage(
+                root,
+                discovered_tools_unit=[dummy_py],
+                discovered_standalone_js=[],
+                discovered_mjs=[dummy_mjs],
+            )
+            self.assertEqual(len(js_violations), 1)
+            self.assertIn("tools/test_dummy_js.js", js_violations[0])
+
+            # Uncovered desktop/test_dummy.mjs outside tests/ and research/tests/ must fail coverage audit.
+            mjs_violations = ci_gate_runner.audit_tools_and_js_test_coverage(root)
+            self.assertEqual(len(mjs_violations), 1)
+            self.assertIn("desktop/test_dummy.mjs", mjs_violations[0])
 
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(

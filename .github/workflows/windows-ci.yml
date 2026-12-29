@@ -65,9 +65,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Ruff
+      - name: Install Ruff and Mypy
         run: |
           pip install --require-hashes -r tools/requirements-ruff.txt
+          pip install --require-hashes -r tools/requirements-mypy.txt
 
       - name: Ruff Lint Check
         run: |
@@ -76,6 +77,14 @@ jobs:
       - name: Ruff Format Check
         run: |
           ruff format --check .
+
+      - name: Mypy Baseline Ratchet
+        run: |
+          python tools/check_mypy_ratchet.py
+
+      - name: Run Mypy & Ruff Typing Gate Tests
+        run: |
+          python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v
 
       - name: Win32 Subprocess Lint Guard
         run: |
@@ -494,25 +503,21 @@ jobs:
         run: |
           python tools/ci_gate_runner.py root-unit-suite
 
-      - name: Run Root JavaScript Test Suites (Zero Skips)
+      - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
-          python tools/ci_gate_runner.py root-js-suite
+          python tools/ci_gate_runner.py js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite (Zero Skips)
         run: |
           python tools/ci_gate_runner.py terminal-security-suite
 
-      - name: Run JavaScript MCP App Host CSP Behavioral Tests (T50)
-        run: |
-          node tools/test_mcp_app_host_js.js
-
       - name: Run Shadow BA & BB Gate Tests
         run: |
           python tools/test_shadow_ba_gate.py
 
-      - name: Run Omitted Tooling, Pin & E2E Security Suites (Zero Skips)
+      - name: Run Tooling, Pin & E2E Security Suites (Zero Skips)
         run: |
-          python tools/ci_gate_runner.py tooling-security-suite
+          python tools/ci_gate_runner.py tools-unit-suite
 
       - name: Verify Telemetry
         working-directory: research
@@ -704,17 +709,13 @@ jobs:
         run: |
           python tools/ci_gate_runner.py root-unit-suite
 
-      - name: Run Root JavaScript Test Suites on Linux (Zero Skips)
+      - name: Run Unified Node.js Test Suites on Linux (Zero Skips)
         run: |
-          python tools/ci_gate_runner.py root-js-suite
+          python tools/ci_gate_runner.py js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite on Linux (Zero Skips)
         run: |
           python tools/ci_gate_runner.py terminal-security-suite
-
-      - name: Run JavaScript MCP App Host CSP Behavioral Tests on Linux (T50)
-        run: |
-          node tools/test_mcp_app_host_js.js
 
       - name: Run Shadow BA & BB Gate Tests on Linux
         run: |
@@ -747,9 +748,9 @@ jobs:
           python tools/test_rust_verifier_e2e.py -v
           python tools/test_build_payload.py -v
 
-      - name: Run Omitted Tooling, Pin & E2E Security Suites on Linux (Zero Skips)
+      - name: Run Tooling, Pin & E2E Security Suites on Linux (Zero Skips)
         run: |
-          python tools/ci_gate_runner.py tooling-security-suite
+          python tools/ci_gate_runner.py tools-unit-suite
 
   packaging-ci:
     runs-on: windows-latest
