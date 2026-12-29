@@ -165,15 +165,146 @@
     return { stoppedEarly: true };
   }
 
+  /**
+   * Create an adaptive rAF + setTimeout render scheduler for streaming UI updates.
+   *
+   * @param {Object} [options]
+   * @param {Function} [options.getTextLength] - Returns current streamed text length
+   * @param {Function} [options.onRender] - Render callback invoked on committed frame / flush
+   * @param {Function} [options.canCommit] - Optional guard predicate; skips render when falsy
+   * @param {Function} [options.getIntervalMs] - Optional adaptive interval resolver (defaults to getAdaptiveStreamRenderIntervalMs or 50ms)
+   * @returns {{ schedule: Function, cancel: Function, flushNow: Function, markRendered: Function, finish: Function, isFinished: Function }}
+   */
+  function createAdaptiveStreamRenderScheduler(options) {
+    const opts = options || {};
+    const getTextLength =
+      typeof opts.getTextLength === "function" ? opts.getTextLength : null;
+    const onRender =
+      typeof opts.onRender === "function" ? opts.onRender : null;
+    const canCommit =
+      typeof opts.canCommit === "function" ? opts.canCommit : null;
+
+    const nowMs = function () {
+      return typeof performance !== "undefined" &&
+        typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+    };
+
+    const resolveIntervalMs = function (textLength) {
+      if (typeof opts.getIntervalMs === "function") {
+        return opts.getIntervalMs(textLength);
+      }
+      if (typeof getAdaptiveStreamRenderIntervalMs === "function") {
+        return getAdaptiveStreamRenderIntervalMs(textLength);
+      }
+      if (
+        global &&
+        typeof global.getAdaptiveStreamRenderIntervalMs === "function"
+      ) {
+        return global.getAdaptiveStreamRenderIntervalMs(textLength);
+      }
+      return 50;
+    };
+
+    let rafId = null;
+    let timerId = null;
+    let lastRenderAt = 0;
+    let dirty = false;
+    let finished = false;
+
+    const cancel = function () {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      dirty = false;
+    };
+
+    const commitRender = function () {
+      rafId = null;
+      if (!dirty || finished) return;
+      if (canCommit && !canCommit()) return;
+      dirty = false;
+      lastRenderAt = nowMs();
+      if (onRender) onRender();
+    };
+
+    const scheduleRafCommit = function () {
+      if (rafId !== null || finished) return;
+      rafId = requestAnimationFrame(commitRender);
+    };
+
+    const schedule = function () {
+      if (finished) return;
+      dirty = true;
+      if (rafId !== null || timerId !== null) return;
+      const now = nowMs();
+      const textLen = getTextLength ? Number(getTextLength() || 0) : 0;
+      const intervalMs = resolveIntervalMs(textLen);
+      const elapsed = lastRenderAt > 0 ? now - lastRenderAt : intervalMs;
+      if (elapsed >= intervalMs) {
+        scheduleRafCommit();
+      } else {
+        const delay = Math.max(0, intervalMs - elapsed);
+        timerId = setTimeout(function () {
+          timerId = null;
+          scheduleRafCommit();
+        }, delay);
+      }
+    };
+
+    const flushNow = function () {
+      const hadPending = dirty || timerId !== null || rafId !== null;
+      cancel();
+      if (!hadPending || finished) return false;
+      if (canCommit && !canCommit()) return false;
+      lastRenderAt = nowMs();
+      if (onRender) onRender();
+      return true;
+    };
+
+    const markRendered = function () {
+      lastRenderAt = nowMs();
+    };
+
+    const finish = function () {
+      finished = true;
+      cancel();
+    };
+
+    const isFinished = function () {
+      return finished;
+    };
+
+    return {
+      schedule,
+      cancel,
+      flushNow,
+      markRendered,
+      finish,
+      isFinished,
+    };
+  }
+
   const api = {
     consumeSseStream,
     parseSseBlock,
+    createAdaptiveStreamRenderScheduler,
   };
 
   global.consumeSseStream = consumeSseStream;
+  global.createAdaptiveStreamRenderScheduler =
+    createAdaptiveStreamRenderScheduler;
   global.HugurSseStream = api;
   if (typeof globalThis !== "undefined" && globalThis !== global) {
     globalThis.consumeSseStream = consumeSseStream;
+    globalThis.createAdaptiveStreamRenderScheduler =
+      createAdaptiveStreamRenderScheduler;
     globalThis.HugurSseStream = api;
   }
 
