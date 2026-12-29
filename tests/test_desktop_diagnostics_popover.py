@@ -449,6 +449,7 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
         context, page = self._open_studio_page()
         try:
             page.evaluate("() => switchTab('settings')")
+            page.evaluate("() => switchSettingsCategoryTab('updates')")
             page.wait_for_selector("#settings-system-health-card")
 
             # Verify exactly 3 top-level controls in .settings-health-actions on one row at 1280px
@@ -558,6 +559,7 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
                 self.mock_state.fail_traces = True
 
             page.evaluate("() => switchTab('settings')")
+            page.evaluate("() => switchSettingsCategoryTab('updates')")
 
             # Only Sidecars (default active) and Recent Traces tabs exist
             tab_ids = page.evaluate(

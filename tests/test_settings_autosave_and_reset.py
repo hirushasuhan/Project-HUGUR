@@ -128,6 +128,7 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
 
         self.page.select_option("#setting-font-family", "fira")
         self.page.select_option("#setting-font-size", "16px")
+        self.page.click("#settings-tab-voice")
         self.page.uncheck("#setting-notify-complete")
 
         stored = self.page.evaluate(
@@ -172,7 +173,7 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
         )
 
         reset_btn = self.page.locator("#btn-reset-settings")
-        self.assertEqual(reset_btn.inner_text().strip(), "Reset Appearance")
+        self.assertEqual(reset_btn.inner_text().strip(), "Reset Settings...")
         reset_btn.focus()
         reset_btn.click()
 
@@ -185,12 +186,14 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
         defaults = self.page.evaluate(
             """() => ({
                 appearance: document.getElementById('reset-scope-appearance').checked,
+                titleGeneration: document.getElementById('reset-scope-title-generation').checked,
                 audio: document.getElementById('reset-scope-audio').checked,
                 lifecycle: document.getElementById('reset-scope-lifecycle').checked,
                 activeId: document.activeElement ? document.activeElement.id : null,
             })"""
         )
         self.assertTrue(defaults["appearance"])
+        self.assertFalse(defaults["titleGeneration"])
         self.assertFalse(defaults["audio"])
         self.assertFalse(defaults["lifecycle"])
         self.assertEqual(defaults["activeId"], "btn-cancel-settings-reset")
@@ -301,6 +304,7 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
         self.assertEqual(state["labHumanizer"], "true")
 
     def test_integrations_storage_copy_matches_host_os(self):
+        self.page.click("#settings-tab-integrations")
         storage_el = self.page.locator("#github-token-storage-copy")
 
         self.page.evaluate("() => applyPlatformOsCopy('windows')")
@@ -329,6 +333,181 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
         self.assertEqual(
             storage_el.inner_text().strip(),
             "stored locally with owner-only file permissions",
+        )
+
+    def test_category_tabs_session_persistence_and_keyboard_navigation(self):
+        # Default active tab is General & Appearance
+        self.assertEqual(
+            self.page.locator("#settings-tab-general").get_attribute("aria-selected"),
+            "true",
+        )
+        self.assertTrue(self.page.locator("#settings-appearance-card").is_visible())
+        self.assertTrue(
+            self.page.locator("#settings-title-generation-card").is_visible()
+        )
+        self.assertFalse(self.page.locator("#audio-voice-settings-card").is_visible())
+        self.assertFalse(self.page.locator("#card-software-update").is_visible())
+
+        # Keyboard navigation: ArrowDown -> voice, End -> updates, Home -> general
+        self.page.locator("#settings-tab-general").focus()
+        self.page.keyboard.press("ArrowDown")
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id"),
+            "settings-tab-voice",
+        )
+        self.assertTrue(self.page.locator("#audio-voice-settings-card").is_visible())
+        self.assertFalse(self.page.locator("#settings-appearance-card").is_visible())
+
+        self.page.keyboard.press("End")
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id"),
+            "settings-tab-updates",
+        )
+        self.assertTrue(self.page.locator("#card-software-update").is_visible())
+        self.assertTrue(self.page.locator("#settings-system-health-card").is_visible())
+        self.assertTrue(
+            self.page.locator("#settings-runtime-diagnostics-card").is_visible()
+        )
+        self.assertEqual(
+            self.page.evaluate(
+                "() => sessionStorage.getItem('pai_settings_active_tab')"
+            ),
+            "updates",
+        )
+
+        # Reload preserves active tab via sessionStorage
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.wait_for_selector("#view-settings", state="attached", timeout=10000)
+        self._open_settings_view()
+        self.assertEqual(
+            self.page.locator("#settings-tab-updates").get_attribute("aria-selected"),
+            "true",
+        )
+        self.assertTrue(self.page.locator("#card-software-update").is_visible())
+        self.assertFalse(self.page.locator("#settings-appearance-card").is_visible())
+
+        # Home returns to general
+        self.page.locator("#settings-tab-updates").focus()
+        self.page.keyboard.press("Home")
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id"),
+            "settings-tab-general",
+        )
+        self.assertTrue(self.page.locator("#settings-appearance-card").is_visible())
+
+    def test_cross_category_search_filters_cards_and_empty_state(self):
+        search = self.page.locator("#settings-search-input")
+
+        # Search 'whisper' -> shows Audio & Voice card across categories
+        search.fill("whisper")
+        self.assertTrue(self.page.locator("#audio-voice-settings-card").is_visible())
+        self.assertFalse(self.page.locator("#settings-appearance-card").is_visible())
+        self.assertFalse(self.page.locator("#settings-integrations-card").is_visible())
+        self.assertFalse(self.page.locator("#settings-search-empty").is_visible())
+
+        # Search 'github' -> shows Integrations and Software Updates cards
+        search.fill("github")
+        self.assertTrue(self.page.locator("#settings-integrations-card").is_visible())
+        self.assertFalse(self.page.locator("#audio-voice-settings-card").is_visible())
+
+        # Search nonsense -> shows empty state and hides all cards
+        search.fill("zzznonexistentsettingzzz")
+        self.assertTrue(self.page.locator("#settings-search-empty").is_visible())
+        self.assertFalse(self.page.locator("#settings-appearance-card").is_visible())
+
+        # Clear Search button restores active category panel
+        self.page.click("#btn-reset-settings-search")
+        self.assertEqual(search.input_value(), "")
+        self.assertFalse(self.page.locator("#settings-search-empty").is_visible())
+        self.assertTrue(self.page.locator("#settings-appearance-card").is_visible())
+
+    def test_lifecycle_reset_preserves_title_generation_and_title_scope_resets_it(self):
+        self.page.evaluate(
+            """() => {
+                setAutoTitleEnabled(false);
+                const sel = document.getElementById('setting-title-generation-model');
+                if (sel && !Array.from(sel.options).some(o => o.value === 'qwen2.5:3b')) {
+                    const opt = document.createElement('option');
+                    opt.value = 'qwen2.5:3b';
+                    opt.textContent = 'qwen2.5:3b';
+                    sel.appendChild(opt);
+                }
+                setTitleGenerationModel('qwen2.5:3b');
+                localStorage.setItem('pai_close_behavior', 'exit');
+                localStorage.setItem('pai_notify_complete', 'false');
+                localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, 'true');
+            }"""
+        )
+
+        # Reset ONLY Lifecycle & Chat Privacy -> Title Generation must remain untouched
+        self.page.click("#btn-reset-settings")
+        self.page.uncheck("#reset-scope-appearance")
+        self.page.check("#reset-scope-lifecycle")
+        self.page.click("#btn-confirm-settings-reset")
+
+        after_lifecycle = self.page.evaluate(
+            """() => ({
+                autoTitle: document.getElementById('setting-auto-generate-titles').checked,
+                titleModel: document.getElementById('setting-title-generation-model').value,
+                closeBehavior: localStorage.getItem('pai_close_behavior'),
+                tempChat: localStorage.getItem(TEMP_CHAT_DEFAULT_KEY),
+            })"""
+        )
+        self.assertFalse(after_lifecycle["autoTitle"])
+        self.assertEqual(after_lifecycle["titleModel"], "qwen2.5:3b")
+        self.assertEqual(after_lifecycle["closeBehavior"], "tray")
+        self.assertIsNone(after_lifecycle["tempChat"])
+
+        # Now reset ONLY Title Generation -> Title Generation resets to defaults
+        self.page.click("#btn-reset-settings")
+        self.page.uncheck("#reset-scope-appearance")
+        self.page.check("#reset-scope-title-generation")
+        self.page.click("#btn-confirm-settings-reset")
+
+        after_title_reset = self.page.evaluate(
+            """() => ({
+                autoTitle: document.getElementById('setting-auto-generate-titles').checked,
+                titleModel: document.getElementById('setting-title-generation-model').value,
+            })"""
+        )
+        self.assertTrue(after_title_reset["autoTitle"])
+        self.assertEqual(after_title_reset["titleModel"], "")
+
+    def test_dev_update_simulator_gated_by_opt_in_flag_and_no_hardcoded_versions(self):
+        # Verify static HTML in #card-software-update has zero hardcoded beta version strings
+        html_text = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        card_start = html_text.index('id="card-software-update"')
+        card_end = html_text.index('id="settings-system-health-card"', card_start)
+        card_html = html_text[card_start:card_end]
+        for stale in ("v1.5.0-beta.2", "v1.5.4-beta.9", "v1.4.0-beta.1"):
+            self.assertNotIn(stale, card_html)
+        self.assertIn("Checking version...", card_html)
+        self.assertIn("Checking update status...", card_html)
+
+        self.page.click("#settings-tab-updates")
+        # Switching to Beta channel must NOT expose #btn-simulate-update-dev
+        self.page.select_option("#setting-update-channel", "beta")
+        self.assertFalse(self.page.locator("#btn-simulate-update-dev").is_visible())
+
+        # Enabling explicit developer opt-in flag reveals #btn-simulate-update-dev
+        self.page.evaluate(
+            "() => { localStorage.setItem('pai_dev_update_sim', 'true'); }"
+        )
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.wait_for_selector("#view-settings", state="attached", timeout=10000)
+        self._open_settings_view()
+        self.page.click("#settings-tab-updates")
+        self.assertTrue(self.page.locator("#btn-simulate-update-dev").is_visible())
+
+        # Hydrating version via updateActiveVersionDisplay replaces placeholders cleanly
+        self.page.evaluate("() => updateActiveVersionDisplay('1.5.4-beta.9')")
+        self.assertEqual(
+            self.page.locator("#badge-current-version").inner_text().strip(),
+            "v1.5.4-beta.9 (Installed)",
+        )
+        self.assertEqual(
+            self.page.locator("#update-status-title").inner_text().strip(),
+            "HUGUR Studio v1.5.4-beta.9",
         )
 
 

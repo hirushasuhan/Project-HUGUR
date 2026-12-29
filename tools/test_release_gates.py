@@ -365,6 +365,21 @@ class TestReleaseVersionCheck(unittest.TestCase):
                     self.assertTrue(passed, f"Unexpected errors: {errors}")
                     self.assertEqual(versions["desktop/ui/index.html"], "1.5.4-beta.9")
 
+    def test_ui_html_accepts_neutral_prehydration_placeholder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.9")
+            (root / "desktop" / "ui" / "index.html").write_text(
+                '<html><body><strong id="update-status-title">Checking update status...</strong></body></html>\n',
+                encoding="utf-8",
+            )
+
+            passed, _, versions, errors = verify_release_versions(
+                "1.5.4-beta.9", repo_root=root
+            )
+            self.assertTrue(passed, f"Unexpected errors: {errors}")
+            self.assertEqual(versions["desktop/ui/index.html"], "1.5.4-beta.9")
+
 
 def _fake_build_launcher(out_path: Path, *args: object, **kwargs: object) -> Path:
     """Stub native launcher builder for mock-repo packaging tests."""
