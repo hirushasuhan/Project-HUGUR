@@ -267,6 +267,7 @@ jobs:
         run: |
           python tools/test_ci_gate_workflow.py -v
           python tools/test_check_ruleset_drift.py -v
+          python tools/test_ci_gate_runner_timeout.py -v
 
   threat-model-sync:
     if: github.event_name == 'pull_request' || github.event_name == 'push'

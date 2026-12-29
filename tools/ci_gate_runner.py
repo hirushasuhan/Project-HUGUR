@@ -358,21 +358,25 @@ def validate_test_result(
     Validates a unittest.TestResult against failure/error, test floor, and skip policies.
     Returns (passed, summary_message).
     """
+    skipped = list(getattr(result, "skipped", []))
+    executed = max(0, result.testsRun - len(skipped))
+
     if not result.wasSuccessful():
         return (
             False,
             f"FATAL: {gate_label} failed "
-            f"(failures={len(result.failures)}, errors={len(result.errors)}, ran={result.testsRun})",
+            f"(failures={len(result.failures)}, errors={len(result.errors)}, "
+            f"executed={executed}, total={result.testsRun}, skipped={len(skipped)})",
         )
 
-    if result.testsRun == 0 or result.testsRun < min_tests:
+    if executed == 0 or executed < min_tests:
         return (
             False,
-            f"FATAL: {gate_label} executed {result.testsRun} test(s), "
+            f"FATAL: {gate_label} executed {executed} test(s) "
+            f"(total={result.testsRun}, skipped={len(skipped)}), "
             f"below required minimum floor of {min_tests}",
         )
 
-    skipped = list(getattr(result, "skipped", []))
     if not allow_any_skips:
         if skipped:
             details = "; ".join(
@@ -380,7 +384,8 @@ def validate_test_result(
             )
             return (
                 False,
-                f"FATAL: {gate_label} recorded {len(skipped)} skipped test(s), "
+                f"FATAL: {gate_label} recorded {len(skipped)} skipped test(s) "
+                f"(executed={executed}, total={result.testsRun}, skipped={len(skipped)}), "
                 f"but zero skips are allowed: {details}",
             )
     else:
@@ -393,13 +398,15 @@ def validate_test_result(
         if unauthorized:
             return (
                 False,
-                f"FATAL: {gate_label} recorded {len(unauthorized)} unauthorized skip(s): "
+                f"FATAL: {gate_label} recorded {len(unauthorized)} unauthorized skip(s) "
+                f"(executed={executed}, total={result.testsRun}, skipped={len(skipped)}): "
                 + "; ".join(unauthorized),
             )
 
     return (
         True,
-        f"SUCCESS: {gate_label} passed ({result.testsRun} tests run, {len(skipped)} allowed skips).",
+        f"SUCCESS: {gate_label} passed "
+        f"({executed} executed, {result.testsRun} total tests run, {len(skipped)} allowed skips).",
     )
 
 
