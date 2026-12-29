@@ -5206,17 +5206,25 @@
     </div>
   </div>
 
-  <!-- Unified Add Secret to Local Vault Modal (MCP Studio) -->
+  <!-- Unified Add Secret to Local Vault Modal (MCP Studio & Verified Registry Guided Setup) -->
   <div id="mcp-secret-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mcp-secret-modal-title" aria-describedby="mcp-secret-storage-notice">
     <div class="modal-card mcp-secret-modal-card">
       <div class="modal-header flex-between">
-        <h3 class="modal-title" id="mcp-secret-modal-title" style="margin: 0;">Add Secret to Local Vault</h3>
+        <div class="mcp-secret-header-title-wrap">
+          <h3 class="modal-title" id="mcp-secret-modal-title" style="margin: 0;">Add Secret to Local Vault</h3>
+          <span class="mcp-secret-tier-pill hidden" id="mcp-secret-modal-tier"></span>
+        </div>
         <button type="button" class="btn-close-modal" id="btn-close-mcp-secret-modal" title="Close" aria-label="Close Add Secret modal">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="mcp-secret-modal-form" autocomplete="off">
         <div class="modal-body mcp-secret-modal-body">
+          <div class="mcp-secret-registry-summary hidden" id="mcp-secret-registry-summary">
+            <code class="mcp-secret-registry-cmd" id="mcp-secret-registry-cmd"></code>
+            <div class="mcp-secret-guardrails" id="mcp-secret-registry-guardrails"></div>
+          </div>
+
           <div class="mcp-secret-field">
             <label for="mcp-secret-ref-input" class="mcp-secret-label">Reference Name</label>
             <input type="text" id="mcp-secret-ref-input" class="input-text mcp-secret-mono-input" placeholder="github_token" autocomplete="off" spellcheck="false" />
@@ -5226,16 +5234,22 @@
           </div>
 
           <div class="mcp-secret-field">
-            <label for="mcp-secret-value-input" class="mcp-secret-label">Secret Value</label>
+            <label for="mcp-secret-value-input" class="mcp-secret-label" id="mcp-secret-value-label">Secret Value</label>
             <div class="pai-secret-input-wrap">
               <input type="password" id="mcp-secret-value-input" class="input-text mcp-secret-mono-input mcp-secret-value-input" placeholder="Paste API key or token..." autocomplete="off" spellcheck="false" />
               <button type="button" id="btn-toggle-mcp-secret-visibility" class="pai-secret-toggle-btn" title="Show or hide secret" aria-label="Show secret value" aria-pressed="false">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
             </div>
+            <div class="mcp-secret-reuse-row hidden" id="mcp-secret-reuse-row">
+              <label class="mcp-secret-reuse-label" for="mcp-secret-reuse-check">
+                <input type="checkbox" id="mcp-secret-reuse-check" />
+                <span id="mcp-secret-reuse-text">Keep existing vaulted secret</span>
+              </label>
+            </div>
           </div>
 
-          <div class="mcp-secret-field">
+          <div class="mcp-secret-field" id="mcp-secret-placement-field">
             <span class="mcp-secret-label" id="mcp-secret-placement-label">Placement</span>
             <div class="mcp-secret-placement-group" id="mcp-secret-placement-group" role="radiogroup" aria-labelledby="mcp-secret-placement-label">
               <button type="button" id="btn-mcp-secret-place-cursor" class="mcp-secret-placement-btn active" role="radio" aria-checked="true" tabindex="0" data-placement="cursor">
