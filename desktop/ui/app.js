@@ -49723,6 +49723,7 @@ function isEditableKeyboardTarget(target) {
 
 // === IN-CHAT FIND BAR START ===
 const CHAT_FIND_MAX_MATCHES = 2000;
+const CHAT_FIND_INPUT_DEBOUNCE_MS = 100;
 const CHAT_FIND_REINDEX_DEBOUNCE_MS = 120;
 const CHAT_FIND_SKIP_TAGS = new Set([
   "SCRIPT",
@@ -49745,9 +49746,15 @@ const chatFindState = {
   query: "",
   matches: [],
   activeIndex: -1,
+  inputTimer: null,
   reindexTimer: null,
+  scrollRafId: null,
   isMutating: false,
   observer: null,
+  dirtyBodies: new Set(),
+  needsFullReindex: false,
+  bodyOrder: [],
+  bodyMatches: new Map(),
   returnFocusEl: null,
   initialized: false,
 };
@@ -49791,22 +49798,137 @@ function shouldSkipChatFindElement(el) {
 
 function collectChatFindTextNodes(root, out) {
   const results = Array.isArray(out) ? out : [];
-  if (!root || !root.childNodes) return results;
-  const children = Array.from(root.childNodes);
-  for (let i = 0; i < children.length; i++) {
-    const child = children[i];
+  if (!root) return results;
+
+  if (typeof document !== "undefined" && typeof document.createTreeWalker === "function") {
+    const showElement =
+      typeof NodeFilter !== "undefined" && NodeFilter.SHOW_ELEMENT ? NodeFilter.SHOW_ELEMENT : 1;
+    const showText =
+      typeof NodeFilter !== "undefined" && NodeFilter.SHOW_TEXT ? NodeFilter.SHOW_TEXT : 4;
+    const filterAccept =
+      typeof NodeFilter !== "undefined" && NodeFilter.FILTER_ACCEPT ? NodeFilter.FILTER_ACCEPT : 1;
+    const filterReject =
+      typeof NodeFilter !== "undefined" && NodeFilter.FILTER_REJECT ? NodeFilter.FILTER_REJECT : 2;
+    const filterSkip =
+      typeof NodeFilter !== "undefined" && NodeFilter.FILTER_SKIP ? NodeFilter.FILTER_SKIP : 3;
+
+    const walker = document.createTreeWalker(root, showElement | showText, {
+      acceptNode(node) {
+        if (!node) return filterSkip;
+        if (node.nodeType === 1) {
+          return shouldSkipChatFindElement(node) ? filterReject : filterSkip;
+        }
+        if (node.nodeType === 3) {
+          return node.nodeValue && node.nodeValue.length > 0 ? filterAccept : filterSkip;
+        }
+        return filterSkip;
+      },
+    });
+    let node = walker.nextNode();
+    while (node) {
+      results.push(node);
+      node = walker.nextNode();
+    }
+    return results;
+  }
+
+  const first = root.firstChild;
+  if (first && "nextSibling" in first) {
+    let current = first;
+    while (current) {
+      if (current.nodeType === 3) {
+        if (current.nodeValue && current.nodeValue.length > 0) {
+          results.push(current);
+        }
+      } else if (
+        current.nodeType === 1 &&
+        !shouldSkipChatFindElement(current) &&
+        current.firstChild
+      ) {
+        current = current.firstChild;
+        continue;
+      }
+      while (current && current !== root) {
+        if (current.nextSibling) {
+          current = current.nextSibling;
+          break;
+        }
+        current = current.parentNode;
+      }
+      if (!current || current === root) break;
+    }
+    return results;
+  }
+
+  if (!root.childNodes) return results;
+  const nodeStack = [root];
+  const indexStack = [0];
+  while (nodeStack.length > 0) {
+    const topIdx = nodeStack.length - 1;
+    const current = nodeStack[topIdx];
+    const children = current.childNodes;
+    const childIdx = indexStack[topIdx];
+    if (!children || childIdx >= children.length) {
+      nodeStack.pop();
+      indexStack.pop();
+      continue;
+    }
+    indexStack[topIdx] = childIdx + 1;
+    const child = children[childIdx];
     if (!child) continue;
     if (child.nodeType === 3) {
       if (child.nodeValue && child.nodeValue.length > 0) {
         results.push(child);
       }
-    } else if (child.nodeType === 1) {
-      if (!shouldSkipChatFindElement(child)) {
-        collectChatFindTextNodes(child, results);
+    } else if (child.nodeType === 1 && !shouldSkipChatFindElement(child)) {
+      if (child.childNodes && child.childNodes.length > 0) {
+        nodeStack.push(child);
+        indexStack.push(0);
       }
     }
   }
   return results;
+}
+
+function cancelPendingChatFindInput() {
+  if (chatFindState.inputTimer !== null) {
+    clearTimeout(chatFindState.inputTimer);
+    chatFindState.inputTimer = null;
+  }
+}
+
+function cancelPendingChatFindReindex() {
+  if (chatFindState.reindexTimer !== null) {
+    clearTimeout(chatFindState.reindexTimer);
+    chatFindState.reindexTimer = null;
+  }
+  chatFindState.dirtyBodies.clear();
+  chatFindState.needsFullReindex = false;
+}
+
+function cancelPendingChatFindScroll() {
+  if (chatFindState.scrollRafId !== null) {
+    if (typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(chatFindState.scrollRafId);
+    }
+    chatFindState.scrollRafId = null;
+  }
+}
+
+function scheduleChatFindScroll(mark) {
+  cancelPendingChatFindScroll();
+  if (!mark || typeof mark.scrollIntoView !== "function") return;
+  if (typeof requestAnimationFrame === "function") {
+    chatFindState.scrollRafId = requestAnimationFrame(() => {
+      chatFindState.scrollRafId = null;
+      if (mark.isConnected === false) return;
+      if (typeof mark.scrollIntoView === "function") {
+        mark.scrollIntoView({ block: "center" });
+      }
+    });
+  } else {
+    mark.scrollIntoView({ block: "center" });
+  }
 }
 
 function updateChatFindUi() {
@@ -49829,38 +49951,88 @@ function updateChatFindUi() {
   if (nextBtn) nextBtn.disabled = total === 0;
 }
 
-function clearChatFindHighlights() {
-  const { list } = getChatFindElements();
+function unwrapChatFindMarksInContainer(container) {
+  if (!container || typeof container.querySelectorAll !== "function") return;
+  const marks = Array.from(container.querySelectorAll("mark.chat-find-match"));
+  if (marks.length === 0) return;
   const affectedParents = new Set();
+  for (let i = 0; i < marks.length; i++) {
+    const mark = marks[i];
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    affectedParents.add(parent);
+    while (mark.firstChild) {
+      parent.insertBefore(mark.firstChild, mark);
+    }
+    parent.removeChild(mark);
+  }
+  affectedParents.forEach((parent) => {
+    if (typeof parent.normalize === "function") {
+      parent.normalize();
+    }
+  });
+}
+
+function highlightChatFindBody(body, lowerQuery, queryLen, remainingBudget) {
+  const bodyMarks = [];
+  if (!body || remainingBudget <= 0) return bodyMarks;
+  const textNodes = collectChatFindTextNodes(body);
+  for (let t = 0; t < textNodes.length && bodyMarks.length < remainingBudget; t++) {
+    const node = textNodes[t];
+    const parent = node.parentNode;
+    if (!parent) continue;
+    const text = node.nodeValue || "";
+    const lowerText = text.toLowerCase();
+    let searchPos = 0;
+    let matchIdx = lowerText.indexOf(lowerQuery, searchPos);
+    if (matchIdx === -1) continue;
+
+    const frag = document.createDocumentFragment();
+    let lastEnd = 0;
+    while (matchIdx !== -1 && bodyMarks.length < remainingBudget) {
+      if (matchIdx > lastEnd) {
+        frag.appendChild(document.createTextNode(text.slice(lastEnd, matchIdx)));
+      }
+      const mark = document.createElement("mark");
+      mark.className = "chat-find-match";
+      mark.textContent = text.slice(matchIdx, matchIdx + queryLen);
+      frag.appendChild(mark);
+      bodyMarks.push(mark);
+      lastEnd = matchIdx + queryLen;
+      searchPos = lastEnd;
+      matchIdx = lowerText.indexOf(lowerQuery, searchPos);
+    }
+    if (lastEnd < text.length) {
+      frag.appendChild(document.createTextNode(text.slice(lastEnd)));
+    }
+    parent.insertBefore(frag, node);
+    parent.removeChild(node);
+  }
+  return bodyMarks;
+}
+
+function clearChatFindHighlights() {
+  cancelPendingChatFindInput();
+  cancelPendingChatFindReindex();
+  cancelPendingChatFindScroll();
+  const { list } = getChatFindElements();
   chatFindState.isMutating = true;
   try {
-    if (list && typeof list.querySelectorAll === "function") {
-      const marks = Array.from(list.querySelectorAll("mark.chat-find-match"));
-      for (let i = 0; i < marks.length; i++) {
-        const mark = marks[i];
-        const parent = mark.parentNode;
-        if (!parent) continue;
-        affectedParents.add(parent);
-        while (mark.firstChild) {
-          parent.insertBefore(mark.firstChild, mark);
-        }
-        parent.removeChild(mark);
-      }
-      affectedParents.forEach((parent) => {
-        if (typeof parent.normalize === "function") {
-          parent.normalize();
-        }
-      });
+    if (list) {
+      unwrapChatFindMarksInContainer(list);
     }
   } finally {
     chatFindState.isMutating = false;
   }
   chatFindState.matches = [];
   chatFindState.activeIndex = -1;
+  chatFindState.bodyOrder = [];
+  chatFindState.bodyMatches.clear();
   updateChatFindUi();
 }
 
 function setActiveChatFindMatch(index, opts) {
+  cancelPendingChatFindScroll();
   const total = chatFindState.matches.length;
   if (total === 0) {
     chatFindState.activeIndex = -1;
@@ -49875,8 +50047,8 @@ function setActiveChatFindMatch(index, opts) {
   const activeMark = chatFindState.matches[wrapped];
   if (activeMark) {
     activeMark.classList?.add("is-active");
-    if (!(opts && opts.skipScroll) && typeof activeMark.scrollIntoView === "function") {
-      activeMark.scrollIntoView({ block: "center" });
+    if (!(opts && opts.skipScroll)) {
+      scheduleChatFindScroll(activeMark);
     }
   }
   updateChatFindUi();
@@ -49901,52 +50073,32 @@ function applyChatFindHighlights(rawQuery, opts) {
   const queryLen = query.length;
   const matches = [];
   const bodies = Array.from(list.querySelectorAll(".msg-body"));
+  const bodyMatches = new Map();
 
   chatFindState.isMutating = true;
   try {
-    for (let b = 0; b < bodies.length && matches.length < CHAT_FIND_MAX_MATCHES; b++) {
-      const textNodes = collectChatFindTextNodes(bodies[b]);
-      for (let t = 0; t < textNodes.length && matches.length < CHAT_FIND_MAX_MATCHES; t++) {
-        const node = textNodes[t];
-        const parent = node.parentNode;
-        if (!parent) continue;
-        const text = node.nodeValue || "";
-        const lowerText = text.toLowerCase();
-        let searchPos = 0;
-        let matchIdx = lowerText.indexOf(lowerQuery, searchPos);
-        if (matchIdx === -1) continue;
-
-        const frag = document.createDocumentFragment();
-        let lastEnd = 0;
-        while (matchIdx !== -1 && matches.length < CHAT_FIND_MAX_MATCHES) {
-          if (matchIdx > lastEnd) {
-            frag.appendChild(document.createTextNode(text.slice(lastEnd, matchIdx)));
-          }
-          const mark = document.createElement("mark");
-          mark.className = "chat-find-match";
-          mark.textContent = text.slice(matchIdx, matchIdx + queryLen);
-          frag.appendChild(mark);
-          matches.push(mark);
-          lastEnd = matchIdx + queryLen;
-          searchPos = lastEnd;
-          matchIdx = lowerText.indexOf(lowerQuery, searchPos);
-        }
-        if (lastEnd < text.length) {
-          frag.appendChild(document.createTextNode(text.slice(lastEnd)));
-        }
-        parent.insertBefore(frag, node);
-        parent.removeChild(node);
+    for (let b = 0; b < bodies.length; b++) {
+      const body = bodies[b];
+      const remaining = CHAT_FIND_MAX_MATCHES - matches.length;
+      const bodyMarks =
+        remaining > 0 ? highlightChatFindBody(body, lowerQuery, queryLen, remaining) : [];
+      bodyMatches.set(body, bodyMarks);
+      for (let m = 0; m < bodyMarks.length; m++) {
+        matches.push(bodyMarks[m]);
       }
     }
   } finally {
     chatFindState.isMutating = false;
   }
 
+  chatFindState.bodyOrder = bodies;
+  chatFindState.bodyMatches = bodyMatches;
   chatFindState.matches = matches;
   if (matches.length > 0) {
-    const nextIdx = opts && opts.preserveIndex && prevIndex >= 0
-      ? Math.min(prevIndex, matches.length - 1)
-      : 0;
+    const nextIdx =
+      opts && opts.preserveIndex && prevIndex >= 0
+        ? Math.min(prevIndex, matches.length - 1)
+        : 0;
     setActiveChatFindMatch(nextIdx, { skipScroll: Boolean(opts && opts.skipScroll) });
   } else {
     chatFindState.activeIndex = -1;
@@ -49955,29 +50107,222 @@ function applyChatFindHighlights(rawQuery, opts) {
   return matches.length;
 }
 
+function resolveChatFindMsgBody(node, list) {
+  let cur = node;
+  while (cur && cur !== list) {
+    if (cur.nodeType === 1 && cur.classList && typeof cur.classList.contains === "function") {
+      if (cur.classList.contains("msg-body")) {
+        return cur;
+      }
+    }
+    cur = cur.parentNode;
+  }
+  return null;
+}
+
+function collectDirtyMsgBodiesFromRecords(records, list) {
+  if (!Array.isArray(records) || records.length === 0) {
+    chatFindState.needsFullReindex = true;
+    return;
+  }
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (!record) {
+      chatFindState.needsFullReindex = true;
+      return;
+    }
+    if (record.removedNodes && record.removedNodes.length > 0) {
+      chatFindState.needsFullReindex = true;
+      return;
+    }
+    const targetBody = resolveChatFindMsgBody(record.target, list);
+    if (targetBody) {
+      chatFindState.dirtyBodies.add(targetBody);
+    }
+    const addedNodes = record.addedNodes;
+    if (addedNodes && addedNodes.length > 0) {
+      let foundAddedBody = false;
+      for (let j = 0; j < addedNodes.length; j++) {
+        const added = addedNodes[j];
+        const addedBody = resolveChatFindMsgBody(added, list);
+        if (addedBody) {
+          chatFindState.dirtyBodies.add(addedBody);
+          foundAddedBody = true;
+        } else if (added && added.nodeType === 1 && typeof added.querySelectorAll === "function") {
+          const nested = added.querySelectorAll(".msg-body");
+          for (let k = 0; k < nested.length; k++) {
+            chatFindState.dirtyBodies.add(nested[k]);
+            foundAddedBody = true;
+          }
+        }
+      }
+      if (!targetBody && !foundAddedBody) {
+        chatFindState.needsFullReindex = true;
+        return;
+      }
+    } else if (!targetBody) {
+      chatFindState.needsFullReindex = true;
+      return;
+    }
+  }
+}
+
+function applyIncrementalChatFindHighlights(dirtyBodies, opts) {
+  const query = chatFindState.query;
+  if (!query) return 0;
+  const { list } = getChatFindElements();
+  if (!list || typeof list.querySelectorAll !== "function") {
+    return applyChatFindHighlights(query, opts);
+  }
+
+  const bodies = Array.from(list.querySelectorAll(".msg-body"));
+  if (bodies.length < chatFindState.bodyOrder.length) {
+    return applyChatFindHighlights(query, opts);
+  }
+
+  const bodySet = new Set(bodies);
+  for (const dirty of dirtyBodies) {
+    if (!bodySet.has(dirty)) {
+      return applyChatFindHighlights(query, opts);
+    }
+  }
+
+  const lastBody = bodies.length > 0 ? bodies[bodies.length - 1] : null;
+  if (chatFindState.matches.length >= CHAT_FIND_MAX_MATCHES) {
+    for (const dirty of dirtyBodies) {
+      if (dirty !== lastBody) {
+        return applyChatFindHighlights(query, opts);
+      }
+    }
+  }
+
+  const prevIndex = chatFindState.activeIndex;
+  const prevActiveMark =
+    prevIndex >= 0 && prevIndex < chatFindState.matches.length
+      ? chatFindState.matches[prevIndex]
+      : null;
+
+  const lowerQuery = query.toLowerCase();
+  const queryLen = query.length;
+  const nextMatches = [];
+  let capExceededForCleanBody = false;
+
+  chatFindState.isMutating = true;
+  try {
+    for (let b = 0; b < bodies.length; b++) {
+      const body = bodies[b];
+      const isDirty = dirtyBodies.has(body) || !chatFindState.bodyMatches.has(body);
+      if (!isDirty) {
+        const existing = chatFindState.bodyMatches.get(body) || [];
+        if (nextMatches.length + existing.length > CHAT_FIND_MAX_MATCHES) {
+          capExceededForCleanBody = true;
+          break;
+        }
+        for (let m = 0; m < existing.length; m++) {
+          nextMatches.push(existing[m]);
+        }
+      } else {
+        unwrapChatFindMarksInContainer(body);
+        const remaining = CHAT_FIND_MAX_MATCHES - nextMatches.length;
+        const bodyMarks =
+          remaining > 0 ? highlightChatFindBody(body, lowerQuery, queryLen, remaining) : [];
+        chatFindState.bodyMatches.set(body, bodyMarks);
+        for (let m = 0; m < bodyMarks.length; m++) {
+          nextMatches.push(bodyMarks[m]);
+        }
+      }
+    }
+  } finally {
+    chatFindState.isMutating = false;
+  }
+
+  if (capExceededForCleanBody) {
+    return applyChatFindHighlights(query, opts);
+  }
+
+  if (prevActiveMark) {
+    prevActiveMark.classList?.remove("is-active");
+  }
+  chatFindState.bodyOrder = bodies;
+  chatFindState.matches = nextMatches;
+  chatFindState.activeIndex = -1;
+
+  if (nextMatches.length > 0) {
+    const nextIdx =
+      opts && opts.preserveIndex && prevIndex >= 0
+        ? Math.min(prevIndex, nextMatches.length - 1)
+        : 0;
+    setActiveChatFindMatch(nextIdx, { skipScroll: Boolean(opts && opts.skipScroll) });
+  } else {
+    updateChatFindUi();
+  }
+  return nextMatches.length;
+}
+
 function stepChatFindMatch(delta) {
   if (!chatFindState.matches.length) return null;
   const step = Number(delta) || 1;
   return setActiveChatFindMatch(chatFindState.activeIndex + step, { skipScroll: false });
 }
 
-function scheduleChatFindReindex() {
+function scheduleChatFindInput(rawQuery) {
+  cancelPendingChatFindInput();
+  const query = String(rawQuery || "");
+  if (!query) {
+    applyChatFindHighlights("", { preserveIndex: false, skipScroll: false });
+    return;
+  }
+  chatFindState.inputTimer = setTimeout(() => {
+    chatFindState.inputTimer = null;
+    if (!chatFindState.isOpen) return;
+    const { input } = getChatFindElements();
+    const currentQuery = input ? String(input.value || "") : query;
+    applyChatFindHighlights(currentQuery, { preserveIndex: false, skipScroll: false });
+  }, CHAT_FIND_INPUT_DEBOUNCE_MS);
+}
+
+function flushPendingChatFindInput(direction) {
+  if (chatFindState.inputTimer === null) return false;
+  cancelPendingChatFindInput();
+  const { input } = getChatFindElements();
+  const currentQuery = input ? String(input.value || "") : chatFindState.query;
+  if (direction < 0) {
+    applyChatFindHighlights(currentQuery, { preserveIndex: false, skipScroll: true });
+    if (chatFindState.matches.length > 0) {
+      setActiveChatFindMatch(chatFindState.matches.length - 1, { skipScroll: false });
+    }
+  } else {
+    applyChatFindHighlights(currentQuery, { preserveIndex: false, skipScroll: false });
+  }
+  return true;
+}
+
+function scheduleChatFindReindex(records) {
   if (!chatFindState.isOpen || !chatFindState.query || chatFindState.isMutating) return;
-  if (chatFindState.reindexTimer) {
+  const { list } = getChatFindElements();
+  collectDirtyMsgBodiesFromRecords(records, list);
+  if (!chatFindState.needsFullReindex && chatFindState.dirtyBodies.size === 0) return;
+
+  if (chatFindState.reindexTimer !== null) {
     clearTimeout(chatFindState.reindexTimer);
   }
   chatFindState.reindexTimer = setTimeout(() => {
     chatFindState.reindexTimer = null;
+    const needsFull = chatFindState.needsFullReindex;
+    const dirty = new Set(chatFindState.dirtyBodies);
+    chatFindState.needsFullReindex = false;
+    chatFindState.dirtyBodies.clear();
     if (!chatFindState.isOpen || !chatFindState.query || chatFindState.isMutating) return;
-    applyChatFindHighlights(chatFindState.query, { preserveIndex: true, skipScroll: true });
+    if (needsFull || dirty.size === 0) {
+      applyChatFindHighlights(chatFindState.query, { preserveIndex: true, skipScroll: true });
+    } else {
+      applyIncrementalChatFindHighlights(dirty, { preserveIndex: true, skipScroll: true });
+    }
   }, CHAT_FIND_REINDEX_DEBOUNCE_MS);
 }
 
 function stopChatFindObserver() {
-  if (chatFindState.reindexTimer) {
-    clearTimeout(chatFindState.reindexTimer);
-    chatFindState.reindexTimer = null;
-  }
+  cancelPendingChatFindReindex();
   if (chatFindState.observer) {
     try {
       chatFindState.observer.disconnect();
@@ -49991,9 +50336,9 @@ function startChatFindObserver() {
   if (typeof MutationObserver === "undefined") return;
   const { list } = getChatFindElements();
   if (!list) return;
-  chatFindState.observer = new MutationObserver(() => {
+  chatFindState.observer = new MutationObserver((records) => {
     if (!chatFindState.isMutating) {
-      scheduleChatFindReindex();
+      scheduleChatFindReindex(records);
     }
   });
   chatFindState.observer.observe(list, {
@@ -50007,6 +50352,7 @@ function openChatFindBar(initialQuery, opts) {
   const { bar, input } = getChatFindElements();
   if (!bar || !input) return false;
   initChatFindBar();
+  cancelPendingChatFindInput();
   if (!chatFindState.isOpen) {
     const active = document.activeElement;
     if (active && typeof bar.contains === "function" && !bar.contains(active)) {
@@ -50036,6 +50382,7 @@ function openChatFindBar(initialQuery, opts) {
 
 function closeChatFindBar(opts) {
   const { bar } = getChatFindElements();
+  cancelPendingChatFindInput();
   stopChatFindObserver();
   chatFindState.isOpen = false;
   chatFindState.query = "";
@@ -50091,20 +50438,31 @@ function initChatFindBar() {
   if (!input) return;
   chatFindState.initialized = true;
   input.addEventListener("input", () => {
-    applyChatFindHighlights(input.value, { preserveIndex: false, skipScroll: false });
+    scheduleChatFindInput(input.value);
   });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
-      stepChatFindMatch(e.shiftKey ? -1 : 1);
+      const dir = e.shiftKey ? -1 : 1;
+      if (!flushPendingChatFindInput(dir)) {
+        stepChatFindMatch(dir);
+      }
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       closeChatFindBar({ restoreFocus: true });
     }
   });
-  prevBtn?.addEventListener("click", () => stepChatFindMatch(-1));
-  nextBtn?.addEventListener("click", () => stepChatFindMatch(1));
+  prevBtn?.addEventListener("click", () => {
+    if (!flushPendingChatFindInput(-1)) {
+      stepChatFindMatch(-1);
+    }
+  });
+  nextBtn?.addEventListener("click", () => {
+    if (!flushPendingChatFindInput(1)) {
+      stepChatFindMatch(1);
+    }
+  });
   closeBtn?.addEventListener("click", () => closeChatFindBar({ restoreFocus: true }));
 }
 // === IN-CHAT FIND BAR END ===
