@@ -1167,6 +1167,261 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         conn.close()
         self.assertEqual(row, (4, "model-v1"))
 
+    def test_concurrent_reads_do_not_block_or_acquire_lock_during_active_retrieve(self):
+        """Concurrent list_collections, get_collection, get_document, and retrieve never block on self._lock."""
+        col_a = self.store.create_collection("Alpha Docs", "Primary collection")
+        col_b = self.store.create_collection("Beta Docs", "Secondary collection")
+
+        def mock_embed(texts: list[str]):
+            return [[0.9, 0.1, 0.0, 0.0] for _ in texts], "concurrent-embed"
+
+        doc_a = self.store.index_document(
+            filename="alpha.md",
+            text="# Alpha\nSQLite WAL allows concurrent readers without blocking on a write lock.",
+            collection_id=col_a["id"],
+            embed_fn=mock_embed,
+        )
+        self.store.index_document(
+            filename="beta.md",
+            text="# Beta\nIndependent collection document for metadata read verification.",
+            collection_id=col_b["id"],
+            embed_fn=mock_embed,
+        )
+
+        in_scan = threading.Event()
+        release_scan = threading.Event()
+        orig_connect = self.store._connect
+        pause_armed = threading.Event()
+        pause_armed.set()
+
+        class _PausingCursor:
+            def __init__(self, inner: sqlite3.Cursor) -> None:
+                self._inner = inner
+                self._paused = False
+
+            def fetchmany(self, size: int = 1):
+                if not self._paused:
+                    self._paused = True
+                    in_scan.set()
+                    if not release_scan.wait(timeout=5.0):
+                        raise TimeoutError(
+                            "Timed out waiting to release mid-scan barrier"
+                        )
+                return self._inner.fetchmany(size)
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def __setattr__(self, name: str, value):
+                if name in ("_inner", "_paused"):
+                    object.__setattr__(self, name, value)
+                else:
+                    setattr(self._inner, name, value)
+
+        class _PausingConnection:
+            def __init__(self, inner: sqlite3.Connection) -> None:
+                self._inner = inner
+
+            def cursor(self, *args, **kwargs):
+                return _PausingCursor(self._inner.cursor(*args, **kwargs))
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        def maybe_pausing_connect():
+            conn = orig_connect()
+            if pause_armed.is_set():
+                pause_armed.clear()
+                return _PausingConnection(conn)
+            return conn
+
+        first_res: dict[str, object] = {}
+        first_err: list[BaseException] = []
+
+        def run_paused_retrieve():
+            try:
+                first_res["value"] = self.store.retrieve(
+                    query="SQLite WAL concurrent readers",
+                    collection_ids=[col_a["id"]],
+                    top_k=2,
+                    embed_fn=mock_embed,
+                )
+            except BaseException as exc:
+                first_err.append(exc)
+
+        with mock.patch.object(
+            self.store, "_connect", side_effect=maybe_pausing_connect
+        ):
+            t_scan = threading.Thread(target=run_paused_retrieve)
+            t_scan.start()
+            try:
+                self.assertTrue(
+                    in_scan.wait(timeout=5.0),
+                    "First retrieve() did not reach vector scan fetchmany() in time",
+                )
+
+                # Hold self._lock in the main thread while retrieve() is paused mid-scan.
+                # If retrieve() held self._lock, acquire(blocking=False) would fail here.
+                got_lock = self.store._lock.acquire(blocking=False)
+                self.assertTrue(
+                    got_lock,
+                    "retrieve() must not hold self._lock while scanning SQLite WAL rows",
+                )
+                try:
+                    results: dict[str, object] = {}
+                    errors: dict[str, BaseException] = {}
+
+                    def _run_op(name: str, fn):
+                        try:
+                            results[name] = fn()
+                        except BaseException as exc:
+                            errors[name] = exc
+
+                    workers = [
+                        threading.Thread(
+                            target=_run_op,
+                            args=("list_collections", self.store.list_collections),
+                        ),
+                        threading.Thread(
+                            target=_run_op,
+                            args=(
+                                "get_collection",
+                                lambda: self.store.get_collection(col_a["id"]),
+                            ),
+                        ),
+                        threading.Thread(
+                            target=_run_op,
+                            args=(
+                                "get_document",
+                                lambda: self.store.get_document(doc_a["id"]),
+                            ),
+                        ),
+                        threading.Thread(
+                            target=_run_op,
+                            args=(
+                                "concurrent_retrieve",
+                                lambda: self.store.retrieve(
+                                    query="SQLite WAL concurrent readers",
+                                    collection_ids=[col_a["id"]],
+                                    top_k=2,
+                                    embed_fn=mock_embed,
+                                ),
+                            ),
+                        ),
+                    ]
+                    for w in workers:
+                        w.start()
+                    for w in workers:
+                        w.join(timeout=3.0)
+                        self.assertFalse(
+                            w.is_alive(),
+                            "Concurrent read thread blocked while retrieve() was mid-scan and self._lock was held",
+                        )
+                finally:
+                    self.store._lock.release()
+            finally:
+                release_scan.set()
+                t_scan.join(timeout=5.0)
+
+        self.assertEqual(first_err, [])
+        self.assertEqual(errors, {})
+        self.assertEqual(len(results["list_collections"]), 2)  # type: ignore[arg-type]
+        got_col = results["get_collection"]
+        self.assertIsNotNone(got_col)
+        self.assertEqual(got_col["id"], col_a["id"])  # type: ignore[index]
+        self.assertEqual(got_col["file_count"], 1)  # type: ignore[index]
+        got_doc = results["get_document"]
+        self.assertIsNotNone(got_doc)
+        self.assertEqual(got_doc["id"], doc_a["id"])  # type: ignore[index]
+        self.assertEqual(
+            results["concurrent_retrieve"]["retrieval_mode"],  # type: ignore[index]
+            "vector",
+        )
+        self.assertEqual(first_res["value"]["retrieval_mode"], "vector")  # type: ignore[index]
+
+    def test_get_collection_uses_scoped_queries_and_wal_read_transactions(self):
+        """get_collection() runs scoped SQL queries without list_collections(); WAL is set once in _init_schema()."""
+        col_1 = self.store.create_collection("Scoped One", "First")
+        col_2 = self.store.create_collection("Scoped Two", "Second")
+        doc_1 = self.store.index_document(
+            filename="one.md",
+            text="# One\nDocument inside collection one.",
+            collection_id=col_1["id"],
+        )
+        self.store.index_document(
+            filename="two.md",
+            text="# Two\nDocument inside collection two.",
+            collection_id=col_2["id"],
+        )
+
+        # Verify database is in WAL mode from _init_schema()
+        check_conn = sqlite3.connect(str(self.db_path))
+        try:
+            journal_mode = check_conn.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            check_conn.close()
+        self.assertEqual(str(journal_mode).lower(), "wal")
+
+        self.assertIsNone(self.store.get_collection(""))
+        self.assertIsNone(self.store.get_collection("col_nonexistent"))
+
+        expected_col_1 = next(
+            c for c in self.store.list_collections() if c["id"] == col_1["id"]
+        )
+
+        traced_sql: list[str] = []
+        orig_connect = self.store._connect
+
+        def traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(traced_sql.append)
+            return conn
+
+        with (
+            mock.patch.object(
+                self.store,
+                "list_collections",
+                side_effect=AssertionError(
+                    "get_collection must not call list_collections"
+                ),
+            ),
+            mock.patch.object(self.store, "_connect", side_effect=traced_connect),
+        ):
+            fetched = self.store.get_collection(col_1["id"])
+
+        self.assertEqual(fetched, expected_col_1)
+        self.assertEqual([d["id"] for d in fetched["documents"]], [doc_1["id"]])  # type: ignore[index]
+        self.assertTrue(
+            any(sql.strip().upper().startswith("BEGIN") for sql in traced_sql),
+            f"Expected explicit BEGIN read transaction in get_collection(), saw: {traced_sql}",
+        )
+        self.assertFalse(
+            any("journal_mode" in sql.lower() for sql in traced_sql),
+            f"_connect() must not execute PRAGMA journal_mode on reads, saw: {traced_sql}",
+        )
+
+        # Verify list_collections() and retrieve() also use explicit BEGIN read transactions
+        for op_name, op in (
+            ("list_collections", self.store.list_collections),
+            (
+                "retrieve",
+                lambda: self.store.retrieve(
+                    query="collection one", collection_ids=[col_1["id"]], top_k=2
+                ),
+            ),
+        ):
+            traced_sql.clear()
+            with mock.patch.object(self.store, "_connect", side_effect=traced_connect):
+                op()
+            self.assertTrue(
+                any(sql.strip().upper().startswith("BEGIN") for sql in traced_sql),
+                f"Expected explicit BEGIN read transaction in {op_name}(), saw: {traced_sql}",
+            )
+            self.assertFalse(
+                any("journal_mode" in sql.lower() for sql in traced_sql),
+                f"_connect() must not execute PRAGMA journal_mode in {op_name}(), saw: {traced_sql}",
+            )
+
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
     @classmethod
