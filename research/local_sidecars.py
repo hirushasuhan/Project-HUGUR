@@ -2210,23 +2210,11 @@ class SidecarRuntimeManager:
                     if timed_out_warming:
                         self.stop_llama_server()
 
-
-            # 3. Serialize admission check and process launch under _llama_lock
-            with self._llama_lock:
-                existing_proc: subprocess.Popen | None = None
-                if self._llama_proc is not None and self._llama_proc.poll() is None:
-                    if canonical_target is None or (
-                        self._loaded_model_path == canonical_target
-                        and self._loaded_mmproj_path == canonical_mmproj
-                    ):
-                        existing_proc = self._llama_proc
-                        self.stop_llama_server()
-
             # 3. Serialize startup under _llama_startup_lock while keeping _llama_lock
             # strictly for short in-memory state reads/writes (lock order: _llama_startup_lock -> _llama_lock).
             with self._llama_startup_lock:
-                existing_proc: Optional[subprocess.Popen] = None
-                mismatch_proc: Optional[subprocess.Popen] = None
+                existing_proc: subprocess.Popen | None = None
+                mismatch_proc: subprocess.Popen | None = None
                 with self._llama_lock:
                     if self._llama_proc is not None and self._llama_proc.poll() is None:
                         if canonical_target is None or (
