@@ -11832,6 +11832,13 @@ function initChatHistory() {
     await ensureChatHistoryReady();
     await promoteTemporaryChatSession();
   });
+
+  document.getElementById("btn-restore-archived-chat")?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    if (activeSessionId) {
+      await unarchiveChatSession(activeSessionId);
+    }
+  });
   const btnNewFolder = document.getElementById("btn-new-folder");
   btnNewFolder?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
@@ -13491,6 +13498,20 @@ function syncTemporaryChatUi(sessionOverride = null) {
   }
 }
 
+function syncArchivedChatUi(sessionOverride = null) {
+  const ses = sessionOverride || (Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null);
+  const isArchived = Boolean(ses && !ses.ephemeral && ses.archived);
+  const banner = document.getElementById("archived-chat-banner");
+  const restoreBtn = document.getElementById("btn-restore-archived-chat");
+
+  if (banner) {
+    banner.classList.toggle("hidden", !isArchived);
+  }
+  if (restoreBtn) {
+    restoreBtn.disabled = !isArchived;
+  }
+}
+
 function discardTemporarySession(sessionId) {
   if (!sessionId || !Array.isArray(chatSessions)) return;
   const idx = chatSessions.findIndex((s) => s && s.id === sessionId && s.ephemeral);
@@ -13699,6 +13720,9 @@ function createNewChatSession(render = true) {
   }
   if (typeof syncTemporaryChatUi === "function") {
     syncTemporaryChatUi(newSession);
+  }
+  if (typeof syncArchivedChatUi === "function") {
+    syncArchivedChatUi(newSession);
   }
   resetActiveDagState(newId);
 
@@ -14004,6 +14028,9 @@ function loadSessionMessages(session) {
   }
   if (typeof syncTemporaryChatUi === "function") {
     syncTemporaryChatUi(session);
+  }
+  if (typeof syncArchivedChatUi === "function") {
+    syncArchivedChatUi(session);
   }
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(session);
@@ -14490,29 +14517,10 @@ async function switchChatSession(id) {
   }
   if (typeof flushChatDrafts === "function") flushChatDrafts();
   const prevSessionId = activeSessionId;
-  activeSessionId = id;
-  if (!session.ephemeral) {
-    try {
-      localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, id);
-    } catch (_) {}
-  }
-  if (typeof syncParamsInspectorFromSession === "function") {
-    syncParamsInspectorFromSession(session);
-  }
-  if (typeof syncPresetFromSession === "function") {
-    syncPresetFromSession(session);
-  }
-  if (typeof restoreChatDraftForSession === "function") {
-    restoreChatDraftForSession(id);
-  }
-  if (typeof syncTemporaryChatUi === "function") {
-    syncTemporaryChatUi(session);
-  }
-  if (typeof syncChatHeaderTagsUi === "function") {
-    syncChatHeaderTagsUi(session);
-  }
-  if (typeof closeAllChatExportMenus === "function") {
-    closeAllChatExportMenus();
+  if (typeof activateChatSession === "function") {
+    activateChatSession(session);
+  } else {
+    activeSessionId = id;
   }
   if (typeof patchSidebarActiveSession === "function") {
     patchSidebarActiveSession(prevSessionId, id);
@@ -14522,6 +14530,58 @@ async function switchChatSession(id) {
   await ensureSessionMessagesLoaded(session);
   if (activeSessionId !== id) return;
   loadSessionMessages(session);
+}
+
+function activateChatSession(session) {
+  if (!session || !session.id) return false;
+  activeSessionId = session.id;
+  if (!session.ephemeral) {
+    try {
+      localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, session.id);
+    } catch (_) {}
+  }
+  if (typeof syncParamsInspectorFromSession === "function") {
+    syncParamsInspectorFromSession(session);
+  }
+  if (typeof syncPresetFromSession === "function") {
+    syncPresetFromSession(session);
+  }
+  if (typeof restoreChatDraftForSession === "function") {
+    restoreChatDraftForSession(session.id);
+  }
+  if (typeof syncTemporaryChatUi === "function") {
+    syncTemporaryChatUi(session);
+  }
+  if (typeof syncArchivedChatUi === "function") {
+    syncArchivedChatUi(session);
+  }
+  if (typeof syncChatHeaderTagsUi === "function") {
+    syncChatHeaderTagsUi(session);
+  }
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  return true;
+}
+
+async function activateFallbackChatSession() {
+  const remainingActive = Array.isArray(chatSessions)
+    ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
+    : [];
+  if (remainingActive.length > 0) {
+    const nextSession = remainingActive[0];
+    activateChatSession(nextSession);
+    await ensureSessionMessagesLoaded(nextSession);
+    if (activeSessionId === nextSession.id) {
+      loadSessionMessages(nextSession);
+    }
+    return nextSession;
+  }
+  activeSessionId = null;
+  createNewChatSession(false, { ephemeral: false });
+  return Array.isArray(chatSessions)
+    ? chatSessions.find((s) => s && s.id === activeSessionId) || null
+    : null;
 }
 
 async function deleteChatSession(id, e) {
@@ -14558,27 +14618,7 @@ async function deleteChatSession(id, e) {
     }).catch(() => {});
   }
   if (activeSessionId === id) {
-    const remainingActive = chatSessions.filter((s) => s && !s.ephemeral && !s.archived);
-    if (remainingActive.length > 0) {
-      const nextSession = remainingActive[0];
-      activeSessionId = nextSession.id;
-      try {
-        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
-      } catch (_) {}
-      if (typeof syncPresetFromSession === "function") {
-        syncPresetFromSession(nextSession);
-      }
-      if (typeof restoreChatDraftForSession === "function") {
-        restoreChatDraftForSession(activeSessionId);
-      }
-      await ensureSessionMessagesLoaded(nextSession);
-      if (activeSessionId === nextSession.id) {
-        loadSessionMessages(nextSession);
-      }
-    } else {
-      activeSessionId = null;
-      createNewChatSession(false);
-    }
+    await activateFallbackChatSession();
   }
   renderChatHistorySidebar();
   if (typeof renderArchivedChatsModal === "function") {
@@ -14722,27 +14762,7 @@ async function archiveChatSession(id, e) {
   }).catch(() => {});
 
   if (activeSessionId === id) {
-    const remainingActive = chatSessions.filter((s) => s && !s.ephemeral && !s.archived);
-    if (remainingActive.length > 0) {
-      const nextSession = remainingActive[0];
-      activeSessionId = nextSession.id;
-      try {
-        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
-      } catch (_) {}
-      if (typeof syncPresetFromSession === "function") {
-        syncPresetFromSession(nextSession);
-      }
-      if (typeof restoreChatDraftForSession === "function") {
-        restoreChatDraftForSession(activeSessionId);
-      }
-      await ensureSessionMessagesLoaded(nextSession);
-      if (activeSessionId === nextSession.id) {
-        loadSessionMessages(nextSession);
-      }
-    } else {
-      activeSessionId = null;
-      createNewChatSession(false);
-    }
+    await activateFallbackChatSession();
   }
 
   renderChatHistorySidebar();
@@ -14778,6 +14798,9 @@ async function unarchiveChatSession(id, e, options = {}) {
     body: JSON.stringify({ archived: false }),
   }).catch(() => {});
 
+  if (activeSessionId === id && typeof syncArchivedChatUi === "function") {
+    syncArchivedChatUi(session);
+  }
   renderChatHistorySidebar();
   const archModal = document.getElementById("archived-chats-modal");
   if (archModal && !archModal.classList.contains("hidden")) {
@@ -14860,6 +14883,9 @@ async function archiveAllChatSessions() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
         }).catch(() => {});
+        if (typeof syncArchivedChatUi === "function") {
+          syncArchivedChatUi();
+        }
         renderChatHistorySidebar();
         const modalEl = document.getElementById("archived-chats-modal");
         if (modalEl && !modalEl.classList.contains("hidden")) {
@@ -14894,6 +14920,9 @@ async function unarchiveAllChatSessions() {
     body: JSON.stringify({}),
   }).catch(() => {});
 
+  if (typeof syncArchivedChatUi === "function") {
+    syncArchivedChatUi();
+  }
   renderChatHistorySidebar();
   const archModal = document.getElementById("archived-chats-modal");
   if (archModal && !archModal.classList.contains("hidden")) {
@@ -15764,26 +15793,7 @@ async function deleteSelectedChatSessions() {
   await chatHistoryStore.deleteSessions(idsToDelete);
 
   if (activeWasDeleted) {
-    if (chatSessions.length > 0) {
-      const nextSession = chatSessions[0];
-      activeSessionId = nextSession.id;
-      try {
-        localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
-      } catch (_) {}
-      if (typeof syncPresetFromSession === "function") {
-        syncPresetFromSession(nextSession);
-      }
-      if (typeof restoreChatDraftForSession === "function") {
-        restoreChatDraftForSession(activeSessionId);
-      }
-      await ensureSessionMessagesLoaded(nextSession);
-      if (activeSessionId === nextSession.id) {
-        loadSessionMessages(nextSession);
-      }
-    } else {
-      activeSessionId = null;
-      createNewChatSession(false);
-    }
+    await activateFallbackChatSession();
   }
 
   const vaultResult = await callBatchVaultAttachmentDelete(idsToDelete);
@@ -22762,6 +22772,17 @@ function setupChat() {
     chatInput.value = "";
     resizeChatInput();
     clearChatDraft(activeSessionId);
+
+    const activeArchivedSession = Array.isArray(chatSessions)
+      ? chatSessions.find((s) => s && s.id === activeSessionId && !s.ephemeral && s.archived)
+      : null;
+    if (activeArchivedSession && typeof unarchiveChatSession === "function") {
+      await unarchiveChatSession(activeArchivedSession.id, null, { silentToast: true });
+      if (typeof showToast === "function") {
+        showToast(`Restored "${activeArchivedSession.title || "Conversation"}" to Saved Chats`, "info");
+      }
+    }
+
     appendUserMessage(promptToSend, sentAttachments);
 
     const userMsgRecord = {

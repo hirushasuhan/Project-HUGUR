@@ -1184,6 +1184,301 @@ class TestArchivedChatsControlBorderContracts(unittest.TestCase):
             ".btn-archived-icon.btn-archived-delete:hover must keep var(--status-danger-border)",
         )
 
+    def test_archived_banner_restore_button_and_auto_restore_on_send(self) -> None:
+        context, page = self._open_seeded_page()
+        try:
+            # Initially active session is non-archived -> banner hidden
+            self.assertTrue(
+                page.evaluate(
+                    "document.getElementById('archived-chat-banner').classList.contains('hidden')"
+                )
+            )
+
+            # Open Archived Chats modal and click s_arch_1
+            page.locator("#btn-open-archived-chats").click()
+            page.wait_for_selector("#archived-chats-modal:not(.hidden)")
+            page.locator(
+                "#archived-chats-list .archived-chat-row[data-session-id='s_arch_1'] .archived-chat-open-btn"
+            ).click()
+
+            # Banner becomes visible with role="status", temp banner stays hidden, composer stays active/focused
+            page.wait_for_selector("#archived-chat-banner:not(.hidden)")
+            banner_state = page.evaluate(
+                """() => {
+                    const arch = document.getElementById('archived-chat-banner');
+                    const temp = document.getElementById('temporary-chat-banner');
+                    const input = document.getElementById('chat-input');
+                    return {
+                        role: arch.getAttribute('role'),
+                        text: arch.textContent.trim(),
+                        archVisible: !arch.classList.contains('hidden'),
+                        tempVisible: !temp.classList.contains('hidden'),
+                        inputDisabled: Boolean(input && input.disabled),
+                        activeId: activeSessionId,
+                    };
+                }"""
+            )
+            self.assertEqual(banner_state["role"], "status")
+            self.assertIn("Archived Chat", banner_state["text"])
+            self.assertIn("Hidden from Saved Chats", banner_state["text"])
+            self.assertTrue(banner_state["archVisible"])
+            self.assertFalse(banner_state["tempVisible"])
+            self.assertFalse(banner_state["inputDisabled"])
+            self.assertEqual(banner_state["activeId"], "s_arch_1")
+
+            # Clicking Restore Chat unarchives the active session, hides banner, moves it to Saved Chats
+            page.locator("#btn-restore-archived-chat").click()
+            page.wait_for_selector("#archived-chat-banner.hidden", state="attached")
+            page.wait_for_function(
+                "document.getElementById('archived-chats-count').textContent === '1'"
+            )
+            self.assertEqual(
+                page.locator("#chat-history-list .chat-history-item").count(), 3
+            )
+            unarchive_calls = [
+                r
+                for r in _MockUiHandler.recorded_requests
+                if r[1] == "/api/sessions/s_arch_1/archive"
+                and r[2].get("archived") is False
+            ]
+            self.assertGreaterEqual(len(unarchive_calls), 1)
+
+            # Open s_arch_2 from Archived Chats modal and submit a follow-up message to auto-restore
+            page.locator("#btn-open-archived-chats").click()
+            page.wait_for_selector("#archived-chats-modal:not(.hidden)")
+            page.locator(
+                "#archived-chats-list .archived-chat-row[data-session-id='s_arch_2'] .archived-chat-open-btn"
+            ).click()
+            page.wait_for_selector("#archived-chat-banner:not(.hidden)")
+
+            # Stub network dispatch so submit completes deterministically without a live LLM
+            page.evaluate(
+                """() => {
+                    window.__origValidate = typeof validateBeforeChatSubmit === 'function' ? validateBeforeChatSubmit : null;
+                    validateBeforeChatSubmit = () => ({ ok: true });
+                    dispatchChatRequest = async () => {};
+                }"""
+            )
+            page.fill("#chat-input", "Follow-up reply on archived thread")
+            page.locator("#btn-send").click()
+
+            # Auto-restore hides banner, updates archived count to 0, moves s_arch_2 to Saved Chats, and appends user message
+            page.wait_for_selector("#archived-chat-banner.hidden", state="attached")
+            page.wait_for_function(
+                "document.getElementById('archived-chats-count').textContent === '0'"
+            )
+            after_send = page.evaluate(
+                """() => {
+                    const s = chatSessions.find((x) => x && x.id === 's_arch_2');
+                    const toastText = document.getElementById('toast-container')?.textContent || '';
+                    return {
+                        archived: Boolean(s && s.archived),
+                        msgCount: s && Array.isArray(s.messages) ? s.messages.length : 0,
+                        lastMsgText: s && s.messages ? s.messages[s.messages.length - 1].text : '',
+                        sidebarCount: document.querySelectorAll('#chat-history-list .chat-history-item').length,
+                        toastText,
+                    };
+                }"""
+            )
+            self.assertFalse(after_send["archived"])
+            self.assertEqual(after_send["msgCount"], 2)
+            self.assertEqual(
+                after_send["lastMsgText"], "Follow-up reply on archived thread"
+            )
+            self.assertEqual(after_send["sidebarCount"], 4)
+            self.assertIn("Restored", after_send["toastText"])
+
+            # Negative control: ephemeral session never shows #archived-chat-banner simultaneously with #temporary-chat-banner
+            both_visible = page.evaluate(
+                """() => {
+                    createNewTemporaryChatSession(false);
+                    const temp = chatSessions.find((x) => x && x.id === activeSessionId);
+                    if (temp) temp.archived = true;
+                    syncTemporaryChatUi(temp);
+                    syncArchivedChatUi(temp);
+                    return {
+                        tempVisible: !document.getElementById('temporary-chat-banner').classList.contains('hidden'),
+                        archVisible: !document.getElementById('archived-chat-banner').classList.contains('hidden'),
+                    };
+                }"""
+            )
+            self.assertTrue(both_visible["tempVisible"])
+            self.assertFalse(both_visible["archVisible"])
+        finally:
+            context.close()
+
+    def test_unified_fallback_and_ui_sync_on_delete_archive_and_bulk_delete(
+        self,
+    ) -> None:
+        context, page = self._open_seeded_page()
+        try:
+            # Seed sessions with archived + ephemeral entries placed BEFORE active entries
+            # and distinct tags, inferenceParams, presetId, and drafts per session.
+            page.evaluate(
+                """async () => {
+                    const now = Date.now();
+                    chatSessions = [
+                        {
+                            id: "s_arch_first",
+                            title: "Archived First",
+                            createdAt: new Date(now - 900000).toISOString(),
+                            updatedAt: new Date(now - 800000).toISOString(),
+                            archived: true,
+                            archivedAt: new Date(now - 700000).toISOString(),
+                            ephemeral: false,
+                            tags: ["archived-tag"],
+                            presetId: "preset_arch",
+                            inferenceParams: { custom_system_prompt: "arch", temperature: 0.9, top_p: 0.9, max_tokens: null, num_ctx: null },
+                            messages: [],
+                            _messagesLoaded: true,
+                        },
+                        {
+                            id: "s_temp_second",
+                            title: "Temporary Second",
+                            createdAt: new Date(now - 600000).toISOString(),
+                            updatedAt: new Date(now - 500000).toISOString(),
+                            archived: false,
+                            archivedAt: null,
+                            ephemeral: true,
+                            tags: [],
+                            presetId: "",
+                            inferenceParams: { custom_system_prompt: "temp", temperature: 0.8, top_p: 0.9, max_tokens: null, num_ctx: null },
+                            messages: [],
+                            _messagesLoaded: true,
+                        },
+                        {
+                            id: "s_active_a",
+                            title: "Active A",
+                            createdAt: new Date(now - 400000).toISOString(),
+                            updatedAt: new Date(now - 300000).toISOString(),
+                            archived: false,
+                            archivedAt: null,
+                            ephemeral: false,
+                            tags: ["alpha"],
+                            presetId: "preset_a",
+                            inferenceParams: { custom_system_prompt: "sys A", temperature: 0.15, top_p: 0.9, max_tokens: null, num_ctx: null },
+                            messages: [{ role: "user", text: "Hello A" }],
+                            _messagesLoaded: true,
+                        },
+                        {
+                            id: "s_active_b",
+                            title: "Active B",
+                            createdAt: new Date(now - 200000).toISOString(),
+                            updatedAt: new Date(now - 100000).toISOString(),
+                            archived: false,
+                            archivedAt: null,
+                            ephemeral: false,
+                            tags: ["beta", "ops"],
+                            presetId: "preset_b",
+                            inferenceParams: { custom_system_prompt: "sys B", temperature: 0.65, top_p: 0.9, max_tokens: null, num_ctx: null },
+                            messages: [{ role: "user", text: "Hello B" }],
+                            _messagesLoaded: true,
+                        },
+                        {
+                            id: "s_active_c",
+                            title: "Active C",
+                            createdAt: new Date(now - 50000).toISOString(),
+                            updatedAt: new Date(now - 10000).toISOString(),
+                            archived: false,
+                            archivedAt: null,
+                            ephemeral: false,
+                            tags: ["gamma", "docs", "qa"],
+                            presetId: "preset_c",
+                            inferenceParams: { custom_system_prompt: "sys C", temperature: 0.45, top_p: 0.9, max_tokens: null, num_ctx: null },
+                            messages: [{ role: "user", text: "Hello C" }],
+                            _messagesLoaded: true,
+                        },
+                    ];
+                    setChatDraft("s_active_a", "Draft for A");
+                    setChatDraft("s_active_b", "Draft for B");
+                    setChatDraft("s_active_c", "Draft for C");
+                    flushChatDrafts();
+                    activateChatSession(chatSessions.find(s => s.id === "s_active_a"));
+                    renderChatHistorySidebar();
+                }"""
+            )
+
+            # 1. Single delete active chat s_active_a -> must fall back to s_active_b (not s_arch_first or s_temp_second)
+            state_after_single_del = page.evaluate(
+                """async () => {
+                    await deleteChatSession("s_active_a");
+                    return {
+                        activeId: activeSessionId,
+                        tempVal: document.getElementById("chat-param-temperature-val")?.textContent,
+                        sysPrompt: document.getElementById("chat-param-system-prompt")?.value,
+                        tagsLabel: document.getElementById("chat-header-tags-label")?.textContent,
+                        presetId: activePresetId,
+                        draft: document.getElementById("chat-input")?.value,
+                        tempBannerHidden: document.getElementById("temporary-chat-banner").classList.contains("hidden"),
+                        archBannerHidden: document.getElementById("archived-chat-banner").classList.contains("hidden"),
+                    };
+                }"""
+            )
+            self.assertEqual(state_after_single_del["activeId"], "s_active_b")
+            self.assertEqual(state_after_single_del["tempVal"], "0.65")
+            self.assertEqual(state_after_single_del["sysPrompt"], "sys B")
+            self.assertEqual(state_after_single_del["tagsLabel"], "Tags (2)")
+            self.assertEqual(state_after_single_del["presetId"], "preset_b")
+            self.assertEqual(state_after_single_del["draft"], "Draft for B")
+            self.assertTrue(state_after_single_del["tempBannerHidden"])
+            self.assertTrue(state_after_single_del["archBannerHidden"])
+
+            # 2. Archive active chat s_active_b -> must fall back to s_active_c with all panels synced
+            state_after_archive = page.evaluate(
+                """async () => {
+                    await archiveChatSession("s_active_b");
+                    return {
+                        activeId: activeSessionId,
+                        tempVal: document.getElementById("chat-param-temperature-val")?.textContent,
+                        sysPrompt: document.getElementById("chat-param-system-prompt")?.value,
+                        tagsLabel: document.getElementById("chat-header-tags-label")?.textContent,
+                        presetId: activePresetId,
+                        draft: document.getElementById("chat-input")?.value,
+                        tempBannerHidden: document.getElementById("temporary-chat-banner").classList.contains("hidden"),
+                        archBannerHidden: document.getElementById("archived-chat-banner").classList.contains("hidden"),
+                    };
+                }"""
+            )
+            self.assertEqual(state_after_archive["activeId"], "s_active_c")
+            self.assertEqual(state_after_archive["tempVal"], "0.45")
+            self.assertEqual(state_after_archive["sysPrompt"], "sys C")
+            self.assertEqual(state_after_archive["tagsLabel"], "Tags (3)")
+            self.assertEqual(state_after_archive["presetId"], "preset_c")
+            self.assertEqual(state_after_archive["draft"], "Draft for C")
+            self.assertTrue(state_after_archive["tempBannerHidden"])
+            self.assertTrue(state_after_archive["archBannerHidden"])
+
+            # 3. Bulk delete remaining active chat s_active_c while s_arch_first, s_active_b (archived), and s_temp_second (ephemeral) remain
+            #    Must NOT activate archived or temporary sessions; must create a fresh non-ephemeral chat and sync all panels.
+            state_after_bulk_del = page.evaluate(
+                """async () => {
+                    showPaiConfirm = async () => true;
+                    selectedSessionIds.clear();
+                    selectedSessionIds.add("s_active_c");
+                    await deleteSelectedChatSessions();
+                    const activeSes = chatSessions.find(s => s && s.id === activeSessionId);
+                    return {
+                        activeId: activeSessionId,
+                        isArchived: Boolean(activeSes && activeSes.archived),
+                        isEphemeral: Boolean(activeSes && activeSes.ephemeral),
+                        tagsLabel: document.getElementById("chat-header-tags-label")?.textContent,
+                        tempBannerHidden: document.getElementById("temporary-chat-banner").classList.contains("hidden"),
+                        archBannerHidden: document.getElementById("archived-chat-banner").classList.contains("hidden"),
+                    };
+                }"""
+            )
+            self.assertNotIn(
+                state_after_bulk_del["activeId"],
+                {"s_arch_first", "s_temp_second", "s_active_b", "s_active_c"},
+            )
+            self.assertFalse(state_after_bulk_del["isArchived"])
+            self.assertFalse(state_after_bulk_del["isEphemeral"])
+            self.assertEqual(state_after_bulk_del["tagsLabel"], "Tags")
+            self.assertTrue(state_after_bulk_del["tempBannerHidden"])
+            self.assertTrue(state_after_bulk_del["archBannerHidden"])
+        finally:
+            context.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -723,6 +723,19 @@
                 </button>
               </div>
 
+              <!-- Archived Chat Banner -->
+              <div id="archived-chat-banner" class="archived-chat-banner hidden" role="status" aria-live="polite">
+                <div class="archived-chat-banner-copy">
+                  <svg class="archived-chat-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M5 8h14M5 8a2 2 0 1 1 0-4h14a2 2 0 1 1 0 4M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8m-9 4h4" stroke-linecap="round" stroke-linejoin="round"></path>
+                  </svg>
+                  <span>Archived Chat &middot; Hidden from Saved Chats &middot; Sending a reply restores this chat</span>
+                </div>
+                <button type="button" id="btn-restore-archived-chat" class="btn-restore-archived-chat">
+                  Restore Chat
+                </button>
+              </div>
+
               <!-- Non-blocking Preset Missing Resource Warning Banner -->
               <div id="chat-preset-warning-banner" class="preset-warning-banner hidden" role="status" aria-live="polite">
                 <div class="preset-warning-copy">
