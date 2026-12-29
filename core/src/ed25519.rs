@@ -739,15 +739,8 @@ mod tests {
         let pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
         let sig_hex = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
-        let mut pk = [0u8; 32];
-        for i in 0..32 {
-            pk[i] = u8::from_str_radix(&pk_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
-
-        let mut sig = [0u8; 64];
-        for i in 0..64 {
-            sig[i] = u8::from_str_radix(&sig_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
+        let pk = crate::sha256::decode_hex_array::<32>(pk_hex).unwrap();
+        let sig = crate::sha256::decode_hex_array::<64>(sig_hex).unwrap();
 
         assert!(verify(&pk, b"", &sig), "RFC 8032 vector 1 must verify");
         assert!(
@@ -761,14 +754,8 @@ mod tests {
         let pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
         let sig_hex = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
-        let mut pk = [0u8; 32];
-        for i in 0..32 {
-            pk[i] = u8::from_str_radix(&pk_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
-        let mut sig = [0u8; 64];
-        for i in 0..64 {
-            sig[i] = u8::from_str_radix(&sig_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
+        let pk = crate::sha256::decode_hex_array::<32>(pk_hex).unwrap();
+        let mut sig = crate::sha256::decode_hex_array::<64>(sig_hex).unwrap();
 
         // Add Q to s
         let mut s_limbs = [0u64; 4];
@@ -798,10 +785,7 @@ mod tests {
 
         // Order 2 point: y = p - 1, x = 0
         let p2_hex = "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f";
-        let mut p2_pk = [0u8; 32];
-        for i in 0..32 {
-            p2_pk[i] = u8::from_str_radix(&p2_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
+        let p2_pk = crate::sha256::decode_hex_array::<32>(p2_hex).unwrap();
         assert!(
             !validate_trust_public_key(&p2_pk),
             "Order-2 key must be rejected by trust validator"
@@ -849,22 +833,9 @@ mod tests {
             let sig_hex = c["signature_hex"].as_str().expect("sig hex");
             let expected = c["expected"].as_bool().expect("expected bool");
 
-            let mut pk = [0u8; 32];
-            for i in 0..32 {
-                pk[i] = u8::from_str_radix(&pk_hex[i * 2..i * 2 + 2], 16).expect("valid pk hex");
-            }
-
-            let mut sig = [0u8; 64];
-            for i in 0..64 {
-                sig[i] = u8::from_str_radix(&sig_hex[i * 2..i * 2 + 2], 16).expect("valid sig hex");
-            }
-
-            let mut msg = Vec::with_capacity(msg_hex.len() / 2);
-            for i in 0..msg_hex.len() / 2 {
-                msg.push(
-                    u8::from_str_radix(&msg_hex[i * 2..i * 2 + 2], 16).expect("valid msg hex"),
-                );
-            }
+            let pk = crate::sha256::decode_hex_array::<32>(pk_hex).expect("valid pk hex");
+            let sig = crate::sha256::decode_hex_array::<64>(sig_hex).expect("valid sig hex");
+            let msg = crate::sha256::decode_hex_bytes(msg_hex).expect("valid msg hex");
 
             let result = verify(&pk, &msg, &sig);
             assert_eq!(

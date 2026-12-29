@@ -224,49 +224,6 @@ pub enum BridgeRequest {
     },
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn decode_hex_array<const N: usize>(s: &str) -> Option<[u8; N]> {
-    if !s.is_ascii() || s.len() != N * 2 {
-        return None;
-    }
-    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
-    if !rem.is_empty() {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (slot, &[hi_b, lo_b]) in out.iter_mut().zip(chunks) {
-        let hi = hex_nibble(hi_b)?;
-        let lo = hex_nibble(lo_b)?;
-        *slot = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
-fn decode_hex_bytes(s: &str) -> Option<Vec<u8>> {
-    if !s.is_ascii() {
-        return None;
-    }
-    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
-    if !rem.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(chunks.len());
-    for &[hi_b, lo_b] in chunks {
-        let hi = hex_nibble(hi_b)?;
-        let lo = hex_nibble(lo_b)?;
-        out.push((hi << 4) | lo);
-    }
-    Some(out)
-}
-
 pub fn handle_typed_bridge_request(req: BridgeRequest) -> BridgeResponse {
     match req {
         BridgeRequest::Handshake {} => {
@@ -402,9 +359,9 @@ pub fn handle_typed_bridge_request(req: BridgeRequest) -> BridgeResponse {
             let msg_clean = message_hex.trim();
 
             let (Some(pk), Some(sig), Some(msg)) = (
-                decode_hex_array::<32>(pk_clean),
-                decode_hex_array::<64>(sig_clean),
-                decode_hex_bytes(msg_clean),
+                crate::sha256::decode_hex_array::<32>(pk_clean),
+                crate::sha256::decode_hex_array::<64>(sig_clean),
+                crate::sha256::decode_hex_bytes(msg_clean),
             ) else {
                 return BridgeResponse::ok(Value::Bool(false));
             };
