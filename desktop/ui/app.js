@@ -59316,6 +59316,7 @@ async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     await consumeSseStream(res.body, {
       signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined,
       shouldContinue: () => !scheduler.isFinished(),
+      flushTailOnEof: true,
       onEvent: (evName, data) => {
         handleEvent(evName, data);
         if (scheduler.isFinished()) return false;

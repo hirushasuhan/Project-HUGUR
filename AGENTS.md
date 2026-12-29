@@ -124,6 +124,9 @@ python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 npm ci --prefix tools/stylelint
 node tools/stylelint/node_modules/stylelint/bin/stylelint.mjs "desktop/ui/**/*.css"
 python -m unittest tools/test_ui_stylelint_gate.py -v
+
+# Unified Node.js Behavioral & Security-Regression Suites (zero skips, run from repo root)
+python tools/ci_gate_runner.py js-suite
 ```
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
