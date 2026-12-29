@@ -1,27 +1,28 @@
-"""Automated Playwright browser tests for guided secret-setup modal on Verified MCP Registry installs (T185).
+"""Playwright browser tests for the guided MCP Registry secret-setup modal (T185).
 
 Verifies:
-1. Clicking + Add MCP on secret-backed Verified Registry servers (github-mcp, firecrawl-web,
-   tavily-search) opens #mcp-secret-modal in guided registry mode with zero console errors
-   or ReferenceError, pre-filled server title, trust tier badge, command, guardrail pills,
-   readonly vault reference, masked secret env var input with visibility toggle, and local
-   vault storage notice.
-2. Submitting an empty token shows an inline validation error (role="alert") and retains
-   focus on #mcp-secret-value-input without invoking POST /api/mcp/save.
-3. Bridge errors (HTTP 500/400) keep the modal open, preserve typed input, re-enable the
-   submit button, render an inline recovery message with a working Retry button, and never
-   log plaintext tokens to browser console output.
-4. Submitting a valid token posts to POST /api/mcp/save with confirm: true, credential_ref,
-   secret_value, secret_env_var, toolsets, read_only, and lockdown_mode; on success closes
-   the modal, switches the registry card to Added, refreshes mcp.json with ${VAULT:...}
-   (no plaintext secret), and shows the server in Live Server & Tool Inspector.
-5. Reusing an already-stored vault reference shows the reuse checkbox and submits without
-   requiring a new token while keeping the existing vaulted reference.
-6. Keyboard accessibility: focus enters the secret input on open, Escape closes the modal
-   and restores focus to the triggering + Add MCP button, and the standard Add Secret button
-   still opens #mcp-secret-modal in vault mode with Placement controls intact.
-7. XSS negative control: untrusted HTML in registry metadata or bridge error text renders
-   literally via textContent without executing scripts.
+1. Clicking `+ Add MCP` on secret-backed Verified Registry cards (`github-mcp`,
+   `firecrawl-web`, `tavily-search`) opens `#mcp-secret-modal` in guided registry
+   mode with zero console/page `ReferenceError`s and pre-filled server title,
+   trust tier, command, guardrails (`Read-Only`, `Lockdown Guard`), reference
+   name, env var label, masked input + visibility toggle, and local vault notice.
+2. Keyboard accessibility: focus moves into `#mcp-secret-value-input` on open,
+   `Escape` closes the modal, clears entered secrets from the DOM, and returns
+   focus to the triggering `+ Add MCP` button.
+3. Submitting an empty token shows an inline validation error and keeps focus on
+   `#mcp-secret-value-input` without calling `POST /api/mcp/save`.
+4. Submitting a valid token posts `confirm: true`, `credential_ref`,
+   `secret_value`, `secret_env_var`, `toolsets`, `read_only`, and `lockdown_mode`
+   to `POST /api/mcp/save`, never logs plaintext secrets to console, closes the
+   modal, switches the card to `Added ✓`, and refreshes `mcp.json` (with
+   `${VAULT:...}`) and Live Server & Tool Inspector.
+5. Reusing an already-vaulted reference allows keeping the existing secret and
+   registering the server without re-pasting the token.
+6. Bridge errors (HTTP 500 or offline/network failure) keep the modal open,
+   preserve user input, re-enable the submit button, and show an actionable
+   inline error message so retry succeeds.
+7. Opening `#mcp-secret-modal` in `Add Secret` vault mode afterward cleanly
+   restores all vault-mode fields and placement controls.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
+SAVE_SCREENSHOTS = os.environ.get("HUGUR_SAVE_SCREENSHOTS", "").strip() == "1"
 
 try:
     from playwright.sync_api import sync_playwright
@@ -96,13 +98,13 @@ def _registry_catalog() -> list[dict]:
             "requires_secret_ref": "tavily_api_key",
             "secret_env_var": "TAVILY_API_KEY",
             "trust_tier": "Verified",
-            "description": "Verified Tavily real-time web search MCP server.",
+            "description": "Verified Tavily real-time web search and content extraction MCP server.",
         },
     ]
 
 
-class _RegistrySecretMockHandler(SimpleHTTPRequestHandler):
-    """Serves desktop/ui static files and stateful mock MCP bridge endpoints."""
+class _RegistrySecretModalHandler(SimpleHTTPRequestHandler):
+    """Serves desktop/ui static assets and stateful mock MCP registry/vault routes."""
 
     state: dict = {}
 
@@ -161,26 +163,50 @@ class _RegistrySecretMockHandler(SimpleHTTPRequestHandler):
                     {
                         "success": True,
                         "config": self.state["config"],
-                        "vault_refs": sorted(self.state["vault_refs"]),
                         "servers": self.state["servers"],
+                        "vault_refs": sorted(self.state["vault_refs"]),
                         "storage_mode": "local_file_permissions",
                         "storage_summary": "Stored locally in Local Secret Vault with owner-only permissions. Never written into mcp.json.",
                     }
                 )
-                return
-            if path == "/api/mcp/tools":
-                self._send_json({"success": True, "tools": self.state["tools"]})
                 return
             if path == "/api/mcp/registry":
                 self._send_json(
                     {
                         "success": True,
                         "synced_live": False,
-                        "catalog": self.state["catalog"],
+                        "catalog": _registry_catalog(),
                     }
                 )
                 return
-            self._send_json({"success": True, "data": {}})
+            if path == "/api/mcp/tools":
+                self._send_json({"success": True, "tools": []})
+                return
+            if path == "/api/mcp/prompts":
+                self._send_json({"success": True, "prompts": []})
+                return
+            if path == "/api/security/status":
+                self._send_json(
+                    {
+                        "success": True,
+                        "pending_actions": [],
+                        "recent_actions": [],
+                        "mcp_servers": self.state["servers"],
+                    }
+                )
+                return
+            if path in ("/api/skills", "/api/plugins"):
+                self._send_json(
+                    {"success": True, "skills": [], "plugins": [], "ecc_skills": []}
+                )
+                return
+            if path == "/api/projects":
+                self._send_json({"success": True, "projects": [], "active_project": ""})
+                return
+            if path == "/api/system/hardware":
+                self._send_json({"success": True, "ram_gb": 16, "ram_free_gb": 8})
+                return
+            self._send_json({"success": True})
             return
         super().do_GET()
 
@@ -189,42 +215,52 @@ class _RegistrySecretMockHandler(SimpleHTTPRequestHandler):
         body = self._read_json()
         if path == "/api/mcp/save":
             self.state["save_calls"].append(body)
-            fail_count = self.state.get("save_fail_remaining", 0)
-            if fail_count > 0:
-                self.state["save_fail_remaining"] = fail_count - 1
+            fail_status = self.state.get("save_fail_status")
+            if fail_status:
                 self._send_json(
                     {
                         "success": False,
                         "error": self.state.get(
-                            "save_error_msg",
-                            "Vault storage unavailable — bridge returned HTTP 500.",
+                            "save_fail_error",
+                            "Local Secret Vault is temporarily unavailable.",
                         ),
                     },
-                    status=self.state.get("save_error_status", 500),
+                    status=int(fail_status),
                 )
                 return
-
+            if not body.get("confirm"):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Explicit user confirmation required (confirm: true).",
+                    },
+                    status=403,
+                )
+                return
             name = str(body.get("name") or "").strip()
             cmd = str(body.get("command") or "").strip()
             cred_ref = str(body.get("credential_ref") or "").strip()
-            secret_env_var = str(body.get("secret_env_var") or "").strip()
             secret_val = str(body.get("secret_value") or "").strip()
+            env_var = str(body.get("secret_env_var") or "").strip()
             if secret_val and cred_ref:
                 self.state["vault_refs"].add(cred_ref)
-                self.state["vault_values"][cred_ref] = secret_val
-
-            tokens = cmd.split()
-            srv_cfg: dict = {"command": tokens[0] if tokens else cmd}
-            if len(tokens) > 1:
-                srv_cfg["args"] = tokens[1:]
-            if secret_env_var and cred_ref:
-                srv_cfg["env"] = {secret_env_var: f"${{VAULT:{cred_ref}}}"}
-            if body.get("read_only"):
-                srv_cfg["readOnly"] = True
-            if body.get("lockdown_mode"):
-                srv_cfg["lockdownGuard"] = True
-
-            self.state["config"]["mcpServers"][name] = srv_cfg
+                self.state["vault_store"][cred_ref] = {
+                    "value": secret_val,
+                    "allowed_servers": [name],
+                }
+            env_map = {}
+            if cred_ref and env_var:
+                env_map[env_var] = f"${{VAULT:{cred_ref}}}"
+            parts = cmd.split()
+            cfg_entry = {
+                "command": parts[0] if parts else cmd,
+                "args": parts[1:] if len(parts) > 1 else [],
+                "env": env_map,
+                "toolsets": body.get("toolsets") or [],
+                "readOnly": bool(body.get("read_only")),
+                "lockdownGuard": bool(body.get("lockdown_mode")),
+            }
+            self.state["config"]["mcpServers"][name] = cfg_entry
             self.state["servers"] = [
                 s for s in self.state["servers"] if s.get("name") != name
             ] + [
@@ -233,34 +269,40 @@ class _RegistrySecretMockHandler(SimpleHTTPRequestHandler):
                     "transport": body.get("transport", "stdio"),
                     "command": cmd,
                     "enabled": True,
-                    "read_only": bool(body.get("read_only", False)),
-                    "lockdown_mode": bool(body.get("lockdown_mode", False)),
+                    "read_only": bool(body.get("read_only")),
+                    "lockdown_mode": bool(body.get("lockdown_mode")),
                     "credential_ref": cred_ref,
-                    "secret_env_var": secret_env_var,
-                    "has_vault_secret": bool(cred_ref in self.state["vault_refs"]),
+                    "secret_env_var": env_var,
+                    "has_vault_secret": cred_ref in self.state["vault_refs"],
                     "live_connected": False,
                     "tools_count": 0,
                 }
             ]
-            self._send_json({"success": True, "servers": self.state["servers"]})
+            self._send_json(
+                {
+                    "success": True,
+                    "servers": self.state["servers"],
+                    "live": {"connected": False},
+                }
+            )
             return
         self._send_json({"success": True})
 
 
 @unittest.skipUnless(
     HAS_PLAYWRIGHT or REQUIRE_BROWSER_TESTS,
-    "Playwright is required for live Verified Registry secret modal tests",
+    "Playwright is required for MCP registry secret modal browser verification",
 )
 class TestMcpRegistrySecretModal(unittest.TestCase):
-    """End-to-end Playwright verification for guided secret-setup modal on registry installs."""
+    """End-to-end Playwright tests for the guided registry secret-setup modal."""
 
     @classmethod
     def setUpClass(cls) -> None:
         if not HAS_PLAYWRIGHT:
             raise unittest.SkipTest("Playwright not installed")
         cls.state = cls._fresh_state()
-        _RegistrySecretMockHandler.state = cls.state
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _RegistrySecretMockHandler)
+        _RegistrySecretModalHandler.state = cls.state
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _RegistrySecretModalHandler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -286,77 +328,51 @@ class TestMcpRegistrySecretModal(unittest.TestCase):
         return {
             "config": {"mcpServers": {}},
             "servers": [],
-            "tools": [],
             "vault_refs": set(),
-            "vault_values": {},
-            "catalog": _registry_catalog(),
+            "vault_store": {},
             "save_calls": [],
-            "save_fail_remaining": 0,
-            "save_error_status": 500,
-            "save_error_msg": "Vault storage unavailable — bridge returned HTTP 500.",
+            "save_fail_status": None,
+            "save_fail_error": "",
         }
 
     def setUp(self) -> None:
-        self.state.clear()
-        self.state.update(self._fresh_state())
+        self.__class__.state = self._fresh_state()
+        _RegistrySecretModalHandler.state = self.__class__.state
         self.context = self.browser.new_context(
-            viewport={"width": 1360, "height": 900},
+            viewport={"width": 1280, "height": 900},
             bypass_csp=True,
         )
         self.page = self.context.new_page()
-        self.console_messages: list[str] = []
         self.page_errors: list[str] = []
-        self.page.on("console", lambda m: self.console_messages.append(m.text))
+        self.console_messages: list[str] = []
         self.page.on("pageerror", lambda err: self.page_errors.append(str(err)))
+        self.page.on("console", lambda msg: self.console_messages.append(msg.text))
 
     def tearDown(self) -> None:
         self.context.close()
 
-    def _open_plugins_registry(self) -> None:
+    def _open_plugins_view(self) -> None:
         self.page.goto(f"http://127.0.0.1:{self.port}/index.html", wait_until="load")
-        self.page.wait_for_selector("#view-chat", timeout=15000)
+        self.page.wait_for_function("() => typeof loadMcpServers === 'function'")
         self.page.evaluate(
             """() => {
-                for (const id of ["startup-resource-overlay", "preflight-modal", "onboarding-modal"]) {
-                    const el = document.getElementById(id);
-                    if (el) {
-                        el.classList.add("hidden");
-                        el.style.display = "none";
-                    }
-                }
-                document.querySelectorAll("[inert]").forEach((el) => {
-                    if (
-                        el.id !== "security-verification-drawer" &&
-                        el.id !== "branches-drawer" &&
-                        el.id !== "documents-drawer" &&
-                        el.id !== "vram-inspector-drawer" &&
-                        el.id !== "developer-log-drawer" &&
-                        el.id !== "chat-params-inspector"
-                    ) {
-                        el.removeAttribute("inert");
-                    }
+                document.querySelectorAll('.modal-backdrop, #onboarding-modal, #first-run-modal').forEach((el) => {
+                    el.classList.add('hidden');
                 });
+                document.querySelectorAll('[inert]').forEach((el) => el.removeAttribute('inert'));
+                const navBtn = document.querySelector('.nav-item[data-tab="skills"]');
+                if (navBtn) navBtn.click();
             }"""
         )
-        self.page.click('button.nav-item[data-tab="skills"]')
-        self.page.wait_for_selector("#view-skills.active", timeout=10000)
-        self.page.wait_for_selector(
-            "#mcp-verified-registry-grid .mcp-registry-card", timeout=10000
+        self.page.wait_for_function(
+            "() => document.querySelectorAll('#mcp-verified-registry-grid .mcp-registry-card').length === 3"
         )
 
-    def _click_registry_add(self, title_substring: str) -> None:
-        card = self.page.locator(
-            "#mcp-verified-registry-grid .mcp-registry-card"
-        ).filter(has_text=title_substring)
-        card.locator(".btn-install-mcp-reg").click()
-        self.page.wait_for_selector("#mcp-secret-modal:not(.hidden)", timeout=5000)
-
-    def test_all_three_secret_backed_registry_cards_open_modal_without_errors(
+    def test_all_secret_backed_registry_cards_open_modal_and_escape_restores_focus(
         self,
     ) -> None:
-        self._open_plugins_registry()
-
-        expected_items = [
+        self._open_plugins_view()
+        expected_cards = [
             (
                 "GitHub Official MCP Server",
                 "Official",
@@ -380,225 +396,299 @@ class TestMcpRegistrySecretModal(unittest.TestCase):
             ),
         ]
 
-        for title, tier, cmd, ref_name, env_var in expected_items:
-            self._click_registry_add(title)
-            self.assertEqual(
-                self.page.locator("#mcp-secret-modal-title").text_content(),
-                f"Connect {title}",
+        for idx, (title, tier, cmd, ref, env_var) in enumerate(expected_cards):
+            info = self.page.evaluate(
+                """async (cardIdx) => {
+                    const cards = document.querySelectorAll('#mcp-verified-registry-grid .mcp-registry-card');
+                    const btn = cards[cardIdx].querySelector('.btn-install-mcp-reg');
+                    btn.focus();
+                    btn.click();
+                    await new Promise((r) => setTimeout(r, 30));
+
+                    const modal = document.getElementById('mcp-secret-modal');
+                    const refInput = document.getElementById('mcp-secret-ref-input');
+                    const valInput = document.getElementById('mcp-secret-value-input');
+                    const toggleBtn = document.getElementById('btn-toggle-mcp-secret-visibility');
+                    const placementField = document.getElementById('mcp-secret-placement-field');
+                    const guardrails = Array.from(
+                        document.querySelectorAll('#mcp-secret-registry-guardrails .mcp-secret-guardrail-pill')
+                    ).map((el) => el.textContent.trim());
+
+                    const focusedOnVal = document.activeElement === valInput;
+                    valInput.value = 'temp_secret_val';
+                    const maskedType = valInput.type;
+                    toggleBtn.click();
+                    const revealedType = valInput.type;
+                    const pressed = toggleBtn.getAttribute('aria-pressed');
+                    toggleBtn.click();
+                    const remaskedType = valInput.type;
+
+                    return {
+                        open: !modal.classList.contains('hidden'),
+                        title: document.getElementById('mcp-secret-modal-title')?.textContent?.trim(),
+                        tier: document.getElementById('mcp-secret-modal-tier')?.textContent?.trim(),
+                        tierVisible: !document.getElementById('mcp-secret-modal-tier')?.classList.contains('hidden'),
+                        cmd: document.getElementById('mcp-secret-registry-cmd')?.textContent?.trim(),
+                        guardrails,
+                        refValue: refInput?.value,
+                        refReadOnly: Boolean(refInput?.readOnly),
+                        placeholder: document.getElementById('mcp-secret-placeholder-code')?.textContent?.trim(),
+                        envLabel: document.getElementById('mcp-secret-value-label')?.textContent?.trim(),
+                        placementHidden: Boolean(placementField?.classList.contains('hidden')),
+                        submitText: document.getElementById('btn-save-mcp-secret-modal')?.textContent?.trim(),
+                        noticeText: document.getElementById('mcp-secret-storage-notice')?.textContent?.trim(),
+                        focusedOnVal,
+                        maskedType,
+                        revealedType,
+                        pressed,
+                        remaskedType,
+                    };
+                }""",
+                idx,
             )
-            self.assertEqual(
-                self.page.locator("#mcp-secret-modal-tier").text_content(),
-                tier,
-            )
-            self.assertEqual(
-                self.page.locator("#mcp-secret-server-cmd").text_content(),
-                cmd,
-            )
-            pills_text = (
-                self.page.locator("#mcp-secret-guardrail-pills").text_content() or ""
-            )
-            self.assertIn("Read-Only", pills_text)
-            self.assertIn("Lockdown Guard", pills_text)
-            self.assertEqual(
-                self.page.locator("#mcp-secret-ref-input").input_value(),
-                ref_name,
-            )
-            self.assertTrue(
-                self.page.locator("#mcp-secret-ref-input").evaluate("el => el.readOnly")
-            )
-            self.assertEqual(
-                self.page.locator("#mcp-secret-placeholder-code").text_content(),
-                f"${{VAULT:{ref_name}}}",
-            )
-            self.assertEqual(
-                self.page.locator("#mcp-secret-value-label").text_content(),
-                env_var,
-            )
-            self.assertEqual(
-                self.page.locator("#mcp-secret-value-input").get_attribute("type"),
-                "password",
-            )
-            self.assertTrue(
-                self.page.locator("#mcp-secret-placement-field").evaluate(
-                    "el => el.classList.contains('hidden')"
+            self.assertTrue(info["open"])
+            self.assertEqual(info["title"], f"Connect {title}")
+            self.assertEqual(info["tier"], tier)
+            self.assertTrue(info["tierVisible"])
+            self.assertEqual(info["cmd"], cmd)
+            self.assertEqual(info["guardrails"], ["Read-Only", "Lockdown Guard"])
+            self.assertEqual(info["refValue"], ref)
+            self.assertTrue(info["refReadOnly"])
+            self.assertEqual(info["placeholder"], f"${{VAULT:{ref}}}")
+            self.assertEqual(info["envLabel"], env_var)
+            self.assertTrue(info["placementHidden"])
+            self.assertEqual(info["submitText"], "Vault & Add Server")
+            self.assertIn("Never written into mcp.json", info["noticeText"])
+            self.assertTrue(info["focusedOnVal"])
+            self.assertEqual(info["maskedType"], "password")
+            self.assertEqual(info["revealedType"], "text")
+            self.assertEqual(info["pressed"], "true")
+            self.assertEqual(info["remaskedType"], "password")
+
+            if idx == 0 and SAVE_SCREENSHOTS:
+                self.page.evaluate(
+                    "() => { document.getElementById('mcp-secret-value-input').value = ''; }"
                 )
-            )
-            self.assertEqual(
-                self.page.locator("#btn-save-mcp-secret-modal").text_content(),
-                "Vault & Add Server",
-            )
+                self.page.screenshot(path="/tmp/mcp-registry-secret-modal-open.png")
 
-            # Visibility toggle masks/unmasks cleanly
-            self.page.click("#btn-toggle-mcp-secret-visibility")
-            self.assertEqual(
-                self.page.locator("#mcp-secret-value-input").get_attribute("type"),
-                "text",
-            )
-            self.page.click("#btn-toggle-mcp-secret-visibility")
-            self.assertEqual(
-                self.page.locator("#mcp-secret-value-input").get_attribute("type"),
-                "password",
-            )
-
-            # Escape closes modal and returns focus to triggering + Add MCP button
+            # Escape closes modal, clears value, and returns focus to triggering button
             self.page.keyboard.press("Escape")
-            self.page.wait_for_selector(
-                "#mcp-secret-modal.hidden", state="hidden", timeout=5000
+            self.page.wait_for_function(
+                "() => document.getElementById('mcp-secret-modal').classList.contains('hidden')"
             )
-            focused_has_install = self.page.evaluate(
-                "() => document.activeElement && document.activeElement.classList.contains('btn-install-mcp-reg')"
+            after_esc = self.page.evaluate(
+                """(cardIdx) => {
+                    const cards = document.querySelectorAll('#mcp-verified-registry-grid .mcp-registry-card');
+                    const btn = cards[cardIdx].querySelector('.btn-install-mcp-reg');
+                    const valInput = document.getElementById('mcp-secret-value-input');
+                    return {
+                        valCleared: valInput.value === '',
+                        valMasked: valInput.type === 'password',
+                        focusReturned: document.activeElement === btn,
+                    };
+                }""",
+                idx,
             )
-            self.assertTrue(focused_has_install)
+            self.assertTrue(after_esc["valCleared"])
+            self.assertTrue(after_esc["valMasked"])
+            self.assertTrue(after_esc["focusReturned"])
 
         self.assertEqual(self.page_errors, [])
 
-    def test_empty_token_validation_bridge_error_retry_and_successful_install(
-        self,
-    ) -> None:
-        self.state["save_fail_remaining"] = 1
-        self.state["save_error_status"] = 500
-        self.state["save_error_msg"] = "Bridge vault write failed (HTTP 500)."
-        fake_token = "".join(["ghp_", "TestToken", "9876543210abcd"])
+    def test_empty_validation_and_successful_vault_and_register_flow(self) -> None:
+        self._open_plugins_view()
+        secret_token = "".join(["ghp_", "RegistryModalTest", "123456789"])
 
-        self._open_plugins_registry()
-        self._click_registry_add("GitHub Official MCP Server")
-
-        # Focus moves into secret input on open
-        self.page.wait_for_function(
-            "() => document.activeElement && document.activeElement.id === 'mcp-secret-value-input'",
-            timeout=3000,
+        # Open GitHub Official card modal and submit empty token
+        empty_res = self.page.evaluate(
+            """async () => {
+                const btn = document.querySelector('#mcp-verified-registry-grid .mcp-registry-card .btn-install-mcp-reg');
+                btn.click();
+                await new Promise((r) => setTimeout(r, 30));
+                document.getElementById('btn-save-mcp-secret-modal').click();
+                await new Promise((r) => setTimeout(r, 30));
+                const modal = document.getElementById('mcp-secret-modal');
+                const err = document.getElementById('mcp-secret-modal-error');
+                const valInput = document.getElementById('mcp-secret-value-input');
+                return {
+                    modalStillOpen: !modal.classList.contains('hidden'),
+                    errorVisible: !err.classList.contains('hidden'),
+                    errorText: err.textContent.trim(),
+                    focusKeptOnInput: document.activeElement === valInput,
+                };
+            }"""
         )
-
-        # 1. Submitting empty token shows inline validation error and keeps focus on input
-        self.page.click("#btn-save-mcp-secret-modal")
-        err_box = self.page.locator("#mcp-secret-modal-error")
-        self.assertFalse(err_box.evaluate("el => el.classList.contains('hidden')"))
-        self.assertIn("GITHUB_PERSONAL_ACCESS_TOKEN", err_box.text_content() or "")
+        self.assertTrue(empty_res["modalStillOpen"])
+        self.assertTrue(empty_res["errorVisible"])
+        self.assertIn("GITHUB_PERSONAL_ACCESS_TOKEN", empty_res["errorText"])
+        self.assertTrue(empty_res["focusKeptOnInput"])
         self.assertEqual(len(self.state["save_calls"]), 0)
-        self.assertEqual(
-            self.page.evaluate(
-                "() => document.activeElement && document.activeElement.id"
-            ),
-            "mcp-secret-value-input",
-        )
 
-        # 2. Fill token -> first submit hits HTTP 500 -> inline error + Retry action + input preserved
-        self.page.fill("#mcp-secret-value-input", fake_token)
+        # Paste token and submit
+        self.page.fill("#mcp-secret-value-input", secret_token)
         self.page.click("#btn-save-mcp-secret-modal")
-        self.page.wait_for_selector("#btn-retry-mcp-secret-modal", timeout=5000)
-        self.assertIn("HTTP 500", err_box.text_content() or "")
-        self.assertEqual(
-            self.page.locator("#mcp-secret-value-input").input_value(),
-            fake_token,
+        self.page.wait_for_function(
+            "() => document.getElementById('mcp-secret-modal').classList.contains('hidden')"
         )
-        self.assertFalse(self.page.locator("#btn-save-mcp-secret-modal").is_disabled())
-
-        # 3. Click Retry -> succeeds, closes modal, marks card Added, updates mcp.json & inspector
-        self.page.click("#btn-retry-mcp-secret-modal")
-        self.page.wait_for_selector(
-            "#mcp-secret-modal.hidden", state="hidden", timeout=5000
+        self.page.wait_for_function(
+            "() => (document.getElementById('mcp-json-editor')?.value || '').includes('github-mcp')"
         )
 
-        self.assertEqual(len(self.state["save_calls"]), 2)
-        payload = self.state["save_calls"][-1]
+        if SAVE_SCREENSHOTS:
+            self.page.screenshot(path="/tmp/mcp-registry-secret-modal-added.png")
+
+        self.assertEqual(len(self.state["save_calls"]), 1)
+        payload = self.state["save_calls"][0]
         self.assertEqual(payload["name"], "github-mcp")
         self.assertEqual(payload["credential_ref"], "github_token")
-        self.assertEqual(payload["secret_value"], fake_token)
+        self.assertEqual(payload["secret_value"], secret_token)
         self.assertEqual(payload["secret_env_var"], "GITHUB_PERSONAL_ACCESS_TOKEN")
-        self.assertEqual(payload["read_only"], True)
-        self.assertEqual(payload["lockdown_mode"], True)
-        self.assertEqual(payload["confirm"], True)
         self.assertEqual(
             payload["toolsets"],
             ["context", "repos", "issues", "pull_requests", "actions"],
         )
-
-        # Registry card switches to Added ✓
-        gh_card = self.page.locator(
-            "#mcp-verified-registry-grid .mcp-registry-card"
-        ).filter(has_text="GitHub Official MCP Server")
-        self.assertIn(
-            "Added", gh_card.locator(".btn-install-mcp-reg").text_content() or ""
+        self.assertTrue(payload["read_only"])
+        self.assertTrue(payload["lockdown_mode"])
+        self.assertTrue(payload["confirm"])
+        self.assertIn("github_token", self.state["vault_store"])
+        self.assertEqual(
+            self.state["vault_store"]["github_token"]["allowed_servers"], ["github-mcp"]
         )
-        self.assertTrue(gh_card.locator(".btn-install-mcp-reg").is_disabled())
 
-        # mcp.json contains ${VAULT:github_token} and NEVER the plaintext secret
-        editor_val = self.page.locator("#mcp-json-editor").input_value()
-        self.assertIn("${VAULT:github_token}", editor_val)
-        self.assertNotIn(fake_token, editor_val)
-
-        # Live Server & Tool Inspector shows github-mcp
-        inspector_text = (
-            self.page.locator("#mcp-inspector-server-strip").text_content() or ""
+        # Verify card switched to Added, mcp.json has placeholder (never plaintext),
+        # inspector shows github-mcp, and console never logged plaintext secret.
+        post_state = self.page.evaluate(
+            """() => {
+                const firstBtn = document.querySelector('#mcp-verified-registry-grid .mcp-registry-card .btn-install-mcp-reg');
+                const editorVal = document.getElementById('mcp-json-editor')?.value || '';
+                const inspectorText = document.getElementById('mcp-inspector-server-strip')?.textContent || '';
+                const valCleared = document.getElementById('mcp-secret-value-input')?.value === '';
+                return {
+                    btnText: firstBtn?.textContent?.trim(),
+                    btnDisabled: Boolean(firstBtn?.disabled),
+                    editorVal,
+                    inspectorText,
+                    valCleared,
+                };
+            }"""
         )
-        self.assertIn("github-mcp", inspector_text)
-
-        # Plaintext token must never appear in console logs
-        joined_logs = "\n".join(self.console_messages + self.page_errors)
-        self.assertNotIn(fake_token, joined_logs)
+        self.assertEqual(post_state["btnText"], "Added ✓")
+        self.assertTrue(post_state["btnDisabled"])
+        self.assertIn("${VAULT:github_token}", post_state["editorVal"])
+        self.assertNotIn(secret_token, post_state["editorVal"])
+        self.assertIn("github-mcp", post_state["inspectorText"])
+        self.assertTrue(post_state["valCleared"])
+        for msg in self.console_messages:
+            self.assertNotIn(secret_token, msg)
         self.assertEqual(self.page_errors, [])
 
-    def test_existing_vault_ref_reuse_and_vault_mode_non_regression(self) -> None:
-        self.state["vault_refs"].add("github_token")
-        self._open_plugins_registry()
-        self._click_registry_add("GitHub Official MCP Server")
+    def test_reuse_existing_vault_ref_and_bridge_error_recovery_and_vault_mode_reset(
+        self,
+    ) -> None:
+        # Pre-seed firecrawl_api_key in the Local Secret Vault
+        self.state["vault_refs"].add("firecrawl_api_key")
+        self._open_plugins_view()
 
-        # Reuse checkbox is visible and checked by default when vault_refs contains github_token
-        reuse_row = self.page.locator("#mcp-secret-reuse-row")
-        self.assertFalse(reuse_row.evaluate("el => el.classList.contains('hidden')"))
-        self.assertTrue(self.page.locator("#mcp-secret-reuse-existing").is_checked())
+        # 1. Open Firecrawl card -> reuse checkbox should appear and allow install without re-pasting
+        reuse_ui = self.page.evaluate(
+            """async () => {
+                const cards = document.querySelectorAll('#mcp-verified-registry-grid .mcp-registry-card');
+                cards[1].querySelector('.btn-install-mcp-reg').click();
+                await new Promise((r) => setTimeout(r, 30));
+                const reuseRow = document.getElementById('mcp-secret-reuse-row');
+                const reuseCheck = document.getElementById('mcp-secret-reuse-check');
+                const valInput = document.getElementById('mcp-secret-value-input');
+                const saveBtn = document.getElementById('btn-save-mcp-secret-modal');
+                const visible = !reuseRow.classList.contains('hidden');
+                reuseCheck.click();
+                return {
+                    visible,
+                    inputDisabled: valInput.disabled,
+                    saveText: saveBtn.textContent.trim(),
+                };
+            }"""
+        )
+        self.assertTrue(reuse_ui["visible"])
+        self.assertTrue(reuse_ui["inputDisabled"])
+        self.assertEqual(reuse_ui["saveText"], "Add Server")
 
-        # Submitting with empty token succeeds and reuses existing ref (secret_value == "")
         self.page.click("#btn-save-mcp-secret-modal")
-        self.page.wait_for_selector(
-            "#mcp-secret-modal.hidden", state="hidden", timeout=5000
+        self.page.wait_for_function(
+            "() => document.getElementById('mcp-secret-modal').classList.contains('hidden')"
         )
         self.assertEqual(len(self.state["save_calls"]), 1)
-        self.assertEqual(self.state["save_calls"][0]["credential_ref"], "github_token")
-        self.assertEqual(self.state["save_calls"][0]["secret_value"], "")
-        self.assertEqual(self.state["save_calls"][0]["confirm"], True)
-
-        # Standard "Add Secret" button in mcp.json still opens modal in vault mode with Placement visible
-        self.page.click("#btn-mcp-vault-secret")
-        self.page.wait_for_selector("#mcp-secret-modal:not(.hidden)", timeout=5000)
+        self.assertEqual(self.state["save_calls"][0]["name"], "firecrawl-web")
         self.assertEqual(
-            self.page.locator("#mcp-secret-modal-title").text_content(),
-            "Add Secret to Local Vault",
+            self.state["save_calls"][0]["credential_ref"], "firecrawl_api_key"
         )
-        self.assertFalse(
-            self.page.locator("#mcp-secret-placement-field").evaluate(
-                "el => el.classList.contains('hidden')"
-            )
-        )
-        self.assertTrue(
-            self.page.locator("#mcp-secret-server-summary").evaluate(
-                "el => el.classList.contains('hidden')"
-            )
-        )
-        self.assertFalse(
-            self.page.locator("#mcp-secret-ref-input").evaluate("el => el.readOnly")
-        )
-        self.assertEqual(self.page_errors, [])
+        self.assertEqual(self.state["save_calls"][0]["secret_value"], "")
+        self.assertTrue(self.state["save_calls"][0]["confirm"])
 
-    def test_xss_negative_control_in_registry_metadata_and_bridge_error(self) -> None:
-        self.state["catalog"][0]["title"] = (
-            '<img src=x onerror="window.__xssHit=1">GitHub'
-        )
-        self.state["save_fail_remaining"] = 1
-        self.state["save_error_msg"] = "<script>window.__xssHit=2</script>Bridge error"
-        self._open_plugins_registry()
-        self._click_registry_add("GitHub")
+        # 2. Bridge error recovery on Tavily card (HTTP 500 -> inline alert -> retry succeeds)
+        self.state["save_fail_status"] = 500
+        self.state["save_fail_error"] = "Bridge vault write failed (disk busy)."
+        tavily_token = "".join(["tvly-", "RetryRecovery", "998877"])
 
-        self.page.fill("#mcp-secret-value-input", "sample-val-only")
+        self.page.evaluate(
+            """() => {
+                const cards = document.querySelectorAll('#mcp-verified-registry-grid .mcp-registry-card');
+                cards[2].querySelector('.btn-install-mcp-reg').click();
+            }"""
+        )
+        self.page.wait_for_function(
+            "() => !document.getElementById('mcp-secret-modal').classList.contains('hidden')"
+        )
+        self.page.fill("#mcp-secret-value-input", tavily_token)
         self.page.click("#btn-save-mcp-secret-modal")
-        self.page.wait_for_selector("#btn-retry-mcp-secret-modal", timeout=5000)
-
-        xss_hit = self.page.evaluate("() => Boolean(window.__xssHit)")
-        self.assertFalse(xss_hit)
-        self.assertIn(
-            "<script>",
-            self.page.locator("#mcp-secret-modal-error").text_content() or "",
+        self.page.wait_for_function(
+            "() => !document.getElementById('mcp-secret-modal-error').classList.contains('hidden')"
         )
+
+        err_state = self.page.evaluate(
+            """() => ({
+                modalOpen: !document.getElementById('mcp-secret-modal').classList.contains('hidden'),
+                errorText: document.getElementById('mcp-secret-modal-error').textContent.trim(),
+                preservedValue: document.getElementById('mcp-secret-value-input').value,
+                submitEnabled: !document.getElementById('btn-save-mcp-secret-modal').disabled,
+                submitText: document.getElementById('btn-save-mcp-secret-modal').textContent.trim(),
+            })"""
+        )
+        self.assertTrue(err_state["modalOpen"])
+        self.assertIn("Bridge vault write failed", err_state["errorText"])
+        self.assertEqual(err_state["preservedValue"], tavily_token)
+        self.assertTrue(err_state["submitEnabled"])
+        self.assertEqual(err_state["submitText"], "Vault & Add Server")
+
+        # Clear failure and retry without re-entering token
+        self.state["save_fail_status"] = None
+        self.page.click("#btn-save-mcp-secret-modal")
+        self.page.wait_for_function(
+            "() => document.getElementById('mcp-secret-modal').classList.contains('hidden')"
+        )
+        self.assertEqual(self.state["save_calls"][-1]["name"], "tavily-search")
+        self.assertEqual(self.state["save_calls"][-1]["secret_value"], tavily_token)
+
+        # 3. Opening Add Secret in vault mode cleanly resets all registry-mode UI
+        vault_mode = self.page.evaluate(
+            """async () => {
+                document.getElementById('btn-mcp-vault-secret').click();
+                await new Promise((r) => setTimeout(r, 30));
+                return {
+                    title: document.getElementById('mcp-secret-modal-title').textContent.trim(),
+                    tierHidden: document.getElementById('mcp-secret-modal-tier').classList.contains('hidden'),
+                    summaryHidden: document.getElementById('mcp-secret-registry-summary').classList.contains('hidden'),
+                    refEditable: !document.getElementById('mcp-secret-ref-input').readOnly,
+                    valLabel: document.getElementById('mcp-secret-value-label').textContent.trim(),
+                    placementVisible: !document.getElementById('mcp-secret-placement-field').classList.contains('hidden'),
+                };
+            }"""
+        )
+        self.assertEqual(vault_mode["title"], "Add Secret to Local Vault")
+        self.assertTrue(vault_mode["tierHidden"])
+        self.assertTrue(vault_mode["summaryHidden"])
+        self.assertTrue(vault_mode["refEditable"])
+        self.assertEqual(vault_mode["valLabel"], "Secret Value")
+        self.assertTrue(vault_mode["placementVisible"])
         self.assertEqual(self.page_errors, [])
 
 

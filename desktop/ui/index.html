@@ -511,6 +511,7 @@
                       aria-haspopup="dialog"
                       aria-expanded="false"
                       aria-controls="chat-tag-editor-popover"
+                      aria-label="Tags"
                       title="Manage conversation tags"
                     >
                       <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -551,7 +552,7 @@
                             <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="3" x2="6" y2="15"></line><circle cx="18" cy="6" r="3"></circle><circle cx="6" cy="18" r="3"></circle><path d="M18 9a9 9 0 0 1-9 9"></path></svg>
                             <span>Branches</span>
                           </span>
-                          <span class="chat-tools-item-badge" id="branches-count-badge">0</span>
+                          <span class="chat-tools-item-badge" id="branches-count-badge" aria-hidden="true">0</span>
                         </button>
                         <button type="button" id="btn-toggle-documents-drawer" class="chat-tools-menu-item btn-toggle-branches btn-toggle-documents" aria-expanded="false" aria-controls="documents-drawer" title="Toggle Documents &amp; Collections Drawer">
                           <span class="chat-tools-item-main">
@@ -595,10 +596,10 @@
                             <svg class="btn-chevron-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
                           </button>
                           <div class="chat-export-menu hidden" id="chat-header-export-menu" role="menu" aria-label="Export format">
-                            <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem" aria-label="Export as Markdown">
+                            <button type="button" class="chat-export-menu-item" data-export-format="md" role="menuitem">
                               <span>Export as Markdown (.md)</span>
                             </button>
-                            <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem" aria-label="Export as JSON">
+                            <button type="button" class="chat-export-menu-item" data-export-format="json" role="menuitem">
                               <span>Export as JSON (.json)</span>
                             </button>
                           </div>
@@ -663,9 +664,9 @@
 
                       <div class="chat-options-divider"></div>
 
-                      <!-- Group 3: Output -->
+                      <!-- Group 3: Output & Session -->
                       <div class="chat-options-section">
-                        <div class="chat-options-section-title">Output</div>
+                        <div class="chat-options-section-title">Output &amp; Session</div>
                         <div class="chat-opt-select-row" id="label-openui-mode" title="Control Generative Interactive UI (Charts, Forms, Tables via OpenUI)">
                           <label class="chat-opt-label" for="select-openui-mode">UI</label>
                           <select id="select-openui-mode" class="chat-opt-select">
@@ -679,59 +680,25 @@
                           <input type="checkbox" id="chk-auto-open-preview" class="chat-opt-checkbox" checked />
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </label>
-                      </div>
-
-                      <div class="chat-options-divider"></div>
-
-                      <!-- Group 3b: Follow-Ups -->
-                      <div class="chat-options-section">
-                        <div class="chat-options-section-title">Follow-Ups</div>
-                        <label class="chat-opt-row" id="label-auto-followups" title="Automatically generate 3-4 clickable follow-up prompts and Tab ghost text after assistant replies">
-                          <span class="chat-opt-label">Auto Follow-Ups</span>
-                          <input type="checkbox" id="chk-auto-followups" class="chat-opt-checkbox" checked />
+                        <label class="chat-opt-row" id="label-chat-memory-enabled" title="Use saved memories in prompts and learn new preferences from chat">
+                          <span class="chat-opt-label">Memory</span>
+                          <input type="checkbox" id="chk-chat-memory-enabled" class="chat-opt-checkbox" checked />
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </label>
-                        <label class="chat-opt-row" id="label-keep-followups" title="Keep previous turn follow-up chips visible in chat history instead of clearing them on new messages">
-                          <span class="chat-opt-label">Keep in Chat</span>
-                          <input type="checkbox" id="chk-keep-followups" class="chat-opt-checkbox" />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <label class="chat-opt-row" id="label-insert-followup" title="Insert clicked follow-up chip text into the composer instead of sending immediately">
-                          <span class="chat-opt-label">Insert on Click</span>
-                          <input type="checkbox" id="chk-insert-followup" class="chat-opt-checkbox" />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <div class="chat-opt-select-row" id="label-followup-model" title="Optional local model override used for generating follow-up suggestions">
-                          <label class="chat-opt-label" for="select-followup-model">Model</label>
-                          <select id="select-followup-model" class="chat-opt-select">
-                            <option value="" selected>Same as Chat</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div class="chat-options-divider"></div>
-
-                      <!-- Group 4: Session -->
-                      <div class="chat-options-section">
-                        <div class="chat-options-section-title">Session</div>
-                        <button type="button" id="btn-toggle-temp-chat" class="chat-opt-toggle-btn" aria-pressed="false" title="Toggle Temporary Chat (Ctrl+Shift+&apos;)">
-                          <span class="chat-opt-label">Temp Chat</span>
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        <button type="button" id="btn-chat-manage-memories" class="btn-chat-opt-action" title="Search, add, edit, or clear saved persistent memories">
+                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+                          <span>Manage Memories</span>
                         </button>
-                        <label class="chat-opt-row" id="label-auto-generate-titles" title="Automatically generate concise AI titles for new and saved chats after the first exchange">
-                          <span class="chat-opt-label">Auto-Generate Titles</span>
-                          <input type="checkbox" id="chk-auto-generate-titles" class="chat-opt-checkbox" checked />
-                          <span class="chat-opt-switch" aria-hidden="true"></span>
-                        </label>
-                        <div class="chat-opt-select-row" id="label-chat-title-model" title="Dedicated lightweight model used for background title generation">
-                          <label class="chat-opt-label" for="select-chat-title-model">Title Model</label>
-                          <select id="select-chat-title-model" class="chat-opt-select">
-                            <option value="" selected>Auto (Active Model)</option>
-                          </select>
-                        </div>
                         <button type="button" id="btn-distill-chat-session" class="btn-chat-opt-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
                           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                           <span>Distill Skill</span>
+                        </button>
+                      </div>
+
+                      <div class="chat-options-footer">
+                        <button type="button" id="btn-chat-options-more-settings" class="chat-options-footer-link" title="Open Settings &amp; System for Follow-Up Suggestions, Title Generation, and global preferences">
+                          <span>More in Settings...</span>
+                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
                         </button>
                       </div>
                     </div>
@@ -762,6 +729,19 @@
                 </div>
                 <button type="button" id="btn-save-temp-chat" class="btn-save-temp-chat">
                   Save Chat
+                </button>
+              </div>
+
+              <!-- Archived Chat Banner -->
+              <div id="archived-chat-banner" class="archived-chat-banner hidden" role="status" aria-live="polite">
+                <div class="archived-chat-banner-copy">
+                  <svg class="archived-chat-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <path d="M5 8h14M5 8a2 2 0 1 1 0-4h14a2 2 0 1 1 0 4M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8m-9 4h4" stroke-linecap="round" stroke-linejoin="round"></path>
+                  </svg>
+                  <span>Archived Chat &middot; Hidden from Saved Chats &middot; Sending a reply restores this chat</span>
+                </div>
+                <button type="button" id="btn-restore-archived-chat" class="btn-restore-archived-chat">
+                  Restore Chat
                 </button>
               </div>
 
@@ -923,7 +903,9 @@
                   <span class="slash-popup-title" id="context-popup-title">Context Mentions (#)</span>
                   <span class="slash-popup-hint">Up/Down navigate &bull; Enter attach &bull; Esc close</span>
                 </div>
+                <div id="context-mentions-offline-notice" class="context-offline-notice hidden" role="status"></div>
                 <div id="context-mentions-list" class="slash-popup-list" role="listbox" aria-label="Context mentions"></div>
+                <div id="context-mentions-empty" class="context-empty-notice hidden"></div>
               </div>
 
               <!-- Screen-reader live region for autocomplete match counts and empty notices -->
@@ -1667,7 +1649,7 @@
                 </button>
               </div>
               <div class="preset-drawer-header-actions">
-                <button type="button" id="btn-preset-import-json" class="btn-preset-header-action" title="Import JSON (HUGUR, Open WebUI, or LM Studio)" aria-label="Import assistant presets JSON">
+                <button type="button" id="btn-preset-import-json" class="btn-preset-header-action" title="Import JSON (HUGUR, Open WebUI, or LM Studio)" aria-label="Import JSON for assistant presets">
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                   <span>Import JSON</span>
                 </button>
@@ -1689,7 +1671,7 @@
               <section id="preset-import-preview-panel" class="preset-import-preview hidden" role="region" aria-label="Import assistant presets preview">
                 <div class="preset-import-preview-header">
                   <span class="preset-import-preview-title">Import Preview</span>
-                  <span id="preset-import-summary" class="preset-import-summary">0 new · 0 existing</span>
+                  <span id="preset-import-summary" class="preset-import-summary" role="status" aria-live="polite" aria-atomic="true">0 new · 0 existing</span>
                 </div>
                 <div id="preset-import-list" class="preset-import-list"></div>
                 <div id="preset-import-error" class="preset-editor-error hidden" role="alert"></div>
@@ -1697,9 +1679,9 @@
                   <div class="preset-import-conflict-row">
                     <span class="preset-import-conflict-label" id="preset-conflict-label">On conflict</span>
                     <div class="preset-conflict-segmented" id="preset-conflict-mode-group" role="radiogroup" aria-labelledby="preset-conflict-label">
-                      <button type="button" class="preset-conflict-option active" role="radio" aria-checked="true" data-conflict-mode="skip">Skip</button>
-                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" data-conflict-mode="overwrite">Overwrite</button>
-                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" data-conflict-mode="rename">Rename</button>
+                      <button type="button" class="preset-conflict-option active" role="radio" aria-checked="true" tabindex="0" data-conflict-mode="skip">Skip</button>
+                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" tabindex="-1" data-conflict-mode="overwrite">Overwrite</button>
+                      <button type="button" class="preset-conflict-option" role="radio" aria-checked="false" tabindex="-1" data-conflict-mode="rename">Rename</button>
                     </div>
                   </div>
                   <div class="preset-import-actions">
@@ -1711,6 +1693,10 @@
               <form id="preset-editor-form" class="preset-drawer-body" novalidate>
                 <input type="hidden" id="preset-field-id" value="" />
                 <input type="hidden" id="preset-field-source-agency-id" value="" />
+                <div id="preset-cloned-draft-banner" class="preset-cloned-draft-banner hidden" role="status" aria-live="polite">
+                  <span id="preset-cloned-draft-text" class="preset-cloned-draft-text"></span>
+                  <button type="button" id="btn-preset-revert-clone" class="btn-preset-revert-clone">Revert</button>
+                </div>
                 <div class="preset-field-group">
                   <label class="preset-field-label" for="preset-field-name">Preset Name</label>
                   <input type="text" id="preset-field-name" class="preset-input" maxlength="80" placeholder="e.g. Security Auditor" autocomplete="off" required />
@@ -1759,13 +1745,19 @@
               </div>
               
                 <div class="preset-field-group">
-                  <span class="preset-field-label">RAG Collections</span>
+                  <div class="preset-field-label-row">
+                    <span class="preset-field-label">RAG Collections</span>
+                    <span id="preset-collections-sync-status" class="preset-checklist-sync-status hidden" aria-live="polite">Syncing...</span>
+                  </div>
                   <div id="preset-collections-list" class="preset-checklist-box" role="group" aria-label="RAG Collections">
                     <div class="preset-checklist-empty">No RAG collections created yet.</div>
                   </div>
                 </div>
                 <div class="preset-field-group">
-                  <span class="preset-field-label">MCP Server Allowlist</span>
+                  <div class="preset-field-label-row">
+                    <span class="preset-field-label">MCP Server Allowlist</span>
+                    <span id="preset-mcp-sync-status" class="preset-checklist-sync-status hidden" aria-live="polite">Syncing...</span>
+                  </div>
                   <div id="preset-mcp-list" class="preset-checklist-box" role="group" aria-label="MCP Server Allowlist">
                     <div class="preset-checklist-empty">No MCP servers configured.</div>
                   </div>
@@ -1789,65 +1781,33 @@
         <!-- 2. PROJECTS TAB (Workspace, File Explorer & In-App Code Editor) -->
         <section id="view-projects" class="tab-view">
           <div class="panel-header">
-            <h1>Project Workspaces & Code Studio</h1>
+            <h1>Project Workspaces &amp; Code Studio</h1>
             <p>Connect your local coding projects. Ground your chats directly in project files, inspect project trees, and edit code in real-time.</p>
           </div>
 
           <div class="projects-layout">
-            <!-- Left Column: Manage Projects & Project List -->
-            <div class="projects-sidebar-col">
-              <div class="glass-card mb-4">
-                <h3 class="card-title flex-center-gap">
-                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
-                  <span>New Project Workspace</span>
-                </h3>
-                <form id="create-project-form" class="project-form">
-                  <div class="form-group mb-2">
-                    <label for="proj-name-input" class="form-label">Project Name</label>
-                    <input type="text" id="proj-name-input" class="input-text" placeholder="e.g. My Next.js Web App" required />
-                  </div>
-                  <div class="form-group mb-3">
-                    <label for="proj-path-input" class="form-label">Folder Directory Path</label>
-                    <div class="input-with-action">
-                      <input type="text" id="proj-path-input" class="input-text" placeholder="Select or enter folder path" required />
-                      <button type="button" class="btn btn-secondary" id="btn-browse-proj-folder" title="Browse local directory with native Windows file picker">
-                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
-                        <span>Browse...</span>
-                      </button>
-                    </div>
-                    <span class="field-hint">Files in this directory will be indexed and grounded in AI chat and multi-agent sprints.</span>
-                  </div>
-                  <button type="submit" class="btn btn-primary btn-block">
-                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
-                    <span>Save Project</span>
-                  </button>
-                </form>
-              </div>
-
-              <!-- Saved Projects List -->
-              <div class="glass-card">
-                <div class="flex-between mb-3">
-                  <h3 class="card-title flex-center-gap">
-                    <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
-                    <span>Saved Workspaces</span>
-                  </h3>
-                  <span class="text-muted" id="saved-projects-count">0</span>
-                </div>
-                <div id="projects-list-container" class="projects-list">
-                  <div class="text-muted">No projects saved yet. Create one above to get started.</div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Right Column: Project Explorer & In-App Code Editor -->
+            <!-- Full-Width Code Studio: Project Explorer & In-App Code Editor -->
             <div class="projects-main-col">
               <div class="glass-card editor-card">
                 <div class="editor-header flex-between">
-                  <div class="active-file-info flex-center-gap">
-                    <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>
-                    <span id="current-open-filename" class="open-filename">Select a file to view or edit</span>
-                    <span id="editor-dirty-badge" class="editor-dirty-badge hidden">Unsaved</span>
-                    <span id="editor-status-live" class="hidden-accessible" role="status" aria-live="polite" aria-atomic="true"></span>
+                  <div class="editor-header-left">
+                    <div class="active-file-info flex-center-gap">
+                      <svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline></svg>
+                      <span id="current-open-filename" class="open-filename">Select a file to view or edit</span>
+                      <span id="editor-dirty-badge" class="editor-dirty-badge hidden">Unsaved</span>
+                      <span id="editor-status-live" class="hidden-accessible" role="status" aria-live="polite" aria-atomic="true"></span>
+                    </div>
+                    <span class="editor-header-divider" aria-hidden="true"></span>
+                    <div class="editor-header-toggles">
+                      <button type="button" class="btn btn-secondary btn-sm editor-toggle-btn" id="btn-toggle-projects-workspaces-drawer" aria-expanded="false" aria-controls="projects-workspaces-drawer" title="Manage or switch project workspaces">
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                        <span id="btn-toggle-projects-workspaces-label" class="editor-workspace-toggle-label">Workspaces (0)</span>
+                      </button>
+                      <button type="button" class="btn btn-secondary btn-sm editor-toggle-btn active" id="btn-toggle-file-tree" aria-expanded="true" aria-controls="file-tree-container" title="Toggle project file tree">
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="9" y1="3" x2="9" y2="21"></line></svg>
+                        <span>Files</span>
+                      </button>
+                    </div>
                   </div>
                   <div class="editor-actions flex-center-gap">
                     <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-files" title="Refresh file list">
@@ -1865,13 +1825,13 @@
                   </div>
                 </div>
 
-                <div class="editor-split-body">
+                <div class="editor-split-body" id="editor-split-body">
                   <!-- File Tree Sidebar -->
                   <div class="file-tree-pane" id="file-tree-container">
                     <div class="file-tree-empty">
                       <p class="text-muted mb-3">No active project workspace selected.</p>
                       <button type="button" class="btn btn-primary btn-sm" id="btn-empty-browse-folder">
-                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                         <span>Select Project Folder</span>
                       </button>
                     </div>
@@ -1893,6 +1853,63 @@
               </div>
             </div>
           </div>
+
+          <!-- Collapsible Project Workspaces Slide-Over Drawer -->
+          <div id="projects-workspaces-drawer-backdrop" class="projects-workspaces-drawer-backdrop hidden" aria-hidden="true"></div>
+          <aside id="projects-workspaces-drawer" class="projects-workspaces-drawer collapsed" aria-label="Project Workspaces" aria-hidden="true" inert>
+            <div class="projects-workspaces-drawer-header">
+              <div class="projects-workspaces-drawer-title-group">
+                <h2 class="projects-workspaces-drawer-title">Project Workspaces</h2>
+                <p class="projects-workspaces-drawer-subtitle">Add local folders or switch active project</p>
+              </div>
+              <button type="button" id="btn-close-projects-workspaces-drawer" class="projects-workspaces-drawer-close" title="Close workspaces drawer (Esc)" aria-label="Close workspaces drawer">
+                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="projects-sidebar-col projects-workspaces-drawer-body">
+              <div class="glass-card mb-4">
+                <h3 class="card-title flex-center-gap">
+                  <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path><line x1="12" y1="11" x2="12" y2="17"></line><line x1="9" y1="14" x2="15" y2="14"></line></svg>
+                  <span>New Project Workspace</span>
+                </h3>
+                <form id="create-project-form" class="project-form">
+                  <div class="form-group mb-2">
+                    <label for="proj-name-input" class="form-label">Project Name</label>
+                    <input type="text" id="proj-name-input" class="input-text" placeholder="e.g. My Next.js Web App" required />
+                  </div>
+                  <div class="form-group mb-3">
+                    <label for="proj-path-input" class="form-label">Folder Directory Path</label>
+                    <div class="input-with-action">
+                      <input type="text" id="proj-path-input" class="input-text" placeholder="Select or enter folder path" required />
+                      <button type="button" class="btn btn-secondary" id="btn-browse-proj-folder" title="Browse local directory with native Windows file picker">
+                        <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                        <span>Browse...</span>
+                      </button>
+                    </div>
+                    <span class="field-hint">Files in this directory will be indexed and grounded in AI chat and multi-agent sprints.</span>
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-block">
+                    <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                    <span>Save Project</span>
+                  </button>
+                </form>
+              </div>
+
+              <!-- Saved Projects List -->
+              <div class="glass-card">
+                <div class="flex-between mb-3">
+                  <h3 class="card-title flex-center-gap">
+                    <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+                    <span>Saved Workspaces</span>
+                  </h3>
+                  <span class="text-muted" id="saved-projects-count">0</span>
+                </div>
+                <div id="projects-list-container" class="projects-list">
+                  <div class="text-muted">No projects saved yet. Create one above to get started.</div>
+                </div>
+              </div>
+            </div>
+          </aside>
         </section>
 
         <!-- 3. AI TEAM CONSOLIDATED INTO UNIFIED PAI COWORK & TEAM WORKSTATION (See #view-cowork) -->
@@ -2926,13 +2943,113 @@
 
         <!-- 9. SETTINGS & SYSTEM VIEW -->
         <section id="view-settings" class="tab-view">
-          <div class="panel-header">
-            <h1>Settings &amp; System Diagnostics</h1>
-            <p>Configure typography, high-contrast monochrome color mode (Dark / Light), and inspect local hardware diagnostics.</p>
+          <div class="panel-header settings-panel-header">
+            <div class="settings-panel-header-copy">
+              <h1>Settings &amp; System Diagnostics</h1>
+              <p>Configure typography, high-contrast monochrome color mode (Dark / Light), and inspect local hardware diagnostics.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-settings" title="Choose preference groups to restore to defaults">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
+              <span>Reset Settings...</span>
+            </button>
           </div>
 
+          <div class="settings-layout">
+            <aside class="settings-sidebar" aria-label="Settings navigation">
+              <div class="settings-search-wrap">
+                <svg class="settings-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input
+                  type="text"
+                  id="settings-search-input"
+                  class="input-text settings-search-input"
+                  placeholder="Search settings..."
+                  aria-label="Search settings"
+                  autocomplete="off"
+                />
+                <button
+                  type="button"
+                  id="btn-clear-settings-search"
+                  class="settings-search-clear hidden"
+                  aria-label="Clear settings search"
+                  title="Clear search"
+                >
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                  </svg>
+                </button>
+                <div id="settings-search-status" class="hidden-accessible" role="status" aria-live="polite" aria-atomic="true"></div>
+              </div>
+
+              <nav class="settings-category-tabs" id="settings-category-tabs" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+                <button
+                  type="button"
+                  class="settings-category-tab active"
+                  id="settings-tab-general"
+                  role="tab"
+                  aria-selected="true"
+                  aria-controls="settings-panel-general"
+                  tabindex="0"
+                  data-settings-tab="general"
+                >
+                  <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                  <span>General &amp; Appearance</span>
+                </button>
+                <button
+                  type="button"
+                  class="settings-category-tab"
+                  id="settings-tab-voice"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="settings-panel-voice"
+                  tabindex="-1"
+                  data-settings-tab="voice"
+                >
+                  <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
+                  <span>Voice &amp; Privacy</span>
+                </button>
+                <button
+                  type="button"
+                  class="settings-category-tab"
+                  id="settings-tab-integrations"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="settings-panel-integrations"
+                  tabindex="-1"
+                  data-settings-tab="integrations"
+                >
+                  <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 3h6"></path><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"></path><path d="M8.5 14h7"></path></svg>
+                  <span>Integrations &amp; Labs</span>
+                </button>
+                <button
+                  type="button"
+                  class="settings-category-tab"
+                  id="settings-tab-updates"
+                  role="tab"
+                  aria-selected="false"
+                  aria-controls="settings-panel-updates"
+                  tabindex="-1"
+                  data-settings-tab="updates"
+                >
+                  <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
+                  <span>Updates &amp; Diagnostics</span>
+                </button>
+              </nav>
+            </aside>
+
+            <div class="settings-content-pane" id="settings-content-pane">
+              <div class="glass-card settings-search-empty hidden" id="settings-search-empty" role="status">
+                <p class="settings-search-empty-title" id="settings-search-empty-title">No matching settings found.</p>
+                <p class="settings-search-empty-desc">Try searching for typography, whisper, github, labs, updates, or diagnostics.</p>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-settings-search">Clear Search</button>
+              </div>
+
+              <div class="settings-tab-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" data-settings-panel="general">
           <!-- Appearance & Developer Font Settings Card -->
-          <div class="glass-card mb-4">
+          <div class="glass-card mb-4" id="settings-appearance-card" data-settings-card="appearance" data-settings-category="general">
             <h3 class="card-title flex-center-gap mb-3">
               <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
               <span>Appearance &amp; Developer Font Settings</span>
@@ -3005,17 +3122,36 @@
               <span class="field-hint">Pause continuous status pulses, spinners, and office animations, or follow your OS reduced-motion setting.</span>
             </div>
 
-            <div class="form-actions flex-between">
-              <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-settings" title="Reset appearance and preference scopes to defaults">
-                <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
-                <span>Reset Appearance</span>
-              </button>
+            <div class="form-actions settings-autosave-row">
               <span id="settings-autosave-status" class="settings-autosave-note" role="status" aria-live="polite">Changes saved automatically</span>
             </div>
           </div>
 
+          <!-- Personalization & Memory Settings Card -->
+          <div class="glass-card mb-4" id="settings-personalization-memory-card" data-settings-card="personalization-memory" data-settings-category="general">
+            <div class="flex-between mb-3">
+              <h3 class="card-title flex-center-gap">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+                <span>Personalization &amp; Memory</span>
+              </h3>
+              <span class="badge badge-subtle font-mono" id="settings-memory-count">0 entries</span>
+            </div>
+            <div class="settings-memory-row">
+              <div class="settings-memory-copy">
+                <span class="form-label" id="settings-memory-toggle-label">Memory</span>
+                <span class="field-hint">Use saved memories in prompts and learn from chat. Turning off pauses extraction and prompt injection while keeping saved entries intact.</span>
+              </div>
+              <div class="settings-memory-actions">
+                <button type="button" id="btn-settings-memory-toggle" class="memory-switch-btn" role="switch" aria-checked="true" aria-label="Toggle persistent memory" aria-labelledby="settings-memory-toggle-label">
+                  <span class="memory-switch-thumb" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-manage-memories">Manage Memories</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Title Generation Settings Card -->
-          <div class="glass-card mb-4" id="settings-title-generation-card">
+          <div class="glass-card mb-4" id="settings-title-generation-card" data-settings-card="title-generation" data-settings-category="general">
             <h3 class="card-title flex-center-gap mb-3">
               <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"></path></svg>
               <span>Title Generation</span>
@@ -3039,8 +3175,49 @@
             </div>
           </div>
 
+          <!-- Follow-Up Suggestions Settings Card -->
+          <div class="glass-card mb-4" id="settings-followup-suggestions-card" data-settings-card="followup-suggestions" data-settings-category="general">
+            <h3 class="card-title flex-center-gap mb-3">
+              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><line x1="9" y1="10" x2="15" y2="10"></line><line x1="12" y1="7" x2="12" y2="13"></line></svg>
+              <span>Follow-Up Suggestions</span>
+            </h3>
+            <div class="grid-2-cols mb-2">
+              <div class="form-group">
+                <span class="form-label">Auto Follow-Ups</span>
+                <label class="checkbox-container title-gen-setting-toggle" id="label-auto-followups">
+                  <input type="checkbox" id="chk-auto-followups" checked />
+                  <span>Automatically generate clickable follow-up prompts and Tab ghost text after assistant replies</span>
+                </label>
+                <span class="field-hint">Runs asynchronously after replies complete without blocking chat streaming.</span>
+              </div>
+              <div class="form-group" id="label-followup-model">
+                <label class="form-label" for="select-followup-model">Follow-Up Model</label>
+                <select id="select-followup-model" class="input-text">
+                  <option value="" selected>Same as Chat</option>
+                </select>
+                <span class="field-hint">Optional local model override used for generating follow-up suggestions.</span>
+              </div>
+              <div class="form-group">
+                <span class="form-label">Keep in Chat</span>
+                <label class="checkbox-container title-gen-setting-toggle" id="label-keep-followups">
+                  <input type="checkbox" id="chk-keep-followups" />
+                  <span>Keep previous turn follow-up chips visible in chat history instead of clearing them on new messages</span>
+                </label>
+              </div>
+              <div class="form-group">
+                <span class="form-label">Insert on Click</span>
+                <label class="checkbox-container title-gen-setting-toggle" id="label-insert-followup">
+                  <input type="checkbox" id="chk-insert-followup" />
+                  <span>Insert clicked follow-up chip text into the composer instead of sending immediately</span>
+                </label>
+              </div>
+            </div>
+          </div>
+              </div>
+
+              <div class="settings-tab-panel hidden" id="settings-panel-voice" role="tabpanel" aria-labelledby="settings-tab-voice" data-settings-panel="voice">
           <!-- Audio & Voice (Local-Only STT & TTS) Settings Card -->
-          <div class="glass-card mb-4" id="audio-voice-settings-card">
+          <div class="glass-card mb-4" id="audio-voice-settings-card" data-settings-card="audio-voice" data-settings-category="voice">
             <div class="flex-between mb-3">
               <h3 class="card-title flex-center-gap">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -3107,7 +3284,7 @@
           </div>
 
           <!-- Application Lifecycle & Background System Tray Settings Card -->
-          <div class="glass-card mb-4">
+          <div class="glass-card mb-4" id="settings-lifecycle-card" data-settings-card="lifecycle" data-settings-category="voice">
             <h3 class="card-title flex-center-gap mb-3">
               <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
@@ -3159,9 +3336,11 @@
             </div>
             <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
           </div>
+              </div>
 
+              <div class="settings-tab-panel hidden" id="settings-panel-integrations" role="tabpanel" aria-labelledby="settings-tab-integrations" data-settings-panel="integrations">
           <!-- Integrations Settings Card (GitHub PAT) -->
-          <div class="glass-card mb-4" id="settings-integrations-card">
+          <div class="glass-card mb-4" id="settings-integrations-card" data-settings-card="integrations" data-settings-category="integrations">
             <div class="flex-between mb-2">
               <h3 class="card-title flex-center-gap mb-0">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"></path></svg>
@@ -3179,7 +3358,7 @@
           </div>
 
           <!-- Labs & Optional Modules Card -->
-          <div class="glass-card mb-4" id="settings-labs-card">
+          <div class="glass-card mb-4" id="settings-labs-card" data-settings-card="labs" data-settings-category="integrations">
             <div class="flex-between mb-2">
               <h3 class="card-title flex-center-gap mb-0">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 3h6"></path><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"></path><path d="M8.5 14h7"></path></svg>
@@ -3221,9 +3400,11 @@
               </div>
             </div>
           </div>
+              </div>
 
+              <div class="settings-tab-panel hidden" id="settings-panel-updates" role="tabpanel" aria-labelledby="settings-tab-updates" data-settings-panel="updates">
           <!-- Software Updates & Release Channel Settings Card -->
-          <div class="glass-card mb-4" id="card-software-update">
+          <div class="glass-card mb-4" id="card-software-update" data-settings-card="software-update" data-settings-category="updates">
             <div class="flex-between mb-3">
               <h3 class="card-title flex-center-gap">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -3231,7 +3412,7 @@
                 </svg>
                 <span>Software Updates & Release Channel</span>
               </h3>
-              <span class="badge badge-info" id="badge-current-version">v1.5.0-beta.2 (Installed)</span>
+              <span class="badge badge-info" id="badge-current-version">Checking version...</span>
             </div>
 
             <p class="field-hint mb-3" style="font-size: 12px; color: var(--text-dim);">
@@ -3266,7 +3447,7 @@
                 <div class="status-left flex-center-gap">
                   <span class="status-indicator-dot online" id="dot-update-status"></span>
                   <div>
-                    <strong id="update-status-title">HUGUR Studio is Up to Date (v1.5.4-beta.9)</strong>
+                    <strong id="update-status-title">HUGUR Studio v1.5.4-beta.9</strong>
                     <div class="text-xs text-muted" id="update-last-checked-time">Last checked: Not checked yet</div>
                   </div>
                 </div>
@@ -3277,7 +3458,7 @@
                     </svg>
                     <span id="text-check-update">Check for Updates</span>
                   </button>
-                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap hidden" id="btn-simulate-update-dev" title="Simulate software update flow (Developer testing in Beta channel)">
+                  <button type="button" class="btn btn-secondary btn-sm flex-center-gap hidden" id="btn-simulate-update-dev" title="Simulate software update flow (Developer opt-in mode)">
                     <svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                       <polygon points="5 3 19 12 5 21 5 3"></polygon>
                     </svg>
@@ -3291,7 +3472,7 @@
                 <div class="callout-header flex-between mb-2">
                   <div class="flex-center-gap">
                     <span class="badge badge-success" id="callout-badge-tag">NEW RELEASE</span>
-                    <strong id="callout-version-tag">v1.4.0-beta.1 Available</strong>
+                    <strong id="callout-version-tag">New release available</strong>
                   </div>
                   <span class="text-xs text-muted" id="callout-release-date">Just released</span>
                 </div>
@@ -3372,7 +3553,7 @@
           </div>
 
           <!-- System Health & Hardware Diagnostics Card -->
-          <div class="glass-card" id="settings-system-health-card">
+          <div class="glass-card mb-4" id="settings-system-health-card" data-settings-card="system-health" data-settings-category="updates">
             <div class="flex-between mb-3 settings-health-header">
               <h3 class="card-title flex-center-gap">
                 <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
@@ -3506,7 +3687,7 @@
           </div>
 
           <!-- Runtime Sidecars & Traces Console Card -->
-          <div class="glass-card runtime-diag-card" id="settings-runtime-diagnostics-card">
+          <div class="glass-card runtime-diag-card" id="settings-runtime-diagnostics-card" data-settings-card="runtime-diagnostics" data-settings-category="updates">
             <div class="runtime-diag-title-row">
               <h3 class="card-title">Runtime Sidecars &amp; Traces</h3>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-view-live-logs" aria-controls="developer-log-drawer" title="Open live runtime log drawer (Ctrl+Shift+L)">
@@ -3564,6 +3745,9 @@
                     <tr><td colspan="5" class="runtime-diag-empty">Loading recent traces...</td></tr>
                   </tbody>
                 </table>
+              </div>
+            </div>
+          </div>
               </div>
             </div>
           </div>
@@ -3712,7 +3896,7 @@
           </div>
 
           <!-- Right-Docked Request Inspector Slide-Over Drawer -->
-          <aside id="dev-request-inspector" class="dev-inspector-drawer hidden" role="dialog" aria-modal="false" aria-labelledby="dev-inspector-title" aria-hidden="true">
+          <aside id="dev-request-inspector" class="dev-inspector-drawer hidden" role="dialog" aria-modal="false" aria-labelledby="dev-inspector-title" aria-hidden="true" inert>
             <div class="dev-inspector-header">
               <h2 id="dev-inspector-title">Request Inspector</h2>
               <button type="button" id="dev-inspector-close-btn" class="dev-inspector-close-btn" aria-label="Close Request Inspector" title="Close Inspector">
@@ -3908,6 +4092,21 @@
                 <div class="log-line info">[IDLE] Continuous supervisor telemetry will appear here when started.</div>
               </div>
             </div>
+
+            <!-- Unified Active Runs & Tasks Monitor -->
+            <section class="glass-card active-runs-card mb-4" id="cowork-active-runs-card" aria-labelledby="cowork-active-runs-title">
+              <div class="active-runs-header">
+                <h3 class="card-title mb-0" id="cowork-active-runs-title">Active Runs &amp; Tasks</h3>
+                <span class="active-runs-count font-mono text-xs text-muted" id="cowork-active-runs-count" role="status" aria-live="polite" aria-atomic="true">0 Active</span>
+              </div>
+              <div class="active-runs-body" id="cowork-active-runs-list">
+                <div class="active-runs-empty text-xs font-mono text-muted" id="cowork-active-runs-empty">
+                  No active Solo Tasks or Continuous Supervisor runs.
+                </div>
+                <div id="cowork-tasks-table" class="cowork-tasks-container"></div>
+                <div id="cowork-supervisor-runs" class="cowork-supervisor-runs"></div>
+              </div>
+            </section>
 
             <!-- Virtual Software Development Office Live Floor -->
             <div class="glass-card office-stage-card mb-4" id="virtual-office-card">
@@ -4218,7 +4417,10 @@
                     <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
                     <span>Persistent Auto-Memory</span>
                   </h3>
-                  <span class="badge badge-subtle" id="cowork-memory-count">0 entries</span>
+                  <div class="flex-center-gap">
+                    <span class="badge badge-subtle" id="cowork-memory-count">0 entries</span>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-manage-memories" title="Open Memory Manager to add, edit, search, or clear entries">Manage Memories</button>
+                  </div>
                 </div>
                 <p class="text-xs text-muted mb-3">Categorized persistent knowledge (User profile, feedback, project conventions).</p>
                 <div id="cowork-memory-list" class="cowork-items-list">
@@ -4664,6 +4866,13 @@
             <span class="settings-reset-scope-copy">
               <span class="settings-reset-scope-title">Appearance &amp; Developer Fonts</span>
               <span class="settings-reset-scope-desc">Editor font family, font size, color mode, and motion preference</span>
+            </span>
+          </label>
+          <label class="settings-reset-scope-row" for="reset-scope-title-generation">
+            <input type="checkbox" id="reset-scope-title-generation" class="settings-reset-scope-checkbox" />
+            <span class="settings-reset-scope-copy">
+              <span class="settings-reset-scope-title">Title Generation</span>
+              <span class="settings-reset-scope-desc">Auto-Generate Titles toggle and Title Generation Model</span>
             </span>
           </label>
           <label class="settings-reset-scope-row" for="reset-scope-audio">
@@ -5206,13 +5415,13 @@
     </div>
   </div>
 
-  <!-- Unified Add Secret / Guided Registry Secret Setup Modal (MCP Studio) -->
+  <!-- Unified Add Secret to Local Vault Modal (MCP Studio & Verified Registry Guided Setup) -->
   <div id="mcp-secret-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="mcp-secret-modal-title" aria-describedby="mcp-secret-storage-notice">
     <div class="modal-card mcp-secret-modal-card">
       <div class="modal-header flex-between">
-        <div class="mcp-secret-title-row">
+        <div class="mcp-secret-header-title-wrap">
           <h3 class="modal-title" id="mcp-secret-modal-title" style="margin: 0;">Add Secret to Local Vault</h3>
-          <span class="mcp-tier-badge hidden" id="mcp-secret-modal-tier"></span>
+          <span class="mcp-secret-tier-pill hidden" id="mcp-secret-modal-tier"></span>
         </div>
         <button type="button" class="btn-close-modal" id="btn-close-mcp-secret-modal" title="Close" aria-label="Close Add Secret modal">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
@@ -5220,9 +5429,9 @@
       </div>
       <form id="mcp-secret-modal-form" autocomplete="off">
         <div class="modal-body mcp-secret-modal-body">
-          <div class="mcp-secret-server-summary hidden" id="mcp-secret-server-summary">
-            <code class="mcp-secret-server-cmd" id="mcp-secret-server-cmd"></code>
-            <div class="mcp-secret-guardrail-pills" id="mcp-secret-guardrail-pills"></div>
+          <div class="mcp-secret-registry-summary hidden" id="mcp-secret-registry-summary">
+            <code class="mcp-secret-registry-cmd" id="mcp-secret-registry-cmd"></code>
+            <div class="mcp-secret-guardrails" id="mcp-secret-registry-guardrails"></div>
           </div>
 
           <div class="mcp-secret-field">
@@ -5233,13 +5442,6 @@
             </p>
           </div>
 
-          <div class="mcp-secret-reuse-row hidden" id="mcp-secret-reuse-row">
-            <input type="checkbox" id="mcp-secret-reuse-existing" class="mcp-secret-reuse-checkbox" />
-            <label for="mcp-secret-reuse-existing" class="mcp-secret-reuse-label" id="mcp-secret-reuse-label">
-              Use existing vaulted secret (leave token empty to keep current value)
-            </label>
-          </div>
-
           <div class="mcp-secret-field">
             <label for="mcp-secret-value-input" class="mcp-secret-label" id="mcp-secret-value-label">Secret Value</label>
             <div class="pai-secret-input-wrap">
@@ -5247,6 +5449,12 @@
               <button type="button" id="btn-toggle-mcp-secret-visibility" class="pai-secret-toggle-btn" title="Show or hide secret" aria-label="Show secret value" aria-pressed="false">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>
               </button>
+            </div>
+            <div class="mcp-secret-reuse-row hidden" id="mcp-secret-reuse-row">
+              <label class="mcp-secret-reuse-label" for="mcp-secret-reuse-check">
+                <input type="checkbox" id="mcp-secret-reuse-check" />
+                <span id="mcp-secret-reuse-text">Keep existing vaulted secret</span>
+              </label>
             </div>
           </div>
 
@@ -5564,6 +5772,70 @@
       <div class="modal-footer flex-between archived-chats-modal-footer">
         <span class="archived-chats-footer-note">Archived chats keep all messages and attachments locally.</span>
         <button type="button" class="btn btn-primary btn-sm" id="btn-done-archived-chats-modal">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shared Personalization Memory Manager Modal -->
+  <div id="memory-manager-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="memory-manager-modal-title">
+    <div class="modal-card memory-manager-modal-card">
+      <div class="modal-header flex-between memory-manager-modal-header">
+        <div class="memory-manager-header-left">
+          <h3 class="modal-title" id="memory-manager-modal-title">Memory Manager</h3>
+          <span class="badge badge-subtle font-mono" id="memory-manager-count">0 entries</span>
+        </div>
+        <div class="memory-manager-header-right">
+          <div class="memory-manager-toggle-group">
+            <div class="memory-manager-toggle-copy">
+              <span class="memory-manager-toggle-label" id="modal-memory-toggle-label">Memory</span>
+              <span class="memory-manager-toggle-hint">Use saved memories in prompts and learn from chat</span>
+            </div>
+            <button type="button" id="btn-modal-memory-toggle" class="memory-switch-btn" role="switch" aria-checked="true" aria-label="Toggle persistent memory" aria-labelledby="modal-memory-toggle-label">
+              <span class="memory-switch-thumb" aria-hidden="true"></span>
+            </button>
+          </div>
+          <button type="button" class="btn-close-modal" id="btn-close-memory-manager-modal" title="Close" aria-label="Close Memory Manager">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="memory-manager-toolbar">
+        <div class="memory-manager-search-wrap">
+          <svg class="memory-manager-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            type="text"
+            id="memory-manager-search"
+            class="memory-manager-search-input"
+            placeholder="Search memories..."
+            aria-label="Search memories"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+        <div class="memory-manager-category-filters" id="memory-manager-category-filters" role="group" aria-label="Filter memories by category">
+          <button type="button" class="memory-cat-filter-btn is-active" data-memory-cat="" aria-pressed="true">All</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="user" aria-pressed="false">User</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="feedback" aria-pressed="false">Feedback</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="project" aria-pressed="false">Project</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="reference" aria-pressed="false">Reference</button>
+        </div>
+      </div>
+
+      <div id="memory-manager-paused-banner" class="memory-manager-paused-banner hidden" role="status" aria-live="polite">
+        Memory is currently paused. Saved entries remain intact on disk, and new chat turns will not extract or inject memories.
+      </div>
+
+      <div class="modal-body memory-manager-modal-body">
+        <div class="memory-manager-list" id="memory-manager-list" role="list" aria-label="Saved memories"></div>
+      </div>
+
+      <div class="modal-footer flex-between memory-manager-modal-footer">
+        <button type="button" class="btn btn-sm memory-manager-clear-btn" id="btn-memory-manager-clear-all">Clear All</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-memory-manager-add">+ Add Memory</button>
       </div>
     </div>
   </div>
