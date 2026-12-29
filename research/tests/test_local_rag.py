@@ -1167,6 +1167,262 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         conn.close()
         self.assertEqual(row, (4, "model-v1"))
 
+    def test_concurrent_reads_do_not_block_during_active_retrieve_or_acquire_lock(self):
+        """Hold retrieve() mid-scan and verify concurrent metadata reads and parallel retrieve() never acquire self._lock."""
+        col = self.store.create_collection("Concurrent WAL", "Lock-free reads")
+
+        def mock_embed(texts: list[str]):
+            return [[0.8, 0.2, 0.0, 0.0] for _ in texts], "nomic-embed-text"
+
+        doc = self.store.index_document(
+            filename="wal.md",
+            text="# WAL Concurrency\nSQLite WAL allows lock-free concurrent readers.",
+            collection_id=col["id"],
+            embed_fn=mock_embed,
+        )
+
+        entered_scan = threading.Event()
+        release_scan = threading.Event()
+        orig_score = local_rag._score_vector_blob
+
+        def pausing_score(*args, **kwargs):
+            if not entered_scan.is_set():
+                entered_scan.set()
+                if not release_scan.wait(timeout=5.0):
+                    raise TimeoutError("Timed out waiting to release paused retrieve()")
+            return orig_score(*args, **kwargs)
+
+        ret_result: dict = {}
+        ret_errors: list[BaseException] = []
+
+        def run_primary_retrieve():
+            try:
+                ret_result["value"] = self.store.retrieve(
+                    query="SQLite WAL concurrent readers",
+                    collection_ids=[col["id"]],
+                    top_k=2,
+                    embed_fn=mock_embed,
+                )
+            except BaseException as exc:
+                ret_errors.append(exc)
+
+        with mock.patch.object(
+            local_rag, "_score_vector_blob", side_effect=pausing_score
+        ):
+            t_ret = threading.Thread(target=run_primary_retrieve)
+            t_ret.start()
+            try:
+                self.assertTrue(
+                    entered_scan.wait(timeout=5.0),
+                    "Primary retrieve() never entered vector scan",
+                )
+
+                # Main thread acquires self._lock while primary retrieve() is paused mid-scan.
+                # If retrieve() held self._lock, this non-blocking acquire would fail.
+                got_lock = self.store._lock.acquire(blocking=False)
+                self.assertTrue(
+                    got_lock,
+                    "retrieve() must not hold self._lock during vector scans",
+                )
+                try:
+                    # While main thread holds self._lock AND primary retrieve() is paused mid-scan,
+                    # a separate worker thread must complete all read methods without blocking.
+                    reader_results: dict = {}
+                    reader_errors: list[BaseException] = []
+
+                    def run_concurrent_readers():
+                        try:
+                            reader_results["collections"] = (
+                                self.store.list_collections()
+                            )
+                            reader_results["collection"] = self.store.get_collection(
+                                col["id"]
+                            )
+                            reader_results["document"] = self.store.get_document(
+                                doc["id"]
+                            )
+                            reader_results["retrieve"] = self.store.retrieve(
+                                query="SQLite WAL concurrent readers",
+                                collection_ids=[col["id"]],
+                                top_k=2,
+                                embed_fn=mock_embed,
+                            )
+                        except BaseException as exc:
+                            reader_errors.append(exc)
+
+                    t_readers = threading.Thread(target=run_concurrent_readers)
+                    t_readers.start()
+                    t_readers.join(timeout=5.0)
+                    self.assertFalse(
+                        t_readers.is_alive(),
+                        "Concurrent read methods blocked while self._lock was held",
+                    )
+                    self.assertEqual(reader_errors, [])
+                    self.assertEqual(len(reader_results["collections"]), 1)
+                    self.assertEqual(reader_results["collection"]["id"], col["id"])
+                    self.assertEqual(reader_results["document"]["id"], doc["id"])
+                    self.assertEqual(
+                        reader_results["retrieve"]["retrieval_mode"], "vector"
+                    )
+                finally:
+                    self.store._lock.release()
+            finally:
+                release_scan.set()
+                t_ret.join(timeout=5.0)
+
+        self.assertEqual(ret_errors, [])
+        self.assertEqual(ret_result["value"]["retrieval_mode"], "vector")
+        self.assertEqual(len(ret_result["value"]["passages"]), 1)
+
+        # Two concurrent retrieve() calls must enter vector scoring simultaneously
+        scan_barrier = threading.Barrier(2)
+        parallel_errors: list[BaseException] = []
+
+        def barrier_score(*args, **kwargs):
+            scan_barrier.wait(timeout=5.0)
+            return orig_score(*args, **kwargs)
+
+        def run_parallel_retrieve():
+            try:
+                res = self.store.retrieve(
+                    query="SQLite WAL concurrent readers",
+                    collection_ids=[col["id"]],
+                    top_k=2,
+                    embed_fn=mock_embed,
+                )
+                self.assertEqual(res["retrieval_mode"], "vector")
+            except BaseException as exc:
+                parallel_errors.append(exc)
+
+        with mock.patch.object(
+            local_rag, "_score_vector_blob", side_effect=barrier_score
+        ):
+            t1 = threading.Thread(target=run_parallel_retrieve)
+            t2 = threading.Thread(target=run_parallel_retrieve)
+            t1.start()
+            t2.start()
+            try:
+                t1.join(timeout=5.0)
+                t2.join(timeout=5.0)
+            finally:
+                scan_barrier.abort()
+                t1.join(timeout=2.0)
+                t2.join(timeout=2.0)
+
+        self.assertEqual(parallel_errors, [])
+
+    def test_get_collection_queries_directly_without_list_collections(self):
+        """get_collection() executes targeted WHERE queries instead of delegating to list_collections()."""
+        col_a = self.store.create_collection("Alpha", "First collection")
+        col_b = self.store.create_collection("Beta", "Second collection")
+        doc_a = self.store.index_document(
+            filename="alpha.md",
+            text="Alpha document content.",
+            collection_id=col_a["id"],
+        )
+        self.store.index_document(
+            filename="beta.md",
+            text="Beta document content.",
+            collection_id=col_b["id"],
+        )
+
+        traced_sql: list[str] = []
+        orig_connect = self.store._connect
+
+        def traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(traced_sql.append)
+            return conn
+
+        with (
+            mock.patch.object(
+                self.store,
+                "list_collections",
+                side_effect=AssertionError(
+                    "get_collection must not call list_collections"
+                ),
+            ),
+            mock.patch.object(self.store, "_connect", side_effect=traced_connect),
+        ):
+            fetched = self.store.get_collection(col_a["id"])
+            missing = self.store.get_collection("col_nonexistent")
+            empty = self.store.get_collection("")
+
+        self.assertIsNotNone(fetched)
+        self.assertEqual(fetched["id"], col_a["id"])
+        self.assertEqual(fetched["name"], "Alpha")
+        self.assertEqual(fetched["description"], "First collection")
+        self.assertEqual(fetched["file_count"], 1)
+        self.assertEqual(fetched["chunk_count"], doc_a["chunk_count"])
+        self.assertEqual(len(fetched["documents"]), 1)
+        self.assertEqual(fetched["documents"][0]["id"], doc_a["id"])
+        self.assertIsNone(missing)
+        self.assertIsNone(empty)
+
+        sql_blob = "\n".join(traced_sql).upper()
+        self.assertIn("BEGIN DEFERRED", sql_blob)
+        self.assertIn("FROM COLLECTIONS WHERE ID =", sql_blob)
+        self.assertIn("FROM DOCUMENTS WHERE COLLECTION_ID =", sql_blob)
+
+    def test_wal_pragma_runs_once_in_init_schema_and_multistatement_reads_use_transactions(
+        self,
+    ):
+        """WAL mode is set in _init_schema() only; _connect() omits journal_mode and reads use BEGIN DEFERRED."""
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(str(mode).lower(), "wal")
+
+        col = self.store.create_collection("WAL Pragma Check")
+        doc = self.store.index_document(
+            filename="check.md",
+            text="WAL mode is configured once during schema initialization.",
+            collection_id=col["id"],
+        )
+
+        traced_by_op: dict[str, list[str]] = {}
+        orig_connect = self.store._connect
+
+        for op_name, op_fn in (
+            ("list_collections", lambda: self.store.list_collections()),
+            ("get_collection", lambda: self.store.get_collection(col["id"])),
+            ("get_document", lambda: self.store.get_document(doc["id"])),
+            (
+                "retrieve",
+                lambda: self.store.retrieve(
+                    query="WAL mode schema initialization",
+                    collection_ids=[col["id"]],
+                    top_k=2,
+                ),
+            ),
+        ):
+            statements: list[str] = []
+
+            def make_traced_connect(bucket=statements):
+                c = orig_connect()
+                c.set_trace_callback(bucket.append)
+                return c
+
+            with mock.patch.object(
+                self.store, "_connect", side_effect=make_traced_connect
+            ):
+                op_fn()
+            traced_by_op[op_name] = statements
+
+        for op_name, statements in traced_by_op.items():
+            self.assertFalse(
+                any("journal_mode" in s.lower() for s in statements),
+                f"{op_name}() should not execute PRAGMA journal_mode on read connections: {statements}",
+            )
+
+        for multi_op in ("list_collections", "get_collection", "retrieve"):
+            self.assertTrue(
+                any("begin deferred" in s.lower() for s in traced_by_op[multi_op]),
+                f"{multi_op}() must run inside an explicit BEGIN DEFERRED read transaction: {traced_by_op[multi_op]}",
+            )
+
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
     @classmethod
