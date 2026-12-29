@@ -338,7 +338,8 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
 
     def test_dead_nonexistent_rule_fails_closed(self) -> None:
         mutated = (
-            self.codeowners_text + "\n/desktop/src-tauri/capabilities/ @hirushasuhan\n"
+            self.codeowners_text
+            + "\n/desktop/src-tauri/nonexistent_capabilities_dir/ @hirushasuhan\n"
         )
         report = parity.evaluate_parity(mutated, self.tracked_files)
         self.assertFalse(
@@ -346,7 +347,7 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             "Nonexistent CODEOWNERS path must fail closed as a dead rule",
         )
         dead_patterns = [pat for _, pat in report.dead_rules]
-        self.assertIn("/desktop/src-tauri/capabilities/", dead_patterns)
+        self.assertIn("/desktop/src-tauri/nonexistent_capabilities_dir/", dead_patterns)
 
     def test_wrong_owner_fails_closed(self) -> None:
         mutated = self.codeowners_text.replace(

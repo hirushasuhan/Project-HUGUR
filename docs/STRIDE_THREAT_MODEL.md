@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Empty Tauri 2.0 capability schema, non-blocking CSP warnings, and unverified Rust-to-JS IPC drift (B1/B8)
+- **Spoofing:** Prevents unverified frontend event listeners or drifted command names from silently targeting wrong Tauri handlers by validating all `invokeTauri` call sites and `listen` calls in `desktop/ui/app.js` and `desktop/ui/splash.js` against `desktop/src-tauri/src/main.rs` via `desktop/scripts/validate_tauri_ipc.py`.
+- **Tampering:** Replaces the empty `{}` `desktop/src-tauri/gen/schemas/capabilities.json` with explicit least-privilege window manifests (`desktop/src-tauri/capabilities/main.json` and `desktop/src-tauri/capabilities/splash.json`) and upgrades `desktop/scripts/validate_tauri_config.py` to fail closed (exit code `1`) on `'unsafe-eval'`, `'unsafe-inline'`, or wildcards in `script-src`/`default-src`, empty `capabilities.json`, or missing window coverage.
+- **Repudiation:** Eliminates the three permanent non-blocking `::warning::` annotations in `desktop/scripts/validate_tauri_config.py` so valid builds exit `0` with `0` warnings and future CI/release diagnostics remain actionable; `desktop/scripts/validate_tauri_ipc.py` is protected in `.github/CODEOWNERS` alongside `validate_tauri_config.py`.
+- **Information disclosure:** Restricts `splash` strictly to `core:event:allow-listen`, `core:event:allow-unlisten`, and `core:window:allow-start-dragging`, and `main` strictly to those permissions plus `core:window:allow-internal-toggle-maximize`, avoiding broad `core:default` plugin access.
+- **Denial of service:** Catches Rust `snake_case` vs JS `camelCase` IPC argument drift, missing required parameters, and mismatched event payload keys (`stage`/`percent`) in `.github/workflows/desktop-ci.yml` and `.github/workflows/release.yml` before merge or release packaging.
+- **Elevation of privilege:** Enforces least-privilege Tauri 2.0 ACL capabilities per window and blocks `script-src 'unsafe-eval'`/`'unsafe-inline'` regressions in CI/release gates while preserving the documented `style-src 'unsafe-inline'` exception for offline UI styles.
+Residual: `withGlobalTauri: true` remains enabled while `desktop/ui/` is served as bundler-free static assets (`T34`), `style-src 'unsafe-inline'` remains required for inline `style=` attributes in `desktop/ui/index.html` and vendored renderers, and `get_engine_status` remains explicitly allowlisted as a retained public diagnostic IPC command (`research/tests/test_dead_helper_cleanup.py`). Verified by `desktop/scripts/test_validate_tauri_config.py`.
 
 ## 4. Feature-Change Sync Protocol
 
