@@ -7811,6 +7811,11 @@ _BRIDGE_ROUTE_BODY_LIMITS: Dict[Tuple[str, str], int] = {
     ("POST", "/api/sessions/import"): _MAX_SESSION_IMPORT_BODY,
 }
 
+_BRIDGE_ROUTE_BODY_LIMIT_ATTRS: Dict[Tuple[str, str], str] = {
+    ("POST", "/api/chat/parse_file"): "_MAX_PARSE_FILE_BODY",
+    ("POST", "/api/sessions/import"): "_MAX_SESSION_IMPORT_BODY",
+}
+
 _VALID_BRIDGE_ROUTE_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 _VALID_WORKSPACE_POLICY_MODES = frozenset(
     {"workspace", "registration", "model_root", "workspace_free"}
@@ -7828,6 +7833,7 @@ class BridgeRouteSpec(NamedTuple):
     path_predicate: Optional[Callable[[str], bool]] = None
     max_body_bytes: int = _MAX_REQUEST_BODY
     parse_body: bool = False
+    max_body_bytes_attr: Optional[str] = None
 
 
 class BridgeRouteRegistry:
@@ -8081,9 +8087,17 @@ def _build_bridge_api_route_registry(
                     (method, path), _MAX_REQUEST_BODY
                 ),
                 parse_body=parse_body,
+                max_body_bytes_attr=_BRIDGE_ROUTE_BODY_LIMIT_ATTRS.get(
+                    (method, path), "_MAX_REQUEST_BODY"
+                ),
             )
         )
     for spec in prefix_specs:
+        if (
+            spec.max_body_bytes_attr is None
+            and spec.max_body_bytes == _MAX_REQUEST_BODY
+        ):
+            spec = spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
         registry.register(spec)
     return registry
 
@@ -19658,7 +19672,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return
 
         route = BRIDGE_API_ROUTE_REGISTRY.resolve(method_upper, path)
-        body_limit = route.max_body_bytes if route is not None else _MAX_REQUEST_BODY
+        if route is None:
+            body_limit = _MAX_REQUEST_BODY
+        elif route.max_body_bytes_attr:
+            body_limit = int(
+                globals().get(route.max_body_bytes_attr, route.max_body_bytes)
+            )
+        else:
+            body_limit = route.max_body_bytes
 
         body: Optional[Dict[str, Any]] = None
         should_parse_body = method_upper in ("POST", "PUT", "PATCH") or (
@@ -20080,8 +20101,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 "yes",
             )
             prompts = [
-                asdict(p)
-                for p in mcp_client.MCPRegistry.list_all_prompts(refresh=do_refresh)
+                asdict(prompt_item)
+                for prompt_item in mcp_client.MCPRegistry.list_all_prompts(
+                    refresh=do_refresh
+                )
             ]
             proj_q = query_params.get("project_path", [""])[0].strip()
             plugin_cmds = _plugin_mgr.collect_plugin_slash_commands(project_path=proj_q)
