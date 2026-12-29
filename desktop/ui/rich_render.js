@@ -22,6 +22,7 @@
   const _inFlightNodes = new WeakSet();
   const _inFlightCodeNodes = new WeakSet();
   const _inFlightMathNodes = new WeakSet();
+  const _hydratedContainers = new WeakSet();
 
   let _hljsPromise = null;
   let _katexCssLoaded = false;
@@ -526,12 +527,17 @@
     }
 
     if (!existingTitleEl) {
-      const titleEl =
-        typeof document.createElementNS === "function"
-          ? document.createElementNS("http://www.w3.org/2000/svg", "title")
-          : document.createElement("title");
-      titleEl.textContent = derivedLabel;
-      svgEl.insertBefore(titleEl, svgEl.firstChild || null);
+      if (
+        (typeof document.createElementNS === "function" || typeof document.createElement === "function") &&
+        typeof svgEl.insertBefore === "function"
+      ) {
+        const titleEl =
+          typeof document.createElementNS === "function"
+            ? document.createElementNS("http://www.w3.org/2000/svg", "title")
+            : document.createElement("title");
+        titleEl.textContent = derivedLabel;
+        svgEl.insertBefore(titleEl, svgEl.firstChild || null);
+      }
     } else if (!existingTitleText) {
       existingTitleEl.textContent = derivedLabel;
     }
@@ -566,6 +572,20 @@
     const targetEl = wrapperEl.querySelector(".mermaid-render-target");
     const errEl = wrapperEl.querySelector(".mermaid-error-banner");
     if (!source || !targetEl) return false;
+
+    if (!_getMermaid() && (typeof document === "undefined" || !document.head)) {
+      if (targetEl) {
+        targetEl.innerHTML = "";
+      }
+      if (errEl) {
+        errEl.textContent = "Diagram preview unavailable: Mermaid renderer unavailable. Showing raw source.";
+        errEl.classList.remove("hidden");
+      }
+      wrapperEl.setAttribute("data-mermaid-rendered", "unavailable");
+      wrapperEl.setAttribute("data-mermaid-theme", theme);
+      _setMermaidView(wrapperEl, "source");
+      return false;
+    }
 
     _inFlightNodes.add(wrapperEl);
     const renderId = `hugur_mermaid_${++_mermaidSeq}`;
@@ -833,8 +853,32 @@
       });
   }
 
-  function hydrateContainer(rootEl) {
-    if (!rootEl || typeof document === "undefined") return;
+  function _isContainerHydrated(rootEl) {
+    if (!rootEl) return false;
+    if (_hydratedContainers.has(rootEl)) return true;
+    if (typeof rootEl.getAttribute === "function" && rootEl.getAttribute("data-rich-hydrated") === "true") {
+      return true;
+    }
+    return false;
+  }
+
+  function resetHydrationState(rootEl) {
+    if (!rootEl) return;
+    _hydratedContainers.delete(rootEl);
+    if (typeof rootEl.removeAttribute === "function") {
+      rootEl.removeAttribute("data-rich-hydrated");
+    }
+  }
+
+  function hydrateContainer(rootEl, opts) {
+    if (!rootEl || typeof document === "undefined") return false;
+    const options = opts && typeof opts === "object" ? opts : null;
+    const once = Boolean(options && options.once);
+    const force = Boolean(options && options.force);
+    if (!force && _isContainerHydrated(rootEl)) {
+      return false;
+    }
+
     _upgradeDeepTreeAccordions(rootEl);
 
     const wrappers = [];
@@ -855,6 +899,106 @@
 
     _hydrateCodeBlocks(rootEl);
     _hydrateMathNodes(rootEl);
+
+    if (once) {
+      _hydratedContainers.add(rootEl);
+      if (typeof rootEl.setAttribute === "function") {
+        rootEl.setAttribute("data-rich-hydrated", "true");
+      }
+    }
+    return true;
+  }
+
+  function createViewportHydrator(scrollRoot, opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const rootMargin = typeof options.rootMargin === "string" ? options.rootMargin : "400px 0px 400px 0px";
+    const threshold = typeof options.threshold === "number" ? options.threshold : 0;
+    const onHydrate = typeof options.onHydrate === "function" ? options.onHydrate : null;
+    const ObserverCtor =
+      typeof options.IntersectionObserver === "function"
+        ? options.IntersectionObserver
+        : (typeof global !== "undefined" && typeof global.IntersectionObserver === "function"
+          ? global.IntersectionObserver
+          : (typeof IntersectionObserver === "function" ? IntersectionObserver : null));
+
+    let disconnected = false;
+    let observer = null;
+    const observedNodes = new Set();
+
+    function _hydrateTarget(target) {
+      if (disconnected || !target) return false;
+      const didHydrate = hydrateContainer(target, { once: true });
+      if (didHydrate && onHydrate) {
+        onHydrate(target);
+      }
+      return didHydrate;
+    }
+
+    if (ObserverCtor) {
+      try {
+        observer = new ObserverCtor(
+          (entries) => {
+            if (disconnected || !Array.isArray(entries)) return;
+            for (let i = 0; i < entries.length; i++) {
+              const entry = entries[i];
+              if (!entry || !entry.isIntersecting || !entry.target) continue;
+              const target = entry.target;
+              observedNodes.delete(target);
+              if (observer && typeof observer.unobserve === "function") {
+                try {
+                  observer.unobserve(target);
+                } catch (_) {}
+              }
+              _hydrateTarget(target);
+            }
+          },
+          {
+            root: scrollRoot || null,
+            rootMargin,
+            threshold,
+          }
+        );
+      } catch (_) {
+        observer = null;
+      }
+    }
+
+    return {
+      isUsingObserver() {
+        return !disconnected && !!observer;
+      },
+      observe(el) {
+        if (disconnected || !el) return;
+        if (_isContainerHydrated(el)) return;
+        if (observer && typeof observer.observe === "function") {
+          if (observedNodes.has(el)) return;
+          observedNodes.add(el);
+          observer.observe(el);
+        } else {
+          _hydrateTarget(el);
+        }
+      },
+      unobserve(el) {
+        if (!el) return;
+        observedNodes.delete(el);
+        if (observer && typeof observer.unobserve === "function") {
+          try {
+            observer.unobserve(el);
+          } catch (_) {}
+        }
+      },
+      disconnect() {
+        if (disconnected) return;
+        disconnected = true;
+        observedNodes.clear();
+        if (observer && typeof observer.disconnect === "function") {
+          try {
+            observer.disconnect();
+          } catch (_) {}
+        }
+        observer = null;
+      },
+    };
   }
 
   function rehydrateForTheme(rootEl) {
@@ -987,6 +1131,8 @@
 
   const RichRender = {
     hydrateContainer,
+    resetHydrationState,
+    createViewportHydrator,
     rehydrateForTheme,
     onStreamingCodeBlockClosed,
     handleActionClick,

@@ -387,10 +387,10 @@ function extractFunction(src, fnHeader) {
 }
 
 async function run() {
-  // 1. Verify renderMcpVerifiedRegistry secret-backed MCP install does not throw ReferenceError
+  // 1. Verify renderMcpVerifiedRegistry secret-backed MCP install delegates cleanly without ReferenceError
   {
     const fnSrc = extractFunction(appSrc, "function renderMcpVerifiedRegistry()");
-    const toasts = [];
+    const modalCalls = [];
     let clickHandler = null;
     const fakeBtn = {
       addEventListener(ev, fn) { if (ev === "click") clickHandler = fn; },
@@ -416,7 +416,7 @@ async function run() {
       escapeHtml: (s) => String(s || ""),
       sanitizeUrl: (s) => String(s || ""),
       _formatStarCount: (n) => String(n || 0),
-      showToast: (msg, type) => toasts.push({ msg, type }),
+      openMcpRegistrySecretModal: (item, btn) => modalCalls.push({ item, btn }),
       document: {
         getElementById(id) {
           if (id === "mcp-verified-registry-grid") return fakeGrid;
@@ -425,6 +425,7 @@ async function run() {
         createElement() {
           return {
             className: "",
+            dataset: {},
             innerHTML: "",
             querySelector: () => fakeBtn,
           };
@@ -434,8 +435,9 @@ async function run() {
     vm.runInNewContext(fnSrc + "\nrenderMcpVerifiedRegistry();", ctx);
     assert.equal(typeof clickHandler, "function");
     await clickHandler();
-    assert.equal(toasts.length, 1);
-    assert.match(toasts[0].msg, /GitHub MCP/);
+    assert.equal(modalCalls.length, 1);
+    assert.equal(modalCalls[0].item.name, "github");
+    assert.equal(modalCalls[0].btn, fakeBtn);
   }
 
   // 2. Verify btn-change-model-path uses #model-storage-path-display without ReferenceError

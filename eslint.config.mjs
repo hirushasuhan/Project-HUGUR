@@ -28,6 +28,7 @@ const PHASED_UI_RULES = {
 // Shared first-party globals exported by classic <script> helpers loaded before app.js
 // in desktop/ui/index.html (plus CommonJS UMD guards for Node test harnesses).
 const SHARED_FIRST_PARTY_GLOBALS = {
+  HugurSseStream: "readonly",
   consumeSseStream: "readonly",
   createManagedPoller: "readonly",
   module: "readonly",
@@ -53,6 +54,14 @@ export default [
       },
     },
     rules: PHASED_UI_RULES,
+  },
+  {
+    files: ["desktop/ui/sse_stream.js"],
+    languageOptions: {
+      globals: {
+        getAdaptiveStreamRenderIntervalMs: "readonly",
+      },
+    },
   },
   {
     files: ["desktop/ui/markdown_worker.js"],
