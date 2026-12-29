@@ -7,56 +7,184 @@
 #![forbid(unsafe_code)]
 
 use std::env;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 
 use crate::conformance::{run_all_conformance, run_differential_validation};
-use crate::updater::{embedded_trust_config, verify_release};
+use crate::updater::{embedded_trust_config, verify_release, VerifiedRelease};
 use crate::win32::{get_system_snapshot, SystemSnapshot};
 
-fn print_help() {
-    println!("HUGUR AI Core v0.1.0 (VS2 & VS3)");
-    println!();
-    println!("USAGE:");
-    println!("    hugur-core [OPTIONS]   (alias: pai-core [OPTIONS])");
-    println!();
-    println!("OPTIONS:");
-    println!("    --conformance <DIR>      Run tier and URL policy conformance vectors from DIR");
-    println!("                             (defaults to ../research/conformance if omitted)");
-    println!("    --differential <FILE>    Run differential fuzz validation dataset from FILE");
-    println!("    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout");
-    println!("    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout");
-    println!(
-        "    --verify-release <DIR>   Verify signed release directory against embedded trust root"
-    );
-    println!("    --product <NAME>         Expected manifest product for --verify-release (default: pai-core)");
-    println!("    --telemetry              Query and display host hardware telemetry (Win32)");
-    println!("    --json                   Emit JSON output (used with --telemetry)");
-    println!("    --help, -h               Print this help message and exit");
-    println!("    --version, -v            Print version information and exit");
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliOptions {
+    pub conformance_dir: Option<PathBuf>,
+    pub differential_file: Option<PathBuf>,
+    pub verify_release_dir: Option<PathBuf>,
+    pub verify_product: String,
+    pub telemetry_mode: bool,
+    pub json_output: bool,
+    pub bridge_mode: bool,
+    pub bridge_stream_mode: bool,
 }
 
-fn print_telemetry_human(snap: &SystemSnapshot) {
-    println!(
+impl Default for CliOptions {
+    fn default() -> Self {
+        Self {
+            conformance_dir: None,
+            differential_file: None,
+            verify_release_dir: None,
+            verify_product: String::from("pai-core"),
+            telemetry_mode: false,
+            json_output: false,
+            bridge_mode: false,
+            bridge_stream_mode: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliCommand {
+    Help,
+    Version,
+    Run(CliOptions),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliParseError {
+    pub message: String,
+    pub show_help: bool,
+}
+
+impl CliParseError {
+    fn new(message: impl Into<String>, show_help: bool) -> Self {
+        Self {
+            message: message.into(),
+            show_help,
+        }
+    }
+}
+
+pub trait CliRunner {
+    fn run_bridge_stream(&mut self) -> Result<(), String>;
+    fn run_bridge(&mut self) -> Result<(), String>;
+    fn verify_release(&mut self, dir: &Path, product: &str) -> Result<VerifiedRelease, String>;
+    fn get_system_snapshot(&mut self, cpu_sample_ms: u64) -> SystemSnapshot;
+    fn run_differential(&mut self, file: &Path) -> Result<(usize, usize, usize, usize), String>;
+    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize), String>;
+}
+
+pub struct DefaultCliRunner;
+
+impl CliRunner for DefaultCliRunner {
+    fn run_bridge_stream(&mut self) -> Result<(), String> {
+        crate::bridge::run_bridge_stream()
+            .map_err(|e| format!("Error running bridge stream: {}", e))
+    }
+
+    fn run_bridge(&mut self) -> Result<(), String> {
+        crate::bridge::run_bridge().map_err(|e| format!("Error running bridge: {}", e))
+    }
+
+    fn verify_release(&mut self, dir: &Path, product: &str) -> Result<VerifiedRelease, String> {
+        let trust = embedded_trust_config()
+            .map_err(|e| format!("Error: Failed to load embedded trust root: {}", e))?;
+        verify_release(dir, &trust, product, false, None)
+            .map_err(|e| format!("Error: Release verification failed: {}", e))
+    }
+
+    fn get_system_snapshot(&mut self, cpu_sample_ms: u64) -> SystemSnapshot {
+        get_system_snapshot(cpu_sample_ms)
+    }
+
+    fn run_differential(&mut self, file: &Path) -> Result<(usize, usize, usize, usize), String> {
+        run_differential_validation(file)
+    }
+
+    fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize), String> {
+        run_all_conformance(dir)
+    }
+}
+
+fn write_help<W: Write>(out: &mut W) -> io::Result<()> {
+    writeln!(out, "HUGUR AI Core v0.1.0 (VS2 & VS3)")?;
+    writeln!(out)?;
+    writeln!(out, "USAGE:")?;
+    writeln!(
+        out,
+        "    hugur-core [OPTIONS]   (alias: pai-core [OPTIONS])"
+    )?;
+    writeln!(out)?;
+    writeln!(out, "OPTIONS:")?;
+    writeln!(
+        out,
+        "    --conformance <DIR>      Run tier and URL policy conformance vectors from DIR"
+    )?;
+    writeln!(
+        out,
+        "                             (defaults to ../research/conformance if omitted)"
+    )?;
+    writeln!(
+        out,
+        "    --differential <FILE>    Run differential fuzz validation dataset from FILE"
+    )?;
+    writeln!(
+        out,
+        "    --bridge, --json-bridge  Run JSON-in/JSON-out IPC bridge reading stdin, writing stdout"
+    )?;
+    writeln!(
+        out,
+        "    --bridge-stream          Run persistent NDJSON IPC worker reading stdin, writing stdout"
+    )?;
+    writeln!(
+        out,
+        "    --verify-release <DIR>   Verify signed release directory against embedded trust root"
+    )?;
+    writeln!(
+        out,
+        "    --product <NAME>         Expected manifest product for --verify-release (default: pai-core)"
+    )?;
+    writeln!(
+        out,
+        "    --telemetry              Query and display host hardware telemetry (Win32)"
+    )?;
+    writeln!(
+        out,
+        "    --json                   Emit JSON output (used with --telemetry)"
+    )?;
+    writeln!(
+        out,
+        "    --help, -h               Print this help message and exit"
+    )?;
+    writeln!(
+        out,
+        "    --version, -v            Print version information and exit"
+    )?;
+    Ok(())
+}
+
+fn write_telemetry_human<W: Write>(out: &mut W, snap: &SystemSnapshot) -> io::Result<()> {
+    writeln!(
+        out,
         "HUGUR AI Hardware Telemetry Snapshot (Schema v{})",
         snap.schema_version
-    );
-    println!("--------------------------------------------------");
-    println!("Platform:         {}", snap.platform);
-    println!("Source:           {}", snap.source);
-    println!("CPU Cores:        {}", snap.cpu_cores);
+    )?;
+    writeln!(out, "--------------------------------------------------")?;
+    writeln!(out, "Platform:         {}", snap.platform)?;
+    writeln!(out, "Source:           {}", snap.source)?;
+    writeln!(out, "CPU Cores:        {}", snap.cpu_cores)?;
     match snap.cpu_load_pct {
-        Some(load) => println!("CPU Load:         {:.1}%", load),
-        None => println!("CPU Load:         n/a"),
+        Some(load) => writeln!(out, "CPU Load:         {:.1}%", load)?,
+        None => writeln!(out, "CPU Load:         n/a")?,
     }
     match (snap.total_ram_gb, snap.avail_ram_gb, snap.memory_load_pct) {
         (Some(tot), Some(av), Some(load)) => {
-            println!(
+            writeln!(
+                out,
                 "Memory:           {:.2} GB total, {:.2} GB available ({:.0}% load)",
                 tot, av, load
-            );
+            )?;
         }
-        _ => println!("Memory:           unavailable"),
+        _ => writeln!(out, "Memory:           unavailable")?,
     }
     match snap.battery {
         Some(ref b) => {
@@ -68,222 +196,708 @@ fn print_telemetry_human(snap: &SystemSnapshot) {
                 .on_ac
                 .map(|ac| if ac { "on AC" } else { "battery" })
                 .unwrap_or("unknown");
-            println!("Battery:          {} ({})", pct_str, ac_str);
+            writeln!(out, "Battery:          {} ({})", pct_str, ac_str)?;
         }
-        None => println!("Battery:          none (desktop/unsupported)"),
+        None => writeln!(out, "Battery:          none (desktop/unsupported)")?,
     }
-    println!("--------------------------------------------------");
-    println!("Compute Tier:     {:?}", snap.budget.compute_tier);
-    println!("Max Context:      {} bytes", snap.budget.max_context_bytes);
-    println!("Speculation:      {}", snap.budget.allow_speculation);
-    println!("Thread Limit:     {}", snap.budget.thread_pool_limit);
+    writeln!(out, "--------------------------------------------------")?;
+    writeln!(out, "Compute Tier:     {:?}", snap.budget.compute_tier)?;
+    writeln!(
+        out,
+        "Max Context:      {} bytes",
+        snap.budget.max_context_bytes
+    )?;
+    writeln!(out, "Speculation:      {}", snap.budget.allow_speculation)?;
+    writeln!(out, "Thread Limit:     {}", snap.budget.thread_pool_limit)?;
     if !snap.budget.reasons.is_empty() {
-        println!("Reasons:          {}", snap.budget.reasons.join(", "));
+        writeln!(out, "Reasons:          {}", snap.budget.reasons.join(", "))?;
     }
+    Ok(())
 }
 
-pub fn run_cli() {
-    let args: Vec<String> = env::args().collect();
+/// Parses CLI arguments (including `argv[0]`) into a structured `CliCommand` without performing I/O.
+pub fn parse_args<I, S>(args: I) -> Result<CliCommand, CliParseError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let args: Vec<String> = args.into_iter().map(|s| s.as_ref().to_string()).collect();
 
     if args.len() <= 1 {
-        print_help();
-        return;
+        return Ok(CliCommand::Help);
     }
 
     let mut i = 1;
-    let mut conformance_dir: Option<PathBuf> = None;
-    let mut differential_file: Option<PathBuf> = None;
-    let mut verify_release_dir: Option<PathBuf> = None;
-    let mut verify_product = String::from("pai-core");
-    let mut telemetry_mode = false;
-    let mut json_output = false;
-    let mut bridge_mode = false;
-    let mut bridge_stream_mode = false;
+    let mut opts = CliOptions::default();
 
     while i < args.len() {
         match args[i].as_str() {
-            "--help" | "-h" => {
-                print_help();
-                return;
-            }
-            "--version" | "-v" => {
-                println!("pai-core 0.1.0");
-                return;
-            }
+            "--help" | "-h" => return Ok(CliCommand::Help),
+            "--version" | "-v" => return Ok(CliCommand::Version),
             "--bridge" | "--json-bridge" => {
-                bridge_mode = true;
+                opts.bridge_mode = true;
             }
             "--bridge-stream" => {
-                bridge_stream_mode = true;
+                opts.bridge_stream_mode = true;
             }
             "--telemetry" => {
-                telemetry_mode = true;
+                opts.telemetry_mode = true;
             }
             "--json" => {
-                json_output = true;
+                opts.json_output = true;
             }
             "--verify-release" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                    verify_release_dir = Some(PathBuf::from(&args[i + 1]));
+                    opts.verify_release_dir = Some(PathBuf::from(&args[i + 1]));
                     i += 1;
                 } else {
-                    eprintln!("Error: --verify-release requires a directory path argument");
-                    process::exit(1);
+                    return Err(CliParseError::new(
+                        "Error: --verify-release requires a directory path argument",
+                        false,
+                    ));
                 }
             }
             "--product" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                    verify_product = args[i + 1].clone();
+                    opts.verify_product = args[i + 1].clone();
                     i += 1;
                 } else {
-                    eprintln!("Error: --product requires a product name argument");
-                    process::exit(1);
+                    return Err(CliParseError::new(
+                        "Error: --product requires a product name argument",
+                        false,
+                    ));
                 }
             }
             "--conformance" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                    conformance_dir = Some(PathBuf::from(&args[i + 1]));
+                    opts.conformance_dir = Some(PathBuf::from(&args[i + 1]));
                     i += 1;
                 } else {
-                    conformance_dir = Some(PathBuf::from("../research/conformance"));
+                    opts.conformance_dir = Some(PathBuf::from("../research/conformance"));
                 }
             }
             "--differential" => {
                 if i + 1 < args.len() && !args[i + 1].starts_with('-') {
-                    differential_file = Some(PathBuf::from(&args[i + 1]));
+                    opts.differential_file = Some(PathBuf::from(&args[i + 1]));
                     i += 1;
                 } else {
-                    eprintln!("Error: --differential requires a file path argument");
-                    process::exit(1);
+                    return Err(CliParseError::new(
+                        "Error: --differential requires a file path argument",
+                        false,
+                    ));
                 }
             }
             other => {
-                eprintln!("Error: Unknown argument '{}'", other);
-                print_help();
-                process::exit(1);
+                return Err(CliParseError::new(
+                    format!("Error: Unknown argument '{}'", other),
+                    true,
+                ));
             }
         }
         i += 1;
     }
 
-    if bridge_stream_mode {
-        if let Err(e) = crate::bridge::run_bridge_stream() {
-            eprintln!("Error running bridge stream: {}", e);
-            process::exit(1);
+    Ok(CliCommand::Run(opts))
+}
+
+/// Executes a parsed `CliCommand` using injectable output writers and runner hooks.
+pub fn execute_cli<WOut: Write, WErr: Write, R: CliRunner>(
+    command: CliCommand,
+    stdout: &mut WOut,
+    stderr: &mut WErr,
+    runner: &mut R,
+) -> Result<(), i32> {
+    let opts = match command {
+        CliCommand::Help => {
+            let _ = write_help(stdout);
+            return Ok(());
         }
-        return;
+        CliCommand::Version => {
+            let _ = writeln!(stdout, "pai-core 0.1.0");
+            return Ok(());
+        }
+        CliCommand::Run(opts) => opts,
+    };
+
+    if opts.bridge_stream_mode {
+        if let Err(e) = runner.run_bridge_stream() {
+            let _ = writeln!(stderr, "{}", e);
+            return Err(1);
+        }
+        return Ok(());
     }
 
-    if let Some(ref rel_dir) = verify_release_dir {
+    if let Some(ref rel_dir) = opts.verify_release_dir {
         if !rel_dir.is_dir() {
-            eprintln!(
+            let _ = writeln!(
+                stderr,
                 "Error: Release directory does not exist: {}",
                 rel_dir.display()
             );
-            process::exit(1);
+            return Err(1);
         }
-        let trust = match embedded_trust_config() {
-            Ok(t) => t,
-            Err(e) => {
-                eprintln!("Error: Failed to load embedded trust root: {}", e);
-                process::exit(1);
-            }
-        };
-        match verify_release(rel_dir, &trust, &verify_product, false, None) {
+        match runner.verify_release(rel_dir, &opts.verify_product) {
             Ok(verified) => {
-                if json_output {
+                if opts.json_output {
                     match serde_json::to_string_pretty(&verified) {
-                        Ok(json) => println!("{}", json),
+                        Ok(json) => {
+                            let _ = writeln!(stdout, "{}", json);
+                        }
                         Err(e) => {
-                            eprintln!("Error: Failed to serialize verification result: {}", e);
-                            process::exit(1);
+                            let _ = writeln!(
+                                stderr,
+                                "Error: Failed to serialize verification result: {}",
+                                e
+                            );
+                            return Err(1);
                         }
                     }
                 } else {
-                    println!(
+                    let _ = writeln!(
+                        stdout,
                         "[OK] Release verified (version={}, key_id={}, files={}).",
                         verified.version,
                         verified.key_id,
                         verified.files.len()
                     );
                 }
-                return;
+                return Ok(());
             }
             Err(e) => {
-                eprintln!("Error: Release verification failed: {}", e);
-                process::exit(1);
+                let _ = writeln!(stderr, "{}", e);
+                return Err(1);
             }
         }
     }
 
-    if bridge_mode {
-        if let Err(e) = crate::bridge::run_bridge() {
-            eprintln!("Error running bridge: {}", e);
-            process::exit(1);
+    if opts.bridge_mode {
+        if let Err(e) = runner.run_bridge() {
+            let _ = writeln!(stderr, "{}", e);
+            return Err(1);
         }
-        return;
+        return Ok(());
     }
 
-    if telemetry_mode {
-        let snapshot = get_system_snapshot(50);
-        if json_output {
+    if opts.telemetry_mode {
+        let snapshot = runner.get_system_snapshot(50);
+        if opts.json_output {
             match serde_json::to_string_pretty(&snapshot) {
-                Ok(json) => println!("{}", json),
+                Ok(json) => {
+                    let _ = writeln!(stdout, "{}", json);
+                }
                 Err(e) => {
-                    eprintln!("Error: Failed to serialize telemetry snapshot: {}", e);
-                    process::exit(1);
+                    let _ = writeln!(
+                        stderr,
+                        "Error: Failed to serialize telemetry snapshot: {}",
+                        e
+                    );
+                    return Err(1);
                 }
             }
         } else {
-            print_telemetry_human(&snapshot);
+            let _ = write_telemetry_human(stdout, &snapshot);
         }
-        return;
+        return Ok(());
     }
 
-    if let Some(ref file) = differential_file {
+    if let Some(ref file) = opts.differential_file {
         if !file.exists() {
-            eprintln!(
+            let _ = writeln!(
+                stderr,
                 "Error: Differential dataset file does not exist: {}",
                 file.display()
             );
-            process::exit(1);
+            return Err(1);
         }
 
-        match run_differential_validation(file) {
+        match runner.run_differential(file) {
             Ok((tier_count, url_count, ingest_count, verify_loop_count)) => {
-                println!(
+                let _ = writeln!(
+                    stdout,
                     "Differential validation SUCCESS: {} tier cases, {} URL cases, {} ingest cases, {} verify_loop cases compared (0 mismatches).",
                     tier_count, url_count, ingest_count, verify_loop_count
                 );
             }
             Err(err) => {
-                eprintln!("Differential validation FAILURE: {}", err);
-                process::exit(1);
+                let _ = writeln!(stderr, "Differential validation FAILURE: {}", err);
+                return Err(1);
             }
         }
     }
 
-    if let Some(ref dir) = conformance_dir {
-        println!("Running PAI conformance vectors from: {}", dir.display());
+    if let Some(ref dir) = opts.conformance_dir {
+        let _ = writeln!(
+            stdout,
+            "Running PAI conformance vectors from: {}",
+            dir.display()
+        );
         if !dir.exists() {
-            eprintln!(
+            let _ = writeln!(
+                stderr,
                 "Error: Conformance directory does not exist: {}",
                 dir.display()
             );
-            process::exit(1);
+            return Err(1);
         }
 
-        match run_all_conformance(Path::new(dir)) {
+        match runner.run_conformance(Path::new(dir)) {
             Ok((tier_count, url_count, ingest_count, verify_loop_count)) => {
-                println!(
+                let _ = writeln!(
+                    stdout,
                     "Conformance SUCCESS: {} tier vectors, {} URL vectors, {} ingest vectors, {} verify_loop vectors passed (0 failures).",
                     tier_count, url_count, ingest_count, verify_loop_count
                 );
             }
             Err(err) => {
-                eprintln!("Conformance FAILURE: {}", err);
-                process::exit(1);
+                let _ = writeln!(stderr, "Conformance FAILURE: {}", err);
+                return Err(1);
             }
         }
+    }
+
+    Ok(())
+}
+
+pub fn run_cli() {
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+
+    let command = match parse_args(env::args()) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            let _ = writeln!(stderr, "{}", err.message);
+            if err.show_help {
+                let _ = write_help(&mut stdout);
+            }
+            process::exit(1);
+        }
+    };
+
+    let mut runner = DefaultCliRunner;
+    if let Err(code) = execute_cli(command, &mut stdout, &mut stderr, &mut runner) {
+        process::exit(code);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tier::{ComputeTier, HardwareBudget};
+
+    struct MockCliRunner {
+        calls: Vec<String>,
+        bridge_stream_result: Result<(), String>,
+        bridge_result: Result<(), String>,
+        verify_result: Result<VerifiedRelease, String>,
+        differential_result: Result<(usize, usize, usize, usize), String>,
+        conformance_result: Result<(usize, usize, usize, usize), String>,
+    }
+
+    impl MockCliRunner {
+        fn ok_default() -> Self {
+            Self {
+                calls: Vec::new(),
+                bridge_stream_result: Ok(()),
+                bridge_result: Ok(()),
+                verify_result: Ok(VerifiedRelease {
+                    version: "1.2.3".to_string(),
+                    key_id: "rel-1".to_string(),
+                    files: vec!["a.bin".to_string(), "b.bin".to_string()],
+                    manifest: serde_json::json!({"product": "pai-core", "version": "1.2.3"}),
+                }),
+                differential_result: Ok((10, 20, 30, 40)),
+                conformance_result: Ok((5, 6, 7, 8)),
+            }
+        }
+    }
+
+    impl CliRunner for MockCliRunner {
+        fn run_bridge_stream(&mut self) -> Result<(), String> {
+            self.calls.push("bridge_stream".to_string());
+            self.bridge_stream_result.clone()
+        }
+
+        fn run_bridge(&mut self) -> Result<(), String> {
+            self.calls.push("bridge".to_string());
+            self.bridge_result.clone()
+        }
+
+        fn verify_release(&mut self, dir: &Path, product: &str) -> Result<VerifiedRelease, String> {
+            self.calls
+                .push(format!("verify_release:{}:{}", dir.display(), product));
+            self.verify_result.clone()
+        }
+
+        fn get_system_snapshot(&mut self, cpu_sample_ms: u64) -> SystemSnapshot {
+            self.calls.push(format!("telemetry:{}", cpu_sample_ms));
+            SystemSnapshot {
+                schema_version: 1,
+                timestamp: 1234.5,
+                source: "unavailable".to_string(),
+                platform: "other".to_string(),
+                cpu_cores: 4,
+                cpu_load_pct: None,
+                total_ram_gb: None,
+                avail_ram_gb: None,
+                avail_ram_mb: None,
+                memory_load_pct: None,
+                battery: None,
+                budget: HardwareBudget {
+                    compute_tier: ComputeTier::BALANCED,
+                    max_context_bytes: 32_768,
+                    allow_speculation: false,
+                    thread_pool_limit: 2,
+                    reasons: vec!["test-fallback".to_string()],
+                },
+            }
+        }
+
+        fn run_differential(
+            &mut self,
+            file: &Path,
+        ) -> Result<(usize, usize, usize, usize), String> {
+            self.calls.push(format!("differential:{}", file.display()));
+            self.differential_result.clone()
+        }
+
+        fn run_conformance(&mut self, dir: &Path) -> Result<(usize, usize, usize, usize), String> {
+            self.calls.push(format!("conformance:{}", dir.display()));
+            self.conformance_result.clone()
+        }
+    }
+
+    #[test]
+    fn test_parse_args_help_and_version() {
+        assert_eq!(parse_args(["hugur-core"]).unwrap(), CliCommand::Help);
+        assert_eq!(parse_args::<[&str; 0], &str>([]).unwrap(), CliCommand::Help);
+        assert_eq!(
+            parse_args(["hugur-core", "--help"]).unwrap(),
+            CliCommand::Help
+        );
+        assert_eq!(parse_args(["hugur-core", "-h"]).unwrap(), CliCommand::Help);
+        assert_eq!(
+            parse_args(["hugur-core", "--version"]).unwrap(),
+            CliCommand::Version
+        );
+        assert_eq!(
+            parse_args(["hugur-core", "-v"]).unwrap(),
+            CliCommand::Version
+        );
+    }
+
+    #[test]
+    fn test_parse_args_all_valid_flags_and_combinations() {
+        // --verify-release with default product
+        let cmd = parse_args(["hugur-core", "--verify-release", "dist/rel"]).unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::Run(CliOptions {
+                verify_release_dir: Some(PathBuf::from("dist/rel")),
+                verify_product: "pai-core".to_string(),
+                ..CliOptions::default()
+            })
+        );
+
+        // --verify-release with explicit --product and --json
+        let cmd = parse_args([
+            "hugur-core",
+            "--verify-release",
+            "dist/rel",
+            "--product",
+            "hugur-desktop",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::Run(CliOptions {
+                verify_release_dir: Some(PathBuf::from("dist/rel")),
+                verify_product: "hugur-desktop".to_string(),
+                json_output: true,
+                ..CliOptions::default()
+            })
+        );
+
+        // --conformance default path when omitted or followed by another flag
+        let cmd_default = parse_args(["hugur-core", "--conformance"]).unwrap();
+        assert_eq!(
+            cmd_default,
+            CliCommand::Run(CliOptions {
+                conformance_dir: Some(PathBuf::from("../research/conformance")),
+                ..CliOptions::default()
+            })
+        );
+        let cmd_followed = parse_args(["hugur-core", "--conformance", "--json"]).unwrap();
+        assert_eq!(
+            cmd_followed,
+            CliCommand::Run(CliOptions {
+                conformance_dir: Some(PathBuf::from("../research/conformance")),
+                json_output: true,
+                ..CliOptions::default()
+            })
+        );
+
+        // --conformance explicit dir + --differential explicit file
+        let cmd_both = parse_args([
+            "hugur-core",
+            "--conformance",
+            "custom/conf",
+            "--differential",
+            "dataset.json",
+        ])
+        .unwrap();
+        assert_eq!(
+            cmd_both,
+            CliCommand::Run(CliOptions {
+                conformance_dir: Some(PathBuf::from("custom/conf")),
+                differential_file: Some(PathBuf::from("dataset.json")),
+                ..CliOptions::default()
+            })
+        );
+
+        // --bridge, --json-bridge, --bridge-stream, --telemetry --json
+        assert_eq!(
+            parse_args(["pai-core", "--bridge"]).unwrap(),
+            CliCommand::Run(CliOptions {
+                bridge_mode: true,
+                ..CliOptions::default()
+            })
+        );
+        assert_eq!(
+            parse_args(["pai-core", "--json-bridge"]).unwrap(),
+            CliCommand::Run(CliOptions {
+                bridge_mode: true,
+                ..CliOptions::default()
+            })
+        );
+        assert_eq!(
+            parse_args(["pai-core", "--bridge-stream"]).unwrap(),
+            CliCommand::Run(CliOptions {
+                bridge_stream_mode: true,
+                ..CliOptions::default()
+            })
+        );
+        assert_eq!(
+            parse_args(["pai-core", "--telemetry", "--json"]).unwrap(),
+            CliCommand::Run(CliOptions {
+                telemetry_mode: true,
+                json_output: true,
+                ..CliOptions::default()
+            })
+        );
+    }
+
+    #[test]
+    fn test_parse_args_rejects_missing_values_and_unknown_flags() {
+        // Missing value at end of args
+        let err_vr = parse_args(["hugur-core", "--verify-release"]).unwrap_err();
+        assert!(err_vr.message.contains("--verify-release requires"));
+        assert!(!err_vr.show_help);
+
+        // Missing value when next token starts with '-'
+        let err_vr_flag = parse_args(["hugur-core", "--verify-release", "--json"]).unwrap_err();
+        assert!(err_vr_flag.message.contains("--verify-release requires"));
+        assert!(!err_vr_flag.show_help);
+
+        let err_prod = parse_args(["hugur-core", "--product"]).unwrap_err();
+        assert!(err_prod.message.contains("--product requires"));
+        assert!(!err_prod.show_help);
+
+        let err_prod_flag = parse_args(["hugur-core", "--product", "--telemetry"]).unwrap_err();
+        assert!(err_prod_flag.message.contains("--product requires"));
+
+        let err_diff = parse_args(["hugur-core", "--differential"]).unwrap_err();
+        assert!(err_diff.message.contains("--differential requires"));
+        assert!(!err_diff.show_help);
+
+        let err_diff_flag = parse_args(["hugur-core", "--differential", "--json"]).unwrap_err();
+        assert!(err_diff_flag.message.contains("--differential requires"));
+
+        // Unknown flag must fail and request help output
+        let err_unknown = parse_args(["hugur-core", "--not-a-real-flag"]).unwrap_err();
+        assert!(err_unknown
+            .message
+            .contains("Unknown argument '--not-a-real-flag'"));
+        assert!(err_unknown.show_help);
+    }
+
+    #[test]
+    fn test_execute_cli_help_version_and_telemetry() {
+        let mut runner = MockCliRunner::ok_default();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        execute_cli(CliCommand::Help, &mut out, &mut err, &mut runner).unwrap();
+        let help_str = String::from_utf8(out.clone()).unwrap();
+        assert!(help_str.contains("HUGUR AI Core v0.1.0"));
+        assert!(help_str.contains("--verify-release"));
+        assert!(err.is_empty());
+
+        out.clear();
+        execute_cli(CliCommand::Version, &mut out, &mut err, &mut runner).unwrap();
+        assert_eq!(String::from_utf8(out.clone()).unwrap(), "pai-core 0.1.0\n");
+        assert!(err.is_empty());
+
+        // Telemetry human
+        out.clear();
+        let cmd_human = parse_args(["hugur-core", "--telemetry"]).unwrap();
+        execute_cli(cmd_human, &mut out, &mut err, &mut runner).unwrap();
+        let human_str = String::from_utf8(out.clone()).unwrap();
+        assert!(human_str.contains("HUGUR AI Hardware Telemetry Snapshot"));
+        assert!(human_str.contains("Memory:           unavailable"));
+        assert!(human_str.contains("Reasons:          test-fallback"));
+
+        // Telemetry JSON
+        out.clear();
+        let cmd_json = parse_args(["hugur-core", "--telemetry", "--json"]).unwrap();
+        execute_cli(cmd_json, &mut out, &mut err, &mut runner).unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(parsed["schema_version"], 1);
+        assert_eq!(parsed["source"], "unavailable");
+        assert_eq!(parsed["platform"], "other");
+    }
+
+    #[test]
+    fn test_execute_cli_bridge_and_error_paths() {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+
+        // Bridge stream success and failure negative control
+        let mut runner = MockCliRunner::ok_default();
+        let cmd = parse_args(["hugur-core", "--bridge-stream"]).unwrap();
+        execute_cli(cmd.clone(), &mut out, &mut err, &mut runner).unwrap();
+        assert_eq!(runner.calls, vec!["bridge_stream"]);
+
+        runner.bridge_stream_result = Err("Error running bridge stream: boom".to_string());
+        let code = execute_cli(cmd, &mut out, &mut err, &mut runner).unwrap_err();
+        assert_eq!(code, 1);
+        assert!(String::from_utf8(err.clone()).unwrap().contains("boom"));
+
+        // Bridge single-shot success and failure negative control
+        err.clear();
+        let mut runner = MockCliRunner::ok_default();
+        let cmd = parse_args(["hugur-core", "--json-bridge"]).unwrap();
+        execute_cli(cmd.clone(), &mut out, &mut err, &mut runner).unwrap();
+        assert_eq!(runner.calls, vec!["bridge"]);
+
+        runner.bridge_result = Err("Error running bridge: broken pipe".to_string());
+        let code = execute_cli(cmd, &mut out, &mut err, &mut runner).unwrap_err();
+        assert_eq!(code, 1);
+        assert!(String::from_utf8(err).unwrap().contains("broken pipe"));
+    }
+
+    #[test]
+    fn test_execute_cli_verify_release_differential_and_conformance() {
+        let existing_dir = std::env::temp_dir();
+        let missing_path =
+            existing_dir.join(format!("pai_cli_definitely_missing_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&missing_path);
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let mut runner = MockCliRunner::ok_default();
+
+        // Negative control: --verify-release on missing directory fails closed before invoking verifier
+        let cmd_missing_rel = parse_args([
+            "hugur-core",
+            "--verify-release",
+            missing_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            execute_cli(cmd_missing_rel, &mut out, &mut err, &mut runner).unwrap_err(),
+            1
+        );
+        assert!(String::from_utf8(err.clone())
+            .unwrap()
+            .contains("Release directory does not exist"));
+        assert!(runner.calls.is_empty());
+
+        // Positive control: --verify-release on existing directory (text & JSON)
+        err.clear();
+        let cmd_ok_rel = parse_args([
+            "hugur-core",
+            "--verify-release",
+            existing_dir.to_str().unwrap(),
+            "--product",
+            "hugur-core",
+        ])
+        .unwrap();
+        execute_cli(cmd_ok_rel, &mut out, &mut err, &mut runner).unwrap();
+        assert!(String::from_utf8(out.clone())
+            .unwrap()
+            .contains("[OK] Release verified (version=1.2.3, key_id=rel-1, files=2)."));
+
+        out.clear();
+        let cmd_ok_rel_json = parse_args([
+            "hugur-core",
+            "--verify-release",
+            existing_dir.to_str().unwrap(),
+            "--json",
+        ])
+        .unwrap();
+        execute_cli(cmd_ok_rel_json, &mut out, &mut err, &mut runner).unwrap();
+        let verified_json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(verified_json["version"], "1.2.3");
+
+        // Negative control: verifier failure returns exit code 1
+        err.clear();
+        runner.verify_result = Err("Error: Release verification failed: bad sig".to_string());
+        let cmd_bad_rel = parse_args([
+            "hugur-core",
+            "--verify-release",
+            existing_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            execute_cli(cmd_bad_rel, &mut out, &mut err, &mut runner).unwrap_err(),
+            1
+        );
+        assert!(String::from_utf8(err.clone()).unwrap().contains("bad sig"));
+
+        // Negative control: missing differential file and missing conformance dir
+        err.clear();
+        let cmd_missing_diff = parse_args([
+            "hugur-core",
+            "--differential",
+            missing_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            execute_cli(cmd_missing_diff, &mut out, &mut err, &mut runner).unwrap_err(),
+            1
+        );
+        assert!(String::from_utf8(err.clone())
+            .unwrap()
+            .contains("Differential dataset file does not exist"));
+
+        err.clear();
+        let cmd_missing_conf = parse_args([
+            "hugur-core",
+            "--conformance",
+            missing_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            execute_cli(cmd_missing_conf, &mut out, &mut err, &mut runner).unwrap_err(),
+            1
+        );
+        assert!(String::from_utf8(err.clone())
+            .unwrap()
+            .contains("Conformance directory does not exist"));
+
+        // Positive control: existing conformance dir succeeds
+        out.clear();
+        err.clear();
+        let cmd_ok_conf = parse_args([
+            "hugur-core",
+            "--conformance",
+            existing_dir.to_str().unwrap(),
+        ])
+        .unwrap();
+        execute_cli(cmd_ok_conf, &mut out, &mut err, &mut runner).unwrap();
+        assert!(String::from_utf8(out)
+            .unwrap()
+            .contains("Conformance SUCCESS: 5 tier vectors, 6 URL vectors, 7 ingest vectors, 8 verify_loop vectors passed"));
     }
 }

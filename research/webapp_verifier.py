@@ -12,8 +12,9 @@ session without confirming the app actually renders cleanly:
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 if __package__ == "research":
@@ -39,9 +40,9 @@ class WebVerificationReport:
     engine: str  # "playwright" | "loopback_http_fallback" | "blocked"
     status_code: int = 0
     title: str = ""
-    console_errors: List[str] = field(default_factory=list)
-    page_errors: List[str] = field(default_factory=list)
-    failed_requests: List[str] = field(default_factory=list)
+    console_errors: list[str] = field(default_factory=list)
+    page_errors: list[str] = field(default_factory=list)
+    failed_requests: list[str] = field(default_factory=list)
     interactive_count: int = 0
     canvas_active: bool = False
     screenshot_b64: str = ""
@@ -49,11 +50,11 @@ class WebVerificationReport:
     error: str = ""
     duration_ms: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-def _resolve_loopback_origin(url: str) -> Tuple[str, str, int]:
+def _resolve_loopback_origin(url: str) -> tuple[str, str, int]:
     """Return normalized (scheme, host, port) origin tuple for a loopback URL."""
     parsed = urlparse(url)
     scheme = (parsed.scheme or "").lower()
@@ -67,8 +68,8 @@ def _resolve_loopback_origin(url: str) -> Tuple[str, str, int]:
 def is_safe_loopback_target(
     url: str,
     *,
-    extra_blocked_ports: Optional[Iterable[int]] = None,
-) -> Tuple[bool, str]:
+    extra_blocked_ports: Iterable[int] | None = None,
+) -> tuple[bool, str]:
     """Allows strictly validated loopback URLs on non-forbidden ports for automated webapp verification (`T47`/`T120`)."""
     raw = str(url or "").strip()
     if not raw:
@@ -110,7 +111,7 @@ def verify_live_webapp(
     *,
     timeout_sec: float = 10.0,
     capture_screenshot: bool = False,
-    extra_blocked_ports: Optional[Iterable[int]] = None,
+    extra_blocked_ports: Iterable[int] | None = None,
 ) -> WebVerificationReport:
     """Verifies a live loopback web/game app end-to-end (`networkidle` + console/DOM health)."""
     t0 = time.perf_counter()
@@ -138,10 +139,10 @@ def verify_live_webapp(
     try:
         from playwright.sync_api import sync_playwright  # type: ignore
 
-        console_errs: List[str] = []
-        page_errs: List[str] = []
-        bad_reqs: List[str] = []
-        blocked_nav_reason: List[str] = []
+        console_errs: list[str] = []
+        page_errs: list[str] = []
+        bad_reqs: list[str] = []
+        blocked_nav_reason: list[str] = []
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             page: Any = None
