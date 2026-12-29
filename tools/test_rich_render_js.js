@@ -389,6 +389,115 @@ function loadSandbox(mermaidMock) {
     console.log("ok - Valid Mermaid hydrates to Diagram, scales SVG layout box 70%-150%, and guards zoom in Source view");
   }
 
+  // Test 5: Idempotent hydrateContainer({ once: true }) and resetHydrationState guard
+  {
+    let renderCalls = 0;
+    const { rich } = loadSandbox({
+      initialize: () => {},
+      render: async () => {
+        renderCalls += 1;
+        return { svg: '<svg viewBox="0 0 400 100" width="100%"></svg>' };
+      },
+    });
+    const body = makeEl("div", { className: "msg-body" });
+    const card = buildMermaidCardDom("graph LR\n  X --> Y");
+    body.appendChild(card.wrapper);
+
+    const first = rich.hydrateContainer(body, { once: true });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(first, true, "First hydrateContainer({ once: true }) must run");
+    assert.equal(body.getAttribute("data-rich-hydrated"), "true");
+    assert.equal(renderCalls, 1);
+
+    const second = rich.hydrateContainer(body, { once: true });
+    assert.equal(second, false, "Second hydrateContainer({ once: true }) must be an idempotent no-op");
+    assert.equal(renderCalls, 1, "Idempotent guard must prevent redundant hydration");
+
+    rich.resetHydrationState(body);
+    assert.equal(body.getAttribute("data-rich-hydrated"), null, "resetHydrationState must clear marker");
+    const afterReset = rich.hydrateContainer(body, { once: true });
+    assert.equal(afterReset, true, "Hydration must run again after resetHydrationState");
+    passed += 1;
+    console.log("ok - hydrateContainer({ once: true }) is idempotent and resetHydrationState re-enables hydration");
+  }
+
+  // Test 6: createViewportHydrator defers off-screen nodes, hydrates once on intersection, and disconnects cleanly
+  {
+    let renderCalls = 0;
+    const { rich } = loadSandbox({
+      initialize: () => {},
+      render: async () => {
+        renderCalls += 1;
+        return { svg: '<svg viewBox="0 0 300 100" width="100%"></svg>' };
+      },
+    });
+    const observed = new Set();
+    let observerCallback = null;
+    let observerOpts = null;
+    let disconnectCalls = 0;
+
+    class MockIntersectionObserver {
+      constructor(cb, opts) {
+        observerCallback = cb;
+        observerOpts = opts;
+      }
+      observe(el) {
+        observed.add(el);
+      }
+      unobserve(el) {
+        observed.delete(el);
+      }
+      disconnect() {
+        disconnectCalls += 1;
+        observed.clear();
+      }
+    }
+
+    const scrollRoot = makeEl("div", { className: "messages-list" });
+    const hydratedTargets = [];
+    const hydrator = rich.createViewportHydrator(scrollRoot, {
+      rootMargin: "400px 0px 400px 0px",
+      IntersectionObserver: MockIntersectionObserver,
+      onHydrate: (el) => hydratedTargets.push(el),
+    });
+    assert.equal(hydrator.isUsingObserver(), true);
+    assert.equal(observerOpts.root, scrollRoot);
+    assert.equal(observerOpts.rootMargin, "400px 0px 400px 0px");
+
+    const offscreenBody = makeEl("div", { className: "msg-body" });
+    offscreenBody.appendChild(buildMermaidCardDom("graph TD\n  A --> B").wrapper);
+    const visibleBody = makeEl("div", { className: "msg-body" });
+    visibleBody.appendChild(buildMermaidCardDom("graph TD\n  C --> D").wrapper);
+
+    hydrator.observe(offscreenBody);
+    hydrator.observe(visibleBody);
+    assert.equal(renderCalls, 0, "Zero off-screen or unobserved messages may hydrate before viewport entry");
+    assert.equal(hydratedTargets.length, 0);
+
+    // Only visibleBody enters the viewport buffer
+    observerCallback([
+      { target: offscreenBody, isIntersecting: false },
+      { target: visibleBody, isIntersecting: true },
+    ]);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(renderCalls, 1, "Only the intersecting message must hydrate");
+    assert.equal(hydratedTargets.length, 1);
+    assert.equal(hydratedTargets[0], visibleBody);
+    assert.equal(observed.has(visibleBody), false, "Hydrated target must be unobserved");
+    assert.equal(observed.has(offscreenBody), true, "Off-screen target remains observed until scrolled into view");
+
+    // Disconnect on session switch must drop late intersection callbacks
+    hydrator.disconnect();
+    assert.equal(disconnectCalls, 1);
+    assert.equal(hydrator.isUsingObserver(), false);
+    observerCallback([{ target: offscreenBody, isIntersecting: true }]);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(renderCalls, 1, "Disconnected hydrator must ignore late intersection entries");
+
+    passed += 1;
+    console.log("ok - createViewportHydrator defers off-screen hydration, unobserves on hydrate, and disconnects cleanly");
+  }
+
   console.log(`\nSUCCESS: ${passed} JavaScript Rich Render tests passed.`);
 })().catch((err) => {
   console.error(err);
