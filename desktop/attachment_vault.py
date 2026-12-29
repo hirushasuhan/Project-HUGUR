@@ -973,6 +973,23 @@ def _decode_pdf_content_string(
     return text.replace("\r", " ").replace("\n", " ").replace("\t", " "), False
 
 
+_PDF_TOKEN_RE = re.compile(
+    rb"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?=[ \t\r\n\f\x00()<>[\]{}/%]|\Z)"  # 1: num
+    rb"|([^ \t\r\n\f\x00()<>[\]{}/%]+)"  # 2: op
+    rb"|\(([^\\()]*)\)"  # 3: simple literal string (no escapes or nested parens)
+    rb"|(\()"  # 4: complex literal string start
+    rb"|(/[^\t \r\n\f\x00()<>[\]{}/%]*)"  # 5: name
+    rb"|%[^\r\n]*"  # comment (skipped)
+    rb"|<<"  # dictionary start (skipped)
+    rb"|<([^>]*)>"  # 6: hex string
+    rb"|(\[)"  # 7: array start
+    rb"|(\])"  # 8: array end
+    rb"|(<)"  # 9: unclosed hex string
+    rb"|[){}]+"  # unmatched delimiters (skipped in one C scan)
+)
+_PDF_LITERAL_SPECIAL_RE = re.compile(rb"[\\()]")
+
+
 def _tokenize_pdf_content_stream(
     content: bytes,
     font_cmaps: Dict[bytes, Tuple[Dict[bytes, str], Tuple[int, ...]]],
@@ -1031,147 +1048,136 @@ def _tokenize_pdf_content_stream(
                 )
             out_parts.append(piece)
 
-    i = 0
+    finditer = _PDF_TOKEN_RE.finditer
+    lit_search = _PDF_LITERAL_SPECIAL_RE.search
+    pos = 0
     n = len(content)
-    while i < n:
-        ch = content[i]
-        # Whitespace
-        if ch in (0x00, 0x09, 0x0A, 0x0C, 0x0D, 0x20):
-            i += 1
-            continue
-        # Comment
-        if ch == 0x25:  # %
-            while i < n and content[i] not in (0x0A, 0x0D):
-                i += 1
-            continue
-        # Literal string (...)
-        if ch == 0x28:  # (
-            depth = 1
-            j = i + 1
-            while j < n and depth > 0:
-                c = content[j]
-                if c == 0x5C:  # backslash
-                    j += 2
-                    continue
-                if c == 0x28:
-                    depth += 1
-                elif c == 0x29:
-                    depth -= 1
-                    if depth == 0:
-                        break
-                j += 1
-            raw_lit = _decode_pdf_literal_bytes(content[i + 1 : j])
-            item = ("str", raw_lit)
-            if in_array:
-                array_items.append(item)
-            else:
-                operands.append(item)
-            i = j + 1
-            continue
-        # Hex string <...> or dictionary <<...>>
-        if ch == 0x3C:  # <
-            if i + 1 < n and content[i + 1] == 0x3C:
-                i += 2
+    while pos < n:
+        restarted = False
+        # Whitespace and unmatched delimiters (`)`, `{`, `}`, `>`) are not matched
+        # by _PDF_TOKEN_RE, so C's finditer skips them with guaranteed forward progress.
+        for m in finditer(content, pos):
+            idx = m.lastindex
+            if idx is None:
                 continue
-            j = content.find(b">", i + 1)
-            if j == -1:
+            if idx == 1:  # num
+                item = ("num", float(m.group(1)))
+                if in_array:
+                    array_items.append(item)
+                else:
+                    operands.append(item)
+                continue
+            if idx == 2:  # op
+                tok = m.group(2)
+                # Operator handling
+                if tok == b"Tf" and len(operands) >= 2 and operands[-2][0] == "name":
+                    current_font = operands[-2][1]
+                elif tok == b"Tm" and len(operands) >= 6:
+                    nums = [v for t, v in operands[-6:] if t == "num"]
+                    if len(nums) == 6:
+                        x, y = nums[4], nums[5]
+                        if last_y is not None and abs(y - last_y) > 2.0:
+                            _emit_break(new_line=True)
+                        elif last_x is not None and abs(x - last_x) > 8.0:
+                            _emit_break(new_line=False)
+                        last_x, last_y = x, y
+                elif tok in (b"Td", b"TD") and len(operands) >= 2:
+                    nums = [v for t, v in operands[-2:] if t == "num"]
+                    if len(nums) == 2:
+                        tx, ty = nums
+                        if abs(ty) > 2.0:
+                            _emit_break(new_line=True)
+                            if last_y is not None:
+                                last_y += ty
+                        elif abs(tx) > 8.0:
+                            _emit_break(new_line=False)
+                elif tok == b"T*":
+                    _emit_break(new_line=True)
+                elif tok in (b"Tj", b"'", b'"'):
+                    if tok in (b"'", b'"'):
+                        _emit_break(new_line=True)
+                    if operands and operands[-1][0] == "str":
+                        _emit_str_bytes(operands[-1][1])
+                elif tok == b"TJ":
+                    if operands and operands[-1][0] == "arr":
+                        for kind, val in operands[-1][1]:
+                            if kind == "str":
+                                _emit_str_bytes(val)
+                            elif kind == "num" and val < -120.0:
+                                _emit_break(new_line=False)
+                elif tok == b"ET":
+                    _emit_break(new_line=True)
+                elif tok == b"BT":
+                    last_x = None
+                    last_y = None
+                operands.clear()
+                continue
+            if idx == 3:  # simple literal string (escape-free)
+                item = ("str", m.group(3))
+                if in_array:
+                    array_items.append(item)
+                else:
+                    operands.append(item)
+                continue
+            if idx == 4:  # complex literal string (escapes, nested parens, or unclosed)
+                depth = 1
+                start = m.end()
+                j = start
+                while j < n and depth > 0:
+                    sm = lit_search(content, j)
+                    if sm is None:
+                        j = n
+                        break
+                    spos = sm.start()
+                    c = content[spos]
+                    if c == 0x5C:  # backslash
+                        j = spos + 2
+                        continue
+                    if c == 0x28:  # (
+                        depth += 1
+                        j = spos + 1
+                    else:  # )
+                        depth -= 1
+                        if depth == 0:
+                            j = spos
+                            break
+                        j = spos + 1
+                raw_lit = _decode_pdf_literal_bytes(content[start:j])
+                item = ("str", raw_lit)
+                if in_array:
+                    array_items.append(item)
+                else:
+                    operands.append(item)
+                pos = j + 1
+                restarted = True
                 break
-            raw_hex = _decode_pdf_hex_bytes(content[i + 1 : j])
-            item = ("str", raw_hex)
-            if in_array:
-                array_items.append(item)
-            else:
-                operands.append(item)
-            i = j + 1
-            continue
-        if ch == 0x3E:  # >
-            i += 2 if i + 1 < n and content[i + 1] == 0x3E else 1
-            continue
-        # Array start / end
-        if ch == 0x5B:  # [
-            in_array = True
-            array_items = []
-            i += 1
-            continue
-        if ch == 0x5D:  # ]
-            in_array = False
-            operands.append(("arr", array_items))
-            array_items = []
-            i += 1
-            continue
-        # Name /...
-        if ch == 0x2F:  # /
-            j = i + 1
-            while j < n and content[j] not in b" \t\r\n\f\0()<>[]{}/%":
-                j += 1
-            item = ("name", content[i:j])
-            if in_array:
-                array_items.append(item)
-            else:
-                operands.append(item)
-            i = j
-            continue
-        # Number or operator
-        j = i
-        while j < n and content[j] not in b" \t\r\n\f\0()<>[]{}/%":
-            j += 1
-        tok = content[i:j]
-        i = j
-        if not tok:
-            continue
-        # Try numeric
-        try:
-            num = float(tok)
-            item = ("num", num)
-            if in_array:
-                array_items.append(item)
-            else:
-                operands.append(item)
-            continue
-        except ValueError:
-            pass
-        # Operator handling
-        if tok == b"Tf" and len(operands) >= 2 and operands[-2][0] == "name":
-            current_font = operands[-2][1]
-        elif tok == b"Tm" and len(operands) >= 6:
-            nums = [v for t, v in operands[-6:] if t == "num"]
-            if len(nums) == 6:
-                x, y = nums[4], nums[5]
-                if last_y is not None and abs(y - last_y) > 2.0:
-                    _emit_break(new_line=True)
-                elif last_x is not None and abs(x - last_x) > 8.0:
-                    _emit_break(new_line=False)
-                last_x, last_y = x, y
-        elif tok in (b"Td", b"TD") and len(operands) >= 2:
-            nums = [v for t, v in operands[-2:] if t == "num"]
-            if len(nums) == 2:
-                tx, ty = nums
-                if abs(ty) > 2.0:
-                    _emit_break(new_line=True)
-                    if last_y is not None:
-                        last_y += ty
-                elif abs(tx) > 8.0:
-                    _emit_break(new_line=False)
-        elif tok == b"T*":
-            _emit_break(new_line=True)
-        elif tok in (b"Tj", b"'", b'"'):
-            if tok in (b"'", b'"'):
-                _emit_break(new_line=True)
-            if operands and operands[-1][0] == "str":
-                _emit_str_bytes(operands[-1][1])
-        elif tok == b"TJ":
-            if operands and operands[-1][0] == "arr":
-                for kind, val in operands[-1][1]:
-                    if kind == "str":
-                        _emit_str_bytes(val)
-                    elif kind == "num" and val < -120.0:
-                        _emit_break(new_line=False)
-        elif tok == b"ET":
-            _emit_break(new_line=True)
-        elif tok == b"BT":
-            last_x = None
-            last_y = None
-        operands.clear()
+            if idx == 5:  # name
+                item = ("name", m.group(5))
+                if in_array:
+                    array_items.append(item)
+                else:
+                    operands.append(item)
+                continue
+            if idx == 6:  # hex string
+                item = ("str", _decode_pdf_hex_bytes(m.group(6)))
+                if in_array:
+                    array_items.append(item)
+                else:
+                    operands.append(item)
+                continue
+            if idx == 7:  # array start
+                in_array = True
+                array_items = []
+                continue
+            if idx == 8:  # array end
+                in_array = False
+                operands.append(("arr", array_items))
+                array_items = []
+                continue
+            if idx == 9:  # unclosed hex string
+                break
+        if not restarted:
+            break
 
     raw_text = "".join(out_parts)
     # Clean excess horizontal whitespace while preserving line breaks
