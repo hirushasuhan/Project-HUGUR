@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import sys
 import types
-from pathlib import Path
 from typing import Any
 
 # Imported bridge modules live inside signed release slots. Bytecode caches

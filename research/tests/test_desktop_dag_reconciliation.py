@@ -7,7 +7,6 @@ import json
 import os
 import re
 import socketserver
-import sys
 import threading
 import unittest
 

@@ -27,17 +27,16 @@ if hasattr(sys.stderr, "reconfigure"):
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_DIR = Path(__file__).resolve().parent
 
-from tools.check_release_version import (  # noqa: E402
-    SEMVER_REGEX,
-    normalize_version,
-    verify_release_versions,
-)
-
 from desktop.asset_manifest import (  # noqa: E402
     DESKTOP_BACKEND_FILES,
     DESKTOP_BACKEND_PACKAGES,
 )
 from packaging.build_portable_zip import create_deterministic_zip  # noqa: E402
+from tools.check_release_version import (  # noqa: E402
+    SEMVER_REGEX,
+    normalize_version,
+    verify_release_versions,
+)
 from tools.release_manifest import (  # noqa: E402
     ARTIFACT_MANIFEST_REL,
     ReleaseArtifactManifest,
