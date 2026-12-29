@@ -980,6 +980,13 @@ const btnBrowseProjFolder = document.getElementById("btn-browse-proj-folder");
 const btnEmptyBrowseFolder = document.getElementById("btn-empty-browse-folder");
 const projectsListContainer = document.getElementById("projects-list-container");
 const savedProjectsCount = document.getElementById("saved-projects-count");
+const projectsWorkspacesDrawer = document.getElementById("projects-workspaces-drawer");
+const projectsWorkspacesDrawerBackdrop = document.getElementById("projects-workspaces-drawer-backdrop");
+const btnToggleProjectsWorkspacesDrawer = document.getElementById("btn-toggle-projects-workspaces-drawer");
+const btnToggleProjectsWorkspacesLabel = document.getElementById("btn-toggle-projects-workspaces-label");
+const btnCloseProjectsWorkspacesDrawer = document.getElementById("btn-close-projects-workspaces-drawer");
+const btnToggleFileTree = document.getElementById("btn-toggle-file-tree");
+const editorSplitBody = document.getElementById("editor-split-body");
 const currentOpenFilename = document.getElementById("current-open-filename");
 const editorDirtyBadge = document.getElementById("editor-dirty-badge");
 const editorStatusLive = document.getElementById("editor-status-live");
@@ -3179,11 +3186,21 @@ function switchTab(tab) {
     if (typeof loadHubQueue === "function") loadHubQueue();
   }
   if (tab === "cloud") loadCloudModels();
+  if (tab !== "projects" && typeof setProjectsWorkspacesDrawerOpen === "function") {
+    setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+  }
   if (tab === "projects") {
-    loadProjects();
-    if (!activeProjectPath && (!projectsData.projects || projectsData.projects.length === 0)) {
-      showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
-    }
+    loadProjects().then(() => {
+      const viewProjects = document.getElementById("view-projects");
+      if (!viewProjects || !viewProjects.classList.contains("active")) return;
+      const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
+      if (!activeProjectPath && savedList.length === 0) {
+        if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+        }
+        showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
+      }
+    });
   }
   if (tab === "team" || tab === "cowork") {
     loadCoworkData();
@@ -7606,6 +7623,18 @@ RightDrawerCoordinator.register("dev-request-inspector", {
   close: (opts = {}) => {
     if (typeof closeDeveloperLogInspector === "function") {
       closeDeveloperLogInspector({ restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
+RightDrawerCoordinator.register("projects-workspaces", {
+  isOpen: () => {
+    const el = document.getElementById("projects-workspaces-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
     }
   },
 });
@@ -27139,7 +27168,154 @@ function updateAssistantError(id, errText, promptForRetry = "", opts = {}) {
 }
 
 // 3. Project Workspace System with Native Windows Folder Picker
+function updateProjectsWorkspaceToggleLabel(projects, activePath) {
+  const list = Array.isArray(projects) ? projects : [];
+  const count = list.length;
+  const activeObj = activePath ? list.find((p) => pathsMatch(p.path, activePath)) : null;
+  const activeLabel = activePath
+    ? (activeObj && activeObj.name) || activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace"
+    : "";
+
+  if (btnToggleProjectsWorkspacesLabel) {
+    btnToggleProjectsWorkspacesLabel.textContent = activeLabel
+      ? `Workspaces: ${activeLabel}`
+      : `Workspaces (${count})`;
+  }
+  if (btnToggleProjectsWorkspacesDrawer) {
+    btnToggleProjectsWorkspacesDrawer.title = activeLabel
+      ? `Active workspace: ${activeLabel} (${count} saved). Click to manage or switch workspaces.`
+      : `Manage or switch project workspaces (${count} saved)`;
+  }
+}
+
+function setProjectsWorkspacesDrawerOpen(open, options = {}) {
+  const shouldOpen = Boolean(open);
+  const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+  const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+  const toggleBtn = btnToggleProjectsWorkspacesDrawer || document.getElementById("btn-toggle-projects-workspaces-drawer");
+  if (!drawer) return;
+
+  if (shouldOpen && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("projects-workspaces");
+  }
+
+  const useController =
+    typeof DisclosureOverlayController !== "undefined" &&
+    DisclosureOverlayController.has("projects-workspaces-drawer");
+
+  if (useController) {
+    if (shouldOpen) {
+      DisclosureOverlayController.open("projects-workspaces-drawer", {
+        trigger: options.trigger || toggleBtn || null,
+        focus: options.focus !== false,
+      });
+    } else {
+      DisclosureOverlayController.close("projects-workspaces-drawer", {
+        restoreFocus: Boolean(options.restoreFocus),
+      });
+    }
+  } else {
+    drawer.classList.toggle("collapsed", !shouldOpen);
+    drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
+    try { drawer.inert = !shouldOpen; } catch (_) {}
+    if (shouldOpen) {
+      drawer.removeAttribute("inert");
+    } else {
+      drawer.setAttribute("inert", "");
+    }
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+      toggleBtn.classList.toggle("active", shouldOpen);
+    }
+    if (backdrop) {
+      backdrop.classList.toggle("hidden", !shouldOpen);
+    }
+    if (!shouldOpen && options.restoreFocus && toggleBtn && typeof toggleBtn.focus === "function") {
+      toggleBtn.focus();
+    }
+  }
+}
+
+function setProjectFileTreeCollapsed(collapsed) {
+  const isCollapsed = Boolean(collapsed);
+  const splitBody = editorSplitBody || document.getElementById("editor-split-body");
+  const pane = fileTreeContainer || document.getElementById("file-tree-container");
+  const toggleBtn = btnToggleFileTree || document.getElementById("btn-toggle-file-tree");
+
+  if (splitBody) {
+    splitBody.classList.toggle("file-tree-collapsed", isCollapsed);
+  }
+  if (pane) {
+    pane.setAttribute("aria-hidden", isCollapsed ? "true" : "false");
+    try { pane.inert = isCollapsed; } catch (_) {}
+    if (isCollapsed) {
+      pane.setAttribute("inert", "");
+    } else {
+      pane.removeAttribute("inert");
+    }
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+    toggleBtn.classList.toggle("active", !isCollapsed);
+    toggleBtn.title = isCollapsed ? "Show project file tree" : "Hide project file tree";
+  }
+}
+
 function setupProjects() {
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("projects-workspaces-drawer", {
+      panel: "#projects-workspaces-drawer",
+      triggers: ["#btn-toggle-projects-workspaces-drawer"],
+      hiddenClass: "collapsed",
+      activeClassOnTrigger: "active",
+      initialFocus: "#proj-name-input",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onOpen: () => {
+        const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+        if (backdrop) backdrop.classList.remove("hidden");
+      },
+      onClose: () => {
+        const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+        if (backdrop) backdrop.classList.add("hidden");
+      },
+    });
+  }
+
+  if (btnToggleProjectsWorkspacesDrawer) {
+    btnToggleProjectsWorkspacesDrawer.addEventListener("click", () => {
+      const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+      const currentlyCollapsed = !drawer || drawer.classList.contains("collapsed");
+      setProjectsWorkspacesDrawerOpen(currentlyCollapsed, {
+        trigger: btnToggleProjectsWorkspacesDrawer,
+        restoreFocus: !currentlyCollapsed,
+      });
+    });
+  }
+
+  if (btnCloseProjectsWorkspacesDrawer) {
+    btnCloseProjectsWorkspacesDrawer.addEventListener("click", () => {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (projectsWorkspacesDrawerBackdrop) {
+    projectsWorkspacesDrawerBackdrop.addEventListener("click", () => {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (btnToggleFileTree) {
+    btnToggleFileTree.addEventListener("click", () => {
+      const splitBody = editorSplitBody || document.getElementById("editor-split-body");
+      const isCurrentlyCollapsed = Boolean(splitBody && splitBody.classList.contains("file-tree-collapsed"));
+      setProjectFileTreeCollapsed(!isCurrentlyCollapsed);
+    });
+  }
+
+  setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+  setProjectFileTreeCollapsed(false);
+
   createProjectForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = projNameInput.value.trim();
@@ -27158,7 +27334,10 @@ function setupProjects() {
         projNameInput.value = "";
         projPathInput.value = "";
         await loadProjects();
-        await activateProject(folderPath);
+        const activated = await activateProject(folderPath);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
       } else {
         showToast(data.error || "Failed to save project", "error");
       }
@@ -27186,7 +27365,10 @@ function setupProjects() {
           body: JSON.stringify({ name: folderName, path: folderPath }),
         });
         await loadProjects();
-        await activateProject(folderPath);
+        const activated = await activateProject(folderPath);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
         showToast(`Workspace activated: ${folderName}`, "success", "Active Project");
       }
     } catch (err) {
@@ -27329,6 +27511,16 @@ async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Fo
         "warning",
         "Manual Path Entry"
       );
+      if (
+        manualInputEl &&
+        manualInputEl.id === "proj-path-input" &&
+        typeof setProjectsWorkspacesDrawerOpen === "function"
+      ) {
+        const viewProjects = document.getElementById("view-projects");
+        if (viewProjects && viewProjects.classList.contains("active")) {
+          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+        }
+      }
       if (manualInputEl && typeof manualInputEl.focus === "function") {
         manualInputEl.focus();
         if (typeof manualInputEl.select === "function") manualInputEl.select();
@@ -27375,7 +27567,8 @@ function pathsMatch(p1, p2) {
 
 async function browseAndActivateProjectFolder() {
   try {
-    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "");
+    const manualInput = projPathInput || document.getElementById("proj-path-input");
+    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "", manualInput);
     if (picked && picked.path) {
       const folderPath = picked.path;
       const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
@@ -27480,6 +27673,7 @@ function populateHeaderProjectDropdown(projects, activePath) {
 
 function renderProjectsList(projects, activePath) {
   savedProjectsCount.textContent = (projects || []).length;
+  updateProjectsWorkspaceToggleLabel(projects || [], activePath);
   if (!projects || projects.length === 0) {
     projectsListContainer.innerHTML = `<div class="text-muted text-sm" style="padding: 10px;">No projects saved yet. Create one above or click Browse.</div>`;
     return;
@@ -27510,7 +27704,12 @@ function renderProjectsList(projects, activePath) {
 
     const actBtn = card.querySelector(".btn-activate-proj");
     if (actBtn) {
-      actBtn.addEventListener("click", () => activateProject(p.path));
+      actBtn.addEventListener("click", async () => {
+        const activated = await activateProject(p.path);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
+      });
     }
     const delBtn = card.querySelector(".btn-del-proj");
     if (delBtn) {
