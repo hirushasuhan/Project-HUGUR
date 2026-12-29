@@ -35,8 +35,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import managed_playwright_chromium  # noqa: E402
 
@@ -975,10 +973,12 @@ vm.runInContext(bundle, ctx);
                 [
                     sys.executable,
                     "-u",
-                    str(REPO_ROOT / "desktop" / "bridge_server.py"),
+                    "-m",
+                    "desktop.bridge_server",
                     "--port",
                     "0",
                 ],
+                cwd=str(REPO_ROOT),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,

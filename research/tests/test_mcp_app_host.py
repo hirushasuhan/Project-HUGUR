@@ -5,7 +5,6 @@ from __future__ import annotations
 import html as html_lib
 import json
 import re
-import sys
 import threading
 import unittest
 import urllib.error
@@ -17,8 +16,6 @@ from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-sys.path.insert(0, str(RESEARCH_DIR))
-sys.path.insert(0, str(REPO_ROOT))
 
 import mcp_apps_host  # noqa: E402
 

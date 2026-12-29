@@ -11,16 +11,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 from typing import Any
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
-if _DIR not in sys.path:
-    sys.path.insert(0, _DIR)
 
-from eval_sets.mutants import MUTANTS  # noqa: E402
-from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # noqa: E402
-from verify_loop import FrozenTestSuite, VerifyLoop  # noqa: E402
+if __package__:
+    from .eval_sets.mutants import MUTANTS
+    from .eval_sets.mutants_holdout import MUTANTS_HOLDOUT
+    from .verify_loop import FrozenTestSuite, VerifyLoop
+else:
+    from eval_sets.mutants import MUTANTS  # type: ignore[no-redef]
+    from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # type: ignore[no-redef]
+    from verify_loop import FrozenTestSuite, VerifyLoop  # type: ignore[no-redef]
 
 
 def load_diag_jsonl(path: str) -> dict[str, dict[str, Any]]:

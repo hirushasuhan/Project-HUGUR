@@ -14,7 +14,6 @@ Verifies:
 
 from __future__ import annotations
 
-import ast
 import io
 import os
 import re
@@ -57,10 +56,6 @@ except ImportError:
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import PAIBridgeHandler, _resolve_ui_dir, get_pai_version  # noqa: E402
@@ -122,33 +117,15 @@ class TestCanonicalLayout(unittest.TestCase):
 
 
 class TestForwardingShims(unittest.TestCase):
-    """Verify research/desktop_launcher.py and research/apply_pending_update.py shims."""
+    """Verify reverse research/ forwarding shims are retired and desktop package entrypoints work directly."""
 
-    def test_shims_are_minimal_without_duplicated_logic(self):
+    def test_reverse_forwarding_shims_retired_from_research(self):
         for shim_name in ("desktop_launcher.py", "apply_pending_update.py"):
             shim_path = RESEARCH_DIR / shim_name
-            self.assertTrue(shim_path.is_file(), f"Missing shim: {shim_path}")
-            source = shim_path.read_text(encoding="utf-8")
-            lines = source.splitlines()
-            self.assertLessEqual(
-                len(lines), 60, f"Shim {shim_name} exceeded 60 lines ({len(lines)})"
+            self.assertFalse(
+                shim_path.exists(),
+                f"Retired reverse forwarding shim must not exist: {shim_path}",
             )
-
-            tree = ast.parse(source, filename=shim_name)
-            defs = [
-                n
-                for n in ast.walk(tree)
-                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-            ]
-            self.assertEqual(
-                defs,
-                [],
-                f"Shim {shim_name} must not duplicate function/class definitions",
-            )
-            for forbidden in ("ctypes", "ThreadingHTTPServer", "zipfile", "taskkill"):
-                self.assertNotIn(
-                    forbidden, source, f"Shim {shim_name} contains {forbidden!r}"
-                )
 
     def _run_py(
         self, code: str, cwd: Path, env_overrides: dict | None = None
@@ -166,104 +143,30 @@ class TestForwardingShims(unittest.TestCase):
             timeout=20,
         )
 
-    def test_desktop_launcher_shim_reexports_from_repo_and_research_syspath(self):
+    def test_desktop_launcher_entrypoint_imports_cleanly_from_repo_root(self):
         code_repo = (
-            "import desktop.desktop_launcher as c, research.desktop_launcher as s\n"
+            "import desktop.desktop_launcher as c\n"
             "names = ['BRIDGE_URL', 'kill_stale_port_8765', 'is_bridge_server_running', "
             "'start_bridge_server', 'find_native_desktop_executable', "
             "'find_browser_app_executable', 'launch_desktop_app']\n"
             "for n in names:\n"
-            "    assert getattr(s, n) is getattr(c, n), n\n"
+            "    assert hasattr(c, n), n\n"
             "print('OK')\n"
         )
         res_repo = self._run_py(code_repo, cwd=REPO_ROOT)
         self.assertEqual(res_repo.returncode, 0, res_repo.stderr)
         self.assertIn("OK", res_repo.stdout)
 
-        code_research = (
-            "import sys\n"
-            "from pathlib import Path\n"
-            f"repo = Path({str(REPO_ROOT)!r}).resolve()\n"
-            "sys.path[:] = [p for p in sys.path if Path(p or '.').resolve() != repo]\n"
-            "import desktop_launcher as s\n"
-            "assert s.launch_desktop_app.__module__ == 'desktop.desktop_launcher', s.launch_desktop_app.__module__\n"
-            "print('OK')\n"
-        )
-        res_research = self._run_py(code_research, cwd=RESEARCH_DIR)
-        self.assertEqual(res_research.returncode, 0, res_research.stderr)
-        self.assertIn("OK", res_research.stdout)
-
-    def test_apply_pending_update_shim_reexports_from_repo_and_research_syspath(self):
+    def test_apply_pending_update_entrypoint_imports_cleanly_from_repo_root(self):
         code_repo = (
-            "import desktop.apply_pending_update as c, research.apply_pending_update as s\n"
+            "import desktop.apply_pending_update as c\n"
             "for n in ('get_pai_install_dir', 'check_and_apply_pending', 'apply_and_restart'):\n"
-            "    assert getattr(s, n) is getattr(c, n), n\n"
+            "    assert hasattr(c, n), n\n"
             "print('OK')\n"
         )
         res_repo = self._run_py(code_repo, cwd=REPO_ROOT)
         self.assertEqual(res_repo.returncode, 0, res_repo.stderr)
         self.assertIn("OK", res_repo.stdout)
-
-        code_research = (
-            "import sys\n"
-            "from pathlib import Path\n"
-            f"repo = Path({str(REPO_ROOT)!r}).resolve()\n"
-            "sys.path[:] = [p for p in sys.path if Path(p or '.').resolve() != repo]\n"
-            "import apply_pending_update as s\n"
-            "assert s.check_and_apply_pending.__module__ == 'desktop.apply_pending_update', s.check_and_apply_pending.__module__\n"
-            "print('OK')\n"
-        )
-        res_research = self._run_py(code_research, cwd=RESEARCH_DIR)
-        self.assertEqual(res_research.returncode, 0, res_research.stderr)
-        self.assertIn("OK", res_research.stdout)
-
-    def test_shims_flat_install_fallback_and_negative_control(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            res_dir = root / "research"
-            res_dir.mkdir(parents=True)
-            shutil.copy2(
-                RESEARCH_DIR / "desktop_launcher.py", res_dir / "desktop_launcher.py"
-            )
-
-            # Negative control: without desktop/ or flat desktop_launcher.py, import must fail
-            env = os.environ.copy()
-            env.pop("PYTHONPATH", None)
-            neg = subprocess.run(
-                [sys.executable, "-c", "import desktop_launcher"],
-                cwd=str(res_dir),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertNotEqual(neg.returncode, 0)
-
-            # Positive flat-install fallback: root/desktop_launcher.py present (no desktop/ pkg)
-            (root / "desktop_launcher.py").write_text(
-                "BRIDGE_URL = 'http://127.0.0.1:8765'\n"
-                "def kill_stale_port_8765(): pass\n"
-                "def is_bridge_server_running(): return False\n"
-                "def start_bridge_server(): return (False, None)\n"
-                "def find_native_desktop_executable(): return None\n"
-                "def find_browser_app_executable(): return None\n"
-                "def launch_desktop_app(wait_for_exit=False): return (True, 'flat-ok')\n",
-                encoding="utf-8",
-            )
-            pos = subprocess.run(
-                [
-                    sys.executable,
-                    "-c",
-                    "import desktop_launcher; ok, m = desktop_launcher.launch_desktop_app(); assert ok and m == 'flat-ok'; print('FLAT_OK')",
-                ],
-                cwd=str(res_dir),
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertEqual(pos.returncode, 0, pos.stderr)
-            self.assertIn("FLAT_OK", pos.stdout)
 
     def test_apply_pending_update_main_entrypoint(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -271,7 +174,7 @@ class TestForwardingShims(unittest.TestCase):
             env.pop("PYTHONPATH", None)
             env["LOCALAPPDATA"] = tmp
             res = subprocess.run(
-                [sys.executable, "-m", "research.apply_pending_update"],
+                [sys.executable, "-m", "desktop.apply_pending_update"],
                 cwd=str(REPO_ROOT),
                 env=env,
                 capture_output=True,

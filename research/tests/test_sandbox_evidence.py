@@ -18,8 +18,6 @@ import sys
 import unittest
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if ROOT_DIR not in sys.path:
-    sys.path.insert(0, ROOT_DIR)
 
 from run_m2a_matrix import get_platform_metadata  # noqa: E402
 

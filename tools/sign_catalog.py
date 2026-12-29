@@ -30,8 +30,6 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 try:
     from cryptography.hazmat.primitives import serialization
@@ -40,7 +38,11 @@ except ImportError:
     ed25519 = None  # type: ignore
     serialization = None  # type: ignore
 
-from pai_setup import CatalogSecurityError, load_trust_keys, verify_catalog_payload  # noqa: E402
+from research.pai_setup import (  # noqa: E402
+    CatalogSecurityError,
+    load_trust_keys,
+    verify_catalog_payload,
+)
 
 
 def load_private_key_file(key_path: Path) -> ed25519.Ed25519PrivateKey:

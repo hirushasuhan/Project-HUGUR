@@ -6,7 +6,6 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
@@ -30,8 +29,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = REPO_ROOT / "research"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import hardware_deep_probe  # noqa: E402
 import model_resource_manager  # noqa: E402

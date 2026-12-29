@@ -5,7 +5,6 @@ from __future__ import annotations
 import ast
 import os
 import re
-import sys
 import tempfile
 import unittest
 from collections.abc import Iterable, Sequence
@@ -15,11 +14,8 @@ from unittest import mock
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 TOOLS_DIR = REPO_ROOT / "tools"
-for _p in (str(RESEARCH_DIR), str(REPO_ROOT), str(TOOLS_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
-import ci_gate_runner  # noqa: E402
+import _bootstrap  # noqa: E402, F401
 import local_rag  # noqa: E402
 import local_sidecars  # noqa: E402
 import mcp_apps_host  # noqa: E402
@@ -29,6 +25,7 @@ import safe_code_runner  # noqa: E402
 import terminal_executor  # noqa: E402
 
 from desktop import bridge_server, linux_portal, workspace_guard  # noqa: E402
+from tools import ci_gate_runner  # noqa: E402
 
 REMOVED_PRIVATE_HELPERS: tuple[str, ...] = (
     "_FORBIDDEN_CSP_ORIGIN_CHARS",

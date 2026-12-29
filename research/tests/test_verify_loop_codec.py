@@ -8,13 +8,10 @@ from __future__ import annotations
 
 import math
 import os
-import sys
 import unittest
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_DIR)
-if _PARENT not in sys.path:
-    sys.path.insert(0, _PARENT)
 
 from value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,

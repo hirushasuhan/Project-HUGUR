@@ -49,7 +49,6 @@
 # --- Domain 2: Ed25519 Verification, Updater & Release Packaging ---
 /research/ed25519_ref.py @hirushasuhan
 /research/updater.py @hirushasuhan
-/research/apply_pending_update.py @hirushasuhan
 /research/sign_release.py @hirushasuhan
 /desktop/apply_pending_update.py @hirushasuhan
 /packaging/ @hirushasuhan

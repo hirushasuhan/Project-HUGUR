@@ -1,12 +1,9 @@
 """Unit tests for canonical research.code_extraction.extract_python_code."""
 
 import os
-import sys
 import unittest
 
 RESEARCH_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if RESEARCH_DIR not in sys.path:
-    sys.path.insert(0, RESEARCH_DIR)
 
 import code_extraction  # noqa: E402
 import eval_m1  # noqa: E402

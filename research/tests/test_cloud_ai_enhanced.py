@@ -8,8 +8,6 @@ from unittest.mock import MagicMock, patch
 
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 RESEARCH_DIR = os.path.dirname(TEST_DIR)
-if RESEARCH_DIR not in sys.path:
-    sys.path.insert(0, RESEARCH_DIR)
 
 import cloud_ai  # noqa: E402
 from quota_engine import QuotaLedger  # noqa: E402
@@ -406,9 +404,6 @@ class TestEnhancedCloudAI(unittest.TestCase):
         import cowork
         import multi_agent
 
-        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         # 1. Explicit zero-key cloud model routes via cloud when online even with zero personal API keys; fails closed offline
@@ -633,9 +628,6 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
 
         import multi_agent
 
-        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         num_keys = 20
@@ -763,9 +755,6 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
         import threading
         from pathlib import Path
 
-        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         bridge_cloud = bridge_server._cloud_ai_mod
@@ -1542,9 +1531,6 @@ class TestCanonicalProviderKeyBinding(unittest.TestCase):
         import threading
         import urllib.request
 
-        repo_root = os.path.dirname(os.path.dirname(TEST_DIR))
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         canary_key = "".join(["AIzaSy", "BridgeCanaryKey", "9999"])

@@ -5311,19 +5311,13 @@ def run_interactive_shell(
                 continue
             elif action == "launch_desktop":
                 try:
-                    repo_root = str(Path(__file__).resolve().parent.parent)
-                    if (
-                        Path(repo_root) / "desktop"
-                    ).is_dir() and repo_root not in sys.path:
-                        sys.path.insert(0, repo_root)
-                    try:
-                        from desktop.desktop_launcher import launch_desktop_app
-                    except ImportError:
-                        try:
-                            from desktop_launcher import launch_desktop_app
-                        except ImportError:
-                            from research.desktop_launcher import launch_desktop_app
-                    ok_launch, msg_launch = launch_desktop_app()
+                    if __package__:
+                        from .desktop_hook import launch_desktop_app_via_boundary
+                    else:
+                        from desktop_hook import (  # type: ignore[no-redef]
+                            launch_desktop_app_via_boundary,
+                        )
+                    ok_launch, msg_launch = launch_desktop_app_via_boundary()
                     output_fn(
                         colorize(
                             f"🚀 {msg_launch}",

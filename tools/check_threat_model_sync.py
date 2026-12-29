@@ -182,7 +182,6 @@ TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "research/sidecar_installer.py",
             "research/trust.json",
             "research/updater.py",
-            "research/apply_pending_update.py",
             "core/src/updater.rs",
             "core/src/ed25519.rs",
             "core/src/bin/pai_launcher.rs",

@@ -6,7 +6,6 @@ import http.client
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
@@ -14,11 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
 RESEARCH_DIR = ROOT / "research"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import AttachmentVault  # noqa: E402

@@ -22,14 +22,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 RESEARCH_DIR = Path(__file__).resolve().parent
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 if __package__:
     from .capabilities import PermissionDenied, ToolRequest

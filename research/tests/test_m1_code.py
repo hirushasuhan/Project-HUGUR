@@ -8,12 +8,9 @@ Validates:
 """
 
 import json
-import os
-import sys
 import unittest
 from unittest.mock import MagicMock, patch
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from eval_m1 import extract_python_code, run_single_task_eval
 from eval_m1_dataset import TASKS
 from hardware_telemetry import HardwareBudget

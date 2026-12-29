@@ -10,7 +10,10 @@ import json
 import unittest
 from unittest.mock import patch
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import pc_diagnostics
 
 _PROC_NET_DEV = (

@@ -397,7 +397,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
         (inst / "research" / "pai.py").write_text(
-            "import test_probe_cwd\n", encoding="utf-8"
+            "from research import test_probe_cwd\n", encoding="utf-8"
         )
         self._update_manifest_entry_and_resign(inst, "research/pai.py")
 
@@ -463,7 +463,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
 
         orig_pai_py = (inst / "research" / "pai.py").read_bytes()
         (inst / "research" / "pai.py").write_text(
-            "import test_probe_env\n", encoding="utf-8"
+            "from research import test_probe_env\n", encoding="utf-8"
         )
         self._update_manifest_entry_and_resign(inst, "research/pai.py")
 
@@ -995,7 +995,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
         self.assertEqual(py_meta["source_url"], PINNED_PYTHON_ZIP_URL)
         self.assertEqual(py_meta["checked_on"], PINNED_PYTHON_ZIP_CHECKED_ON)
 
-        # 2. Verify ..\research in python314._pth
+        # 2. Verify single payload root .. (without overlapping ..\research) in python314._pth
         pth_path = (
             out_payload
             / "python"
@@ -1003,7 +1003,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         )
         self.assertTrue(pth_path.is_file(), f"pth file missing at {pth_path}")
         pth_content = pth_path.read_text(encoding="utf-8")
-        self.assertIn("..\\research", pth_content)
+        pth_lines = [line.strip() for line in pth_content.splitlines() if line.strip()]
+        self.assertIn("..", pth_lines)
+        self.assertNotIn("..\\research", pth_lines)
 
         # 3. Verify launcher executes pai doctor --skip-smoke --json in embedded environment (Findings BU, BW, BY)
         pai_exe = out_payload / "bin" / "pai.exe"
@@ -1066,7 +1068,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             [
                 str(embed_py),
                 "-c",
-                "import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')",
+                "from research import sandbox_win32; ok, msg = sandbox_win32.probe_win32_boundary(); assert ok is True, msg; print('PROBE_SUCCESS')",
             ],
             capture_output=True,
             text=True,
@@ -1085,7 +1087,7 @@ class TestLauncherAndZipP2(unittest.TestCase):
             [
                 str(embed_py),
                 "-c",
-                f"import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())",
+                f"from research import sandbox_win32; sb = sandbox_win32.Win32Sandbox(); r = sb.execute(r'{script_test}'); print('EXIT:', r.exit_code); print('OUT:', r.stdout.strip())",
             ],
             capture_output=True,
             text=True,

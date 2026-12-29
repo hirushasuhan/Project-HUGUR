@@ -19,22 +19,16 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(REPO_ROOT / "research") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "research"))
 
-from pai_setup import (  # noqa: E402
+from research.pai_setup import (  # noqa: E402
     ModelPullError,
     normalize_digest,
     pull_model_stream,
 )
-
 from tools.provenance_header import build_machine_header  # noqa: E402
 
 

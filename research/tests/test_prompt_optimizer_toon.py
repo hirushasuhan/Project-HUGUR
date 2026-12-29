@@ -14,11 +14,7 @@ Token math in the comments uses ``estimate_tokens_fast`` (1 token per
 from __future__ import annotations
 
 import json
-import sys
 import unittest
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import prompt_optimizer
 

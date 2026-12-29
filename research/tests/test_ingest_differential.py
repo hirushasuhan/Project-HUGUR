@@ -20,7 +20,10 @@ import sys
 import tempfile
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import ingest
 import pai_core_bridge
 from ingest import (

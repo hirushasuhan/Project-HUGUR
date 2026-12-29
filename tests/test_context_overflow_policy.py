@@ -21,22 +21,16 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-RESEARCH_DIR = REPO_ROOT / "research"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
+import desktop.bridge_server as bridge_server
+from research import context_engine, model_resource_manager
+from research.thinking_engine import ContextBudget
 
-import desktop.bridge_server as bridge_server  # noqa: E402
-from research import context_engine, model_resource_manager  # noqa: E402
-from research.thinking_engine import ContextBudget  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _build_long_history(

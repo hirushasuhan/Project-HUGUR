@@ -2,7 +2,6 @@
 
 import json
 import shutil
-import sys
 import tempfile
 import threading
 import time
@@ -11,8 +10,6 @@ from pathlib import Path
 from unittest import mock
 
 # Add research directory to Python path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 from auto_memory import AutoMemoryManager, detect_memory_intent
 from cowork import ConnectedFoldersManager, CoworkOrchestrator
 from stylometry import StylometryAnalyzer, scrub_pii

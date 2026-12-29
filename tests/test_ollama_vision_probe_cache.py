@@ -6,7 +6,6 @@ import http.server
 import io
 import json
 import socketserver
-import sys
 import threading
 import time
 import unittest
@@ -15,8 +14,6 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import desktop.bridge_server as bs  # noqa: E402
 

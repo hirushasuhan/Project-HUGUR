@@ -7,8 +7,6 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from desktop.asset_manifest import (  # noqa: E402
     DESKTOP_BACKEND_FILES,
@@ -284,7 +282,6 @@ def update_pai_installation():
             _log.info("Updated core binary: %s", bin_dir / core_name)
 
     try:
-        sys.path.insert(0, str(repo_root))
         from packaging.build_launcher import build_launcher
 
         built_pai = build_launcher(bin_dir / "pai.exe")
@@ -357,9 +354,8 @@ def update_pai_installation():
     _log.info("Verifying Desktop shortcut at: %s", shortcut_path)
 
     # Run shortcut creator
-    sys.path.insert(0, str(repo_root / "tools"))
     try:
-        import create_desktop_shortcut
+        from tools import create_desktop_shortcut
 
         create_desktop_shortcut.create_shortcuts()
     except Exception as e:

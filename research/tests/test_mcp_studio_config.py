@@ -34,15 +34,16 @@ except ImportError:
 from pathlib import Path
 from unittest import mock
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import credential_store
 import mcp_client
 import mcp_hub
 from capabilities import Risk
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 
 class _FakeInspectorTransport(mcp_client.MCPTransport):

@@ -27,10 +27,6 @@ except ImportError:
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 
@@ -457,6 +453,11 @@ class TestBridgeServerLiveStartup(unittest.TestCase):
             env["PYTHONIOENCODING"] = "utf-8"
             env["HOME"] = tmp_home
             env["USERPROFILE"] = tmp_home
+            env["PYTHONPATH"] = (
+                f"{REPO_ROOT}{os.pathsep}{env['PYTHONPATH']}"
+                if env.get("PYTHONPATH")
+                else str(REPO_ROOT)
+            )
 
             proc = subprocess.Popen(
                 [sys.executable, str(BRIDGE_SERVER_PATH), "--port", "0"],

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import http.client
-import importlib.util
 import io
 import json
 import os
@@ -58,9 +57,6 @@ _CLOUD_API_ENV_VARS: tuple[str, ...] = (
 
 def ensure_research_on_path() -> Path:
     """Idempotently prepend ``RESEARCH_DIR`` and ``REPO_ROOT`` to ``sys.path``."""
-    for candidate in (str(REPO_ROOT), str(RESEARCH_DIR)):
-        if candidate not in sys.path:
-            sys.path.insert(0, candidate)
     return RESEARCH_DIR
 
 
@@ -351,7 +347,7 @@ for p in (str(desktop_dir), str(research_dir), str(repo_root)):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-import bridge_server
+import desktop.bridge_server as bridge_server
 
 srv = ThreadingHTTPServer(("127.0.0.1", requested_port), bridge_server.PAIBridgeHandler)
 print("PAI_BRIDGE_READY " + json.dumps({"port": srv.server_address[1]}), flush=True)
@@ -415,9 +411,16 @@ class BridgeTestServer:
             self.home = self._external_home
 
         assert self.home is not None
+        existing_pythonpath = os.environ.get("PYTHONPATH", "")
+        pythonpath = (
+            f"{REPO_ROOT}{os.pathsep}{existing_pythonpath}"
+            if existing_pythonpath
+            else str(REPO_ROOT)
+        )
         env = self.home.subprocess_env(
             {
                 "PAI_BRIDGE_TOKEN": self.token,
+                "PYTHONPATH": pythonpath,
                 "PYTHONUNBUFFERED": "1",
                 "PYTHONIOENCODING": "utf-8",
                 **self.extra_env,
@@ -1049,17 +1052,9 @@ def make_symlink_zip_bytes(
 
 
 def _load_claims_lint() -> tuple[re.Pattern[str], set[str]]:
-    claims_path = RESEARCH_DIR / "tests" / "test_claims.py"
-    ensure_research_on_path()
-    spec = importlib.util.spec_from_file_location("_pai_claims_lint", str(claims_path))
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load claims lint from {claims_path}")
-    mod = importlib.util.module_from_spec(spec)
-    # test_claims imports _bootstrap from research/tests
-    tests_dir = str(RESEARCH_DIR / "tests")
-    if tests_dir not in sys.path:
-        sys.path.insert(0, tests_dir)
-    spec.loader.exec_module(mod)
+    import importlib
+
+    mod = importlib.import_module("research.tests.test_claims")
     return mod.BANNED, set(getattr(mod, "SKIP_DIRS", ()))
 
 

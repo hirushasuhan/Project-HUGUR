@@ -11,13 +11,10 @@ disposition table.
 from __future__ import annotations
 
 import re
-import sys
 import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from desktop import bridge_server  # noqa: E402
 

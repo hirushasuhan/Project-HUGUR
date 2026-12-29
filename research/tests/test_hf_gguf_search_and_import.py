@@ -6,7 +6,6 @@ import http.client
 import io
 import json
 import struct
-import sys
 import tempfile
 import threading
 import unittest
@@ -15,16 +14,14 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(REPO_ROOT / "desktop") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "desktop"))
 
-import bridge_server  # noqa: E402
-
+import desktop.bridge_server as bridge_server  # noqa: E402
 from research import local_sidecars, sidecar_installer  # noqa: E402
 
 

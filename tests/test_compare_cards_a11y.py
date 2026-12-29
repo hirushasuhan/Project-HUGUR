@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -32,8 +31,6 @@ from typing import Any
 from tests._ui_modules import read_all_ui_modules_source
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     start_playwright_chromium,

@@ -17,20 +17,12 @@ from __future__ import annotations
 
 import io
 import json
-import sys
 import unittest
 import zipfile
-from pathlib import Path
 from unittest import mock
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(REPO_ROOT / "desktop") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "desktop"))
-
-from desktop import attachment_vault  # noqa: E402
-from research import safe_xml, sandbox_policy  # noqa: E402
+from desktop import attachment_vault
+from research import safe_xml, sandbox_policy
 
 _DOCTYPE_PAYLOAD = (
     b'<?xml version="1.0" encoding="UTF-8"?>'
