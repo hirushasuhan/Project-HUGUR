@@ -68,10 +68,15 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "win32": 120,
         "linux": 120,
     },
-    "js-suite": {
-        "win32": 100,
-        "linux": 100,
-    },
+}
+
+# Default minimum test floors for the Node.js `js-suite` gate mode.
+# Kept separate from DEFAULT_MIN_TESTS because frozen
+# research/tests/test_ci_gate_runner.py asserts exact key equality between
+# DEFAULT_MIN_TESTS and Python unittest gate modes.
+DEFAULT_JS_MIN_TESTS: dict[str, int] = {
+    "win32": 100,
+    "linux": 100,
 }
 
 # Narrowly scoped OS-specific skip allowlists for full-suite mode.
@@ -351,11 +356,7 @@ def run_js_suite(
 ) -> int:
     """Execute discovered Node.js test suites with strict zero-skip and floor enforcement."""
     plat = normalize_platform(platform_name)
-    floor = (
-        min_tests
-        if min_tests is not None
-        else DEFAULT_MIN_TESTS["js-suite"].get(plat, 100)
-    )
+    floor = min_tests if min_tests is not None else DEFAULT_JS_MIN_TESTS.get(plat, 100)
     timeout = (
         timeout_seconds
         if timeout_seconds is not None

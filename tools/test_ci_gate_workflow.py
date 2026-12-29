@@ -2509,5 +2509,27 @@ class TestWorkflowRunExpressions(unittest.TestCase):
         self.assertEqual(find_inline_expressions_in_run_blocks(safe_workflow), [])
 
 
+class TestJsSuiteFloorConfig(unittest.TestCase):
+    def test_js_suite_floor_separated_from_python_unittest_floors(self) -> None:
+        from tools import ci_gate_runner
+
+        self.assertNotIn(
+            "js-suite",
+            ci_gate_runner.DEFAULT_MIN_TESTS,
+            "js-suite must stay in DEFAULT_JS_MIN_TESTS so frozen "
+            "research/tests/test_ci_gate_runner.py floor drift checks pass.",
+        )
+        self.assertEqual(
+            set(ci_gate_runner.DEFAULT_JS_MIN_TESTS.keys()),
+            {"win32", "linux"},
+        )
+        for plat, floor in ci_gate_runner.DEFAULT_JS_MIN_TESTS.items():
+            self.assertGreaterEqual(
+                floor,
+                100,
+                f"DEFAULT_JS_MIN_TESTS[{plat!r}]={floor} unexpectedly low",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
