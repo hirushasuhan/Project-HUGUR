@@ -22,11 +22,19 @@ import tempfile
 import textwrap
 import unittest
 import urllib.request
+from collections.abc import Sequence
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from tools import check_trust_root  # noqa: E402
+
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
 DESKTOP_WORKFLOW_PATH = WORKFLOWS_DIR / "desktop-ci.yml"
@@ -202,7 +210,11 @@ def extract_pre_commit_hook_block(pre_commit_text: str, hook_id: str) -> str | N
     return match.group("body") if match else None
 
 
-def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
+def find_pre_commit_static_guard_violations(
+    pre_commit_text: str,
+    *,
+    protected_trust_root_files: Sequence[str] | None = None,
+) -> list[str]:
     """Verify required CI static guard hooks exist with strict configuration."""
     violations: list[str] = []
 
@@ -230,9 +242,10 @@ def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
             )
 
     trust_root_body = extract_pre_commit_hook_block(pre_commit_text, "check-trust-root")
-    expected_trust_root_files = (
-        r"files: ^(research/(trust\.json|updater\.py)"
-        r"|docs/CONSTITUTION\.md|\.github/CODEOWNERS|tools/check_trust_root\.py)$"
+    required_trust_root_entries = (
+        check_trust_root.PROTECTED_TRUST_ROOT_FILES
+        if protected_trust_root_files is None
+        else protected_trust_root_files
     )
     if trust_root_body is None:
         violations.append("check-trust-root hook missing from .pre-commit-config.yaml")
@@ -245,10 +258,50 @@ def find_pre_commit_static_guard_violations(pre_commit_text: str) -> list[str]:
             violations.append("check-trust-root must use `language: system`")
         if "pass_filenames: false" not in trust_root_body:
             violations.append("check-trust-root must set `pass_filenames: false`")
-        if expected_trust_root_files not in trust_root_body:
+        files_match = re.search(
+            r"^\s+files:\s*(.+?)\s*$", trust_root_body, flags=re.MULTILINE
+        )
+        if files_match is None:
             violations.append(
-                "check-trust-root must define the expected trust-root `files:` filter"
+                "check-trust-root must define a `files:` regex covering PROTECTED_TRUST_ROOT_FILES"
             )
+        else:
+            raw_files_pattern = files_match.group(1).strip()
+            if (
+                raw_files_pattern.startswith("'")
+                and raw_files_pattern.endswith("'")
+                and len(raw_files_pattern) >= 2
+            ) or (
+                raw_files_pattern.startswith('"')
+                and raw_files_pattern.endswith('"')
+                and len(raw_files_pattern) >= 2
+            ):
+                raw_files_pattern = raw_files_pattern[1:-1]
+            try:
+                files_re = re.compile(raw_files_pattern)
+            except re.error as exc:
+                violations.append(
+                    f"check-trust-root defines an invalid `files:` regex: {exc}"
+                )
+            else:
+                unmatched_entries: list[str] = []
+                for raw_entry in required_trust_root_entries:
+                    norm = raw_entry.strip().replace("\\", "/").lstrip("/")
+                    if not norm:
+                        continue
+                    probe_path = (
+                        f"{norm.rstrip('/')}/__trust_root_probe__"
+                        if norm.endswith("/")
+                        else norm
+                    )
+                    if not files_re.search(probe_path):
+                        unmatched_entries.append(norm)
+                if unmatched_entries:
+                    violations.append(
+                        "check-trust-root `files:` regex does not match "
+                        "PROTECTED_TRUST_ROOT_FILES entries: "
+                        + ", ".join(unmatched_entries)
+                    )
 
     stylelint_body = extract_pre_commit_hook_block(pre_commit_text, "ui-stylelint")
     expected_stylelint_files = (
@@ -496,6 +549,32 @@ class TestCiGateWorkflow(unittest.TestCase):
             "Pre-commit static guard parity check failed",
         )
 
+        # Positive control: check-trust-root matches all PROTECTED_TRUST_ROOT_FILES
+        # entries while skipping unrelated files so local commits stay fast.
+        trust_root_body = extract_pre_commit_hook_block(
+            pre_commit_text, "check-trust-root"
+        )
+        self.assertIsNotNone(trust_root_body)
+        assert trust_root_body is not None
+        trust_files_match = re.search(
+            r"^\s+files:\s*(.+?)\s*$", trust_root_body, flags=re.MULTILINE
+        )
+        self.assertIsNotNone(trust_files_match)
+        assert trust_files_match is not None
+        trust_files_re = re.compile(trust_files_match.group(1).strip())
+        for unrelated in (
+            "README.md",
+            "research/hugur.py",
+            "desktop/ui/app.js",
+            "tools/test_ci_gate_workflow.py",
+            ".github/workflows_extra/foo.yml",
+        ):
+            with self.subTest(unrelated_file=unrelated):
+                self.assertIsNone(
+                    trust_files_re.search(unrelated),
+                    f"check-trust-root must skip unrelated file {unrelated!r}",
+                )
+
         # Negative control: ui-stylelint hook fails closed with setup guidance when
         # tools/stylelint/node_modules/ is not installed.
         stylelint_body = extract_pre_commit_hook_block(pre_commit_text, "ui-stylelint")
@@ -594,6 +673,39 @@ class TestCiGateWorkflow(unittest.TestCase):
             self.assertTrue(
                 any("npx --yes" in v for v in violations),
                 f"Floating npx --yes must trigger a violation; got {violations}",
+            )
+
+        with self.subTest(case="unmatched_protected_trust_root_entry_rejected"):
+            extended_protected = (
+                *check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+                "tools/check_future_unmatched_gate.py",
+            )
+            violations = find_pre_commit_static_guard_violations(
+                pre_commit_text,
+                protected_trust_root_files=extended_protected,
+            )
+            self.assertTrue(
+                any("tools/check_future_unmatched_gate.py" in v for v in violations),
+                f"Unmatched PROTECTED_TRUST_ROOT_FILES entry must trigger a violation; got {violations}",
+            )
+
+        with self.subTest(case="legacy_five_file_trust_root_regex_rejected"):
+            legacy_regex = (
+                r"^(research/(trust\.json|updater\.py)"
+                r"|docs/CONSTITUTION\.md|\.github/CODEOWNERS|tools/check_trust_root\.py)$"
+            )
+            mutated = re.sub(
+                r"(^\s*- id:\s*check-trust-root\s*\n(?:        .*\n?)*?^\s+files:\s*).*$",
+                lambda m: f"{m.group(1)}{legacy_regex}",
+                pre_commit_text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            self.assertNotEqual(mutated, pre_commit_text)
+            violations = find_pre_commit_static_guard_violations(mutated)
+            self.assertTrue(
+                any("research/ed25519_ref.py" in v for v in violations),
+                f"Narrowed check-trust-root regex must trigger a violation; got {violations}",
             )
 
     def test_live_network_step_remains_informational(self) -> None:

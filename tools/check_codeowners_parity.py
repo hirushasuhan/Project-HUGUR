@@ -15,6 +15,9 @@ last-match-wins semantics and verifies that:
   5. Every non-exempt local gate script and lint configuration invoked by
      `.github/workflows/*.yml` is registered in `PROTECTED_TRUST_ROOT_FILES`
      in `tools/check_trust_root.py` (fail-closed workflow-to-guard parity).
+  6. The `check-trust-root` hook `files:` regex in `.pre-commit-config.yaml`
+     matches every entry in `PROTECTED_TRUST_ROOT_FILES` in
+     `tools/check_trust_root.py` (fail-closed pre-commit trust-root parity).
 
 Uses Python 3.12 standard library modules and existing repository modules only.
 Exits 0 on full parity and 1 on any coverage gap, dead rule, or error.
@@ -50,6 +53,8 @@ from tools import check_trust_root  # noqa: E402
 REQUIRED_OWNER = "@hirushasuhan"
 DEFAULT_CODEOWNERS_REL = ".github/CODEOWNERS"
 DEFAULT_WORKFLOWS_REL = ".github/workflows"
+DEFAULT_PRE_COMMIT_REL = ".pre-commit-config.yaml"
+PRE_COMMIT_TRUST_ROOT_HOOK_ID = "check-trust-root"
 
 # Explicit allowlist for non-gate scripts invoked in `.github/workflows/*.yml`.
 # Unit test runners under tools/test_* are test suites rather than merge-gate scripts.
@@ -109,6 +114,7 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "core/src/ed25519.rs",
             "core/src/updater.rs",
             "core/src/bin/pai_launcher.rs",
+            "packaging/build_launcher.py",
             "tools/sign_catalog.py",
             "tools/verify_release_archive.py",
             "tools/package_release.py",
@@ -176,6 +182,8 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "desktop/src-tauri/Cargo.toml",
             "desktop/src-tauri/build.rs",
             "desktop/scripts/validate_tauri_config.py",
+            "desktop/ui/csp_sanitizer.js",
+            "research/ephemeral_policy.py",
         ),
     ),
 )
@@ -265,6 +273,9 @@ class ParityReport:
     unprotected_workflow_gates: Dict[str, List[str]] = dataclasses.field(
         default_factory=dict
     )
+    pre_commit_trust_root_total: int = 0
+    pre_commit_trust_root_matched: int = 0
+    unmatched_pre_commit_trust_root: List[str] = dataclasses.field(default_factory=list)
 
 
 def normalize_repo_path(raw_path: str) -> str:
@@ -582,6 +593,118 @@ def audit_workflow_gate_parity(
     return len(gate_to_workflows), protected_count, unprotected
 
 
+def load_pre_commit_config(pre_commit_path: Path) -> str:
+    """Load `.pre-commit-config.yaml` content (fails closed if missing)."""
+    if not pre_commit_path.is_file():
+        raise RuntimeError(
+            f"Pre-commit config file not found (failing closed): {pre_commit_path}"
+        )
+    return pre_commit_path.read_text(encoding="utf-8")
+
+
+def extract_pre_commit_hook_files_regex(
+    pre_commit_text: str,
+    hook_id: str = PRE_COMMIT_TRUST_ROOT_HOOK_ID,
+) -> re.Pattern[str]:
+    """Parse and compile the `files:` regex for a hook in `.pre-commit-config.yaml`."""
+    lines = pre_commit_text.splitlines()
+    hook_header_re = re.compile(rf"^(\s*)-\s+id:\s*{re.escape(hook_id)}\s*(?:#.*)?$")
+    hook_start: Optional[int] = None
+    hook_indent = 0
+    for idx, line in enumerate(lines):
+        match = hook_header_re.match(line)
+        if match:
+            hook_start = idx
+            hook_indent = len(match.group(1))
+            break
+
+    if hook_start is None:
+        raise ValueError(
+            f"Pre-commit hook '{hook_id}' not found in {DEFAULT_PRE_COMMIT_REL}."
+        )
+
+    files_line_re = re.compile(r"^\s+files:\s*(.+?)\s*$")
+    raw_pattern: Optional[str] = None
+    for line in lines[hook_start + 1 :]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= hook_indent:
+            break
+        files_match = files_line_re.match(line)
+        if files_match:
+            raw_pattern = files_match.group(1).strip()
+            break
+
+    if not raw_pattern:
+        raise ValueError(
+            f"Pre-commit hook '{hook_id}' is missing a `files:` regex in {DEFAULT_PRE_COMMIT_REL}."
+        )
+
+    if (
+        raw_pattern.startswith("'")
+        and raw_pattern.endswith("'")
+        and len(raw_pattern) >= 2
+    ) or (
+        raw_pattern.startswith('"')
+        and raw_pattern.endswith('"')
+        and len(raw_pattern) >= 2
+    ):
+        raw_pattern = raw_pattern[1:-1]
+
+    if not raw_pattern:
+        raise ValueError(
+            f"Pre-commit hook '{hook_id}' defines an empty `files:` regex in {DEFAULT_PRE_COMMIT_REL}."
+        )
+
+    try:
+        return re.compile(raw_pattern)
+    except re.error as exc:
+        raise ValueError(
+            f"Pre-commit hook '{hook_id}' defines an invalid `files:` regex: {exc}"
+        ) from exc
+
+
+def audit_pre_commit_trust_root_parity(
+    pre_commit_text: str,
+    *,
+    protected_files: Sequence[str] = check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+    hook_id: str = PRE_COMMIT_TRUST_ROOT_HOOK_ID,
+) -> Tuple[int, int, List[str], Optional[str]]:
+    """Verify the `check-trust-root` hook `files:` regex matches every protected entry."""
+    normalized_entries = [
+        normalize_repo_path(p) for p in protected_files if normalize_repo_path(p)
+    ]
+    total = len(normalized_entries)
+    if total == 0:
+        return (
+            0,
+            0,
+            [],
+            "PROTECTED_TRUST_ROOT_FILES is empty (failing closed).",
+        )
+
+    try:
+        files_re = extract_pre_commit_hook_files_regex(pre_commit_text, hook_id=hook_id)
+    except ValueError as exc:
+        return total, 0, normalized_entries, str(exc)
+
+    unmatched: List[str] = []
+    matched_count = 0
+    for entry in normalized_entries:
+        probe_path = (
+            f"{entry.rstrip('/')}/__trust_root_probe__"
+            if entry.endswith("/")
+            else entry
+        )
+        if files_re.search(probe_path):
+            matched_count += 1
+        else:
+            unmatched.append(entry)
+
+    return total, matched_count, unmatched, None
+
+
 def evaluate_parity(
     codeowners_text: str,
     tracked_files: Iterable[str],
@@ -595,6 +718,8 @@ def evaluate_parity(
         str
     ] = check_trust_root.PROTECTED_TRUST_ROOT_FILES,
     check_workflow_gates: bool = True,
+    pre_commit_text: Optional[str] = None,
+    check_pre_commit_trust_root: bool = True,
 ) -> ParityReport:
     """Evaluate CODEOWNERS coverage across core domains, TRIGGER_RULES, and governance."""
     rules = parse_codeowners(codeowners_text)
@@ -731,6 +856,41 @@ def evaluate_parity(
                     "WORKFLOW_GATE_EXEMPT_SCRIPTS)."
                 )
 
+    # 6. Pre-commit trust-root parity: `check-trust-root` hook `files:` regex in
+    # `.pre-commit-config.yaml` must match every entry in PROTECTED_TRUST_ROOT_FILES.
+    pre_commit_trust_root_total = 0
+    pre_commit_trust_root_matched = 0
+    unmatched_pre_commit_trust_root: List[str] = []
+    if check_pre_commit_trust_root:
+        pc_text = (
+            pre_commit_text
+            if pre_commit_text is not None
+            else load_pre_commit_config(REPO_ROOT / DEFAULT_PRE_COMMIT_REL)
+        )
+        (
+            pre_commit_trust_root_total,
+            pre_commit_trust_root_matched,
+            unmatched_pre_commit_trust_root,
+            pre_commit_error,
+        ) = audit_pre_commit_trust_root_parity(
+            pc_text,
+            protected_files=protected_trust_root_files,
+        )
+        if pre_commit_error is not None:
+            errors.append(
+                f"Pre-commit trust-root parity check failed: {pre_commit_error}"
+            )
+        elif unmatched_pre_commit_trust_root:
+            errors.append(
+                f"Pre-commit hook '{PRE_COMMIT_TRUST_ROOT_HOOK_ID}' in "
+                f"{DEFAULT_PRE_COMMIT_REL} does not match "
+                f"{len(unmatched_pre_commit_trust_root)} of "
+                f"{pre_commit_trust_root_total} PROTECTED_TRUST_ROOT_FILES "
+                "entries: "
+                + ", ".join(unmatched_pre_commit_trust_root)
+                + ". Update the `files:` regex in .pre-commit-config.yaml."
+            )
+
     return ParityReport(
         passed=len(errors) == 0,
         core_total=len(seen_core),
@@ -746,6 +906,9 @@ def evaluate_parity(
         workflow_gates_total=workflow_gates_total,
         workflow_gates_protected=workflow_gates_protected,
         unprotected_workflow_gates=unprotected_workflow_gates,
+        pre_commit_trust_root_total=pre_commit_trust_root_total,
+        pre_commit_trust_root_matched=pre_commit_trust_root_matched,
+        unmatched_pre_commit_trust_root=unmatched_pre_commit_trust_root,
     )
 
 
@@ -757,6 +920,7 @@ def format_markdown_summary(report: ParityReport) -> str:
         f"- **Core security-boundary files covered:** {report.core_covered}/{report.core_total}",
         f"- **TRIGGER_RULES tracked files covered:** {report.trigger_covered}/{report.trigger_total}",
         f"- **Workflow gate scripts/configs protected:** {report.workflow_gates_protected}/{report.workflow_gates_total}",
+        f"- **Pre-commit trust-root entries matched:** {report.pre_commit_trust_root_matched}/{report.pre_commit_trust_root_total}",
         f"- **Dead/unmatched CODEOWNERS rules:** {len(report.dead_rules)}",
         "",
     ]
@@ -780,6 +944,9 @@ def print_report(report: ParityReport) -> None:
     )
     print(
         f"Workflow gate scripts protected : {report.workflow_gates_protected}/{report.workflow_gates_total}"
+    )
+    print(
+        f"Pre-commit trust-root entries   : {report.pre_commit_trust_root_matched}/{report.pre_commit_trust_root_total}"
     )
     print(f"Dead/unmatched CODEOWNERS rules : {len(report.dead_rules)}")
 
@@ -813,6 +980,12 @@ def print_report(report: ParityReport) -> None:
         print("Unregistered workflow gate scripts / lint configs:")
         for gate_path, wf_names in sorted(report.unprotected_workflow_gates.items()):
             print(f"  - {gate_path} (referenced in: {', '.join(wf_names)})")
+
+    if report.unmatched_pre_commit_trust_root:
+        print("")
+        print("Unmatched pre-commit check-trust-root entries:")
+        for entry in report.unmatched_pre_commit_trust_root:
+            print(f"  - {entry}")
 
     print("")
     print("=" * 80)
@@ -874,11 +1047,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         codeowners_text = codeowners_path.read_text(encoding="utf-8")
         tracked_files = list_tracked_files(repo_root)
         workflow_contents = load_workflow_files(repo_root / DEFAULT_WORKFLOWS_REL)
+        pre_commit_text = load_pre_commit_config(repo_root / DEFAULT_PRE_COMMIT_REL)
         report = evaluate_parity(
             codeowners_text,
             tracked_files,
             required_owner=args.owner,
             workflow_contents=workflow_contents,
+            pre_commit_text=pre_commit_text,
         )
     except Exception as exc:
         print(f"ERROR: CODEOWNERS parity gate failed closed: {exc}", file=sys.stderr)
