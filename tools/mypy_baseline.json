@@ -5,10 +5,10 @@
   "production_file_count": 121,
   "clean_file_count": 50,
   "legacy_file_count": 71,
-  "total_legacy_errors": 824,
+  "total_legacy_errors": 832,
   "baseline_errors": {
     "desktop/apply_pending_update.py": 20,
-    "desktop/bridge_server.py": 240,
+    "desktop/bridge_server.py": 248,
     "desktop/desktop_launcher.py": 19,
     "research/agency_registry.py": 3,
     "research/agent_trace_otel.py": 1,

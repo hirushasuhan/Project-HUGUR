@@ -800,6 +800,190 @@ class TestLocalAudioVoice(unittest.TestCase):
             self.assertLess(ps_script.index(encoding_stmt), ps_script.index(read_stmt))
             self.assertEqual(captured["input"], non_ascii_text.encode("utf-8"))
 
+    def test_read_aloud_requests_baseline_speed_and_controls_playback_in_browser(
+        self,
+    ) -> None:
+        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        fn_start = app_js.index("async function toggleReadAloudForMessage(")
+        fn_end = app_js.index("function maybeAutoReadAssistantMessage(", fn_start)
+        fn_body = app_js[fn_start:fn_end]
+
+        # Must request unscaled 1.0x WAV synthesis so backend and browser do not double-scale.
+        self.assertIn("/api/audio/speech", fn_body)
+        self.assertIn("speed: 1.0", fn_body)
+        self.assertNotIn("speed: activeSpeed", fn_body)
+
+        # Must re-read and normalize playback speed after awaiting the synthesized WAV blob,
+        # enable preservesPitch when supported, and apply speed solely via audio.playbackRate.
+        blob_idx = fn_body.index("await res.blob()")
+        post_blob = fn_body[blob_idx:]
+        self.assertIn("getAudioSettings()", post_blob)
+        self.assertIn("_normalizeReadAloudSpeed(", post_blob)
+        self.assertIn('if ("preservesPitch" in audio)', post_blob)
+        self.assertIn("audio.preservesPitch = true;", post_blob)
+        self.assertIn("audio.playbackRate = playbackSpeed;", post_blob)
+
+    def test_synthesize_local_speech_baseline_speed_rates_across_engines(self) -> None:
+        wav_bytes = _make_minimal_wav()
+        env_base = os.environ.copy()
+        env_base.pop("HUGUR_PIPER_MODEL", None)
+
+        # 1. Piper: speed=1.0 -> --length_scale 1.00; direct speed=1.5 -> 0.67
+        with tempfile.TemporaryDirectory() as tmpdir:
+            model_file = Path(tmpdir) / "voice.onnx"
+            model_file.write_bytes(b"fake-onnx-model")
+            env_piper = env_base.copy()
+            env_piper["HUGUR_PIPER_MODEL"] = str(model_file)
+            piper_cmds: list[list[str]] = []
+
+            def _fake_piper_run(cmd, **kwargs):
+                piper_cmds.append(list(cmd))
+                out_wav = cmd[cmd.index("--output_file") + 1]
+                Path(out_wav).write_bytes(wav_bytes)
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+            with (
+                mock.patch.dict(os.environ, env_piper, clear=True),
+                mock.patch.object(
+                    bridge_server, "_module_available", return_value=False
+                ),
+                mock.patch.object(
+                    bridge_server.platform, "system", return_value="Linux"
+                ),
+                mock.patch.object(
+                    bridge_server.shutil,
+                    "which",
+                    side_effect=lambda name: (
+                        "/usr/bin/piper" if name == "piper" else None
+                    ),
+                ),
+                mock.patch.object(
+                    bridge_server.subprocess, "run", side_effect=_fake_piper_run
+                ),
+            ):
+                code, audio, meta = bridge_server._synthesize_local_speech(
+                    "Hello Piper", voice="piper:default", speed=1.0
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(audio, wav_bytes)
+                self.assertEqual(meta["engine"], "piper")
+                cmd = piper_cmds[-1]
+                self.assertEqual(cmd[cmd.index("--length_scale") + 1], "1.00")
+
+                # Direct caller compatibility: speed=1.5 still scales length_scale.
+                code_fast, _, _ = bridge_server._synthesize_local_speech(
+                    "Hello Piper", voice="piper:default", speed=1.5
+                )
+                self.assertEqual(code_fast, 200)
+                cmd_fast = piper_cmds[-1]
+                self.assertEqual(cmd_fast[cmd_fast.index("--length_scale") + 1], "0.67")
+
+        # 2. Linux espeak-ng: speed=1.0 -> -s 170; direct speed=1.5 -> -s 255
+        espeak_cmds: list[list[str]] = []
+
+        def _fake_espeak_run(cmd, **kwargs):
+            espeak_cmds.append(list(cmd))
+            out_wav = cmd[cmd.index("-w") + 1]
+            Path(out_wav).write_bytes(wav_bytes)
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+        with (
+            mock.patch.dict(os.environ, env_base, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(bridge_server.platform, "system", return_value="Linux"),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: (
+                    "/usr/bin/espeak-ng" if name == "espeak-ng" else None
+                ),
+            ),
+            mock.patch.object(
+                bridge_server.subprocess, "run", side_effect=_fake_espeak_run
+            ),
+        ):
+            code, audio, meta = bridge_server._synthesize_local_speech(
+                "Hello espeak", voice="system:default", speed=1.0
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(audio, wav_bytes)
+            self.assertEqual(meta["engine"], "espeak-ng")
+            cmd = espeak_cmds[-1]
+            self.assertEqual(cmd[cmd.index("-s") + 1], "170")
+
+            code_fast, _, _ = bridge_server._synthesize_local_speech(
+                "Hello espeak", voice="system:default", speed=1.5
+            )
+            self.assertEqual(code_fast, 200)
+            cmd_fast = espeak_cmds[-1]
+            self.assertEqual(cmd_fast[cmd_fast.index("-s") + 1], "255")
+
+        # 3. Windows SAPI: speed=1.0 -> $synth.Rate = 0;
+        ps_cmds: list[list[str]] = []
+
+        def _fake_sapi_run(cmd, **kwargs):
+            ps_cmds.append(list(cmd))
+            out_wav = kwargs["env"]["HUGUR_TTS_OUT_WAV"]
+            Path(out_wav).write_bytes(wav_bytes)
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+        with (
+            mock.patch.dict(os.environ, env_base, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(bridge_server.platform, "system", return_value="Windows"),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: (
+                    "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+                    if name in ("powershell", "powershell.exe")
+                    else None
+                ),
+            ),
+            mock.patch.object(
+                bridge_server.subprocess, "run", side_effect=_fake_sapi_run
+            ),
+        ):
+            code, audio, meta = bridge_server._synthesize_local_speech(
+                "Hello SAPI", voice="system:default", speed=1.0
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(audio, wav_bytes)
+            self.assertEqual(meta["engine"], "windows-sapi")
+            ps_script = ps_cmds[-1][ps_cmds[-1].index("-Command") + 1]
+            self.assertIn("$synth.Rate = 0;", ps_script)
+
+        # 4. macOS say: speed=1.0 -> -r 180
+        say_cmds: list[list[str]] = []
+
+        def _fake_say_run(cmd, **kwargs):
+            say_cmds.append(list(cmd))
+            out_wav = cmd[cmd.index("-o") + 1]
+            Path(out_wav).write_bytes(wav_bytes)
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"", stderr=b"")
+
+        with (
+            mock.patch.dict(os.environ, env_base, clear=True),
+            mock.patch.object(bridge_server, "_module_available", return_value=False),
+            mock.patch.object(bridge_server.platform, "system", return_value="Darwin"),
+            mock.patch.object(
+                bridge_server.shutil,
+                "which",
+                side_effect=lambda name: "/usr/bin/say" if name == "say" else None,
+            ),
+            mock.patch.object(
+                bridge_server.subprocess, "run", side_effect=_fake_say_run
+            ),
+        ):
+            code, audio, meta = bridge_server._synthesize_local_speech(
+                "Hello macOS", voice="system:default", speed=1.0
+            )
+            self.assertEqual(code, 200)
+            self.assertEqual(audio, wav_bytes)
+            self.assertEqual(meta["engine"], "macos-say")
+            cmd = say_cmds[-1]
+            self.assertEqual(cmd[cmd.index("-r") + 1], "180")
+
 
 if __name__ == "__main__":
     unittest.main()
