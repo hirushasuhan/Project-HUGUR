@@ -174,6 +174,16 @@ def _write_mock_pins(root: Path, core_tree: str, research_tree: str) -> None:
     shutil.copy2(
         REPO_ROOT / "tools" / "check_pins.py", root / "tools" / "check_pins.py"
     )
+    for rel_pin_file in (
+        Path(".github") / "workflows" / "windows-ci.yml",
+        Path(".pre-commit-config.yaml"),
+        Path("tools") / "requirements-ruff.txt",
+        Path("tools") / "requirements-mypy.txt",
+        Path("tools") / "mypy_baseline.json",
+    ):
+        dest = root / rel_pin_file
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / rel_pin_file, dest)
 
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "docs" / "FREEZE_CHECKLIST.md").write_text(

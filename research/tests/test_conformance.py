@@ -5,6 +5,7 @@ import unittest
 
 import _bootstrap  # noqa: F401
 import conformance
+import ed25519_ref
 from hardware_telemetry import HardwareTelemetry
 from ingest import (
     defang_envelope_markers,
@@ -225,6 +226,18 @@ class Vectors(unittest.TestCase):
             )
             self.assertEqual(got_stmts, c["expected_statements"], c["id"])
 
+    def test_ed25519_vectors_match_the_code(self):
+        vec = load("ed25519_vectors.json")
+        self.assertEqual(vec["schema_version"], 1)
+        cases = vec["cases"]
+        self.assertEqual(vec["total_cases"], len(cases))
+        self.assertGreaterEqual(len(cases), 176)
+        for c in cases:
+            pk = bytes.fromhex(c["public_key_hex"])
+            msg = bytes.fromhex(c["message_hex"])
+            sig = bytes.fromhex(c["signature_hex"])
+            self.assertEqual(ed25519_ref.verify(pk, msg, sig), c["expected"], c["id"])
+
     def test_checked_in_files_are_in_sync_with_generators(self):
         """If this fails the policy changed: run `python conformance.py` AND review the vector diff."""
         self.assertEqual(
@@ -241,6 +254,10 @@ class Vectors(unittest.TestCase):
         self.assertEqual(
             load("verify_loop_vectors.json"),
             json.loads(json.dumps(conformance.verify_loop_vectors())),
+        )
+        self.assertEqual(
+            load("ed25519_vectors.json"),
+            json.loads(json.dumps(conformance.ed25519_vectors())),
         )
 
     def test_multicast_and_unspecified_addresses_are_rejected(self):

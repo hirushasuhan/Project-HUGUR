@@ -1162,6 +1162,57 @@ class TestPaiCLI(unittest.TestCase):
             _invoke("a" * 2500, env_override="12288").get("num_ctx"), 12288
         )
 
+    def test_cli_version_flags_match_root_version(self):
+        """Verifies `hugur --version` and `pai -V` print `<prog> <VERSION>` and exit 0."""
+        from pathlib import Path
+
+        import hugur
+        from pai import get_cli_version
+
+        repo_version_file = Path(__file__).resolve().parents[2] / "VERSION"
+        expected_version = (
+            repo_version_file.read_text(encoding="utf-8").splitlines()[0].strip()
+        )
+        self.assertEqual(get_cli_version(), expected_version)
+
+        # `hugur --version` via hugur entrypoint
+        f_hugur = io.StringIO()
+        with redirect_stdout(f_hugur):
+            with self.assertRaises(SystemExit) as cm_hugur:
+                hugur.main(["--version"])
+        self.assertEqual(cm_hugur.exception.code, 0)
+        self.assertEqual(f_hugur.getvalue().strip(), f"hugur {expected_version}")
+
+        # `pai -V` via pai.main with prog="pai"
+        f_pai = io.StringIO()
+        with redirect_stdout(f_pai):
+            with self.assertRaises(SystemExit) as cm_pai:
+                main(["-V"], prog="pai")
+        self.assertEqual(cm_pai.exception.code, 0)
+        self.assertEqual(f_pai.getvalue().strip(), f"pai {expected_version}")
+
+    def test_cli_version_missing_or_empty_file_falls_back_to_unknown(self):
+        """Missing or empty VERSION file falls back cleanly to 'unknown'."""
+        from pathlib import Path
+
+        from pai import get_cli_version
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_path = Path(tmpdir) / "VERSION"
+            self.assertEqual(get_cli_version(missing_path), "unknown")
+
+            empty_path = Path(tmpdir) / "EMPTY_VERSION"
+            empty_path.write_text("   \n", encoding="utf-8")
+            self.assertEqual(get_cli_version(empty_path), "unknown")
+
+        with patch("pai.get_cli_version", return_value="unknown"):
+            f_out = io.StringIO()
+            with redirect_stdout(f_out):
+                with self.assertRaises(SystemExit) as cm:
+                    main(["--version"], prog="hugur")
+            self.assertEqual(cm.exception.code, 0)
+            self.assertEqual(f_out.getvalue().strip(), "hugur unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

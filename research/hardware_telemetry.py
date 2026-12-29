@@ -24,7 +24,7 @@ import os
 import sys
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 
 _log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ TIER_ORDER = ["HIGH", "BALANCED", "COMPRESSED"]
 CONTEXT_BYTES = {"HIGH": 64 * MiB, "BALANCED": 16 * MiB, "COMPRESSED": 2 * MiB}
 
 
-def _is_finite_number(val: Any) -> bool:
+def _is_finite_number(val: Any) -> TypeGuard[int | float]:
     return (
         val is not None
         and isinstance(val, (int, float))
@@ -144,9 +144,7 @@ class HardwareTelemetry:
         """Dynamically adapts the engine's compute parameters based on host resources."""
         reasons: list[str] = []
 
-        avail_finite = _is_finite_number(avail_ram_mb)
-        load_finite = _is_finite_number(load_pct)
-        if not avail_finite or not load_finite:
+        if not _is_finite_number(avail_ram_mb) or not _is_finite_number(load_pct):
             tier = "BALANCED"
             reasons.append("memory-telemetry-unavailable")
         elif avail_ram_mb < COMPRESSED_AVAIL_MB or load_pct >= COMPRESSED_LOAD_PCT:
@@ -206,7 +204,7 @@ class HardwareTelemetry:
             thread_pool_limit=threads,
             throttle_warning=note,
             reasons=reasons,
-            avail_ram_mb=avail_ram_mb if avail_finite else None,
+            avail_ram_mb=avail_ram_mb if _is_finite_number(avail_ram_mb) else None,
         )
 
     @staticmethod
