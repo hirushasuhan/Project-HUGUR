@@ -7557,6 +7557,18 @@ RightDrawerCoordinator.register("dev-request-inspector", {
   },
 });
 
+RightDrawerCoordinator.register("projects-workspaces", {
+  isOpen: () => {
+    const el = document.getElementById("projects-workspaces-drawer");
+    return Boolean(el && !el.classList.contains("collapsed"));
+  },
+  close: (opts = {}) => {
+    if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    }
+  },
+});
+
 // ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
@@ -25760,6 +25772,10 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   const toggleBtn = btnToggleProjectsWorkspacesDrawer || document.getElementById("btn-toggle-projects-workspaces-drawer");
   if (!drawer) return;
 
+  if (shouldOpen && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("projects-workspaces");
+  }
+
   const useController =
     typeof DisclosureOverlayController !== "undefined" &&
     DisclosureOverlayController.has("projects-workspaces-drawer");
@@ -26072,6 +26088,16 @@ async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Fo
         "warning",
         "Manual Path Entry"
       );
+      if (
+        manualInputEl &&
+        manualInputEl.id === "proj-path-input" &&
+        typeof setProjectsWorkspacesDrawerOpen === "function"
+      ) {
+        const viewProjects = document.getElementById("view-projects");
+        if (viewProjects && viewProjects.classList.contains("active")) {
+          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+        }
+      }
       if (manualInputEl && typeof manualInputEl.focus === "function") {
         manualInputEl.focus();
         if (typeof manualInputEl.select === "function") manualInputEl.select();
@@ -26118,7 +26144,8 @@ function pathsMatch(p1, p2) {
 
 async function browseAndActivateProjectFolder() {
   try {
-    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "");
+    const manualInput = projPathInput || document.getElementById("proj-path-input");
+    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "", manualInput);
     if (picked && picked.path) {
       const folderPath = picked.path;
       const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";

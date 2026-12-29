@@ -204,6 +204,15 @@ class _MockProjectsDrawerHandler(SimpleHTTPRequestHandler):
                     st.active_project = ""
             return self._send_json({"success": True})
 
+        if path == "/api/utils/select_folder":
+            return self._send_json(
+                {
+                    "success": False,
+                    "error_code": "dialog_unavailable",
+                    "error": "Native folder picker is unavailable on this host.",
+                }
+            )
+
         return self._send_json({"success": True})
 
 
@@ -590,6 +599,69 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                         == "1"
                     ):
                         self.page.screenshot(path="/tmp/code_studio_1280x800_light.png")
+
+    def test_06_drawer_backdrop_leaves_sidebar_clickable_coordinates_right_drawers_and_dialog_fallback(
+        self,
+    ):
+        # Start with zero saved workspaces so the Workspaces drawer auto-opens.
+        with self.mock_state.lock:
+            self.mock_state.projects = []
+            self.mock_state.active_project = ""
+
+        self._open_projects_view(expect_file=None)
+        self.page.wait_for_function(
+            "() => !document.getElementById('projects-workspaces-drawer').classList.contains('collapsed')"
+        )
+
+        # 1. Backdrop must stay scoped to #view-projects and never intercept sidebar clicks (#engine-ready-btn).
+        self.page.click("#engine-ready-btn")
+        self.assertFalse(
+            self.page.locator("#engine-health-popover").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
+        )
+        self.page.click("#engine-ready-btn")
+        self.assertTrue(
+            self.page.locator("#engine-health-popover").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
+        )
+
+        # 2. RightDrawerCoordinator mutual exclusion with the Security Drawer.
+        self.page.evaluate(
+            "() => { if (typeof TrustStateStore !== 'undefined') TrustStateStore.setDrawerOpen(true, { restoreFocus: false }); }"
+        )
+        self.page.wait_for_function(
+            "() => document.getElementById('projects-workspaces-drawer').classList.contains('collapsed')"
+        )
+        self.assertFalse(
+            self.page.locator("#security-verification-drawer").evaluate(
+                "el => el.classList.contains('collapsed')"
+            )
+        )
+
+        self.page.click("#btn-toggle-projects-workspaces-drawer")
+        self.page.wait_for_function(
+            "() => !document.getElementById('projects-workspaces-drawer').classList.contains('collapsed')"
+        )
+        self.assertTrue(
+            self.page.locator("#security-verification-drawer").evaluate(
+                "el => el.classList.contains('collapsed')"
+            )
+        )
+
+        # 3. Native folder dialog unavailable fallback opens Workspaces drawer and focuses #proj-path-input.
+        self.page.click("#btn-close-projects-workspaces-drawer")
+        self.page.wait_for_function(
+            "() => document.getElementById('projects-workspaces-drawer').classList.contains('collapsed')"
+        )
+        self.page.click("#btn-empty-browse-folder")
+        self.page.wait_for_function(
+            "() => !document.getElementById('projects-workspaces-drawer').classList.contains('collapsed')"
+        )
+        self.page.wait_for_function(
+            "() => document.activeElement && document.activeElement.id === 'proj-path-input'"
+        )
 
 
 if __name__ == "__main__":
