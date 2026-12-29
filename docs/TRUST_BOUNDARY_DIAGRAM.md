@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-28)**
+> **Living Security Architecture Document (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -222,6 +222,8 @@ At B1/B7, `POST /api/models/storage` and `POST /api/models/pull` now use `BRIDGE
 At B1, the Attachment Inspector Dock (`desktop/ui/app.js`, `desktop/ui/index.html`, `desktop/ui/styles/views.css`) tracks in-flight attachment parses with `AbortController` cancellation, guards `chatForm` submission while parses are pending, and renders click-to-preview excerpts in `#attachment-preview-modal` via `textContent` and `isSafeImageDataUrl()` validation over existing authenticated loopback endpoints (`/api/chat/parse_file`, `/api/chat/attachments/<session_id>/<attachment_id>/preview`) with no new backend routes (`T113`).
 
 At B1/B7, `ChatJobManager.cancel_job()` and `POST /api/chat/{stop,abort}` guard terminal (`completed`, `error`) and finalizing (`turn_persisted`) jobs before setting per-task abort events or mutating job state, returning `aborted: false` for rejected task-scoped stops and serializing completion disk writes via `claim_turn_persistence()` so late or racing cancellation requests do not overwrite terminal status/errors or duplicate persisted session turns (`T122`).
+
+At B1/B7, `POST /api/team/hire` (`action: "remove"`) and `OfficeControlPlane.remove_agent()` (`research/office_control_plane.py`, `desktop/bridge_server.py`, `desktop/ui/app.js`, `desktop/ui/index.html`) enforce slug validation, fail-closed protection of built-in `default_org_roster()` core roles (HTTP `400`, `org_chart.json` unchanged), HTTP `409` rejection while a custom role is actively `WORKING` in a `RUNNING` team run until paused, atomic `org_chart.json` persistence with orphaned `reports_to` reassignment to `project_manager`, and non-blocking inline confirmation with `textContent`/escaped DOM rendering for catalog pagination and desk removal (`T185`).
 
 At B1, all desktop right-side drawers (`#security-verification-drawer`, `#branches-drawer`, `#documents-drawer`, `#vram-inspector-drawer`, and `#hugur-mcp-app-drawer`) are now coordinated under `RightDrawerCoordinator` with aligned `<=1320px` `--z-drawer` overlay rules, modal-aware `Escape` dismissal, `aria-hidden`/`inert` synchronization, and focus restoration (including `#developer-log-drawer`), while `#security-verification-drawer` renders a read-only MCP Policy Summary linked to MCP Studio's single `role="switch"` / `TrustStateStore.toggleMcpPolicy()` `securityScoped` confirmation flow (`T110`).
 

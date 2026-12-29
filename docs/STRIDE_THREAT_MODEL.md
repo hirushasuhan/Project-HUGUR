@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Virtual Office specialist removal of core/active desks & catalog pagination DOM integrity (B1/B7)
+- **Spoofing:** `POST /api/team/hire` (`action: "remove"`) remains behind `B1` loopback `Host`/`Origin` validation and constant-time `X-PAI-Token` / `X-HUGUR-Token` authentication, and `OfficeControlPlane.remove_agent()` normalizes and validates role slugs against `VALID_SLUG_RE`.
+- **Tampering:** `OfficeControlPlane.remove_agent()` blocks removal of all built-in `default_org_roster()` core roles (and any non-`custom` entry), returning HTTP `400` without mutating `org_chart.json`, reassigns orphaned `reports_to` references to `project_manager`, and writes `org_chart.json` atomically under `_LOCK`; `desktop/ui/app.js` renders inline removal confirmation text and live pagination counts via `textContent` and escapes catalog fields via `escapeHtml` with no `window.confirm` or inline event handlers.
+- **Repudiation:** Bridge responses return explicit HTTP `400`/`409` error diagnostics and updated `org_chart` snapshots on removal, while the UI requires an explicit two-step inline confirmation bar and surfaces a temporary `Undo` toast that re-hires the removed specialist via `action: "hire"`.
+- **Information disclosure:** No new filesystem reads, network calls, or credential paths are introduced; catalog pagination slices the already-loaded local catalog in memory without leaking sensitive data.
+- **Denial of service:** `_handle_team_hire()` inspects `_TEAM_RUNS` under `_TEAM_RUNS_LOCK` and rejects removal of a currently `WORKING` role in a `RUNNING` sprint with HTTP `409` until paused, preventing mid-run state corruption; incremental 60-item pagination bounds initial DOM rendering inside `#office-hire-drawer`.
+- **Elevation of privilege:** Core orchestration desks (`project_manager`, `explorer`, `planner`, `senior_developer`, `specialist_developer`, `qa_engineer`, `debugger`) cannot be deleted via UI or API, and Undo re-hire passes through standard `hire_or_update_agent()` slug, charter, and skill sanitization.
+Residual: Authenticated local callers holding `X-PAI-Token` can still remove idle or paused custom specialists directly over loopback `POST /api/team/hire` (`B1`), and the `Undo` toast is transient in-memory UI state rather than a persistent recycle bin (`B7`). Verified by `tests/test_office_catalog_pagination_and_removal.py` and `tests/test_office_catalog_picker_a11y.py`.
 
 ## 4. Feature-Change Sync Protocol
 
