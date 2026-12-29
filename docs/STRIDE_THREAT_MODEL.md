@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Chat tag filter/popover focus loss, missing combobox ARIA semantics & low border contrast (B1)
+- **Spoofing:** No new HTTP route, origin, or authentication boundary is added; tag filtering and popover editing remain local to the authenticated Desktop UI (`B1`) with `role="combobox"` / `role="listbox"` / `role="option"` semantics accurately exposing suggestion state to assistive technologies.
+- **Tampering:** Chip focus restoration (`renderChatTagFilterBar`) and row popover anchor rebinding (`renderChatHistorySidebar`) match elements via `dataset.tagFilter` and `dataset.sessionId` JavaScript comparisons rather than interpolating untrusted tag/session strings into CSS selectors; tag slugs remain strictly normalized (`normalizeChatTag`) and rendered via `textContent` (including `HugurA11y.announceStatus` live announcements), preventing DOM/selector injection.
+- **Repudiation:** Tag additions and removals emit polite live-region status messages (`Added tag <slug>` / `Removed tag <slug>`) through `window.HugurA11y.announceStatus`, and `aria-expanded`/`aria-activedescendant` state transitions stay synchronized with visible suggestion options.
+- **Information disclosure:** No new network calls or telemetry are introduced; live announcements and ARIA attributes expose only normalized local tag slugs already visible in the active conversation popover.
+- **Denial of service:** Restoring focus to recreated `.chat-tag-filter-chip` controls, rebinding detached `.btn-tag-session` anchors across `preserveTagPopover` sidebar re-renders, falling back to `#btn-chat-header-tags`/`#chat-history-search` when a row is filtered out, and raising `.chat-tag-input` border contrast via `var(--border-control)` (`>= 3:1` in dark and light themes) prevent keyboard focus drops to `BODY` and low-contrast input usability failures (WCAG 2.2 SC 2.4.3, 4.1.2, 1.4.11).
+- **Elevation of privilege:** No new Tauri commands, bridge endpoints, or capability grants are added; ephemeral temporary chats remain excluded from tag persistence (`T174`).
+Residual: tag values remain stored in local plaintext within IndexedDB and `~/.pai/` session JSON files (`B1`/`B7`), and `aria-activedescendant` announcements depend on browser/WebView2 assistive-technology support. Verified by `tests/test_chat_tags.py`.
 
 ## 4. Feature-Change Sync Protocol
 

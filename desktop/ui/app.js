@@ -15287,6 +15287,9 @@ function addTagToChatSession(sessionId, rawTag) {
   if (typeof renderChatHistorySidebar === "function") {
     renderChatHistorySidebar({ preserveTagPopover: true });
   }
+  if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+    window.HugurA11y.announceStatus(`Added tag ${slug}`);
+  }
   return { added: true, tag: slug };
 }
 
@@ -15307,12 +15310,18 @@ function removeTagFromChatSession(sessionId, tag) {
   if (typeof renderChatHistorySidebar === "function") {
     renderChatHistorySidebar({ preserveTagPopover: true });
   }
+  if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+    window.HugurA11y.announceStatus(`Removed tag ${slug}`);
+  }
   return true;
 }
 
 function renderChatTagFilterBar() {
   const bar = typeof chatTagFilterBar !== "undefined" ? chatTagFilterBar : (typeof document !== "undefined" && typeof document.getElementById === "function" ? document.getElementById("chat-history-tag-filter-bar") : null);
   if (!bar) return;
+  const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+  const wasFocusedInBar = Boolean(activeEl && typeof bar.contains === "function" && bar.contains(activeEl));
+  const focusedFilterKey = wasFocusedInBar && activeEl.dataset ? (activeEl.dataset.tagFilter || null) : null;
   const filterSet = typeof activeChatTagFilters !== "undefined" && activeChatTagFilters instanceof Set ? activeChatTagFilters : new Set();
   const untaggedKey = typeof CHAT_TAG_UNTAGGED_FILTER === "string" ? CHAT_TAG_UNTAGGED_FILTER : "__untagged__";
   const allTagsSet = new Set(getAllSavedChatTags());
@@ -15361,6 +15370,12 @@ function renderChatTagFilterBar() {
         e.preventDefault();
         filterSet.clear();
         renderChatHistorySidebar({ announceSearch: true });
+        const allChip = typeof bar.querySelector === "function"
+          ? bar.querySelector('.chat-tag-filter-chip[data-tag-filter="__all__"]')
+          : null;
+        if (allChip && typeof allChip.focus === "function") {
+          allChip.focus();
+        }
       }
     });
     return btn;
@@ -15371,6 +15386,18 @@ function renderChatTagFilterBar() {
   for (let i = 0; i < sortedTags.length; i++) {
     const tag = sortedTags[i];
     bar.appendChild(makeChip(tag, tag, filterSet.has(tag)));
+  }
+
+  if (wasFocusedInBar && typeof bar.querySelectorAll === "function") {
+    const recreatedChips = Array.from(bar.querySelectorAll(".chat-tag-filter-chip"));
+    const matchingChip = focusedFilterKey
+      ? recreatedChips.find((el) => el && el.dataset && el.dataset.tagFilter === focusedFilterKey)
+      : null;
+    const fallbackChip = recreatedChips.find((el) => el && el.dataset && el.dataset.tagFilter === "__all__") || null;
+    const targetChip = matchingChip || fallbackChip;
+    if (targetChip && typeof targetChip.focus === "function") {
+      targetChip.focus();
+    }
   }
 }
 
@@ -15394,10 +15421,38 @@ function closeChatTagPopover(options) {
   if (typeof activeTagPopoverSessionId !== "undefined") {
     activeTagPopoverSessionId = null;
   }
-  if (anchorToFocus && anchorToFocus.isConnected && typeof anchorToFocus.focus === "function") {
-    try {
-      anchorToFocus.focus();
-    } catch (_) {}
+  if (restoreFocus) {
+    let targetToFocus =
+      anchorToFocus && anchorToFocus.isConnected && typeof anchorToFocus.focus === "function"
+        ? anchorToFocus
+        : null;
+    if (!targetToFocus && typeof document !== "undefined" && typeof document.getElementById === "function") {
+      const headerTagsBtn = document.getElementById("btn-chat-header-tags");
+      if (
+        headerTagsBtn &&
+        headerTagsBtn.isConnected &&
+        (!headerTagsBtn.classList || !headerTagsBtn.classList.contains("hidden")) &&
+        !headerTagsBtn.disabled &&
+        typeof headerTagsBtn.focus === "function"
+      ) {
+        targetToFocus = headerTagsBtn;
+      } else {
+        const searchInput = document.getElementById("chat-history-search");
+        if (
+          searchInput &&
+          searchInput.isConnected &&
+          !searchInput.disabled &&
+          typeof searchInput.focus === "function"
+        ) {
+          targetToFocus = searchInput;
+        }
+      }
+    }
+    if (targetToFocus) {
+      try {
+        targetToFocus.focus();
+      } catch (_) {}
+    }
   }
 }
 
@@ -15449,6 +15504,10 @@ function openChatTagPopover(sessionId, triggerBtn, rowEl) {
   input.className = "chat-tag-input";
   input.placeholder = "Add tag...";
   input.setAttribute("aria-label", "Add tag");
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", "chat-tag-suggestions-listbox");
+  input.setAttribute("aria-expanded", "false");
   input.setAttribute("autocomplete", "off");
   input.setAttribute("spellcheck", "false");
   input.maxLength = CHAT_TAG_MAX_LEN;
@@ -15459,6 +15518,7 @@ function openChatTagPopover(sessionId, triggerBtn, rowEl) {
   suggestionsHeader.className = "chat-tag-suggestions-header";
   suggestionsHeader.textContent = "Suggestions";
   const suggestionsList = document.createElement("div");
+  suggestionsList.id = "chat-tag-suggestions-listbox";
   suggestionsList.className = "chat-tag-suggestions-list";
   suggestionsList.setAttribute("role", "listbox");
   suggestionsList.setAttribute("aria-label", "Tag suggestions");
@@ -15525,16 +15585,25 @@ function openChatTagPopover(sessionId, triggerBtn, rowEl) {
     suggestionsList.textContent = "";
     if (currentSuggestions.length === 0) {
       suggestionsWrap.classList.add("hidden");
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
     } else {
       suggestionsWrap.classList.remove("hidden");
+      input.setAttribute("aria-expanded", "true");
+      let activeOptionId = "";
       for (let i = 0; i < currentSuggestions.length; i++) {
         const opt = currentSuggestions[i];
         const btn = document.createElement("button");
+        const optionId = `chat-tag-suggestion-option-${i}`;
+        btn.id = optionId;
         btn.type = "button";
         btn.className = `chat-tag-suggestion-item${i === highlightedIndex ? " is-highlighted" : ""}`;
         btn.setAttribute("role", "option");
         btn.setAttribute("aria-selected", i === highlightedIndex ? "true" : "false");
         btn.dataset.tagValue = opt.tag;
+        if (i === highlightedIndex) {
+          activeOptionId = optionId;
+        }
         const nameSpan = document.createElement("span");
         nameSpan.textContent = opt.isCreate ? `Create "${opt.tag}"` : opt.tag;
         const actionSpan = document.createElement("span");
@@ -15552,8 +15621,17 @@ function openChatTagPopover(sessionId, triggerBtn, rowEl) {
         });
         suggestionsList.appendChild(btn);
       }
+      if (activeOptionId) {
+        input.setAttribute("aria-activedescendant", activeOptionId);
+      } else {
+        input.removeAttribute("aria-activedescendant");
+      }
     }
-    positionChatTagPopover(popover, triggerBtn);
+    const anchorEl =
+      typeof activeTagPopoverAnchor !== "undefined" && activeTagPopoverAnchor && activeTagPopoverAnchor.isConnected
+        ? activeTagPopoverAnchor
+        : triggerBtn;
+    positionChatTagPopover(popover, anchorEl);
   };
 
   popover.addEventListener("click", (e) => e.stopPropagation());
@@ -19328,6 +19406,49 @@ function renderChatHistorySidebar(options = {}) {
   }
   const announceSearch = Boolean(options && options.announceSearch);
   const preserveTagPopover = Boolean(options && options.preserveTagPopover);
+  const rebindPreservedTagPopover = () => {
+    if (
+      !preserveTagPopover ||
+      typeof activeTagPopover === "undefined" ||
+      !activeTagPopover ||
+      typeof activeTagPopoverSessionId === "undefined" ||
+      !activeTagPopoverSessionId
+    ) {
+      return;
+    }
+    const hadRowAnchor = Boolean(typeof activeTagPopoverRow !== "undefined" && activeTagPopoverRow);
+    const hasDisconnectedAnchor = Boolean(
+      typeof activeTagPopoverAnchor !== "undefined" &&
+      activeTagPopoverAnchor &&
+      !activeTagPopoverAnchor.isConnected
+    );
+    if (!hadRowAnchor && !hasDisconnectedAnchor) {
+      return;
+    }
+    const rows =
+      typeof chatHistoryList.querySelectorAll === "function"
+        ? Array.from(chatHistoryList.querySelectorAll(".chat-history-item"))
+        : [];
+    const newRow =
+      rows.find((el) => el && el.dataset && el.dataset.sessionId === activeTagPopoverSessionId) || null;
+    const newAnchor =
+      newRow && typeof newRow.querySelector === "function"
+        ? newRow.querySelector(".btn-tag-session")
+        : null;
+    if (newRow && newAnchor) {
+      activeTagPopoverRow = newRow;
+      activeTagPopoverAnchor = newAnchor;
+      newRow.classList.add("menu-open");
+      newAnchor.classList.add("is-open");
+      newAnchor.setAttribute("aria-expanded", "true");
+      if (typeof positionChatTagPopover === "function") {
+        positionChatTagPopover(activeTagPopover, newAnchor);
+      }
+    } else {
+      if (typeof activeTagPopoverRow !== "undefined") activeTagPopoverRow = null;
+      if (typeof activeTagPopoverAnchor !== "undefined") activeTagPopoverAnchor = null;
+    }
+  };
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus({ preserveTagPopover });
   }
@@ -19346,6 +19467,7 @@ function renderChatHistorySidebar(options = {}) {
 
   if (sessionsList.length === 0 && foldersList.length === 0) {
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No saved conversations</div>`;
+    rebindPreservedTagPopover();
     if (typeof syncBulkSelectionUi === "function") syncBulkSelectionUi();
     if (announceSearch) announceChatHistorySearchStatus("Search cleared. Showing 0 saved conversations");
     return;
@@ -19470,10 +19592,12 @@ function renderChatHistorySidebar(options = {}) {
       if (useFragment) {
         chatHistoryList.appendChild(targetContainer);
       }
+      rebindPreservedTagPopover();
       if (typeof syncBulkSelectionUi === "function") syncBulkSelectionUi();
       return;
     }
     chatHistoryList.innerHTML = `<div class="chat-history-empty" style="padding: 16px 10px; font-size: 11.5px; color: var(--text-dim); text-align: center;">No matching conversations</div>`;
+    rebindPreservedTagPopover();
     if (typeof syncBulkSelectionUi === "function") syncBulkSelectionUi();
     if (announceSearch) announceChatHistorySearchStatus("No matching conversations");
     return;
@@ -19667,6 +19791,7 @@ function renderChatHistorySidebar(options = {}) {
   if (useFragment) {
     chatHistoryList.appendChild(targetContainer);
   }
+  rebindPreservedTagPopover();
   if (typeof syncBulkSelectionUi === "function") {
     syncBulkSelectionUi();
   }

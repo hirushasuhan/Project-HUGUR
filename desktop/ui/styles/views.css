@@ -2014,7 +2014,7 @@
     width: 100%;
     min-height: var(--target-min-size);
     background: var(--bg-base);
-    border: 1px solid var(--border-subtle);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-xs);
     padding: 4px 8px;
     color: var(--text-main);
