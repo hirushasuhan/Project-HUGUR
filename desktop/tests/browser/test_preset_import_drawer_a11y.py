@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import tempfile
 import threading
 import unittest
@@ -39,8 +38,6 @@ INDEX_HTML = UI_DIR / "index.html"
 VIEWS_CSS = UI_DIR / "styles" / "views.css"
 AXE_JS = REPO_ROOT / "tools" / "axe" / "node_modules" / "axe-core" / "axe.min.js"
 
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     start_playwright_chromium,
@@ -178,7 +175,9 @@ class TestPresetImportDrawerA11yStatic(unittest.TestCase):
     def test_preview_open_css_avoids_opacity_dimming_and_disables_pointer_events(
         self,
     ) -> None:
-        css = VIEWS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_views_css_source
+
+        css = read_all_views_css_source()
         match = re.search(
             r"\.preset-drawer-body\.is-import-preview-open\s*\{([^}]*)\}",
             css,

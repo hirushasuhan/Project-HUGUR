@@ -5,21 +5,35 @@ from __future__ import annotations
 import io
 import json
 import math
-import sys
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
-for p in (str(RESEARCH_DIR), str(DESKTOP_DIR), str(REPO_ROOT)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
-import bridge_server  # noqa: E402
 import local_sidecars  # noqa: E402
+
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 
 class _FakeStreamResp:
@@ -475,7 +489,7 @@ class TestInferenceTelemetry(unittest.TestCase):
         import shutil
         import subprocess
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # Static checks (always run regardless of Node availability)
         self.assertIn(
@@ -626,7 +640,7 @@ if (!nameEl.textContent.includes("<img")) {
 console.log("OK");
 """
         proc = subprocess.run(
-            [node_bin, "-e", js_probe, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            [node_bin, "-e", js_probe, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=15,

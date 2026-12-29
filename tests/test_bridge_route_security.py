@@ -17,7 +17,6 @@ import ast
 import http.client
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -27,8 +26,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from desktop import bridge_server  # noqa: E402
 
@@ -89,15 +86,10 @@ class TestBridgeRouteRegistryAndUnifiedWorkspaceGate(unittest.TestCase):
             conn.close()
 
     def test_route_registry_parity_all_methods_and_zero_dead_policies(self):
-        src_path = REPO_ROOT / "desktop" / "bridge_server.py"
-        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+        import re
 
-        dispatch_methods = {
-            "_dispatch_registered_get_route": "GET",
-            "_dispatch_registered_post_route": "POST",
-        }
-        discovered_exact: set[tuple[str, str]] = set()
-        discovered_prefixes: set[tuple[str, str]] = set()
+        src_path = REPO_ROOT / "desktop" / "bridge" / "handler.py"
+        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
 
         for node in tree.body:
             if not (isinstance(node, ast.ClassDef) and node.name == "PAIBridgeHandler"):
@@ -105,7 +97,13 @@ class TestBridgeRouteRegistryAndUnifiedWorkspaceGate(unittest.TestCase):
             for item in node.body:
                 if not isinstance(item, ast.FunctionDef):
                     continue
-                if item.name in ("do_PUT", "do_PATCH", "do_DELETE", "do_POST"):
+                if item.name in (
+                    "do_GET",
+                    "do_PUT",
+                    "do_PATCH",
+                    "do_DELETE",
+                    "do_POST",
+                ):
                     calls = [
                         sub.func.attr
                         for sub in ast.walk(item)
@@ -113,50 +111,31 @@ class TestBridgeRouteRegistryAndUnifiedWorkspaceGate(unittest.TestCase):
                         and isinstance(sub.func, ast.Attribute)
                     ]
                     self.assertIn(
-                        "_dispatch_api_request",
+                        "dispatch",
                         calls,
-                        f"{item.name} must delegate through _dispatch_api_request",
+                        f"{item.name} must delegate through BRIDGE_ROUTER.dispatch",
                     )
-                method = dispatch_methods.get(item.name)
-                if not method:
-                    continue
-                for sub in ast.walk(item):
-                    if isinstance(sub, ast.Compare):
-                        if isinstance(sub.left, ast.Name) and sub.left.id == "path":
-                            for comp in sub.comparators:
-                                if (
-                                    isinstance(comp, ast.Constant)
-                                    and isinstance(comp.value, str)
-                                    and comp.value.startswith("/api/")
-                                ):
-                                    discovered_exact.add((method, comp.value))
-                                elif isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
-                                    for elt in comp.elts:
-                                        if (
-                                            isinstance(elt, ast.Constant)
-                                            and isinstance(elt.value, str)
-                                            and elt.value.startswith("/api/")
-                                        ):
-                                            discovered_exact.add((method, elt.value))
-                    elif (
-                        isinstance(sub, ast.Call)
-                        and isinstance(sub.func, ast.Attribute)
-                        and sub.func.attr == "startswith"
-                        and isinstance(sub.func.value, ast.Name)
-                        and sub.func.value.id == "path"
-                        and sub.args
-                        and isinstance(sub.args[0], ast.Constant)
-                        and isinstance(sub.args[0].value, str)
-                        and sub.args[0].value.startswith("/api/")
-                        and sub.args[0].value != "/api/"
-                    ):
-                        discovered_prefixes.add((method, sub.args[0].value))
+
+        discovered_exact: set[tuple[str, str]] = set()
+        discovered_prefixes: set[tuple[str, str]] = set()
+        for spec in bridge_server.BRIDGE_ROUTER.list_routes():
+            if spec.method not in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                continue
+            if spec.exact and spec.pattern.startswith("/api/"):
+                discovered_exact.add((spec.method, spec.pattern))
+            elif not spec.exact:
+                for m in re.finditer(
+                    r'path\.startswith\("(/api/[^"]+)"\)', spec.pattern
+                ):
+                    pref = m.group(1)
+                    if pref != "/api/":
+                        discovered_prefixes.add((spec.method, pref))
 
         registry = bridge_server.BRIDGE_API_ROUTE_REGISTRY
         reg_exact = set(registry.exact_routes().keys())
         reg_prefixes = {(s.method, s.path) for s in registry.prefix_routes()}
 
-        # Every AST-discovered GET/POST route must be in the registry
+        # Every BRIDGE_ROUTER /api/ route must be in the registry (and vice versa)
         self.assertEqual(sorted(discovered_exact - reg_exact), [])
         self.assertEqual(sorted(discovered_prefixes - reg_prefixes), [])
 
@@ -182,11 +161,11 @@ class TestBridgeRouteRegistryAndUnifiedWorkspaceGate(unittest.TestCase):
         self.assertIn(("PATCH", "/api/sessions/"), reg_prefixes)
         self.assertIn(("DELETE", "/api/presets/"), reg_prefixes)
 
-        # Every registered handler method must exist on PAIBridgeHandler
-        for spec in registry.all_routes():
+        # Every registered route in BRIDGE_ROUTER must have a callable handler
+        for spec in bridge_server.BRIDGE_ROUTER.list_routes():
             self.assertTrue(
-                hasattr(bridge_server.PAIBridgeHandler, spec.handler),
-                f"Registered handler {spec.handler} missing on PAIBridgeHandler",
+                callable(spec.handler),
+                f"Registered handler for {spec.method} {spec.pattern} must be callable",
             )
 
         # Custom body limits bound declaratively

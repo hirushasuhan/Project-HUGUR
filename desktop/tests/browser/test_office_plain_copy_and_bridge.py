@@ -13,6 +13,8 @@ import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
@@ -249,7 +251,7 @@ class TestOfficePlainCopyAndBridge(unittest.TestCase):
         ):
             self.assertIn(f'<option value="{val}">', html_no_comments)
 
-        app_js = APP_JS.read_text(encoding="utf-8")
+        app_js = read_all_ui_modules_source()
         self.assertNotIn('"PARA memory category"', app_js)
         self.assertNotIn('"PARA memory topic"', app_js)
         self.assertNotIn('"PARA memory content"', app_js)

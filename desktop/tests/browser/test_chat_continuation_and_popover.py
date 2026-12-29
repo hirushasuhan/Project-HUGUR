@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import threading
 import time
@@ -18,9 +17,6 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[3]
 RESEARCH_DIR = REPO_ROOT / "research"
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-for p in (str(REPO_ROOT), str(RESEARCH_DIR)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402

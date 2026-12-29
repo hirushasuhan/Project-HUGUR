@@ -20,10 +20,10 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 TOOLS_DIR = REPO_ROOT / "tools"
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
 
-import ci_gate_runner  # noqa: E402
+import _bootstrap  # noqa: E402, F401
+
+from tools import ci_gate_runner  # noqa: E402
 
 
 def _make_result(
@@ -690,8 +690,6 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
     def test_playwright_helper_fail_closed_and_canonical_skip_reasons(self):
         import importlib
 
-        if str(REPO_ROOT) not in sys.path:
-            sys.path.insert(0, str(REPO_ROOT))
         playwright_test_helper = importlib.import_module("tools.playwright_test_helper")
 
         orig_import = __import__

@@ -21,7 +21,7 @@ ESLINT_DIR = REPO_ROOT / "tools" / "eslint"
 ESLINT_CONFIG = REPO_ROOT / "eslint.config.mjs"
 DESKTOP_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
-EXPECTED_FIRST_PARTY_UI_JS_COUNT = 14
+EXPECTED_FIRST_PARTY_UI_JS_COUNT = 48
 
 
 def _resolve_eslint_bin() -> Path:
@@ -346,10 +346,32 @@ class TestUIEslintGate(unittest.TestCase):
 
         script = r"""
 const fs = require("node:fs");
+const path = require("node:path");
 const vm = require("node:vm");
 const assert = require("node:assert/strict");
 
-const appSrc = fs.readFileSync("desktop/ui/app.js", "utf8");
+function readModularUiSources() {
+  const parts = [fs.readFileSync("desktop/ui/app.js", "utf8")];
+  const modulesRoot = path.join("desktop", "ui", "modules");
+  if (fs.existsSync(modulesRoot)) {
+    const files = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.isFile() && entry.name.endsWith(".js")) files.push(full);
+      }
+    };
+    walk(modulesRoot);
+    files.sort();
+    for (const f of files) {
+      parts.push(fs.readFileSync(f, "utf8"));
+    }
+  }
+  return parts.join("\n");
+}
+
+const appSrc = readModularUiSources();
 
 function extractFunction(src, fnHeader) {
   const start = src.indexOf(fnHeader);

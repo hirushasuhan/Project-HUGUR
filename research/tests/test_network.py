@@ -4,7 +4,10 @@ import socketserver
 import threading
 import unittest
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 from net_guard import UrlRejected, validate_url
 from network_pipeline import NetworkPipeline, _GuardedRedirect
 from outbound_policy import OutboundPolicy

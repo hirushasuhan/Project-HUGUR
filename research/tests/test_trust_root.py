@@ -22,15 +22,14 @@ from pathlib import Path
 from unittest import mock
 
 _TESTS_DIR = Path(__file__).resolve().parent
-if str(_TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(_TESTS_DIR))
 
-import _bootstrap  # noqa: E402, F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import ed25519_ref  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools import check_trust_root, package_release  # noqa: E402
 

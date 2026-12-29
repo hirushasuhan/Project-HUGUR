@@ -24,10 +24,17 @@ import base64
 import json
 import sqlite3
 import struct
-import sys
 import tempfile
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 import zlib
@@ -42,10 +49,6 @@ except ImportError:
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import ephemeral_policy  # noqa: E402
 from local_rag import LocalRAGStore  # noqa: E402
@@ -661,7 +664,7 @@ class TestBridgeServerEphemeralHttpEndToEnd(unittest.TestCase):
         self.assertEqual(_count_rag_documents(self.rag_db), 1)
 
     def test_frontend_app_js_wires_ephemeral_parse_file_and_close(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertIn("ephemeral: isEphemeralUpload", app_js)
         self.assertIn("/api/chat/sessions/ephemeral/close", app_js)
 

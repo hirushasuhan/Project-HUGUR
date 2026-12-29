@@ -25,20 +25,18 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 TOOLS_DIR = Path(__file__).resolve().parent
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
 
-from check_release_version import (  # noqa: E402
+from desktop.asset_manifest import (  # noqa: E402
+    DESKTOP_BACKEND_FILES,
+    DESKTOP_BACKEND_PACKAGES,
+)
+from packaging.build_portable_zip import create_deterministic_zip  # noqa: E402
+from tools.check_release_version import (  # noqa: E402
     SEMVER_REGEX,
     normalize_version,
     verify_release_versions,
 )
-
-from desktop.asset_manifest import DESKTOP_BACKEND_FILES  # noqa: E402
-from packaging.build_portable_zip import create_deterministic_zip  # noqa: E402
 from tools.release_manifest import (  # noqa: E402
     ARTIFACT_MANIFEST_REL,
     ReleaseArtifactManifest,
@@ -49,6 +47,8 @@ from tools.release_manifest import (  # noqa: E402
 from tools.release_manifest import (  # noqa: E402
     flatten_required_paths as _flatten_required_paths,
 )
+
+_PYCACHE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
 
 VALID_RELEASE_CHANNELS = frozenset({"stable", "beta"})
 REQUIRED_ARCHIVE_MEMBERS = (
@@ -106,8 +106,6 @@ def make_zip(source_dir: Path, zip_dest: Path) -> None:
 
 def verify_release_trust_root(repo_root: Path = REPO_ROOT) -> None:
     """Fail-closed trust-root integrity and Constitution SHA-256 parity check before packaging."""
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
     from tools.check_trust_root import verify_trust_root
 
     passed, report_lines = verify_trust_root(
@@ -185,6 +183,16 @@ def smoke_test_release(version: str, output_dir: Path) -> None:
             member_map = {
                 info.filename.replace("\\", "/"): info for info in zf.infolist()
             }
+            bytecode_members = [
+                name
+                for name in member_map
+                if "/__pycache__/" in f"/{name}" or name.endswith((".pyc", ".pyo"))
+            ]
+            if bytecode_members:
+                raise ValueError(
+                    f"Forbidden Python bytecode entries found in {zip_name}: "
+                    + ", ".join(sorted(bytecode_members))
+                )
             for required in REQUIRED_ARCHIVE_MEMBERS:
                 if required not in member_map:
                     raise ValueError(
@@ -325,11 +333,13 @@ def package_release(
     shutil.copy2(hugur_core_bin, core_dir / "hugur-core.exe")
     shutil.copy2(pai_core_bin, core_dir / "pai-core.exe")
 
-    # 3. Copy canonical UI directory
+    # 3. Copy canonical UI directory (including ui/modules/ and ui/styles/views/)
     ui_src = repo_root / "desktop" / "ui"
     if not ui_src.is_dir():
         raise FileNotFoundError(f"Canonical UI directory not found: {ui_src}")
-    shutil.copytree(ui_src, staging_dir / "ui", dirs_exist_ok=True)
+    shutil.copytree(
+        ui_src, staging_dir / "ui", dirs_exist_ok=True, ignore=_PYCACHE_IGNORE
+    )
     ui_version = ui_src / "VERSION"
     if ui_version.is_file():
         shutil.copy2(ui_version, staging_dir / "VERSION")
@@ -364,11 +374,23 @@ def package_release(
                 f"(run 'npm ci && npm run build' in desktop/rich_bundle)"
             )
 
-    # 5. Copy bridge_server.py, asset_manifest.py & root files
+    # 5. Copy bridge_server.py, bridge/ package, asset_manifest.py & root files
     for fname in DESKTOP_BACKEND_FILES:
         src_f = repo_root / "desktop" / fname
         if src_f.is_file():
             shutil.copy2(src_f, staging_dir / fname)
+    for pkg_name in DESKTOP_BACKEND_PACKAGES:
+        pkg_src = repo_root / "desktop" / pkg_name
+        if not pkg_src.is_dir():
+            raise FileNotFoundError(
+                f"Required desktop backend package directory missing: {pkg_src}"
+            )
+        shutil.copytree(
+            pkg_src,
+            staging_dir / pkg_name,
+            dirs_exist_ok=True,
+            ignore=_PYCACHE_IGNORE,
+        )
 
     bin_dir = staging_dir / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -385,8 +407,6 @@ def package_release(
     shutil.copy2(pai_core_bin, bin_dir / "pai-core.exe")
     shutil.copy2(hugur_core_bin, bin_dir / "hugur-core.exe")
 
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
     from packaging.build_launcher import build_launcher
 
     built_pai_exe = build_launcher(bin_dir / "pai.exe")
@@ -480,6 +500,16 @@ def package_release(
         raise RuntimeError(
             "Staged release contains forbidden fallback artifacts: "
             + ", ".join(present_forbidden)
+        )
+    bytecode_artifacts = [
+        p.relative_to(staging_dir).as_posix()
+        for p in staging_dir.rglob("*")
+        if p.name == "__pycache__" or p.suffix in {".pyc", ".pyo"}
+    ]
+    if bytecode_artifacts:
+        raise RuntimeError(
+            "Staged release contains forbidden Python bytecode artifacts: "
+            + ", ".join(sorted(bytecode_artifacts))
         )
 
     # 6. Create Zip Archives

@@ -18,21 +18,18 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from tools.playwright_test_helper import (  # noqa: E402
+from tools.playwright_test_helper import (
     start_playwright_chromium,
     stop_playwright_chromium,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
@@ -205,7 +202,9 @@ class TestDictationRecoveryNoticeA11yStatic(unittest.TestCase):
         self.assertIn('id="btn-refresh-audio-status"', snippet)
 
     def test_aria_disabled_notice_button_styles_present(self) -> None:
-        css = VIEWS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_views_css_source
+
+        css = read_all_views_css_source()
         self.assertIn('.composer-audio-notice-btn[aria-disabled="true"]', css)
 
 

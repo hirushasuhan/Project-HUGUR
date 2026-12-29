@@ -7,11 +7,18 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
-import sys
 import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.parse
 import urllib.request
 import zipfile
@@ -22,9 +29,6 @@ from unittest import mock
 _TESTS_DIR = Path(__file__).resolve().parent
 _RESEARCH_DIR = _TESTS_DIR.parent
 _REPO_ROOT = _RESEARCH_DIR.parent
-for _p in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 import ed25519_ref  # noqa: E402
 
@@ -583,7 +587,7 @@ class TestSecurityDrawerStaticInvariants(unittest.TestCase):
         index_html = (_REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
             encoding="utf-8"
         )
-        app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         self.assertNotIn("ADR-005 Ed25519 Verified", index_html)
         self.assertIn('id="security-verification-drawer"', index_html)

@@ -22,9 +22,6 @@ from unittest import mock
 _TESTS_DIR = Path(__file__).resolve().parent
 _RESEARCH_DIR = _TESTS_DIR.parent
 _ROOT_DIR = _RESEARCH_DIR.parent
-for _p in (str(_TESTS_DIR), str(_RESEARCH_DIR), str(_ROOT_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 from desktop import bridge_server, linux_portal, platform_ops  # noqa: E402
 from research import (  # noqa: E402
@@ -219,9 +216,16 @@ class TestLinuxPortalAndCapabilities(unittest.TestCase):
                 )
             )
 
-            # 7. service_manager._get_linux_systemctl_path delegates to linux_portal and rejects non-root/escaping bins
+            # 7. service_manager._get_linux_systemctl_path delegates to research.linux_binary_resolver
+            #    (re-exported by desktop.linux_portal) and rejects non-root/escaping bins
+            from research import linux_binary_resolver
+
+            self.assertIs(
+                linux_portal.resolve_trusted_linux_binary_candidates,
+                linux_binary_resolver.resolve_trusted_linux_binary_candidates,
+            )
             with mock.patch.object(
-                linux_portal,
+                linux_binary_resolver,
                 "resolve_trusted_linux_binary_candidates",
                 return_value=None,
             ) as mock_systemctl_res:

@@ -14,7 +14,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 import cloud_ai
 from net_guard import UrlRejected
 
@@ -476,11 +479,7 @@ class TestBridgeCloudDiscoveryEndpoints(unittest.TestCase):
     def test_bridge_discover_models_never_leaks_stored_key_to_loopback_capture_listener(
         self,
     ) -> None:
-        import sys
 
-        repo_root = str(Path(__file__).resolve().parents[2])
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         canary = "".join(["canary-", "openai-", "key-", "marker-0000"])
@@ -568,11 +567,7 @@ class TestBridgeCloudDiscoveryEndpoints(unittest.TestCase):
             capture_srv.server_close()
 
     def test_bridge_policy_and_handlers(self) -> None:
-        import sys
 
-        repo_root = str(Path(__file__).resolve().parents[2])
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         self.assertIn(

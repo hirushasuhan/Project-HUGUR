@@ -69,10 +69,7 @@ def create_shortcuts() -> bool:
         target_args = ""
     else:
         target_path = str(pythonw.resolve())
-        if (app_dir / "desktop" / "desktop_launcher.py").is_file():
-            target_args = "-m desktop.desktop_launcher"
-        else:
-            target_args = "-m research.desktop_launcher"
+        target_args = "-m desktop.desktop_launcher"
 
     # Also update Start Menu shortcut if present
     start_menu_root = (

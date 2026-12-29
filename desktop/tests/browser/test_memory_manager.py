@@ -6,7 +6,6 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -16,9 +15,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 RESEARCH_DIR = ROOT / "research"
-for _p in (str(ROOT), str(RESEARCH_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 from desktop import bridge_server  # noqa: E402
 from research.auto_memory import AutoMemoryManager  # noqa: E402

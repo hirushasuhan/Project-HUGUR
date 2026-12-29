@@ -23,11 +23,18 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -35,11 +42,7 @@ from pathlib import Path
 from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
 _RESEARCH_DIR = _REPO_ROOT / "research"
-if str(_RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(_RESEARCH_DIR))
 
 from desktop import bridge_server  # noqa: E402
 
@@ -554,7 +557,7 @@ class TemporaryChatBackendTests(unittest.TestCase):
         self.assertTrue((self.sessions_dir / f"{sid}.json").is_file())
 
     def test_reconcile_backend_chat_jobs_skips_ephemeral_jobs_in_app_js(self) -> None:
-        app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         m = re.search(
             r"async function reconcileBackendChatJobs\(\)\s*\{.*?\n\}",
             app_js,

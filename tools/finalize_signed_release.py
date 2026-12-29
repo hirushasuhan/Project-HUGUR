@@ -6,13 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import sys
 import zipfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from packaging.build_portable_zip import FIXED_ZIP_DATETIME  # noqa: E402
 from research.ed25519_ref import verify  # noqa: E402

@@ -19,10 +19,27 @@ import re
 import shutil
 import subprocess
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS = get_combined_ui_js_path()
 INDEX_HTML = REPO_ROOT / "desktop" / "ui" / "index.html"
 STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
 
@@ -487,7 +504,7 @@ class TestChatHistoryUIContracts(unittest.TestCase):
         )
 
     def test_app_js_guards_title_edited_escaping_and_blob_revoke(self):
-        src = APP_JS.read_text(encoding="utf-8")
+        src = read_desktop_ui_js()
         self.assertIn("session.titleEdited = true", src)
         self.assertIn("!session.titleEdited", src)
         self.assertIn("URL.revokeObjectURL", src)
@@ -495,7 +512,7 @@ class TestChatHistoryUIContracts(unittest.TestCase):
 
     def test_style_css_preserves_sidebar_width_and_focus_within_actions(self):
         styles_dir = STYLE_CSS.parent / "styles"
-        css_files = [STYLE_CSS] + sorted(styles_dir.glob("*.css"))
+        css_files = [STYLE_CSS] + sorted(styles_dir.rglob("*.css"))
         css = "\n".join(p.read_text(encoding="utf-8") for p in css_files)
         self.assertIn("width: 228px;", css)
         self.assertIn(".chat-history-item:focus-within .chat-history-row-buttons", css)

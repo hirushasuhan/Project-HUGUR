@@ -69,7 +69,7 @@ def _create_fake_repo(root: Path, version: str = "1.5.2") -> None:
     )
     _write_bytes(root / "desktop" / "bin" / "pai_ui_agent.exe", b"MZ-ui-agent")
 
-    # Desktop python scripts
+    # Desktop python scripts and modular bridge package
     for fname in (
         "attachment_vault.py",
         "bridge_server.py",
@@ -78,6 +78,16 @@ def _create_fake_repo(root: Path, version: str = "1.5.2") -> None:
         "launch_desktop.bat",
     ):
         _write_bytes(root / "desktop" / fname, f"# {fname}\n".encode())
+    for bfile in (
+        "__init__.py",
+        "router.py",
+        "handler.py",
+        "routes/__init__.py",
+    ):
+        _write_bytes(
+            root / "desktop" / "bridge" / bfile,
+            f"# bridge/{bfile}\n".encode(),
+        )
 
     # Canonical version metadata files
     _write_bytes(root / "VERSION", f"{version}\n".encode())
@@ -98,6 +108,18 @@ def _create_fake_repo(root: Path, version: str = "1.5.2") -> None:
         f'<html><body><strong id="update-status-title">HUGUR Studio is Up to Date (v{version})</strong></body></html>'.encode(),
     )
     _write_bytes(root / "desktop" / "ui" / "app.js", b"console.log('ok');")
+    _write_bytes(
+        root / "desktop" / "ui" / "modules" / "main.js",
+        b"export const LOADED_UI_MODULES = [];\n",
+    )
+    _write_bytes(
+        root / "desktop" / "ui" / "modules" / "compat" / "globals.js",
+        b"export function registerCompatGlobals() {}\n",
+    )
+    _write_bytes(
+        root / "desktop" / "ui" / "styles" / "views" / "chat.css",
+        b"@layer views { .chat-view { display: flex; } }\n",
+    )
     _write_bytes(root / "desktop" / "ui" / "style.css", b"body {}")
     _write_bytes(root / "desktop" / "ui" / "manifest.json", b'{"name":"HUGUR Studio"}')
     _write_bytes(root / "desktop" / "ui" / "VERSION", f"{version}\n".encode())
@@ -268,6 +290,44 @@ class TestPackageReleaseFailClosed(unittest.TestCase):
                     pkg_mod.package_release(
                         "1.5.2", "stable", out_dir, repo_root=fake_repo
                     )
+
+    def test_modular_bridge_and_ui_staged_without_pycache(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td) / "repo"
+            out_dir = Path(td) / "dist"
+            _create_fake_repo(fake_repo)
+            # Inject stray __pycache__ / .pyc files in source tree; packager must exclude them
+            _write_bytes(
+                fake_repo
+                / "desktop"
+                / "bridge"
+                / "__pycache__"
+                / "router.cpython-312.pyc",
+                b"bytecode",
+            )
+            _write_bytes(
+                fake_repo / "desktop" / "ui" / "modules" / "__pycache__" / "stale.pyc",
+                b"bytecode",
+            )
+            with patch(
+                "packaging.build_launcher.build_launcher",
+                side_effect=_fake_build_launcher,
+            ):
+                pkg_mod.package_release("1.5.2", "stable", out_dir, repo_root=fake_repo)
+
+            payload_zip = out_dir / "pai-payload-1.5.2-win-x64.zip"
+            with zipfile.ZipFile(payload_zip, "r") as zf:
+                names = {info.filename.replace("\\", "/") for info in zf.infolist()}
+            self.assertIn("bridge/__init__.py", names)
+            self.assertIn("bridge/router.py", names)
+            self.assertIn("bridge/handler.py", names)
+            self.assertIn("ui/modules/main.js", names)
+            self.assertIn("ui/modules/compat/globals.js", names)
+            self.assertIn("ui/styles/views/chat.css", names)
+            self.assertFalse(
+                any("__pycache__" in n or n.endswith((".pyc", ".pyo")) for n in names),
+                f"Unexpected bytecode entries in release archive: {sorted(names)}",
+            )
 
     def test_complete_package_succeeds_and_passes_verifier(self):
         with tempfile.TemporaryDirectory() as td:

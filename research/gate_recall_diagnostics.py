@@ -12,14 +12,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import sys
 from typing import Any
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
-if _DIR not in sys.path:
-    sys.path.insert(0, _DIR)
 
-from verify_loop import FrozenTestSuite, VerifyLoop  # noqa: E402
+if __package__:
+    from .verify_loop import FrozenTestSuite, VerifyLoop
+else:
+    from verify_loop import FrozenTestSuite, VerifyLoop  # type: ignore[no-redef]
 
 
 def load_jsonl(path: str) -> list[dict[str, Any]]:

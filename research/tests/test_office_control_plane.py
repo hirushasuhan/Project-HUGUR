@@ -5,20 +5,23 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 from desktop import bridge_server  # noqa: E402
 from research import multi_agent, office_control_plane  # noqa: E402
@@ -613,7 +616,7 @@ class TestCatalogRoleHiringAndUiContracts(unittest.TestCase):
 
     def test_ui_contains_catalog_picker_and_roster_sync_hooks(self):
         html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
-        js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
         for dom_id in (
             'id="hire-catalog-search"',
             'id="hire-catalog-division"',

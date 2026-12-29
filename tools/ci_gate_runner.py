@@ -82,6 +82,7 @@ TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
     "ui-stylelint": ("test_ui_stylelint_gate.py",),
     "ui-eslint": ("test_ui_eslint_gate.py",),
     "python-lint": (
+        "test_check_import_boundaries.py",
         "test_check_subprocess_win32.py",
         "test_mypy_ratchet.py",
         "test_ruff_typing_gate.py",

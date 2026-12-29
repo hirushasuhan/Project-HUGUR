@@ -14,11 +14,12 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
-const APP_JS_SRC = fs.readFileSync(APP_JS_PATH, "utf8").replace(/\r\n/g, "\n");
+const APP_JS_SRC = readAllUiModulesSource().replace(/\r\n/g, "\n");
 
 function extractBalancedBlock(source, marker, openChar = "{", closeChar = "}") {
   const start = source.indexOf(marker);

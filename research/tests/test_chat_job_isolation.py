@@ -17,11 +17,18 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
@@ -35,10 +42,6 @@ except ImportError:
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import (  # noqa: E402
@@ -816,7 +819,7 @@ class TestLiveBridgeChatJobEndpoints(unittest.TestCase):
 
 class TestFrontendIsolationContract(unittest.TestCase):
     def test_app_js_has_no_global_generation_flags_and_supports_reattach(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         self.assertNotIn("let isGeneratingResponse", app_js)
         self.assertNotIn("let currentChatAbortController", app_js)
         self.assertNotIn("let currentGeneratingBotId", app_js)

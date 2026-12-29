@@ -15,9 +15,9 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 
@@ -392,7 +392,7 @@ class TestLocalAudioVoice(unittest.TestCase):
         index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
             encoding="utf-8"
         )
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_all_ui_modules_source()
 
         for expected_id in (
             'id="btn-dictate"',
@@ -803,7 +803,9 @@ class TestLocalAudioVoice(unittest.TestCase):
     def test_read_aloud_requests_baseline_speed_and_controls_playback_in_browser(
         self,
     ) -> None:
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_ui_modules_source
+
+        app_js = read_all_ui_modules_source()
         fn_start = app_js.index("async function toggleReadAloudForMessage(")
         fn_end = app_js.index("function maybeAutoReadAssistantMessage(", fn_start)
         fn_body = app_js[fn_start:fn_end]

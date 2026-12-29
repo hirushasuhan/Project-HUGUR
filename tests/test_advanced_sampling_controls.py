@@ -14,17 +14,14 @@ from __future__ import annotations
 
 import io
 import json
-import sys
 import unittest
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(REPO_ROOT / "research") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "research"))
 
 from desktop import bridge_server  # noqa: E402
 from research import local_sidecars  # noqa: E402
@@ -412,7 +409,7 @@ class TestOllamaAndFailoverAdvancedSamplingForwarding(unittest.TestCase):
 class TestFrontendAdvancedSamplingContract(unittest.TestCase):
     def test_index_html_and_app_js_expose_advanced_sampling_controls(self) -> None:
         html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
-        js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        js = read_all_ui_modules_source()
 
         for dom_id in (
             'id="chat-param-advanced-section"',

@@ -6,16 +6,30 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import (  # noqa: E402
@@ -211,7 +225,7 @@ class TestPreflightAndReadiness(unittest.TestCase):
         self.assertNotIn("ensure_ollama_server", called_names)
 
     def test_frontend_domcontentloaded_single_parallel_wave_and_guards(self):
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         dom_match = re.search(
             r'document\.addEventListener\("DOMContentLoaded",\s*async\s*\(\)\s*=>\s*\{(.*?)\n\}\);',
@@ -327,7 +341,7 @@ class TestPreflightAndReadiness(unittest.TestCase):
         index_html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(
             encoding="utf-8"
         )
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         self.assertEqual(index_html.count('class="starter-prompt-card"'), 4)
         self.assertIn('id="zero-key-setup-banner"', index_html)
@@ -347,7 +361,7 @@ class TestPreflightAndReadiness(unittest.TestCase):
         if not node_bin:
             self.skipTest("node is not installed in this environment")
 
-        app_js_path = REPO_ROOT / "desktop" / "ui" / "app.js"
+        app_js_path = get_combined_ui_js_path()
         harness = r"""
 const fs = require('fs');
 const vm = require('vm');

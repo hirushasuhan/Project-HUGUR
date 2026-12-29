@@ -25,6 +25,18 @@ DEFAULT_MAIN_RS = REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs"
 DEFAULT_APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
 DEFAULT_SPLASH_JS = REPO_ROOT / "desktop" / "ui" / "splash.js"
 
+
+def _default_js_paths(
+    app_js: Path = DEFAULT_APP_JS,
+    splash_js: Path = DEFAULT_SPLASH_JS,
+) -> tuple[Path, ...]:
+    paths: list[Path] = [app_js, splash_js]
+    modules_dir = app_js.parent / "modules"
+    if modules_dir.is_dir():
+        paths.extend(sorted(modules_dir.rglob("*.js")))
+    return tuple(paths)
+
+
 # Tauri-injected command parameters that are supplied by the runtime rather than
 # serialized over the JS -> Rust IPC wire.
 TAURI_INJECTED_TYPE_MARKERS: tuple[str, ...] = (
@@ -453,7 +465,7 @@ def extract_js_listeners(js_source: str, file_name: str) -> list[JsEventListener
 
 def validate_tauri_ipc(
     main_rs_path: Path = DEFAULT_MAIN_RS,
-    js_paths: tuple[Path, ...] = (DEFAULT_APP_JS, DEFAULT_SPLASH_JS),
+    js_paths: tuple[Path, ...] | None = None,
     allowed_unused_commands: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, int]]:
     """Validate Rust <-> JS Tauri IPC command and event contracts.
@@ -461,6 +473,8 @@ def validate_tauri_ipc(
     Returns (errors, summary_stats).
     """
     errors: list[str] = []
+    if js_paths is None:
+        js_paths = _default_js_paths()
     unused_allowlist = (
         ALLOWED_UNUSED_COMMANDS
         if allowed_unused_commands is None
@@ -617,7 +631,7 @@ def main(argv: list[str] | None = None) -> int:
 
     errors, stats = validate_tauri_ipc(
         main_rs_path=args.main_rs,
-        js_paths=(args.app_js, args.splash_js),
+        js_paths=_default_js_paths(args.app_js, args.splash_js),
     )
 
     if errors:

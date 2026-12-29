@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import threading
 import unittest
 from html.parser import HTMLParser
@@ -37,8 +36,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 AXE_JS = REPO_ROOT / "tools" / "axe" / "node_modules" / "axe-core" / "axe.min.js"
 
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     is_browser_tests_required,
@@ -63,8 +60,10 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        from tests._ui_modules import read_all_ui_modules_source
+
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        cls.app_js = read_all_ui_modules_source()
         cls.helper_js = (UI_DIR / "keyboard_menu_helper.js").read_text(encoding="utf-8")
         cls.parsed = _ElementIdParser()
         cls.parsed.feed(cls.index_html)

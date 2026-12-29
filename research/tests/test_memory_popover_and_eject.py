@@ -4,9 +4,16 @@ from __future__ import annotations
 
 import http.client
 import json
-import sys
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,9 +21,6 @@ from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-for p in (str(RESEARCH_DIR), str(REPO_ROOT)):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 import local_sidecars  # noqa: E402
 import memory_optimizer  # noqa: E402
@@ -608,7 +612,7 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
     def test_ui_handles_zero_eviction_neutral_toast_and_preload_error_state(
         self,
     ) -> None:
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         css_text = (
             REPO_ROOT / "desktop" / "ui" / "styles" / "components.css"
         ).read_text(encoding="utf-8")

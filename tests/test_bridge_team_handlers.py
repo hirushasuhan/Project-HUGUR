@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 import builtins
 import json
 import os
@@ -22,8 +21,6 @@ from typing import Any
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 import desktop.workspace_guard as workspace_guard  # noqa: E402
@@ -1074,55 +1071,23 @@ class TestBridgeWorkspaceBoundaryEnforcement(unittest.TestCase):
                 self.assertTrue(d_ok2.get("success"))
 
     def test_every_bridge_api_route_has_explicit_workspace_policy(self) -> None:
-        src_path = REPO_ROOT / "desktop" / "bridge_server.py"
-        tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+        import re
 
         discovered_exact: set[tuple[str, str]] = set()
         discovered_prefixes: set[tuple[str, str]] = set()
 
-        for node in tree.body:
-            if not (isinstance(node, ast.ClassDef) and node.name == "PAIBridgeHandler"):
+        for spec in bridge_server.BRIDGE_ROUTER.list_routes():
+            if spec.method not in ("GET", "POST"):
                 continue
-            for item in node.body:
-                if not isinstance(item, ast.FunctionDef):
-                    continue
-                if item.name in ("do_GET", "_dispatch_registered_get_route"):
-                    method = "GET"
-                elif item.name in ("do_POST", "_dispatch_registered_post_route"):
-                    method = "POST"
-                else:
-                    continue
-                for sub in ast.walk(item):
-                    if isinstance(sub, ast.Compare):
-                        if isinstance(sub.left, ast.Name) and sub.left.id == "path":
-                            for comp in sub.comparators:
-                                if (
-                                    isinstance(comp, ast.Constant)
-                                    and isinstance(comp.value, str)
-                                    and comp.value.startswith("/api/")
-                                ):
-                                    discovered_exact.add((method, comp.value))
-                                elif isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
-                                    for elt in comp.elts:
-                                        if (
-                                            isinstance(elt, ast.Constant)
-                                            and isinstance(elt.value, str)
-                                            and elt.value.startswith("/api/")
-                                        ):
-                                            discovered_exact.add((method, elt.value))
-                    elif (
-                        isinstance(sub, ast.Call)
-                        and isinstance(sub.func, ast.Attribute)
-                        and sub.func.attr == "startswith"
-                        and isinstance(sub.func.value, ast.Name)
-                        and sub.func.value.id == "path"
-                        and sub.args
-                        and isinstance(sub.args[0], ast.Constant)
-                        and isinstance(sub.args[0].value, str)
-                        and sub.args[0].value.startswith("/api/")
-                        and sub.args[0].value != "/api/"
-                    ):
-                        discovered_prefixes.add((method, sub.args[0].value))
+            if spec.exact and spec.pattern.startswith("/api/"):
+                discovered_exact.add((spec.method, spec.pattern))
+            elif not spec.exact:
+                for m in re.finditer(
+                    r'path\.startswith\("(/api/[^"]+)"\)', spec.pattern
+                ):
+                    pref = m.group(1)
+                    if pref != "/api/":
+                        discovered_prefixes.add((spec.method, pref))
 
         # Include exact and prefix routes registered for PUT/PATCH/DELETE in BRIDGE_API_ROUTE_REGISTRY
         registry = bridge_server.BRIDGE_API_ROUTE_REGISTRY

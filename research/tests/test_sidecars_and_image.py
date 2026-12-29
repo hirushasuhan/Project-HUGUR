@@ -10,8 +10,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 import cloud_ai
 import local_sidecars
 import multi_agent
@@ -373,9 +371,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         import threading
         import zipfile as _zf
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         with (
@@ -714,9 +709,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         import json
         import urllib.error
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         # 1. With 6141 MB VRAM and low free RAM, offload layers stay high (>= 16), never hardcoded 4
@@ -971,9 +963,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         import json
         import threading
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         # 1. Both cloudflare-flux-schnell and hf-flux-schnell fall back cleanly to Free Keyless Pollinations FLUX
@@ -1109,9 +1098,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         import json
         import urllib.error
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         # 1. AI Horde anonymous cluster fallback triggers when Pollinations returns HTTP 402 cooldown
@@ -1202,9 +1188,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
     ) -> None:
         import json
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         with (
@@ -1974,9 +1957,6 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
     def test_load_recommended_catalog_hoists_hardware_probe_once_or_zero(self) -> None:
         import json
 
-        repo_root = str(Path(__file__).resolve().parent.parent.parent)
-        if repo_root not in sys.path:
-            sys.path.insert(0, repo_root)
         from desktop import bridge_server
 
         ls_mod = bridge_server._local_sidecars_mod

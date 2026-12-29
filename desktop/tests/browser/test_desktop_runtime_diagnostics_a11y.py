@@ -38,6 +38,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
@@ -255,8 +257,11 @@ class TestRuntimeDiagnosticsAccessibilityStatic(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.html_text = INDEX_HTML.read_text(encoding="utf-8")
-        cls.views_css = VIEWS_CSS.read_text(encoding="utf-8")
-        cls.app_js = APP_JS.read_text(encoding="utf-8")
+        cls.views_css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((UI_DIR / "styles" / "views").glob("*.css"))
+        )
+        cls.app_js = read_all_ui_modules_source()
         cls.inspector = _RuntimeDiagHtmlInspector()
         cls.inspector.feed(cls.html_text)
 

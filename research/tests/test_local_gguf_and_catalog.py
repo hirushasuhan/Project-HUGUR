@@ -6,7 +6,6 @@ import io
 import json
 import os
 import struct
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -15,11 +14,8 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
-for _p in (str(RESEARCH_DIR), str(DESKTOP_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
-import bridge_server  # noqa: E402
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 local_sidecars = bridge_server._local_sidecars_mod
 

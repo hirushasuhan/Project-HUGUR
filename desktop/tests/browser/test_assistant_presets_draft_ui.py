@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+import desktop.bridge_server as bridge_server
 
-import desktop.bridge_server as bridge_server  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 try:
     from playwright.sync_api import sync_playwright

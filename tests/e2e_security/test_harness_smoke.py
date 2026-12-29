@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 import tempfile
 import unittest
 import zipfile
@@ -62,7 +61,7 @@ class TestIsolatedPaiHomeSmoke(unittest.TestCase):
 
     def test_isolated_home_resets_quota_ledger_singleton(self) -> None:
         ensure_research_on_path()
-        import quota_engine
+        from research import quota_engine
 
         quota_engine.QuotaLedger._instance = object()
         try:
@@ -149,7 +148,7 @@ class TestSecretsAndComplianceSmoke(unittest.TestCase):
         self,
     ) -> None:
         ensure_research_on_path()
-        import ingest
+        from research import ingest
 
         for kind in ("gemini", "openai", "github", "aws", "slack", "pem"):
             tok = make_dummy_token(kind)
@@ -160,10 +159,7 @@ class TestSecretsAndComplianceSmoke(unittest.TestCase):
 
         self.assertEqual(dynamic_secret("pre_", "suf"), "pre_suf")
 
-        tools_dir = str(REPO_ROOT / "tools")
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
-        import check_secrets
+        from tools import check_secrets
 
         for p in (REPO_ROOT / "tests" / "e2e_security").glob("*.py"):
             content = p.read_text(encoding="utf-8")
@@ -192,7 +188,7 @@ class TestSecretsAndComplianceSmoke(unittest.TestCase):
 class TestUpdaterAndArchiveFixturesSmoke(unittest.TestCase):
     def test_signed_update_bundle_positive_and_negative_variants(self) -> None:
         ensure_research_on_path()
-        from updater import Updater, UpdateRejected
+        from research.updater import Updater, UpdateRejected
 
         with tempfile.TemporaryDirectory(prefix="pai_bundle_smoke_") as tmp:
             base = Path(tmp)

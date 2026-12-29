@@ -7,7 +7,6 @@ Unit and Negative-Control Tests for PAI Deep Reasoning Architecture:
 
 import io
 import json
-import sys
 import tempfile
 import threading
 import unittest
@@ -15,8 +14,6 @@ from pathlib import Path
 from unittest import mock
 
 RESEARCH_DIR = Path(__file__).resolve().parents[1]
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 from crash_reasoning_mcp import (  # noqa: E402
     CRASH_SERVER_INFO,

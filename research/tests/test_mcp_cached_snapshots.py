@@ -6,10 +6,17 @@ import http.client
 import json
 import shutil
 import subprocess
-import sys
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -17,8 +24,6 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import mcp_client  # noqa: E402
 
@@ -300,10 +305,6 @@ class TestMCPCachedSnapshotsAndParallelRefresh(unittest.TestCase):
 
 class TestBridgeMCPCacheAndRefreshRoutes(unittest.TestCase):
     def test_bridge_prompts_and_resources_default_cached_and_refresh_flag(self) -> None:
-        if str(REPO_ROOT) not in sys.path:
-            sys.path.insert(0, str(REPO_ROOT))
-        if str(DESKTOP_DIR) not in sys.path:
-            sys.path.insert(0, str(DESKTOP_DIR))
 
         import desktop.bridge_server as bs
 
@@ -378,7 +379,7 @@ class TestBridgeMCPCacheAndRefreshRoutes(unittest.TestCase):
 
 class TestAppJsPromptSyncCoalescing(unittest.TestCase):
     def test_no_duplicate_adjacent_sync_calls_and_in_flight_coalescing(self) -> None:
-        app_js = (DESKTOP_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # Duplicate adjacent calls after loadSkills() must not exist
         self.assertNotIn(

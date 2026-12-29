@@ -32,8 +32,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 BRIDGE_SCRIPT = REPO_ROOT / "desktop" / "bridge_server.py"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     start_playwright_chromium,
@@ -54,6 +52,11 @@ def _start_ephemeral_bridge(temp_home: str, token: str) -> tuple[subprocess.Pope
     env["PAI_BRIDGE_TOKEN"] = token
     env["PAI_DISABLE_WINREG"] = "1"
     env["PAI_INTERNET_ENABLED"] = "0"
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{env['PYTHONPATH']}"
+        if env.get("PYTHONPATH")
+        else str(REPO_ROOT)
+    )
 
     proc = subprocess.Popen(
         [sys.executable, "-u", str(BRIDGE_SCRIPT), "--port", "0"],
@@ -194,7 +197,22 @@ class TestModularCSSBrowserRegression(unittest.TestCase):
                 "styles/reset.css",
                 "styles/layout.css",
                 "styles/components.css",
-                "styles/views.css",
+                "styles/views/chat.css",
+                "styles/views/projects.css",
+                "styles/views/models.css",
+                "styles/views/providers.css",
+                "styles/views/cowork.css",
+                "styles/views/tools.css",
+                "styles/views/office.css",
+                "styles/views/diagnostics_shell.css",
+                "styles/views/responsive.css",
+                "styles/views/drawers.css",
+                "styles/views/model_hub.css",
+                "styles/views/developer.css",
+                "styles/views/security_diagnostics.css",
+                "styles/views/onboarding.css",
+                "styles/views/cowork_composer.css",
+                "styles/views/prompts_presets.css",
                 "openui_theme.css",
             ]
             actual_links = page.evaluate(

@@ -45,7 +45,6 @@ from urllib.parse import urlsplit
 
 _log = logging.getLogger(__name__)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     from credential_store import (
         CredentialStoreError,
@@ -75,7 +74,7 @@ try:
     )
     from quota_engine import QuotaLedger
 except ImportError:
-    from research.credential_store import (
+    from research.credential_store import (  # type: ignore[no-redef]
         CredentialStoreError,
         harden_secret_file,
         is_dpapi_protected,
@@ -83,7 +82,13 @@ except ImportError:
         unprotect_secret,
         write_secret_file,
     )
-    from research.net_guard import (
+    from research.net_guard import (  # type: ignore[no-redef]
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+    )
+    from research.net_guard import (  # type: ignore[no-redef]
+        NoRedirect as _NoRedirect,  # noqa: F401
+    )
+    from research.net_guard import (  # type: ignore[no-redef]
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -92,10 +97,10 @@ except ImportError:
         is_loopback_url,
         validate_url,
     )
-    from research.net_guard import (
+    from research.net_guard import (  # type: ignore[no-redef]
         read_bounded as _read_bounded,
     )
-    from research.quota_engine import QuotaLedger
+    from research.quota_engine import QuotaLedger  # type: ignore[no-redef]
 
 try:
     from internet_service import is_internet_enabled

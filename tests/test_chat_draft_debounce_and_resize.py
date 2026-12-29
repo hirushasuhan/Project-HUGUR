@@ -30,7 +30,7 @@ NODE_HARNESS = r"""
 const fs = require("fs");
 const vm = require("vm");
 
-const appSrc = fs.readFileSync(process.env.APP_JS, "utf8");
+const appSrc = require(path.join(path.dirname(process.env.APP_JS), "..", "..", "tools", "_ui_module_loader.cjs")).readAllUiModulesSource();
 
 function extractFunction(src, name) {
   const re = new RegExp(`^(?:async\\s+)?function ${name}\\(`, "m");

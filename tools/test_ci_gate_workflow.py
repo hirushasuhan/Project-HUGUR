@@ -2089,12 +2089,12 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "research/conformance/ingest_vectors.json",
             "research/conformance/verify_loop_vectors.json",
             "research/conformance/ed25519_vectors.json",
-            # All 12 direct research/*.py imports from desktop/**/*.py
+            # Direct research/*.py imports from desktop/**/*.py
             "research/antigravity_driver.py",
-            "research/apply_pending_update.py",
             "research/ast_guard.py",
             "research/cloud_ai.py",
             "research/ingest.py",
+            "research/linux_binary_resolver.py",
             "research/multi_agent.py",
             "research/net_guard.py",
             "research/pai_setup.py",

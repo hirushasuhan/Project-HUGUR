@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Unit tests and negative controls for tools/check_import_boundaries.py and package boundaries."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools import check_import_boundaries  # noqa: E402
+
+
+class TestImportBoundariesVerifier(unittest.TestCase):
+    """Positive and negative controls for the stdlib AST import boundary checker."""
+
+    def _make_repo(self, files: dict[str, str]) -> tempfile.TemporaryDirectory[str]:
+        td = tempfile.TemporaryDirectory(prefix="hugur-import-boundary-test-")
+        root = Path(td.name)
+        for rel, content in files.items():
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return td
+
+    def test_live_repository_passes_import_boundary_audit(self) -> None:
+        passed, violations, scanned = (
+            check_import_boundaries.check_repo_import_boundaries(REPO_ROOT)
+        )
+        self.assertGreater(scanned, 100)
+        self.assertTrue(
+            passed,
+            "Live repository has import boundary violations:\n"
+            + "\n".join(v.format() for v in violations),
+        )
+        self.assertEqual(violations, [])
+
+    def test_negative_control_rejects_research_from_desktop_import(self) -> None:
+        with self._make_repo(
+            {
+                "research/bad_layer.py": (
+                    "from desktop import linux_portal\n"
+                    "def fn():\n"
+                    "    return linux_portal\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            self.assertEqual(len(violations), 1)
+            self.assertEqual(violations[0].rel_path, "research/bad_layer.py")
+            self.assertEqual(violations[0].lineno, 1)
+            self.assertEqual(violations[0].rule, "NO_RESEARCH_TO_DESKTOP_IMPORT")
+            self.assertEqual(check_import_boundaries.main(["--repo-root", tmp]), 1)
+
+    def test_negative_control_rejects_research_import_desktop_submodule(self) -> None:
+        with self._make_repo(
+            {
+                "research/bad_import.py": (
+                    "def launch():\n"
+                    "    import desktop.desktop_launcher\n"
+                    "    return desktop.desktop_launcher\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            self.assertEqual(len(violations), 1)
+            self.assertEqual(violations[0].rel_path, "research/bad_import.py")
+            self.assertEqual(violations[0].lineno, 2)
+            self.assertEqual(violations[0].rule, "NO_RESEARCH_TO_DESKTOP_IMPORT")
+
+    def test_negative_control_rejects_sys_path_insert_and_append(self) -> None:
+        with self._make_repo(
+            {
+                "research/bad_insert.py": (
+                    "import sys\nsys.path.insert(0, '/tmp/evil')\n"
+                ),
+                "desktop/bad_append.py": ("import sys\nsys.path.append('/tmp/evil')\n"),
+                "tests/test_bad_syspath.py": ("import sys\nsys.path.insert(0, '.')\n"),
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            self.assertEqual(len(violations), 3)
+            by_file = {v.rel_path: v for v in violations}
+            self.assertEqual(
+                by_file["research/bad_insert.py"].rule, "NO_SYS_PATH_MUTATION"
+            )
+            self.assertEqual(by_file["research/bad_insert.py"].lineno, 2)
+            self.assertEqual(
+                by_file["desktop/bad_append.py"].rule, "NO_SYS_PATH_MUTATION"
+            )
+            self.assertEqual(by_file["desktop/bad_append.py"].lineno, 2)
+            self.assertEqual(
+                by_file["tests/test_bad_syspath.py"].rule, "NO_SYS_PATH_MUTATION"
+            )
+
+    def test_allows_research_tests_importing_desktop_without_syspath(self) -> None:
+        with self._make_repo(
+            {
+                "research/tests/test_ok.py": (
+                    "from desktop import bridge_server\n"
+                    "assert bridge_server is not None\n"
+                ),
+                "research/ok_mod.py": (
+                    "from research import config\nassert config is not None\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertTrue(passed)
+            self.assertEqual(violations, [])
+            self.assertEqual(check_import_boundaries.main(["--repo-root", tmp]), 0)
+
+    def test_desktop_hook_registration_and_linux_portal_reexport(self) -> None:
+        from desktop import linux_portal
+        from research import desktop_hook, linux_binary_resolver
+
+        # desktop.linux_portal must preserve public symbol exports from research
+        self.assertIs(
+            linux_portal.resolve_trusted_linux_binary_candidates,
+            linux_binary_resolver.resolve_trusted_linux_binary_candidates,
+        )
+        self.assertIs(
+            linux_portal._is_within_roots,
+            linux_binary_resolver._is_within_roots,
+        )
+
+        # desktop_hook supports injectable callback without importing desktop
+        called: list[bool] = []
+
+        def fake_launcher(wait_for_exit: bool) -> tuple[bool, str]:
+            called.append(wait_for_exit)
+            return True, "hook-ok"
+
+        prev = desktop_hook.get_desktop_launcher_hook()
+        try:
+            desktop_hook.register_desktop_launcher_hook(fake_launcher)
+            ok, msg = desktop_hook.launch_desktop_app_via_boundary(wait_for_exit=True)
+            self.assertTrue(ok)
+            self.assertEqual(msg, "hook-ok")
+            self.assertEqual(called, [True])
+        finally:
+            desktop_hook.register_desktop_launcher_hook(prev)
+
+
+if __name__ == "__main__":
+    unittest.main()

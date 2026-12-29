@@ -22,21 +22,19 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 import threading
 import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from tools.playwright_test_helper import (  # noqa: E402
+from tests._ui_modules import read_all_ui_modules_source
+from tools.playwright_test_helper import (
     start_playwright_chromium,
     stop_playwright_chromium,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 APP_JS = UI_DIR / "app.js"
@@ -123,10 +121,13 @@ class TestCompareCardsA11yStatic(unittest.TestCase):
         self.assertIn("flex-wrap: wrap;", media_block)
 
     def test_a11y_scroll_region_focus_style_and_js_attributes_exist(self) -> None:
-        views_css = VIEWS_CSS.read_text(encoding="utf-8")
+        views_css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((UI_DIR / "styles" / "views").glob("*.css"))
+        )
         self.assertIn(".a11y-scroll-region:focus-visible", views_css)
 
-        js = APP_JS.read_text(encoding="utf-8")
+        js = read_all_ui_modules_source()
         self.assertIn("compare-columns-scroll a11y-scroll-region", js)
         self.assertIn('scrollWrap.setAttribute("role", "region")', js)
         self.assertIn(

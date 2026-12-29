@@ -48,7 +48,33 @@ const { performance } = require("node:perf_hooks");
 
 const REPO = process.env.REPO_ROOT;
 const UI_DIR = path.join(REPO, "desktop", "ui");
-const APP_SRC = fs.readFileSync(path.join(UI_DIR, "app.js"), "utf8");
+const MODULES_DIR = path.join(UI_DIR, "modules");
+function readAllUiModulesSource() {
+  const files = [];
+  function walk(dir) {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith(".js")) {
+        const rel = path.relative(MODULES_DIR, full).replace(/\\/g, "/");
+        if (rel !== "main.js" && rel !== "compat/globals.js") {
+          files.push(full);
+        }
+      }
+    }
+  }
+  walk(MODULES_DIR);
+  return files
+    .sort()
+    .map((file) =>
+      fs
+        .readFileSync(file, "utf8")
+        .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, "")
+    )
+    .join("\n");
+}
+const APP_SRC = readAllUiModulesSource();
 const CORE_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_core.js"), "utf8");
 const WORKER_SRC = fs.readFileSync(path.join(UI_DIR, "markdown_worker.js"), "utf8");
 const RICH_SRC = fs.readFileSync(path.join(UI_DIR, "rich_render.js"), "utf8");

@@ -5,19 +5,36 @@ import os
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 import urllib.request
 from pathlib import Path
 from unittest import mock
 
-import _bootstrap  # noqa: F401
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    from research.tests import _bootstrap  # noqa: E402, F401
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DESKTOP_DIR = REPO_ROOT / "desktop"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from desktop import bridge_server as bs  # noqa: E402
 from research import cloud_ai, net_guard  # noqa: E402
@@ -142,7 +159,7 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         self.assertNotIn(fake_secret, str(data))
 
     def test_ui_startup_defers_catalogs_and_includes_inline_banner(self):
-        app_js = (DESKTOP_DIR / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         index_html = (DESKTOP_DIR / "ui" / "index.html").read_text(encoding="utf-8")
 
         dom_start = app_js.index('document.addEventListener("DOMContentLoaded"')
@@ -302,7 +319,7 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         if not node_bin:
             self.skipTest("node is not installed in this environment")
 
-        app_js_path = DESKTOP_DIR / "ui" / "app.js"
+        app_js_path = get_combined_ui_js_path()
         harness = r"""
 const fs = require('fs');
 const vm = require('vm');

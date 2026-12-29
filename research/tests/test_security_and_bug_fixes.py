@@ -25,11 +25,6 @@ except ImportError:
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
-
 
 def _ast_bare_except_pass_sites(file_path: Path) -> list[tuple[int, str]]:
     """Return (lineno, type_name) for `except Exception: pass` or bare `except: pass` blocks."""
@@ -537,7 +532,9 @@ class TestBug8BridgeServerImportConsolidation(unittest.TestCase):
             "Found duplicated top-level try/except research import blocks",
         )
         self.assertEqual(bare_fallback_blocks, 0)
-        self.assertIn("def _import_research_module", src)
+        lazy_path = self.BRIDGE_PATH.parent / "bridge" / "lazy.py"
+        lazy_src = lazy_path.read_text(encoding="utf-8") if lazy_path.is_file() else src
+        self.assertIn("def _import_research_module", lazy_src)
 
     def test_preservation_imports_resolve_in_both_modes(self) -> None:
         expected_attrs = (

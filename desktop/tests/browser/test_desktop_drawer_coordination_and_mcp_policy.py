@@ -32,6 +32,8 @@ import unittest
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
@@ -734,8 +736,11 @@ class TestDrawerCoordinationAndMcpPolicy(unittest.TestCase):
         self,
     ) -> None:
         html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        css = (UI_DIR / "styles" / "views.css").read_text(encoding="utf-8")
-        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((UI_DIR / "styles" / "views").glob("*.css"))
+        )
+        js = read_all_ui_modules_source()
 
         self.assertRegex(
             html,

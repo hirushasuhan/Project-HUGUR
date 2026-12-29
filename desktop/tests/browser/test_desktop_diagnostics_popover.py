@@ -29,6 +29,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
@@ -258,7 +260,7 @@ class TestDiagnosticsAndPopoverStatic(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.html = INDEX_HTML.read_text(encoding="utf-8")
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = read_all_ui_modules_source()
 
     def test_single_helper_definitions_and_no_dead_listeners(self) -> None:
         summary_defs = re.findall(

@@ -410,7 +410,13 @@ class TestBuildPayloadP1(unittest.TestCase):
             "--expected-research-tree",
             RC1_RESEARCH_TREE,
         ]
-        proc = subprocess.run(cmd_clean, capture_output=True, text=True)
+        cli_env = os.environ.copy()
+        cli_env["PYTHONPATH"] = (
+            f"{self.repo_root}{os.pathsep}{cli_env['PYTHONPATH']}"
+            if cli_env.get("PYTHONPATH")
+            else str(self.repo_root)
+        )
+        proc = subprocess.run(cmd_clean, capture_output=True, text=True, env=cli_env)
         self.assertEqual(proc.returncode, 0, f"CLI build failed: {proc.stderr}")
         self.assertIn("Payload successfully built", proc.stdout)
         self.assertTrue((out_clean / "manifest.json").is_file())
@@ -427,7 +433,9 @@ class TestBuildPayloadP1(unittest.TestCase):
             "--expected-core-tree",
             "0000000000000000000000000000000000000000",
         ]
-        proc_fail = subprocess.run(cmd_fail, capture_output=True, text=True)
+        proc_fail = subprocess.run(
+            cmd_fail, capture_output=True, text=True, env=cli_env
+        )
         self.assertNotEqual(
             proc_fail.returncode, 0, "CLI must fail closed on tree mismatch"
         )
@@ -647,9 +655,9 @@ class TestBuildPayloadP1(unittest.TestCase):
             "Directory entry must be safely created (Finding BZ)",
         )
         pth_text = (dest_py / "python314._pth").read_text(encoding="utf-8")
-        self.assertIn(".\\Lib", pth_text)
-        self.assertIn(".\\DLLs", pth_text)
-        self.assertIn("..\\research", pth_text)
+        pth_lines = [line.strip() for line in pth_text.splitlines() if line.strip()]
+        self.assertEqual(pth_lines, [".", ".\\Lib", ".\\DLLs", ".."])
+        self.assertNotIn("..\\research", pth_lines)
 
     def test_16_embed_python_zip_hostile_hash_and_path_traversal(self) -> None:
         """Negative controls: sha256 mismatch, unpinned/empty hash, size limits, and path traversal fail closed (Finding BZ)."""

@@ -28,6 +28,14 @@ import sys
 import tempfile
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
@@ -36,9 +44,6 @@ from unittest import mock
 _TESTS_DIR = Path(__file__).resolve().parent
 _RESEARCH_DIR = _TESTS_DIR.parent
 _ROOT_DIR = _RESEARCH_DIR.parent
-for _p in (str(_TESTS_DIR), str(_RESEARCH_DIR), str(_ROOT_DIR)):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 
 from desktop import bridge_server, linux_portal, platform_ops  # noqa: E402
 from research import hardware_deep_probe, memory_optimizer, service_manager  # noqa: E402
@@ -747,7 +752,7 @@ class TestLinuxHardwareDeepProbeAndT53Symlinks(unittest.TestCase):
 class TestUiPlatformNeutrality(unittest.TestCase):
     def test_index_html_and_app_js_remove_hardcoded_windows_fallbacks(self):
         html = (_ROOT_DIR / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
-        js = (_ROOT_DIR / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
 
         self.assertNotIn("Windows Task Tray", html)
         self.assertNotIn("Windows Taskbar Notification Area", html)

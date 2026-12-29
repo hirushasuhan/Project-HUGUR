@@ -23,11 +23,19 @@ import tempfile
 import threading
 import time
 import unittest
+
+try:
+    from research.tests._desktop_sources import get_combined_ui_js_path
+except ImportError:
+    try:
+        from tests._desktop_sources import get_combined_ui_js_path
+    except ImportError:
+        from _desktop_sources import get_combined_ui_js_path
 from pathlib import Path
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 BRIDGE_SCRIPT = REPO_ROOT / "desktop" / "bridge_server.py"
 PLAYWRIGHT_SKIP_REASON = (
     "Playwright browser tests run in Desktop CI "
@@ -529,6 +537,11 @@ def _start_bridge(tmp_home: Path, token: str):
     env["PAI_CONFIG_DIR"] = str(tmp_home / ".pai")
     env["PAI_BRIDGE_TOKEN"] = token
     env["PAI_INTERNET_ENABLED"] = "0"
+    env["PYTHONPATH"] = (
+        f"{REPO_ROOT}{os.pathsep}{env['PYTHONPATH']}"
+        if env.get("PYTHONPATH")
+        else str(REPO_ROOT)
+    )
     proc = subprocess.Popen(
         [sys.executable, str(BRIDGE_SCRIPT), "--port", "0"],
         cwd=str(REPO_ROOT),

@@ -5,7 +5,6 @@ from __future__ import annotations
 import http.client
 import json
 import os
-import sys
 import tempfile
 import threading
 import unittest
@@ -14,20 +13,15 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-RESEARCH_DIR = REPO_ROOT / "research"
-UI_DIR = REPO_ROOT / "desktop" / "ui"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
-
-from desktop import bridge_server  # noqa: E402
-from research import office_control_plane  # noqa: E402
-from tools.playwright_test_helper import (  # noqa: E402
+from desktop import bridge_server
+from research import office_control_plane
+from tools.playwright_test_helper import (
     start_playwright_chromium,
     stop_playwright_chromium,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+UI_DIR = REPO_ROOT / "desktop" / "ui"
 
 REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
 

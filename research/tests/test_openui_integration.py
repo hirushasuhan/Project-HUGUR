@@ -16,7 +16,6 @@ Covers:
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import threading
 import time
@@ -32,12 +31,16 @@ try:
 except ImportError:
     pass
 
+try:
+    from research.tests._desktop_sources import get_combined_ui_js_path
+except ImportError:
+    try:
+        from tests._desktop_sources import get_combined_ui_js_path
+    except ImportError:
+        from _desktop_sources import get_combined_ui_js_path
+
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
@@ -1180,7 +1183,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const repoRoot = process.argv[1];
-const appSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "app.js"), "utf8");
+const appSource = fs.readFileSync(process.argv[2], "utf8");
 const coreSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "markdown_core.js"), "utf8");
 const hostSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "openui_host.js"), "utf8");
 const sseStreamSource = fs.readFileSync(path.join(repoRoot, "desktop", "ui", "sse_stream.js"), "utf8");
@@ -1669,7 +1672,7 @@ function makeSseFetch(chunks) {
 });
 """
         proc = subprocess.run(
-            [node_bin, "-e", script, str(REPO_ROOT)],
+            [node_bin, "-e", script, str(REPO_ROOT), str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=20,

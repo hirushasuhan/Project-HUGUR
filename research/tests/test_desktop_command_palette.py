@@ -7,15 +7,20 @@ import http.server
 import json
 import os
 import socketserver
-import sys
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import (  # noqa: E402
     start_playwright_chromium,
@@ -122,7 +127,7 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
         styles_dir = UI_DIR / "styles"
         if styles_dir.is_dir():
             css_parts.extend(
-                p.read_text(encoding="utf-8") for p in sorted(styles_dir.glob("*.css"))
+                p.read_text(encoding="utf-8") for p in sorted(styles_dir.rglob("*.css"))
             )
         css = "\n".join(css_parts)
         for selector in (
@@ -135,7 +140,7 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
             self.assertIn(selector, css)
 
     def test_app_js_wires_shortcuts_registry_palette_and_chat_drafts(self) -> None:
-        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
         for symbol in (
             "const KEYBOARD_SHORTCUTS =",
             'const CHAT_DRAFTS_STORAGE_KEY = "pai_chat_drafts"',
@@ -155,7 +160,7 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
     def test_startup_omits_live_environment_telemetry_and_preserves_weather_command(
         self,
     ) -> None:
-        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
         self.assertNotIn("initLiveEnvironmentTelemetry", js)
         self.assertIn('cmd: "/weather"', js)
 
@@ -169,7 +174,7 @@ class TestDesktopCommandPaletteStatic(unittest.TestCase):
             'title="Toggle Light / Dark Workstation Mode (Ctrl+Shift+L)"',
             html,
         )
-        js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
         for symbol in (
             "function getTopModal(",
             "function hasOpenModal(",

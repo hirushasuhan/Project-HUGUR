@@ -183,7 +183,10 @@ class TestMcpRawJsonAccessibilityContracts(unittest.TestCase):
         self.assertIn('pre.setAttribute("aria-label", resolvedAriaLabel)', src)
 
     def test_views_css_defines_scroll_and_focus_visible_rules(self) -> None:
-        css = VIEWS_CSS.read_text(encoding="utf-8")
+        css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((UI_DIR / "styles" / "views").glob("*.css"))
+        )
         self.assertIn(".aux-raw-json-details > pre", css)
         self.assertIn(".a11y-scroll-region:focus-visible", css)
 

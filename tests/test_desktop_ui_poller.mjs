@@ -1,3 +1,4 @@
+import { readAllUiModulesSource } from "./_ui_module_loader.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -541,7 +542,7 @@ describe("comparative failing-before / passing-after tests vs master baseline", 
 
 describe("static audit of desktop/ui/app.js, desktop/ui/poller.js, and desktop/ui/index.html", () => {
   it("desktop/ui/app.js has 0 raw setInterval calls, 1 unified visibilitychange listener, and routes polling through createManagedPoller", () => {
-    const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+    const appSrc = readAllUiModulesSource();
     const rawSetIntervals = appSrc.match(/\bsetInterval\s*\(/g) || [];
     const managedPollers = appSrc.match(/\bcreateManagedPoller\s*\(/g) || [];
     const visibilityListeners = appSrc.match(/addEventListener\(\s*["']visibilitychange["']/g) || [];
@@ -562,7 +563,7 @@ describe("static audit of desktop/ui/app.js, desktop/ui/poller.js, and desktop/u
   it("desktop/ui/index.html loads poller.js before app.js", () => {
     const html = fs.readFileSync(INDEX_HTML_PATH, "utf8");
     const pollerIdx = html.indexOf('src="poller.js');
-    const appIdx = html.indexOf('src="app.js');
+    const appIdx = html.indexOf('src="modules/main.js');
     assert.ok(pollerIdx !== -1, "index.html must include poller.js");
     assert.ok(appIdx !== -1, "index.html must include app.js");
     assert.ok(pollerIdx < appIdx, "poller.js must be loaded before app.js");

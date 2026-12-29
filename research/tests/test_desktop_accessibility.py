@@ -12,14 +12,29 @@ import sys
 import tempfile
 import textwrap
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
 
 from tools.playwright_test_helper import managed_playwright_chromium  # noqa: E402
 
@@ -89,9 +104,9 @@ class TestDesktopAccessibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").glob("*.css"))]
+        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").rglob("*.css"))]
         cls.style_css = "\n".join(p.read_text(encoding="utf-8") for p in css_paths)
-        cls.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        cls.app_js = read_desktop_ui_js()
         cls.mcp_host_js = (UI_DIR / "mcp_app_host.js").read_text(encoding="utf-8")
         cls.parsed = _AccessibilityHTMLParser()
         cls.parsed.feed(cls.index_html)
@@ -709,7 +724,7 @@ vm.runInContext(`${bundle}\n\n${navChangeSnippet}`, ctx);
 });
 """
         res = subprocess.run(
-            [node_bin, "-e", js_script, str(UI_DIR / "app.js")],
+            [node_bin, "-e", js_script, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=15,
@@ -931,7 +946,7 @@ vm.runInContext(bundle, ctx);
 });
 """
         res = subprocess.run(
-            [node_bin, "-e", js_script, str(UI_DIR / "app.js")],
+            [node_bin, "-e", js_script, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=15,
@@ -958,10 +973,12 @@ vm.runInContext(bundle, ctx);
                 [
                     sys.executable,
                     "-u",
-                    str(REPO_ROOT / "desktop" / "bridge_server.py"),
+                    "-m",
+                    "desktop.bridge_server",
                     "--port",
                     "0",
                 ],
+                cwd=str(REPO_ROOT),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -1514,7 +1531,7 @@ vm.runInContext(bundle, ctx);
         )
         script = harness + "\n" + textwrap.dedent(scenario_js)
         proc = subprocess.run(
-            [node_bin, "-e", script, str(UI_DIR / "app.js")],
+            [node_bin, "-e", script, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             encoding="utf-8",

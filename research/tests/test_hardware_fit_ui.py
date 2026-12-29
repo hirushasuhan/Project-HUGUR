@@ -6,21 +6,35 @@ import json
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = REPO_ROOT / "research"
-if str(RESEARCH_DIR) not in sys.path:
-    sys.path.insert(0, str(RESEARCH_DIR))
 
 import hardware_deep_probe  # noqa: E402
 import model_resource_manager  # noqa: E402
 
 INDEX_HTML = REPO_ROOT / "desktop" / "ui" / "index.html"
-APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS = get_combined_ui_js_path()
 STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
 
 RAW_BACKEND_FIT_ENUMS = {
@@ -125,7 +139,7 @@ class TestUnifiedHardwareFitUI(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.html = INDEX_HTML.read_text(encoding="utf-8")
-        cls.js = APP_JS.read_text(encoding="utf-8")
+        cls.js = read_desktop_ui_js()
         cls.css = STYLE_CSS.read_text(encoding="utf-8")
         cls.models_section = _extract_section(cls.html, "view-models")
         cls.settings_section = _extract_section(cls.html, "view-settings")

@@ -370,8 +370,13 @@ class TestChatCloneAndSplitUiContracts(unittest.TestCase):
     """Static UI contract checks for sidebar clone, message split, and CSS width."""
 
     def test_ui_contracts_present(self) -> None:
-        app_src = APP_JS.read_text(encoding="utf-8")
-        css_src = VIEWS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import (
+            read_all_ui_modules_source,
+            read_all_views_css_source,
+        )
+
+        app_src = read_all_ui_modules_source()
+        css_src = read_all_views_css_source()
 
         self.assertIn("async function cloneOrSplitChatSession(", app_src)
         self.assertIn("btn-clone-session", app_src)

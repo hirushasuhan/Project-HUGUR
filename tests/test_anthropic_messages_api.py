@@ -661,16 +661,18 @@ class TestAnthropicMessagesAPI(unittest.TestCase):
 
     def test_claude_code_quick_connect_tab_markup_and_snippet(self) -> None:
         index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        local_server_js = (
+            UI_DIR / "modules" / "settings" / "local_server.js"
+        ).read_text(encoding="utf-8")
 
         self.assertIn('id="dev-tab-claude-code"', index_html)
         self.assertIn('data-dev-snippet="claude-code"', index_html)
         self.assertIn(">Claude Code</button>", index_html)
 
-        self.assertIn('_devServerState.snippetTab === "claude-code"', app_js)
-        self.assertIn("export ANTHROPIC_BASE_URL=", app_js)
-        self.assertIn("export ANTHROPIC_AUTH_TOKEN=", app_js)
-        self.assertIn("claude --model", app_js)
+        self.assertIn('_devServerState.snippetTab === "claude-code"', local_server_js)
+        self.assertIn("export ANTHROPIC_BASE_URL=", local_server_js)
+        self.assertIn("export ANTHROPIC_AUTH_TOKEN=", local_server_js)
+        self.assertIn("claude --model", local_server_js)
 
 
 if __name__ == "__main__":

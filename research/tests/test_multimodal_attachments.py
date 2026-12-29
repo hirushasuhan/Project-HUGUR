@@ -5,9 +5,25 @@ import shutil
 import socket
 import struct
 import subprocess
-import sys
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        read_desktop_bridge_py,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            read_desktop_bridge_py,
+            read_desktop_ui_js,
+        )
 import urllib.error
 import urllib.request
 import zipfile
@@ -16,17 +32,11 @@ from pathlib import Path
 from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-if str(_REPO_ROOT / "desktop") not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT / "desktop"))
-if str(_REPO_ROOT / "research") not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT / "research"))
 
-import bridge_server  # noqa: E402
 import cloud_ai  # noqa: E402
 
 import desktop.attachment_vault as attachment_vault  # noqa: E402
+import desktop.bridge_server as bridge_server  # noqa: E402
 
 
 def _extract_js_function(source: str, func_name: str) -> str:
@@ -278,7 +288,7 @@ class TestMultimodalAttachments(unittest.TestCase):
         self.assertIn("Fallback PDF Text", res_fb["content"])
 
     def test_cloud_ai_call_sites_forward_images_parameter(self):
-        src = (_REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        src = read_desktop_bridge_py()
         # Verify all 4 chat-path query_cloud_ai call sites forward images=images_for_ollama
         self.assertGreaterEqual(src.count("images=images_for_ollama or None"), 4)
 
@@ -378,7 +388,7 @@ class TestMultimodalAttachments(unittest.TestCase):
 
         # 2. Frontend sanitizer and tray/message renderers must reject SVG/JS URIs
         #    and HTML-escape malicious filenames and truncation reasons
-        app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         markdown_core_js_path = str(_REPO_ROOT / "desktop" / "ui" / "markdown_core.js")
         funcs = "\n".join(
             _extract_js_function(app_js, fn)
@@ -474,7 +484,7 @@ console.log(JSON.stringify(ctx.__out));
     def test_negative_control_oversized_multifile_and_base64_payloads(self):
         # 1. Frontend caps: single > 50MB, > 10 attachments, cumulative > 100MB,
         #    and session storage strips raw base64 / oversized content / unsafe thumbnails
-        app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         funcs = "\n".join(
             _extract_js_function(app_js, fn)
             for fn in (
@@ -651,7 +661,7 @@ vm.runInNewContext({json.dumps(funcs)} + `
 
         # 2. Frontend: hasVisionModelInstalled() must return false when offline even if
         #    activeModel is a cloud vision model or serverVisionReady was cached true
-        app_js = (_REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         funcs = "\n".join(
             _extract_js_function(app_js, fn)
             for fn in (

@@ -24,10 +24,18 @@ import json
 import shutil
 import subprocess
 import unittest
+
+try:
+    from research.tests._desktop_sources import get_combined_ui_js_path
+except ImportError:
+    try:
+        from tests._desktop_sources import get_combined_ui_js_path
+    except ImportError:
+        from _desktop_sources import get_combined_ui_js_path
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 
 _NODE_HARNESS = r"""
 const fs = require("fs");
