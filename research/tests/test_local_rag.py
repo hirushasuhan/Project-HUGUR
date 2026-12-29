@@ -2199,9 +2199,13 @@ class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
             }
 
             def fake_local_failover(
-                model_name, installed_names, combined_prompt, **kwargs
+                model_name,
+                installed_names,
+                combined_prompt,
+                _captured_prompts=captured_prompts,
+                **kwargs,
             ):
-                captured_prompts.append(str(combined_prompt or ""))
+                _captured_prompts.append(str(combined_prompt or ""))
                 return (
                     True,
                     "guide.txt specifies SPIFFE mTLS rotation every 6 hours.",
@@ -2213,28 +2217,28 @@ class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
             orig_diag = bridge_server.pc_diagnostics.detect_pc_diagnostic_intent
             orig_pref = bridge_server.detect_implicit_preferences
 
-            def spy_term(q, *a, **kw):
-                seen_inputs["terminal"].append(q)
-                return orig_term(q, *a, **kw)
+            def spy_term(q, *a, _seen_inputs=seen_inputs, _orig_term=orig_term, **kw):
+                _seen_inputs["terminal"].append(q)
+                return _orig_term(q, *a, **kw)
 
-            def spy_gh(q, *a, **kw):
-                seen_inputs["github"].append(q)
-                return orig_gh(q, *a, **kw)
+            def spy_gh(q, *a, _seen_inputs=seen_inputs, _orig_gh=orig_gh, **kw):
+                _seen_inputs["github"].append(q)
+                return _orig_gh(q, *a, **kw)
 
-            def spy_diag(q, *a, **kw):
-                seen_inputs["diag"].append(q)
-                return orig_diag(q, *a, **kw)
+            def spy_diag(q, *a, _seen_inputs=seen_inputs, _orig_diag=orig_diag, **kw):
+                _seen_inputs["diag"].append(q)
+                return _orig_diag(q, *a, **kw)
 
-            def spy_pref(q, *a, **kw):
-                seen_inputs["implicit_pref"].append(q)
-                return orig_pref(q, *a, **kw)
+            def spy_pref(q, *a, _seen_inputs=seen_inputs, _orig_pref=orig_pref, **kw):
+                _seen_inputs["implicit_pref"].append(q)
+                return _orig_pref(q, *a, **kw)
 
-            def spy_workflow(q, *a, **kw):
-                seen_inputs["workflow"].append(q)
+            def spy_workflow(q, *a, _seen_inputs=seen_inputs, **kw):
+                _seen_inputs["workflow"].append(q)
                 return {"worthy": False, "kind": "trivial", "score": 0, "reason": ""}
 
-            def spy_skill_learn(*a, **kw):
-                seen_inputs["skill_learn"].append(kw.get("user_prompt", ""))
+            def spy_skill_learn(*a, _seen_inputs=seen_inputs, **kw):
+                _seen_inputs["skill_learn"].append(kw.get("user_prompt", ""))
                 return None
 
             handler = bridge_server.PAIBridgeHandler.__new__(

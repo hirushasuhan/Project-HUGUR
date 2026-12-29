@@ -65,9 +65,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install Ruff
+      - name: Install Ruff and Mypy
         run: |
           pip install --require-hashes -r tools/requirements-ruff.txt
+          pip install --require-hashes -r tools/requirements-mypy.txt
 
       - name: Ruff Lint Check
         run: |
@@ -76,6 +77,10 @@ jobs:
       - name: Ruff Format Check
         run: |
           ruff format --check .
+
+      - name: Mypy Baseline Ratchet
+        run: |
+          python tools/check_mypy_ratchet.py
 
       - name: Win32 Subprocess Lint Guard
         run: |

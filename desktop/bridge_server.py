@@ -17686,8 +17686,6 @@ class PAIUpdateManager:
         self, channel: str, max_bytes: int = 2 * 1024 * 1024
     ) -> list[dict[str, Any]]:
         """Rate-limit-free fallback reading public GitHub Atom feed & expanded_assets HTML (T28 hardened)."""
-        import xml.etree.ElementTree as ET
-
         atom_url = f"https://github.com/{self.owner}/{self.repo}/releases.atom"
         self._validate_update_url(atom_url)
         headers = {
@@ -17699,11 +17697,9 @@ class PAIUpdateManager:
             raw_xml = resp.read(max_bytes + 1)
         if len(raw_xml) > max_bytes:
             raise ValueError("GitHub Atom release feed exceeded 2 MiB safety limit.")
-        xml_txt = raw_xml.decode("utf-8", errors="replace")
-        if re.search(r"<!(?:DOCTYPE|ENTITY)\b", xml_txt, re.IGNORECASE):
-            raise ValueError("Blocked XML document with DOCTYPE/ENTITY declarations.")
+        from research.safe_xml import safe_fromstring as _safe_xml_fromstring
 
-        root = ET.fromstring(xml_txt)
+        root = _safe_xml_fromstring(raw_xml, max_bytes=max_bytes)
         ns = {"a": "http://www.w3.org/2005/Atom"}
         expected_dl_prefix = f"/{self.owner}/{self.repo}/releases/download/"
         results: list[dict[str, Any]] = []
@@ -17813,7 +17809,9 @@ class PAIUpdateManager:
             top.pop("_dl_prefix", None)
         return results
 
-    def check_for_updates(self, channel: str = "stable") -> dict[str, Any]:
+    def check_for_updates(
+        self, channel: str = "stable", force: bool = False
+    ) -> dict[str, Any]:
         self.current_version = get_pai_version()
         if not is_internet_enabled():
             return {
@@ -17822,9 +17820,12 @@ class PAIUpdateManager:
                 "error": "Internet access is disabled in settings (Offline Mode active).",
                 "update_available": False,
                 "offline": True,
+                "forced": bool(force),
                 "last_checked": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
         with self.lock:
+            if force:
+                self.cached_update_info = None
             self.download_state["status"] = "checking"
             self.last_checked_time = time.time()
 
@@ -21122,8 +21123,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 15. Software Updates
         elif path == "/api/update/check":
             channel = query_params.get("channel", ["stable"])[0]
-            query_params.get("force", ["false"])[0].lower() == "true"
-            res = _update_manager.check_for_updates(channel=channel)
+            force = query_params.get("force", ["false"])[0].lower() == "true"
+            res = _update_manager.check_for_updates(channel=channel, force=force)
             self._send_json(res)
         elif path == "/api/update/status":
             self._send_json(_update_manager.get_status())
@@ -26222,7 +26223,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         # 16. Software Updates
         elif path == "/api/update/check":
             channel = body.get("channel", "stable") if body else "stable"
-            res = _update_manager.check_for_updates(channel=channel)
+            force = bool(body.get("force", False)) if body else False
+            res = _update_manager.check_for_updates(channel=channel, force=force)
             self._send_json(res)
         elif path == "/api/update/download":
             target_v = (
@@ -27872,7 +27874,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "coverage",
             ".pytest_cache",
             ".cargo",
-            "target",
             "debug",
             "release",
             ".gemini",

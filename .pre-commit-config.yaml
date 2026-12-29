@@ -21,6 +21,13 @@ repos:
         files: ^(research|desktop|tools)/.*\.py$
         pass_filenames: false
 
+      - id: check-mypy-ratchet
+        name: Mypy baseline ratchet (tools/check_mypy_ratchet.py, mypy==2.4.1)
+        entry: python tools/check_mypy_ratchet.py
+        language: system
+        files: ^(research|desktop)/.*\.py$
+        pass_filenames: false
+
       - id: cargo-fmt
         name: Rust format check (core/)
         entry: cargo fmt --manifest-path core/Cargo.toml --all --check

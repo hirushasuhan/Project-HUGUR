@@ -1871,11 +1871,11 @@ class TestBridgeDifferential(unittest.TestCase):
                 self.assertIsNotNone(proc_before)
                 orig_get = pai_core_bridge._BRIDGE_WORKER._resp_queue.get
 
-                def fake_get(*args, **kwargs):
+                def fake_get(*args, _orig_get=orig_get, _injected=injected, **kwargs):
                     # Allow pre-write get_nowait() (block=False) to see empty queue, then inject anomaly on read
                     if args == (False,) or kwargs.get("block") is False:
-                        return orig_get(*args, **kwargs)
-                    return injected
+                        return _orig_get(*args, **kwargs)
+                    return _injected
 
                 with mock.patch.object(
                     pai_core_bridge._BRIDGE_WORKER._resp_queue,
