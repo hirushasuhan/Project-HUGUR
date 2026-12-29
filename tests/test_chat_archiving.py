@@ -1132,58 +1132,6 @@ class TestChatArchivingBrowserE2E(unittest.TestCase):
         finally:
             context.close()
 
-
-class TestArchivedChatsControlBorderContracts(unittest.TestCase):
-    """CSS contract assertions for WCAG 2.2 SC 1.4.11 control border tokens."""
-
-    def test_archived_chats_controls_use_border_control_and_border_glow(self) -> None:
-        views_css = (UI_DIR / "styles" / "views.css").read_text(encoding="utf-8")
-
-        def _extract_rule(selector: str) -> str:
-            import re
-
-            m = re.search(
-                rf"{re.escape(selector)}\s*\{{([^}}]*)\}}",
-                views_css,
-                flags=re.DOTALL,
-            )
-            self.assertIsNotNone(m, f"CSS rule not found for {selector}")
-            return m.group(1)
-
-        for selector in (
-            ".archived-chats-search-input",
-            ".archived-chats-sort-select",
-            ".btn-archived-restore",
-            ".btn-archived-icon",
-        ):
-            body = _extract_rule(selector)
-            self.assertIn(
-                "border: 1px solid var(--border-control);",
-                body,
-                f"{selector} must use var(--border-control) for >= 3:1 border contrast",
-            )
-            self.assertNotIn(
-                "var(--border-frost)",
-                body,
-                f"{selector} must not regress to low-contrast var(--border-frost)",
-            )
-            self.assertIn(
-                "border-color: var(--border-glow);",
-                _extract_rule(f"{selector}:hover"),
-                f"{selector}:hover must use var(--border-glow)",
-            )
-            self.assertIn(
-                "border-color: var(--border-glow);",
-                _extract_rule(f"{selector}:focus-visible"),
-                f"{selector}:focus-visible must use var(--border-glow)",
-            )
-
-        self.assertIn(
-            "border-color: var(--status-danger-border);",
-            _extract_rule(".btn-archived-icon.btn-archived-delete:hover"),
-            ".btn-archived-icon.btn-archived-delete:hover must keep var(--status-danger-border)",
-        )
-
     def test_archived_banner_restore_button_and_auto_restore_on_send(self) -> None:
         context, page = self._open_seeded_page()
         try:
@@ -1482,3 +1430,55 @@ class TestArchivedChatsControlBorderContracts(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestArchivedChatsControlBorderContracts(unittest.TestCase):
+    """CSS contract assertions for WCAG 2.2 SC 1.4.11 control border tokens."""
+
+    def test_archived_chats_controls_use_border_control_and_border_glow(self) -> None:
+        views_css = (UI_DIR / "styles" / "views.css").read_text(encoding="utf-8")
+
+        def _extract_rule(selector: str) -> str:
+            import re
+
+            m = re.search(
+                rf"{re.escape(selector)}\s*\{{([^}}]*)\}}",
+                views_css,
+                flags=re.DOTALL,
+            )
+            self.assertIsNotNone(m, f"CSS rule not found for {selector}")
+            return m.group(1)
+
+        for selector in (
+            ".archived-chats-search-input",
+            ".archived-chats-sort-select",
+            ".btn-archived-restore",
+            ".btn-archived-icon",
+        ):
+            body = _extract_rule(selector)
+            self.assertIn(
+                "border: 1px solid var(--border-control);",
+                body,
+                f"{selector} must use var(--border-control) for >= 3:1 border contrast",
+            )
+            self.assertNotIn(
+                "var(--border-frost)",
+                body,
+                f"{selector} must not regress to low-contrast var(--border-frost)",
+            )
+            self.assertIn(
+                "border-color: var(--border-glow);",
+                _extract_rule(f"{selector}:hover"),
+                f"{selector}:hover must use var(--border-glow)",
+            )
+            self.assertIn(
+                "border-color: var(--border-glow);",
+                _extract_rule(f"{selector}:focus-visible"),
+                f"{selector}:focus-visible must use var(--border-glow)",
+            )
+
+        self.assertIn(
+            "border-color: var(--status-danger-border);",
+            _extract_rule(".btn-archived-icon.btn-archived-delete:hover"),
+            ".btn-archived-icon.btn-archived-delete:hover must keep var(--status-danger-border)",
+        )

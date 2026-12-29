@@ -680,6 +680,15 @@
                           <input type="checkbox" id="chk-auto-open-preview" class="chat-opt-checkbox" checked />
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </label>
+                        <label class="chat-opt-row" id="label-chat-memory-enabled" title="Use saved memories in prompts and learn new preferences from chat">
+                          <span class="chat-opt-label">Memory</span>
+                          <input type="checkbox" id="chk-chat-memory-enabled" class="chat-opt-checkbox" checked />
+                          <span class="chat-opt-switch" aria-hidden="true"></span>
+                        </label>
+                        <button type="button" id="btn-chat-manage-memories" class="btn-chat-opt-action" title="Search, add, edit, or clear saved persistent memories">
+                          <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+                          <span>Manage Memories</span>
+                        </button>
                         <button type="button" id="btn-distill-chat-session" class="btn-chat-opt-action" title="Distill current multi-turn chat workflow into a reusable SKILL.md">
                           <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
                           <span>Distill Skill</span>
@@ -3118,6 +3127,29 @@
             </div>
           </div>
 
+          <!-- Personalization & Memory Settings Card -->
+          <div class="glass-card mb-4" id="settings-personalization-memory-card" data-settings-card="personalization-memory" data-settings-category="general">
+            <div class="flex-between mb-3">
+              <h3 class="card-title flex-center-gap">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
+                <span>Personalization &amp; Memory</span>
+              </h3>
+              <span class="badge badge-subtle font-mono" id="settings-memory-count">0 entries</span>
+            </div>
+            <div class="settings-memory-row">
+              <div class="settings-memory-copy">
+                <span class="form-label" id="settings-memory-toggle-label">Memory</span>
+                <span class="field-hint">Use saved memories in prompts and learn from chat. Turning off pauses extraction and prompt injection while keeping saved entries intact.</span>
+              </div>
+              <div class="settings-memory-actions">
+                <button type="button" id="btn-settings-memory-toggle" class="memory-switch-btn" role="switch" aria-checked="true" aria-label="Toggle persistent memory" aria-labelledby="settings-memory-toggle-label">
+                  <span class="memory-switch-thumb" aria-hidden="true"></span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-settings-manage-memories">Manage Memories</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Title Generation Settings Card -->
           <div class="glass-card mb-4" id="settings-title-generation-card" data-settings-card="title-generation" data-settings-category="general">
             <h3 class="card-title flex-center-gap mb-3">
@@ -4385,7 +4417,10 @@
                     <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
                     <span>Persistent Auto-Memory</span>
                   </h3>
-                  <span class="badge badge-subtle" id="cowork-memory-count">0 entries</span>
+                  <div class="flex-center-gap">
+                    <span class="badge badge-subtle" id="cowork-memory-count">0 entries</span>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-manage-memories" title="Open Memory Manager to add, edit, search, or clear entries">Manage Memories</button>
+                  </div>
                 </div>
                 <p class="text-xs text-muted mb-3">Categorized persistent knowledge (User profile, feedback, project conventions).</p>
                 <div id="cowork-memory-list" class="cowork-items-list">
@@ -5737,6 +5772,70 @@
       <div class="modal-footer flex-between archived-chats-modal-footer">
         <span class="archived-chats-footer-note">Archived chats keep all messages and attachments locally.</span>
         <button type="button" class="btn btn-primary btn-sm" id="btn-done-archived-chats-modal">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shared Personalization Memory Manager Modal -->
+  <div id="memory-manager-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="memory-manager-modal-title">
+    <div class="modal-card memory-manager-modal-card">
+      <div class="modal-header flex-between memory-manager-modal-header">
+        <div class="memory-manager-header-left">
+          <h3 class="modal-title" id="memory-manager-modal-title">Memory Manager</h3>
+          <span class="badge badge-subtle font-mono" id="memory-manager-count">0 entries</span>
+        </div>
+        <div class="memory-manager-header-right">
+          <div class="memory-manager-toggle-group">
+            <div class="memory-manager-toggle-copy">
+              <span class="memory-manager-toggle-label" id="modal-memory-toggle-label">Memory</span>
+              <span class="memory-manager-toggle-hint">Use saved memories in prompts and learn from chat</span>
+            </div>
+            <button type="button" id="btn-modal-memory-toggle" class="memory-switch-btn" role="switch" aria-checked="true" aria-label="Toggle persistent memory" aria-labelledby="modal-memory-toggle-label">
+              <span class="memory-switch-thumb" aria-hidden="true"></span>
+            </button>
+          </div>
+          <button type="button" class="btn-close-modal" id="btn-close-memory-manager-modal" title="Close" aria-label="Close Memory Manager">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="memory-manager-toolbar">
+        <div class="memory-manager-search-wrap">
+          <svg class="memory-manager-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+          <input
+            type="text"
+            id="memory-manager-search"
+            class="memory-manager-search-input"
+            placeholder="Search memories..."
+            aria-label="Search memories"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+        <div class="memory-manager-category-filters" id="memory-manager-category-filters" role="group" aria-label="Filter memories by category">
+          <button type="button" class="memory-cat-filter-btn is-active" data-memory-cat="" aria-pressed="true">All</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="user" aria-pressed="false">User</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="feedback" aria-pressed="false">Feedback</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="project" aria-pressed="false">Project</button>
+          <button type="button" class="memory-cat-filter-btn" data-memory-cat="reference" aria-pressed="false">Reference</button>
+        </div>
+      </div>
+
+      <div id="memory-manager-paused-banner" class="memory-manager-paused-banner hidden" role="status" aria-live="polite">
+        Memory is currently paused. Saved entries remain intact on disk, and new chat turns will not extract or inject memories.
+      </div>
+
+      <div class="modal-body memory-manager-modal-body">
+        <div class="memory-manager-list" id="memory-manager-list" role="list" aria-label="Saved memories"></div>
+      </div>
+
+      <div class="modal-footer flex-between memory-manager-modal-footer">
+        <button type="button" class="btn btn-sm memory-manager-clear-btn" id="btn-memory-manager-clear-all">Clear All</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-memory-manager-add">+ Add Memory</button>
       </div>
     </div>
   </div>

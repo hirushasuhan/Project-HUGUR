@@ -555,6 +555,7 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
         context, page = self._open_studio_page()
         try:
             page.evaluate("() => switchTab('settings')")
+            page.click("#settings-tab-updates")
             page.wait_for_selector("#settings-system-health-card")
 
             for vw, vh in ((320, 800), (390, 844), (1024, 768), (1280, 768)):

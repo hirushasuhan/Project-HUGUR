@@ -253,6 +253,8 @@ class TestChatOptionsPopoverLayout(unittest.TestCase):
                             "chk-pc-control-mode",
                             "select-openui-mode",
                             "chk-auto-open-preview",
+                            "chk-chat-memory-enabled",
+                            "btn-chat-manage-memories",
                             "btn-distill-chat-session",
                         ],
                     )
