@@ -4188,6 +4188,9 @@
                   </div>
                   <div class="office-hire-catalog-empty text-xs text-muted p-2" id="hire-catalog-empty">Loading specialist catalog...</div>
                   <div class="office-hire-catalog-list hidden" id="hire-catalog-results" role="listbox" aria-label="Catalog specialist roles"></div>
+                  <div class="office-hire-catalog-footer hidden" id="hire-catalog-footer">
+                    <button type="button" class="btn btn-secondary btn-xs office-hire-load-more-btn" id="btn-hire-catalog-load-more">Load 60 more roles</button>
+                  </div>
                 </div>
                 <div class="office-hire-grid">
                   <div class="form-group mb-0">
@@ -4244,8 +4247,16 @@
                   </div>
                   <div class="flex-center-gap">
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-office-toggle-pause" title="Pause or resume this specialist desk">Pause Desk</button>
+                    <button type="button" class="btn btn-danger-outline btn-xs hidden" id="btn-office-remove-agent" title="Remove this custom specialist desk from the office">Remove Desk</button>
                     <span class="office-role-status-pill" id="office-insp-status" role="status" aria-live="polite" aria-atomic="true">WAITING</span>
                     <span class="font-mono text-xs" id="office-insp-pct">0%</span>
+                  </div>
+                </div>
+                <div class="office-inspector-remove-confirm hidden" id="office-remove-confirm-bar" role="region" aria-label="Confirm desk removal">
+                  <span class="office-inspector-remove-confirm-text" id="office-remove-confirm-text">Remove this specialist from the office floor? This specialist can be re-hired anytime.</span>
+                  <div class="office-inspector-remove-confirm-actions">
+                    <button type="button" class="btn btn-danger btn-xs" id="btn-office-confirm-remove">Confirm Remove</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-office-cancel-remove">Cancel</button>
                   </div>
                 </div>
                 <div class="office-inspector-charter" id="office-insp-charter"></div>

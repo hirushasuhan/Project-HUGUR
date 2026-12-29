@@ -3127,6 +3127,46 @@ _skill_learner = _LazySingletonProxy(
     lambda: SkillDistiller(plugin_mgr=_plugin_mgr._lazy_resolve())
 )
 _office_control = _LazySingletonProxy(lambda: OfficeControlPlane())
+
+
+def _remove_office_agent(office_control: Any, role: str) -> Dict[str, Any]:
+    """Remove a custom specialist role from the Virtual Office org chart."""
+    slug = (role or "").strip().lower()
+    valid_slug_re = _office_control_plane_mod.VALID_SLUG_RE
+    if not slug or not valid_slug_re.match(slug):
+        return {
+            "success": False,
+            "error": "Invalid agent role slug.",
+        }
+    defaults = _office_control_plane_mod.default_org_roster()
+    if slug in defaults:
+        return {
+            "success": False,
+            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
+        }
+    roster = office_control.load_org_roster()
+    if slug not in roster:
+        return {"success": False, "error": f"Unknown office role '{slug}'."}
+    if not roster[slug].get("custom"):
+        return {
+            "success": False,
+            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
+        }
+    removed = roster.pop(slug)
+    reassigned_reports: List[str] = []
+    for other_role, cfg in roster.items():
+        if cfg.get("reports_to") == slug:
+            cfg["reports_to"] = "project_manager"
+            reassigned_reports.append(other_role)
+    office_control._save_org_roster(roster)
+    return {
+        "success": True,
+        "agent": removed,
+        "roster": roster,
+        "reassigned_reports": reassigned_reports,
+    }
+
+
 _backlog_ticket_board = _LazySingletonProxy(
     lambda: TicketBoard(goal_title="Office Task & Issue Queue")
 )
@@ -28289,6 +28329,72 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
             entry = res.get("agent") or {}
+        elif action == "remove":
+            role_slug = role.strip().lower()
+            roster_snap = _office_control.load_org_roster()
+            roster_entry = roster_snap.get(role_slug) or {}
+            role_is_working = False
+            with _TEAM_RUNS_LOCK:
+                for run_snap in _TEAM_RUNS.values():
+                    if str(run_snap.get("status") or "").upper() != "RUNNING":
+                        continue
+                    r_map = run_snap.get("roles") or {}
+                    r_state = r_map.get(role_slug)
+                    is_paused = (
+                        isinstance(r_state, dict)
+                        and (
+                            r_state.get("lifecycle_state") == "paused"
+                            or str(r_state.get("status") or "").upper() == "PAUSED"
+                        )
+                    ) or roster_entry.get("lifecycle_state") == "paused"
+                    if is_paused:
+                        continue
+                    if (
+                        isinstance(r_state, dict)
+                        and str(r_state.get("status") or "").upper() == "WORKING"
+                    ) or run_snap.get("active_role") == role_slug:
+                        role_is_working = True
+                        break
+            if role_is_working:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": f"Role '{role_slug}' is currently working. Pause the desk before removing it.",
+                    },
+                    status=409,
+                )
+                return
+            res = _remove_office_agent(_office_control, role_slug)
+            if not res.get("success"):
+                self._send_json(
+                    {"success": False, "error": res.get("error", "Remove failed.")},
+                    status=400,
+                )
+                return
+            entry = res.get("agent") or {}
+            with _TEAM_RUNS_LOCK:
+                if _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
+                    latest_run = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+                    r_map = latest_run.get("roles")
+                    if isinstance(r_map, dict):
+                        r_map.pop(role_slug, None)
+                        for other_state in r_map.values():
+                            if (
+                                isinstance(other_state, dict)
+                                and other_state.get("reports_to") == role_slug
+                            ):
+                                other_state["reports_to"] = "project_manager"
+                    latest_org = latest_run.get("org_chart")
+                    if isinstance(latest_org, dict):
+                        latest_org.pop(role_slug, None)
+                        for other_cfg in latest_org.values():
+                            if (
+                                isinstance(other_cfg, dict)
+                                and other_cfg.get("reports_to") == role_slug
+                            ):
+                                other_cfg["reports_to"] = "project_manager"
+                    if latest_run.get("active_role") == role_slug:
+                        latest_run["active_role"] = "project_manager"
         else:
             self._send_json(
                 {"success": False, "error": f"Unknown hire action: {action}"},
