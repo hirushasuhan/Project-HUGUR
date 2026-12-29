@@ -19982,7 +19982,21 @@ async function toggleFolderExpanded(folderId, forceState) {
   renderChatHistorySidebar();
 }
 
-async function moveFolderToParent(folderId, targetParentId) {
+async function moveFolderToParent(folderId, targetParentId, options = {}) {
+  const restoreFocus = Boolean(options && options.restoreFocus);
+  const focusMovedFolder = () => {
+    if (!restoreFocus) return;
+    const safeSelectorId = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(folderId)
+      : String(folderId).replace(/"/g, '\\"');
+    const target =
+      chatHistoryList?.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
+      document.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
+      document.getElementById("btn-new-folder");
+    if (target && typeof target.focus === "function") {
+      try { target.focus(); } catch (_) {}
+    }
+  };
   const check = canMoveFolderToParent(folderId, targetParentId);
   if (!check.ok) {
     if (typeof showToast === "function") showToast(check.reason, "warning");
@@ -19990,24 +20004,36 @@ async function moveFolderToParent(folderId, targetParentId) {
   }
   const folder = getFolderById(folderId);
   const normalizedTarget = targetParentId && String(targetParentId).trim() ? String(targetParentId).trim() : null;
-  if ((folder.parentId || null) === normalizedTarget) return true;
+  if ((folder.parentId || null) === normalizedTarget) {
+    focusMovedFolder();
+    return true;
+  }
   folder.parentId = normalizedTarget;
   folder.updatedAt = new Date().toISOString();
   const toSave = [folder];
   if (normalizedTarget) {
-    const parent = getFolderById(normalizedTarget);
-    if (parent && !parent.isExpanded) {
-      parent.isExpanded = true;
-      parent.updatedAt = folder.updatedAt;
-      toSave.push(parent);
+    let cur = getFolderById(normalizedTarget);
+    const visited = new Set();
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id);
+      if (!cur.isExpanded) {
+        cur.isExpanded = true;
+        cur.updatedAt = folder.updatedAt;
+        toSave.push(cur);
+      }
+      cur = cur.parentId ? getFolderById(cur.parentId) : null;
     }
   }
   await chatHistoryStore.saveFolders(toSave);
   renderChatHistorySidebar();
+  const targetLabel = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "top level";
   if (typeof showToast === "function") {
-    const targetLabel = normalizedTarget ? (getFolderById(normalizedTarget)?.name || "folder") : "top level";
     showToast(`Moved "${folder.name}" to ${targetLabel}`, "info");
   }
+  if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+    window.HugurA11y.announceStatus(`Moved folder "${folder.name}" to ${targetLabel}`, { force: true });
+  }
+  focusMovedFolder();
   return true;
 }
 
@@ -20326,6 +20352,81 @@ function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
   menu.querySelector(".chat-folder-menu-item")?.focus();
 }
 
+function openMoveFolderToParentMenu(folderId, triggerBtn, rowEl) {
+  const wasSame =
+    activeFolderMenuAnchor === triggerBtn &&
+    activeFolderMenu &&
+    activeFolderMenu.classList.contains("chat-move-folder-parent-menu");
+  closeAllChatExportMenus();
+  if (wasSame) return;
+
+  const folder = getFolderById(folderId);
+  if (!folder) return;
+
+  const menu = document.createElement("div");
+  menu.className = "chat-folder-menu chat-move-folder-parent-menu";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", `Move folder ${folder.name} to parent`);
+
+  const currentParentId = folder.parentId || null;
+  const flattened = buildFlattenedFolderOptions(chatFolders);
+  const validEntries = flattened.filter((entry) => canMoveFolderToParent(folderId, entry.folder.id).ok);
+
+  const rootBtn = document.createElement("button");
+  rootBtn.type = "button";
+  rootBtn.className = "chat-folder-menu-item";
+  rootBtn.setAttribute("role", "menuitemradio");
+  rootBtn.setAttribute("aria-checked", currentParentId === null ? "true" : "false");
+  rootBtn.dataset.targetParentId = "";
+  rootBtn.innerHTML = `<span class="chat-folder-menu-label">Top Level (No Parent)</span>${currentParentId === null ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+  menu.appendChild(rootBtn);
+
+  if (validEntries.length > 0) {
+    const div = document.createElement("div");
+    div.className = "chat-folder-menu-divider";
+    menu.appendChild(div);
+
+    for (const entry of validEntries) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "chat-folder-menu-item";
+      btn.setAttribute("role", "menuitemradio");
+      const isSelected = currentParentId === entry.folder.id;
+      btn.setAttribute("aria-checked", isSelected ? "true" : "false");
+      btn.dataset.targetParentId = entry.folder.id;
+      const pad = entry.level * 12;
+      btn.style.paddingLeft = `${8 + pad}px`;
+      btn.innerHTML = `<span class="chat-folder-menu-label">${escapeHtml(entry.folder.name)}</span>${isSelected ? `<span class="chat-folder-menu-check" aria-hidden="true">&#10003;</span>` : ""}`;
+      menu.appendChild(btn);
+    }
+  }
+
+  document.body.appendChild(menu);
+  if (triggerBtn && typeof triggerBtn.getBoundingClientRect === "function") {
+    positionFloatingFolderMenu(menu, triggerBtn);
+  }
+
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn || null;
+  activeFolderMenuRow = rowEl || null;
+  rowEl?.classList.add("menu-open");
+  triggerBtn?.setAttribute("aria-expanded", "true");
+
+  menu.addEventListener("click", async (e) => {
+    const itemBtn = e.target.closest(".chat-folder-menu-item");
+    if (!itemBtn || itemBtn.disabled) return;
+    e.stopPropagation();
+    const targetParentId = itemBtn.dataset.targetParentId || null;
+    closeAllFolderMenus();
+    await moveFolderToParent(folderId, targetParentId, { restoreFocus: true });
+  });
+  bindFloatingFolderMenuKeys(menu, triggerBtn);
+  const initialFocusItem =
+    menu.querySelector('.chat-folder-menu-item[aria-checked="true"]:not([disabled])') ||
+    menu.querySelector(".chat-folder-menu-item:not([disabled])");
+  initialFocusItem?.focus();
+}
+
 function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
   const wasSame = activeFolderMenuAnchor === triggerBtn && activeFolderMenu;
   closeAllChatExportMenus();
@@ -20353,6 +20454,9 @@ function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
     </button>
     <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="rename">
       <span class="chat-folder-menu-label">Rename Folder</span>
+    </button>
+    <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="move">
+      <span class="chat-folder-menu-label">Move Folder...</span>
     </button>
     <button type="button" class="chat-folder-menu-item" role="menuitem" data-folder-action="export">
       <span class="chat-folder-menu-label">Export Folder (.json)</span>
@@ -20386,6 +20490,8 @@ function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
       openFolderSettingsDrawer(folderId);
     } else if (act === "rename") {
       startFolderInlineRename(folderId);
+    } else if (act === "move") {
+      openMoveFolderToParentMenu(folderId, triggerBtn, rowEl);
     } else if (act === "export") {
       await exportChatFolder(folderId);
     } else if (act === "delete") {
