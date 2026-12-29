@@ -54796,6 +54796,9 @@ const _devServerState = {
   inspectorDetail: null,
   inspectorRequestSeq: 0,
   inspectorTriggerEl: null,
+  statusError: null,
+  logsError: null,
+  rotateConfirmOpen: false,
 };
 
 function _devDefaultModelName() {
@@ -54806,18 +54809,15 @@ function _devDefaultModelName() {
   return "qwen2.5-coder:7b";
 }
 
-function _devRenderQuickConnectSnippet() {
-  const codeEl = document.getElementById("dev-quick-connect-code");
-  if (!codeEl) return;
+function _devBuildQuickConnectSnippet({ includeLiveKey = false } = {}) {
   const baseUrl = _devServerState.baseUrl || `http://127.0.0.1:${_devServerState.port}/v1`;
   const model = _devDefaultModelName();
-  const keyDisplay = _devServerState.requireAuth
-    ? (_devServerState.apiKeyMasked || "sk-hugur-••••••••")
+  const keyValue = _devServerState.requireAuth
+    ? (includeLiveKey ? _devServerState.apiKey : (_devServerState.apiKeyMasked || "sk-hugur-••••••••"))
     : "hugur-local";
 
-  let text = "";
   if (_devServerState.snippetTab === "continue") {
-    text = JSON.stringify(
+    return JSON.stringify(
       {
         models: [
           {
@@ -54825,24 +54825,25 @@ function _devRenderQuickConnectSnippet() {
             provider: "openai",
             model,
             apiBase: baseUrl,
-            apiKey: keyDisplay,
+            apiKey: keyValue,
           },
         ],
         embeddingsProvider: {
           provider: "openai",
           model: "nomic-embed-text",
           apiBase: baseUrl,
-          apiKey: keyDisplay,
+          apiKey: keyValue,
         },
       },
       null,
       2
     );
-  } else if (_devServerState.snippetTab === "curl") {
+  }
+  if (_devServerState.snippetTab === "curl") {
     const authLine = _devServerState.requireAuth
-      ? `  -H "Authorization: Bearer ${keyDisplay}" \\\n`
+      ? `  -H "Authorization: Bearer ${keyValue}" \\\n`
       : "";
-    text =
+    return (
       `# Chat completions\n` +
       `curl ${baseUrl}/chat/completions \\\n` +
       authLine +
@@ -54852,19 +54853,76 @@ function _devRenderQuickConnectSnippet() {
       `curl ${baseUrl}/embeddings \\\n` +
       authLine +
       `  -H "Content-Type: application/json" \\\n` +
-      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`;
-  } else {
-    text = JSON.stringify(
-      {
-        "openai.apiBase": baseUrl,
-        "openai.apiKey": keyDisplay,
-        model,
-      },
-      null,
-      2
+      `  -d '{"model":"nomic-embed-text","input":"Hello from HUGUR"}'`
     );
   }
-  codeEl.textContent = text;
+  return JSON.stringify(
+    {
+      "openai.apiBase": baseUrl,
+      "openai.apiKey": keyValue,
+      model,
+    },
+    null,
+    2
+  );
+}
+
+function _devRenderQuickConnectSnippet() {
+  const codeEl = document.getElementById("dev-quick-connect-code");
+  const noteEl = document.getElementById("dev-quick-connect-note");
+  const copySnippetBtn = document.getElementById("dev-copy-snippet-btn");
+  if (codeEl) {
+    codeEl.textContent = _devBuildQuickConnectSnippet({ includeLiveKey: false });
+  }
+  const missingLiveKey = Boolean(_devServerState.requireAuth && !_devServerState.apiKey);
+  if (copySnippetBtn) {
+    copySnippetBtn.disabled = missingLiveKey;
+  }
+  if (noteEl) {
+    if (missingLiveKey) {
+      noteEl.textContent = "Live API key unavailable. Reconnect to the local bridge before copying.";
+      noteEl.classList.add("is-warning");
+    } else if (_devServerState.requireAuth) {
+      noteEl.textContent = "Key is masked on screen and included when copied.";
+      noteEl.classList.remove("is-warning");
+    } else {
+      noteEl.textContent = "Authentication is disabled; snippet uses the local placeholder key.";
+      noteEl.classList.remove("is-warning");
+    }
+  }
+}
+
+function _devRenderBridgeErrorBanner() {
+  const banner = document.getElementById("dev-bridge-error-banner");
+  const msgEl = document.getElementById("dev-bridge-error-msg");
+  if (!banner) return;
+  const activeErr = _devServerState.statusError || _devServerState.logsError;
+  if (activeErr) {
+    banner.classList.remove("hidden");
+    if (msgEl) {
+      msgEl.textContent = "Could not reach the local server bridge. Status and logs may be out of date.";
+    }
+  } else {
+    banner.classList.add("hidden");
+  }
+}
+
+function _devSetRotateConfirmVisible(visible, { restoreFocus = false } = {}) {
+  const strip = document.getElementById("dev-rotate-confirm-strip");
+  const rotateBtn = document.getElementById("dev-rotate-key-btn");
+  const cancelBtn = document.getElementById("dev-rotate-cancel-btn");
+  _devServerState.rotateConfirmOpen = Boolean(visible);
+  if (strip) {
+    strip.classList.toggle("hidden", !_devServerState.rotateConfirmOpen);
+  }
+  if (rotateBtn) {
+    rotateBtn.setAttribute("aria-expanded", _devServerState.rotateConfirmOpen ? "true" : "false");
+  }
+  if (_devServerState.rotateConfirmOpen && cancelBtn) {
+    cancelBtn.focus();
+  } else if (!visible && restoreFocus && rotateBtn) {
+    rotateBtn.focus();
+  }
 }
 
 function _devRenderPortConflict(errorMsg, suggestedPort) {
@@ -54962,6 +55020,26 @@ function _devCreateEmptyLogRow(filter) {
       : "No matching server logs for this filter.";
   tr.appendChild(td);
   return tr;
+}
+
+function _devCreateOfflineLogRow() {
+  const tr = document.createElement("tr");
+  const td = document.createElement("td");
+  td.colSpan = 7;
+  td.className = "dev-logs-empty dev-logs-offline";
+  td.textContent = "Unable to load server logs while the local bridge is offline.";
+  tr.appendChild(td);
+  return tr;
+}
+
+function _devRenderOfflineLogsState() {
+  const tbody = document.getElementById("dev-logs-tbody");
+  if (!tbody) return;
+  if (tbody.querySelector("tr.dev-log-row")) return;
+  const frag = document.createDocumentFragment();
+  frag.appendChild(_devCreateOfflineLogRow());
+  tbody.textContent = "";
+  tbody.appendChild(frag);
 }
 
 function _devCreateLogRow(entry) {
@@ -55397,7 +55475,8 @@ function _devRenderLogs(payload, options = {}) {
 
   const isShowingEmpty =
     tbody.children.length === 1 &&
-    Boolean(tbody.firstElementChild?.querySelector(".dev-logs-empty"));
+    Boolean(tbody.firstElementChild?.querySelector(".dev-logs-empty")) &&
+    !tbody.firstElementChild?.querySelector(".dev-logs-offline");
 
   if (incremental) {
     if (latestId !== null) {
@@ -55446,17 +55525,32 @@ function _devRenderLogs(payload, options = {}) {
 async function fetchDeveloperServerStatus() {
   try {
     const resp = await fetch(`${API_BASE}/api/local-server/status`);
-    if (!resp.ok) return;
+    if (!resp.ok) {
+      _devServerState.statusError = `HTTP ${resp.status}`;
+      _devRenderBridgeErrorBanner();
+      _devRenderOfflineLogsState();
+      return false;
+    }
     const data = await resp.json();
+    _devServerState.statusError = null;
     _devApplyStatusToUI(data);
-  } catch (_) {}
+    _devRenderBridgeErrorBanner();
+    return true;
+  } catch (err) {
+    _devServerState.statusError = err?.message || "Bridge unreachable";
+    _devRenderBridgeErrorBanner();
+    _devRenderOfflineLogsState();
+    return false;
+  }
 }
 
-async function fetchDeveloperServerLogs() {
-  if (_devServerState.logsPaused) return;
+async function fetchDeveloperServerLogs(options = {}) {
+  const force = Boolean(options && options.force);
+  if (_devServerState.logsPaused && !force) return false;
   const reqFilter = _devServerState.logFilter || "all";
   const reqSeq = ++_devServerState.logRequestSeq;
   const useCursor =
+    !force &&
     _devServerState.lastLogId !== null &&
     _devServerState.lastRenderedFilter === reqFilter;
   try {
@@ -55466,19 +55560,47 @@ async function fetchDeveloperServerLogs() {
       url += `&after_id=${encodeURIComponent(_devServerState.lastLogId)}`;
     }
     const resp = await fetch(url);
-    if (!resp.ok) return;
+    if (
+      reqSeq !== _devServerState.logRequestSeq ||
+      reqFilter !== (_devServerState.logFilter || "all")
+    ) {
+      return false;
+    }
+    if (!resp.ok) {
+      _devServerState.logsError = `HTTP ${resp.status}`;
+      _devRenderBridgeErrorBanner();
+      _devRenderOfflineLogsState();
+      return false;
+    }
     const data = await resp.json();
     if (
       reqSeq !== _devServerState.logRequestSeq ||
       reqFilter !== (_devServerState.logFilter || "all")
     ) {
-      return;
+      return false;
     }
+    _devServerState.logsError = null;
     _devRenderLogs(data, {
       incremental: useCursor && !data?.reset,
       filter: reqFilter,
     });
-  } catch (_) {}
+    _devRenderBridgeErrorBanner();
+    if (_devServerState.statusError && !force) {
+      fetchDeveloperServerStatus();
+    }
+    return true;
+  } catch (err) {
+    if (
+      reqSeq !== _devServerState.logRequestSeq ||
+      reqFilter !== (_devServerState.logFilter || "all")
+    ) {
+      return false;
+    }
+    _devServerState.logsError = err?.message || "Bridge unreachable";
+    _devRenderBridgeErrorBanner();
+    _devRenderOfflineLogsState();
+    return false;
+  }
 }
 
 async function updateDeveloperServerConfig(updates) {
@@ -55536,6 +55658,7 @@ function onEnterDeveloperTab() {
 
 function onLeaveDeveloperTab() {
   _devServerLogsPoller.stop();
+  _devSetRotateConfirmVisible(false, { restoreFocus: false });
 }
 
 function setupDeveloperLocalServer() {
@@ -55544,14 +55667,35 @@ function setupDeveloperLocalServer() {
   const portInput = document.getElementById("dev-port-input");
   const portApplyBtn = document.getElementById("dev-port-apply-btn");
   const altPortBtn = document.getElementById("dev-use-alt-port-btn");
+  const retryBridgeBtn = document.getElementById("dev-retry-bridge-btn");
   const authToggle = document.getElementById("dev-auth-toggle");
   const copyKeyBtn = document.getElementById("dev-copy-key-btn");
   const rotateKeyBtn = document.getElementById("dev-rotate-key-btn");
+  const rotateCancelBtn = document.getElementById("dev-rotate-cancel-btn");
+  const rotateConfirmBtn = document.getElementById("dev-rotate-confirm-btn");
   const corsToggle = document.getElementById("dev-cors-toggle");
   const autoStartCb = document.getElementById("dev-autostart-checkbox");
   const copySnippetBtn = document.getElementById("dev-copy-snippet-btn");
   const pauseBtn = document.getElementById("dev-logs-pause-btn");
   const clearBtn = document.getElementById("dev-logs-clear-btn");
+
+  _devRenderQuickConnectSnippet();
+
+  if (retryBridgeBtn) {
+    retryBridgeBtn.addEventListener("click", async () => {
+      retryBridgeBtn.disabled = true;
+      retryBridgeBtn.textContent = "Retrying...";
+      try {
+        await Promise.all([
+          fetchDeveloperServerStatus(),
+          fetchDeveloperServerLogs({ force: true }),
+        ]);
+      } finally {
+        retryBridgeBtn.disabled = false;
+        retryBridgeBtn.textContent = "Retry Connection";
+      }
+    });
+  }
 
   if (toggleBtn) {
     toggleBtn.addEventListener("click", async () => {
@@ -55679,10 +55823,30 @@ function setupDeveloperLocalServer() {
   }
 
   if (rotateKeyBtn) {
-    rotateKeyBtn.addEventListener("click", async () => {
-      const res = await updateDeveloperServerConfig({ rotate_key: true });
-      if (res && res.success) {
-        showToast("Generated a new local Bearer API key.", "success", "Key Rotated");
+    rotateKeyBtn.addEventListener("click", () => {
+      _devSetRotateConfirmVisible(!_devServerState.rotateConfirmOpen, { restoreFocus: false });
+    });
+  }
+
+  if (rotateCancelBtn) {
+    rotateCancelBtn.addEventListener("click", () => {
+      _devSetRotateConfirmVisible(false, { restoreFocus: true });
+    });
+  }
+
+  if (rotateConfirmBtn) {
+    rotateConfirmBtn.addEventListener("click", async () => {
+      rotateConfirmBtn.disabled = true;
+      if (rotateCancelBtn) rotateCancelBtn.disabled = true;
+      try {
+        const res = await updateDeveloperServerConfig({ rotate_key: true });
+        if (res && res.success) {
+          _devSetRotateConfirmVisible(false, { restoreFocus: true });
+          showToast("Generated a new local Bearer API key.", "success", "Key Rotated");
+        }
+      } finally {
+        rotateConfirmBtn.disabled = false;
+        if (rotateCancelBtn) rotateCancelBtn.disabled = false;
       }
     });
   }
@@ -55703,7 +55867,16 @@ function setupDeveloperLocalServer() {
 
   if (autoStartCb) {
     autoStartCb.addEventListener("change", async () => {
-      await updateDeveloperServerConfig({ auto_start: Boolean(autoStartCb.checked) });
+      const nextVal = Boolean(autoStartCb.checked);
+      autoStartCb.disabled = true;
+      try {
+        const res = await updateDeveloperServerConfig({ auto_start: nextVal });
+        if (!res || res.success !== true) {
+          autoStartCb.checked = _devServerState.autoStart;
+        }
+      } finally {
+        autoStartCb.disabled = false;
+      }
     });
   }
 
@@ -55750,14 +55923,26 @@ function setupDeveloperLocalServer() {
   });
 
   if (copySnippetBtn) {
+    let copySnippetResetTimer = null;
     copySnippetBtn.addEventListener("click", async () => {
-      const codeEl = document.getElementById("dev-quick-connect-code");
-      if (!codeEl) return;
+      if (_devServerState.requireAuth && !_devServerState.apiKey) {
+        showToast("Live API key is not loaded yet. Retry the bridge connection before copying.", "warning", "Key Unavailable");
+        return;
+      }
+      const snippetText = _devBuildQuickConnectSnippet({ includeLiveKey: true });
       try {
-        await navigator.clipboard.writeText(codeEl.textContent || "");
-        const orig = copySnippetBtn.textContent;
+        await navigator.clipboard.writeText(snippetText);
         copySnippetBtn.textContent = "Copied!";
-        setTimeout(() => { copySnippetBtn.textContent = orig; }, 1400);
+        if (copySnippetResetTimer) clearTimeout(copySnippetResetTimer);
+        copySnippetResetTimer = setTimeout(() => {
+          copySnippetBtn.textContent = "Copy Snippet";
+          copySnippetResetTimer = null;
+        }, 1400);
+        if (_devServerState.requireAuth) {
+          showToast("Copied Quick Connect snippet with live API key.", "success", "Snippet Copied");
+        } else {
+          showToast("Copied Quick Connect snippet to clipboard.", "info", "Snippet Copied");
+        }
       } catch (_) {
         showToast("Unable to copy snippet.", "warning");
       }

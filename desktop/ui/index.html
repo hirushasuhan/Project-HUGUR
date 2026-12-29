@@ -3790,6 +3790,22 @@
               <button type="button" id="dev-use-alt-port-btn" class="btn btn-primary btn-sm">Use Alternate Port</button>
             </div>
 
+            <!-- Bridge Unreachable Banner -->
+            <div id="dev-bridge-error-banner" class="dev-bridge-error-banner hidden" role="alert">
+              <div class="dev-bridge-error-content">
+                <svg class="dev-bridge-error-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                  <line x1="12" y1="9" x2="12" y2="13"></line>
+                  <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+                <div class="dev-bridge-error-text">
+                  <strong id="dev-bridge-error-title">Bridge Unreachable</strong>
+                  <span id="dev-bridge-error-msg">Could not reach the local server bridge. Status and logs may be out of date.</span>
+                </div>
+              </div>
+              <button type="button" id="dev-retry-bridge-btn" class="dev-bridge-retry-btn">Retry Connection</button>
+            </div>
+
             <!-- Two-Column Workspace -->
             <div class="dev-workspace-grid">
               <!-- Left Column (Configuration + Quick Connect) -->
@@ -3818,7 +3834,14 @@
                     <div class="dev-inline-row">
                       <input type="text" id="dev-api-key-input" class="dev-mono-input" readonly value="sk-hugur-••••••••" aria-label="Masked Bearer API key" />
                       <button type="button" id="dev-copy-key-btn" class="dev-secondary-btn">Copy</button>
-                      <button type="button" id="dev-rotate-key-btn" class="dev-secondary-btn">Rotate</button>
+                      <button type="button" id="dev-rotate-key-btn" class="dev-secondary-btn" aria-expanded="false" aria-controls="dev-rotate-confirm-strip">Rotate</button>
+                    </div>
+                    <div id="dev-rotate-confirm-strip" class="dev-rotate-confirm-strip hidden" role="region" aria-label="Confirm API key rotation">
+                      <p class="dev-rotate-confirm-msg">Rotating invalidates keys in Cursor, Continue, and local scripts.</p>
+                      <div class="dev-rotate-confirm-actions">
+                        <button type="button" id="dev-rotate-cancel-btn" class="dev-secondary-btn">Cancel</button>
+                        <button type="button" id="dev-rotate-confirm-btn" class="dev-primary-btn">Confirm Rotate</button>
+                      </div>
                     </div>
                   </div>
 
@@ -3849,8 +3872,11 @@
                     </div>
                   </div>
                   <pre class="dev-code-block" id="dev-quick-connect-code" role="tabpanel" aria-labelledby="dev-tab-cursor" tabindex="0"></pre>
-                  <div class="dev-card-footer-right">
-                    <button type="button" id="dev-copy-snippet-btn" class="dev-secondary-btn">Copy Snippet</button>
+                  <div class="dev-quick-connect-footer">
+                    <p id="dev-quick-connect-note" class="dev-quick-connect-note">Key is masked on screen and included when copied.</p>
+                    <div class="dev-card-footer-right">
+                      <button type="button" id="dev-copy-snippet-btn" class="dev-primary-btn">Copy Snippet</button>
+                    </div>
                   </div>
                 </div>
               </div>
