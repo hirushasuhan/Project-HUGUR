@@ -2068,6 +2068,7 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tests/test_desktop_modal_a11y.py",
             "tests/test_desktop_context_menu_a11y.py",
             "tools/test_header_model_memory_popover_js.js",
+            "tools/test_chat_find_bar_js.js",
         )
         for path in audited_paths:
             with self.subTest(path=path):
@@ -2125,6 +2126,17 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 )
                 self.assertFalse(res.fail_open)
 
+    def test_chat_find_bar_js_triggers_desktop_ci(self) -> None:
+        res = self.helper.evaluate_changed_files(
+            ["tools/test_chat_find_bar_js.js"], rules=self.rules
+        )
+        self.assertTrue(res.desktop)
+        self.assertFalse(res.fail_open)
+        self.assertEqual(
+            res.matches,
+            (("tools/test_chat_find_bar_js.js", "explicit:desktop-frontend-test"),),
+        )
+
     def test_path_normalization_windows_and_dot_slash(self) -> None:
         variants = (
             r"research\cloud_ai.py",
@@ -2132,6 +2144,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             r".\docs\CONSTITUTION.md",
             "././VERSION",
             r"core\src\main.rs",
+            "./tools/test_chat_find_bar_js.js",
+            r"tools\test_chat_find_bar_js.js",
         )
         for path in variants:
             with self.subTest(path=path):
