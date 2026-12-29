@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across six gate modes:
+structured pass (0) and fail (1) exit codes across seven gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -22,6 +22,10 @@ structured pass (0) and fail (1) exit codes across six gate modes:
 - root-unit-suite: Discovers all non-Playwright Python unit test modules under
   root `tests/` (excluding `tests/e2e_security/`), loads them by file path,
   enforces zero skips, and enforces a minimum test floor (`>= 120`).
+- js-suite: Discovers all Node.js `test_*.mjs` suites under `tests/` and
+  `research/tests/` and all standalone `tools/test_*_js.js` scripts, runs `.mjs`
+  suites via `node --test --test-reporter=tap` and standalone scripts via `node`,
+  enforcing a minimum suite floor (`>= 17`), timeout guard, and zero skips.
 """
 
 from __future__ import annotations
@@ -31,9 +35,13 @@ import ast
 import faulthandler
 import importlib.util
 import os
+import re
+import shutil
+import subprocess
 import sys
+import time
 import unittest
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
@@ -58,12 +66,16 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 90,
     },
     "browser-suite": {
-        "win32": 330,
-        "linux": 330,
+        "win32": 360,
+        "linux": 360,
     },
     "root-unit-suite": {
-        "win32": 150,
-        "linux": 150,
+        "win32": 180,
+        "linux": 180,
+    },
+    "js-suite": {
+        "win32": 17,
+        "linux": 17,
     },
 }
 
@@ -129,12 +141,14 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "differential": 600,
     "browser-suite": 600,
     "root-unit-suite": 600,
+    "js-suite": 300,
 }
 
 DIFFERENTIAL_MODULES: tuple[str, ...] = (
     "test_bridge_differential",
     "test_ingest_differential",
     "test_updater_differential",
+    "test_native_core_ext",
 )
 
 BRIDGE_ENV_KEYS: tuple[str, ...] = (
@@ -305,6 +319,50 @@ def discover_root_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
     return discovered
 
 
+def discover_mjs_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all Node.js test_*.mjs modules under tests/ and research/tests/."""
+    discovered: list[Path] = []
+    search_dirs = (
+        repo_root / "tests",
+        repo_root / "research" / "tests",
+    )
+    for base_dir in search_dirs:
+        if not base_dir.is_dir():
+            continue
+        for candidate in sorted(base_dir.rglob("test_*.mjs")):
+            rel_parts = candidate.relative_to(base_dir).parts
+            if (
+                "__pycache__" in rel_parts
+                or "node_modules" in rel_parts
+                or "e2e_security" in rel_parts
+            ):
+                continue
+            discovered.append(candidate)
+    return sorted(discovered)
+
+
+def discover_tools_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all standalone Node.js test_*_js.js scripts under tools/."""
+    tools_dir = repo_root / "tools"
+    if not tools_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for candidate in sorted(tools_dir.rglob("test_*_js.js")):
+        rel_parts = candidate.relative_to(tools_dir).parts
+        if "__pycache__" in rel_parts or "node_modules" in rel_parts:
+            continue
+        discovered.append(candidate)
+    return discovered
+
+
+def discover_js_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all Node.js test suites across tests/, research/tests/, and tools/."""
+    return [
+        *discover_mjs_test_files(repo_root=repo_root),
+        *discover_tools_js_test_files(repo_root=repo_root),
+    ]
+
+
 def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> str:
     """Compute a deterministic module name for a discovered browser test file."""
     research_tests = repo_root / "research" / "tests"
@@ -317,11 +375,8 @@ def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> s
     return ".".join(rel.with_suffix("").parts)
 
 
-def _load_browser_test_module(
-    test_file: Path, repo_root: Path = REPO_ROOT
-) -> ModuleType:
-    """Load a discovered browser test file by path to avoid research/tests vs tests/ shadowing."""
-    mod_name = _browser_test_module_name(test_file, repo_root=repo_root)
+def _load_test_module_from_file(mod_name: str, test_file: Path) -> ModuleType:
+    """Load a Python test module by file path and register it in sys.modules."""
     spec = importlib.util.spec_from_file_location(mod_name, test_file)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not create module spec for {test_file}")
@@ -329,6 +384,14 @@ def _load_browser_test_module(
     sys.modules[mod_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _load_browser_test_module(
+    test_file: Path, repo_root: Path = REPO_ROOT
+) -> ModuleType:
+    """Load a discovered browser test file by path to avoid research/tests vs tests/ shadowing."""
+    mod_name = _browser_test_module_name(test_file, repo_root=repo_root)
+    return _load_test_module_from_file(mod_name, test_file)
 
 
 def _load_root_unit_test_module(
@@ -337,13 +400,7 @@ def _load_root_unit_test_module(
     """Load a discovered root unit test file by path to avoid tests/ vs research/tests/ shadowing."""
     rel = test_file.relative_to(repo_root)
     mod_name = ".".join(rel.with_suffix("").parts)
-    spec = importlib.util.spec_from_file_location(mod_name, test_file)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not create module spec for {test_file}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = module
-    spec.loader.exec_module(module)
-    return module
+    return _load_test_module_from_file(mod_name, test_file)
 
 
 def validate_test_result(
@@ -358,21 +415,25 @@ def validate_test_result(
     Validates a unittest.TestResult against failure/error, test floor, and skip policies.
     Returns (passed, summary_message).
     """
+    skipped = list(getattr(result, "skipped", []))
+    executed = max(0, result.testsRun - len(skipped))
+
     if not result.wasSuccessful():
         return (
             False,
             f"FATAL: {gate_label} failed "
-            f"(failures={len(result.failures)}, errors={len(result.errors)}, ran={result.testsRun})",
+            f"(failures={len(result.failures)}, errors={len(result.errors)}, "
+            f"executed={executed}, total={result.testsRun}, skipped={len(skipped)})",
         )
 
-    if result.testsRun == 0 or result.testsRun < min_tests:
+    if executed == 0 or executed < min_tests:
         return (
             False,
-            f"FATAL: {gate_label} executed {result.testsRun} test(s), "
+            f"FATAL: {gate_label} executed {executed} test(s) "
+            f"(total={result.testsRun}, skipped={len(skipped)}), "
             f"below required minimum floor of {min_tests}",
         )
 
-    skipped = list(getattr(result, "skipped", []))
     if not allow_any_skips:
         if skipped:
             details = "; ".join(
@@ -380,7 +441,8 @@ def validate_test_result(
             )
             return (
                 False,
-                f"FATAL: {gate_label} recorded {len(skipped)} skipped test(s), "
+                f"FATAL: {gate_label} recorded {len(skipped)} skipped test(s) "
+                f"(executed={executed}, total={result.testsRun}, skipped={len(skipped)}), "
                 f"but zero skips are allowed: {details}",
             )
     else:
@@ -393,13 +455,15 @@ def validate_test_result(
         if unauthorized:
             return (
                 False,
-                f"FATAL: {gate_label} recorded {len(unauthorized)} unauthorized skip(s): "
+                f"FATAL: {gate_label} recorded {len(unauthorized)} unauthorized skip(s) "
+                f"(executed={executed}, total={result.testsRun}, skipped={len(skipped)}): "
                 + "; ".join(unauthorized),
             )
 
     return (
         True,
-        f"SUCCESS: {gate_label} passed ({result.testsRun} tests run, {len(skipped)} allowed skips).",
+        f"SUCCESS: {gate_label} passed "
+        f"({executed} executed, {result.testsRun} total tests run, {len(skipped)} allowed skips).",
     )
 
 
@@ -527,6 +591,141 @@ def _suite_timeout_guard(timeout_seconds: int) -> Iterator[None]:
             faulthandler.cancel_dump_traceback_later()
 
 
+def _resolve_timeout_seconds(mode: str, timeout_seconds: int | None) -> int | None:
+    """Resolve effective timeout for a gate mode, printing FATAL and returning None if negative."""
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS[mode] if timeout_seconds is None else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return None
+    return effective_timeout
+
+
+def _execute_and_validate_suite(
+    suite: unittest.TestSuite,
+    *,
+    gate_label: str,
+    min_tests: int,
+    verbosity: int,
+    timeout_seconds: int,
+    allowed_skips: Sequence[str] | None = None,
+    allow_any_skips: bool = True,
+    check_bridge_drift: bool = False,
+) -> int:
+    """Runs a unittest suite under the timeout guard, validates results, and optionally checks bridge drift."""
+    before_bridge_state = snapshot_bridge_state() if check_bridge_drift else {}
+    runner = unittest.TextTestRunner(verbosity=verbosity)
+    with _suite_timeout_guard(timeout_seconds):
+        result = runner.run(suite)
+    after_bridge_state = snapshot_bridge_state() if check_bridge_drift else {}
+
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=min_tests,
+        allowed_skips=allowed_skips,
+        allow_any_skips=allow_any_skips,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    if check_bridge_drift:
+        drift = diff_bridge_state(before_bridge_state, after_bridge_state)
+        if drift:
+            print(
+                f"FATAL: {gate_label} detected bridge flag state drift: "
+                + "; ".join(drift),
+                file=sys.stderr,
+            )
+            return 1
+    return 0 if passed else 1
+
+
+def _run_file_based_suite(
+    *,
+    mode: str,
+    platform_name: str | None,
+    min_tests: int | None,
+    verbosity: int,
+    timeout_seconds: int | None,
+    repo_root: Path,
+    discover_fn: Callable[..., list[Path]],
+    load_module_fn: Callable[..., ModuleType],
+    empty_discovery_msg: str,
+    discovered_heading: str,
+    failure_context: str,
+    gate_label_prefix: str,
+    extra_env: dict[str, str] | None = None,
+) -> int:
+    """Shared runner for file-discovered unittest suites under repo_root with zero-skip enforcement."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = _resolve_timeout_seconds(mode, timeout_seconds)
+    if effective_timeout is None:
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS[mode].get(plat, min(DEFAULT_MIN_TESTS[mode].values()))
+    )
+    test_files = discover_fn(repo_root=repo_root)
+    if not test_files:
+        print(empty_discovery_msg, file=sys.stderr)
+        return 1
+
+    ensure_research_paths()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    orig_cwd = os.getcwd()
+    orig_env: dict[str, str | None] = (
+        {key: os.environ.get(key) for key in extra_env} if extra_env else {}
+    )
+    try:
+        if extra_env:
+            for key, val in extra_env.items():
+                os.environ[key] = val
+        os.chdir(str(repo_root))
+        print(f"=== DISCOVERED {len(test_files)} {discovered_heading} ===")
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = load_module_fn(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        return _execute_and_validate_suite(
+            all_suite,
+            gate_label=f"{gate_label_prefix} ({plat})",
+            min_tests=max(1, floor),
+            verbosity=verbosity,
+            timeout_seconds=effective_timeout,
+            allow_any_skips=False,
+        )
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute {failure_context}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+        for key, val in orig_env.items():
+            if val is not None:
+                os.environ[key] = val
+            else:
+                os.environ.pop(key, None)
+
+
 def run_sandbox_suite(
     platform_name: str | None = None,
     *,
@@ -551,16 +750,8 @@ def run_sandbox_suite(
         )
         return 1
 
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["sandbox-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
+    effective_timeout = _resolve_timeout_seconds("sandbox-suite", timeout_seconds)
+    if effective_timeout is None:
         return 1
 
     floor = (
@@ -571,23 +762,19 @@ def run_sandbox_suite(
         os.chdir(str(RESEARCH_DIR))
         loader = unittest.TestLoader()
         suite = loader.loadTestsFromName(module_name)
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(suite)
+        return _execute_and_validate_suite(
+            suite,
+            gate_label=label,
+            min_tests=max(1, floor),
+            verbosity=verbosity,
+            timeout_seconds=effective_timeout,
+            allow_any_skips=False,
+        )
     except Exception as exc:
         print(f"FATAL: Failed to load or execute {module_name}: {exc}", file=sys.stderr)
         return 1
     finally:
         os.chdir(orig_cwd)
-
-    passed, msg = validate_test_result(
-        result,
-        gate_label=label,
-        min_tests=max(1, floor),
-        allow_any_skips=False,
-    )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    return 0 if passed else 1
 
 
 def run_full_suite(
@@ -607,16 +794,8 @@ def run_full_suite(
         )
         return 1
 
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["full-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
+    effective_timeout = _resolve_timeout_seconds("full-suite", timeout_seconds)
+    if effective_timeout is None:
         return 1
 
     ensure_research_paths()
@@ -628,17 +807,20 @@ def run_full_suite(
         allowlist.extend(extra_allowed_skips)
 
     orig_cwd = os.getcwd()
-    before_bridge_state: dict[str, object] = {}
-    after_bridge_state: dict[str, object] = {}
     try:
         os.chdir(str(RESEARCH_DIR))
         loader = unittest.TestLoader()
         suite = loader.discover("tests")
-        before_bridge_state = snapshot_bridge_state()
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(suite)
-        after_bridge_state = snapshot_bridge_state()
+        return _execute_and_validate_suite(
+            suite,
+            gate_label=f"Full test suite ({plat})",
+            min_tests=floor,
+            verbosity=verbosity,
+            timeout_seconds=effective_timeout,
+            allowed_skips=allowlist,
+            allow_any_skips=True,
+            check_bridge_drift=True,
+        )
     except Exception as exc:
         print(
             f"FATAL: Failed to discover or execute full test suite: {exc}",
@@ -647,25 +829,6 @@ def run_full_suite(
         return 1
     finally:
         os.chdir(orig_cwd)
-
-    gate_label = f"Full test suite ({plat})"
-    passed, msg = validate_test_result(
-        result,
-        gate_label=gate_label,
-        min_tests=floor,
-        allowed_skips=allowlist,
-        allow_any_skips=True,
-    )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    drift = diff_bridge_state(before_bridge_state, after_bridge_state)
-    if drift:
-        print(
-            f"FATAL: {gate_label} detected bridge flag state drift: "
-            + "; ".join(drift),
-            file=sys.stderr,
-        )
-        return 1
-    return 0 if passed else 1
 
 
 def run_differential(
@@ -685,16 +848,8 @@ def run_differential(
         )
         return 1
 
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["differential"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
+    effective_timeout = _resolve_timeout_seconds("differential", timeout_seconds)
+    if effective_timeout is None:
         return 1
 
     ensure_research_paths()
@@ -747,31 +902,18 @@ def run_differential(
             loader = unittest.TestLoader()
             suites = [loader.loadTestsFromName(mod) for mod in DIFFERENTIAL_MODULES]
             all_suite = unittest.TestSuite(suites)
-            before_bridge_state = snapshot_bridge_state()
-            runner = unittest.TextTestRunner(verbosity=verbosity)
-            with _suite_timeout_guard(effective_timeout):
-                result = runner.run(all_suite)
-            after_bridge_state = snapshot_bridge_state()
-
-            gate_label = f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})"
-            passed, msg = validate_test_result(
-                result,
-                gate_label=gate_label,
+            rc = _execute_and_validate_suite(
+                all_suite,
+                gate_label=f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})",
                 min_tests=floor,
+                verbosity=verbosity,
+                timeout_seconds=effective_timeout,
                 allowed_skips=allowlist,
                 allow_any_skips=True,
+                check_bridge_drift=True,
             )
-            print(msg, file=sys.stdout if passed else sys.stderr)
-            drift = diff_bridge_state(before_bridge_state, after_bridge_state)
-            if drift:
-                print(
-                    f"FATAL: {gate_label} detected bridge flag state drift: "
-                    + "; ".join(drift),
-                    file=sys.stderr,
-                )
-                return 1
-            if not passed:
-                return 1
+            if rc != 0:
+                return rc
         return 0
     except Exception as exc:
         print(f"FATAL: Failed to execute differential suites: {exc}", file=sys.stderr)
@@ -798,84 +940,24 @@ def run_browser_suite(
     repo_root: Path = REPO_ROOT,
 ) -> int:
     """Discovers and runs all Playwright browser test modules with zero skips and fail-closed enforcement."""
-    plat = normalize_platform(platform_name)
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["browser-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
-        return 1
-
-    floor = (
-        min_tests
-        if min_tests is not None
-        else DEFAULT_MIN_TESTS["browser-suite"].get(
-            plat, min(DEFAULT_MIN_TESTS["browser-suite"].values())
-        )
-    )
-    test_files = discover_browser_test_files(repo_root=repo_root)
-    if not test_files:
-        print(
+    return _run_file_based_suite(
+        mode="browser-suite",
+        platform_name=platform_name,
+        min_tests=min_tests,
+        verbosity=verbosity,
+        timeout_seconds=timeout_seconds,
+        repo_root=repo_root,
+        discover_fn=discover_browser_test_files,
+        load_module_fn=_load_browser_test_module,
+        empty_discovery_msg=(
             "FATAL: browser-suite discovered 0 Playwright test modules under "
-            "research/tests/ and tests/",
-            file=sys.stderr,
-        )
-        return 1
-
-    ensure_research_paths()
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-
-    orig_cwd = os.getcwd()
-    orig_require = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS")
-    try:
-        os.environ["HUGUR_REQUIRE_BROWSER_TESTS"] = "1"
-        os.chdir(str(repo_root))
-        print(f"=== DISCOVERED {len(test_files)} PLAYWRIGHT BROWSER TEST MODULE(S) ===")
-        for tf in test_files:
-            try:
-                rel_display = tf.relative_to(repo_root).as_posix()
-            except ValueError:
-                rel_display = str(tf)
-            print(f"  - {rel_display}")
-
-        loader = unittest.TestLoader()
-        suites: list[unittest.TestSuite] = []
-        for tf in test_files:
-            mod = _load_browser_test_module(tf, repo_root=repo_root)
-            suites.append(loader.loadTestsFromModule(mod))
-
-        all_suite = unittest.TestSuite(suites)
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(all_suite)
-    except Exception as exc:
-        print(
-            f"FATAL: Failed to discover or execute browser test suite: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    finally:
-        os.chdir(orig_cwd)
-        if orig_require is not None:
-            os.environ["HUGUR_REQUIRE_BROWSER_TESTS"] = orig_require
-        else:
-            os.environ.pop("HUGUR_REQUIRE_BROWSER_TESTS", None)
-
-    gate_label = f"Browser test suite ({plat})"
-    passed, msg = validate_test_result(
-        result,
-        gate_label=gate_label,
-        min_tests=max(1, floor),
-        allow_any_skips=False,
+            "research/tests/ and tests/"
+        ),
+        discovered_heading="PLAYWRIGHT BROWSER TEST MODULE(S)",
+        failure_context="browser test suite",
+        gate_label_prefix="Browser test suite",
+        extra_env={"HUGUR_REQUIRE_BROWSER_TESTS": "1"},
     )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    return 0 if passed else 1
 
 
 def run_root_unit_suite(
@@ -887,9 +969,56 @@ def run_root_unit_suite(
     repo_root: Path = REPO_ROOT,
 ) -> int:
     """Discovers and runs all non-Playwright Python unit test modules under root tests/ with zero skips."""
+    return _run_file_based_suite(
+        mode="root-unit-suite",
+        platform_name=platform_name,
+        min_tests=min_tests,
+        verbosity=verbosity,
+        timeout_seconds=timeout_seconds,
+        repo_root=repo_root,
+        discover_fn=discover_root_unit_test_files,
+        load_module_fn=_load_root_unit_test_module,
+        empty_discovery_msg=(
+            "FATAL: root-unit-suite discovered 0 non-Playwright Python test modules under tests/"
+        ),
+        discovered_heading="ROOT UNIT TEST MODULE(S)",
+        failure_context="root unit test suite",
+        gate_label_prefix="Root unit test suite",
+    )
+
+
+_NODE_TAP_COUNTER_RE = re.compile(
+    r"^# (tests|pass|fail|cancelled|skipped|todo) (\d+)\s*$",
+    re.MULTILINE,
+)
+
+
+def parse_node_tap_summary(output: str) -> dict[str, int]:
+    """Parse top-level TAP summary counters emitted by `node --test --test-reporter=tap`."""
+    counts: dict[str, int] = {}
+    for match in _NODE_TAP_COUNTER_RE.finditer(output):
+        counts[match.group(1)] = int(match.group(2))
+    return counts
+
+
+def _remaining_timeout(deadline: float | None) -> float | None:
+    if deadline is None:
+        return None
+    return max(0.001, deadline - time.monotonic())
+
+
+def run_js_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs all Node.js .mjs and tools/test_*_js.js suites with zero skips."""
     plat = normalize_platform(platform_name)
     effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["root-unit-suite"]
+        DEFAULT_TIMEOUT_SECONDS["js-suite"]
         if timeout_seconds is None
         else timeout_seconds
     )
@@ -903,66 +1032,196 @@ def run_root_unit_suite(
     floor = (
         min_tests
         if min_tests is not None
-        else DEFAULT_MIN_TESTS["root-unit-suite"].get(plat, 120)
+        else DEFAULT_MIN_TESTS["js-suite"].get(
+            plat, min(DEFAULT_MIN_TESTS["js-suite"].values())
+        )
     )
-    test_files = discover_root_unit_test_files(repo_root=repo_root)
-    if not test_files:
+
+    mjs_files = discover_mjs_test_files(repo_root=repo_root)
+    tools_js_files = discover_tools_js_test_files(repo_root=repo_root)
+    total_suites = len(mjs_files) + len(tools_js_files)
+
+    if not mjs_files:
         print(
-            "FATAL: root-unit-suite discovered 0 non-Playwright Python test modules under tests/",
+            "FATAL: js-suite discovered 0 Node.js .mjs test suites under "
+            "tests/ and research/tests/",
+            file=sys.stderr,
+        )
+        return 1
+    if not tools_js_files:
+        print(
+            "FATAL: js-suite discovered 0 standalone tools/test_*_js.js scripts",
+            file=sys.stderr,
+        )
+        return 1
+    if total_suites < max(1, floor):
+        print(
+            f"FATAL: Node.js test suite ({plat}) discovered {total_suites} suite(s), "
+            f"below required minimum floor of {max(1, floor)}",
             file=sys.stderr,
         )
         return 1
 
-    ensure_research_paths()
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
+    node_bin = shutil.which("node")
+    if not node_bin:
+        print("FATAL: node executable not found in PATH", file=sys.stderr)
+        return 1
 
-    orig_cwd = os.getcwd()
+    def _rel_display(path: Path) -> str:
+        try:
+            return path.relative_to(repo_root).as_posix()
+        except ValueError:
+            return str(path)
+
+    print(
+        f"=== DISCOVERED {total_suites} NODE.JS TEST SUITE(S) "
+        f"({len(mjs_files)} .mjs, {len(tools_js_files)} tools/test_*_js.js) ==="
+    )
+    for path in (*mjs_files, *tools_js_files):
+        print(f"  - {_rel_display(path)}")
+
+    deadline = time.monotonic() + effective_timeout if effective_timeout > 0 else None
+
+    # 1. Execute all discovered .mjs suites via `node --test --test-reporter=tap`.
+    mjs_cmd = [node_bin, "--test", "--test-reporter=tap", *(str(p) for p in mjs_files)]
     try:
-        os.chdir(str(repo_root))
-        print(f"=== DISCOVERED {len(test_files)} ROOT UNIT TEST MODULE(S) ===")
-        for tf in test_files:
-            try:
-                rel_display = tf.relative_to(repo_root).as_posix()
-            except ValueError:
-                rel_display = str(tf)
-            print(f"  - {rel_display}")
-
-        loader = unittest.TestLoader()
-        suites: list[unittest.TestSuite] = []
-        for tf in test_files:
-            mod = _load_root_unit_test_module(tf, repo_root=repo_root)
-            suites.append(loader.loadTestsFromModule(mod))
-
-        all_suite = unittest.TestSuite(suites)
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(all_suite)
-    except Exception as exc:
+        mjs_proc = subprocess.run(
+            mjs_cmd,
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_remaining_timeout(deadline),
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
         print(
-            f"FATAL: Failed to discover or execute root unit test suite: {exc}",
+            f"FATAL: Node.js .mjs test runner timed out after {effective_timeout}s",
             file=sys.stderr,
         )
         return 1
-    finally:
-        os.chdir(orig_cwd)
+    except OSError as exc:
+        print(
+            f"FATAL: Failed to execute Node.js .mjs test runner: {exc}",
+            file=sys.stderr,
+        )
+        return 1
 
-    gate_label = f"Root unit test suite ({plat})"
-    passed, msg = validate_test_result(
-        result,
-        gate_label=gate_label,
-        min_tests=max(1, floor),
-        allow_any_skips=False,
+    if verbosity > 0 or mjs_proc.returncode != 0:
+        if mjs_proc.stdout:
+            print(mjs_proc.stdout, end="" if mjs_proc.stdout.endswith("\n") else "\n")
+        if mjs_proc.stderr:
+            print(
+                mjs_proc.stderr,
+                end="" if mjs_proc.stderr.endswith("\n") else "\n",
+                file=sys.stderr,
+            )
+
+    if mjs_proc.returncode != 0:
+        print(
+            f"FATAL: Node.js .mjs test suites failed with exit code {mjs_proc.returncode}",
+            file=sys.stderr,
+        )
+        return 1
+
+    tap_summary = parse_node_tap_summary(mjs_proc.stdout or "")
+    mjs_tests = tap_summary.get("tests", 0)
+    mjs_fail = tap_summary.get("fail", 0)
+    mjs_cancelled = tap_summary.get("cancelled", 0)
+    mjs_skipped = tap_summary.get("skipped", 0)
+    mjs_todo = tap_summary.get("todo", 0)
+
+    if mjs_tests <= 0:
+        print(
+            "FATAL: Node.js .mjs test runner reported 0 executed tests in TAP summary",
+            file=sys.stderr,
+        )
+        return 1
+    if mjs_fail > 0 or mjs_cancelled > 0:
+        print(
+            f"FATAL: Node.js .mjs test runner reported failures "
+            f"(fail={mjs_fail}, cancelled={mjs_cancelled})",
+            file=sys.stderr,
+        )
+        return 1
+    if mjs_skipped > 0 or mjs_todo > 0:
+        print(
+            f"FATAL: Node.js .mjs test runner recorded skipped/todo test(s), "
+            f"but zero skips are allowed (skipped={mjs_skipped}, todo={mjs_todo})",
+            file=sys.stderr,
+        )
+        return 1
+
+    # 2. Execute each standalone tools/test_*_js.js script via `node`.
+    for script in tools_js_files:
+        rel_script = _rel_display(script)
+        if deadline is not None and time.monotonic() >= deadline:
+            print(
+                f"FATAL: Node.js test suite timed out after {effective_timeout}s "
+                f"before running {rel_script}",
+                file=sys.stderr,
+            )
+            return 1
+        if verbosity > 0:
+            print(f"--- Running {rel_script} ---")
+        try:
+            proc = subprocess.run(
+                [node_bin, str(script)],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=_remaining_timeout(deadline),
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            print(
+                f"FATAL: Standalone Node.js suite {rel_script} timed out "
+                f"(budget={effective_timeout}s)",
+                file=sys.stderr,
+            )
+            return 1
+        except OSError as exc:
+            print(
+                f"FATAL: Failed to execute standalone Node.js suite {rel_script}: {exc}",
+                file=sys.stderr,
+            )
+            return 1
+
+        if verbosity > 0 or proc.returncode != 0:
+            if proc.stdout:
+                print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
+            if proc.stderr:
+                print(
+                    proc.stderr,
+                    end="" if proc.stderr.endswith("\n") else "\n",
+                    file=sys.stderr,
+                )
+
+        if proc.returncode != 0:
+            print(
+                f"FATAL: Standalone Node.js suite {rel_script} failed with exit code "
+                f"{proc.returncode}",
+                file=sys.stderr,
+            )
+            return 1
+
+    print(
+        f"SUCCESS: Node.js test suite ({plat}) passed "
+        f"({total_suites} suites: {len(mjs_files)} .mjs [{mjs_tests} tests, 0 skipped], "
+        f"{len(tools_js_files)} standalone scripts)."
     )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    return 0 if passed else 1
+    return 0
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
-            "(sandbox-probe, sandbox-suite, full-suite, differential, browser-suite, root-unit-suite)."
+            "(sandbox-probe, sandbox-suite, full-suite, differential, "
+            "browser-suite, root-unit-suite, js-suite)."
         )
     )
     parser.add_argument(
@@ -974,6 +1233,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "differential",
             "browser-suite",
             "root-unit-suite",
+            "js-suite",
         ),
         help="CI gate mode to execute.",
     )
@@ -1008,7 +1268,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600)."
+            "browser-suite=600, root-unit-suite=600, js-suite=300)."
         ),
     )
     return parser
@@ -1052,6 +1312,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.mode == "root-unit-suite":
         return run_root_unit_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "js-suite":
+        return run_js_suite(
             platform_name=args.platform,
             min_tests=args.min_tests,
             verbosity=args.verbosity,

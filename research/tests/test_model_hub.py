@@ -1563,6 +1563,355 @@ class TestResumableDownloadManager(unittest.TestCase):
                     "Symlinked ancestor above approved root must be rejected",
                 )
 
+    @staticmethod
+    def _make_blocking_opener_factory(
+        payload: bytes,
+        *,
+        first_chunk_size: int = 512,
+        block_on_calls: set[int] | None = None,
+    ):
+        """Return (opener_factory, state) for deterministic blocked-read download tests."""
+        state: dict[str, object] = {
+            "open_calls": 0,
+            "range_headers": [],
+            "in_read": threading.Event(),
+            "release_read": threading.Event(),
+        }
+        block_calls = block_on_calls if block_on_calls is not None else {1}
+
+        class _BlockingResponse:
+            def __init__(self, data: bytes, status: int, should_block: bool) -> None:
+                self._data = data
+                self._offset = 0
+                self._reads = 0
+                self._should_block = should_block
+                self.status = status
+                self.headers = {"Content-Length": str(len(data))}
+
+            def read(self, size: int = -1) -> bytes:
+                self._reads += 1
+                if self._should_block and self._reads == 1:
+                    in_read = state["in_read"]
+                    release_read = state["release_read"]
+                    assert isinstance(in_read, threading.Event)
+                    assert isinstance(release_read, threading.Event)
+                    in_read.set()
+                    release_read.wait(timeout=10.0)
+                if self._offset >= len(self._data):
+                    return b""
+                if self._reads == 1:
+                    n = min(first_chunk_size, len(self._data) - self._offset)
+                else:
+                    n = (
+                        len(self._data) - self._offset
+                        if size is None or size < 0
+                        else min(size, len(self._data) - self._offset)
+                    )
+                chunk = self._data[self._offset : self._offset + n]
+                self._offset += len(chunk)
+                return chunk
+
+            def __enter__(self) -> _BlockingResponse:
+                return self
+
+            def __exit__(self, exc_type, exc, tb) -> bool:
+                return False
+
+        class _BlockingOpener:
+            def open(self, req, timeout: float = 30.0) -> _BlockingResponse:
+                state["open_calls"] = int(state["open_calls"]) + 1
+                call_num = int(state["open_calls"])
+                range_hdr = req.headers.get("Range")
+                range_headers = state["range_headers"]
+                assert isinstance(range_headers, list)
+                range_headers.append(range_hdr)
+                if range_hdr and range_hdr.startswith("bytes="):
+                    start = int(range_hdr.split("=", 1)[1].split("-", 1)[0] or 0)
+                    return _BlockingResponse(
+                        payload[start:], 206, call_num in block_calls
+                    )
+                return _BlockingResponse(payload, 200, call_num in block_calls)
+
+        def _factory(*, allow_private: bool = False) -> _BlockingOpener:
+            return _BlockingOpener()
+
+        return _factory, state
+
+    def test_pause_then_resume_during_blocked_read_completes_without_sticking(
+        self,
+    ) -> None:
+        payload = _make_minimal_gguf_bytes(name="PauseResume") + (b"P" * 4096)
+        sha = hashlib.sha256(payload).hexdigest()
+        opener_factory, state = self._make_blocking_opener_factory(payload)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            patch.object(model_hub, "_build_hub_opener", side_effect=opener_factory),
+        ):
+            dl_dir = Path(td) / "downloads"
+            dl_dir.mkdir()
+            mgr = model_hub.HubDownloadManager(
+                storage_root_fn=lambda: dl_dir,
+                internet_enabled_fn=lambda: True,
+                allow_private_for_tests=True,
+            )
+            res = mgr.enqueue(
+                model_id="org/pause-resume-race",
+                target_dir=str(dl_dir),
+                files=[
+                    {
+                        "filename": "pause-resume.gguf",
+                        "url": "http://127.0.0.1:9999/pause-resume.gguf",
+                        "size_bytes": len(payload),
+                        "sha256": sha,
+                    }
+                ],
+            )
+            self.assertTrue(res["success"])
+            job_id = res["job"]["job_id"]
+
+            in_read = state["in_read"]
+            release_read = state["release_read"]
+            assert isinstance(in_read, threading.Event)
+            assert isinstance(release_read, threading.Event)
+            self.assertTrue(
+                in_read.wait(timeout=5.0), "Worker did not enter resp.read()"
+            )
+
+            pause_res = mgr.pause(job_id)
+            self.assertTrue(pause_res["success"])
+            self.assertEqual(pause_res["job"]["status"], "paused")
+
+            resume_res = mgr.resume(job_id)
+            self.assertTrue(resume_res["success"])
+            self.assertEqual(resume_res["job"]["status"], "queued")
+
+            release_read.set()
+            final_job = mgr.wait_for_job(job_id, timeout=10.0)
+            self.assertIsNotNone(final_job)
+            self.assertEqual(final_job["status"], "completed")
+            final_path = dl_dir / "pause-resume.gguf"
+            self.assertTrue(final_path.is_file())
+            self.assertEqual(final_path.read_bytes(), payload)
+            self.assertTrue(all(f["sha256_verified"] for f in final_job["files"]))
+            persisted = json.loads(mgr._get_queue_path().read_text(encoding="utf-8"))
+            self.assertEqual(persisted[0]["status"], "completed")
+
+    def test_pause_during_worker_exit_then_resume_restarts_worker(self) -> None:
+        payload = _make_minimal_gguf_bytes(name="ExitHandoff") + (b"E" * 4096)
+        sha = hashlib.sha256(payload).hexdigest()
+        opener_factory, state = self._make_blocking_opener_factory(
+            payload, first_chunk_size=512, block_on_calls={1}
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            patch.object(model_hub, "_build_hub_opener", side_effect=opener_factory),
+        ):
+            dl_dir = Path(td) / "downloads"
+            dl_dir.mkdir()
+            mgr = model_hub.HubDownloadManager(
+                storage_root_fn=lambda: dl_dir,
+                internet_enabled_fn=lambda: True,
+                allow_private_for_tests=True,
+            )
+            in_worker_pause_exit = threading.Event()
+            release_worker_exit = threading.Event()
+            orig_emit = mgr._emit_event
+
+            def _intercept_emit(event_type, job, extra=None):
+                orig_emit(event_type, job, extra)
+                if (
+                    event_type == "paused"
+                    and threading.current_thread().name.startswith("hub-dl-")
+                ):
+                    in_worker_pause_exit.set()
+                    release_worker_exit.wait(timeout=10.0)
+
+            mgr._emit_event = _intercept_emit  # type: ignore[method-assign]
+
+            res = mgr.enqueue(
+                model_id="org/exit-handoff-race",
+                target_dir=str(dl_dir),
+                files=[
+                    {
+                        "filename": "exit-handoff.gguf",
+                        "url": "http://127.0.0.1:9999/exit-handoff.gguf",
+                        "size_bytes": len(payload),
+                        "sha256": sha,
+                    }
+                ],
+            )
+            self.assertTrue(res["success"])
+            job_id = res["job"]["job_id"]
+
+            in_read = state["in_read"]
+            release_read = state["release_read"]
+            assert isinstance(in_read, threading.Event)
+            assert isinstance(release_read, threading.Event)
+            self.assertTrue(
+                in_read.wait(timeout=5.0), "Worker did not enter resp.read()"
+            )
+
+            pause_res = mgr.pause(job_id)
+            self.assertTrue(pause_res["success"])
+            release_read.set()
+
+            self.assertTrue(
+                in_worker_pause_exit.wait(timeout=5.0),
+                "Worker did not reach post-lock pause teardown",
+            )
+            old_thread = mgr._threads.get(job_id)
+            self.assertIsNotNone(old_thread)
+            self.assertTrue(old_thread.is_alive())
+
+            resume_res = mgr.resume(job_id)
+            self.assertTrue(resume_res["success"])
+            self.assertEqual(resume_res["job"]["status"], "queued")
+
+            release_worker_exit.set()
+            final_job = mgr.wait_for_job(job_id, timeout=10.0)
+            self.assertIsNotNone(final_job)
+            self.assertEqual(final_job["status"], "completed")
+            self.assertEqual(state["open_calls"], 2)
+            self.assertEqual(state["range_headers"][1], "bytes=512-")
+            final_path = dl_dir / "exit-handoff.gguf"
+            self.assertTrue(final_path.is_file())
+            self.assertEqual(final_path.read_bytes(), payload)
+            self.assertTrue(all(f["sha256_verified"] for f in final_job["files"]))
+
+    def test_pause_resume_pause_during_blocked_read_stays_paused(self) -> None:
+        payload = _make_minimal_gguf_bytes(name="PauseResumePause") + (b"Q" * 4096)
+        sha = hashlib.sha256(payload).hexdigest()
+        opener_factory, state = self._make_blocking_opener_factory(payload)
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            patch.object(model_hub, "_build_hub_opener", side_effect=opener_factory),
+        ):
+            dl_dir = Path(td) / "downloads"
+            dl_dir.mkdir()
+            mgr = model_hub.HubDownloadManager(
+                storage_root_fn=lambda: dl_dir,
+                internet_enabled_fn=lambda: True,
+                allow_private_for_tests=True,
+            )
+            res = mgr.enqueue(
+                model_id="org/pause-resume-pause",
+                target_dir=str(dl_dir),
+                files=[
+                    {
+                        "filename": "pause-resume-pause.gguf",
+                        "url": "http://127.0.0.1:9999/pause-resume-pause.gguf",
+                        "size_bytes": len(payload),
+                        "sha256": sha,
+                    }
+                ],
+            )
+            self.assertTrue(res["success"])
+            job_id = res["job"]["job_id"]
+
+            in_read = state["in_read"]
+            release_read = state["release_read"]
+            assert isinstance(in_read, threading.Event)
+            assert isinstance(release_read, threading.Event)
+            self.assertTrue(
+                in_read.wait(timeout=5.0), "Worker did not enter resp.read()"
+            )
+
+            self.assertEqual(mgr.pause(job_id)["job"]["status"], "paused")
+            self.assertEqual(mgr.resume(job_id)["job"]["status"], "queued")
+            self.assertEqual(mgr.pause(job_id)["job"]["status"], "paused")
+
+            release_read.set()
+            final_job = mgr.wait_for_job(job_id, timeout=10.0)
+            self.assertIsNotNone(final_job)
+            self.assertEqual(final_job["status"], "paused")
+            self.assertEqual(state["open_calls"], 1)
+            self.assertNotIn(job_id, mgr._threads)
+            self.assertNotIn(job_id, mgr._restart_requested)
+            self.assertFalse((dl_dir / "pause-resume-pause.gguf").exists())
+            self.assertTrue((dl_dir / "pause-resume-pause.gguf.part").is_file())
+            persisted = json.loads(mgr._get_queue_path().read_text(encoding="utf-8"))
+            self.assertEqual(persisted[0]["status"], "paused")
+
+    def test_cancel_then_resume_during_blocked_read_spawns_fresh_worker(self) -> None:
+        payload = _make_minimal_gguf_bytes(name="CancelResume") + (b"C" * 4096)
+        sha = hashlib.sha256(payload).hexdigest()
+        opener_factory, state = self._make_blocking_opener_factory(
+            payload, first_chunk_size=512, block_on_calls={1}
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch.dict(os.environ, {"PAI_CONFIG_DIR": td}),
+            patch.object(model_hub, "_build_hub_opener", side_effect=opener_factory),
+        ):
+            dl_dir = Path(td) / "downloads"
+            dl_dir.mkdir()
+            mgr = model_hub.HubDownloadManager(
+                storage_root_fn=lambda: dl_dir,
+                internet_enabled_fn=lambda: True,
+                allow_private_for_tests=True,
+            )
+            res = mgr.enqueue(
+                model_id="org/cancel-resume-race",
+                target_dir=str(dl_dir),
+                files=[
+                    {
+                        "filename": "cancel-resume.gguf",
+                        "url": "http://127.0.0.1:9999/cancel-resume.gguf",
+                        "size_bytes": len(payload),
+                        "sha256": sha,
+                    }
+                ],
+            )
+            self.assertTrue(res["success"])
+            job_id = res["job"]["job_id"]
+
+            in_read = state["in_read"]
+            release_read = state["release_read"]
+            assert isinstance(in_read, threading.Event)
+            assert isinstance(release_read, threading.Event)
+            self.assertTrue(
+                in_read.wait(timeout=5.0), "Worker did not enter resp.read()"
+            )
+
+            old_thread = mgr._threads.get(job_id)
+            old_ctrl = mgr._controls.get(job_id)
+            self.assertIsNotNone(old_thread)
+            self.assertIsNotNone(old_ctrl)
+
+            cancel_res = mgr.cancel(job_id)
+            self.assertTrue(cancel_res["success"])
+            self.assertEqual(cancel_res["job"]["status"], "cancelled")
+            self.assertTrue(old_ctrl["cancel"].is_set())
+
+            resume_res = mgr.resume(job_id)
+            self.assertTrue(resume_res["success"])
+            self.assertEqual(resume_res["job"]["status"], "queued")
+            self.assertTrue(
+                old_ctrl["cancel"].is_set(),
+                "Cancelled worker must keep its cancel event set while tearing down",
+            )
+
+            release_read.set()
+            final_job = mgr.wait_for_job(job_id, timeout=10.0)
+            self.assertIsNotNone(final_job)
+            self.assertEqual(final_job["status"], "completed")
+            self.assertEqual(state["open_calls"], 2)
+            self.assertFalse(old_thread.is_alive())
+            self.assertIsNot(mgr._controls.get(job_id), old_ctrl)
+            final_path = dl_dir / "cancel-resume.gguf"
+            self.assertTrue(final_path.is_file())
+            self.assertEqual(final_path.read_bytes(), payload)
+            self.assertTrue(all(f["sha256_verified"] for f in final_job["files"]))
+            persisted = json.loads(mgr._get_queue_path().read_text(encoding="utf-8"))
+            self.assertEqual(persisted[0]["status"], "completed")
+
 
 class TestSidecarExplicitPathAndMmproj(unittest.TestCase):
     def test_ensure_llama_server_passes_mmproj_and_switches_models(self) -> None:

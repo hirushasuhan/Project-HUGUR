@@ -9,7 +9,7 @@ Thank you for considering contributing to **HUGUR AI** (`Project-HUGUR`). Whethe
 ### Prerequisites
 - **Python 3.12+** (the core runtime uses Python standard library first; install test/build tools from `research/requirements.txt` if present, plus `cryptography` for release-signing tests).
 - **Rust Toolchain (`rustup`)** with `rustfmt` and `clippy` components (`core/` and `desktop/src-tauri/`).
-- **Windows SDK / MSVC Build Tools** (recommended on Windows for Tauri 2.0 WebView2, Win32 AppContainer tests, and `launcher.c` compilation).
+- **Windows SDK / MSVC Build Tools** (recommended on Windows for Tauri 2.0 WebView2, Win32 AppContainer tests, and `core/src/bin/` Rust binary compilation: `hugur-core.rs`, `pai-core.rs`, `pai_launcher.rs`).
 
 ### Clone & Bootstrap
 
@@ -35,7 +35,7 @@ All pull requests are expected to satisfy the repository architectural invariant
    - [docs/STRIDE_THREAT_MODEL.md](docs/STRIDE_THREAT_MODEL.md)
    - [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md)
 2. **Rust `unsafe` Isolation (`core/`):**
-   `core/src/lib.rs` and `core/src/main.rs` enforce `#![deny(unsafe_code)]`. Only `core/src/win32.rs` is permitted to contain `unsafe` blocks for Win32 FFI.
+   `core/src/lib.rs` enforces `#![deny(unsafe_code)]`, and `core/src/bin/` entrypoints (`hugur-core.rs`, `pai-core.rs`, `pai_launcher.rs`) enforce `#![forbid(unsafe_code)]`. Only `core/src/win32.rs` is permitted to contain `unsafe` blocks for Win32 FFI.
 3. **Cross-Language Conformance Parity:**
    Shared logic (`tier`, `url_policy`, `ingest`, `verify_loop`, `ed25519`) must be updated in **both** Python (`research/`) and Rust (`core/src/`), accompanied by updated golden vectors in `research/conformance/` and passing 10,000-case differential fuzzing.
 4. **Security Claims Policy (`research/tests/test_claims.py`):**
