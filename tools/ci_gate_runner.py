@@ -135,6 +135,7 @@ DIFFERENTIAL_MODULES: tuple[str, ...] = (
     "test_bridge_differential",
     "test_ingest_differential",
     "test_updater_differential",
+    "test_native_core_ext",
 )
 
 BRIDGE_ENV_KEYS: tuple[str, ...] = (

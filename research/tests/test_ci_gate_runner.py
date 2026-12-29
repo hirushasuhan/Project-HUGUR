@@ -703,6 +703,17 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
 
 
 class TestCIGateRunnerFloorDrift(unittest.TestCase):
+    def test_differential_modules_include_native_core_ext(self):
+        self.assertEqual(
+            ci_gate_runner.DIFFERENTIAL_MODULES,
+            (
+                "test_bridge_differential",
+                "test_ingest_differential",
+                "test_updater_differential",
+                "test_native_core_ext",
+            ),
+        )
+
     def test_default_min_tests_tracks_discovered_suite_counts(self):
         ci_gate_runner.ensure_research_paths()
         orig_cwd = os.getcwd()

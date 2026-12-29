@@ -274,10 +274,10 @@ pub fn run_cli() {
         }
 
         match run_all_conformance(Path::new(dir)) {
-            Ok((tier_count, url_count, ingest_count, verify_loop_count)) => {
+            Ok((tier_count, url_count, ingest_count, verify_loop_count, ed25519_count)) => {
                 println!(
-                    "Conformance SUCCESS: {} tier vectors, {} URL vectors, {} ingest vectors, {} verify_loop vectors passed (0 failures).",
-                    tier_count, url_count, ingest_count, verify_loop_count
+                    "Conformance SUCCESS: {} tier vectors, {} URL vectors, {} ingest vectors, {} verify_loop vectors, {} ed25519 vectors passed (0 failures).",
+                    tier_count, url_count, ingest_count, verify_loop_count, ed25519_count
                 );
             }
             Err(err) => {
