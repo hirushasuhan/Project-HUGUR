@@ -18,7 +18,6 @@ try:
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
     from net_guard import (
-        GuardedRedirect,
         OfflineModeRejected,  # noqa: F401
         UrlRejected,
         guarded_urlopen,
@@ -29,7 +28,6 @@ try:
     )
 except ModuleNotFoundError:
     from research.net_guard import (
-        GuardedRedirect,
         UrlRejected,
         guarded_urlopen,
         validate_url,
@@ -37,14 +35,6 @@ except ModuleNotFoundError:
     from research.net_guard import (
         read_bounded as _read_bounded,
     )
-
-
-class _GuardedRedirect(GuardedRedirect):
-    """Validates every redirect target against net_guard and strips auth on cross-origin hops."""
-
-    def _validate_target(self, url: str) -> None:
-        self._validator = validate_url
-        super()._validate_target(url)
 
 
 def _guarded_urlopen(
