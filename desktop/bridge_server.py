@@ -4005,6 +4005,7 @@ class ChatJobManager:
         shared_user_turn_id: str = "",
         ephemeral: bool = False,
         continue_turn_id: str = "",
+        continue_prefix: str = "",
     ) -> Dict[str, Any]:
         is_eph = bool(ephemeral) or ephemeral_policy.is_ephemeral_active(session_id)
         if is_eph and session_id:
@@ -4019,6 +4020,7 @@ class ChatJobManager:
                 "compare_group_id": str(compare_group_id or "").strip(),
                 "shared_user_turn_id": str(shared_user_turn_id or "").strip(),
                 "continue_turn_id": str(continue_turn_id or "").strip(),
+                "continue_prefix": str(continue_prefix or ""),
                 "ephemeral": is_eph,
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
@@ -4161,6 +4163,7 @@ class ChatJobManager:
     def cancel_job(self, task_id: str) -> bool:
         persist_payload: Optional[Tuple[str, Dict[str, Any], Dict[str, Any]]] = None
         compare_persist_payload: Optional[Tuple[str, str, Dict[str, Any], str]] = None
+        continue_persist_payload: Optional[Tuple[str, str, str, str, str, str]] = None
         cancelled_payload: Optional[Dict[str, Any]] = None
         found = False
         with self.lock:
@@ -4179,18 +4182,28 @@ class ChatJobManager:
             job["turn_persisted"] = True
             partial_text = str(job.get("partial_text") or "")
             partial_thinking = str(job.get("partial_thinking") or "")
+            continue_turn_id = str(job.get("continue_turn_id") or "").strip()
+            continue_prefix = str(job.get("continue_prefix") or "")
+            combined_partial_text = (
+                (continue_prefix + partial_text) if continue_turn_id else partial_text
+            )
             job["status"] = "aborted"
             job["phase"] = "Stopped by user"
             job["error"] = "Task stopped by user"
             job["updated_at"] = time.time()
+            aborted_event_data: Dict[str, Any] = {
+                "error": "Task stopped by user",
+                "partial_text": combined_partial_text,
+                "partial_thinking": partial_thinking,
+            }
+            if continue_turn_id:
+                aborted_event_data["continue_turn_id"] = continue_turn_id
+                aborted_event_data["continue_prefix"] = continue_prefix
+                aborted_event_data["continuation_delta"] = partial_text
             job.setdefault("events", []).append(
                 {
                     "type": "aborted",
-                    "data": {
-                        "error": "Task stopped by user",
-                        "partial_text": partial_text,
-                        "partial_thinking": partial_thinking,
-                    },
+                    "data": aborted_event_data,
                 }
             )
             is_eph = bool(job.get("ephemeral")) or ephemeral_policy.is_ephemeral_active(
@@ -4205,47 +4218,106 @@ class ChatJobManager:
                         "status": "aborted",
                         "prompt": job.get("prompt", ""),
                         "error": "Task stopped by user",
-                        "partial_text": partial_text,
+                        "partial_text": combined_partial_text,
                         "partial_thinking": partial_thinking,
                     }
-            if (
-                not is_eph
-                and job.get("session_id")
-                and (partial_text.strip() or partial_thinking.strip())
-            ):
-                user_rec = dict(
-                    job.get("user_record")
-                    or {
-                        "role": "user",
-                        "text": job.get("prompt", ""),
+                    if continue_turn_id:
+                        cancelled_payload["continue_turn_id"] = continue_turn_id
+                        cancelled_payload["continue_prefix"] = continue_prefix
+                        cancelled_payload["continuation_delta"] = partial_text
+            if not is_eph and job.get("session_id"):
+                if continue_turn_id:
+                    if partial_text.strip():
+                        continue_persist_payload = (
+                            str(job["session_id"]),
+                            continue_turn_id,
+                            partial_text,
+                            partial_thinking,
+                            task_id,
+                            str(job.get("model") or ""),
+                        )
+                elif partial_text.strip() or partial_thinking.strip():
+                    user_rec = dict(
+                        job.get("user_record")
+                        or {
+                            "role": "user",
+                            "text": job.get("prompt", ""),
+                            "timestamp": time.strftime("%I:%M %p"),
+                        }
+                    )
+                    assistant_rec = {
+                        "role": "assistant",
+                        "text": partial_text,
+                        "thinking": partial_thinking,
+                        "stopped": True,
+                        "aborted": True,
+                        "task_id": task_id,
+                        "userPrompt": user_rec.get("text", job.get("prompt", "")),
+                        "model": job.get("model", ""),
                         "timestamp": time.strftime("%I:%M %p"),
                     }
-                )
-                assistant_rec = {
-                    "role": "assistant",
-                    "text": partial_text,
-                    "thinking": partial_thinking,
-                    "stopped": True,
-                    "aborted": True,
-                    "task_id": task_id,
-                    "userPrompt": user_rec.get("text", job.get("prompt", "")),
-                    "model": job.get("model", ""),
-                    "timestamp": time.strftime("%I:%M %p"),
-                }
-                shared_user_turn_id = str(job.get("shared_user_turn_id") or "").strip()
-                compare_group_id = str(job.get("compare_group_id") or "").strip()
-                if shared_user_turn_id:
-                    assistant_rec["compare_group_id"] = compare_group_id
-                    compare_persist_payload = (
-                        str(job["session_id"]),
-                        shared_user_turn_id,
-                        assistant_rec,
-                        compare_group_id,
-                    )
-                else:
-                    persist_payload = (str(job["session_id"]), user_rec, assistant_rec)
+                    shared_user_turn_id = str(
+                        job.get("shared_user_turn_id") or ""
+                    ).strip()
+                    compare_group_id = str(job.get("compare_group_id") or "").strip()
+                    if shared_user_turn_id:
+                        assistant_rec["compare_group_id"] = compare_group_id
+                        compare_persist_payload = (
+                            str(job["session_id"]),
+                            shared_user_turn_id,
+                            assistant_rec,
+                            compare_group_id,
+                        )
+                    else:
+                        persist_payload = (
+                            str(job["session_id"]),
+                            user_rec,
+                            assistant_rec,
+                        )
             self.cond.notify_all()
-        if compare_persist_payload is not None:
+        if continue_persist_payload is not None:
+            (
+                c_sid,
+                c_turn_id,
+                c_delta,
+                c_thinking,
+                c_task_id,
+                c_model,
+            ) = continue_persist_payload
+            try:
+                with self.get_session_lock(c_sid):
+                    dag = self.load_or_migrate_session_dag(
+                        c_sid, persist_if_migrated=False
+                    )
+                    target_turn = dag.turns.get(c_turn_id)
+                    if (
+                        target_turn is not None
+                        and getattr(target_turn, "role", "") == "assistant"
+                    ):
+                        current_content = str(getattr(target_turn, "content", "") or "")
+                        combined_text = current_content + c_delta
+                        dag.edit_turn_in_place(c_turn_id, combined_text)
+                        turn_rec: Dict[str, Any] = {
+                            "role": "assistant",
+                            "text": combined_text,
+                            "stopped": True,
+                            "aborted": True,
+                            "task_id": c_task_id,
+                            "model": c_model,
+                            "timestamp": time.strftime("%I:%M %p"),
+                        }
+                        if c_thinking.strip():
+                            turn_rec["thinking"] = c_thinking
+                        self.persist_session_mutation(
+                            c_sid,
+                            dag,
+                            turn_records={c_turn_id: turn_rec},
+                        )
+            except Exception as exc:
+                append_log(
+                    f"[SessionDisk] Error persisting cancelled continuation {c_turn_id} in {c_sid}: {exc}"
+                )
+        elif compare_persist_payload is not None:
             c_sid, c_user_turn_id, c_asst_rec, c_group_id = compare_persist_payload
             self.save_compare_sibling_turn(
                 c_sid,
@@ -32157,6 +32229,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             compare_group_id=compare_group_id,
             ephemeral=is_ephemeral,
             continue_turn_id=continue_turn_id,
+            continue_prefix=existing_turn_text,
         )
 
         handler_self = self
