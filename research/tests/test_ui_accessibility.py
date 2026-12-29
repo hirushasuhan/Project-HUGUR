@@ -10,6 +10,23 @@ from __future__ import annotations
 
 import re
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
@@ -18,7 +35,7 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
-APP_JS = UI_DIR / "app.js"
+APP_JS = get_combined_ui_js_path()
 MCP_HOST_JS = UI_DIR / "mcp_app_host.js"
 
 
@@ -173,7 +190,7 @@ class TestDesktopUiAccessibility(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.html_text = INDEX_HTML.read_text(encoding="utf-8")
-        cls.app_js_text = APP_JS.read_text(encoding="utf-8")
+        cls.app_js_text = read_desktop_ui_js()
         cls.mcp_js_text = MCP_HOST_JS.read_text(encoding="utf-8")
         cls.audit = audit_html(cls.html_text)
 

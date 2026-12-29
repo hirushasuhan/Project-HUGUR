@@ -24,7 +24,7 @@ import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import AttachmentVault  # noqa: E402
 from research import ephemeral_policy  # noqa: E402
 
-APP_JS = ROOT / "desktop" / "ui" / "app.js"
+APP_JS = ROOT / "desktop" / "ui" / "modules" / "chat" / "followups.js"
 
 
 class TestChatAttachUrlEndpoint(unittest.TestCase):
@@ -402,7 +402,9 @@ const fs = require('fs');
 const vm = require('vm');
 const assert = require('assert');
 
-const appJs = fs.readFileSync(process.argv[2], 'utf8');
+const appJs = fs
+  .readFileSync(process.argv[2], 'utf8')
+  .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, '');
 const startIdx = appJs.indexOf('function normalizeContextUrl(');
 const endIdx = appJs.indexOf('function setupContextAutocomplete(');
 assert(startIdx !== -1 && endIdx > startIdx, 'Could not locate attachUrlToChat slice');

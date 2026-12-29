@@ -23,7 +23,7 @@ OPENUI_THEME_CSS = UI_DIR / "openui_theme.css"
 
 
 def _load_desktop_style_css() -> str:
-    css_files = [STYLE_CSS, *sorted(STYLES_DIR.glob("*.css"))]
+    css_files = [STYLE_CSS, *sorted(STYLES_DIR.rglob("*.css"))]
     return "\n".join(path.read_text(encoding="utf-8") for path in css_files)
 
 

@@ -31,9 +31,9 @@ flowchart TB
     end
 
     subgraph Z_DESKTOP["Desktop Workstation Shell (Local Loopback)"]
-        UI["HUGUR Studio Frontend (desktop/ui, strict CSP, semantic controls)"]
+        UI["HUGUR Studio Frontend (desktop/ui/modules ES modules + styles/views, strict CSP, semantic controls)"]
         TAURI["Tauri 2.0 Shell (hugur-desktop.exe / com.hugur.studio)"]
-        BRIDGE["Python Bridge Server (127.0.0.1:dynamic_port + X-HUGUR-Token/X-PAI-Token)"]
+        BRIDGE["Python Bridge Package (desktop/bridge/ + bridge_server.py facade, declarative RouteRegistry, 127.0.0.1:dynamic_port + X-HUGUR-Token/X-PAI-Token)"]
         PICKER["Native Folder Picker (platform_ops: Win32 pai_folder_picker.exe / Linux linux_portal XDG Portal -> zenity -> kdialog -> tkinter)"]
     end
 

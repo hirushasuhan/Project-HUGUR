@@ -22,7 +22,7 @@ if str(REPO_ROOT) not in sys.path:
 from desktop import bridge_server  # noqa: E402
 
 UI_CONTRACT_FILES: tuple[Path, ...] = (
-    REPO_ROOT / "desktop" / "ui" / "app.js",
+    *sorted((REPO_ROOT / "desktop" / "ui" / "modules").rglob("*.js")),
     REPO_ROOT / "desktop" / "ui" / "mcp_app_host.js",
 )
 
@@ -151,16 +151,24 @@ class TestBridgeUiRouteContracts(unittest.TestCase):
     def test_all_ui_api_call_sites_match_registered_bridge_routes(self) -> None:
         registry = bridge_server.BRIDGE_API_ROUTE_REGISTRY
         all_sites: list[tuple[str, int, str, str]] = []
+        modules_sites_count = 0
         for js_path in UI_CONTRACT_FILES:
             self.assertTrue(js_path.is_file(), f"Missing UI file: {js_path}")
             rel_label = str(js_path.relative_to(REPO_ROOT))
             sites = extract_ui_api_call_sites(
                 js_path.read_text(encoding="utf-8"), rel_label
             )
-            self.assertGreater(
-                len(sites), 0, f"Expected /api/ call sites in {rel_label}"
-            )
+            if js_path.name == "mcp_app_host.js":
+                self.assertGreater(
+                    len(sites), 0, f"Expected /api/ call sites in {rel_label}"
+                )
+            else:
+                modules_sites_count += len(sites)
             all_sites.extend(sites)
+
+        self.assertGreater(
+            modules_sites_count, 0, "Expected /api/ call sites in desktop/ui/modules/"
+        )
 
         # Positive sanity check: ensure we extracted the expected broad UI surface
         self.assertGreaterEqual(len(all_sites), 250)

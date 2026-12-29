@@ -1,3 +1,4 @@
+import { readAllUiModulesSource } from "./_ui_module_loader.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -141,7 +142,7 @@ function createRegenerateHarness({
   assistantElements = [],
   lastSentPrompt = "",
 } = {}) {
-  const appSrc = fs.readFileSync(APP_JS_PATH, "utf8");
+  const appSrc = readAllUiModulesSource();
   const fnHasDag = extractFunctionSource(appSrc, "function hasPersistedBackendDagContext(");
   const fnDispatch = extractFunctionSource(appSrc, "async function dispatchChatRequest(");
   const fnRegen = extractFunctionSource(appSrc, "function regeneratePrompt(");

@@ -34,6 +34,8 @@ from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
@@ -138,7 +140,7 @@ class TestDisclosureOverlayStaticContract(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.html_text = INDEX_HTML.read_text(encoding="utf-8")
-        cls.app_js_text = APP_JS.read_text(encoding="utf-8")
+        cls.app_js_text = read_all_ui_modules_source()
         cls.inspector = _DisclosureHtmlInspector()
         cls.inspector.feed(cls.html_text)
 

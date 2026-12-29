@@ -13,6 +13,23 @@ from __future__ import annotations
 
 import re
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
@@ -22,7 +39,7 @@ STYLE_CSS = REPO_ROOT / "desktop" / "ui" / "style.css"
 STYLES_DIR = REPO_ROOT / "desktop" / "ui" / "styles"
 SPLASH_HTML = REPO_ROOT / "desktop" / "ui" / "splash.html"
 DESKTOP_INDEX_HTML = REPO_ROOT / "desktop" / "ui" / "index.html"
-DESKTOP_APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
+DESKTOP_APP_JS = get_combined_ui_js_path()
 WEBSITE_INDEX_HTML = REPO_ROOT / "website" / "index.html"
 
 
@@ -30,7 +47,7 @@ def _read_desktop_css() -> str:
     """Return combined desktop CSS across style.css and modular styles/*.css."""
     parts = [STYLE_CSS.read_text(encoding="utf-8")]
     if STYLES_DIR.is_dir():
-        for css_file in sorted(STYLES_DIR.glob("*.css")):
+        for css_file in sorted(STYLES_DIR.rglob("*.css")):
             parts.append(css_file.read_text(encoding="utf-8"))
     return "\n".join(parts)
 
@@ -172,7 +189,7 @@ class TestSettingsMotionControl(unittest.TestCase):
             )
 
     def test_app_js_motion_preference_wiring(self):
-        js = DESKTOP_APP_JS.read_text(encoding="utf-8")
+        js = read_desktop_ui_js()
         self.assertIn("function setMotionMode(", js)
         self.assertIn('"pai_reduced_motion"', js)
         self.assertIn('"data-reduced-motion"', js)

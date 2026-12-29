@@ -189,7 +189,10 @@ class TestDesktopInlineCodeContrastStatic(unittest.TestCase):
     def test_views_css_uses_semantic_inline_code_tokens_without_inverse_override(
         self,
     ) -> None:
-        css = VIEWS_CSS.read_text(encoding="utf-8")
+        css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((STYLES_DIR / "views").glob("*.css"))
+        )
         base_block = _extract_css_block(
             css,
             r"p code,\s*li code,\s*\.msg-body code:not\(pre code\),\s*\.assistant-text code:not\(pre code\)",
@@ -210,7 +213,10 @@ class TestDesktopInlineCodeContrastStatic(unittest.TestCase):
     def test_light_theme_user_message_and_active_nav_do_not_use_text_inverse_on_bg_active(
         self,
     ) -> None:
-        views_css = VIEWS_CSS.read_text(encoding="utf-8")
+        views_css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((STYLES_DIR / "views").glob("*.css"))
+        )
         user_block = _extract_css_block(
             views_css, r'\[data-theme="light"\]\s+\.message\.user'
         )

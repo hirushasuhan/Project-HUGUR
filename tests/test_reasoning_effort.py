@@ -555,7 +555,9 @@ class TestAssistantPresetStoreReasoningEffort(unittest.TestCase):
 
 class TestDeepThinkIndependence(unittest.TestCase):
     def test_deep_think_branch_remains_distinct_from_reasoning_effort(self):
-        src = (REPO_ROOT / "desktop" / "bridge_server.py").read_text(encoding="utf-8")
+        src = (REPO_ROOT / "desktop" / "bridge" / "chat_pipeline.py").read_text(
+            encoding="utf-8"
+        )
         self.assertIn("if is_deep_think and raw_prompt:", src)
         self.assertIn("TreeOfThoughtsEngine", src)
 
@@ -563,8 +565,11 @@ class TestDeepThinkIndependence(unittest.TestCase):
 class TestFrontendReasoningEffortContract(unittest.TestCase):
     def test_html_and_css_controls_present(self):
         html = (REPO_ROOT / "desktop" / "ui" / "index.html").read_text(encoding="utf-8")
-        css = (REPO_ROOT / "desktop" / "ui" / "styles" / "views.css").read_text(
-            encoding="utf-8"
+        css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted(
+                (REPO_ROOT / "desktop" / "ui" / "styles" / "views").glob("*.css")
+            )
         )
 
         self.assertIn('id="chat-param-reasoning-effort"', html)
@@ -585,7 +590,7 @@ class TestFrontendReasoningEffortContract(unittest.TestCase):
         node_script = r"""
 const fs = require("fs");
 const vm = require("vm");
-const src = fs.readFileSync(process.argv[1], "utf8");
+const src = require("./tools/_ui_module_loader.cjs").readAllUiModulesSource();
 
 function extractBlock(startMarker, endMarker) {
   const s = src.indexOf(startMarker);
@@ -661,7 +666,19 @@ if (overridden.reasoning_effort !== "off") {
 console.log("NODE_VM_OK");
 """
         proc = subprocess.run(
-            ["node", "-e", node_script, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            [
+                "node",
+                "-e",
+                node_script,
+                str(
+                    REPO_ROOT
+                    / "desktop"
+                    / "ui"
+                    / "modules"
+                    / "chat"
+                    / "inference_params.js"
+                ),
+            ],
             capture_output=True,
             text=True,
             check=False,

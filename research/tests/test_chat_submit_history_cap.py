@@ -10,10 +10,27 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
+APP_JS_PATH = get_combined_ui_js_path()
 MAX_REQUEST_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB (_MAX_REQUEST_BODY)
 
 
@@ -234,7 +251,7 @@ function regeneratePrompt() {{ throw new Error("unexpected fallback to regenerat
 class TestChatSubmitHistoryCap(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app_src = APP_JS_PATH.read_text(encoding="utf-8")
+        cls.app_src = read_desktop_ui_js()
         cls.preamble = _build_harness_preamble(cls.app_src)
 
     def test_persisted_dag_and_explicit_selectors_omit_history(self) -> None:

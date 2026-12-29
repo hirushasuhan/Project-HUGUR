@@ -8,6 +8,23 @@ import math
 import sys
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import (
+        get_combined_ui_js_path,
+        read_desktop_ui_js,
+    )
+except ImportError:
+    try:
+        from tests._desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
+    except ImportError:
+        from _desktop_sources import (
+            get_combined_ui_js_path,
+            read_desktop_ui_js,
+        )
 from pathlib import Path
 from unittest.mock import patch
 
@@ -475,7 +492,7 @@ class TestInferenceTelemetry(unittest.TestCase):
         import shutil
         import subprocess
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
 
         # Static checks (always run regardless of Node availability)
         self.assertIn(
@@ -626,7 +643,7 @@ if (!nameEl.textContent.includes("<img")) {
 console.log("OK");
 """
         proc = subprocess.run(
-            [node_bin, "-e", js_probe, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
+            [node_bin, "-e", js_probe, str(get_combined_ui_js_path())],
             capture_output=True,
             text=True,
             timeout=15,

@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests._ui_modules import read_all_ui_modules_source
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_JS_PATH = REPO_ROOT / "desktop" / "ui" / "app.js"
 INDEX_HTML_PATH = REPO_ROOT / "desktop" / "ui" / "index.html"
@@ -124,7 +126,7 @@ def _run_node_script(js_code: str) -> dict:
 class TestPreSendValidationAndCompareParity(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app_src = APP_JS_PATH.read_text(encoding="utf-8")
+        cls.app_src = read_all_ui_modules_source()
         cls.index_html = INDEX_HTML_PATH.read_text(encoding="utf-8")
 
     def test_index_html_has_compare_status_bar_and_validation_banner_above_chat_form(

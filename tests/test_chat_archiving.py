@@ -1436,7 +1436,9 @@ class TestArchivedChatsControlBorderContracts(unittest.TestCase):
     """CSS contract assertions for WCAG 2.2 SC 1.4.11 control border tokens."""
 
     def test_archived_chats_controls_use_border_control_and_border_glow(self) -> None:
-        views_css = (UI_DIR / "styles" / "views.css").read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_views_css_source
+
+        views_css = read_all_views_css_source()
 
         def _extract_rule(selector: str) -> str:
             import re

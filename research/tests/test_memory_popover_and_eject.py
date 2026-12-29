@@ -7,6 +7,14 @@ import json
 import sys
 import threading
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -608,7 +616,7 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
     def test_ui_handles_zero_eviction_neutral_toast_and_preload_error_state(
         self,
     ) -> None:
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        app_js = read_desktop_ui_js()
         css_text = (
             REPO_ROOT / "desktop" / "ui" / "styles" / "components.css"
         ).read_text(encoding="utf-8")

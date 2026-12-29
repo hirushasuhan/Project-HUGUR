@@ -205,7 +205,9 @@ class TestDictationRecoveryNoticeA11yStatic(unittest.TestCase):
         self.assertIn('id="btn-refresh-audio-status"', snippet)
 
     def test_aria_disabled_notice_button_styles_present(self) -> None:
-        css = VIEWS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_views_css_source
+
+        css = read_all_views_css_source()
         self.assertIn('.composer-audio-notice-btn[aria-disabled="true"]', css)
 
 

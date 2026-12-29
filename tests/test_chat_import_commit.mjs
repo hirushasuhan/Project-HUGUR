@@ -1,3 +1,4 @@
+import { readAllUiModulesSource } from "./_ui_module_loader.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -9,7 +10,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 
-const APP_JS_SOURCE = fs.readFileSync(APP_JS_PATH, "utf8");
+const APP_JS_SOURCE = readAllUiModulesSource();
 
 /**
  * Extracts a top-level function declaration by exact signature prefix using brace matching.

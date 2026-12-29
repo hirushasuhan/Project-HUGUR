@@ -868,7 +868,9 @@ class TestSidebarSelectionFocusAndContrastUnit(unittest.TestCase):
 const fs = require("fs");
 const vm = require("vm");
 
-const src = fs.readFileSync(process.env.APP_JS, "utf8");
+const src = fs
+  .readFileSync(process.env.APP_JS, "utf8")
+  .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, "");
 function extractFunction(s, name) {
   const re = new RegExp(`^function ${name}\\(`, "m");
   const m = re.exec(s);
@@ -937,7 +939,7 @@ const omitSlice = events.slice(beforeOmitLen);
 process.stdout.write(JSON.stringify({ events, omitSlice }));
 """
         env = os.environ.copy()
-        env["APP_JS"] = str(UI_DIR / "app.js")
+        env["APP_JS"] = str(UI_DIR / "modules" / "chat" / "bulk_select.js")
         proc = subprocess.run(
             [node, "-e", harness],
             text=True,
@@ -976,7 +978,9 @@ process.stdout.write(JSON.stringify({ events, omitSlice }));
     def test_bulk_link_btn_uses_border_control_token_and_preserves_focus_ring(
         self,
     ) -> None:
-        views_css = (UI_DIR / "styles" / "views.css").read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_views_css_source
+
+        views_css = read_all_views_css_source()
         match = re.search(r"\.chat-bulk-link-btn\s*\{([^}]+)\}", views_css)
         self.assertIsNotNone(match, "Missing .chat-bulk-link-btn rule in views.css")
         block = match.group(1)

@@ -367,9 +367,9 @@ class TestFrontendOverflowPolicyContract(unittest.TestCase):
         )
 
     def test_views_css_contains_segmented_3_and_overflow_banner_rules(self):
-        css = (REPO_ROOT / "desktop" / "ui" / "styles" / "views.css").read_text(
-            encoding="utf-8"
-        )
+        from tests._ui_modules import read_all_views_css_source
+
+        css = read_all_views_css_source()
         self.assertIn(".params-segmented-3", css)
         self.assertIn(".composer-overflow-banner", css)
         self.assertIn(".composer-overflow-action-btn", css)
@@ -379,7 +379,9 @@ class TestFrontendOverflowPolicyContract(unittest.TestCase):
         if not node_bin:
             self.skipTest("node runtime unavailable")
 
-        app_js = (REPO_ROOT / "desktop" / "ui" / "app.js").read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_ui_modules_source
+
+        app_js = read_all_ui_modules_source()
         # Extract the pure inference parameter helpers from app.js
         m = re.search(
             r"(const VALID_REASONING_EFFORT_LEVELS[\s\S]*?function hasActiveInferenceOverrides\(params\)\s*\{[\s\S]*?\n\})",
@@ -564,13 +566,25 @@ if (bannerEl.getAttribute("data-severity") !== "danger" || bannerEl.getAttribute
 }
 console.log("OK");
 """
-        proc = subprocess.run(
-            [node_bin, "-e", js_probe, str(REPO_ROOT / "desktop" / "ui" / "app.js")],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
+        import tempfile
+
+        from tests._ui_modules import read_all_ui_modules_source
+
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".js", encoding="utf-8", delete=False
+        ) as tmp_js:
+            tmp_js.write(read_all_ui_modules_source())
+            tmp_js_path = Path(tmp_js.name)
+        try:
+            proc = subprocess.run(
+                [node_bin, "-e", js_probe, str(tmp_js_path)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        finally:
+            tmp_js_path.unlink(missing_ok=True)
         self.assertEqual(
             proc.returncode,
             0,

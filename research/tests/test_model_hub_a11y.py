@@ -9,6 +9,14 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+
+try:
+    from research.tests._desktop_sources import read_desktop_ui_js
+except ImportError:
+    try:
+        from tests._desktop_sources import read_desktop_ui_js
+    except ImportError:
+        from _desktop_sources import read_desktop_ui_js
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -87,11 +95,11 @@ class TestModelHubAccessibility(unittest.TestCase):
 
     def setUp(self) -> None:
         self.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        self.app_js = (UI_DIR / "app.js").read_text(encoding="utf-8")
+        self.app_js = read_desktop_ui_js()
         style_parts = [(UI_DIR / "style.css").read_text(encoding="utf-8")]
         styles_dir = UI_DIR / "styles"
         if styles_dir.is_dir():
-            for css_file in sorted(styles_dir.glob("*.css")):
+            for css_file in sorted(styles_dir.rglob("*.css")):
                 style_parts.append(css_file.read_text(encoding="utf-8"))
         self.style_css = "\n".join(style_parts)
         self.parser = _ModelHubMarkupParser()

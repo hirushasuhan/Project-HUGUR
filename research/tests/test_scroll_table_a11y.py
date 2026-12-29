@@ -8,6 +8,14 @@ import shutil
 import subprocess
 import textwrap
 import unittest
+
+try:
+    from research.tests._desktop_sources import get_combined_ui_js_path
+except ImportError:
+    try:
+        from tests._desktop_sources import get_combined_ui_js_path
+    except ImportError:
+        from _desktop_sources import get_combined_ui_js_path
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -63,7 +71,7 @@ def _run_app_js_eval(script_body: str) -> dict:
         f"""
         const fs = require("fs");
         const vm = require("vm");
-        const appSrc = fs.readFileSync({json.dumps(str(UI_DIR / "app.js"))}, "utf8");
+        const appSrc = fs.readFileSync({json.dumps(str(get_combined_ui_js_path()))}, "utf8");
         const markdownCoreSrc = fs.readFileSync({json.dumps(str(UI_DIR / "markdown_core.js"))}, "utf8");
         const openuiSrc = fs.readFileSync({json.dumps(str(UI_DIR / "openui_host.js"))}, "utf8");
 
@@ -140,7 +148,7 @@ class TestScrollAndTableAccessibility(unittest.TestCase):
 
     def setUp(self) -> None:
         self.index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
-        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").glob("*.css"))]
+        css_paths = [UI_DIR / "style.css", *sorted((UI_DIR / "styles").rglob("*.css"))]
         self.style_css = "\n".join(p.read_text(encoding="utf-8") for p in css_paths)
         self.openui_theme_css = (UI_DIR / "openui_theme.css").read_text(
             encoding="utf-8"

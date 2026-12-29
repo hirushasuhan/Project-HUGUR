@@ -1,0 +1,1326 @@
+// HUGUR Studio ES Module: chat/archiving.js
+import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+
+// =========================================================================
+// Non-Destructive Chat Archiving & Archived Chats Modal
+// =========================================================================
+let archivedChatsSearchQuery = "";
+let archivedChatsSortMode = "archivedAt_desc";
+let archivedChatsModalBound = false;
+
+export function getArchivedChatSessions() {
+  if (!Array.isArray(chatSessions)) return [];
+  return chatSessions.filter((s) => s && !s.ephemeral && Boolean(s.archived));
+}
+
+export function updateArchivedChatsCountBadge() {
+  const countEl = document.getElementById("archived-chats-count");
+  const archivedCount = getArchivedChatSessions().length;
+  if (countEl) {
+    countEl.textContent = String(archivedCount);
+  }
+  const btn = document.getElementById("btn-open-archived-chats");
+  if (btn) {
+    btn.setAttribute(
+      "aria-label",
+      `Manage Archived Chats (${archivedCount} archived)`
+    );
+  }
+}
+
+export function formatRelativeArchiveTime(isoString) {
+  if (!isoString) return "Archived";
+  const parsed = Date.parse(isoString);
+  if (!Number.isFinite(parsed)) return "Archived";
+  const diffSec = Math.max(0, Math.floor((Date.now() - parsed) / 1000));
+  if (diffSec < 60) return "Archived just now";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Archived ${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Archived ${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays === 1) return "Archived 1 day ago";
+  if (diffDays < 7) return `Archived ${diffDays} days ago`;
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks === 1) return "Archived 1 week ago";
+  if (diffWeeks < 5) return `Archived ${diffWeeks} weeks ago`;
+  const diffMonths = Math.floor(diffDays / 30);
+  if (diffMonths === 1) return "Archived 1 month ago";
+  return `Archived ${diffMonths} months ago`;
+}
+
+export async function archiveChatSession(id, e) {
+  e?.stopPropagation();
+  await ensureChatHistoryReady();
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
+  if (!session) return;
+  if (session.ephemeral) {
+    showToast("Temporary chats cannot be archived.", "info");
+    return;
+  }
+  if (session.archived) {
+    showToast("Conversation is already archived.", "info");
+    return;
+  }
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
+    editingSessionId = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
+  }
+  if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(id)) {
+    stopChatGenerationForSession(id, { silentToast: true });
+  }
+  const nowIso = new Date().toISOString();
+  session.archived = true;
+  session.archivedAt = nowIso;
+  if (typeof invalidateSavedChatTagsCache === "function") {
+    invalidateSavedChatTagsCache();
+  }
+  await saveChatSessions(id, { immediate: true });
+
+  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: true }),
+  }).catch(() => {});
+
+  if (activeSessionId === id) {
+    await activateFallbackChatSession();
+  }
+
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+
+  const label = session.title || "Conversation";
+  showToast(`Archived "${label}"`, "info", "Conversation Archived", 6000, {
+    actionLabel: "Undo",
+    onAction: () => {
+      unarchiveChatSession(id, null, { silentToast: false });
+    },
+  });
+}
+
+export async function unarchiveChatSession(id, e, options = {}) {
+  e?.stopPropagation();
+  await ensureChatHistoryReady();
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
+  if (!session || !session.archived) return;
+  session.archived = false;
+  session.archivedAt = null;
+  if (typeof invalidateSavedChatTagsCache === "function") {
+    invalidateSavedChatTagsCache();
+  }
+  await saveChatSessions(id, { immediate: true });
+
+  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: false }),
+  }).catch(() => {});
+
+  if (activeSessionId === id && typeof syncArchivedChatUi === "function") {
+    syncArchivedChatUi(session);
+  }
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+  if (!options || !options.silentToast) {
+    showToast(`Restored "${session.title || "Conversation"}"`, "success");
+  }
+}
+
+export async function archiveAllChatSessions() {
+  await ensureChatHistoryReady();
+  const targets = Array.isArray(chatSessions)
+    ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
+    : [];
+  if (targets.length === 0) {
+    showToast("No active conversations to archive.", "info");
+    return;
+  }
+  if (typeof closeAllChatExportMenus === "function") {
+    closeAllChatExportMenus();
+  }
+  if (typeof editingSessionId !== "undefined") {
+    editingSessionId = null;
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      editingSessionReturnSelector = null;
+    }
+  }
+  const nowIso = new Date().toISOString();
+  const archivedIds = [];
+  for (const s of targets) {
+    if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(s.id)) {
+      stopChatGenerationForSession(s.id, { silentToast: true });
+    }
+    s.archived = true;
+    s.archivedAt = nowIso;
+    archivedIds.push(s.id);
+    chatHistoryStore.markDirty(s.id);
+  }
+  await chatHistoryStore.flushDirty();
+  if (typeof invalidateSavedChatTagsCache === "function") {
+    invalidateSavedChatTagsCache();
+  }
+
+  fetch(`${API_BASE}/api/sessions/archive-all`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  }).catch(() => {});
+
+  activeSessionId = null;
+  createNewChatSession(false);
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+  showToast(
+    `Archived ${archivedIds.length} conversation${archivedIds.length === 1 ? "" : "s"}`,
+    "info",
+    "Archived All Chats",
+    6000,
+    {
+      actionLabel: "Undo",
+      onAction: async () => {
+        for (const sid of archivedIds) {
+          const item = chatSessions.find((s) => s && s.id === sid);
+          if (item && item.archived) {
+            item.archived = false;
+            item.archivedAt = null;
+            chatHistoryStore.markDirty(sid);
+          }
+        }
+        await chatHistoryStore.flushDirty();
+        if (typeof invalidateSavedChatTagsCache === "function") {
+          invalidateSavedChatTagsCache();
+        }
+        fetch(`${API_BASE}/api/sessions/unarchive-all`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        }).catch(() => {});
+        if (typeof syncArchivedChatUi === "function") {
+          syncArchivedChatUi();
+        }
+        renderChatHistorySidebar();
+        const modalEl = document.getElementById("archived-chats-modal");
+        if (modalEl && !modalEl.classList.contains("hidden")) {
+          renderArchivedChatsModal();
+        }
+        showToast("Restored archived conversations", "success");
+      },
+    }
+  );
+}
+
+export async function unarchiveAllChatSessions() {
+  await ensureChatHistoryReady();
+  const targets = getArchivedChatSessions();
+  if (targets.length === 0) {
+    showToast("No archived conversations to restore.", "info");
+    return;
+  }
+  for (const s of targets) {
+    s.archived = false;
+    s.archivedAt = null;
+    chatHistoryStore.markDirty(s.id);
+  }
+  await chatHistoryStore.flushDirty();
+  if (typeof invalidateSavedChatTagsCache === "function") {
+    invalidateSavedChatTagsCache();
+  }
+
+  fetch(`${API_BASE}/api/sessions/unarchive-all`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  }).catch(() => {});
+
+  if (typeof syncArchivedChatUi === "function") {
+    syncArchivedChatUi();
+  }
+  renderChatHistorySidebar();
+  const archModal = document.getElementById("archived-chats-modal");
+  if (archModal && !archModal.classList.contains("hidden")) {
+    renderArchivedChatsModal();
+  }
+  showToast(
+    `Restored ${targets.length} archived conversation${targets.length === 1 ? "" : "s"}`,
+    "success"
+  );
+}
+
+export async function exportArchivedChatSessions() {
+  await ensureChatHistoryReady();
+  const archivedSessions = getArchivedChatSessions();
+  if (archivedSessions.length === 0) {
+    showToast("No archived conversations to export.", "info");
+    return;
+  }
+  await Promise.all(archivedSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const filename = sanitizeExportFilename(`hugur-archived-chats-${dateTag}`, "hugur-archived-chats") + ".json";
+  const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const jsonText = formatAllSessionsAsJson(archivedSessions, foldersArg);
+  triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
+  showToast(
+    `Exported ${archivedSessions.length} archived conversation${archivedSessions.length === 1 ? "" : "s"} as JSON`,
+    "success"
+  );
+}
+
+export function renderArchivedChatsModal() {
+  const archModal = document.getElementById("archived-chats-modal");
+  const listEl = document.getElementById("archived-chats-list");
+  const subtitleEl = document.getElementById("archived-chats-subtitle");
+  const btnExportAll = document.getElementById("btn-export-archived-chats");
+  const btnUnarchiveAll = document.getElementById("btn-unarchive-all-chats");
+  if (!listEl) return;
+
+  const isModalVisible = Boolean(archModal && !archModal.classList.contains("hidden"));
+  const activeEl = isModalVisible ? document.activeElement : null;
+  let focusSnapshot = null;
+  if (isModalVisible && activeEl) {
+    if (listEl.contains(activeEl)) {
+      const existingRows = Array.from(listEl.querySelectorAll(".archived-chat-row"));
+      const activeRow =
+        typeof activeEl.closest === "function" ? activeEl.closest(".archived-chat-row") : null;
+      const previousIndex = activeRow ? existingRows.indexOf(activeRow) : -1;
+      const sessionId = activeRow
+        ? activeRow.dataset?.sessionId || activeRow.getAttribute?.("data-session-id") || null
+        : null;
+      const rowControlSelectors = [
+        ".btn-archived-restore",
+        ".btn-archived-export",
+        ".btn-archived-delete",
+        ".archived-chat-open-btn",
+      ];
+      let controlSelector = null;
+      if (typeof activeEl.closest === "function") {
+        for (const sel of rowControlSelectors) {
+          if (activeEl.closest(sel)) {
+            controlSelector = sel;
+            break;
+          }
+        }
+      }
+      focusSnapshot = {
+        kind: "row",
+        sessionId,
+        previousIndex,
+        controlSelector,
+      };
+    } else if (activeEl === btnUnarchiveAll || activeEl === btnExportAll) {
+      focusSnapshot = {
+        kind: "toolbar",
+        element: activeEl,
+      };
+    }
+  }
+
+  const restoreArchivedChatsFocus = () => {
+    if (!focusSnapshot || !isModalVisible) return;
+    const focusFallback = () => {
+      const searchInput = document.getElementById("archived-chats-search");
+      if (searchInput && !searchInput.disabled && typeof searchInput.focus === "function") {
+        searchInput.focus();
+        return;
+      }
+      const closeBtn = document.getElementById("btn-close-archived-chats-modal");
+      if (closeBtn && !closeBtn.disabled && typeof closeBtn.focus === "function") {
+        closeBtn.focus();
+      }
+    };
+
+    if (focusSnapshot.kind === "toolbar") {
+      if (focusSnapshot.element && focusSnapshot.element.disabled) {
+        focusFallback();
+      }
+      return;
+    }
+
+    const rows = Array.from(listEl.querySelectorAll(".archived-chat-row"));
+    if (rows.length === 0) {
+      focusFallback();
+      return;
+    }
+
+    let targetRow = focusSnapshot.sessionId
+      ? rows.find((r) => (r.dataset?.sessionId || r.getAttribute?.("data-session-id")) === focusSnapshot.sessionId)
+      : null;
+    if (!targetRow) {
+      const clampedIdx = Math.min(Math.max(focusSnapshot.previousIndex, 0), rows.length - 1);
+      targetRow = rows[clampedIdx] || rows[0];
+    }
+
+    const targetControl =
+      (focusSnapshot.controlSelector && targetRow.querySelector(focusSnapshot.controlSelector)) ||
+      targetRow.querySelector(".btn-archived-restore") ||
+      targetRow.querySelector(".archived-chat-open-btn");
+    if (targetControl && !targetControl.disabled && typeof targetControl.focus === "function") {
+      targetControl.focus();
+      return;
+    }
+    focusFallback();
+  };
+
+  const archivedAll = getArchivedChatSessions();
+  const totalCount = archivedAll.length;
+  if (subtitleEl) {
+    subtitleEl.textContent = `${totalCount} archived conversation${totalCount === 1 ? "" : "s"} \u00b7 Hidden from active sidebar`;
+  }
+  if (btnExportAll) btnExportAll.disabled = totalCount === 0;
+  if (btnUnarchiveAll) btnUnarchiveAll.disabled = totalCount === 0;
+
+  const query = String(archivedChatsSearchQuery || "").trim();
+  if (
+    query &&
+    typeof chatHistoryStore !== "undefined" &&
+    typeof chatHistoryStore.needsSearchBackfill === "function" &&
+    chatHistoryStore.needsSearchBackfill(archivedAll)
+  ) {
+    chatHistoryStore.ensureSearchIndexBackfill(() => {
+      const modalEl = document.getElementById("archived-chats-modal");
+      if (modalEl && !modalEl.classList.contains("hidden")) {
+        renderArchivedChatsModal();
+      }
+    });
+  }
+
+  let filtered = archivedAll.slice();
+  if (query) {
+    filtered = filtered.filter((s) =>
+      typeof matchesChatSearch === "function"
+        ? matchesChatSearch(s, query)
+        : String(s.title || "").toLowerCase().includes(query.toLowerCase())
+    );
+  }
+
+  if (archivedChatsSortMode === "title_asc") {
+    filtered.sort((a, b) =>
+      String(a.title || "New Conversation").localeCompare(
+        String(b.title || "New Conversation"),
+        undefined,
+        { sensitivity: "base" }
+      )
+    );
+  } else {
+    filtered.sort((a, b) => {
+      const ta = Date.parse(a.archivedAt || a.updatedAt || a.createdAt || "") || 0;
+      const tb = Date.parse(b.archivedAt || b.updatedAt || b.createdAt || "") || 0;
+      return tb - ta;
+    });
+  }
+
+  listEl.innerHTML = "";
+  if (totalCount === 0) {
+    const empty = document.createElement("div");
+    empty.className = "archived-chats-empty";
+    empty.textContent = "No archived conversations yet.";
+    listEl.appendChild(empty);
+    restoreArchivedChatsFocus();
+    return;
+  }
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "archived-chats-empty";
+    empty.textContent = "No archived conversations match your search.";
+    listEl.appendChild(empty);
+    restoreArchivedChatsFocus();
+    return;
+  }
+
+  filtered.forEach((session) => {
+    const row = document.createElement("div");
+    row.className = "archived-chat-row";
+    row.setAttribute("role", "listitem");
+    row.dataset.sessionId = session.id;
+
+    const titleText = session.title || "New Conversation";
+    const relTime = formatRelativeArchiveTime(session.archivedAt || session.updatedAt);
+    const msgCount = Array.isArray(session.messages)
+      ? session.messages.length
+      : (typeof session.messageCount === "number" && Number.isFinite(session.messageCount)
+          ? session.messageCount
+          : null);
+    const metaText = msgCount !== null
+      ? `${relTime} \u00b7 ${msgCount} message${msgCount === 1 ? "" : "s"}`
+      : relTime;
+    const snippetText = query && typeof getChatSearchSnippet === "function"
+      ? getChatSearchSnippet(session, query, 88)
+      : "";
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "archived-chat-open-btn";
+    openBtn.setAttribute("aria-label", `Open archived conversation: ${titleText}`);
+
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "archived-chat-title";
+    titleSpan.textContent = titleText;
+    openBtn.appendChild(titleSpan);
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "archived-chat-meta";
+    metaSpan.textContent = metaText;
+    openBtn.appendChild(metaSpan);
+
+    if (snippetText) {
+      const snipSpan = document.createElement("span");
+      snipSpan.className = "archived-chat-snippet";
+      snipSpan.textContent = snippetText;
+      openBtn.appendChild(snipSpan);
+    }
+
+    openBtn.addEventListener("click", async () => {
+      closeArchivedChatsModal({ skipRestoreFocus: true });
+      switchTab("chat");
+      await switchChatSession(session.id);
+      chatInput?.focus();
+    });
+
+    const actions = document.createElement("div");
+    actions.className = "archived-chat-actions";
+
+    const restoreBtn = document.createElement("button");
+    restoreBtn.type = "button";
+    restoreBtn.className = "btn-archived-restore";
+    restoreBtn.textContent = "Restore";
+    restoreBtn.setAttribute("aria-label", `Restore conversation: ${titleText}`);
+    restoreBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      unarchiveChatSession(session.id, ev);
+    });
+
+    const exportBtn = document.createElement("button");
+    exportBtn.type = "button";
+    exportBtn.className = "btn-archived-icon btn-archived-export";
+    exportBtn.title = "Export as JSON";
+    exportBtn.setAttribute("aria-label", `Export archived conversation as JSON: ${titleText}`);
+    exportBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>`;
+    exportBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      exportChatSession(session.id, "json");
+    });
+
+    const deleteBtn = document.createElement("button");
+    deleteBtn.type = "button";
+    deleteBtn.className = "btn-archived-icon btn-archived-delete";
+    deleteBtn.title = "Delete permanently";
+    deleteBtn.setAttribute("aria-label", `Delete archived conversation permanently: ${titleText}`);
+    deleteBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+    deleteBtn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const confirmed = await showPaiConfirm({
+        title: "Delete Archived Conversation",
+        badge: "Destructive",
+        badgeTone: "danger",
+        message: `Permanently delete "${titleText}" and its attachments? This cannot be undone.`,
+        confirmText: "Delete",
+        cancelText: "Cancel",
+        danger: true,
+      });
+      if (confirmed) {
+        await deleteChatSession(session.id);
+      }
+    });
+
+    actions.appendChild(restoreBtn);
+    actions.appendChild(exportBtn);
+    actions.appendChild(deleteBtn);
+
+    row.appendChild(openBtn);
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  });
+
+  restoreArchivedChatsFocus();
+}
+
+export async function openArchivedChatsModal() {
+  await ensureChatHistoryReady();
+  const modal = document.getElementById("archived-chats-modal");
+  if (!modal) return;
+  if (typeof closeCommandPalette === "function") {
+    closeCommandPalette({ skipRestoreFocus: true });
+  }
+  const searchInput = document.getElementById("archived-chats-search");
+  const sortSelect = document.getElementById("archived-chats-sort");
+  archivedChatsSearchQuery = "";
+  if (searchInput) searchInput.value = "";
+  if (sortSelect) sortSelect.value = archivedChatsSortMode;
+  renderArchivedChatsModal();
+  modal.classList.remove("hidden");
+  setTimeout(() => {
+    searchInput?.focus();
+  }, 15);
+}
+
+export function closeArchivedChatsModal(options = {}) {
+  const modal = document.getElementById("archived-chats-modal");
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
+  modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
+}
+
+export function initArchivedChatsModal() {
+  if (archivedChatsModalBound) return;
+  archivedChatsModalBound = true;
+
+  const openBtn = document.getElementById("btn-open-archived-chats");
+  const modal = document.getElementById("archived-chats-modal");
+  const closeBtn = document.getElementById("btn-close-archived-chats-modal");
+  const doneBtn = document.getElementById("btn-done-archived-chats-modal");
+  const searchInput = document.getElementById("archived-chats-search");
+  const sortSelect = document.getElementById("archived-chats-sort");
+  const exportBtn = document.getElementById("btn-export-archived-chats");
+  const unarchiveAllBtn = document.getElementById("btn-unarchive-all-chats");
+
+  openBtn?.addEventListener("click", () => {
+    openArchivedChatsModal();
+  });
+  closeBtn?.addEventListener("click", () => {
+    closeArchivedChatsModal();
+  });
+  doneBtn?.addEventListener("click", () => {
+    closeArchivedChatsModal();
+  });
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeArchivedChatsModal();
+    }
+  });
+  searchInput?.addEventListener("input", () => {
+    archivedChatsSearchQuery = searchInput.value || "";
+    renderArchivedChatsModal();
+  });
+  sortSelect?.addEventListener("change", () => {
+    archivedChatsSortMode = sortSelect.value || "archivedAt_desc";
+    renderArchivedChatsModal();
+  });
+  exportBtn?.addEventListener("click", () => {
+    exportArchivedChatSessions();
+  });
+  unarchiveAllBtn?.addEventListener("click", async () => {
+    await unarchiveAllChatSessions();
+  });
+}
+
+
+
+
+// =========================================================================
+// Personalization Memory Manager Modal & Global Memory Toggle
+// =========================================================================
+
+const MEMORY_MANAGER_CATEGORIES = ["user", "feedback", "project", "reference"];
+let memoryEnabledState = true;
+let memoryManagerModalBound = false;
+const memoryManagerState = {
+  entries: [],
+  searchQuery: "",
+  category: "",
+  addingNew: false,
+  editingCat: null,
+  editingKey: null,
+  draftKey: "",
+  draftCat: "user",
+  draftContent: "",
+  formError: "",
+  busy: false,
+};
+
+function formatMemoryEntryCount(count) {
+  const n = Number(count) || 0;
+  return `${n} ${n === 1 ? "entry" : "entries"}`;
+}
+
+function syncMemoryCountBadges(count) {
+  const label = formatMemoryEntryCount(count);
+  ["settings-memory-count", "memory-manager-count", "cowork-memory-count"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = label;
+  });
+}
+
+function syncMemoryToggleUI(enabled) {
+  const isOn = Boolean(enabled);
+  memoryEnabledState = isOn;
+  ["btn-settings-memory-toggle", "btn-modal-memory-toggle"].forEach((id) => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.setAttribute("aria-checked", isOn ? "true" : "false");
+    }
+  });
+  const chkChat = document.getElementById("chk-chat-memory-enabled");
+  if (chkChat && chkChat.checked !== isOn) {
+    chkChat.checked = isOn;
+  }
+  const pausedBanner = document.getElementById("memory-manager-paused-banner");
+  if (pausedBanner) {
+    pausedBanner.classList.toggle("hidden", isOn);
+  }
+}
+
+async function applyMemoryEnabledState(nextVal) {
+  const desired = Boolean(nextVal);
+  const prev = memoryEnabledState;
+  syncMemoryToggleUI(desired);
+  const res = await fetchBridgeJson("/api/settings/toggle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ feature: "memory", value: desired }),
+  });
+  if (!res.ok || !res.data || res.data.success === false) {
+    syncMemoryToggleUI(prev);
+    showToast(
+      (res.data && res.data.error) || res.message || "Failed to update Memory preference.",
+      "error",
+      "Memory Toggle Failed"
+    );
+    return false;
+  }
+  const persisted =
+    res.data.memory_enabled !== undefined ? Boolean(res.data.memory_enabled) : desired;
+  syncMemoryToggleUI(persisted);
+  showToast(
+    persisted
+      ? "Persistent memory enabled for chat prompts and learning."
+      : "Persistent memory paused. Saved entries remain intact on disk.",
+    "info",
+    persisted ? "Memory Enabled" : "Memory Paused"
+  );
+  return true;
+}
+
+function flattenMemoryResponse(memoryMap) {
+  const flat = [];
+  if (!memoryMap || typeof memoryMap !== "object") return flat;
+  for (const [cat, items] of Object.entries(memoryMap)) {
+    if (!Array.isArray(items)) continue;
+    items.forEach((item) => {
+      if (item && typeof item === "object") {
+        flat.push({
+          cat: String(item.mem_type || cat || "user").toLowerCase(),
+          key: String(item.key || ""),
+          content: String(item.content || ""),
+          source: String(item.source || "user"),
+          updated_at: Number(item.updated_at || item.created_at || 0),
+        });
+      }
+    });
+  }
+  flat.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0) || a.key.localeCompare(b.key));
+  return flat;
+}
+
+async function refreshMemorySummaryCount() {
+  const res = await fetchBridgeJson("/api/cowork/memory");
+  if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
+    return;
+  }
+  const entries = flattenMemoryResponse(res.data.memory);
+  memoryManagerState.entries = entries;
+  syncMemoryCountBadges(entries.length);
+  if (res.data.memory_enabled !== undefined) {
+    syncMemoryToggleUI(res.data.memory_enabled);
+  }
+}
+
+async function fetchMemoryManagerEntries() {
+  const listEl = document.getElementById("memory-manager-list");
+  const res = await fetchBridgeJson("/api/cowork/memory");
+  if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
+    if (listEl) {
+      renderPanelErrorState(listEl, {
+        message: formatPanelErrorMessage("saved memories", res),
+        onRetry: fetchMemoryManagerEntries,
+        panelKey: "memory-manager",
+      });
+    }
+    return false;
+  }
+  BridgeConnectionStore.clearFailedPanel("memory-manager");
+  memoryManagerState.entries = flattenMemoryResponse(res.data.memory);
+  syncMemoryCountBadges(memoryManagerState.entries.length);
+  if (res.data.memory_enabled !== undefined) {
+    syncMemoryToggleUI(res.data.memory_enabled);
+  }
+  renderMemoryManagerList();
+  return true;
+}
+
+function buildMemoryInlineFormElement({ mode, oldCat = "", oldKey = "" }) {
+  const form = document.createElement("form");
+  form.className = "memory-manager-inline-form";
+  form.dataset.formMode = mode;
+
+  const grid = document.createElement("div");
+  grid.className = "memory-manager-form-grid";
+
+  const keyField = document.createElement("div");
+  keyField.className = "memory-manager-field";
+  const keyId = `memory-form-key-${mode}`;
+  const keyLabel = document.createElement("label");
+  keyLabel.className = "memory-manager-field-label";
+  keyLabel.htmlFor = keyId;
+  keyLabel.textContent = "Key";
+  const keyInput = document.createElement("input");
+  keyInput.type = "text";
+  keyInput.id = keyId;
+  keyInput.className = "memory-manager-input";
+  keyInput.placeholder = "e.g. preferred_language";
+  keyInput.value = memoryManagerState.draftKey;
+  keyInput.autocomplete = "off";
+  keyInput.spellcheck = false;
+  keyInput.addEventListener("input", () => {
+    memoryManagerState.draftKey = keyInput.value;
+    if (memoryManagerState.formError) {
+      memoryManagerState.formError = "";
+      const errNode = form.querySelector(".memory-manager-form-error");
+      if (errNode) errNode.remove();
+    }
+  });
+  keyField.appendChild(keyLabel);
+  keyField.appendChild(keyInput);
+
+  const catField = document.createElement("div");
+  catField.className = "memory-manager-field";
+  const catId = `memory-form-cat-${mode}`;
+  const catLabel = document.createElement("label");
+  catLabel.className = "memory-manager-field-label";
+  catLabel.htmlFor = catId;
+  catLabel.textContent = "Category";
+  const catSelect = document.createElement("select");
+  catSelect.id = catId;
+  catSelect.className = "memory-manager-select";
+  MEMORY_MANAGER_CATEGORIES.forEach((catVal) => {
+    const opt = document.createElement("option");
+    opt.value = catVal;
+    opt.textContent = catVal.toUpperCase();
+    if (catVal === (memoryManagerState.draftCat || "user")) {
+      opt.selected = true;
+    }
+    catSelect.appendChild(opt);
+  });
+  catSelect.addEventListener("change", () => {
+    memoryManagerState.draftCat = catSelect.value || "user";
+  });
+  catField.appendChild(catLabel);
+  catField.appendChild(catSelect);
+
+  grid.appendChild(keyField);
+  grid.appendChild(catField);
+  form.appendChild(grid);
+
+  const contentField = document.createElement("div");
+  contentField.className = "memory-manager-field";
+  const contentId = `memory-form-content-${mode}`;
+  const contentLabel = document.createElement("label");
+  contentLabel.className = "memory-manager-field-label";
+  contentLabel.htmlFor = contentId;
+  contentLabel.textContent = "Content";
+  const contentArea = document.createElement("textarea");
+  contentArea.id = contentId;
+  contentArea.className = "memory-manager-textarea";
+  contentArea.rows = 2;
+  contentArea.placeholder = "Describe the preference, fact, or convention to remember...";
+  contentArea.value = memoryManagerState.draftContent;
+  contentArea.addEventListener("input", () => {
+    memoryManagerState.draftContent = contentArea.value;
+    if (memoryManagerState.formError) {
+      memoryManagerState.formError = "";
+      const errNode = form.querySelector(".memory-manager-form-error");
+      if (errNode) errNode.remove();
+    }
+  });
+  contentField.appendChild(contentLabel);
+  contentField.appendChild(contentArea);
+  form.appendChild(contentField);
+
+  if (memoryManagerState.formError) {
+    const errEl = document.createElement("div");
+    errEl.className = "memory-manager-form-error";
+    errEl.setAttribute("role", "alert");
+    errEl.textContent = memoryManagerState.formError;
+    form.appendChild(errEl);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "memory-manager-form-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-secondary btn-sm";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.disabled = memoryManagerState.busy;
+  cancelBtn.addEventListener("click", () => {
+    memoryManagerState.addingNew = false;
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.formError = "";
+    renderMemoryManagerList();
+  });
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "submit";
+  saveBtn.className = "btn btn-primary btn-sm";
+  saveBtn.textContent = memoryManagerState.busy ? "Saving..." : "Save";
+  saveBtn.disabled = memoryManagerState.busy;
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(saveBtn);
+  form.appendChild(actions);
+
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    await submitMemoryManagerForm({
+      isEdit: mode === "edit",
+      oldCat,
+      oldKey,
+      newCat: catSelect.value || "user",
+      newKey: keyInput.value,
+      newContent: contentArea.value,
+    });
+  });
+
+  return form;
+}
+
+async function submitMemoryManagerForm({ isEdit, oldCat, oldKey, newCat, newKey, newContent }) {
+  if (memoryManagerState.busy) return;
+  const trimmedKey = String(newKey || "").trim();
+  const trimmedContent = String(newContent || "").trim();
+  const targetCat = MEMORY_MANAGER_CATEGORIES.includes(String(newCat || "").toLowerCase())
+    ? String(newCat).toLowerCase()
+    : "user";
+
+  if (!trimmedKey) {
+    memoryManagerState.formError = "Memory key cannot be empty.";
+    renderMemoryManagerList();
+    return;
+  }
+  if (!trimmedContent) {
+    memoryManagerState.formError = "Memory content cannot be empty.";
+    renderMemoryManagerList();
+    return;
+  }
+
+  memoryManagerState.busy = true;
+  memoryManagerState.formError = "";
+  renderMemoryManagerList();
+
+  try {
+    const saveRes = await fetchBridgeJson("/api/cowork/memory/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        mem_type: targetCat,
+        key: trimmedKey,
+        content: trimmedContent,
+        source: "user",
+      }),
+    });
+    if (!saveRes.ok || !saveRes.data || saveRes.data.success === false) {
+      memoryManagerState.formError =
+        (saveRes.data && saveRes.data.error) ||
+        saveRes.message ||
+        "Could not save memory entry.";
+      memoryManagerState.busy = false;
+      renderMemoryManagerList();
+      return;
+    }
+
+    const savedEntry = saveRes.data.entry || {};
+    const savedKey = String(savedEntry.key || trimmedKey);
+    const savedCat = String(savedEntry.mem_type || targetCat).toLowerCase();
+
+    if (isEdit && oldKey && oldCat && (savedKey !== oldKey || savedCat !== oldCat)) {
+      const delRes = await fetchBridgeJson("/api/cowork/memory/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mem_type: oldCat, key: oldKey }),
+      });
+      if (!delRes.ok || (delRes.data && delRes.data.success === false)) {
+        showToast(
+          (delRes.data && delRes.data.error) || "Saved updated entry, but failed to remove old entry.",
+          "warning",
+          "Partial Rename"
+        );
+      }
+    }
+
+    memoryManagerState.addingNew = false;
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.draftKey = "";
+    memoryManagerState.draftCat = "user";
+    memoryManagerState.draftContent = "";
+    memoryManagerState.formError = "";
+    memoryManagerState.busy = false;
+
+    showToast(
+      isEdit ? `Updated memory '${savedKey}'.` : `Saved memory '${savedKey}'.`,
+      "success",
+      isEdit ? "Memory Updated" : "Memory Saved"
+    );
+    await fetchMemoryManagerEntries();
+    if (typeof loadCoworkMemory === "function") {
+      await loadCoworkMemory();
+    }
+  } catch (err) {
+    memoryManagerState.formError = err?.message || "Unexpected error while saving memory.";
+    memoryManagerState.busy = false;
+    renderMemoryManagerList();
+  }
+}
+
+async function deleteMemoryManagerEntry(cat, key) {
+  const ok = await showPaiConfirm({
+    title: "Delete Memory Entry",
+    badge: "Memory",
+    message: `Delete memory entry '${key}' from ${String(cat).toUpperCase()}? This action cannot be undone.`,
+    confirmText: "Delete",
+    cancelText: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+
+  const res = await fetchBridgeJson("/api/cowork/memory/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mem_type: cat, key }),
+  });
+  if (!res.ok || !res.data || res.data.success === false) {
+    showToast(
+      (res.data && res.data.error) || res.message || "Could not delete memory entry.",
+      "error",
+      "Delete Failed"
+    );
+    return;
+  }
+  if (memoryManagerState.editingCat === cat && memoryManagerState.editingKey === key) {
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.formError = "";
+  }
+  showToast(`Deleted memory entry '${key}'.`, "success", "Memory Deleted");
+  await fetchMemoryManagerEntries();
+  if (typeof loadCoworkMemory === "function") {
+    await loadCoworkMemory();
+  }
+}
+
+async function clearAllMemoryManagerEntries() {
+  const total = memoryManagerState.entries.length;
+  if (total === 0) return;
+  const ok = await showPaiConfirm({
+    title: "Clear All Memories",
+    badge: "Destructive",
+    badgeTone: "danger",
+    message: `Permanently delete all ${formatMemoryEntryCount(total)} across all categories? This cannot be undone.`,
+    confirmText: "Clear All",
+    cancelText: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+
+  const res = await fetchBridgeJson("/api/cowork/memory/clear", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!res.ok || !res.data || res.data.success === false) {
+    showToast(
+      (res.data && res.data.error) || res.message || "Could not clear saved memories.",
+      "error",
+      "Clear Failed"
+    );
+    return;
+  }
+  memoryManagerState.addingNew = false;
+  memoryManagerState.editingCat = null;
+  memoryManagerState.editingKey = null;
+  memoryManagerState.formError = "";
+  showToast("Cleared all saved memories.", "success", "Memories Cleared");
+  await fetchMemoryManagerEntries();
+  if (typeof loadCoworkMemory === "function") {
+    await loadCoworkMemory();
+  }
+}
+
+function renderMemoryManagerList() {
+  const listEl = document.getElementById("memory-manager-list");
+  const clearBtn = document.getElementById("btn-memory-manager-clear-all");
+  if (!listEl) return;
+
+  if (clearBtn) {
+    clearBtn.disabled = memoryManagerState.entries.length === 0;
+  }
+
+  const query = String(memoryManagerState.searchQuery || "").trim().toLowerCase();
+  const activeCat = String(memoryManagerState.category || "").trim().toLowerCase();
+
+  const filtered = memoryManagerState.entries.filter((entry) => {
+    if (activeCat && entry.cat !== activeCat) return false;
+    if (!query) return true;
+    return (
+      entry.key.toLowerCase().includes(query) ||
+      entry.content.toLowerCase().includes(query) ||
+      entry.cat.toLowerCase().includes(query)
+    );
+  });
+
+  listEl.textContent = "";
+
+  if (memoryManagerState.addingNew) {
+    listEl.appendChild(buildMemoryInlineFormElement({ mode: "add" }));
+  }
+
+  if (filtered.length === 0 && !memoryManagerState.addingNew) {
+    const empty = document.createElement("div");
+    empty.className = "memory-manager-empty";
+    empty.textContent =
+      memoryManagerState.entries.length === 0
+        ? "No saved memories yet. Click '+ Add Memory' or tell HUGUR \"Remember that...\" in chat."
+        : "No memories match the current search or category filter.";
+    listEl.appendChild(empty);
+    return;
+  }
+
+  filtered.forEach((entry) => {
+    if (
+      memoryManagerState.editingCat === entry.cat &&
+      memoryManagerState.editingKey === entry.key
+    ) {
+      listEl.appendChild(
+        buildMemoryInlineFormElement({
+          mode: "edit",
+          oldCat: entry.cat,
+          oldKey: entry.key,
+        })
+      );
+      return;
+    }
+
+    const row = document.createElement("div");
+    row.className = "memory-manager-row";
+    row.setAttribute("role", "listitem");
+    row.dataset.cat = entry.cat;
+    row.dataset.key = entry.key;
+
+    const copy = document.createElement("div");
+    copy.className = "memory-manager-row-copy";
+
+    const meta = document.createElement("div");
+    meta.className = "memory-manager-row-meta";
+
+    const badge = document.createElement("span");
+    badge.className = "memory-manager-cat-badge";
+    badge.textContent = entry.cat.toUpperCase();
+
+    const keyEl = document.createElement("span");
+    keyEl.className = "memory-manager-key";
+    keyEl.textContent = entry.key;
+
+    meta.appendChild(badge);
+    meta.appendChild(keyEl);
+
+    const contentEl = document.createElement("p");
+    contentEl.className = "memory-manager-content";
+    contentEl.textContent = entry.content;
+
+    copy.appendChild(meta);
+    copy.appendChild(contentEl);
+
+    const actions = document.createElement("div");
+    actions.className = "memory-manager-row-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn-memory-icon btn-memory-edit";
+    editBtn.title = "Edit memory";
+    editBtn.setAttribute("aria-label", `Edit memory ${entry.key}`);
+    editBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>`;
+    editBtn.addEventListener("click", () => {
+      memoryManagerState.addingNew = false;
+      memoryManagerState.editingCat = entry.cat;
+      memoryManagerState.editingKey = entry.key;
+      memoryManagerState.draftKey = entry.key;
+      memoryManagerState.draftCat = entry.cat;
+      memoryManagerState.draftContent = entry.content;
+      memoryManagerState.formError = "";
+      renderMemoryManagerList();
+      setTimeout(() => document.getElementById("memory-form-key-edit")?.focus(), 10);
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-memory-icon btn-memory-delete";
+    delBtn.title = "Delete memory";
+    delBtn.setAttribute("aria-label", `Delete memory ${entry.key}`);
+    delBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
+    delBtn.addEventListener("click", async () => {
+      await deleteMemoryManagerEntry(entry.cat, entry.key);
+    });
+
+    actions.appendChild(editBtn);
+    actions.appendChild(delBtn);
+
+    row.appendChild(copy);
+    row.appendChild(actions);
+    listEl.appendChild(row);
+  });
+}
+
+async function openMemoryManagerModal() {
+  const modal = document.getElementById("memory-manager-modal");
+  if (!modal) return;
+  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-options-popover")) {
+    DisclosureOverlayController.close("chat-options-popover", { restoreFocus: false });
+  }
+  if (typeof closeCommandPalette === "function") {
+    closeCommandPalette({ skipRestoreFocus: true });
+  }
+  const searchInput = document.getElementById("memory-manager-search");
+  memoryManagerState.searchQuery = "";
+  memoryManagerState.category = "";
+  memoryManagerState.addingNew = false;
+  memoryManagerState.editingCat = null;
+  memoryManagerState.editingKey = null;
+  memoryManagerState.formError = "";
+  if (searchInput) searchInput.value = "";
+  document.querySelectorAll("#memory-manager-category-filters .memory-cat-filter-btn").forEach((btn) => {
+    const isAll = (btn.getAttribute("data-memory-cat") || "") === "";
+    btn.classList.toggle("is-active", isAll);
+    btn.setAttribute("aria-pressed", isAll ? "true" : "false");
+  });
+  syncMemoryToggleUI(memoryEnabledState);
+  modal.classList.remove("hidden");
+  await fetchMemoryManagerEntries();
+  setTimeout(() => {
+    searchInput?.focus();
+  }, 15);
+}
+
+function closeMemoryManagerModal(options = {}) {
+  const modal = document.getElementById("memory-manager-modal");
+  if (!modal) return { closed: false, previousFocus: null };
+  const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
+  }
+  modal.classList.add("hidden");
+  return { closed: true, previousFocus: null };
+}
+
+function initMemoryManagerModal() {
+  if (memoryManagerModalBound) return;
+  memoryManagerModalBound = true;
+
+  const modal = document.getElementById("memory-manager-modal");
+  const closeBtn = document.getElementById("btn-close-memory-manager-modal");
+  const searchInput = document.getElementById("memory-manager-search");
+  const addBtn = document.getElementById("btn-memory-manager-add");
+  const clearAllBtn = document.getElementById("btn-memory-manager-clear-all");
+  const filterWrap = document.getElementById("memory-manager-category-filters");
+
+  [
+    "btn-settings-manage-memories",
+    "btn-chat-manage-memories",
+    "btn-cowork-manage-memories",
+  ].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", () => {
+      openMemoryManagerModal();
+    });
+  });
+
+  ["btn-settings-memory-toggle", "btn-modal-memory-toggle"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("click", async () => {
+      await applyMemoryEnabledState(!memoryEnabledState);
+    });
+  });
+
+  document.getElementById("chk-chat-memory-enabled")?.addEventListener("change", async (e) => {
+    const nextVal = Boolean(e.target && e.target.checked);
+    await applyMemoryEnabledState(nextVal);
+  });
+
+  closeBtn?.addEventListener("click", () => {
+    closeMemoryManagerModal();
+  });
+
+  modal?.addEventListener("click", (e) => {
+    if (e.target === modal) {
+      closeMemoryManagerModal();
+    }
+  });
+
+  searchInput?.addEventListener("input", () => {
+    memoryManagerState.searchQuery = searchInput.value || "";
+    renderMemoryManagerList();
+  });
+
+  filterWrap?.querySelectorAll(".memory-cat-filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cat = btn.getAttribute("data-memory-cat") || "";
+      memoryManagerState.category = cat;
+      filterWrap.querySelectorAll(".memory-cat-filter-btn").forEach((b) => {
+        const active = (b.getAttribute("data-memory-cat") || "") === cat;
+        b.classList.toggle("is-active", active);
+        b.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+      renderMemoryManagerList();
+    });
+  });
+
+  addBtn?.addEventListener("click", () => {
+    memoryManagerState.editingCat = null;
+    memoryManagerState.editingKey = null;
+    memoryManagerState.addingNew = true;
+    memoryManagerState.draftKey = "";
+    memoryManagerState.draftCat = memoryManagerState.category || "user";
+    memoryManagerState.draftContent = "";
+    memoryManagerState.formError = "";
+    renderMemoryManagerList();
+    setTimeout(() => document.getElementById("memory-form-key-add")?.focus(), 10);
+  });
+
+  clearAllBtn?.addEventListener("click", async () => {
+    await clearAllMemoryManagerEntries();
+  });
+
+  document.addEventListener("click", (e) => {
+    const pill = e.target && typeof e.target.closest === "function"
+      ? e.target.closest(".auto-memory-pill")
+      : null;
+    if (pill) {
+      openMemoryManagerModal();
+    }
+  });
+}
+
+
+
+
+registerCompatGlobals({ getArchivedChatSessions, updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, unarchiveAllChatSessions, exportArchivedChatSessions, renderArchivedChatsModal, openArchivedChatsModal, closeArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, applyMemoryEnabledState, flattenMemoryResponse, refreshMemorySummaryCount, fetchMemoryManagerEntries, buildMemoryInlineFormElement, submitMemoryManagerForm, deleteMemoryManagerEntry, clearAllMemoryManagerEntries, renderMemoryManagerList, openMemoryManagerModal, closeMemoryManagerModal, initMemoryManagerModal, MEMORY_MANAGER_CATEGORIES, memoryManagerState }, "chat/archiving.js");
+defineGlobalState("archivedChatsSearchQuery", () => archivedChatsSearchQuery, (__v) => { archivedChatsSearchQuery = __v; });
+defineGlobalState("archivedChatsSortMode", () => archivedChatsSortMode, (__v) => { archivedChatsSortMode = __v; });
+defineGlobalState("archivedChatsModalBound", () => archivedChatsModalBound, (__v) => { archivedChatsModalBound = __v; });
+defineGlobalState("memoryEnabledState", () => memoryEnabledState, (__v) => { memoryEnabledState = __v; });
+defineGlobalState("memoryManagerModalBound", () => memoryManagerModalBound, (__v) => { memoryManagerModalBound = __v; });

@@ -191,9 +191,14 @@ class TestDeveloperLogInspectorStaticContract(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        from tests._ui_modules import (
+            read_all_ui_modules_source,
+            read_all_views_css_source,
+        )
+
         cls.html_text = INDEX_HTML.read_text(encoding="utf-8")
-        cls.app_js_text = APP_JS.read_text(encoding="utf-8")
-        cls.views_css_text = VIEWS_CSS.read_text(encoding="utf-8")
+        cls.app_js_text = read_all_ui_modules_source()
+        cls.views_css_text = read_all_views_css_source()
         cls.parser = _InspectorMarkupParser()
         cls.parser.feed(cls.html_text)
 
