@@ -111,8 +111,9 @@ cd ../rich_bundle
 npm ci
 npm run build
 
-# Tauri Config, Vendor Freshness & Capabilities Validation (run from repo root)
+# Tauri Config, Bundle Freshness & Capabilities Validation (run from repo root)
 cd ../..
+git diff --exit-code -- desktop/ui/assets/openui research/openui_spec.json
 git diff --exit-code -- desktop/ui/assets/vendor
 python desktop/scripts/validate_tauri_config.py
 python -m unittest discover -s desktop/scripts -p "test_*.py" -v

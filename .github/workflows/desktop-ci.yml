@@ -150,6 +150,23 @@ jobs:
         working-directory: desktop/openui_bundle
         run: npm run build
 
+      - name: Verify OpenUI Bundle Assets and Spec Are Up To Date
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git diff --exit-code -- desktop/ui/assets/openui research/openui_spec.json; then
+            echo "ERROR: OpenUI bundle assets or research/openui_spec.json are out of date."
+            echo "Run 'cd desktop/openui_bundle && npm ci && npm run build' and commit the updated files."
+            exit 1
+          fi
+          untracked="$(git ls-files --others --exclude-standard -- desktop/ui/assets/openui research/openui_spec.json)"
+          if [ -n "$untracked" ]; then
+            echo "ERROR: Untracked files detected under desktop/ui/assets/openui or research/openui_spec.json after OpenUI bundle build:"
+            echo "$untracked"
+            echo "Run 'cd desktop/openui_bundle && npm ci && npm run build' and commit the updated files."
+            exit 1
+          fi
+
       - name: Install Rich Bundle Dependencies
         working-directory: desktop/rich_bundle
         run: npm ci
