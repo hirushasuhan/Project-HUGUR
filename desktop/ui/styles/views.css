@@ -17066,7 +17066,6 @@
 
   .settings-search-input:focus {
     border-color: var(--border-glow);
-    outline: none;
   }
 
   .settings-search-input:focus-visible {
