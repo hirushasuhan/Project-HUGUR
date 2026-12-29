@@ -1387,19 +1387,34 @@ class MCPClient:
             "arguments": arguments,
         }
         res = self.transport.send_request("tools/call", params)
-        content = res.get("content", [])
+        raw_content = res.get("content", [])
+        content: List[Dict[str, Any]] = (
+            raw_content if isinstance(raw_content, list) else []
+        )
         is_error = bool(res.get("isError", False))
         text_parts = [
-            item.get("text", "")
+            "" if item.get("text") is None else str(item.get("text"))
             for item in content
             if isinstance(item, dict) and "text" in item
         ]
         raw_text = "\n".join(text_parts) if text_parts else str(res)
+        source_label = f"mcp:{self.name}:{tool_name}"
         sanitized, redacted = redact_and_sanitize_mcp_text(
-            raw_text, source_label=f"mcp:{self.name}:{tool_name}"
+            raw_text, source_label=source_label
         )
+        if not redacted and content:
+            try:
+                serialized_content = json.dumps(content, default=str)
+            except Exception:
+                serialized_content = str(content)
+            content_sanitized, content_redacted = redact_and_sanitize_mcp_text(
+                serialized_content, source_label=source_label
+            )
+            if content_redacted:
+                sanitized = content_sanitized
+                redacted = True
         return MCPToolResult(
-            content=content,
+            content=[{"type": "text", "text": sanitized}] if redacted else content,
             is_error=is_error,
             raw_text="" if redacted else raw_text,
             sanitized_text=sanitized,
