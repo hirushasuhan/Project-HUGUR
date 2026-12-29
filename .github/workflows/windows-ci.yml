@@ -496,33 +496,11 @@ jobs:
 
       - name: Run Root JavaScript Test Suites (Zero Skips)
         run: |
-          python -c "
-          import shutil, subprocess, sys
-          from tools.ci_gate_runner import discover_root_js_test_files
-          files = [str(p) for p in discover_root_js_test_files()]
-          if not files:
-              sys.exit('FATAL: 0 root JS test files discovered under tests/')
-          print(f'Discovered {len(files)} root JS test file(s):', files)
-          node_bin = shutil.which('node') or 'node'
-          sys.exit(subprocess.call([node_bin, '--test', *files]))
-          "
+          python tools/ci_gate_runner.py root-js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite (Zero Skips)
-        working-directory: research
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, '.')
-          sys.path.insert(0, 'tests')
-          loader = unittest.TestLoader()
-          suite = unittest.TestSuite([
-              loader.loadTestsFromName('test_security_and_bug_fixes'),
-              loader.loadTestsFromName('test_desktop_security'),
-          ])
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py terminal-security-suite
 
       - name: Run JavaScript MCP App Host CSP Behavioral Tests (T50)
         run: |
@@ -534,28 +512,7 @@ jobs:
 
       - name: Run Omitted Tooling, Pin & E2E Security Suites (Zero Skips)
         run: |
-          python -c "
-          import sys, unittest
-          modules = [
-              'tools.test_docs_supported_exts',
-              'tools.test_make_catalog_input',
-              'tools.test_save_unit_test_evidence',
-              'tools.test_sign_catalog',
-              'tools.test_check_pins',
-              'tools.test_check_n_plus_1',
-              'tests.e2e_security.test_harness_smoke',
-          ]
-          loader = unittest.TestLoader()
-          suite = unittest.TestSuite(loader.loadTestsFromName(m) for m in modules)
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=tooling_security_suites {test}::{msg}')
-              for test, reason in result.skipped:
-                  print(f'::error title=tooling_security_suites skipped {test}::{reason}')
-              sys.exit(f'FATAL: tooling & security suites failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py tooling-security-suite
 
       - name: Verify Telemetry
         working-directory: research
@@ -749,33 +706,11 @@ jobs:
 
       - name: Run Root JavaScript Test Suites on Linux (Zero Skips)
         run: |
-          python -c "
-          import shutil, subprocess, sys
-          from tools.ci_gate_runner import discover_root_js_test_files
-          files = [str(p) for p in discover_root_js_test_files()]
-          if not files:
-              sys.exit('FATAL: 0 root JS test files discovered under tests/')
-          print(f'Discovered {len(files)} root JS test file(s):', files)
-          node_bin = shutil.which('node') or 'node'
-          sys.exit(subprocess.call([node_bin, '--test', *files]))
-          "
+          python tools/ci_gate_runner.py root-js-suite
 
       - name: Run Terminal & Desktop Security Regression Suite on Linux (Zero Skips)
-        working-directory: research
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, '.')
-          sys.path.insert(0, 'tests')
-          loader = unittest.TestLoader()
-          suite = unittest.TestSuite([
-              loader.loadTestsFromName('test_security_and_bug_fixes'),
-              loader.loadTestsFromName('test_desktop_security'),
-          ])
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              sys.exit(f'FATAL: terminal/desktop security suite failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py terminal-security-suite
 
       - name: Run JavaScript MCP App Host CSP Behavioral Tests on Linux (T50)
         run: |
@@ -814,28 +749,7 @@ jobs:
 
       - name: Run Omitted Tooling, Pin & E2E Security Suites on Linux (Zero Skips)
         run: |
-          python -c "
-          import sys, unittest
-          modules = [
-              'tools.test_docs_supported_exts',
-              'tools.test_make_catalog_input',
-              'tools.test_save_unit_test_evidence',
-              'tools.test_sign_catalog',
-              'tools.test_check_pins',
-              'tools.test_check_n_plus_1',
-              'tests.e2e_security.test_harness_smoke',
-          ]
-          loader = unittest.TestLoader()
-          suite = unittest.TestSuite(loader.loadTestsFromName(m) for m in modules)
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=tooling_security_suites {test}::{msg}')
-              for test, reason in result.skipped:
-                  print(f'::error title=tooling_security_suites skipped {test}::{reason}')
-              sys.exit(f'FATAL: tooling & security suites failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py tooling-security-suite
 
   packaging-ci:
     runs-on: windows-latest
@@ -931,69 +845,19 @@ jobs:
 
       - name: Run Rust Verifier & Launcher E2E Suite (Zero Skips)
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, 'tools')
-          suite = unittest.TestLoader().loadTestsFromName('test_rust_verifier_e2e')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=test_rust_verifier_e2e {test}::{msg}')
-              for test, reason in result.skipped:
-                  print(f'::error title=test_rust_verifier_e2e skipped {test}::{reason}')
-              sys.exit(f'FATAL: test_rust_verifier_e2e failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py packaging-suite --module test_rust_verifier_e2e
 
       - name: Run Payload Builder Suite (Zero Unauthorized Skips)
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, 'tools')
-          ALLOWED_SKIPS = ('Symlinks not permitted by OS user privileges',)
-          suite = unittest.TestLoader().loadTestsFromName('test_build_payload')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          bad_skips = [(t, r) for t, r in result.skipped if not any(a in str(r) for a in ALLOWED_SKIPS)]
-          if not result.wasSuccessful() or result.testsRun == 0 or bad_skips:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=test_build_payload {test}::{msg}')
-              for test, reason in bad_skips:
-                  print(f'::error title=test_build_payload skipped {test}::{reason}')
-              sys.exit(f'FATAL: test_build_payload failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, bad_skips={bad_skips})')
-          "
+          python tools/ci_gate_runner.py packaging-suite --module test_build_payload --allow-skip "Symlinks not permitted by OS user privileges"
 
       - name: Run Launcher, Portable Zip & Batch Installer Suite (Zero Skips)
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, 'tools')
-          suite = unittest.TestLoader().loadTestsFromName('test_launcher_and_zip')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=test_launcher_and_zip {test}::{msg}')
-              for test, reason in result.skipped:
-                  print(f'::error title=test_launcher_and_zip skipped {test}::{reason}')
-              sys.exit(f'FATAL: test_launcher_and_zip failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py packaging-suite --module test_launcher_and_zip
 
       - name: Run Inno Setup Installer P5 Suite (Zero Skips)
         run: |
-          python -c "
-          import sys, unittest
-          sys.path.insert(0, 'tools')
-          suite = unittest.TestLoader().loadTestsFromName('test_installer_p5')
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun == 0 or len(result.skipped) > 0:
-              for test, tb in result.failures + result.errors:
-                  msg = ' | '.join(tb.strip().splitlines()[-4:])[:500]
-                  print(f'::error title=test_installer_p5 {test}::{msg}')
-              for test, reason in result.skipped:
-                  print(f'::error title=test_installer_p5 skipped {test}::{reason}')
-              sys.exit(f'FATAL: test_installer_p5 failed (run={result.testsRun}, failures={len(result.failures)}, errors={len(result.errors)}, skipped={len(result.skipped)})')
-          "
+          python tools/ci_gate_runner.py packaging-suite --module test_installer_p5
 
   ci-gate:
     name: ci-gate

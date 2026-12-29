@@ -10,6 +10,7 @@ empty, malformed).
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -2255,8 +2256,8 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         )
         self.assertIn('"tools/ci_gate_runner.py"', filter_text)
         self.assertIn('"tools/playwright_test_helper.py"', filter_text)
-        self.assertIn("discover_root_js_test_files", frontend_block)
-        self.assertIn("'--test'", frontend_block)
+        self.assertIn("python tools/ci_gate_runner.py root-js-suite", frontend_block)
+        self.assertNotIn("python -c", frontend_block)
 
     def test_windows_ci_runs_root_unit_and_js_suites_on_windows_and_linux(
         self,
@@ -2266,8 +2267,42 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             with self.subTest(job_id=job_id):
                 block = extract_job_block(wf_text, job_id)
                 self.assertIn("python tools/ci_gate_runner.py root-unit-suite", block)
-                self.assertIn("discover_root_js_test_files", block)
-                self.assertIn("'--test'", block)
+                self.assertIn("python tools/ci_gate_runner.py root-js-suite", block)
+                self.assertIn(
+                    "python tools/ci_gate_runner.py terminal-security-suite", block
+                )
+                self.assertIn(
+                    "python tools/ci_gate_runner.py tooling-security-suite", block
+                )
+                self.assertNotIn("python -c", block)
+
+    def test_packaging_ci_uses_ci_gate_runner_and_keeps_build_helpers(self) -> None:
+        wf_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        packaging_block = extract_job_block(wf_text, "packaging-ci")
+        self.assertIn(
+            "python tools/ci_gate_runner.py packaging-suite --module test_rust_verifier_e2e",
+            packaging_block,
+        )
+        self.assertIn(
+            'python tools/ci_gate_runner.py packaging-suite --module test_build_payload --allow-skip "Symlinks not permitted by OS user privileges"',
+            packaging_block,
+        )
+        self.assertIn(
+            "python tools/ci_gate_runner.py packaging-suite --module test_launcher_and_zip",
+            packaging_block,
+        )
+        self.assertIn(
+            "python tools/ci_gate_runner.py packaging-suite --module test_installer_p5",
+            packaging_block,
+        )
+        # Only the two single-use build/toolchain helper python -c blocks remain in packaging-ci.
+        self.assertEqual(packaging_block.count("python -c"), 2)
+        self.assertIn("packaging/release_pins.json", packaging_block)
+        self.assertIn("packaging/build_launcher.py", packaging_block)
+
+        desktop_text = DESKTOP_WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("python -c", desktop_text)
+        self.assertEqual(wf_text.count("python -c"), 2)
 
     def test_drift_audit_workflow_is_scheduled_and_read_only(self) -> None:
         self.assertTrue(
@@ -2507,6 +2542,383 @@ class TestWorkflowRunExpressions(unittest.TestCase):
             """
         )
         self.assertEqual(find_inline_expressions_in_run_blocks(safe_workflow), [])
+
+
+class TestCIGateRunnerNewSuiteModes(unittest.TestCase):
+    """Unit tests for root-js-suite, terminal-security-suite, tooling-security-suite, and packaging-suite."""
+
+    @staticmethod
+    def _make_result(
+        *,
+        tests_run: int = 5,
+        failures: list[tuple[str, str]] | None = None,
+        errors: list[tuple[str, str]] | None = None,
+        skipped: list[tuple[str, str]] | None = None,
+    ) -> unittest.TestResult:
+        res = unittest.TestResult()
+        res.testsRun = tests_run
+        if failures:
+            res.failures.extend(failures)
+        if errors:
+            res.errors.extend(errors)
+        if skipped:
+            res.skipped.extend(skipped)
+        return res
+
+    def test_cli_arg_parser_accepts_new_modes_and_module_flag(self) -> None:
+        import ci_gate_runner
+
+        parser = ci_gate_runner.build_arg_parser()
+        for mode in (
+            "root-js-suite",
+            "terminal-security-suite",
+            "tooling-security-suite",
+        ):
+            args = parser.parse_args([mode, "--timeout-seconds", "120"])
+            self.assertEqual(args.mode, mode)
+            self.assertEqual(args.timeout_seconds, 120)
+
+        pkg_args = parser.parse_args(
+            [
+                "packaging-suite",
+                "--module",
+                "test_build_payload",
+                "--allow-skip",
+                "Symlinks not permitted by OS user privileges",
+                "--timeout-seconds",
+                "90",
+            ]
+        )
+        self.assertEqual(pkg_args.mode, "packaging-suite")
+        self.assertEqual(pkg_args.module, "test_build_payload")
+        self.assertEqual(
+            pkg_args.allow_skip, ["Symlinks not permitted by OS user privileges"]
+        )
+        self.assertEqual(pkg_args.timeout_seconds, 90)
+
+        with self.assertRaises(SystemExit) as ctx:
+            parser.parse_args(["packaging-suite", "--module", "nonexistent_mod"])
+        self.assertNotEqual(ctx.exception.code, 0)
+
+    def test_packaging_suite_requires_module_argument(self) -> None:
+        import ci_gate_runner
+
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf):
+            rc = ci_gate_runner.main(["packaging-suite"])
+        self.assertEqual(rc, 2)
+        self.assertIn("requires --module", buf.getvalue())
+
+    def test_root_js_suite_pass_fail_zero_files_and_timeout(self) -> None:
+        import ci_gate_runner
+
+        fake_files = [REPO_ROOT / "tests" / "test_demo.mjs"]
+        ok_proc = subprocess.CompletedProcess(args=["node"], returncode=0)
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_root_js_test_files", return_value=fake_files
+            ),
+            mock.patch.object(
+                ci_gate_runner.shutil, "which", return_value="/usr/bin/node"
+            ),
+            mock.patch.object(
+                ci_gate_runner.subprocess, "run", return_value=ok_proc
+            ) as mock_run,
+        ):
+            rc = ci_gate_runner.main(["root-js-suite", "--timeout-seconds", "45"])
+        self.assertEqual(rc, 0)
+        mock_run.assert_called_once_with(
+            ["/usr/bin/node", "--test", str(fake_files[0])],
+            cwd=str(REPO_ROOT),
+            timeout=45,
+            check=False,
+        )
+
+        # Zero files discovered fails closed with ::error annotation.
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_root_js_test_files", return_value=[]
+            ),
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            rc_zero = ci_gate_runner.main(["root-js-suite"])
+        self.assertEqual(rc_zero, 1)
+        self.assertIn("::error title=root_js_suite::", out_buf.getvalue())
+        self.assertIn("0 root JS test files discovered", err_buf.getvalue())
+
+        # Subprocess timeout fails closed with ::error annotation.
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_root_js_test_files", return_value=fake_files
+            ),
+            mock.patch.object(
+                ci_gate_runner.shutil, "which", return_value="/usr/bin/node"
+            ),
+            mock.patch.object(
+                ci_gate_runner.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired(cmd=["node"], timeout=10),
+            ),
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            rc_timeout = ci_gate_runner.main(
+                ["root-js-suite", "--timeout-seconds", "10"]
+            )
+        self.assertEqual(rc_timeout, 1)
+        self.assertIn("::error title=root_js_suite timed out::", out_buf.getvalue())
+        self.assertIn("timed out after 10s", err_buf.getvalue())
+
+        # Non-zero exit from node --test fails closed.
+        fail_proc = subprocess.CompletedProcess(args=["node"], returncode=1)
+        with (
+            mock.patch.object(
+                ci_gate_runner, "discover_root_js_test_files", return_value=fake_files
+            ),
+            mock.patch.object(
+                ci_gate_runner.shutil, "which", return_value="/usr/bin/node"
+            ),
+            mock.patch.object(ci_gate_runner.subprocess, "run", return_value=fail_proc),
+        ):
+            rc_fail = ci_gate_runner.main(["root-js-suite", "--timeout-seconds", "0"])
+        self.assertEqual(rc_fail, 1)
+
+    def test_terminal_security_suite_runs_in_research_dir_and_enforces_skips(
+        self,
+    ) -> None:
+        import ci_gate_runner
+
+        observed_cwds: list[Path] = []
+        loaded_modules: list[str] = []
+
+        def fake_load(_self: object, name: str) -> unittest.TestSuite:
+            observed_cwds.append(Path.cwd().resolve())
+            loaded_modules.append(name)
+            return unittest.TestSuite()
+
+        ok_res = self._make_result(tests_run=10)
+        with (
+            mock.patch.object(unittest.TestLoader, "loadTestsFromName", fake_load),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=ok_res),
+        ):
+            rc = ci_gate_runner.main(
+                [
+                    "terminal-security-suite",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "0",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(loaded_modules, list(ci_gate_runner.TERMINAL_SECURITY_MODULES))
+        self.assertEqual(
+            observed_cwds,
+            [
+                ci_gate_runner.RESEARCH_DIR.resolve(),
+                ci_gate_runner.RESEARCH_DIR.resolve(),
+            ],
+        )
+
+        # Unauthorized skip fails and emits ::error annotation.
+        skip_res = self._make_result(
+            tests_run=10,
+            skipped=[("test_sec_case", "unexpected skip")],
+        )
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=skip_res),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc_skip = ci_gate_runner.main(
+                [
+                    "terminal-security-suite",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "0",
+                ]
+            )
+        self.assertEqual(rc_skip, 1)
+        self.assertIn(
+            "::error title=terminal_security_suite skipped test_sec_case::unexpected skip",
+            out_buf.getvalue(),
+        )
+
+        # Zero tests executed fails closed.
+        zero_res = self._make_result(tests_run=0)
+        with (
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=zero_res),
+        ):
+            rc_zero = ci_gate_runner.main(
+                [
+                    "terminal-security-suite",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "0",
+                ]
+            )
+        self.assertEqual(rc_zero, 1)
+
+    def test_tooling_security_suite_annotations_and_skip_enforcement(self) -> None:
+        import ci_gate_runner
+
+        loaded_modules: list[str] = []
+
+        def fake_load(_self: object, name: str) -> unittest.TestSuite:
+            loaded_modules.append(name)
+            return unittest.TestSuite()
+
+        fail_res = self._make_result(
+            tests_run=7,
+            failures=[("test_pin_check", "line1\nline2\nline3\nAssertionError: boom")],
+            skipped=[("test_skip_me", "skip reason")],
+        )
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(unittest.TestLoader, "loadTestsFromName", fake_load),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=fail_res),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc = ci_gate_runner.main(
+                ["tooling-security-suite", "--verbosity", "0", "--timeout-seconds", "0"]
+            )
+        self.assertEqual(rc, 1)
+        self.assertEqual(loaded_modules, list(ci_gate_runner.TOOLING_SECURITY_MODULES))
+        stdout = out_buf.getvalue()
+        self.assertIn(
+            "::error title=tooling_security_suites test_pin_check::line1 | line2 | line3 | AssertionError: boom",
+            stdout,
+        )
+        self.assertIn(
+            "::error title=tooling_security_suites skipped test_skip_me::skip reason",
+            stdout,
+        )
+
+    def test_packaging_suite_allow_skip_and_annotations(self) -> None:
+        import ci_gate_runner
+
+        allowed_reason = "Symlinks not permitted by OS user privileges"
+        allowed_skip_res = self._make_result(
+            tests_run=5,
+            skipped=[("test_symlink_case", allowed_reason)],
+        )
+
+        # Without --allow-skip, the skip fails and emits ::error.
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner, "run", return_value=allowed_skip_res
+            ),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc_no_allow = ci_gate_runner.main(
+                [
+                    "packaging-suite",
+                    "--module",
+                    "test_build_payload",
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "0",
+                ]
+            )
+        self.assertEqual(rc_no_allow, 1)
+        self.assertIn(
+            f"::error title=test_build_payload skipped test_symlink_case::{allowed_reason}",
+            out_buf.getvalue(),
+        )
+
+        # With matching --allow-skip, the suite passes with zero ::error annotations.
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner, "run", return_value=allowed_skip_res
+            ),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc_allow = ci_gate_runner.main(
+                [
+                    "packaging-suite",
+                    "--module",
+                    "test_build_payload",
+                    "--allow-skip",
+                    allowed_reason,
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "0",
+                ]
+            )
+        self.assertEqual(rc_allow, 0)
+        self.assertNotIn("::error", out_buf.getvalue())
+
+        # Mixed allowed + unauthorized skip fails and only annotates the unauthorized skip.
+        mixed_skip_res = self._make_result(
+            tests_run=5,
+            skipped=[
+                ("test_symlink_case", allowed_reason),
+                ("test_bad_skip", "unrelated missing dep"),
+            ],
+        )
+        out_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromName",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(
+                unittest.TextTestRunner, "run", return_value=mixed_skip_res
+            ),
+            contextlib.redirect_stdout(out_buf),
+        ):
+            rc_mixed = ci_gate_runner.main(
+                [
+                    "packaging-suite",
+                    "--module",
+                    "test_build_payload",
+                    "--allow-skip",
+                    allowed_reason,
+                    "--verbosity",
+                    "0",
+                    "--timeout-seconds",
+                    "0",
+                ]
+            )
+        self.assertEqual(rc_mixed, 1)
+        stdout = out_buf.getvalue()
+        self.assertNotIn("test_symlink_case", stdout)
+        self.assertIn(
+            "::error title=test_build_payload skipped test_bad_skip::unrelated missing dep",
+            stdout,
+        )
 
 
 if __name__ == "__main__":
