@@ -1120,7 +1120,7 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
             )
         else:
             popen_kwargs["start_new_session"] = True
-        subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
+        subprocess.Popen(cmd, **popen_kwargs)
 
     return applied
 

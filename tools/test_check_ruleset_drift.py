@@ -640,13 +640,30 @@ class TestApplyRuleset(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
 
+    def _make_matching_live_ruleset(self, ruleset_id: int = 99) -> dict:
+        live = copy.deepcopy(self.spec)
+        live["id"] = ruleset_id
+        return live
+
     def test_dry_run_default_never_issues_write_requests(self) -> None:
+        queried_branches: list[str] = []
+
+        def fake_legacy(
+            repo: str,
+            token: str,
+            branch: str = "master",
+            api_base: str = drift.DEFAULT_API_BASE,
+            timeout: int = 20,
+        ) -> dict | None:
+            queried_branches.append(branch)
+            return {"enforce_admins": {"enabled": False}}
+
         with (
             mock.patch.object(drift, "fetch_live_rulesets", return_value=[]),
             mock.patch.object(
                 drift,
                 "fetch_legacy_branch_protection",
-                return_value={"enforce_admins": {"enabled": False}},
+                side_effect=fake_legacy,
             ),
             mock.patch.object(apply_ruleset, "_github_request_json") as mock_write,
         ):
@@ -661,16 +678,31 @@ class TestApplyRuleset(unittest.TestCase):
         self.assertEqual(plan.ruleset_action, "create")
         self.assertEqual(plan.legacy_action, "delete")
         self.assertTrue(plan.legacy_protection_present)
+        self.assertEqual(
+            plan.legacy_branch_actions,
+            {"master": "delete", "build-stage": "delete"},
+        )
+        self.assertEqual(queried_branches, ["master", "build-stage"])
+        self.assertIsNone(plan.post_apply_audit)
         self.assertFalse(plan.applied)
         mock_write.assert_not_called()
 
     def test_apply_creates_ruleset_and_deletes_legacy_protection(self) -> None:
+        created = self._make_matching_live_ruleset(99)
+        legacy_responses: list[dict | None] = [
+            {"enforce_admins": {"enabled": False}},  # pre-apply master
+            None,  # pre-apply build-stage
+            None,  # post-apply master
+            None,  # post-apply build-stage
+        ]
         with (
-            mock.patch.object(drift, "fetch_live_rulesets", return_value=[]),
+            mock.patch.object(
+                drift, "fetch_live_rulesets", side_effect=[[], [created]]
+            ),
             mock.patch.object(
                 drift,
                 "fetch_legacy_branch_protection",
-                return_value={"enforce_admins": {"enabled": False}},
+                side_effect=legacy_responses,
             ),
             mock.patch.object(
                 apply_ruleset, "_github_request_json", return_value=(201, {"id": 99})
@@ -686,7 +718,15 @@ class TestApplyRuleset(unittest.TestCase):
 
         self.assertEqual(plan.ruleset_action, "create")
         self.assertEqual(plan.legacy_action, "delete")
+        self.assertEqual(
+            plan.legacy_branch_actions,
+            {"master": "delete", "build-stage": "absent"},
+        )
         self.assertTrue(plan.applied)
+        self.assertIsNotNone(plan.post_apply_audit)
+        assert plan.post_apply_audit is not None
+        self.assertTrue(plan.post_apply_audit.passed)
+        self.assertEqual(plan.post_apply_audit.drifts, ())
         self.assertEqual(mock_write.call_count, 2)
         first_call = mock_write.call_args_list[0]
         self.assertEqual(first_call.args[0], "POST")
@@ -695,15 +735,129 @@ class TestApplyRuleset(unittest.TestCase):
         self.assertEqual(second_call.args[0], "DELETE")
         self.assertTrue(second_call.args[1].endswith("/branches/master/protection"))
 
+    def test_apply_multi_branch_legacy_cleanup_defaults_to_all_spec_branches(
+        self,
+    ) -> None:
+        created = self._make_matching_live_ruleset(101)
+        queried_branches: list[str] = []
+        pre_state: dict[str, dict | None] = {
+            "master": {"enforce_admins": {"enabled": False}},
+            "build-stage": {"enforce_admins": {"enabled": False}},
+        }
+        post_state: dict[str, dict | None] = {
+            "master": None,
+            "build-stage": None,
+        }
+        call_index = 0
+
+        def fake_legacy(
+            repo: str,
+            token: str,
+            branch: str = "master",
+            api_base: str = drift.DEFAULT_API_BASE,
+            timeout: int = 20,
+        ) -> dict | None:
+            nonlocal call_index
+            queried_branches.append(branch)
+            call_index += 1
+            return pre_state[branch] if call_index <= 2 else post_state[branch]
+
+        with (
+            mock.patch.object(
+                drift, "fetch_live_rulesets", side_effect=[[], [created]]
+            ),
+            mock.patch.object(
+                drift, "fetch_legacy_branch_protection", side_effect=fake_legacy
+            ),
+            mock.patch.object(
+                apply_ruleset, "_github_request_json", return_value=(201, {"id": 101})
+            ) as mock_write,
+        ):
+            plan = apply_ruleset.apply_ruleset(
+                repo="hirushasuhan/Project-HUGUR",
+                spec=self.spec,
+                token="test-token",
+                apply=True,
+                remove_legacy_protection=True,
+            )
+
+        self.assertEqual(
+            queried_branches, ["master", "build-stage", "master", "build-stage"]
+        )
+        self.assertEqual(
+            plan.legacy_branch_actions,
+            {"master": "delete", "build-stage": "delete"},
+        )
+        self.assertEqual(mock_write.call_count, 3)
+        self.assertEqual(mock_write.call_args_list[0].args[0], "POST")
+        self.assertEqual(mock_write.call_args_list[1].args[0], "DELETE")
+        self.assertTrue(
+            mock_write.call_args_list[1].args[1].endswith("/branches/master/protection")
+        )
+        self.assertEqual(mock_write.call_args_list[2].args[0], "DELETE")
+        self.assertTrue(
+            mock_write.call_args_list[2]
+            .args[1]
+            .endswith("/branches/build-stage/protection")
+        )
+        self.assertIsNotNone(plan.post_apply_audit)
+        assert plan.post_apply_audit is not None
+        self.assertTrue(plan.post_apply_audit.passed)
+
+    def test_apply_cli_repeatable_legacy_branch_flags(self) -> None:
+        matching = self._make_matching_live_ruleset(303)
+        queried_branches: list[str] = []
+
+        def fake_legacy(
+            repo: str,
+            token: str,
+            branch: str = "master",
+            api_base: str = drift.DEFAULT_API_BASE,
+            timeout: int = 20,
+        ) -> dict | None:
+            queried_branches.append(branch)
+            return None
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "tok"}, clear=False),
+            mock.patch.object(drift, "fetch_live_rulesets", return_value=[matching]),
+            mock.patch.object(
+                drift, "fetch_legacy_branch_protection", side_effect=fake_legacy
+            ),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as fake_out,
+        ):
+            rc = apply_ruleset.main(
+                [
+                    "--spec",
+                    str(SPEC_PATH),
+                    "--repo",
+                    "hirushasuhan/Project-HUGUR",
+                    "--remove-legacy-protection",
+                    "--legacy-branch",
+                    "master",
+                    "--legacy-branch",
+                    "release-1",
+                ]
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(queried_branches, ["master", "release-1"])
+        out = fake_out.getvalue()
+        self.assertIn("Legacy protection (master): NO-OP", out)
+        self.assertIn("Legacy protection (release-1): NO-OP", out)
+
     def test_apply_updates_drifted_ruleset_and_skips_absent_legacy(self) -> None:
         drifted = copy.deepcopy(self.spec)
         drifted["id"] = 777
         for rule in drifted["rules"]:
             if rule["type"] == "pull_request":
                 rule["parameters"]["required_review_thread_resolution"] = False
+        fixed = self._make_matching_live_ruleset(777)
 
         with (
-            mock.patch.object(drift, "fetch_live_rulesets", return_value=[drifted]),
+            mock.patch.object(
+                drift, "fetch_live_rulesets", side_effect=[[drifted], [fixed]]
+            ),
             mock.patch.object(
                 drift, "fetch_legacy_branch_protection", return_value=None
             ),
@@ -722,6 +876,13 @@ class TestApplyRuleset(unittest.TestCase):
         self.assertEqual(plan.ruleset_action, "update")
         self.assertEqual(plan.existing_ruleset_id, 777)
         self.assertEqual(plan.legacy_action, "absent")
+        self.assertEqual(
+            plan.legacy_branch_actions,
+            {"master": "absent", "build-stage": "absent"},
+        )
+        self.assertIsNotNone(plan.post_apply_audit)
+        assert plan.post_apply_audit is not None
+        self.assertTrue(plan.post_apply_audit.passed)
         self.assertEqual(mock_write.call_count, 1)
         self.assertEqual(mock_write.call_args.args[0], "PUT")
         self.assertTrue(mock_write.call_args.args[1].endswith("/rulesets/777"))
@@ -743,7 +904,84 @@ class TestApplyRuleset(unittest.TestCase):
 
         self.assertEqual(plan.ruleset_action, "noop")
         self.assertEqual(plan.drifts, ())
+        self.assertIsNotNone(plan.post_apply_audit)
+        assert plan.post_apply_audit is not None
+        self.assertTrue(plan.post_apply_audit.passed)
         mock_write.assert_not_called()
+
+    def test_negative_control_post_apply_verification_failure_exits_nonzero(
+        self,
+    ) -> None:
+        # Simulate live API still returning residual legacy protection on build-stage
+        # after --apply --remove-legacy-protection.
+        matching = self._make_matching_live_ruleset(404)
+        legacy_sequence: list[dict | None] = [
+            {"enforce_admins": {"enabled": False}},  # pre-apply master
+            {"enforce_admins": {"enabled": False}},  # pre-apply build-stage
+            None,  # post-apply master
+            {"enforce_admins": {"enabled": False}},  # post-apply build-stage still set!
+        ]
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "tok"}, clear=False),
+            mock.patch.object(
+                drift, "fetch_live_rulesets", side_effect=[[], [matching]]
+            ),
+            mock.patch.object(
+                drift,
+                "fetch_legacy_branch_protection",
+                side_effect=legacy_sequence,
+            ),
+            mock.patch.object(
+                apply_ruleset, "_github_request_json", return_value=(201, {"id": 404})
+            ),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as fake_out,
+            mock.patch("sys.stderr", new_callable=io.StringIO) as fake_err,
+        ):
+            rc = apply_ruleset.main(
+                [
+                    "--spec",
+                    str(SPEC_PATH),
+                    "--repo",
+                    "hirushasuhan/Project-HUGUR",
+                    "--apply",
+                    "--remove-legacy-protection",
+                ]
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertIn("Post-apply verification: FAIL", fake_out.getvalue())
+        self.assertIn("branches/build-stage/protection", fake_out.getvalue())
+        self.assertIn("Post-apply ruleset verification failed", fake_err.getvalue())
+
+    def test_negative_control_post_apply_ruleset_drift_exits_nonzero(self) -> None:
+        drifted = self._make_matching_live_ruleset(505)
+        drifted["enforcement"] = "evaluate"
+
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_TOKEN": "tok"}, clear=False),
+            mock.patch.object(
+                drift, "fetch_live_rulesets", side_effect=[[], [drifted]]
+            ),
+            mock.patch.object(
+                apply_ruleset, "_github_request_json", return_value=(201, {"id": 505})
+            ),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as fake_out,
+            mock.patch("sys.stderr", new_callable=io.StringIO) as fake_err,
+        ):
+            rc = apply_ruleset.main(
+                [
+                    "--spec",
+                    str(SPEC_PATH),
+                    "--repo",
+                    "hirushasuhan/Project-HUGUR",
+                    "--apply",
+                ]
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertIn("Post-apply verification: FAIL", fake_out.getvalue())
+        self.assertIn("enforcement mismatch", fake_err.getvalue())
 
     def test_apply_validates_api_base_and_missing_token_fails_closed(self) -> None:
         with self.assertRaises(ValueError):

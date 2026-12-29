@@ -67,8 +67,8 @@ jobs:
 
       - name: Install Ruff and Mypy
         run: |
-          python -m pip install --upgrade pip
-          pip install ruff==0.17.6 mypy==2.4.1
+          pip install --require-hashes -r tools/requirements-ruff.txt
+          pip install --require-hashes -r tools/requirements-mypy.txt
 
       - name: Ruff Lint Check
         run: |
@@ -271,6 +271,7 @@ jobs:
         run: |
           python tools/test_ci_gate_workflow.py -v
           python tools/test_check_ruleset_drift.py -v
+          python tools/test_ci_gate_runner_timeout.py -v
 
   threat-model-sync:
     if: github.event_name == 'pull_request' || github.event_name == 'push'

@@ -1239,6 +1239,16 @@ def servers_list_to_mcp_json(servers: Sequence[dict[str, Any]]) -> dict[str, Any
         ]
         if toolsets:
             entry["toolsets"] = toolsets
+        allowed_tools = [
+            str(x).strip() for x in (srv.get("allowed_tools") or []) if str(x).strip()
+        ]
+        if allowed_tools:
+            entry["allowed_tools"] = allowed_tools
+        excluded_tools = [
+            str(x).strip() for x in (srv.get("excluded_tools") or []) if str(x).strip()
+        ]
+        if excluded_tools:
+            entry["excluded_tools"] = excluded_tools
         if srv.get("read_only"):
             entry["readOnly"] = True
         if srv.get("lockdown_mode"):
@@ -1412,6 +1422,24 @@ def mcp_json_to_servers_list(
             raise ValueError(f"Server '{name}' 'toolsets' must be a list of strings.")
         toolsets = [str(x).strip() for x in toolsets_raw if str(x).strip()]
 
+        allowed_tools_raw = raw_cfg.get("allowed_tools")
+        if allowed_tools_raw is not None and not isinstance(allowed_tools_raw, list):
+            raise ValueError(
+                f"Server '{name}' 'allowed_tools' must be a list of strings."
+            )
+        allowed_tools = [
+            str(x).strip() for x in (allowed_tools_raw or []) if str(x).strip()
+        ]
+
+        excluded_tools_raw = raw_cfg.get("excluded_tools")
+        if excluded_tools_raw is not None and not isinstance(excluded_tools_raw, list):
+            raise ValueError(
+                f"Server '{name}' 'excluded_tools' must be a list of strings."
+            )
+        excluded_tools = [
+            str(x).strip() for x in (excluded_tools_raw or []) if str(x).strip()
+        ]
+
         read_only = bool(raw_cfg.get("readOnly", raw_cfg.get("read_only", False)))
         lockdown_mode = bool(
             raw_cfg.get("lockdownGuard", raw_cfg.get("lockdown_mode", False))
@@ -1436,6 +1464,10 @@ def mcp_json_to_servers_list(
         }
         if args_stored:
             item["args"] = args_stored
+        if allowed_tools:
+            item["allowed_tools"] = allowed_tools
+        if excluded_tools:
+            item["excluded_tools"] = excluded_tools
         if env_out:
             item["env"] = env_out
         if headers_out:
@@ -1643,6 +1675,7 @@ class ToolIndex:
         limit: int = 10,
         allowed_toolsets: Sequence[str] | None = None,
         include_schema: bool = False,
+        include_disabled: bool = False,
     ) -> list[dict[str, Any]]:
         """Searches connected MCP servers cleanly returning concise descriptors (or full schemas for inspector)."""
         tokens = [tok for tok in re.findall(r"[a-zA-Z0-9_]{2,}", (query or "").lower())]
@@ -1654,7 +1687,12 @@ class ToolIndex:
         for s_name, client in clients.items():
             if server and s_name != server:
                 continue
-            for t in client.available_tools.values():
+            source_tools = (
+                (getattr(client, "discovered_tools", None) or client.available_tools)
+                if include_disabled
+                else client.available_tools
+            )
+            for t in source_tools.values():
                 if (
                     allowed_set
                     and (t.toolset or "default").lower() not in allowed_set
@@ -1691,6 +1729,20 @@ class ToolIndex:
                         entry["inputSchema"] = schema
                         entry["read_only_policy"] = client.policy.read_only
                         entry["lockdown_policy"] = client.policy.lockdown_mode
+                    if include_disabled:
+                        permitted = bool(client._tool_permitted_by_policy(t))
+                        entry["enabled"] = permitted
+                        entry["excluded"] = bool(
+                            client.policy.excluded_tools
+                            and t.name in client.policy.excluded_tools
+                        )
+                        entry["blocked_by_read_only"] = bool(
+                            client.policy.read_only and t.risk != Risk.READ
+                        )
+                        entry["blocked_by_allowlist"] = bool(
+                            client.policy.allowed_tools
+                            and t.name not in client.policy.allowed_tools
+                        )
                     matches.append((score, entry))
         matches.sort(key=lambda pair: (-pair[0], pair[1]["server"], pair[1]["tool"]))
         max_cap = 100 if include_schema else 30
@@ -1771,6 +1823,7 @@ class MCPHubManager:
         self._lock = threading.Lock()
         self._firewall_log: list[ToolFirewallRecord] = []
         self._clients: dict[str, mcp_client.MCPClient] = {}
+        self._session_approved_tools: set[tuple[str, str]] = set()
         self.tool_index = ToolIndex(self)
 
     def get_live_clients(self) -> dict[str, mcp_client.MCPClient]:
@@ -2607,6 +2660,9 @@ class MCPHubManager:
     def disconnect_server(self, name: str) -> None:
         with self._lock:
             old = self._clients.pop(name, None)
+            self._session_approved_tools = {
+                pair for pair in self._session_approved_tools if pair[0] != name
+            }
             with mcp_client.MCPRegistry._lock:
                 reg_old = mcp_client.MCPRegistry._servers.pop(name, None)
         if old is not None:
@@ -2657,6 +2713,68 @@ class MCPHubManager:
             return False
         return tdef.risk == Risk.READ
 
+    def grant_session_tool_approval(self, server: str, tool_name: str) -> None:
+        """Grants an in-memory session-scoped approval for (server, tool_name)."""
+        srv = str(server or "").strip()
+        tool = str(tool_name or "").strip()
+        if not srv or not tool:
+            return
+        with self._lock:
+            self._session_approved_tools.add((srv, tool))
+
+    def is_tool_session_approved(self, server: str, tool_name: str) -> bool:
+        """Returns True when (server, tool_name) has an active in-memory session grant."""
+        srv = str(server or "").strip()
+        tool = str(tool_name or "").strip()
+        with self._lock:
+            return (srv, tool) in self._session_approved_tools
+
+    def revoke_session_approvals(self, server: str | None = None) -> None:
+        """Clears in-memory session approvals for one server or all servers."""
+        with self._lock:
+            if server is None:
+                self._session_approved_tools.clear()
+            else:
+                self._session_approved_tools = {
+                    pair for pair in self._session_approved_tools if pair[0] != server
+                }
+
+    def update_server_policy(self, name: str, cfg: dict[str, Any]) -> bool:
+        """Updates the live MCPServerPolicy on a connected client without reconnecting."""
+        client = self.get_live_clients().get(name)
+        if client is None:
+            return False
+        new_policy = self.build_policy_from_config(cfg)
+        if hasattr(client, "apply_policy"):
+            client.apply_policy(new_policy)
+        else:
+            client.policy = new_policy
+        return True
+
+    def record_tool_denial(
+        self,
+        server: str,
+        tool_name: str,
+        tainted: bool = False,
+        reason: str = "Denied by user",
+    ) -> None:
+        """Records an explicit user denial event in the ToolFirewall audit log."""
+        client = self.get_live_clients().get(server)
+        tdef = None
+        if client is not None:
+            tdef = client.available_tools.get(tool_name) or getattr(
+                client, "discovered_tools", {}
+            ).get(tool_name)
+        risk_label = tdef.risk.name if tdef else "DESTRUCTIVE"
+        self.record_firewall_event(
+            server=server,
+            tool=tool_name,
+            risk=risk_label,
+            allowed=False,
+            reason=reason or "Denied by user",
+            tainted=bool(tainted or (client.policy.lockdown_mode if client else False)),
+        )
+
     def execute_tool(
         self,
         server: str,
@@ -2664,6 +2782,7 @@ class MCPHubManager:
         arguments: dict[str, Any],
         tainted: bool = False,
         confirm: Callable[[ToolRequest], bool] | None = None,
+        allow_session: bool = False,
     ) -> mcp_client.MCPToolResult:
         """Executes an MCP tool through server policy, HITL confirmation, and ToolFirewall audit log."""
         t0 = time.perf_counter()
@@ -2674,24 +2793,61 @@ class MCPHubManager:
             )
             raise KeyError(f"MCP server '{server}' is not connected.")
 
-        tdef = client.available_tools.get(tool_name)
+        tdef = client.available_tools.get(tool_name) or getattr(
+            client, "discovered_tools", {}
+        ).get(tool_name)
         risk_label = tdef.risk.name if tdef else "DESTRUCTIVE"
+
+        # Server read_only and lockdown_mode always override session approvals.
+        effective_confirm = confirm
+        used_session_grant = False
+        if (
+            effective_confirm is None
+            and not client.policy.lockdown_mode
+            and not client.policy.read_only
+            and self.is_tool_session_approved(server, tool_name)
+        ):
+
+            def _session_confirm(_req: ToolRequest) -> bool:
+                return True
+
+            effective_confirm = _session_confirm
+            used_session_grant = True
+
         try:
             res = client.call_tool(
                 tool_name=tool_name,
                 arguments=arguments or {},
-                confirm=confirm,
+                confirm=effective_confirm,
                 tainted=tainted,
             )
+            if (
+                allow_session
+                and confirm is not None
+                and not client.policy.lockdown_mode
+                and not client.policy.read_only
+            ):
+                self.grant_session_tool_approval(server, tool_name)
             dur = (time.perf_counter() - t0) * 1000.0
+            reason_note = (
+                "secret redacted"
+                if res.secret_redacted
+                else (
+                    "tool error"
+                    if res.is_error
+                    else (
+                        "allowed (session)"
+                        if (used_session_grant or allow_session)
+                        else "allowed"
+                    )
+                )
+            )
             self.record_firewall_event(
                 server,
                 tool_name,
                 risk_label,
                 not res.is_error,
-                "secret redacted"
-                if res.secret_redacted
-                else ("tool error" if res.is_error else "allowed"),
+                reason_note,
                 tainted or client.policy.lockdown_mode,
                 duration_ms=dur,
             )

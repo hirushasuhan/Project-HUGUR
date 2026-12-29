@@ -92,16 +92,32 @@ def check_dev_tool_pins(repo_root: Path = REPO_ROOT) -> tuple[bool, list[str]]:
     all_ok = True
 
     ci_path = repo_root / ".github" / "workflows" / "windows-ci.yml"
+    ruff_req_path = repo_root / "tools" / "requirements-ruff.txt"
+    mypy_req_path = repo_root / "tools" / "requirements-mypy.txt"
     pre_commit_path = repo_root / ".pre-commit-config.yaml"
     baseline_path = repo_root / "tools" / "mypy_baseline.json"
 
     ci_text = ci_path.read_text(encoding="utf-8") if ci_path.is_file() else ""
+    ruff_req_text = (
+        ruff_req_path.read_text(encoding="utf-8") if ruff_req_path.is_file() else ""
+    )
+    mypy_req_text = (
+        mypy_req_path.read_text(encoding="utf-8") if mypy_req_path.is_file() else ""
+    )
     pre_commit_text = (
         pre_commit_path.read_text(encoding="utf-8") if pre_commit_path.is_file() else ""
     )
 
-    ci_ruff_match = re.search(r"\bruff==([0-9]+\.[0-9]+\.[0-9]+)\b", ci_text)
-    ci_mypy_match = re.search(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+)\b", ci_text)
+    ci_ruff_match = (
+        re.search(r"\bruff==([0-9]+\.[0-9]+\.[0-9]+)\b", ruff_req_text)
+        if "tools/requirements-ruff.txt" in ci_text
+        else re.search(r"\bruff==([0-9]+\.[0-9]+\.[0-9]+)\b", ci_text)
+    )
+    ci_mypy_match = (
+        re.search(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+)\b", mypy_req_text)
+        if "tools/requirements-mypy.txt" in ci_text
+        else re.search(r"\bmypy==([0-9]+\.[0-9]+\.[0-9]+)\b", ci_text)
+    )
     pc_ruff_match = re.search(
         r"ruff-pre-commit\s*\n\s*rev:\s*v?([0-9]+\.[0-9]+\.[0-9]+)", pre_commit_text
     )
