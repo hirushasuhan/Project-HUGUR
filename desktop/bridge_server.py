@@ -304,10 +304,24 @@ def _collect_known_runtime_secrets() -> list[str]:
     try:
         providers = globals().get("CLOUD_PROVIDERS") or {}
         get_keys_fn = globals().get("get_provider_keys")
-        if callable(get_keys_fn):
+        if callable(get_keys_fn) and providers:
+            cfg = None
+            load_cfg_fn = globals().get("load_cloud_config")
+            if callable(load_cfg_fn):
+                try:
+                    cfg = load_cfg_fn()
+                except Exception:
+                    cfg = None
             for p_id in providers:
                 try:
-                    for k_val in get_keys_fn(p_id) or []:
+                    if cfg is not None:
+                        try:
+                            keys = get_keys_fn(p_id, cfg=cfg)
+                        except TypeError:
+                            keys = get_keys_fn(p_id)
+                    else:
+                        keys = get_keys_fn(p_id)
+                    for k_val in keys or []:
                         if isinstance(k_val, str) and len(k_val.strip()) >= 6:
                             found.append(k_val.strip())
                 except Exception:
@@ -2724,6 +2738,9 @@ class AssistantPresetStore:
             "max_tokens": _sanitize_bounded_int(
                 preset.get("max_tokens"), cap=131072, default=None
             ),
+            "reasoning_effort": _sanitize_reasoning_effort(
+                preset.get("reasoning_effort"), default="auto"
+            ),
             "collection_ids": cls._clean_str_list(preset.get("collection_ids")),
             "mcp_server_names": cls._clean_str_list(preset.get("mcp_server_names")),
             "source_agency_id": str(preset.get("source_agency_id") or "").strip()[
@@ -2882,6 +2899,13 @@ class AssistantPresetStore:
             if raw_max_tokens <= 0:
                 raw_max_tokens = None
 
+        raw_reasoning_effort = _first_present(
+            entry.get("reasoning_effort"),
+            params.get("reasoning_effort"),
+            inf_params.get("reasoning_effort"),
+            op_fields.get("llm.prediction.reasoningEffort"),
+        )
+
         raw_collections: list[str] = []
         if isinstance(entry.get("collection_ids"), list):
             raw_collections.extend(str(c) for c in entry["collection_ids"] if c)
@@ -2913,6 +2937,9 @@ class AssistantPresetStore:
             "temperature": raw_temp if raw_temp is not None else 0.3,
             "top_p": raw_top_p if raw_top_p is not None else 0.9,
             "max_tokens": raw_max_tokens,
+            "reasoning_effort": (
+                raw_reasoning_effort if raw_reasoning_effort is not None else "auto"
+            ),
             "collection_ids": raw_collections,
             "mcp_server_names": raw_mcps,
             "source_agency_id": entry.get("source_agency_id") or "",
@@ -2994,8 +3021,9 @@ class AssistantPresetStore:
                                 """
                                 UPDATE assistant_presets
                                 SET name = ?, description = ?, base_model = ?, system_prompt = ?,
-                                    temperature = ?, top_p = ?, max_tokens = ?, collection_ids = ?,
-                                    mcp_server_names = ?, source_agency_id = ?, updated_at = ?
+                                    temperature = ?, top_p = ?, max_tokens = ?, reasoning_effort = ?,
+                                    collection_ids = ?, mcp_server_names = ?, source_agency_id = ?,
+                                    updated_at = ?
                                 WHERE id = ?
                                 """,
                                 (
@@ -3006,6 +3034,7 @@ class AssistantPresetStore:
                                     fields["temperature"],
                                     fields["top_p"],
                                     fields["max_tokens"],
+                                    fields["reasoning_effort"],
                                     json.dumps(fields["collection_ids"]),
                                     json.dumps(fields["mcp_server_names"]),
                                     fields["source_agency_id"],
@@ -3036,9 +3065,9 @@ class AssistantPresetStore:
                         """
                         INSERT INTO assistant_presets (
                             id, name, description, base_model, system_prompt,
-                            temperature, top_p, max_tokens, collection_ids,
+                            temperature, top_p, max_tokens, reasoning_effort, collection_ids,
                             mcp_server_names, source_agency_id, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             preset_id,
@@ -3049,6 +3078,7 @@ class AssistantPresetStore:
                             fields["temperature"],
                             fields["top_p"],
                             fields["max_tokens"],
+                            fields["reasoning_effort"],
                             json.dumps(fields["collection_ids"]),
                             json.dumps(fields["mcp_server_names"]),
                             fields["source_agency_id"],
@@ -3150,8 +3180,71 @@ _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: dict[str, dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
 _TEAM_LATEST_RUN_ID: str = ""
+_SUPERVISOR_RUNS_LOCK = threading.Lock()
+_SUPERVISOR_RUNS: dict[str, dict[str, Any]] = {}
+_SUPERVISOR_CANCEL_EVENTS: dict[str, threading.Event] = {}
+_SUPERVISOR_LATEST_RUN_ID: str = ""
+_SUPERVISOR_MAX_LOG_LINES = 200
+_SUPERVISOR_MAX_RUNS = 50
+_SUPERVISOR_MAX_LINE_CHARS = 500
 _STATIC_PREVIEW_LOCK = threading.Lock()
 _STATIC_PREVIEW_SERVERS: dict[str, dict[str, Any]] = {}
+
+
+def _prune_supervisor_runs_locked() -> None:
+    """Keep the in-memory supervisor run registry bounded by removing oldest terminal runs."""
+    if len(_SUPERVISOR_RUNS) <= _SUPERVISOR_MAX_RUNS:
+        return
+    terminal_ids = [
+        rid
+        for rid, entry in sorted(
+            _SUPERVISOR_RUNS.items(),
+            key=lambda kv: float(kv[1].get("started_at", 0.0)),
+        )
+        if entry.get("status") not in ("RUNNING", "STOPPING")
+    ]
+    excess = len(_SUPERVISOR_RUNS) - _SUPERVISOR_MAX_RUNS
+    for rid in terminal_ids[:excess]:
+        _SUPERVISOR_RUNS.pop(rid, None)
+        _SUPERVISOR_CANCEL_EVENTS.pop(rid, None)
+
+
+def _append_supervisor_log(run_id: str, line: str, *, level: str = "info") -> None:
+    """Append a bounded, single-line log entry to a supervisor run's in-memory ring buffer."""
+    cleaned = str(line or "").replace("\r", "").strip()
+    if not cleaned:
+        return
+    if len(cleaned) > _SUPERVISOR_MAX_LINE_CHARS:
+        cleaned = cleaned[: _SUPERVISOR_MAX_LINE_CHARS - 3] + "..."
+    ts_str = time.strftime("%H:%M:%S")
+    with _SUPERVISOR_RUNS_LOCK:
+        entry = _SUPERVISOR_RUNS.get(run_id)
+        if entry is None:
+            return
+        logs = entry.setdefault("logs", [])
+        logs.append({"ts": ts_str, "text": cleaned, "level": level})
+        if len(logs) > _SUPERVISOR_MAX_LOG_LINES:
+            del logs[:-_SUPERVISOR_MAX_LOG_LINES]
+        entry["updated_at"] = time.time()
+
+
+def _snapshot_supervisor_run(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return a JSON-safe snapshot of a Continuous Supervisor run entry."""
+    return {
+        "run_id": str(entry.get("run_id") or ""),
+        "task": str(entry.get("task") or ""),
+        "project_dir": str(entry.get("project_dir") or ""),
+        "use_team": bool(entry.get("use_team", True)),
+        "status": str(entry.get("status") or "RUNNING"),
+        "current_turn": int(entry.get("current_turn") or 0),
+        "max_turns": int(entry.get("max_turns") or 6),
+        "started_at": float(entry.get("started_at") or 0.0),
+        "updated_at": float(entry.get("updated_at") or 0.0),
+        "finished_at": entry.get("finished_at"),
+        "error": str(entry.get("error") or ""),
+        "summary": str(entry.get("summary") or ""),
+        "logs": list(entry.get("logs") or []),
+    }
 
 
 def _resolve_static_preview_entry(root: Path) -> Path | None:
@@ -4007,6 +4100,7 @@ class ChatJobManager:
         shared_user_turn_id: str = "",
         ephemeral: bool = False,
         continue_turn_id: str = "",
+        continue_prefix: str = "",
     ) -> dict[str, Any]:
         is_eph = bool(ephemeral) or ephemeral_policy.is_ephemeral_active(session_id)
         if is_eph and session_id:
@@ -4021,6 +4115,7 @@ class ChatJobManager:
                 "compare_group_id": str(compare_group_id or "").strip(),
                 "shared_user_turn_id": str(shared_user_turn_id or "").strip(),
                 "continue_turn_id": str(continue_turn_id or "").strip(),
+                "continue_prefix": str(continue_prefix or ""),
                 "ephemeral": is_eph,
                 "status": "running",
                 "phase": "Grounding and reasoning in background...",
@@ -4163,6 +4258,7 @@ class ChatJobManager:
     def cancel_job(self, task_id: str) -> bool:
         persist_payload: tuple[str, dict[str, Any], dict[str, Any]] | None = None
         compare_persist_payload: tuple[str, str, dict[str, Any], str] | None = None
+        continue_persist_payload: tuple[str, str, str, str, str, str] | None = None
         cancelled_payload: dict[str, Any] | None = None
         found = False
         with self.lock:
@@ -4181,18 +4277,28 @@ class ChatJobManager:
             job["turn_persisted"] = True
             partial_text = str(job.get("partial_text") or "")
             partial_thinking = str(job.get("partial_thinking") or "")
+            continue_turn_id = str(job.get("continue_turn_id") or "").strip()
+            continue_prefix = str(job.get("continue_prefix") or "")
+            combined_partial_text = (
+                (continue_prefix + partial_text) if continue_turn_id else partial_text
+            )
             job["status"] = "aborted"
             job["phase"] = "Stopped by user"
             job["error"] = "Task stopped by user"
             job["updated_at"] = time.time()
+            aborted_event_data: dict[str, Any] = {
+                "error": "Task stopped by user",
+                "partial_text": combined_partial_text,
+                "partial_thinking": partial_thinking,
+            }
+            if continue_turn_id:
+                aborted_event_data["continue_turn_id"] = continue_turn_id
+                aborted_event_data["continue_prefix"] = continue_prefix
+                aborted_event_data["continuation_delta"] = partial_text
             job.setdefault("events", []).append(
                 {
                     "type": "aborted",
-                    "data": {
-                        "error": "Task stopped by user",
-                        "partial_text": partial_text,
-                        "partial_thinking": partial_thinking,
-                    },
+                    "data": aborted_event_data,
                 }
             )
             is_eph = bool(job.get("ephemeral")) or ephemeral_policy.is_ephemeral_active(
@@ -4207,47 +4313,106 @@ class ChatJobManager:
                         "status": "aborted",
                         "prompt": job.get("prompt", ""),
                         "error": "Task stopped by user",
-                        "partial_text": partial_text,
+                        "partial_text": combined_partial_text,
                         "partial_thinking": partial_thinking,
                     }
-            if (
-                not is_eph
-                and job.get("session_id")
-                and (partial_text.strip() or partial_thinking.strip())
-            ):
-                user_rec = dict(
-                    job.get("user_record")
-                    or {
-                        "role": "user",
-                        "text": job.get("prompt", ""),
+                    if continue_turn_id:
+                        cancelled_payload["continue_turn_id"] = continue_turn_id
+                        cancelled_payload["continue_prefix"] = continue_prefix
+                        cancelled_payload["continuation_delta"] = partial_text
+            if not is_eph and job.get("session_id"):
+                if continue_turn_id:
+                    if partial_text.strip():
+                        continue_persist_payload = (
+                            str(job["session_id"]),
+                            continue_turn_id,
+                            partial_text,
+                            partial_thinking,
+                            task_id,
+                            str(job.get("model") or ""),
+                        )
+                elif partial_text.strip() or partial_thinking.strip():
+                    user_rec = dict(
+                        job.get("user_record")
+                        or {
+                            "role": "user",
+                            "text": job.get("prompt", ""),
+                            "timestamp": time.strftime("%I:%M %p"),
+                        }
+                    )
+                    assistant_rec = {
+                        "role": "assistant",
+                        "text": partial_text,
+                        "thinking": partial_thinking,
+                        "stopped": True,
+                        "aborted": True,
+                        "task_id": task_id,
+                        "userPrompt": user_rec.get("text", job.get("prompt", "")),
+                        "model": job.get("model", ""),
                         "timestamp": time.strftime("%I:%M %p"),
                     }
-                )
-                assistant_rec = {
-                    "role": "assistant",
-                    "text": partial_text,
-                    "thinking": partial_thinking,
-                    "stopped": True,
-                    "aborted": True,
-                    "task_id": task_id,
-                    "userPrompt": user_rec.get("text", job.get("prompt", "")),
-                    "model": job.get("model", ""),
-                    "timestamp": time.strftime("%I:%M %p"),
-                }
-                shared_user_turn_id = str(job.get("shared_user_turn_id") or "").strip()
-                compare_group_id = str(job.get("compare_group_id") or "").strip()
-                if shared_user_turn_id:
-                    assistant_rec["compare_group_id"] = compare_group_id
-                    compare_persist_payload = (
-                        str(job["session_id"]),
-                        shared_user_turn_id,
-                        assistant_rec,
-                        compare_group_id,
-                    )
-                else:
-                    persist_payload = (str(job["session_id"]), user_rec, assistant_rec)
+                    shared_user_turn_id = str(
+                        job.get("shared_user_turn_id") or ""
+                    ).strip()
+                    compare_group_id = str(job.get("compare_group_id") or "").strip()
+                    if shared_user_turn_id:
+                        assistant_rec["compare_group_id"] = compare_group_id
+                        compare_persist_payload = (
+                            str(job["session_id"]),
+                            shared_user_turn_id,
+                            assistant_rec,
+                            compare_group_id,
+                        )
+                    else:
+                        persist_payload = (
+                            str(job["session_id"]),
+                            user_rec,
+                            assistant_rec,
+                        )
             self.cond.notify_all()
-        if compare_persist_payload is not None:
+        if continue_persist_payload is not None:
+            (
+                c_sid,
+                c_turn_id,
+                c_delta,
+                c_thinking,
+                c_task_id,
+                c_model,
+            ) = continue_persist_payload
+            try:
+                with self.get_session_lock(c_sid):
+                    dag = self.load_or_migrate_session_dag(
+                        c_sid, persist_if_migrated=False
+                    )
+                    target_turn = dag.turns.get(c_turn_id)
+                    if (
+                        target_turn is not None
+                        and getattr(target_turn, "role", "") == "assistant"
+                    ):
+                        current_content = str(getattr(target_turn, "content", "") or "")
+                        combined_text = current_content + c_delta
+                        dag.edit_turn_in_place(c_turn_id, combined_text)
+                        turn_rec: dict[str, Any] = {
+                            "role": "assistant",
+                            "text": combined_text,
+                            "stopped": True,
+                            "aborted": True,
+                            "task_id": c_task_id,
+                            "model": c_model,
+                            "timestamp": time.strftime("%I:%M %p"),
+                        }
+                        if c_thinking.strip():
+                            turn_rec["thinking"] = c_thinking
+                        self.persist_session_mutation(
+                            c_sid,
+                            dag,
+                            turn_records={c_turn_id: turn_rec},
+                        )
+            except Exception as exc:
+                append_log(
+                    f"[SessionDisk] Error persisting cancelled continuation {c_turn_id} in {c_sid}: {exc}"
+                )
+        elif compare_persist_payload is not None:
             c_sid, c_user_turn_id, c_asst_rec, c_group_id = compare_persist_payload
             self.save_compare_sibling_turn(
                 c_sid,
@@ -5360,6 +5525,158 @@ class ChatJobManager:
             "error_count": len(errors),
         }
 
+    def clone_session(
+        self,
+        source_session_id: str,
+        *,
+        up_to_turn_id: str | None = None,
+        title: str | None = None,
+        now_iso: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Clones a full session or splits history up to `up_to_turn_id` into a new standalone session.
+
+        Returns None if the source session does not exist on disk.
+        Raises KeyError if `up_to_turn_id` is not found in the source DAG.
+        Raises ValueError on invalid session_id or turn_id.
+        """
+        clean_src = self._validate_session_id(source_session_id)
+        clean_turn_id: str | None = None
+        if up_to_turn_id is not None:
+            if not isinstance(up_to_turn_id, str):
+                raise ValueError("Field 'up_to_turn_id' must be a string.")
+            stripped_tid = up_to_turn_id.strip()
+            if stripped_tid:
+                if (
+                    ".." in stripped_tid
+                    or "/" in stripped_tid
+                    or "\\" in stripped_tid
+                    or "\x00" in stripped_tid
+                ):
+                    raise ValueError("Invalid up_to_turn_id.")
+                clean_turn_id = stripped_tid
+
+        ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with self.get_session_lock(clean_src):
+            if not self._session_exists_on_disk(clean_src):
+                return None
+
+            src_dag = self.load_or_migrate_session_dag(
+                clean_src, persist_if_migrated=False
+            )
+            cached = self._get_cached_entry_locked(clean_src)
+            src_flat = self.load_flat_session(clean_src)
+
+            if clean_turn_id is not None:
+                if clean_turn_id not in src_dag.turns:
+                    raise KeyError(f"Turn not found: {clean_turn_id}")
+                source_turns = src_dag.get_path_to_turn(clean_turn_id)
+            else:
+                source_turns = src_dag.get_active_path()
+
+            flat_by_turn: dict[str, dict[str, Any]] = {}
+            if isinstance(src_flat, dict) and isinstance(
+                src_flat.get("messages"), list
+            ):
+                for msg in src_flat["messages"]:
+                    if isinstance(msg, dict):
+                        tid_key = str(msg.get("turn_id") or "").strip()
+                        if tid_key:
+                            flat_by_turn[tid_key] = dict(msg)
+            if cached is not None and isinstance(cached.flat_records, dict):
+                for tid_key, rec in cached.flat_records.items():
+                    if isinstance(rec, dict):
+                        merged = dict(flat_by_turn.get(str(tid_key), {}))
+                        merged.update(rec)
+                        flat_by_turn[str(tid_key)] = merged
+
+            src_title = ""
+            if isinstance(src_flat, dict) and isinstance(src_flat.get("title"), str):
+                src_title = src_flat["title"].strip()
+            if (
+                not src_title
+                and cached is not None
+                and isinstance(cached.flat_meta.get("title"), str)
+            ):
+                src_title = cached.flat_meta["title"].strip()
+            if not src_title:
+                src_title = "Conversation"
+
+            src_tags = self._normalize_chat_tags(
+                src_flat.get("tags") if isinstance(src_flat, dict) else []
+            )
+
+            # Snapshot copied turn tuples before releasing the source lock
+            copied_nodes: list[tuple[str, str, dict[str, Any]]] = []
+            for node in source_turns:
+                src_meta = flat_by_turn.get(node.turn_id, {})
+                extra_rec: dict[str, Any] = {}
+                for keep_key in ("thinking", "model", "sources", "timestamp"):
+                    if src_meta.get(keep_key) is not None:
+                        extra_rec[keep_key] = src_meta[keep_key]
+                if "timestamp" not in extra_rec and getattr(node, "timestamp", None):
+                    extra_rec["timestamp"] = node.timestamp
+                copied_nodes.append((node.role, node.content, extra_rec))
+
+        suffix = " (Split)" if clean_turn_id is not None else " (Copy)"
+        if isinstance(title, str) and title.strip():
+            new_title = title.strip()[:_TITLE_MAX_LEN]
+        else:
+            max_base = max(1, _TITLE_MAX_LEN - len(suffix))
+            new_title = f"{src_title[:max_base].rstrip()}{suffix}"
+
+        target_sid = self._allocate_unique_session_id(clean_src)
+        new_dag = ConversationDAG(session_id=target_sid)
+        main_branch = new_dag.spawn_branch(
+            label=new_title[:120] or "Main", activate=True
+        )
+        turn_records: dict[str, dict[str, Any]] = {}
+        prev_tid: str | None = None
+        for role, content, extra_rec in copied_nodes:
+            turn = new_dag.append_turn(
+                main_branch.topic_id,
+                role,
+                content,
+                parent_turn_id=prev_tid,
+            )
+            if extra_rec:
+                turn_records[turn.turn_id] = extra_rec
+            prev_tid = turn.turn_id
+
+        meta_overrides: dict[str, Any] = {
+            "title": new_title,
+            "force_title": True,
+            "titleEdited": True,
+            "pinned": False,
+            "archived": False,
+            "archivedAt": None,
+            "createdAt": ts_iso,
+            "updatedAt": ts_iso,
+            "tags": src_tags,
+        }
+        self.persist_session_mutation(
+            target_sid,
+            new_dag,
+            turn_records=turn_records if turn_records else None,
+            force_compact=True,
+            meta_overrides=meta_overrides,
+            replace_existing_flat=True,
+        )
+        flat_payload = self._build_flat_session_payload(
+            target_sid,
+            new_dag,
+            turn_records=turn_records if turn_records else None,
+            meta_overrides=meta_overrides,
+            now_iso=ts_iso,
+        )
+        return {
+            "success": True,
+            "source_session_id": clean_src,
+            "up_to_turn_id": clean_turn_id,
+            "session": flat_payload,
+            "dag": new_dag.serialize_tree_response(include_turns=True),
+        }
+
     def compact_all_sessions(self) -> int:
         """Compacts all sessions with uncompacted WAL entries in `self.sessions_dir`."""
         base = self.sessions_dir.resolve()
@@ -5524,12 +5841,16 @@ class ChatJobManager:
             ):
                 return None
 
-            loaded = self.load_flat_session(clean_sid)
-            if not isinstance(loaded, dict):
-                dag = self.load_or_migrate_session_dag(clean_sid)
-                loaded = self._build_flat_session_payload(
-                    clean_sid, dag, now_iso=ts_iso
-                )
+            def _load_snapshot() -> dict[str, Any]:
+                snap = self.load_flat_session(clean_sid)
+                if not isinstance(snap, dict):
+                    dag = self.load_or_migrate_session_dag(clean_sid)
+                    snap = self._build_flat_session_payload(
+                        clean_sid, dag, now_iso=ts_iso
+                    )
+                return snap
+
+            loaded = _load_snapshot()
 
             current_archived = bool(loaded.get("archived", False))
             target_archived = (
@@ -5538,6 +5859,8 @@ class ChatJobManager:
             cancelled_jobs = 0
             if target_archived:
                 cancelled_jobs = self.cancel_session_jobs(clean_sid)
+                if cancelled_jobs > 0:
+                    loaded = _load_snapshot()
 
             updated = dict(loaded)
             updated["archived"] = target_archived
@@ -7345,16 +7668,19 @@ def _handle_post_model_load_config(
     reload_reason: str | None = None
     if load_now:
         set_current_model(model_name)
+        runtime, _ = _resolve_local_model_runtime(model_name)
         reloading = _start_async_model_preload(model_name, force_restart=True)
         if reloading:
+            engine_label = (
+                runtime if runtime in ("llama.cpp", "ollama") else "llama.cpp"
+            )
             _runtime_lifecycle_mgr.begin_load(
                 model_name,
-                engine="llama.cpp",
+                engine=engine_label,
                 progress_pct=15,
                 message=f"Loading {model_name} with updated settings...",
             )
         else:
-            runtime, _ = _resolve_local_model_runtime(model_name)
             if runtime == "non_local":
                 reload_reason = "This model is not loaded locally."
             else:
@@ -7511,6 +7837,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/projects"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/roster"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/team/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/cowork/supervisor/status"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/list"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
@@ -7698,6 +8025,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/projects/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/assign"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/cancel"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/supervisor/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/ticket"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/hire"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/team/budget"): _WORKSPACE_FREE_POLICY,
@@ -7744,6 +8072,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/cowork/folders/disconnect"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/memory/save"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/memory/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/cowork/memory/clear"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/github/token"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/voice/analyze"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/cowork/voice/delete"): _WORKSPACE_FREE_POLICY,
@@ -7976,6 +8305,15 @@ _PREFIX_BRIDGE_ROUTE_SPECS: tuple[BridgeRouteSpec, ...] = (
         policy=_WORKSPACE_FREE_POLICY,
         is_prefix=True,
         path_predicate=lambda p: p.endswith("/archive"),
+        parse_body=True,
+    ),
+    BridgeRouteSpec(
+        method="POST",
+        path="/api/sessions/",
+        handler="_dispatch_registered_post_route",
+        policy=_WORKSPACE_FREE_POLICY,
+        is_prefix=True,
+        path_predicate=lambda p: p.endswith("/clone"),
         parse_body=True,
     ),
     BridgeRouteSpec(
@@ -8634,8 +8972,13 @@ _PENDING_PRELOAD_REQUEST: tuple[int, str, str, Path | None] | None = None
 _PRELOAD_ERROR_STATE: dict[str, Any] | None = None
 
 
-def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
-    """Convert raw preload exceptions into concise, user-friendly plain language."""
+_VALID_PRELOAD_ERROR_CODES = frozenset(
+    {"oom", "runtime_unreachable", "timeout", "model_not_found", "unknown"}
+)
+
+
+def _classify_preload_error(exc: Any, runtime: str = "") -> tuple[str, str]:
+    """Classify a preload exception into (error_code, user_friendly_message)."""
     raw = str(exc or "").strip()
     low = raw.lower()
     rt_label = "Ollama" if runtime == "ollama" else (runtime or "Local runtime")
@@ -8649,11 +8992,12 @@ def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
             "cannot assign requested address",
             "remotedisconnected",
             "connection reset",
+            "runtime unreachable",
         )
     ):
-        return f"{rt_label} runtime unreachable on localhost."
+        return "runtime_unreachable", f"{rt_label} runtime unreachable on localhost."
     if any(tok in low for tok in ("timed out", "timeout")):
-        return f"Timed out waiting for {rt_label} to warm model weights."
+        return "timeout", f"Timed out waiting for {rt_label} to warm model weights."
     if any(
         tok in low
         for tok in (
@@ -8662,12 +9006,16 @@ def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
             "insufficient memory",
             "requires more system memory",
             "not enough memory",
+            "not enough gpu vram",
             "vram",
         )
     ):
-        return "Not enough GPU VRAM or system RAM to load this model."
+        return "oom", "Not enough GPU VRAM or system RAM to load this model."
     if "404" in low or "not found" in low:
-        return f"Model not found in {rt_label}. Re-install or verify the model tag."
+        return (
+            "model_not_found",
+            f"Model not found in {rt_label}. Re-install or verify the model tag.",
+        )
 
     # Strip traceback frames and internal paths, keeping only a clean first line.
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
@@ -8678,33 +9026,167 @@ def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
         clean = ln
         break
     if not clean:
-        return f"Failed to warm model in {rt_label}."
+        return "unknown", f"Failed to warm model in {rt_label}."
     if len(clean) > 180:
         clean = clean[:177].rstrip() + "..."
-    return clean
+    return "unknown", clean
+
+
+def _sanitize_preload_error_message(exc: Any, runtime: str = "") -> str:
+    """Convert raw preload exceptions into concise, user-friendly plain language."""
+    _, message = _classify_preload_error(exc, runtime=runtime)
+    return message
+
+
+def _build_preload_recovery_actions(
+    model_name: str, runtime: str, error_code: str
+) -> list[dict[str, Any]]:
+    """Build bounded one-click recovery actions for OOM preload failures."""
+    if error_code != "oom":
+        return []
+
+    eff_ctx: int | None = None
+    eff_ngl: int | None = None
+    saved_override: dict[str, Any] = {}
+    try:
+        cfg_d = load_user_config(get_user_config_path())
+    except Exception:
+        _log.debug(
+            "_build_preload_recovery_actions load_user_config suppressed",
+            exc_info=True,
+        )
+        cfg_d = {}
+
+    _, saved_override = _lookup_saved_model_load_override(cfg_d, model_name)
+
+    try:
+        gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
+        snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
+        prof = _get_saved_hw_resource_profile()
+        solved = model_resource_manager.solve_optimal_runtime_profile(
+            model_name=model_name,
+            weight_gb=size_gb,
+            hw_snapshot=snap,
+            gguf_path=gguf_path,
+            profile=prof,
+            overrides=saved_override or None,
+        )
+        arch_d = solved.get("arch") if isinstance(solved.get("arch"), dict) else {}
+        total_layers = int(arch_d.get("num_layers") or 32)
+        if solved.get("recommended_ctx_size") is not None:
+            eff_ctx = int(solved["recommended_ctx_size"])
+        if solved.get("offload_layers_actual") is not None:
+            eff_ngl = int(solved["offload_layers_actual"])
+        elif solved.get("n_gpu_layers") is not None:
+            eff_ngl = min(total_layers, int(solved["n_gpu_layers"]))
+    except Exception:
+        _log.debug(
+            "_build_preload_recovery_actions solve_optimal_runtime_profile fallback",
+            exc_info=True,
+        )
+
+    if eff_ctx is None and isinstance(saved_override.get("ctx_size"), int):
+        eff_ctx = int(saved_override["ctx_size"])
+    if eff_ngl is None and isinstance(saved_override.get("n_gpu_layers"), int):
+        eff_ngl = int(saved_override["n_gpu_layers"])
+
+    actions: list[dict[str, Any]] = []
+    if eff_ctx is not None and eff_ctx > 512:
+        next_ctx = max(512, eff_ctx // 2)
+        actions.append(
+            {
+                "id": "lower_context",
+                "label": f"Retry with Lower Context ({next_ctx})",
+                "overrides": {"ctx_size": next_ctx},
+            }
+        )
+    if runtime != "ollama" and eff_ngl is not None and eff_ngl > 0:
+        next_ngl = max(0, eff_ngl // 2)
+        actions.append(
+            {
+                "id": "reduce_gpu_offload",
+                "label": f"Offload Fewer Layers ({next_ngl})",
+                "overrides": {"n_gpu_layers": next_ngl},
+            }
+        )
+    actions.append(
+        {
+            "id": "open_load_settings",
+            "label": "Open Load Settings",
+        }
+    )
+    return actions
 
 
 def _record_preload_error(
-    model_name: str, runtime: str, error_message: str
+    model_name: str,
+    runtime: str,
+    error_message: Any,
+    *,
+    error_code: str | None = None,
 ) -> dict[str, Any]:
     """Store structured preload failure state under _MODEL_PRELOAD_LOCK."""
     global _PRELOAD_ERROR_STATE
+    classified_code, sanitized_msg = _classify_preload_error(
+        error_message, runtime=runtime
+    )
+    resolved_code = (
+        error_code if error_code in _VALID_PRELOAD_ERROR_CODES else classified_code
+    )
+    recovery_actions = _build_preload_recovery_actions(
+        model_name, runtime, resolved_code
+    )
     entry = {
         "model": model_name,
         "runtime": runtime,
-        "message": _sanitize_preload_error_message(error_message, runtime=runtime),
+        "error_code": resolved_code,
+        "message": sanitized_msg,
+        "recovery_actions": recovery_actions,
         "timestamp": round(time.time(), 3),
     }
     with _MODEL_PRELOAD_LOCK:
         _PRELOAD_ERROR_STATE = entry
     _wake_runtime_lifecycle_waiters()
-    return dict(entry)
+    return {
+        **entry,
+        "recovery_actions": [
+            {
+                **act,
+                **(
+                    {"overrides": dict(act["overrides"])}
+                    if isinstance(act.get("overrides"), dict)
+                    else {}
+                ),
+            }
+            for act in recovery_actions
+        ],
+    }
 
 
 def _get_preload_error() -> dict[str, Any] | None:
     """Return the latest structured preload error, or None."""
     with _MODEL_PRELOAD_LOCK:
-        return dict(_PRELOAD_ERROR_STATE) if _PRELOAD_ERROR_STATE is not None else None
+        if _PRELOAD_ERROR_STATE is None:
+            return None
+        entry = dict(_PRELOAD_ERROR_STATE)
+        raw_actions = _PRELOAD_ERROR_STATE.get("recovery_actions")
+        entry["recovery_actions"] = (
+            [
+                {
+                    **act,
+                    **(
+                        {"overrides": dict(act["overrides"])}
+                        if isinstance(act.get("overrides"), dict)
+                        else {}
+                    ),
+                }
+                for act in raw_actions
+                if isinstance(act, dict)
+            ]
+            if isinstance(raw_actions, list)
+            else []
+        )
+        return entry
 
 
 def _clear_preload_error(
@@ -8945,6 +9427,7 @@ def _preload_coordinator_loop() -> None:
             _wake_runtime_lifecycle_waiters()
             preload_failed = False
             preload_err = ""
+            preload_err_code = "unknown"
             try:
                 if force_restart:
                     _preload_local_model_worker(
@@ -8954,14 +9437,21 @@ def _preload_coordinator_loop() -> None:
                     _preload_local_model_worker(model_name, runtime, gguf_path)
             except Exception as exc:
                 preload_failed = True
-                preload_err = _sanitize_preload_error_message(exc, runtime=runtime)
+                preload_err_code, preload_err = _classify_preload_error(
+                    exc, runtime=runtime
+                )
                 append_log(
                     f"[Preload] Coordinator error for '{model_name}' ({runtime}): {exc}"
                 )
             finally:
                 if _clear_loading_model(expected_generation=gen):
                     if preload_failed:
-                        _record_preload_error(model_name, runtime, preload_err)
+                        _record_preload_error(
+                            model_name,
+                            runtime,
+                            preload_err,
+                            error_code=preload_err_code,
+                        )
                         _runtime_lifecycle_mgr.mark_error(
                             f"Preload failed: {preload_err}", model_name=model_name
                         )
@@ -12125,6 +12615,24 @@ def _sync_privacy_skills_catalog() -> None:
             s["enabled"] = factcheck_on
 
 
+_MEMORY_ENABLED_LOCK = threading.Lock()
+_MEMORY_ENABLED: bool = True
+
+
+def is_memory_enabled() -> bool:
+    """Return whether persistent auto-memory extraction and prompt injection are enabled."""
+    with _MEMORY_ENABLED_LOCK:
+        return bool(_MEMORY_ENABLED)
+
+
+def set_memory_enabled(enabled: bool) -> bool:
+    """Set whether persistent auto-memory extraction and prompt injection are enabled."""
+    global _MEMORY_ENABLED
+    with _MEMORY_ENABLED_LOCK:
+        _MEMORY_ENABLED = bool(enabled)
+        return _MEMORY_ENABLED
+
+
 def _persist_privacy_preferences(
     internet_enabled: bool, factcheck_enabled: bool
 ) -> bool:
@@ -12163,6 +12671,9 @@ def init_desktop_privacy_state() -> tuple[bool, bool]:
         saved_factcheck = cfg.get("factcheck_enabled")
         factcheck_on = saved_factcheck if isinstance(saved_factcheck, bool) else False
     set_factcheck_enabled(factcheck_on)
+    saved_memory = cfg.get("memory_enabled")
+    memory_on = saved_memory if isinstance(saved_memory, bool) else True
+    set_memory_enabled(memory_on)
     _sync_privacy_skills_catalog()
     return is_internet_enabled(), is_factcheck_enabled()
 
@@ -19901,6 +20412,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_team_roster()
         elif path == "/api/team/status":
             self._handle_team_status(query_params)
+        elif path == "/api/cowork/supervisor/status":
+            self._handle_antigravity_status(query_params)
         elif path == "/api/team/office_control":
             self._handle_team_office_control(query_params)
         elif path == "/api/graph/overview":
@@ -20498,7 +21011,13 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             m_type = query_params.get("type", [None])[0]
             mems = _auto_memory_mgr.list_all(mem_type=m_type)
             serializable = {k: [asdict(e) for e in v] for k, v in mems.items()}
-            self._send_json({"success": True, "memory": serializable})
+            self._send_json(
+                {
+                    "success": True,
+                    "memory": serializable,
+                    "memory_enabled": is_memory_enabled(),
+                }
+            )
         # 14d. Cowork Writing Voice Profile
         elif path == "/api/cowork/voice":
             profile = _stylometry_analyzer.load_profile()
@@ -20974,6 +21493,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return session_id, "dag", None
         if len(raw_parts) == 4 and raw_parts[3] == "archive":
             return session_id, "archive", None
+        if len(raw_parts) == 4 and raw_parts[3] == "clone":
+            return session_id, "clone", None
         if len(raw_parts) == 5 and raw_parts[3] == "branches":
             segment = raw_parts[4]
             if segment in ("switch", "fork"):
@@ -21251,6 +21772,73 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         self._execute_session_dag_mutation(
             session_id, _mutate, error_prefix="Failed to fork branch"
         )
+
+    def _handle_session_clone(self, path: str, body: dict[str, Any]) -> None:
+        session_id, action, _ = self._parse_session_dag_path(path)
+        if not session_id or action != "clone":
+            self._send_json(
+                {"success": False, "error": "Invalid session clone route or ID."},
+                status=400,
+            )
+            return
+        if body is not None and not isinstance(body, dict):
+            self._send_json(
+                {"success": False, "error": "Request body must be a JSON object."},
+                status=400,
+            )
+            return
+        payload = body if isinstance(body, dict) else {}
+        raw_turn_id = payload.get("up_to_turn_id")
+        if raw_turn_id is not None and not isinstance(raw_turn_id, str):
+            self._send_json(
+                {"success": False, "error": "Field 'up_to_turn_id' must be a string."},
+                status=400,
+            )
+            return
+        raw_title = payload.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            self._send_json(
+                {"success": False, "error": "Field 'title' must be a string."},
+                status=400,
+            )
+            return
+        try:
+            res = _chat_job_manager.clone_session(
+                session_id,
+                up_to_turn_id=raw_turn_id,
+                title=raw_title,
+            )
+        except KeyError as exc:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": str(exc).strip("'\""),
+                    "error_code": "turn_not_found",
+                },
+                status=404,
+            )
+            return
+        except ValueError as exc:
+            self._send_json({"success": False, "error": str(exc)}, status=400)
+            return
+        except Exception as exc:
+            _log.exception("Failed to clone chat session")
+            self._send_json(
+                {"success": False, "error": f"Failed to clone session: {exc}"},
+                status=500,
+            )
+            return
+        if res is None:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Session not found.",
+                    "error_code": "session_not_found",
+                },
+                status=404,
+            )
+            return
+        self._send_json(res, status=200)
 
     def _handle_session_branch_patch(self, path: str, body: dict[str, Any]) -> None:
         session_id, action, topic_id = self._parse_session_dag_path(path)
@@ -21732,6 +22320,9 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 active_ctx = 16384
 
             try:
+                is_ephemeral = _is_ephemeral_request(body)
+                if is_ephemeral and session_id:
+                    ephemeral_policy.register_ephemeral_session(session_id)
                 vault = get_attachment_vault()
                 meta = vault.save_attachment(
                     session_id=session_id,
@@ -21740,6 +22331,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     declared_mime="text/plain",
                     context_window=active_ctx,
                     source="url",
+                    ephemeral=is_ephemeral,
                 )
                 resp_payload: dict[str, Any] = {
                     "success": True,
@@ -21769,9 +22361,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     "preview_url": meta["preview_url"],
                     "preview": meta["preview"],
                     "source": "url",
-                    "vault_saved": True,
+                    "vault_saved": bool(meta.get("vault_saved", not is_ephemeral)),
+                    "ephemeral": is_ephemeral,
+                    "storage": meta.get(
+                        "storage", "memory" if is_ephemeral else "disk"
+                    ),
                 }
-                if int(meta.get("char_count") or 0) > get_rag_char_budget():
+                if (
+                    not is_ephemeral
+                    and int(meta.get("char_count") or 0) > get_rag_char_budget()
+                ):
                     try:
                         doc_text = (
                             vault.load_document_text(
@@ -22917,6 +23516,23 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     self._send_json(
                         {"success": True, "factcheck_enabled": is_factcheck_enabled()}
                     )
+            elif feature == "memory":
+                prev_memory = is_memory_enabled()
+                set_memory_enabled(val)
+                if not _save_desktop_config({"memory_enabled": is_memory_enabled()}):
+                    set_memory_enabled(prev_memory)
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Failed to persist memory preference.",
+                            "memory_enabled": is_memory_enabled(),
+                        },
+                        status=500,
+                    )
+                else:
+                    self._send_json(
+                        {"success": True, "memory_enabled": is_memory_enabled()}
+                    )
             else:
                 self._send_json(
                     {"success": False, "error": f"Unknown feature: {feature}"},
@@ -22948,9 +23564,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             ]
             report = format_factcheck_report(claims)
             self._send_json({"success": True, "claims": claims_data, "report": report})
-        # 12. Antigravity Supervisor Run
+        # 12. Antigravity Supervisor Run / Stop
         elif path == "/api/antigravity/run":
             self._handle_antigravity_run(body)
+        elif path == "/api/cowork/supervisor/stop":
+            self._handle_antigravity_stop(body)
         # 13. Native Folder Picker
         elif path == "/api/utils/select_folder":
             dlg_title = (
@@ -24339,9 +24957,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            probe_results = []
             for srv_cfg in target_servers:
-                s_name = str(srv_cfg.get("name") or "")
                 try:
                     _mcp_hub.validate_server_vault_scopes(
                         srv_cfg,
@@ -24349,27 +24965,22 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                         allow_bind_unscoped=False,
                         allow_unscoped=False,
                     )
-                    res = _mcp_hub.probe_server_config(
-                        srv_cfg,
+                except PermissionError as exc:
+                    self._send_json({"success": False, "error": str(exc)}, status=403)
+                    return
+
+            probe_results: list[dict[str, Any]] = []
+            if target_servers:
+                try:
+                    probe_results = _mcp_hub.probe_server_configs(
+                        target_servers,
                         confirm_fn=lambda _req: True,
                         allow_unpinned=True,
                         timeout_sec=15.0,
                     )
-                    probe_results.append(res)
                 except PermissionError as exc:
                     self._send_json({"success": False, "error": str(exc)}, status=403)
                     return
-                except Exception as exc:
-                    probe_results.append(
-                        {
-                            "name": s_name,
-                            "transport": str(srv_cfg.get("transport") or "stdio"),
-                            "ok": False,
-                            "tools_count": 0,
-                            "tools": [],
-                            "error": str(exc),
-                        }
-                    )
             self._send_json(
                 {
                     "success": True,
@@ -25373,10 +25984,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     status=400,
                 )
             else:
-                entry = _auto_memory_mgr.save(
-                    mem_type=mt or "user", key=k, content=c, source=src or "user"
-                )
-                self._send_json({"success": True, "entry": asdict(entry)})
+                try:
+                    entry = _auto_memory_mgr.save(
+                        mem_type=mt or "user", key=k, content=c, source=src or "user"
+                    )
+                    self._send_json({"success": True, "entry": asdict(entry)})
+                except ValueError as exc:
+                    self._send_json(
+                        {"success": False, "error": str(exc)},
+                        status=400,
+                    )
         # 25. Cowork Auto-Memory Delete
         elif path == "/api/cowork/memory/delete":
             mt, mt_err = _extract_cowork_str(
@@ -25397,6 +26014,32 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                             "success": False,
                             "key": k,
                             "error": f"Memory entry not found: {k}",
+                        }
+                    )
+        # 25b. Cowork Auto-Memory Clear
+        elif path == "/api/cowork/memory/clear":
+            mt, mt_err = _extract_cowork_str(
+                body, "mem_type", required=False, default="", allow_null=True
+            )
+            if mt_err:
+                self._send_json({"success": False, "error": mt_err}, status=400)
+            else:
+                clean_mt = (mt or "").strip() or None
+                valid_types = tuple(_auto_memory_mod.VALID_MEMORY_TYPES)
+                if clean_mt is not None and clean_mt not in valid_types:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Invalid memory type: {clean_mt}",
+                        },
+                        status=400,
+                    )
+                else:
+                    _auto_memory_mgr.clear(clean_mt)
+                    self._send_json(
+                        {
+                            "success": True,
+                            "cleared": clean_mt or "all",
                         }
                     )
         elif path == "/api/github/token":
@@ -25555,6 +26198,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             self._handle_sessions_unarchive_all()
         elif path.startswith("/api/sessions/") and path.endswith("/archive"):
             self._handle_session_archive(path, body)
+        elif path.startswith("/api/sessions/") and path.endswith("/clone"):
+            self._handle_session_clone(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/switch"):
             self._handle_session_branch_switch(path, body)
         elif path.startswith("/api/sessions/") and path.endswith("/branches/fork"):
@@ -26186,6 +26831,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "active_project": p_data.get("active_project", ""),
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "memory_enabled": is_memory_enabled(),
             "bridge_ok": True,
             "ollama_online": ollama_online,
             "ollama_probe_state": ollama_probe_state,
@@ -26526,6 +27172,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             "profile": prof_val,
             "internet_enabled": is_internet_enabled(),
             "factcheck_enabled": is_factcheck_enabled(),
+            "memory_enabled": is_memory_enabled(),
             "active_model": get_current_model(),
         }
         if include_fit:
@@ -30111,10 +30758,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             append_log(f"[Diagnostics] Error running PC diagnostic: {diag_exc}")
 
         # Check auto-memory intent: explicit directives ("remember that...", "don't use...") + implicit workflow preferences
-        # Guard: ephemeral/temporary chat sessions must never write to _auto_memory_mgr
+        # Guard: ephemeral/temporary chat sessions or disabled global memory must never write to _auto_memory_mgr
         is_ephemeral = _is_ephemeral_request(body)
         auto_saved_memory = None
-        if not is_ephemeral:
+        if not is_ephemeral and is_memory_enabled():
             mem_intent = detect_memory_intent(raw_prompt)
             if mem_intent:
                 m_type, m_key, m_content = mem_intent
@@ -30423,8 +31070,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                     exc_info=True,
                 )
 
-        # Load active persistent memory context
-        active_mem_ctx = _auto_memory_mgr.format_context_for_prompt()
+        # Load active persistent memory context (skipped when global memory toggle is off)
+        active_mem_ctx = (
+            _auto_memory_mgr.format_context_for_prompt() if is_memory_enabled() else ""
+        )
 
         # Load user writing voice profile
         voice_prof = _stylometry_analyzer.load_profile()
@@ -32541,6 +33190,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             compare_group_id=compare_group_id,
             ephemeral=is_ephemeral,
             continue_turn_id=continue_turn_id,
+            continue_prefix=existing_turn_text,
         )
 
         handler_self = self
@@ -33296,6 +33946,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
     def _handle_antigravity_run(self, body: dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
+        global _SUPERVISOR_LATEST_RUN_ID
         task_prompt = str(body.get("task") or "").strip()
         project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
@@ -33310,43 +33961,270 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return
 
         p_dir: Path | None = Path(project_path) if project_path else None
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        cancel_ev = threading.Event()
+        now = time.time()
+        max_turns = 6
+
+        with _SUPERVISOR_RUNS_LOCK:
+            _SUPERVISOR_RUNS[run_id] = {
+                "run_id": run_id,
+                "task": task_prompt,
+                "project_dir": str(p_dir) if p_dir else "",
+                "use_team": use_team,
+                "status": "RUNNING",
+                "current_turn": 1,
+                "max_turns": max_turns,
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": None,
+                "error": "",
+                "summary": "",
+                "logs": [],
+            }
+            _SUPERVISOR_CANCEL_EVENTS[run_id] = cancel_ev
+            _SUPERVISOR_LATEST_RUN_ID = run_id
+            _prune_supervisor_runs_locked()
+
+        mode_label = (
+            "AI Team (PM, Architect, Specialist, QA)"
+            if use_team
+            else "Antigravity CLI Supervisor"
+        )
+        _append_supervisor_log(
+            run_id, f"SDLC::Start — Launching {mode_label} for: {task_prompt}"
+        )
 
         ensure_ollama_server()
 
+        def _on_turn(turn_num: int, turn_limit: int) -> None:
+            with _SUPERVISOR_RUNS_LOCK:
+                entry = _SUPERVISOR_RUNS.get(run_id)
+                if entry is not None:
+                    entry["current_turn"] = int(turn_num)
+                    entry["max_turns"] = int(turn_limit)
+                    entry["updated_at"] = time.time()
+
+        def _on_team_event(evt: dict[str, Any]) -> None:
+            if not isinstance(evt, dict):
+                return
+            role = str(evt.get("role") or evt.get("stage") or "Team")
+            msg = str(
+                evt.get("message")
+                or evt.get("task")
+                or evt.get("summary")
+                or evt.get("event")
+                or ""
+            ).strip()
+            if msg:
+                _append_supervisor_log(run_id, f"SDLC::{role} — {msg}")
+            step_num = evt.get("turn") or evt.get("step")
+            if isinstance(step_num, int) and step_num > 0:
+                _on_turn(min(step_num, max_turns), max_turns)
+
         def _bg_run():
-            if use_team:
-                try:
-                    from research.multi_agent import MultiAgentTeam
-                except ImportError:
-                    from multi_agent import MultiAgentTeam
-                team = MultiAgentTeam()
-                team.run_collaborative_workflow(
-                    f"[Antigravity Autonomous Sprint] {task_prompt}",
-                    active_project_dir=p_dir,
-                )
-            else:
-                try:
-                    from research.antigravity_driver import (
-                        run_antigravity_continuous_task,
+            final_status = "COMPLETED"
+            final_error = ""
+            final_summary = ""
+            try:
+                if cancel_ev.is_set():
+                    final_status = "STOPPED"
+                    final_summary = "Supervisor stopped by user before execution."
+                    _append_supervisor_log(
+                        run_id, "SDLC::Stop — Cancelled before start."
                     )
-                except ImportError:
-                    from antigravity_driver import run_antigravity_continuous_task
-                ok, msg = run_antigravity_continuous_task(
-                    task_prompt,
-                    max_turns=6,
-                    open_browser=True,
-                    base_dir=p_dir,
-                )
-                append_log(
-                    f"[Antigravity] Completed (ok={ok}): {msg.splitlines()[0] if msg else ''}"
-                )
+                    return
+
+                if use_team:
+                    try:
+                        from research.multi_agent import MultiAgentTeam
+                    except ImportError:
+                        from multi_agent import MultiAgentTeam
+
+                    def _team_out(line: str) -> None:
+                        _append_supervisor_log(run_id, str(line))
+
+                    team = MultiAgentTeam(
+                        output_fn=_team_out,
+                        event_callback=_on_team_event,
+                        cancel_event=cancel_ev,
+                    )
+                    team.run_collaborative_workflow(
+                        f"[Antigravity Autonomous Sprint] {task_prompt}",
+                        active_project_dir=p_dir,
+                    )
+                    if cancel_ev.is_set():
+                        final_status = "STOPPED"
+                        final_summary = "Supervisor stopped by user."
+                        _append_supervisor_log(
+                            run_id, "SDLC::Stop — Supervisor halted cleanly."
+                        )
+                    else:
+                        final_status = "COMPLETED"
+                        final_summary = "Autonomous AI Team supervisor completed."
+                        _append_supervisor_log(
+                            run_id, "SDLC::Done — Autonomous supervisor completed."
+                        )
+                else:
+                    try:
+                        from research.antigravity_driver import (
+                            run_antigravity_continuous_task,
+                        )
+                    except ImportError:
+                        from antigravity_driver import run_antigravity_continuous_task
+
+                    ok, msg = run_antigravity_continuous_task(
+                        task_prompt,
+                        max_turns=max_turns,
+                        open_browser=True,
+                        base_dir=p_dir,
+                    )
+                    first_line = msg.splitlines()[0] if msg else ""
+                    append_log(f"[Antigravity] Completed (ok={ok}): {first_line}")
+                    final_summary = first_line
+                    if cancel_ev.is_set():
+                        final_status = "STOPPED"
+                        _append_supervisor_log(
+                            run_id, "SDLC::Stop — Supervisor halted cleanly."
+                        )
+                    elif ok:
+                        final_status = "COMPLETED"
+                        _append_supervisor_log(
+                            run_id, f"SDLC::Done — {first_line or 'Completed.'}"
+                        )
+                    else:
+                        final_status = "FAILED"
+                        final_error = first_line or "Supervisor run did not complete."
+                        _append_supervisor_log(
+                            run_id,
+                            f"SDLC::Error — {final_error}",
+                            level="error",
+                        )
+            except Exception as exc:
+                if cancel_ev.is_set():
+                    final_status = "STOPPED"
+                    final_summary = "Supervisor stopped by user."
+                    _append_supervisor_log(
+                        run_id, "SDLC::Stop — Supervisor halted cleanly."
+                    )
+                else:
+                    final_status = "FAILED"
+                    final_error = str(exc) or "Supervisor execution failed."
+                    _append_supervisor_log(
+                        run_id, f"SDLC::Error — {final_error}", level="error"
+                    )
+            finally:
+                with _SUPERVISOR_RUNS_LOCK:
+                    entry = _SUPERVISOR_RUNS.get(run_id)
+                    if entry is not None:
+                        entry["status"] = final_status
+                        entry["error"] = final_error
+                        if final_summary:
+                            entry["summary"] = final_summary
+                        done_ts = time.time()
+                        entry["finished_at"] = done_ts
+                        entry["updated_at"] = done_ts
 
         _agent_executor.submit(_bg_run)
+        with _SUPERVISOR_RUNS_LOCK:
+            initial_snap = _snapshot_supervisor_run(_SUPERVISOR_RUNS[run_id])
+
         self._send_json(
             {
                 "success": True,
-                "message": f"Autonomous agent supervisor started with AI Team for: '{task_prompt}'.",
+                "run_id": run_id,
+                "status": initial_snap["status"],
+                "run": initial_snap,
+                "message": f"Autonomous agent supervisor started ({run_id}) for: '{task_prompt}'.",
                 "project_dir": str(p_dir) if p_dir else "None",
+            }
+        )
+
+    def _handle_antigravity_status(self, query_params: dict[str, list[str]]) -> None:
+        """Return live status and bounded telemetry logs for Continuous Supervisor runs."""
+        run_id = str((query_params.get("run_id") or [""])[0] or "").strip()
+        with _SUPERVISOR_RUNS_LOCK:
+            if run_id:
+                entry = _SUPERVISOR_RUNS.get(run_id)
+                if entry is None:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"Supervisor run '{run_id}' not found",
+                        },
+                        status=404,
+                    )
+                    return
+                snap = _snapshot_supervisor_run(entry)
+                self._send_json(
+                    {
+                        "success": True,
+                        "run_id": run_id,
+                        "status": snap["status"],
+                        "run": snap,
+                        "runs": [snap],
+                        "active_count": 1
+                        if snap["status"] in ("RUNNING", "STOPPING")
+                        else 0,
+                    }
+                )
+                return
+
+            ordered = sorted(
+                _SUPERVISOR_RUNS.values(),
+                key=lambda item: float(item.get("started_at", 0.0)),
+                reverse=True,
+            )
+            snaps = [_snapshot_supervisor_run(item) for item in ordered]
+            active_count = sum(
+                1 for item in snaps if item.get("status") in ("RUNNING", "STOPPING")
+            )
+
+        self._send_json(
+            {
+                "success": True,
+                "runs": snaps,
+                "active_count": active_count,
+            }
+        )
+
+    def _handle_antigravity_stop(self, body: dict[str, Any]) -> None:
+        """Signal cooperative cancellation for an active Continuous Supervisor run."""
+        run_id = str(body.get("run_id") or "").strip()
+        with _SUPERVISOR_RUNS_LOCK:
+            target_id = run_id or _SUPERVISOR_LATEST_RUN_ID
+            entry = _SUPERVISOR_RUNS.get(target_id) if target_id else None
+            ev = _SUPERVISOR_CANCEL_EVENTS.get(target_id) if target_id else None
+            if entry is None:
+                self._send_json(
+                    {"success": False, "error": "Supervisor run not found"},
+                    status=404,
+                )
+                return
+            if ev is not None and hasattr(ev, "set"):
+                ev.set()
+            if entry.get("status") == "RUNNING":
+                entry["status"] = "STOPPING"
+                entry["updated_at"] = time.time()
+            snap = _snapshot_supervisor_run(entry)
+
+        if snap["status"] == "STOPPING":
+            _append_supervisor_log(
+                target_id,
+                "SDLC::Stop — Stop requested by user; waiting for active step to halt...",
+                level="warn",
+            )
+            with _SUPERVISOR_RUNS_LOCK:
+                if target_id in _SUPERVISOR_RUNS:
+                    snap = _snapshot_supervisor_run(_SUPERVISOR_RUNS[target_id])
+
+        self._send_json(
+            {
+                "success": True,
+                "run_id": target_id,
+                "status": snap["status"],
+                "stopping": snap["status"] in ("STOPPING", "STOPPED"),
+                "run": snap,
             }
         )
 

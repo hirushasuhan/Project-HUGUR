@@ -56,7 +56,6 @@ UNCALLED_EXACT_ROUTE_DISPOSITIONS: dict[tuple[str, str], str] = {
     ("GET", "/api/utils/select_folder"): "legacy_get_alias_for_post_select_folder",
     ("GET", "/api/weather"): "review_candidate_weather_api",
     ("POST", "/api/cowork/council"): "review_candidate_cowork_api",
-    ("POST", "/api/cowork/memory/save"): "review_candidate_cowork_api",
     ("POST", "/api/cowork/tasks/progress"): "review_candidate_cowork_api",
     ("POST", "/api/desktop/state"): "review_candidate_desktop_api",
     ("POST", "/api/desktop/verify_webapp"): "review_candidate_desktop_api",
