@@ -19689,13 +19689,13 @@ function renderChatHistorySidebar(options = {}) {
 }
 
 const AUDIO_SETTINGS_STORAGE_KEY = "pai_audio_settings";
-const VALID_TTS_SPEEDS = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
 const DEFAULT_AUDIO_SETTINGS = Object.freeze({
   sttModel: "base",
   ttsVoice: "system:default",
   ttsSpeed: 1.0,
   autoRead: false,
 });
+const VALID_TTS_SPEEDS = Object.freeze([0.75, 1, 1.25, 1.5, 2]);
 
 function _normalizeReadAloudSpeed(rawSpeed) {
   const parsedSpeed = Number(rawSpeed);
