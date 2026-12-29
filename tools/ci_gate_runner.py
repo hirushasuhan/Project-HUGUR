@@ -33,7 +33,7 @@ import importlib.util
 import os
 import sys
 import unittest
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
@@ -317,11 +317,8 @@ def _browser_test_module_name(test_file: Path, repo_root: Path = REPO_ROOT) -> s
     return ".".join(rel.with_suffix("").parts)
 
 
-def _load_browser_test_module(
-    test_file: Path, repo_root: Path = REPO_ROOT
-) -> ModuleType:
-    """Load a discovered browser test file by path to avoid research/tests vs tests/ shadowing."""
-    mod_name = _browser_test_module_name(test_file, repo_root=repo_root)
+def _load_module_from_file(mod_name: str, test_file: Path) -> ModuleType:
+    """Load a Python module from an explicit file path and register it in sys.modules."""
     spec = importlib.util.spec_from_file_location(mod_name, test_file)
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not create module spec for {test_file}")
@@ -329,6 +326,14 @@ def _load_browser_test_module(
     sys.modules[mod_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _load_browser_test_module(
+    test_file: Path, repo_root: Path = REPO_ROOT
+) -> ModuleType:
+    """Load a discovered browser test file by path to avoid research/tests vs tests/ shadowing."""
+    mod_name = _browser_test_module_name(test_file, repo_root=repo_root)
+    return _load_module_from_file(mod_name, test_file)
 
 
 def _load_root_unit_test_module(
@@ -337,13 +342,7 @@ def _load_root_unit_test_module(
     """Load a discovered root unit test file by path to avoid tests/ vs research/tests/ shadowing."""
     rel = test_file.relative_to(repo_root)
     mod_name = ".".join(rel.with_suffix("").parts)
-    spec = importlib.util.spec_from_file_location(mod_name, test_file)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not create module spec for {test_file}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[mod_name] = module
-    spec.loader.exec_module(module)
-    return module
+    return _load_module_from_file(mod_name, test_file)
 
 
 def validate_test_result(
@@ -527,6 +526,138 @@ def _suite_timeout_guard(timeout_seconds: int) -> Iterator[None]:
             faulthandler.cancel_dump_traceback_later()
 
 
+def _resolve_timeout_seconds(mode: str, timeout_seconds: int | None) -> int | None:
+    """Resolve and validate a gate timeout budget, printing FATAL and returning None if negative."""
+    effective_timeout = (
+        DEFAULT_TIMEOUT_SECONDS[mode] if timeout_seconds is None else timeout_seconds
+    )
+    if effective_timeout < 0:
+        print(
+            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
+            file=sys.stderr,
+        )
+        return None
+    return effective_timeout
+
+
+def _execute_and_validate_suite(
+    suite: unittest.TestSuite,
+    *,
+    gate_label: str,
+    min_tests: int,
+    verbosity: int,
+    timeout_seconds: int,
+    allowed_skips: Sequence[str] | None = None,
+    allow_any_skips: bool = True,
+    check_bridge_drift: bool = False,
+) -> int:
+    """Execute a unittest suite under the timeout guard, validate results, and optionally check bridge drift."""
+    before_bridge_state = snapshot_bridge_state() if check_bridge_drift else {}
+    runner = unittest.TextTestRunner(verbosity=verbosity)
+    with _suite_timeout_guard(timeout_seconds):
+        result = runner.run(suite)
+    after_bridge_state = snapshot_bridge_state() if check_bridge_drift else {}
+
+    passed, msg = validate_test_result(
+        result,
+        gate_label=gate_label,
+        min_tests=min_tests,
+        allowed_skips=allowed_skips,
+        allow_any_skips=allow_any_skips,
+    )
+    print(msg, file=sys.stdout if passed else sys.stderr)
+    if check_bridge_drift:
+        drift = diff_bridge_state(before_bridge_state, after_bridge_state)
+        if drift:
+            print(
+                f"FATAL: {gate_label} detected bridge flag state drift: "
+                + "; ".join(drift),
+                file=sys.stderr,
+            )
+            return 1
+    return 0 if passed else 1
+
+
+def _run_discovered_file_suite(
+    *,
+    mode: str,
+    platform_name: str | None,
+    min_tests: int | None,
+    verbosity: int,
+    timeout_seconds: int | None,
+    repo_root: Path,
+    discover_files: Callable[..., list[Path]],
+    load_module: Callable[..., ModuleType],
+    empty_error_msg: str,
+    banner_subject: str,
+    failure_subject: str,
+    gate_label_prefix: str,
+    env_overrides: dict[str, str] | None = None,
+) -> int:
+    """Discover, load, and execute file-based unittest modules with zero skips."""
+    plat = normalize_platform(platform_name)
+    effective_timeout = _resolve_timeout_seconds(mode, timeout_seconds)
+    if effective_timeout is None:
+        return 1
+
+    floor = (
+        min_tests
+        if min_tests is not None
+        else DEFAULT_MIN_TESTS[mode].get(plat, min(DEFAULT_MIN_TESTS[mode].values()))
+    )
+    test_files = discover_files(repo_root=repo_root)
+    if not test_files:
+        print(empty_error_msg, file=sys.stderr)
+        return 1
+
+    ensure_research_paths()
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+
+    orig_cwd = os.getcwd()
+    orig_env = {key: os.environ.get(key) for key in (env_overrides or {})}
+    try:
+        for key, value in (env_overrides or {}).items():
+            os.environ[key] = value
+        os.chdir(str(repo_root))
+        print(f"=== DISCOVERED {len(test_files)} {banner_subject} ===")
+        for tf in test_files:
+            try:
+                rel_display = tf.relative_to(repo_root).as_posix()
+            except ValueError:
+                rel_display = str(tf)
+            print(f"  - {rel_display}")
+
+        loader = unittest.TestLoader()
+        suites: list[unittest.TestSuite] = []
+        for tf in test_files:
+            mod = load_module(tf, repo_root=repo_root)
+            suites.append(loader.loadTestsFromModule(mod))
+
+        all_suite = unittest.TestSuite(suites)
+        return _execute_and_validate_suite(
+            all_suite,
+            gate_label=f"{gate_label_prefix} ({plat})",
+            min_tests=max(1, floor),
+            verbosity=verbosity,
+            timeout_seconds=effective_timeout,
+            allow_any_skips=False,
+        )
+    except Exception as exc:
+        print(
+            f"FATAL: Failed to discover or execute {failure_subject}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
+    finally:
+        os.chdir(orig_cwd)
+        for key, orig_val in orig_env.items():
+            if orig_val is not None:
+                os.environ[key] = orig_val
+            else:
+                os.environ.pop(key, None)
+
+
 def run_sandbox_suite(
     platform_name: str | None = None,
     *,
@@ -551,16 +682,8 @@ def run_sandbox_suite(
         )
         return 1
 
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["sandbox-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
+    effective_timeout = _resolve_timeout_seconds("sandbox-suite", timeout_seconds)
+    if effective_timeout is None:
         return 1
 
     floor = (
@@ -571,23 +694,19 @@ def run_sandbox_suite(
         os.chdir(str(RESEARCH_DIR))
         loader = unittest.TestLoader()
         suite = loader.loadTestsFromName(module_name)
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(suite)
+        return _execute_and_validate_suite(
+            suite,
+            gate_label=label,
+            min_tests=max(1, floor),
+            verbosity=verbosity,
+            timeout_seconds=effective_timeout,
+            allow_any_skips=False,
+        )
     except Exception as exc:
         print(f"FATAL: Failed to load or execute {module_name}: {exc}", file=sys.stderr)
         return 1
     finally:
         os.chdir(orig_cwd)
-
-    passed, msg = validate_test_result(
-        result,
-        gate_label=label,
-        min_tests=max(1, floor),
-        allow_any_skips=False,
-    )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    return 0 if passed else 1
 
 
 def run_full_suite(
@@ -607,16 +726,8 @@ def run_full_suite(
         )
         return 1
 
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["full-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
+    effective_timeout = _resolve_timeout_seconds("full-suite", timeout_seconds)
+    if effective_timeout is None:
         return 1
 
     ensure_research_paths()
@@ -628,17 +739,20 @@ def run_full_suite(
         allowlist.extend(extra_allowed_skips)
 
     orig_cwd = os.getcwd()
-    before_bridge_state: dict[str, object] = {}
-    after_bridge_state: dict[str, object] = {}
     try:
         os.chdir(str(RESEARCH_DIR))
         loader = unittest.TestLoader()
         suite = loader.discover("tests")
-        before_bridge_state = snapshot_bridge_state()
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(suite)
-        after_bridge_state = snapshot_bridge_state()
+        return _execute_and_validate_suite(
+            suite,
+            gate_label=f"Full test suite ({plat})",
+            min_tests=floor,
+            verbosity=verbosity,
+            timeout_seconds=effective_timeout,
+            allowed_skips=allowlist,
+            allow_any_skips=True,
+            check_bridge_drift=True,
+        )
     except Exception as exc:
         print(
             f"FATAL: Failed to discover or execute full test suite: {exc}",
@@ -647,25 +761,6 @@ def run_full_suite(
         return 1
     finally:
         os.chdir(orig_cwd)
-
-    gate_label = f"Full test suite ({plat})"
-    passed, msg = validate_test_result(
-        result,
-        gate_label=gate_label,
-        min_tests=floor,
-        allowed_skips=allowlist,
-        allow_any_skips=True,
-    )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    drift = diff_bridge_state(before_bridge_state, after_bridge_state)
-    if drift:
-        print(
-            f"FATAL: {gate_label} detected bridge flag state drift: "
-            + "; ".join(drift),
-            file=sys.stderr,
-        )
-        return 1
-    return 0 if passed else 1
 
 
 def run_differential(
@@ -685,16 +780,8 @@ def run_differential(
         )
         return 1
 
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["differential"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
+    effective_timeout = _resolve_timeout_seconds("differential", timeout_seconds)
+    if effective_timeout is None:
         return 1
 
     ensure_research_paths()
@@ -747,30 +834,17 @@ def run_differential(
             loader = unittest.TestLoader()
             suites = [loader.loadTestsFromName(mod) for mod in DIFFERENTIAL_MODULES]
             all_suite = unittest.TestSuite(suites)
-            before_bridge_state = snapshot_bridge_state()
-            runner = unittest.TextTestRunner(verbosity=verbosity)
-            with _suite_timeout_guard(effective_timeout):
-                result = runner.run(all_suite)
-            after_bridge_state = snapshot_bridge_state()
-
-            gate_label = f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})"
-            passed, msg = validate_test_result(
-                result,
-                gate_label=gate_label,
+            rc = _execute_and_validate_suite(
+                all_suite,
+                gate_label=f"Differential suite ({plat}, PAI_USE_RUST_CORE={flag_val})",
                 min_tests=floor,
+                verbosity=verbosity,
+                timeout_seconds=effective_timeout,
                 allowed_skips=allowlist,
                 allow_any_skips=True,
+                check_bridge_drift=True,
             )
-            print(msg, file=sys.stdout if passed else sys.stderr)
-            drift = diff_bridge_state(before_bridge_state, after_bridge_state)
-            if drift:
-                print(
-                    f"FATAL: {gate_label} detected bridge flag state drift: "
-                    + "; ".join(drift),
-                    file=sys.stderr,
-                )
-                return 1
-            if not passed:
+            if rc != 0:
                 return 1
         return 0
     except Exception as exc:
@@ -798,84 +872,24 @@ def run_browser_suite(
     repo_root: Path = REPO_ROOT,
 ) -> int:
     """Discovers and runs all Playwright browser test modules with zero skips and fail-closed enforcement."""
-    plat = normalize_platform(platform_name)
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["browser-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
-    )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
-        return 1
-
-    floor = (
-        min_tests
-        if min_tests is not None
-        else DEFAULT_MIN_TESTS["browser-suite"].get(
-            plat, min(DEFAULT_MIN_TESTS["browser-suite"].values())
-        )
-    )
-    test_files = discover_browser_test_files(repo_root=repo_root)
-    if not test_files:
-        print(
+    return _run_discovered_file_suite(
+        mode="browser-suite",
+        platform_name=platform_name,
+        min_tests=min_tests,
+        verbosity=verbosity,
+        timeout_seconds=timeout_seconds,
+        repo_root=repo_root,
+        discover_files=discover_browser_test_files,
+        load_module=_load_browser_test_module,
+        empty_error_msg=(
             "FATAL: browser-suite discovered 0 Playwright test modules under "
-            "research/tests/ and tests/",
-            file=sys.stderr,
-        )
-        return 1
-
-    ensure_research_paths()
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-
-    orig_cwd = os.getcwd()
-    orig_require = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS")
-    try:
-        os.environ["HUGUR_REQUIRE_BROWSER_TESTS"] = "1"
-        os.chdir(str(repo_root))
-        print(f"=== DISCOVERED {len(test_files)} PLAYWRIGHT BROWSER TEST MODULE(S) ===")
-        for tf in test_files:
-            try:
-                rel_display = tf.relative_to(repo_root).as_posix()
-            except ValueError:
-                rel_display = str(tf)
-            print(f"  - {rel_display}")
-
-        loader = unittest.TestLoader()
-        suites: list[unittest.TestSuite] = []
-        for tf in test_files:
-            mod = _load_browser_test_module(tf, repo_root=repo_root)
-            suites.append(loader.loadTestsFromModule(mod))
-
-        all_suite = unittest.TestSuite(suites)
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(all_suite)
-    except Exception as exc:
-        print(
-            f"FATAL: Failed to discover or execute browser test suite: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    finally:
-        os.chdir(orig_cwd)
-        if orig_require is not None:
-            os.environ["HUGUR_REQUIRE_BROWSER_TESTS"] = orig_require
-        else:
-            os.environ.pop("HUGUR_REQUIRE_BROWSER_TESTS", None)
-
-    gate_label = f"Browser test suite ({plat})"
-    passed, msg = validate_test_result(
-        result,
-        gate_label=gate_label,
-        min_tests=max(1, floor),
-        allow_any_skips=False,
+            "research/tests/ and tests/"
+        ),
+        banner_subject="PLAYWRIGHT BROWSER TEST MODULE(S)",
+        failure_subject="browser test suite",
+        gate_label_prefix="Browser test suite",
+        env_overrides={"HUGUR_REQUIRE_BROWSER_TESTS": "1"},
     )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    return 0 if passed else 1
 
 
 def run_root_unit_suite(
@@ -887,75 +901,22 @@ def run_root_unit_suite(
     repo_root: Path = REPO_ROOT,
 ) -> int:
     """Discovers and runs all non-Playwright Python unit test modules under root tests/ with zero skips."""
-    plat = normalize_platform(platform_name)
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["root-unit-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
+    return _run_discovered_file_suite(
+        mode="root-unit-suite",
+        platform_name=platform_name,
+        min_tests=min_tests,
+        verbosity=verbosity,
+        timeout_seconds=timeout_seconds,
+        repo_root=repo_root,
+        discover_files=discover_root_unit_test_files,
+        load_module=_load_root_unit_test_module,
+        empty_error_msg=(
+            "FATAL: root-unit-suite discovered 0 non-Playwright Python test modules under tests/"
+        ),
+        banner_subject="ROOT UNIT TEST MODULE(S)",
+        failure_subject="root unit test suite",
+        gate_label_prefix="Root unit test suite",
     )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
-        return 1
-
-    floor = (
-        min_tests
-        if min_tests is not None
-        else DEFAULT_MIN_TESTS["root-unit-suite"].get(plat, 120)
-    )
-    test_files = discover_root_unit_test_files(repo_root=repo_root)
-    if not test_files:
-        print(
-            "FATAL: root-unit-suite discovered 0 non-Playwright Python test modules under tests/",
-            file=sys.stderr,
-        )
-        return 1
-
-    ensure_research_paths()
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-
-    orig_cwd = os.getcwd()
-    try:
-        os.chdir(str(repo_root))
-        print(f"=== DISCOVERED {len(test_files)} ROOT UNIT TEST MODULE(S) ===")
-        for tf in test_files:
-            try:
-                rel_display = tf.relative_to(repo_root).as_posix()
-            except ValueError:
-                rel_display = str(tf)
-            print(f"  - {rel_display}")
-
-        loader = unittest.TestLoader()
-        suites: list[unittest.TestSuite] = []
-        for tf in test_files:
-            mod = _load_root_unit_test_module(tf, repo_root=repo_root)
-            suites.append(loader.loadTestsFromModule(mod))
-
-        all_suite = unittest.TestSuite(suites)
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(all_suite)
-    except Exception as exc:
-        print(
-            f"FATAL: Failed to discover or execute root unit test suite: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    finally:
-        os.chdir(orig_cwd)
-
-    gate_label = f"Root unit test suite ({plat})"
-    passed, msg = validate_test_result(
-        result,
-        gate_label=gate_label,
-        min_tests=max(1, floor),
-        allow_any_skips=False,
-    )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    return 0 if passed else 1
 
 
 def build_arg_parser() -> argparse.ArgumentParser:

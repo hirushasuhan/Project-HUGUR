@@ -7,8 +7,13 @@ by tools/check_pins.py.
 
 from __future__ import annotations
 
+import io
+import os
 import sys
+import tempfile
+import types
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -30,9 +35,13 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["sandbox-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["full-suite"], 1200)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["differential"], 600)
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["browser-suite"], 600)
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["root-unit-suite"], 600)
 
     def test_sandbox_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(tests_run=10)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader,
@@ -56,7 +65,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_full_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(tests_run=950)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader, "discover", return_value=unittest.TestSuite()
@@ -78,7 +89,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_differential_arms_and_cancels_each_pass_with_default_timeout(self) -> None:
-        fake_res = _make_result(tests_run=80)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader,
@@ -105,7 +118,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(mock_cancel.call_count, 2)
 
     def test_custom_timeout_override_is_passed_to_faulthandler(self) -> None:
-        fake_res = _make_result(tests_run=10)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader,
@@ -137,7 +152,9 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_timeout_zero_disables_faulthandler_guard(self) -> None:
-        fake_res = _make_result(tests_run=950)
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        )
         with (
             mock.patch.object(
                 unittest.TestLoader, "discover", return_value=unittest.TestSuite()
@@ -194,6 +211,18 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
                 ),
                 1,
             )
+            self.assertEqual(
+                ci_gate_runner.run_browser_suite(
+                    platform_name="linux", timeout_seconds=-2
+                ),
+                1,
+            )
+            self.assertEqual(
+                ci_gate_runner.run_root_unit_suite(
+                    platform_name="linux", timeout_seconds=-4
+                ),
+                1,
+            )
         mock_arm.assert_not_called()
 
     def test_suite_timeout_guard_rejects_negative_value(self) -> None:
@@ -234,6 +263,206 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(rc, 1)
         mock_arm.assert_called_once_with(30, exit=True)
         mock_cancel.assert_called_once_with()
+
+    def test_browser_suite_uses_default_timeout_and_restores_env_and_cwd(self) -> None:
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["browser-suite"]["linux"]
+        )
+        orig_cwd = os.getcwd()
+        with (
+            mock.patch.dict(os.environ, {"HUGUR_REQUIRE_BROWSER_TESTS": "prev"}),
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_browser_test_module",
+                return_value=types.ModuleType("dummy_browser"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
+        ):
+            rc = ci_gate_runner.main(
+                ["browser-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+            self.assertEqual(os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS"), "prev")
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(os.getcwd(), orig_cwd)
+        mock_arm.assert_called_once_with(600, exit=True)
+        mock_cancel.assert_called_once_with()
+
+    def test_browser_suite_restores_unset_env_and_cwd_on_loader_exception(self) -> None:
+        orig_cwd = os.getcwd()
+        env_without = {
+            k: v for k, v in os.environ.items() if k != "HUGUR_REQUIRE_BROWSER_TESTS"
+        }
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env_without, clear=True),
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_browser_test_module",
+                side_effect=RuntimeError("boom browser"),
+            ),
+            redirect_stderr(stderr_buf),
+        ):
+            rc = ci_gate_runner.run_browser_suite(
+                platform_name="linux", verbosity=0, timeout_seconds=15
+            )
+            self.assertNotIn("HUGUR_REQUIRE_BROWSER_TESTS", os.environ)
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(os.getcwd(), orig_cwd)
+        self.assertIn(
+            "FATAL: Failed to discover or execute browser test suite: boom browser",
+            stderr_buf.getvalue(),
+        )
+
+    def test_root_unit_suite_uses_default_timeout_and_restores_cwd_on_error(
+        self,
+    ) -> None:
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["root-unit-suite"]["linux"]
+        )
+        orig_cwd = os.getcwd()
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                return_value=types.ModuleType("dummy_root_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
+        ):
+            rc = ci_gate_runner.main(
+                ["root-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(os.getcwd(), orig_cwd)
+        mock_arm.assert_called_once_with(600, exit=True)
+        mock_cancel.assert_called_once_with()
+
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_root_unit_test_module",
+                side_effect=RuntimeError("boom root"),
+            ),
+            redirect_stderr(stderr_buf),
+        ):
+            rc_err = ci_gate_runner.run_root_unit_suite(
+                platform_name="linux", verbosity=0, timeout_seconds=15
+            )
+
+        self.assertEqual(rc_err, 1)
+        self.assertEqual(os.getcwd(), orig_cwd)
+        self.assertIn(
+            "FATAL: Failed to discover or execute root unit test suite: boom root",
+            stderr_buf.getvalue(),
+        )
+
+    def test_resolve_timeout_seconds_helper(self) -> None:
+        self.assertEqual(
+            ci_gate_runner._resolve_timeout_seconds("browser-suite", None), 600
+        )
+        self.assertEqual(
+            ci_gate_runner._resolve_timeout_seconds("root-unit-suite", 0), 0
+        )
+        self.assertEqual(ci_gate_runner._resolve_timeout_seconds("full-suite", 42), 42)
+        stderr_buf = io.StringIO()
+        with redirect_stderr(stderr_buf):
+            resolved = ci_gate_runner._resolve_timeout_seconds("browser-suite", -7)
+        self.assertIsNone(resolved)
+        self.assertIn(
+            "FATAL: timeout_seconds must be >= 0 (got -7)", stderr_buf.getvalue()
+        )
+
+    def test_load_module_from_file_and_wrappers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tests_dir = root / "tests"
+            tests_dir.mkdir(parents=True)
+            mod_file = tests_dir / "test_sample_loader.py"
+            mod_file.write_text("SAMPLE_VALUE = 123\n", encoding="utf-8")
+
+            mod_name = "tests.test_sample_loader"
+            try:
+                loaded_root = ci_gate_runner._load_root_unit_test_module(
+                    mod_file, repo_root=root
+                )
+                self.assertEqual(loaded_root.SAMPLE_VALUE, 123)
+                self.assertIs(sys.modules[mod_name], loaded_root)
+
+                loaded_browser = ci_gate_runner._load_browser_test_module(
+                    mod_file, repo_root=root
+                )
+                self.assertEqual(loaded_browser.SAMPLE_VALUE, 123)
+                self.assertIs(sys.modules[mod_name], loaded_browser)
+            finally:
+                sys.modules.pop(mod_name, None)
+
+            with mock.patch.object(
+                ci_gate_runner.importlib.util,
+                "spec_from_file_location",
+                return_value=None,
+            ):
+                with self.assertRaises(ImportError) as ctx:
+                    ci_gate_runner._load_module_from_file("missing_mod", mod_file)
+            self.assertIn(str(mod_file), str(ctx.exception))
+
+    def test_execute_and_validate_suite_reports_bridge_drift(self) -> None:
+        fake_res = _make_result(tests_run=5)
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
+            mock.patch.object(
+                ci_gate_runner,
+                "snapshot_bridge_state",
+                side_effect=[
+                    {"env.PAI_USE_RUST_CORE": "1"},
+                    {"env.PAI_USE_RUST_CORE": "0"},
+                ],
+            ),
+            redirect_stdout(stdout_buf),
+            redirect_stderr(stderr_buf),
+        ):
+            rc = ci_gate_runner._execute_and_validate_suite(
+                unittest.TestSuite(),
+                gate_label="Helper drift test",
+                min_tests=5,
+                verbosity=0,
+                timeout_seconds=0,
+                allow_any_skips=False,
+                check_bridge_drift=True,
+            )
+
+        self.assertEqual(rc, 1)
+        self.assertIn("SUCCESS: Helper drift test passed", stdout_buf.getvalue())
+        self.assertIn(
+            "FATAL: Helper drift test detected bridge flag state drift",
+            stderr_buf.getvalue(),
+        )
 
 
 if __name__ == "__main__":
