@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-28)**
+> **Living Security Analysis (synced 2026-12-29)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -16,7 +16,7 @@ This STRIDE analysis evaluates all active subsystems in HUGUR AI (formerly PAI) 
 - **Desktop Workstation (`desktop/`)**: Tauri 2.0 shell (`desktop/src-tauri/`, `hugur-desktop` / `com.hugur.studio`), web UI (`desktop/ui/`), loopback HTTP bridge (`desktop/bridge_server.py` targeting `hirushasuhan/Project-HUGUR`), cross-platform host facade (`desktop/platform_ops.py`), Linux portal & T53 binary verifier (`desktop/linux_portal.py`), `pai_folder_picker.exe`, `pai_ui_agent.cs`, `apply_pending_update.py`.
 - **Packaging & Distribution (`packaging/`, `tools/`, `core/src/bin/`)**: pure-Rust native launcher (`core/src/bin/pai_launcher.rs` -> `hugur.exe` / `pai.exe`), release verifier (`pai-core --verify-release`), payload builder (`build_payload.py`, `release_pins.json`), hardened installers (`install.bat`, `packaging/install.bat`), release packager (`tools/package_release.py`), shortcut/install sync (`tools/create_desktop_shortcut.py`, `tools/update_installed_desktop_pai.py`), pin audit (`tools/check_pins.py`), trust-root audit & PR guard (`tools/check_trust_root.py`, `.github/CODEOWNERS`), secret scanner (`tools/check_secrets.py`).
 
-Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T184`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
+Boundary IDs (`B1`–`B9`) map to [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md); Threat IDs (`T1`–`T185`) map to [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ---
 
@@ -1188,6 +1188,14 @@ Residual: `packaging/release_artifacts.json` checks the 4 core vendor entrypoint
 - **Denial of service:** Adds a workflow-level `concurrency:` block (`group: release`, `cancel-in-progress: false`) to `.github/workflows/release.yml` so overlapping tag-push and manual-dispatch runs queue cleanly instead of racing on `softprops/action-gh-release` asset uploads or cancelling an in-flight publish mid-upload.
 - **Elevation of privilege:** No new workflow permissions or trust-root exceptions are granted; edits to `.github/workflows/release.yml` remain protected by `trust-root-guard` and `.github/CODEOWNERS`.
 Residual: GitHub Actions concurrency serialization governs `.github/workflows/release.yml` runs only and does not prevent out-of-band manual mutations to a draft GitHub Release via the web UI or API; non-prerelease versions remain permitted on the `beta` channel for staged testing. Verified by `tools/test_release_gates.py` (`TestWorkflowContracts`) and `tools/test_release_packaging.py`.
+### T185 — Tauri host `LOCALAPPDATA` relative-path probing & lifecycle handler drift (`desktop/src-tauri/src/main.rs`, B1/B7)
+- **Spoofing:** Prevents `resolve_python_path` and `resolve_active_version` from probing attacker-controlled relative `Programs/HUGUR` or `Programs/PAI` directories in the current working directory when `LOCALAPPDATA` is unset, empty, or whitespace-only, by routing all four resolvers through `local_appdata_install_roots_from` / `local_appdata_install_roots`.
+- **Tampering:** Enforces one consistent `trim()` + `!is_empty()` guard and deterministic `Programs/HUGUR` before `Programs/PAI` search order across `resolve_install_dir`, `resolve_active_version`, `resolve_python_path`, and `resolve_bridge_script`, while preserving all existing `#[tauri::command]` signatures and `tauri::generate_handler!` registrations.
+- **Repudiation:** Consolidates all five window-reveal paths (`app_window_unminimize`, `reveal_main_and_close_splash`, single-instance callback, tray `"show"`, tray left-click) behind `reveal_window` / `reveal_main_window` so every restore consistently emits `hugur://window-shown` with the exact caller source string after `show()`, `unminimize()`, and `set_focus()`.
+- **Information disclosure:** No new environment variables, IPC commands, or external endpoints are introduced; unit tests exercise `local_appdata_install_roots_from` with explicit inputs without mutating process-global environment variables.
+- **Denial of service:** Routes all five bridge shutdown paths (`app_window_close`, `app_window_exit`, tray `"quit"`, `WindowEvent::CloseRequested`, `WindowEvent::Destroyed`) through `shutdown_bridge_child`, ensuring the stored bridge child is taken once, killed, and reaped across every exit path without leaving orphaned or zombie bridge processes.
+- **Elevation of privilege:** Eliminates CWD relative-path execution of `Programs/HUGUR/python/pythonw.exe` or `python.exe` when `LOCALAPPDATA` is blank, while preserving existing Tauri capabilities and local bridge token/origin enforcement.
+Residual: `resolve_bridge_script` retains legacy relative working-directory fallbacks for local development when no active release slot or executable-adjacent script exists, and a poisoned `bridge_child` mutex still relies on OS job-object teardown (`BridgeJobObject` on Windows) rather than panicking. Verified by `desktop/src-tauri` unit tests (`local_appdata_install_roots_from_skips_none_empty_and_whitespace`, `local_appdata_install_roots_from_returns_hugur_before_pai`, `shutdown_bridge_child_kills_reaps_and_clears_stored_child`, `shutdown_bridge_child_handles_empty_mutex_cleanly`).
 
 ## 4. Feature-Change Sync Protocol
 
