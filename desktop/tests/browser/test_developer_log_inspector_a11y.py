@@ -37,7 +37,7 @@ from tools.playwright_test_helper import (
     stop_playwright_chromium,
 )
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
 APP_JS = UI_DIR / "app.js"

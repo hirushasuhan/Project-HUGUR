@@ -25,9 +25,9 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from tests.test_sidebar_bulk_selection import _MockBulkSidebarHandler
+from desktop.tests.browser.test_sidebar_bulk_selection import _MockBulkSidebarHandler
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 REQUIRE_BROWSER_TESTS = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS", "").strip() == "1"
 
 try:

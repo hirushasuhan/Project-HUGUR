@@ -30,7 +30,7 @@ from typing import Any
 from desktop import bridge_server
 from research.conversation_dag import ConversationDAG
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 APP_JS = UI_DIR / "app.js"
 VIEWS_CSS = UI_DIR / "styles" / "views.css"

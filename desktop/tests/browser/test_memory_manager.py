@@ -14,7 +14,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[3]
 RESEARCH_DIR = ROOT / "research"
 for _p in (str(ROOT), str(RESEARCH_DIR)):
     if _p not in sys.path:
