@@ -36,11 +36,6 @@ SEMVER_REGEX = re.compile(
 UI_HTML_VERSION_REGEX = re.compile(
     r"(?<![0-9A-Za-z._-])([vV]?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![0-9A-Za-z_-])"
 )
-UI_HTML_NEUTRAL_PLACEHOLDERS: frozenset[str] = frozenset(
-    {
-        "Checking update status...",
-    }
-)
 
 
 def normalize_version(raw: str) -> str:
@@ -127,8 +122,6 @@ def _read_ui_html_version(path: Path) -> str:
             f"Found multiple id='update-status-title' elements ({len(parser.matches)}) in {path}"
         )
     title_text = parser.matches[0]
-    if title_text in UI_HTML_NEUTRAL_PLACEHOLDERS:
-        return _read_plain_version_file(path.parent / "VERSION")
     found = UI_HTML_VERSION_REGEX.findall(title_text)
     if len(found) != 1:
         raise ValueError(

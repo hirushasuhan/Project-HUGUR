@@ -42920,7 +42920,11 @@ function updateActiveVersionDisplay(version) {
   if (badgeVer) {
     badgeVer.textContent = `v${cleanV} (Installed)`;
   }
-  if (statusTitle && statusTitle.textContent.trim() === "Checking update status...") {
+  if (
+    statusTitle &&
+    (statusTitle.textContent.trim() === "Checking update status..." ||
+      /^HUGUR Studio v/.test(statusTitle.textContent.trim()))
+  ) {
     statusTitle.textContent = `HUGUR Studio v${cleanV}`;
   }
   if (modalCurrVer) {

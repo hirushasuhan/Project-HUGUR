@@ -474,15 +474,24 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
         self.assertEqual(after_title_reset["titleModel"], "")
 
     def test_dev_update_simulator_gated_by_opt_in_flag_and_no_hardcoded_versions(self):
-        # Verify static HTML in #card-software-update has zero hardcoded beta version strings
+        # Verify static HTML in #card-software-update has zero stale conflicting beta strings
+        # while keeping #update-status-title aligned with root VERSION (T148 / check_release_version.py)
+        canonical_version = (
+            (REPO_ROOT / "VERSION")
+            .read_text(encoding="utf-8")
+            .splitlines()[0]
+            .strip()
+            .lstrip("vV")
+        )
         html_text = (UI_DIR / "index.html").read_text(encoding="utf-8")
         card_start = html_text.index('id="card-software-update"')
         card_end = html_text.index('id="settings-system-health-card"', card_start)
         card_html = html_text[card_start:card_end]
-        for stale in ("v1.5.0-beta.2", "v1.5.4-beta.9", "v1.4.0-beta.1"):
+        for stale in ("v1.5.0-beta.2", "v1.4.0-beta.1", "HUGUR Studio is Up to Date"):
             self.assertNotIn(stale, card_html)
         self.assertIn("Checking version...", card_html)
-        self.assertIn("Checking update status...", card_html)
+        self.assertIn("New release available", card_html)
+        self.assertIn(f"HUGUR Studio v{canonical_version}", card_html)
 
         self.page.click("#settings-tab-updates")
         # Switching to Beta channel must NOT expose #btn-simulate-update-dev
@@ -499,15 +508,15 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
         self.page.click("#settings-tab-updates")
         self.assertTrue(self.page.locator("#btn-simulate-update-dev").is_visible())
 
-        # Hydrating version via updateActiveVersionDisplay replaces placeholders cleanly
-        self.page.evaluate("() => updateActiveVersionDisplay('1.5.4-beta.9')")
+        # Hydrating version via updateActiveVersionDisplay updates both badge and status title
+        self.page.evaluate("() => updateActiveVersionDisplay('1.6.0-rc.1')")
         self.assertEqual(
             self.page.locator("#badge-current-version").inner_text().strip(),
-            "v1.5.4-beta.9 (Installed)",
+            "v1.6.0-rc.1 (Installed)",
         )
         self.assertEqual(
             self.page.locator("#update-status-title").inner_text().strip(),
-            "HUGUR Studio v1.5.4-beta.9",
+            "HUGUR Studio v1.6.0-rc.1",
         )
 
 
