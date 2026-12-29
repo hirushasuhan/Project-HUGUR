@@ -13094,9 +13094,27 @@
     transition: background var(--trans-fast);
   }
 
-  .dev-logs-table tbody tr.dev-log-row:focus-visible {
+  .dev-log-inspect-btn {
+    display: inline-flex;
+    align-items: center;
+    width: 100%;
+    min-height: 24px;
+    padding: 2px 4px;
+    margin: -2px -4px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: inherit;
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .dev-log-inspect-btn:focus-visible {
     outline: var(--focus-ring-width) solid var(--focus-ring-color);
-    outline-offset: -2px;
+    outline-offset: 2px;
   }
 
   .dev-logs-table tbody tr.dev-log-row-selected {
