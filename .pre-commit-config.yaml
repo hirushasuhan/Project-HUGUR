@@ -74,7 +74,7 @@ repos:
         name: Tauri IPC parity validation (desktop/scripts/validate_tauri_ipc.py)
         entry: python desktop/scripts/validate_tauri_ipc.py
         language: system
-        files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash|modules/.+)\.js|scripts/validate_tauri_ipc\.py)$
+        files: ^desktop/(src-tauri/src/main\.rs|ui/(?!assets/(vendor|openui)/).+\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
       - id: check-unsafe-isolation

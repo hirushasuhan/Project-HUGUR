@@ -1915,7 +1915,9 @@ class LocalRAGStore:
                             if hasattr(scores_np, "tolist")
                             else list(scores_np)
                         )
-                        for cid, cidx, raw_cos in zip(cids_t, cidxs_t, scores_list):
+                        for cid, cidx, raw_cos in zip(
+                            cids_t, cidxs_t, scores_list, strict=False
+                        ):
                             cos = float(raw_cos)
                             if not isfinite(cos):
                                 has_uncovered_chunks = True
@@ -1934,7 +1936,7 @@ class LocalRAGStore:
                     elif np_mod is not None:
                         np_dot = np_mod.dot
                         for cid, cidx, unit_vec in zip(
-                            cids_t, cidxs_t, entry.unit_arrays
+                            cids_t, cidxs_t, entry.unit_arrays, strict=False
                         ):
                             cos = float(np_dot(q_unit, unit_vec))
                             if not isfinite(cos):
@@ -1953,7 +1955,7 @@ class LocalRAGStore:
                                 heapreplace(top_heap, entry_item)
                     else:
                         for cid, cidx, unit_vec in zip(
-                            cids_t, cidxs_t, entry.unit_arrays
+                            cids_t, cidxs_t, entry.unit_arrays, strict=False
                         ):
                             cos = float(dot_fn(q_unit, unit_vec))
                             if not isfinite(cos):

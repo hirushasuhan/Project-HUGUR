@@ -126,6 +126,7 @@ jobs:
             }
           }
           Write-Host "Win32 helper smoke checks passed ($($cases.Count) cases)."
+          exit 0
 
       - name: Upload Desktop Build Artifacts
         if: ${{ inputs.upload-artifacts }}

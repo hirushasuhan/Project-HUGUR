@@ -1505,6 +1505,23 @@ export async function loadHubQueue() {
 export function renderHubQueue(jobs) {
   const listEl = document.getElementById("hub-queue-list");
   if (!listEl) return;
+
+  let restoreFocusTarget = null;
+  if (typeof document !== "undefined") {
+    const active = document.activeElement;
+    if (active && listEl.contains(active) && typeof active.closest === "function") {
+      const activeCard = active.closest(".hub-queue-card");
+      const activeJobId = activeCard && activeCard.dataset ? activeCard.dataset.jobId || "" : "";
+      if (activeJobId) {
+        if (active.dataset && active.dataset.action) {
+          restoreFocusTarget = { jobId: activeJobId, action: active.dataset.action, useChat: false };
+        } else if (active.classList && active.classList.contains("btn-q-use-chat")) {
+          restoreFocusTarget = { jobId: activeJobId, action: "", useChat: true };
+        }
+      }
+    }
+  }
+
   listEl.innerHTML = "";
 
   if (!jobs || jobs.length === 0) {
@@ -1512,10 +1529,13 @@ export function renderHubQueue(jobs) {
     return;
   }
 
+  let matchedFocusEl = null;
   jobs.forEach((job) => {
     const card = document.createElement("div");
     const isCompleted = job.status === "completed";
+    const jobKey = String(job.job_id || job.model_id || "");
     card.className = `hub-queue-card${isCompleted ? " hub-queue-card-completed" : ""}`;
+    card.dataset.jobId = jobKey;
     const pct = Math.min(100, Math.max(0, Number(job.progress_pct || 0)));
     const statusBadgeClass = isCompleted ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
 
@@ -1630,8 +1650,21 @@ export function renderHubQueue(jobs) {
       });
     });
 
+    if (restoreFocusTarget && restoreFocusTarget.jobId === jobKey) {
+      if (restoreFocusTarget.useChat && useChatBtn) {
+        matchedFocusEl = useChatBtn;
+      } else if (restoreFocusTarget.action) {
+        matchedFocusEl =
+          cardActionButtons.find((b) => b.dataset.action === restoreFocusTarget.action) || null;
+      }
+    }
+
     listEl.appendChild(card);
   });
+
+  if (matchedFocusEl && typeof matchedFocusEl.focus === "function") {
+    matchedFocusEl.focus();
+  }
 }
 
 /**

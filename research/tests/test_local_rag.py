@@ -2374,21 +2374,26 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
         def _vec_matmul(mat, q_vec):
             matmul_calls.append(len(mat))
             return _VecArray(
-                [sum(float(a) * float(b) for a, b in zip(row, q_vec)) for row in mat]
+                [
+                    sum(float(a) * float(b) for a, b in zip(row, q_vec, strict=False))
+                    for row in mat
+                ]
             )
 
         vec_np = types.SimpleNamespace(
             ndarray=_VecArray,
             float32="f4",
             float64="f8",
-            dtype=lambda spec: spec,
+            dtype=str,
             asarray=lambda seq, dtype=None: _VecArray(float(x) for x in seq),
             frombuffer=_vec_frombuffer,
             empty=_vec_empty,
             matmul=_vec_matmul,
-            dot=lambda a, b: sum(float(x) * float(y) for x, y in zip(a, b)),
+            dot=lambda a, b: sum(
+                float(x) * float(y) for x, y in zip(a, b, strict=False)
+            ),
             isfinite=lambda seq: [math.isfinite(float(x)) for x in seq],
-            all=lambda seq: all(seq),
+            all=all,
             linalg=types.SimpleNamespace(
                 norm=lambda arr: math.sqrt(sum(float(x) * float(x) for x in arr))
             ),
@@ -2409,7 +2414,9 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             [p["chunk_id"] for p in res_np["passages"]],
             [p["chunk_id"] for p in res_stdlib["passages"]],
         )
-        for p_std, p_np in zip(res_stdlib["passages"], res_np["passages"]):
+        for p_std, p_np in zip(
+            res_stdlib["passages"], res_np["passages"], strict=False
+        ):
             self.assertAlmostEqual(p_std["score"], p_np["score"], places=4)
 
 

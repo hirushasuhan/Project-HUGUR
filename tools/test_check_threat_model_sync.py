@@ -860,8 +860,6 @@ class TestGitDiffAndHeaderSync(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertIn("No boundary-triggering paths modified", out)
 
-
-
     def test_dependabot_core_cargo_lockfile_bump_passes_with_exempt_label(
         self,
     ) -> None:
@@ -926,6 +924,7 @@ class TestGitDiffAndHeaderSync(unittest.TestCase):
         )
         self.assertEqual(code, 1, out)
         self.assertIn("no non-empty reason", out)
+
 
 if __name__ == "__main__":
     unittest.main()

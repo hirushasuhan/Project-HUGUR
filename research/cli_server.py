@@ -107,7 +107,9 @@ def _parse_valid_port(raw_port: Any, *, label: str) -> int:
     try:
         port = int(str(raw_port).strip())
     except (TypeError, ValueError):
-        raise BridgeConfigError(f"Invalid {label}: expected integer port 1-65535.")
+        raise BridgeConfigError(
+            f"Invalid {label}: expected integer port 1-65535."
+        ) from None
     if not (1 <= port <= 65535):
         raise BridgeConfigError(f"Invalid {label}: port {port} out of range 1-65535.")
     return port
