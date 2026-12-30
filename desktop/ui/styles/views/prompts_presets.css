@@ -2675,4 +2675,97 @@
     opacity: 0.45;
     cursor: not-allowed;
   }
+  .memory-scope-segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    flex-shrink: 0;
+  }
+  .memory-scope-btn {
+    min-height: 28px;
+    padding: 4px 12px;
+    border: none;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .memory-scope-btn:hover {
+    color: var(--text-main);
+  }
+  .memory-scope-btn.is-active {
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    font-weight: 600;
+  }
+  .memory-scope-btn:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+  .memory-collision-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--status-warn-border);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-fg);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+  .memory-collision-message {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+  .memory-collision-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .btn-memory-overwrite {
+    min-height: 26px;
+    padding: 3px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--status-warn-border-strong);
+    background: var(--status-warn-bg);
+    color: var(--status-warn-fg);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-memory-overwrite:hover {
+    background: var(--btn-warning-bg);
+    color: var(--btn-warning-fg);
+  }
+  .btn-memory-rename {
+    min-height: 26px;
+    padding: 3px 10px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-frost);
+    background: var(--bg-elevated);
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    cursor: pointer;
+  }
+  .btn-memory-rename:hover {
+    color: var(--text-main);
+    border-color: var(--border-control);
+  }
 }
