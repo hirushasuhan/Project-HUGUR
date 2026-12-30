@@ -13,6 +13,7 @@ Security Properties (Threats T22, T26):
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -84,7 +85,15 @@ ALLOWED_MODEL_LOAD_CONFIG_KEYS = {
     "offload_kv_cache_to_gpu",
     "idle_ttl_minutes",
     "auto_evict",
+    "draft_model",
+    "draft_max_tokens",
+    "draft_p_min",
 }
+
+MIN_DRAFT_MAX_TOKENS = 1
+MAX_DRAFT_MAX_TOKENS = 64
+DEFAULT_DRAFT_MAX_TOKENS = 16
+DEFAULT_DRAFT_P_MIN = 0.25
 
 MAX_IDLE_TTL_MINUTES = 10080  # 7 days
 DEFAULT_IDLE_TTL_SECONDS = 300.0
@@ -127,7 +136,11 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
     def scan_for_secrets(obj: Any, prefix: str = "") -> str | None:
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if prefix != "model_load_configs.":
+                is_allowed_load_cfg_key = (
+                    prefix.startswith("model_load_configs.")
+                    and str(k) in ALLOWED_MODEL_LOAD_CONFIG_KEYS
+                )
+                if prefix != "model_load_configs." and not is_allowed_load_cfg_key:
                     k_lower = str(k).lower()
                     for forbidden in FORBIDDEN_SECRET_SUBSTRINGS:
                         if forbidden in k_lower:
@@ -308,6 +321,45 @@ def validate_model_load_config_entry(entry: dict[str, Any]) -> tuple[bool, str]:
                 False,
                 f"'idle_ttl_minutes' must be an integer between 0 and {MAX_IDLE_TTL_MINUTES}",
             )
+    if "draft_model" in entry and entry["draft_model"] is not None:
+        v = entry["draft_model"]
+        if not isinstance(v, str):
+            return False, "'draft_model' must be a string"
+        clean_draft = v.strip()
+        if (
+            not clean_draft
+            or len(clean_draft) > 200
+            or ".." in clean_draft
+            or "/" in clean_draft
+            or "\\" in clean_draft
+            or any(ord(ch) < 32 for ch in clean_draft)
+        ):
+            return (
+                False,
+                "'draft_model' must be a valid local model name without path traversal",
+            )
+    if "draft_max_tokens" in entry and entry["draft_max_tokens"] is not None:
+        v = entry["draft_max_tokens"]
+        if (
+            isinstance(v, bool)
+            or not isinstance(v, int)
+            or v < MIN_DRAFT_MAX_TOKENS
+            or v > MAX_DRAFT_MAX_TOKENS
+        ):
+            return (
+                False,
+                f"'draft_max_tokens' must be an integer between {MIN_DRAFT_MAX_TOKENS} and {MAX_DRAFT_MAX_TOKENS}",
+            )
+    if "draft_p_min" in entry and entry["draft_p_min"] is not None:
+        v = entry["draft_p_min"]
+        if (
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(float(v))
+            or float(v) < 0.0
+            or float(v) > 1.0
+        ):
+            return False, "'draft_p_min' must be a number between 0.0 and 1.0"
     return True, "Valid"
 
 

@@ -4686,6 +4686,7 @@
             </div>
             <div class="model-load-fit-track" role="progressbar" id="load-settings-fit-progress" aria-label="Estimated VRAM utilization" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
               <div id="load-settings-fit-fill" class="model-load-fit-fill fit-ok" style="width: 0%;"></div>
+              <div id="load-settings-fit-fill-draft" class="model-load-fit-fill-draft fit-ok" style="width: 0%;"></div>
             </div>
             <div id="load-settings-fit-subtext" class="model-load-fit-subtext font-mono-target">KV Cache: -- · RAM: --</div>
             <div id="load-settings-preview-error-row" class="model-load-preview-error-row hidden">
@@ -4739,6 +4740,37 @@
                 </select>
               </div>
             </div>
+          </div>
+
+          <!-- Speculative Decoding -->
+          <div class="model-load-section-divider model-load-speculative-section" id="load-settings-speculative-section">
+            <div class="model-load-field-copy">
+              <div class="model-load-label">Speculative Decoding</div>
+              <span class="model-load-hint">Accelerate generation with a vocabulary-compatible draft model</span>
+            </div>
+            <div class="model-load-sub-field">
+              <label for="load-settings-draft-model" class="model-load-sub-label">Draft Model</label>
+              <select id="load-settings-draft-model" class="model-load-select font-mono-target">
+                <option value="">None (Off)</option>
+              </select>
+              <div id="load-settings-draft-status" class="model-load-draft-status font-mono-target hidden">
+                <span class="model-load-draft-dot" aria-hidden="true"></span>
+                <span id="load-settings-draft-status-text">Tokenizer verified</span>
+              </div>
+            </div>
+            <details id="load-settings-draft-advanced" class="model-load-draft-advanced hidden">
+              <summary class="model-load-draft-advanced-summary font-mono-target">Advanced draft tuning</summary>
+              <div class="model-load-kv-grid model-load-draft-advanced-grid">
+                <div class="model-load-sub-field">
+                  <label for="load-settings-draft-max-tokens" class="model-load-sub-label">Max draft tokens</label>
+                  <input type="number" id="load-settings-draft-max-tokens" class="model-load-number model-load-draft-input font-mono-target" min="1" max="64" step="1" value="16" />
+                </div>
+                <div class="model-load-sub-field">
+                  <label for="load-settings-draft-p-min" class="model-load-sub-label">Min probability</label>
+                  <input type="number" id="load-settings-draft-p-min" class="model-load-number model-load-draft-input font-mono-target" min="0" max="1" step="0.05" value="0.25" />
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- Toggle Switches: Flash Attention & Offload KV Cache -->
