@@ -167,7 +167,10 @@ class ModelCouncilRunner:
 
         if generator_fn is None:
             try:
-                from pai import call_model_generate
+                if __package__:
+                    from .pai import call_model_generate
+                else:
+                    from pai import call_model_generate  # type: ignore[no-redef]
             except ImportError:
                 from research.pai import call_model_generate
 

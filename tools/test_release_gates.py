@@ -998,7 +998,7 @@ class TestWorkflowContracts(unittest.TestCase):
         )
         self.assertIn("python desktop/scripts/validate_tauri_config.py", verify_section)
         self.assertIn(
-            'python -m unittest discover -s desktop/scripts -p "test_*.py" -v',
+            "python tools/ci_gate_runner.py desktop-scripts",
             verify_section,
         )
         self.assertIn("VALID_CHANNELS = {'stable', 'beta'}", release_section)

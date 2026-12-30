@@ -292,7 +292,10 @@ def get_resident_model_name() -> str:
     if env_override:
         return env_override
     try:
-        from router import ModelRouter
+        if __package__:
+            from .router import ModelRouter
+        else:
+            from router import ModelRouter  # type: ignore[no-redef]
 
         router = ModelRouter(load_system_profile=True)
         resident = router.get_live_resident_model()
@@ -306,7 +309,10 @@ def get_resident_model_name() -> str:
 def get_available_models() -> list[str]:
     """Returns list of installed local model names from Ollama, or fallback catalog."""
     try:
-        from pai import probe_ollama_server
+        if __package__:
+            from .pai import probe_ollama_server
+        else:
+            from pai import probe_ollama_server  # type: ignore[no-redef]
 
         info = probe_ollama_server()
         if info.get("reachable") and info.get("models"):
@@ -314,7 +320,10 @@ def get_available_models() -> list[str]:
     except Exception:
         pass
     try:
-        from router import ModelRouter
+        if __package__:
+            from .router import ModelRouter
+        else:
+            from router import ModelRouter  # type: ignore[no-redef]
 
         router = ModelRouter(load_system_profile=True)
         return list(router.candidates.keys())
@@ -923,7 +932,10 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
     if sys.platform != "win32":
         return []
     try:
-        from subprocess_win32 import no_window_kwargs
+        if __package__:
+            from .subprocess_win32 import no_window_kwargs
+        else:
+            from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
     except ImportError:
         from research.subprocess_win32 import no_window_kwargs
     try:
@@ -1501,7 +1513,10 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
                     tf.write(content)
                     tmp_path = Path(tf.name)
                 try:
-                    from subprocess_win32 import no_window_kwargs as _nw_kw
+                    if __package__:
+                        from .subprocess_win32 import no_window_kwargs as _nw_kw
+                    else:
+                        from subprocess_win32 import no_window_kwargs as _nw_kw  # type: ignore[no-redef]
                 except ImportError:
                     from research.subprocess_win32 import no_window_kwargs as _nw_kw
                 proc = subprocess.run(
@@ -4905,7 +4920,10 @@ def execute_subcommand(argv: list[str]) -> int:
         pai_main = sys.modules["pai"].main
     else:
         try:
-            from pai import main as pai_main
+            if __package__:
+                from .pai import main as pai_main
+            else:
+                from pai import main as pai_main  # type: ignore[no-redef]
         except ImportError:
             from research.pai import main as pai_main
     try:
@@ -4935,7 +4953,10 @@ def run_interactive_shell(
 
     # Finding ET: Call enforce_sandbox_boundary() once at shell start (same exit code 5 on failure).
     # "Sandbox execution boundary verified fail-closed." is printed ONLY after it returns.
-    from pai import enforce_sandbox_boundary
+    if __package__:
+        from .pai import enforce_sandbox_boundary
+    else:
+        from pai import enforce_sandbox_boundary  # type: ignore[no-redef]
 
     enforce_sandbox_boundary()
 
@@ -5569,7 +5590,10 @@ def run_interactive_shell(
             elif action in ("ps", "github"):
                 if action == "ps":
                     try:
-                        import terminal_executor
+                        if __package__:
+                            from . import terminal_executor
+                        else:
+                            import terminal_executor  # type: ignore[no-redef]
                     except ImportError:
                         from research import terminal_executor
                     tres = terminal_executor.run_terminal_task(
@@ -5580,7 +5604,10 @@ def run_interactive_shell(
                     add_to_session_history(line, report)
                 else:
                     try:
-                        import github_tools
+                        if __package__:
+                            from . import github_tools
+                        else:
+                            import github_tools  # type: ignore[no-redef]
                     except ImportError:
                         from research import github_tools
                     gi = github_tools.detect_github_intent(argv[0]) or {
@@ -5613,7 +5640,10 @@ def run_interactive_shell(
                 import subprocess
 
                 try:
-                    from subprocess_win32 import no_window_kwargs
+                    if __package__:
+                        from .subprocess_win32 import no_window_kwargs
+                    else:
+                        from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
                 except ImportError:
                     from research.subprocess_win32 import no_window_kwargs
 
@@ -5651,7 +5681,10 @@ def run_interactive_shell(
                 continue
             elif action == "wifi":
                 try:
-                    import pc_diagnostics
+                    if __package__:
+                        from . import pc_diagnostics
+                    else:
+                        import pc_diagnostics  # type: ignore[no-redef]
                 except ImportError:
                     from research import pc_diagnostics
                 ifaces = pc_diagnostics.get_connected_wifi_interfaces()
@@ -5679,7 +5712,10 @@ def run_interactive_shell(
                 continue
             elif action == "diag":
                 try:
-                    import pc_diagnostics
+                    if __package__:
+                        from . import pc_diagnostics
+                    else:
+                        import pc_diagnostics  # type: ignore[no-redef]
                 except ImportError:
                     from research import pc_diagnostics
                 dkind = argv[0] if argv else "disk"
