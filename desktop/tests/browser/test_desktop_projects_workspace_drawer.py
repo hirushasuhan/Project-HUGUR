@@ -67,6 +67,7 @@ class _ProjectsDrawerMockState:
                     "cli.py": "print('local-agent-cli')\n",
                 },
             }
+            self.files_error_response = None
 
 
 class _MockProjectsDrawerHandler(SimpleHTTPRequestHandler):
@@ -139,6 +140,8 @@ class _MockProjectsDrawerHandler(SimpleHTTPRequestHandler):
             if path == "/api/projects/files":
                 proj = (qs.get("path") or [""])[0]
                 with st.lock:
+                    if st.files_error_response is not None:
+                        return self._send_json(dict(st.files_error_response))
                     fmap = st.files_by_project.get(proj, {})
                     files = [{"relative_path": k, "name": k} for k in fmap.keys()]
                 return self._send_json({"success": True, "files": files})
@@ -495,6 +498,15 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
             "Workspaces (0)",
             self.page.locator("#btn-toggle-projects-workspaces-drawer").text_content(),
         )
+        # Passive empty-workspace auto-open must not inert #view-projects > .projects-layout
+        # so background keyboard/file-tree controls remain reachable until explicitly opened as modal.
+        auto_open_layout_inert = self.page.evaluate(
+            """() => {
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                return Boolean(layout && (layout.hasAttribute('inert') || layout.inert));
+            }"""
+        )
+        self.assertFalse(auto_open_layout_inert)
 
     def test_04_files_toggle_collapses_and_restores_file_tree(self):
         self._open_projects_view()
@@ -664,6 +676,433 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
         self.page.wait_for_function(
             "() => document.activeElement && document.activeElement.id === 'proj-path-input'"
         )
+
+    def test_07_viewport_flex_lock_and_pinned_drawer_header_at_1280x800_and_1024x768(
+        self,
+    ):
+        self._open_projects_view()
+
+        for width, height in ((1280, 800), (1024, 768)):
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.page.wait_for_timeout(50)
+
+            # 1. #view-projects has zero outer vertical overflow
+            view_metrics = self.page.evaluate(
+                """() => {
+                    const view = document.getElementById('view-projects');
+                    const cs = window.getComputedStyle(view);
+                    return {
+                        scrollHeight: view.scrollHeight,
+                        clientHeight: view.clientHeight,
+                        overflowY: cs.overflowY,
+                        display: cs.display,
+                        flexDirection: cs.flexDirection,
+                    };
+                }"""
+            )
+            self.assertEqual(view_metrics["display"], "flex")
+            self.assertEqual(view_metrics["flexDirection"], "column")
+            self.assertEqual(view_metrics["overflowY"], "hidden")
+            self.assertLessEqual(
+                view_metrics["scrollHeight"],
+                view_metrics["clientHeight"],
+                f"#view-projects overflowed at {width}x{height}: scrollHeight={view_metrics['scrollHeight']} > clientHeight={view_metrics['clientHeight']}",
+            )
+
+            # 2. Open drawer and verify header pinned below telemetry bar, Saved Workspaces on top,
+            #    initial focus on close button, and zero drawer-body scroll jump.
+            self.page.click("#btn-toggle-projects-workspaces-drawer")
+            self.page.wait_for_selector("#projects-workspaces-drawer:not(.collapsed)")
+
+            drawer_metrics = self.page.evaluate(
+                """() => {
+                    const viewRect = document.getElementById('view-projects').getBoundingClientRect();
+                    const telemetry = document.getElementById('runtime-telemetry-bar');
+                    const telemetryBottom = telemetry ? telemetry.getBoundingClientRect().bottom : 0;
+                    const drawer = document.getElementById('projects-workspaces-drawer');
+                    const drawerRect = drawer.getBoundingClientRect();
+                    const headerRect = drawer.querySelector('.projects-workspaces-drawer-header').getBoundingClientRect();
+                    const closeRect = document.getElementById('btn-close-projects-workspaces-drawer').getBoundingClientRect();
+                    const body = drawer.querySelector('.projects-workspaces-drawer-body');
+                    const bodyRect = body.getBoundingClientRect();
+                    const savedCardRect = document.getElementById('projects-saved-workspaces-card').getBoundingClientRect();
+                    const newCardRect = document.getElementById('projects-new-workspace-card').getBoundingClientRect();
+                    const firstCard = drawer.querySelector('#projects-list-container .project-card');
+                    const firstCardRect = firstCard ? firstCard.getBoundingClientRect() : null;
+                    return {
+                        telemetryBottom,
+                        viewTop: viewRect.top,
+                        viewBottom: viewRect.bottom,
+                        drawerTop: drawerRect.top,
+                        drawerBottom: drawerRect.bottom,
+                        headerTop: headerRect.top,
+                        headerBottom: headerRect.bottom,
+                        closeTop: closeRect.top,
+                        closeBottom: closeRect.bottom,
+                        bodyScrollTop: body.scrollTop,
+                        bodyBottom: bodyRect.bottom,
+                        savedBottom: savedCardRect.bottom,
+                        newTop: newCardRect.top,
+                        firstCardBottom: firstCardRect ? firstCardRect.bottom : 0,
+                        activeElementId: document.activeElement ? document.activeElement.id : '',
+                        innerHeight: window.innerHeight,
+                    };
+                }"""
+            )
+            self.assertGreaterEqual(
+                drawer_metrics["headerTop"],
+                drawer_metrics["telemetryBottom"] - 1,
+                f"Drawer header clipped behind telemetry bar at {width}x{height}",
+            )
+            self.assertGreaterEqual(
+                drawer_metrics["closeTop"],
+                drawer_metrics["telemetryBottom"] - 1,
+            )
+            self.assertLessEqual(
+                drawer_metrics["closeBottom"], drawer_metrics["innerHeight"]
+            )
+            self.assertAlmostEqual(
+                drawer_metrics["drawerBottom"],
+                drawer_metrics["viewBottom"],
+                delta=2,
+                msg=f"Uncovered bottom strip below drawer at {width}x{height}",
+            )
+            self.assertLessEqual(
+                drawer_metrics["savedBottom"],
+                drawer_metrics["newTop"] + 1,
+                "Saved Workspaces card must render above New Project Workspace card",
+            )
+            self.assertLessEqual(
+                drawer_metrics["firstCardBottom"],
+                drawer_metrics["bodyBottom"],
+                "First saved workspace card must be visible without scrolling",
+            )
+            self.assertEqual(
+                drawer_metrics["activeElementId"],
+                "btn-close-projects-workspaces-drawer",
+            )
+            self.assertEqual(drawer_metrics["bodyScrollTop"], 0)
+
+            if os.environ.get("HUGUR_CAPTURE_PROJECTS_DRAWER_SCREENSHOTS") == "1":
+                self.page.screenshot(
+                    path=f"/tmp/code_studio_{width}x{height}_drawer_open.png"
+                )
+
+            self.page.click("#btn-close-projects-workspaces-drawer")
+            self.page.wait_for_selector(
+                "#projects-workspaces-drawer.collapsed", state="attached"
+            )
+
+    def test_08_long_file_paths_truncate_with_ellipsis_and_dirty_dot_preserved(self):
+        long_path = "desktop/ui/modules/security/very_deeply_nested_component_trust_drawer_handler.js"
+        with self.mock_state.lock:
+            self.mock_state.files_by_project["/workspaces/Project-HUGUR"][long_path] = (
+                "export const ok = true;\n"
+            )
+
+        self.page.set_viewport_size({"width": 1280, "height": 800})
+        self._open_projects_view(expect_file=long_path)
+
+        # Open the long-path file and mark it dirty so the dirty indicator dot renders.
+        self.page.click(f"#file-tree-container .file-item[data-rel-path='{long_path}']")
+        self.page.wait_for_function(
+            "() => !document.getElementById('code-editor-textarea').readOnly"
+        )
+        self.page.fill("#code-editor-textarea", "export const ok = false;\n")
+        self.page.wait_for_selector(
+            f"#file-tree-container .file-item[data-rel-path='{long_path}'].is-dirty .file-item-dirty-dot"
+        )
+
+        trunc = self.page.evaluate(
+            """(relPath) => {
+                const item = document.querySelector(`#file-tree-container .file-item[data-rel-path='${relPath}']`);
+                const label = item.querySelector('.font-mono-target');
+                const icon = item.querySelector('svg');
+                const dot = item.querySelector('.file-item-dirty-dot');
+                const labelCs = window.getComputedStyle(label);
+                const itemRect = item.getBoundingClientRect();
+                const iconRect = icon.getBoundingClientRect();
+                const dotRect = dot.getBoundingClientRect();
+                return {
+                    title: item.title,
+                    textOverflow: labelCs.textOverflow,
+                    overflowX: labelCs.overflowX,
+                    whiteSpace: labelCs.whiteSpace,
+                    minWidth: labelCs.minWidth,
+                    labelScrollWidth: label.scrollWidth,
+                    labelClientWidth: label.clientWidth,
+                    itemLeft: itemRect.left,
+                    itemRight: itemRect.right,
+                    iconLeft: iconRect.left,
+                    iconWidth: iconRect.width,
+                    dotRight: dotRect.right,
+                    dotWidth: dotRect.width,
+                };
+            }""",
+            long_path,
+        )
+        self.assertEqual(trunc["title"], long_path)
+        self.assertEqual(trunc["textOverflow"], "ellipsis")
+        self.assertEqual(trunc["overflowX"], "hidden")
+        self.assertEqual(trunc["whiteSpace"], "nowrap")
+        self.assertEqual(trunc["minWidth"], "0px")
+        self.assertGreater(
+            trunc["labelScrollWidth"],
+            trunc["labelClientWidth"],
+            "Expected long path label to overflow and trigger ellipsis truncation",
+        )
+        self.assertGreaterEqual(trunc["iconWidth"], 12)
+        self.assertGreaterEqual(trunc["iconLeft"], trunc["itemLeft"] - 1)
+        self.assertGreaterEqual(trunc["dotWidth"], 5)
+        self.assertLessEqual(
+            trunc["dotRight"],
+            trunc["itemRight"] + 1,
+            "Dirty indicator dot was clipped outside .file-item",
+        )
+
+    def test_09_file_tree_error_fallback_retry_and_xss_negative_control(self):
+        # 1. Missing error string -> fallback plain-language message + working Retry button
+        with self.mock_state.lock:
+            self.mock_state.files_error_response = {"success": False}
+
+        self._open_projects_view(expect_file=None)
+        self.page.wait_for_selector(
+            "#file-tree-container .file-tree-error[role='alert']"
+        )
+
+        error_text = (
+            self.page.locator("#file-tree-container .file-tree-error .error-text")
+            .text_content()
+            .strip()
+        )
+        self.assertTrue(len(error_text) > 10)
+        self.assertIn("Could not load project files", error_text)
+        retry_btn = self.page.locator(
+            "#file-tree-container [data-action='retry-load-files']"
+        )
+        self.assertTrue(retry_btn.is_visible())
+
+        if os.environ.get("HUGUR_CAPTURE_PROJECTS_DRAWER_SCREENSHOTS") == "1":
+            self.page.screenshot(path="/tmp/code_studio_1024x768_file_tree_error.png")
+
+        # 2. Clicking Retry after backend recovers loads the project file tree
+        with self.mock_state.lock:
+            self.mock_state.files_error_response = None
+        retry_btn.click()
+        self.page.wait_for_selector(
+            "#file-tree-container .file-item[data-rel-path='desktop/ui/app.js']"
+        )
+
+        # 3. Negative control: XSS payload in error string is HTML-escaped, never executed
+        xss_payload = "<img src=x onerror=window.__xssProbe=1>"
+        with self.mock_state.lock:
+            self.mock_state.files_error_response = {
+                "success": False,
+                "error": xss_payload,
+            }
+        self.page.click("#btn-refresh-files")
+        self.page.wait_for_selector(
+            "#file-tree-container .file-tree-error[role='alert']"
+        )
+        xss_check = self.page.evaluate(
+            """() => ({
+                probe: window.__xssProbe || false,
+                imgCount: document.querySelectorAll('#file-tree-container img').length,
+                text: document.querySelector('#file-tree-container .file-tree-error .error-text').textContent.trim(),
+            })"""
+        )
+        self.assertFalse(xss_check["probe"])
+        self.assertEqual(xss_check["imgCount"], 0)
+        self.assertEqual(xss_check["text"], xss_payload)
+
+    def test_10_modal_dialog_semantics_focus_trap_inert_background_and_modal_yield(
+        self,
+    ):
+        self._open_projects_view()
+
+        # 1. Verify dialog semantics and heading association on #projects-workspaces-drawer.
+        semantics = self.page.evaluate(
+            """() => {
+                const drawer = document.getElementById('projects-workspaces-drawer');
+                const heading = document.getElementById('projects-workspaces-drawer-title');
+                const header = document.querySelector('#view-projects > .panel-header');
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                return {
+                    role: drawer.getAttribute('role'),
+                    ariaModal: drawer.getAttribute('aria-modal'),
+                    ariaLabelledby: drawer.getAttribute('aria-labelledby'),
+                    ariaLabel: drawer.getAttribute('aria-label'),
+                    tabindex: drawer.getAttribute('tabindex'),
+                    headingText: heading ? heading.textContent.trim() : '',
+                    headerInertBefore: header.hasAttribute('inert'),
+                    headerAriaHiddenBefore: header.getAttribute('aria-hidden'),
+                    layoutInertBefore: layout.hasAttribute('inert'),
+                    layoutAriaHiddenBefore: layout.getAttribute('aria-hidden'),
+                };
+            }"""
+        )
+        self.assertEqual(semantics["role"], "dialog")
+        self.assertEqual(semantics["ariaModal"], "true")
+        self.assertEqual(
+            semantics["ariaLabelledby"], "projects-workspaces-drawer-title"
+        )
+        self.assertIsNone(semantics["ariaLabel"])
+        self.assertEqual(semantics["tabindex"], "-1")
+        self.assertEqual(semantics["headingText"], "Project Workspaces")
+        self.assertFalse(semantics["headerInertBefore"])
+        self.assertIsNone(semantics["headerAriaHiddenBefore"])
+        self.assertFalse(semantics["layoutInertBefore"])
+        self.assertIsNone(semantics["layoutAriaHiddenBefore"])
+
+        # Collapse file tree first so we can verify its independent inert state survives drawer open/close.
+        self.page.click("#btn-toggle-file-tree")
+        self.assertTrue(
+            self.page.evaluate(
+                "() => document.getElementById('file-tree-container').hasAttribute('inert')"
+            )
+        )
+
+        # 2. Open drawer -> obscured #view-projects siblings become inert + aria-hidden, sidebar stays interactive.
+        self.page.click("#btn-toggle-projects-workspaces-drawer")
+        self.page.wait_for_selector("#projects-workspaces-drawer:not(.collapsed)")
+
+        open_inert_state = self.page.evaluate(
+            """() => {
+                const header = document.querySelector('#view-projects > .panel-header');
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                const engineBtn = document.getElementById('engine-ready-btn');
+                return {
+                    headerInert: header.hasAttribute('inert') && Boolean(header.inert),
+                    headerAriaHidden: header.getAttribute('aria-hidden'),
+                    layoutInert: layout.hasAttribute('inert') && Boolean(layout.inert),
+                    layoutAriaHidden: layout.getAttribute('aria-hidden'),
+                    sidebarInert: Boolean(engineBtn && engineBtn.closest('[inert]')),
+                };
+            }"""
+        )
+        self.assertTrue(open_inert_state["headerInert"])
+        self.assertEqual(open_inert_state["headerAriaHidden"], "true")
+        self.assertTrue(open_inert_state["layoutInert"])
+        self.assertEqual(open_inert_state["layoutAriaHidden"], "true")
+        self.assertFalse(open_inert_state["sidebarInert"])
+
+        # Sidebar remains clickable while drawer is open.
+        self.page.click("#engine-ready-btn")
+        self.assertFalse(
+            self.page.locator("#engine-health-popover").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
+        )
+        self.page.click("#engine-ready-btn")
+        self.assertTrue(
+            self.page.locator("#engine-health-popover").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
+        )
+
+        # 3. Shift+Tab from first focusable wraps to last focusable inside drawer (never escapes to #code-editor-textarea).
+        self.page.focus("#btn-close-projects-workspaces-drawer")
+        self.page.keyboard.press("Shift+Tab")
+        after_shift_tab = self.page.evaluate(
+            """() => {
+                const drawer = document.getElementById('projects-workspaces-drawer');
+                const active = document.activeElement;
+                const focusables = Array.from(drawer.querySelectorAll(
+                    'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )).filter(el => !el.closest('.hidden, [hidden], [inert]') && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
+                return {
+                    inDrawer: drawer.contains(active),
+                    activeId: active ? active.id : '',
+                    isLast: focusables.length > 0 && active === focusables[focusables.length - 1],
+                };
+            }"""
+        )
+        self.assertTrue(after_shift_tab["inDrawer"])
+        self.assertNotEqual(after_shift_tab["activeId"], "code-editor-textarea")
+        self.assertTrue(after_shift_tab["isLast"])
+
+        # 4. Tab from last focusable wraps back to #btn-close-projects-workspaces-drawer.
+        self.page.keyboard.press("Tab")
+        after_wrap_tab = self.page.evaluate(
+            """() => {
+                const drawer = document.getElementById('projects-workspaces-drawer');
+                const active = document.activeElement;
+                return {
+                    inDrawer: drawer.contains(active),
+                    activeId: active ? active.id : '',
+                };
+            }"""
+        )
+        self.assertTrue(after_wrap_tab["inDrawer"])
+        self.assertEqual(
+            after_wrap_tab["activeId"], "btn-close-projects-workspaces-drawer"
+        )
+
+        # 5. Live focusable query adapts when saved workspaces are removed.
+        self.page.evaluate(
+            """() => {
+                const list = document.getElementById('projects-list-container');
+                if (list) list.innerHTML = '';
+                const submitBtn = document.querySelector('#create-project-form button[type="submit"]');
+                if (submitBtn) submitBtn.focus();
+            }"""
+        )
+        self.page.keyboard.press("Tab")
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id || ''"),
+            "btn-close-projects-workspaces-drawer",
+        )
+
+        # 6. Yield Tab and Escape to a higher-priority app-wide modal (#command-palette-modal).
+        self.page.evaluate(
+            """() => {
+                const modal = document.getElementById('command-palette-modal');
+                if (modal) modal.classList.remove('hidden');
+            }"""
+        )
+        self.page.wait_for_selector("#command-palette-modal:not(.hidden)")
+        self.page.keyboard.press("Tab")
+        in_palette_after_tab = self.page.evaluate(
+            """() => {
+                const modal = document.getElementById('command-palette-modal');
+                return Boolean(modal && modal.contains(document.activeElement));
+            }"""
+        )
+        self.assertTrue(in_palette_after_tab)
+
+        # Pressing Escape closes #command-palette-modal first, keeping #projects-workspaces-drawer open.
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector("#command-palette-modal.hidden", state="attached")
+        self.assertFalse(
+            self.page.locator("#projects-workspaces-drawer").evaluate(
+                "el => el.classList.contains('collapsed')"
+            )
+        )
+
+        # 7. Closing the drawer restores .panel-header and .projects-layout without clearing #file-tree-container's inert state.
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector(
+            "#projects-workspaces-drawer.collapsed", state="attached"
+        )
+        after_close_inert = self.page.evaluate(
+            """() => {
+                const header = document.querySelector('#view-projects > .panel-header');
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                const tree = document.getElementById('file-tree-container');
+                return {
+                    headerInert: header.hasAttribute('inert') || Boolean(header.inert),
+                    headerAriaHidden: header.getAttribute('aria-hidden'),
+                    layoutInert: layout.hasAttribute('inert') || Boolean(layout.inert),
+                    layoutAriaHidden: layout.getAttribute('aria-hidden'),
+                    treeStillInert: tree.hasAttribute('inert') && Boolean(tree.inert),
+                };
+            }"""
+        )
+        self.assertFalse(after_close_inert["headerInert"])
+        self.assertIsNone(after_close_inert["headerAriaHidden"])
+        self.assertFalse(after_close_inert["layoutInert"])
+        self.assertIsNone(after_close_inert["layoutAriaHidden"])
+        self.assertTrue(after_close_inert["treeStillInert"])
 
 
 if __name__ == "__main__":

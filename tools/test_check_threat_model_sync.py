@@ -454,6 +454,102 @@ class TestExemptions(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertIn("Dependabot lockfile/manifest bump", out)
 
+    def test_dependabot_python_manifests_pass_with_exempt_label(self) -> None:
+        python_manifests = [
+            "pyproject.toml",
+            "desktop/requirements-playwright.txt",
+            "research/requirements.txt",
+            "research/requirements-ci.txt",
+            "tools/requirements-mypy.txt",
+            "tools/requirements-ruff.txt",
+        ]
+        for manifest_path in python_manifests:
+            self.assertTrue(
+                ctms.is_dependabot_lockfile_path(manifest_path),
+                f"Expected Python manifest to be allowed: {manifest_path}",
+            )
+
+        exemption = ctms.parse_exemption(
+            pr_body="Bumps cryptography in /research.",
+            pr_labels=["dependencies", "python", "threat-model-exempt"],
+            pr_author="dependabot[bot]",
+            changed_files=python_manifests,
+        )
+        self.assertTrue(exemption.requested)
+        self.assertTrue(exemption.valid, exemption.error)
+        self.assertIn("Dependabot lockfile/manifest bump", exemption.reason)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "dependabot_python_event.json"
+            payload = {
+                "pull_request": {
+                    "body": "Bumps playwright in /desktop.",
+                    "labels": [
+                        {"name": "dependencies"},
+                        {"name": "python"},
+                        {"name": "threat-model-exempt"},
+                    ],
+                    "user": {"login": "dependabot[bot]"},
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            code, out, _ = _run_cli(
+                [
+                    "--changed-files",
+                    "desktop/src-tauri/Cargo.lock",
+                    *python_manifests,
+                    "--github-event-path",
+                    str(event_file),
+                ]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("Dependabot lockfile/manifest bump", out)
+
+    def test_negative_control_dependabot_arbitrary_txt_fails_closed(self) -> None:
+        arbitrary_txt_paths = [
+            "notes.txt",
+            "desktop/notes.txt",
+            "packaging/notes.txt",
+            "research/requirements-custom.txt",
+            "tools/requirements.txt.bak",
+        ]
+        for bad_path in arbitrary_txt_paths:
+            self.assertFalse(
+                ctms.is_dependabot_lockfile_path(bad_path),
+                f"Arbitrary text file must not be treated as a manifest: {bad_path}",
+            )
+
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "packaging/notes.txt",
+                "--pr-author",
+                "dependabot[bot]",
+                "--pr-labels",
+                "threat-model-exempt",
+                "--pr-body",
+                "Rebased body without reason line.",
+            ]
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("no non-empty reason", out)
+
+        code_mixed, out_mixed, _ = _run_cli(
+            [
+                "--changed-files",
+                "desktop/src-tauri/Cargo.lock",
+                "research/requirements-custom.txt",
+                "--pr-author",
+                "dependabot[bot]",
+                "--pr-labels",
+                "threat-model-exempt",
+                "--pr-body",
+                "Rebased body without reason line.",
+            ]
+        )
+        self.assertEqual(code_mixed, 1, out_mixed)
+        self.assertIn("no non-empty reason", out_mixed)
+
     def test_dependabot_core_cargo_lockfile_bump_passes_with_exempt_label(
         self,
     ) -> None:
