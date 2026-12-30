@@ -1330,6 +1330,15 @@ Residual: valid scripts inside `self.scratch_dir` continue to execute in place w
 - **Denial of service:** Expanding `desktop/scripts/validate_tauri_ipc.py` to scan all non-vendor `*.js` files under `desktop/ui/` while excluding `desktop/ui/assets/vendor/` and `desktop/ui/assets/openui/` catches broken Tauri IPC calls or event listeners across top-level and `assets/` scripts without false positives from minified vendor bundles.
 - **Elevation of privilege:** Base-ref isolation prevents an unprivileged PR from silently weakening `threat-model-sync` or `codeowners-parity` even on labeled PRs, reinforcing `trust-root-guard` and CODEOWNERS protection over `B8`.
 Residual: GitHub Actions still loads workflow YAML from the PR merge commit on `pull_request` events (mitigated by CODEOWNERS review and `trust-root-approved` ruleset controls), and `packaging-ci` reuses preinstalled `ISCC.exe` when present on the runner image. Verified by `tools/test_ci_gate_workflow.py` and `desktop/scripts/test_validate_tauri_config.py`.
+### T229 — Post-merge CODEOWNERS parity checker scope (B8)
+
+- **Spoofing:** Push runs use the committed checkout's checker; the PR path still loads checker code from the protected base commit.
+- **Tampering:** `codeowners-parity` checks proposed PR changes with base code and checks merged master state with head code. A direct administrator push remains a residual risk.
+- **Repudiation:** CI records the event, checkout SHA, and parity result; `tools/test_ci_gate_workflow.py` checks both event paths.
+- **Information disclosure:** The checker reads repository metadata and exposes no new credentials or external endpoint.
+- **Denial of service:** A newly added protected gate no longer causes a false `18/20` parity failure on the master push after merge.
+- **Elevation of privilege:** PR authors cannot select the checker evaluated on pull requests; protected branch rules remain the control for direct pushes.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
