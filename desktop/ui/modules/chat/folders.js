@@ -311,7 +311,7 @@ export async function moveFolderToParent(folderId, targetParentId, options = {})
       document.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
       document.getElementById("btn-new-folder");
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch (_) {}
+      try { target.focus(); } catch {}
     }
   };
   const check = canMoveFolderToParent(folderId, targetParentId);
@@ -962,7 +962,7 @@ export function closeFolderSettingsDrawer(options = {}) {
       target = document.getElementById("btn-new-folder") || document.getElementById("btn-new-chat");
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch (_) {}
+      try { target.focus(); } catch {}
     }
   }
 }
@@ -1104,7 +1104,7 @@ export function readDragPayloadFromEvent(e) {
         return parsed;
       }
     }
-  } catch (_) {}
+  } catch {}
   return null;
 }
 
@@ -1505,7 +1505,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("application/x-hugur-tree-item", JSON.stringify(payload));
       e.dataTransfer.setData("text/plain", JSON.stringify(payload));
-    } catch (_) {}
+    } catch {}
   });
   item.addEventListener("dragend", () => {
     activeDragPayload = null;
@@ -1765,7 +1765,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
         chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .chat-folder-select-btn`) ||
         document.getElementById("btn-new-folder");
       if (target && typeof target.focus === "function") {
-        try { target.focus(); } catch (_) {}
+        try { target.focus(); } catch {}
       }
     };
     const commit = (restoreFocus = false) => {
@@ -1817,7 +1817,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("application/x-hugur-tree-item", JSON.stringify(payload));
       e.dataTransfer.setData("text/plain", JSON.stringify(payload));
-    } catch (_) {}
+    } catch {}
   });
   row.addEventListener("dragend", () => {
     activeDragPayload = null;
@@ -2509,7 +2509,7 @@ export function getAudioSettings() {
     const ttsSpeed = _normalizeReadAloudSpeed(parsed.ttsSpeed);
     const autoRead = Boolean(parsed.autoRead);
     return { sttModel, ttsVoice, ttsSpeed, autoRead };
-  } catch (_) {
+  } catch {
     return { ...DEFAULT_AUDIO_SETTINGS };
   }
 }
@@ -2518,7 +2518,7 @@ export function saveAudioSettings(nextPartial) {
   const merged = { ...getAudioSettings(), ...(nextPartial || {}) };
   try {
     localStorage.setItem(AUDIO_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
-  } catch (_) {}
+  } catch {}
   syncAudioSettingsControls(merged);
   return merged;
 }
@@ -2577,7 +2577,7 @@ export function clearPendingDictationRecovery() {
   urls.forEach((url) => {
     try {
       URL.revokeObjectURL(url);
-    } catch (_) {}
+    } catch {}
   });
   _pendingDictationRecovery = null;
 }
@@ -2611,7 +2611,7 @@ export function openAudioSettings() {
   if (focusTarget) {
     try {
       focusTarget.focus({ preventScroll: true });
-    } catch (_) {
+    } catch {
       focusTarget.focus();
     }
   }
@@ -2644,7 +2644,7 @@ export function downloadPendingDictationAudio() {
   setTimeout(() => {
     try {
       URL.revokeObjectURL(url);
-    } catch (_) {}
+    } catch {}
     if (recovery.objectUrls) {
       recovery.objectUrls = recovery.objectUrls.filter((item) => item !== url);
     }
@@ -2848,16 +2848,16 @@ export function stopActiveReadAloud(options = {}) {
   _activeReadAloud = null;
   try {
     if (cur.abortController) cur.abortController.abort();
-  } catch (_) {}
+  } catch {}
   try {
     if (cur.audio) {
       cur.audio.pause();
       cur.audio.src = "";
     }
-  } catch (_) {}
+  } catch {}
   try {
     if (cur.objectUrl) URL.revokeObjectURL(cur.objectUrl);
-  } catch (_) {}
+  } catch {}
   _setReadAloudButtonIdle(cur.btnEl, cur.speedSelectEl);
 
   const reason = options && typeof options === "object" ? options.reason : undefined;
@@ -2922,7 +2922,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
       try {
         const errData = await res.json();
         errMsg = errData.error || errMsg;
-      } catch (_) {}
+      } catch {}
       stopActiveReadAloud({ reason: "error" });
       showComposerAudioNotice(errMsg, "warn", {
         actions: [
@@ -3053,12 +3053,12 @@ export function _cleanupDictationResources(state) {
     if (state.stream) {
       state.stream.getTracks().forEach((track) => track.stop());
     }
-  } catch (_) {}
+  } catch {}
   try {
     if (state.audioCtx && state.audioCtx.state !== "closed") {
       state.audioCtx.close();
     }
-  } catch (_) {}
+  } catch {}
 }
 
 export function cancelLocalDictation() {
@@ -3071,7 +3071,7 @@ export function cancelLocalDictation() {
       if (state.recorder && state.recorder.state !== "inactive") {
         state.recorder.stop();
       }
-    } catch (_) {}
+    } catch {}
     _cleanupDictationResources(state);
   }
   _resetDictationUi();
@@ -3440,7 +3440,7 @@ export async function startLocalDictation() {
       };
       state.rafId = requestAnimationFrame(updateMeter);
     }
-  } catch (_) {
+  } catch {
     // Web Audio meter is optional; recording continues cleanly without it
   }
 
@@ -3588,7 +3588,7 @@ export async function loadAudioRuntimeStatus() {
 
     _renderAudioRuntimeStatus(statusEl, data);
     return data;
-  } catch (_) {
+  } catch {
     _renderAudioRuntimeStatus(statusEl, null);
     return null;
   }
@@ -3759,7 +3759,7 @@ export function setupChat() {
         const friendlyName = `pasted-screenshot-${stamp}${suffix}.${ext || "png"}`;
         try {
           finalFile = new File([rawFile], friendlyName, { type: rawFile.type || "image/png" });
-        } catch (_) {
+        } catch {
           // Fallback if File constructor is unavailable in older WebViews
           finalFile = rawFile;
         }

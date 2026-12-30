@@ -245,7 +245,7 @@ async function applyPreloadRecoveryAction(modelName, action, triggerBtn = null) 
         }
       });
     }
-  } catch (_) {
+  } catch {
     // Fall back to posting the selected recovery override alone if reading current overrides fails.
   }
   Object.assign(mergedConfig, overridePatch);
@@ -793,7 +793,7 @@ export function applyMemoryStatusPayload(data) {
   if (typeof window.__hugurOnMemoryStatus === "function") {
     try {
       window.__hugurOnMemoryStatus(data);
-    } catch (_) {}
+    } catch {}
   }
   const footerStatus = document.querySelector("#cmd-hw-footer .cmd-hw-footer-status span:last-child");
   if (footerStatus && typeof formatLiveMemorySummary === "function") {
@@ -874,7 +874,7 @@ export async function refreshModelFitMatrix(profileOverride = null) {
           prof = dJson.profile;
           _activeHwProfile = prof;
         }
-      } catch (_) {}
+      } catch {}
       _hwProfileInitialized = true;
       syncHardwareProfileSelects(prof);
     }
@@ -887,7 +887,7 @@ export async function refreshModelFitMatrix(profileOverride = null) {
     }
     applyFitMatrixRows(data.matrix || []);
     return data;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -910,7 +910,7 @@ export async function refreshMemoryOptimizerPill(includeApps = false) {
       renderUnifiedMemoryUnavailable();
     }
     return applied;
-  } catch (_) {
+  } catch {
     if (!_latestMemoryStatus) {
       renderUnifiedMemoryUnavailable();
     }
@@ -1123,7 +1123,7 @@ export async function ejectResidentModel({ model = "", engine = "ollama", ejectA
   }
 }
 
-export async function applyHardwareResourceProfile(nextProf, source = "popover") {
+export async function applyHardwareResourceProfile(nextProf) {
   if (!nextProf) return;
   try {
     const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
@@ -1372,7 +1372,7 @@ export function setupMemoryOptimizer() {
       onClose: () => {
         try {
           localStorage.setItem("hugur_vram_drawer_open", "0");
-        } catch (_) {}
+        } catch {}
       },
     });
   }
@@ -1421,7 +1421,7 @@ export function setupMemoryOptimizer() {
     ) {
       setVramInspectorDrawerOpen(true, { focus: false });
     }
-  } catch (_) {}
+  } catch {}
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", () => {
@@ -1429,7 +1429,7 @@ export function setupMemoryOptimizer() {
         disconnectRuntimeTelemetryStream({ paused: true });
       } else {
         if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
-          try { _runtimeSseController.abort(); } catch (_) {}
+          try { _runtimeSseController.abort(); } catch {}
         }
         if (typeof stopRuntimePollingFallback === "function") {
           stopRuntimePollingFallback();

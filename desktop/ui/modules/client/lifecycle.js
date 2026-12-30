@@ -165,7 +165,7 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
         }
       }
     }
-  } catch (_) {}
+  } catch {}
 }, 2000, { allowWhileHidden: true });
 const _supervisorPoller = createSingleFlightPoller(async () => {
   await loadSupervisorRuns({ fromPoller: true });
@@ -222,7 +222,7 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   let payload = null;
   try {
     payload = JSON.parse(rawData);
-  } catch (_) {
+  } catch {
     return;
   }
   if (!payload || typeof payload !== "object") return;
@@ -298,7 +298,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
   if (targetMode === "disconnected") {
     _sseConnectSeq += 1;
     if (_sseController) {
-      try { _sseController.abort(); } catch (_) {}
+      try { _sseController.abort(); } catch {}
       _sseController = null;
     }
     _sseConnected = false;
@@ -317,7 +317,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
 
   const seq = ++_sseConnectSeq;
   if (_sseController) {
-    try { _sseController.abort(); } catch (_) {}
+    try { _sseController.abort(); } catch {}
     _sseController = null;
   }
 
@@ -383,7 +383,7 @@ export function onAppWindowHidden(source = "unknown") {
     window.HugurPoller.notifyVisibilityChange(true);
   }
   for (const fn of _visibilityListeners) {
-    try { fn(true, source); } catch (_) {}
+    try { fn(true, source); } catch {}
   }
   stopForegroundFallbackPollers();
 
@@ -404,7 +404,7 @@ export function onAppWindowShown(source = "unknown") {
     window.HugurPoller.notifyVisibilityChange(false);
   }
   for (const fn of _visibilityListeners) {
-    try { fn(false, source); } catch (_) {}
+    try { fn(false, source); } catch {}
   }
   _sseBackoffMs = 1000;
   if (_officeRenderDirty && _lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
@@ -426,7 +426,7 @@ export function setupWindowLifecycleCoordinator() {
       const pShow = listenFn("hugur://window-shown", () => onAppWindowShown("tauri"));
       if (pShow && typeof pShow.catch === "function") pShow.catch(() => {});
     }
-  } catch (_) {}
+  } catch {}
 
   // Browser-mode / fallback visibilitychange coordination
   document.addEventListener("visibilitychange", () => {
@@ -497,7 +497,7 @@ export async function applyChatJobLifecycleEvent(payload) {
           finalizeCompletedChatJob(taskId, jobInfo, data.task.result || {});
         }
       }
-    } catch (_) {
+    } catch {
     } finally {
       jobInfo._finalizing = false;
     }
@@ -836,7 +836,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
       typeof localStorage !== "undefined" &&
       localStorage !== null &&
       localStorage.getItem("pai_toast_auto_dismiss") === "false";
-  } catch (_) {
+  } catch {
     autoDismissDisabled = false;
   }
 
@@ -1941,7 +1941,7 @@ export function saveChatDrafts() {
   chatDraftsDirty = false;
   try {
     localStorage.setItem(CHAT_DRAFTS_STORAGE_KEY, JSON.stringify(chatDrafts));
-  } catch (_) {
+  } catch {
     // Ignore localStorage quota or privacy mode errors gracefully
   }
 }
