@@ -98,9 +98,3 @@ exclude = [
     "^research/eval_sets/",
     "^research/tests/",
 ]
-
-# desktop/bridge/* modules share runtime symbols via desktop/bridge/__init__.py
-# namespace cross-binding (matching per-file `# ruff: noqa: F821`).
-[[tool.mypy.overrides]]
-module = ["desktop.bridge.*"]
-disable_error_code = ["name-defined"]
