@@ -71,7 +71,6 @@ def _rebuild_caches(agents: list[dict[str, Any]]) -> None:
 
 def load_agency_catalog(force_reload: bool = False) -> list[dict[str, Any]]:
     """Loads all compiled agency-agents role specs from agency_agents_catalog.json."""
-    global _CATALOG_CACHE
     if _CATALOG_CACHE is not None and not force_reload:
         return _CATALOG_CACHE
     cat_path = _find_catalog_path()

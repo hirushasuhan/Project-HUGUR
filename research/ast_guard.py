@@ -36,6 +36,42 @@ ALLOWED_IMPORTS = {
     "operator",
     "__future__",
 }
+CHAT_EXECUTION_IMPORTS = ALLOWED_IMPORTS | {
+    # Safe local data-science & plotting libraries (when installed)
+    "numpy",
+    "pandas",
+    "matplotlib",
+    "scipy",
+    "seaborn",
+    "PIL",
+    # Safe stdlib data/date/encoding/formatting utilities
+    "abc",
+    "array",
+    "base64",
+    "calendar",
+    "cmath",
+    "contextlib",
+    "csv",
+    "datetime",
+    "difflib",
+    "gzip",
+    "hashlib",
+    "hmac",
+    "io",
+    "numbers",
+    "pprint",
+    "random",
+    "struct",
+    "time",
+    "types",
+    "unicodedata",
+    "uuid",
+    "zlib",
+}
+PROFILE_ALLOWED_IMPORTS: dict[str, set[str]] = {
+    "strict": ALLOWED_IMPORTS,
+    "chat_execution": CHAT_EXECUTION_IMPORTS,
+}
 FORBIDDEN_CALLS = {
     "eval",
     "exec",
@@ -76,7 +112,12 @@ class GuardReport:
     warnings: list[Violation] = field(default_factory=list)
 
 
-def check_source(source: str) -> GuardReport:
+def check_source(source: str, *, profile: str = "strict") -> GuardReport:
+    if profile not in PROFILE_ALLOWED_IMPORTS:
+        raise ValueError(
+            f"Unknown ast_guard profile '{profile}'. Allowed: {sorted(PROFILE_ALLOWED_IMPORTS)}"
+        )
+    allowed_imports = PROFILE_ALLOWED_IMPORTS[profile]
     v: list[Violation] = []
     w: list[Violation] = []
     if len(source.encode("utf-8")) > MAX_SOURCE_BYTES:
@@ -98,14 +139,14 @@ def check_source(source: str) -> GuardReport:
         line = getattr(n, "lineno", 0)
         if isinstance(n, ast.Import):
             for a in n.names:
-                if a.name.split(".")[0] not in ALLOWED_IMPORTS:
+                if a.name.split(".")[0] not in allowed_imports:
                     v.append(
                         Violation(
                             "import", line, f"module '{a.name}' not in allow-list"
                         )
                     )
         elif isinstance(n, ast.ImportFrom):
-            if n.level or (n.module or "").split(".")[0] not in ALLOWED_IMPORTS:
+            if n.level or (n.module or "").split(".")[0] not in allowed_imports:
                 v.append(
                     Violation(
                         "import",
