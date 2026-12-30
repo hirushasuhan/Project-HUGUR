@@ -30,6 +30,19 @@
 /tools/windows_parity_run.py @hirushasuhan
 /pyproject.toml @hirushasuhan
 /.stylelintrc.json @hirushasuhan
+/eslint.config.mjs @hirushasuhan
+/.pre-commit-config.yaml @hirushasuhan
+/tools/mypy_baseline.json @hirushasuhan
+/tools/requirements-ruff.txt @hirushasuhan
+/tools/requirements-mypy.txt @hirushasuhan
+/research/requirements-ci.txt @hirushasuhan
+/desktop/requirements-playwright.txt @hirushasuhan
+/tools/stylelint/package.json @hirushasuhan
+/tools/stylelint/package-lock.json @hirushasuhan
+/tools/axe/package.json @hirushasuhan
+/tools/axe/package-lock.json @hirushasuhan
+/tools/eslint/package.json @hirushasuhan
+/tools/eslint/package-lock.json @hirushasuhan
 
 # --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
 /research/sandbox.py @hirushasuhan
@@ -49,6 +62,8 @@
 # --- Domain 2: Ed25519 Verification, Updater & Release Packaging ---
 /research/ed25519_ref.py @hirushasuhan
 /research/updater.py @hirushasuhan
+/research/atomic_io.py @hirushasuhan
+/research/hash_utils.py @hirushasuhan
 /research/sign_release.py @hirushasuhan
 /desktop/apply_pending_update.py @hirushasuhan
 /packaging/ @hirushasuhan
@@ -56,6 +71,9 @@
 /tools/release_manifest.py @hirushasuhan
 /tools/verify_release_archive.py @hirushasuhan
 /tools/sign_catalog.py @hirushasuhan
+/tools/finalize_signed_release.py @hirushasuhan
+/tools/sign_exact_manifest.py @hirushasuhan
+/tools/publish_release.py @hirushasuhan
 /tools/update_installed_desktop_pai.py @hirushasuhan
 /tools/create_desktop_shortcut.py @hirushasuhan
 
@@ -75,11 +93,14 @@
 
 # --- Domain 4: GGUF KV-Cache Memory Sizing & Local Sidecar Lifecycle ---
 /research/model_resource_manager.py @hirushasuhan
+/research/model_hub.py @hirushasuhan
 /research/memory_optimizer.py @hirushasuhan
 /research/memory_probe.py @hirushasuhan
 /research/model_family_spec.py @hirushasuhan
 /research/model_profiles.json @hirushasuhan
 /research/service_manager.py @hirushasuhan
+/research/pai_setup.py @hirushasuhan
+/research/linux_binary_resolver.py @hirushasuhan
 /research/local_sidecars.py @hirushasuhan
 /research/sidecar_installer.py @hirushasuhan
 /research/hardware_telemetry.py @hirushasuhan
@@ -87,16 +108,24 @@
 
 # --- Domain 5: Rust Policy Core, pai_core_ext & Cross-Language Conformance ---
 /core/ @hirushasuhan
+/research/__init__.py @hirushasuhan
 /research/pai_core_bridge.py @hirushasuhan
 /research/pai_core_ext.py @hirushasuhan
+/research/value_codec.py @hirushasuhan
 /research/conformance.py @hirushasuhan
 /research/conformance/ @hirushasuhan
 
 # --- Domain 6: Tauri Desktop Shell, Capabilities, Security-Critical UI & Bridge Package ---
+/desktop/__init__.py @hirushasuhan
 /desktop/bridge_server.py @hirushasuhan
 /desktop/bridge/ @hirushasuhan
 /desktop/workspace_guard.py @hirushasuhan
+/desktop/attachment_vault.py @hirushasuhan
+/desktop/linux_portal.py @hirushasuhan
+/desktop/platform_ops.py @hirushasuhan
+/desktop/asset_manifest.py @hirushasuhan
 /desktop/desktop_launcher.py @hirushasuhan
+/research/safe_xml.py @hirushasuhan
 /desktop/src-tauri/ @hirushasuhan
 /desktop/src-tauri/tauri.conf.json @hirushasuhan
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
@@ -137,6 +166,7 @@
 /research/mcp_client.py @hirushasuhan
 /research/mcp_hub.py @hirushasuhan
 /research/mcp_apps_host.py @hirushasuhan
+/research/mcp_stdio_server.py @hirushasuhan
 /research/windows_mcp_server.py @hirushasuhan
 /research/crash_reasoning_mcp.py @hirushasuhan
 /research/capabilities.py @hirushasuhan
@@ -165,6 +195,7 @@
 /research/credential_store.py @hirushasuhan
 /research/secure_buffer.py @hirushasuhan
 /research/local_knowledge.py @hirushasuhan
+/research/local_rag.py @hirushasuhan
 /research/thought_graph.py @hirushasuhan
 /research/office_control_plane.py @hirushasuhan
 /research/conversation_dag.py @hirushasuhan
