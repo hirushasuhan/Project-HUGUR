@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import tempfile
 import threading
 import unittest
@@ -157,22 +156,36 @@ class TestEccSkillsBridge(unittest.TestCase):
         self.assertFalse(payload["success"])
 
     def test_negative_control_symlink_state_file_fails_closed_500(self) -> None:
-        if os.name == "nt":
-            self.skipTest("Symlink creation requires elevated privileges on Windows")
         outside = Path(self._tmpdir.name) / "outside.json"
         outside.write_text("{}", encoding="utf-8")
         state_file = self._plugins_path.parent / "ecc_skills_state.json"
-        state_file.symlink_to(outside)
+        orig_is_symlink = Path.is_symlink
 
-        status, payload = self._request(
-            "POST",
-            "/api/skills/toggle",
-            {"skill": "ecc_skill_accessibility", "enabled": False},
-        )
-        self.assertEqual(status, 500)
-        self.assertFalse(payload["success"])
-        # In-memory state must remain untouched when persistence fails
-        self.assertTrue(self._ecc_catalog[0]["enabled"])
+        def _assert_fails_closed() -> None:
+            status, payload = self._request(
+                "POST",
+                "/api/skills/toggle",
+                {"skill": "ecc_skill_accessibility", "enabled": False},
+            )
+            self.assertEqual(status, 500)
+            self.assertFalse(payload["success"])
+            # In-memory state must remain untouched when persistence fails
+            self.assertTrue(self._ecc_catalog[0]["enabled"])
+
+        try:
+            state_file.symlink_to(outside)
+        except OSError:
+            # Windows without symlink creation privilege (WinError 1314):
+            # exercise the symlink guard via Path.is_symlink mock without skipping.
+            with mock.patch.object(
+                Path,
+                "is_symlink",
+                autospec=True,
+                side_effect=lambda p: p == state_file or orig_is_symlink(p),
+            ):
+                _assert_fails_closed()
+        else:
+            _assert_fails_closed()
 
 
 if __name__ == "__main__":
