@@ -555,8 +555,8 @@ ctx.updateComposerOverflowBanner(
   },
   { finishReason: "context_length_reached" }
 );
-if (bannerEl.getAttribute("data-severity") !== "danger" || bannerEl.getAttribute("role") !== "alert") {
-  throw new Error("Expected danger/alert attributes for stop_at_limit");
+if (bannerEl.getAttribute("data-severity") !== "danger" || bannerEl.getAttribute("role") !== undefined || bannerEl.getAttribute("aria-live") !== undefined) {
+  throw new Error("Expected danger severity without live-region role/aria-live mutation on stop_at_limit");
 }
 console.log("OK");
 """

@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Local OpenAI-compatible loopback HTTP server."""
 
 from __future__ import annotations
@@ -27,8 +27,30 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .chat_pipeline import _OPENAI_PAYLOAD_CACHE_MAX, _OPENAI_PAYLOAD_MAX_BYTES
-from .lazy import _LazySingletonProxy
+from .chat_pipeline import (
+    _OPENAI_DATA_URI_BASE64_RE,
+    _OPENAI_DEFAULT_PORT,
+    _OPENAI_HTTP_STATUS_TEXT,
+    _OPENAI_LARGE_BASE64_RE,
+    _OPENAI_LOG_BUFFER_MAX,
+    _OPENAI_PAYLOAD_CACHE_MAX,
+    _OPENAI_PAYLOAD_MAX_BYTES,
+    _OPENAI_SENSITIVE_FIELD_KEYS,
+    _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY,
+    _execute_local_ollama_chat,
+    _execute_local_ollama_embeddings,
+    _execute_local_ollama_query,
+    _extract_and_validate_base64_image,
+    _generate_local_openai_api_key,
+    _mask_local_openai_api_key,
+    _prepare_openai_chat_messages,
+    _redact_openai_request_headers,
+    _sanitize_reasoning_effort,
+    _scrub_openai_secrets_in_text,
+)
+from .lazy import _MAX_REQUEST_BODY, HOST, _atomic_io_mod, _LazySingletonProxy
+from .logging_store import _log
+from .models_service import _get_active_sidecar_manager, get_all_installed_local_models
 
 _OPENAI_RESPONSES_STORE_MAX = 200
 _OPENAI_RESPONSES_STORE_MAX_BYTES = 16 * 1024 * 1024
