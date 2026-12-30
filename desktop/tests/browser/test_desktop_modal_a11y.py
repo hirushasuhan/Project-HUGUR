@@ -1659,6 +1659,226 @@ class TestDesktopModalAndDrawerBehavior(unittest.TestCase):
         self.assertIsNone(res["afterReturnEmpty"]["toolsRole"])
         self.assertIsNone(res["afterReturnEmpty"]["toolsLabelledBy"])
 
+    def test_mcp_tool_switch_focus_preservation_and_enabled_count_announcement(self):
+        res = self.page.evaluate(
+            """async () => {
+                const prevViews = Array.from(document.querySelectorAll('.view-panel')).map(v => ({
+                    el: v,
+                    wasActive: v.classList.contains('active'),
+                    prevDisplay: v.style.display,
+                }));
+                const skillsView = document.getElementById('view-skills');
+                if (skillsView) {
+                    skillsView.classList.add('active');
+                    skillsView.style.display = 'flex';
+                }
+
+                const toolsList = document.getElementById('mcp-inspector-tools-list');
+                const origServers = _mcpStudioServers;
+                const origLiveTools = _mcpStudioLiveTools;
+                const origProbeCache = _mcpStudioProbeCache;
+                const origSelected = _mcpSelectedServerName;
+                const origExpanded = new Set(_mcpExpandedToolKeys);
+                const origToggleMcpTool = TrustStateStore.toggleMcpTool;
+                const origAnnounceStatus = window.HugurA11y && window.HugurA11y.announceStatus;
+                const announcements = [];
+
+                try {
+                    if (window.HugurA11y && typeof origAnnounceStatus === 'function') {
+                        window.HugurA11y.announceStatus = (msg, opts) => {
+                            announcements.push({ msg, opts });
+                            return origAnnounceStatus.call(window.HugurA11y, msg, opts);
+                        };
+                    }
+
+                    _mcpStudioServers = [
+                        { name: 'alpha-srv', transport: 'stdio', live_connected: true, enabled: true, tools_count: 2, excluded_tools: [] },
+                    ];
+                    _mcpStudioLiveTools = [
+                        { server: 'alpha-srv', tool: 'read_file', description: 'Read a file', risk: 'READ', input_schema: { type: 'object', properties: {} } },
+                        { server: 'alpha-srv', tool: 'write_file', description: 'Write a file', risk: 'WRITE', input_schema: { type: 'object', properties: {} } },
+                    ];
+                    _mcpStudioProbeCache = {};
+                    _mcpSelectedServerName = 'alpha-srv';
+                    _mcpExpandedToolKeys.clear();
+                    renderMcpInspector();
+
+                    const counterEl = document.getElementById('mcp-inspector-tools-counter');
+                    const counterAttrs = counterEl ? {
+                        role: counterEl.getAttribute('role'),
+                        ariaLive: counterEl.getAttribute('aria-live'),
+                        ariaAtomic: counterEl.getAttribute('aria-atomic'),
+                        text: counterEl.textContent.trim(),
+                    } : null;
+
+                    // 1. Async toggle: focus stays on switch while busy, duplicate clicks ignored,
+                    //    focus restores after re-render, and announcement is emitted.
+                    let resolveToggle;
+                    let toggleCalls = 0;
+                    TrustStateStore.toggleMcpTool = (serverName, toolName, nextEnabled) => {
+                        toggleCalls += 1;
+                        return new Promise((resolve) => {
+                            resolveToggle = () => {
+                                const srv = _mcpStudioServers.find(s => s.name === serverName);
+                                if (srv) {
+                                    srv.excluded_tools = nextEnabled ? [] : [toolName];
+                                }
+                                renderMcpInspector();
+                                resolve(true);
+                            };
+                        });
+                    };
+
+                    const initialSwitch = toolsList.querySelector('.mcp-tool-switch[data-tool="read_file"]');
+                    const initialToolKey = initialSwitch ? initialSwitch.dataset.toolKey : null;
+                    initialSwitch.focus();
+                    initialSwitch.click();
+
+                    const whileBusy = {
+                        sameNodeFocused: document.activeElement === initialSwitch,
+                        nativeDisabled: initialSwitch.disabled,
+                        ariaDisabled: initialSwitch.getAttribute('aria-disabled'),
+                        ariaBusy: initialSwitch.getAttribute('aria-busy'),
+                        ariaChecked: initialSwitch.getAttribute('aria-checked'),
+                        computedCursor: getComputedStyle(initialSwitch).cursor,
+                        toggleCallsAfterFirstClick: toggleCalls,
+                    };
+
+                    // Duplicate click while busy must be ignored
+                    initialSwitch.click();
+                    const toggleCallsAfterDuplicateClick = toggleCalls;
+
+                    // Resolve async toggle and re-render
+                    resolveToggle();
+                    await new Promise(r => setTimeout(r, 20));
+
+                    const rerenderedSwitch = toolsList.querySelector('.mcp-tool-switch[data-tool="read_file"]');
+                    const afterResolve = {
+                        isNewNode: rerenderedSwitch !== initialSwitch,
+                        focusRestoredToSwitch: document.activeElement === rerenderedSwitch,
+                        activeToolKey: document.activeElement?.dataset?.toolKey || null,
+                        ariaDisabled: rerenderedSwitch ? rerenderedSwitch.getAttribute('aria-disabled') : 'missing',
+                        ariaBusy: rerenderedSwitch ? rerenderedSwitch.getAttribute('aria-busy') : 'missing',
+                        ariaChecked: rerenderedSwitch ? rerenderedSwitch.getAttribute('aria-checked') : 'missing',
+                        counterText: document.getElementById('mcp-inspector-tools-counter')?.textContent?.trim() || null,
+                        announcements: announcements.slice(),
+                    };
+
+                    // 2. Early return / failure without re-render clears aria-disabled & aria-busy in finally
+                    TrustStateStore.toggleMcpTool = async () => false;
+                    const announcementsBeforeFailure = announcements.length;
+                    rerenderedSwitch.focus();
+                    rerenderedSwitch.click();
+                    await new Promise(r => setTimeout(r, 20));
+                    const afterFailedNoRerender = {
+                        sameNodeFocused: document.activeElement === rerenderedSwitch,
+                        ariaDisabled: rerenderedSwitch.getAttribute('aria-disabled'),
+                        ariaBusy: rerenderedSwitch.getAttribute('aria-busy'),
+                        announcementsAdded: announcements.length - announcementsBeforeFailure,
+                    };
+
+                    // 3. Fallback to .mcp-tool-card-header when switch becomes disabled (Read-Only)
+                    const writeSwitch = toolsList.querySelector('.mcp-tool-switch[data-tool="write_file"]');
+                    writeSwitch.focus();
+                    _mcpStudioServers[0].read_only = true;
+                    renderMcpInspector();
+                    const afterReadOnlyFallback = {
+                        activeIsHeader: document.activeElement?.classList?.contains('mcp-tool-card-header') || false,
+                        activeToolKey: document.activeElement?.dataset?.toolKey || null,
+                        writeSwitchDisabled: Boolean(toolsList.querySelector('.mcp-tool-switch[data-tool="write_file"]')?.disabled),
+                    };
+
+                    // 4. Fallback to active server tab when focused tool switch disappears on re-render
+                    _mcpStudioServers[0].read_only = false;
+                    renderMcpInspector();
+                    const readSwitchAgain = toolsList.querySelector('.mcp-tool-switch[data-tool="read_file"]');
+                    readSwitchAgain.focus();
+                    _mcpStudioLiveTools = _mcpStudioLiveTools.filter(t => t.tool !== 'read_file');
+                    renderMcpInspector();
+                    const afterSwitchToolRemoved = {
+                        activeId: document.activeElement ? document.activeElement.id : null,
+                    };
+
+                    return {
+                        counterAttrs,
+                        initialToolKey,
+                        whileBusy,
+                        toggleCallsAfterDuplicateClick,
+                        afterResolve,
+                        afterFailedNoRerender,
+                        afterReadOnlyFallback,
+                        afterSwitchToolRemoved,
+                    };
+                } finally {
+                    TrustStateStore.toggleMcpTool = origToggleMcpTool;
+                    if (window.HugurA11y && typeof origAnnounceStatus === 'function') {
+                        window.HugurA11y.announceStatus = origAnnounceStatus;
+                    }
+                    _mcpStudioServers = origServers;
+                    _mcpStudioLiveTools = origLiveTools;
+                    _mcpStudioProbeCache = origProbeCache;
+                    _mcpSelectedServerName = origSelected;
+                    _mcpExpandedToolKeys.clear();
+                    origExpanded.forEach(k => _mcpExpandedToolKeys.add(k));
+                    renderMcpInspector();
+                    prevViews.forEach(({ el, wasActive, prevDisplay }) => {
+                        el.classList.toggle('active', wasActive);
+                        el.style.display = prevDisplay;
+                    });
+                }
+            }"""
+        )
+
+        # Counter live-region semantics (WCAG 2.2 SC 4.1.3 / ARIA22)
+        self.assertIsNotNone(res["counterAttrs"])
+        self.assertEqual(res["counterAttrs"]["role"], "status")
+        self.assertEqual(res["counterAttrs"]["ariaLive"], "polite")
+        self.assertEqual(res["counterAttrs"]["ariaAtomic"], "true")
+        self.assertEqual(res["counterAttrs"]["text"], "2 of 2 tools enabled")
+        self.assertEqual(res["initialToolKey"], "alpha-srv::read_file")
+
+        # While async toggle is in flight
+        self.assertTrue(res["whileBusy"]["sameNodeFocused"])
+        self.assertFalse(res["whileBusy"]["nativeDisabled"])
+        self.assertEqual(res["whileBusy"]["ariaDisabled"], "true")
+        self.assertEqual(res["whileBusy"]["ariaBusy"], "true")
+        self.assertEqual(res["whileBusy"]["ariaChecked"], "false")
+        self.assertEqual(res["whileBusy"]["computedCursor"], "not-allowed")
+        self.assertEqual(res["whileBusy"]["toggleCallsAfterFirstClick"], 1)
+        self.assertEqual(res["toggleCallsAfterDuplicateClick"], 1)
+
+        # After async toggle resolves and re-renders
+        self.assertTrue(res["afterResolve"]["isNewNode"])
+        self.assertTrue(res["afterResolve"]["focusRestoredToSwitch"])
+        self.assertEqual(res["afterResolve"]["activeToolKey"], "alpha-srv::read_file")
+        self.assertIsNone(res["afterResolve"]["ariaDisabled"])
+        self.assertIsNone(res["afterResolve"]["ariaBusy"])
+        self.assertEqual(res["afterResolve"]["ariaChecked"], "false")
+        self.assertEqual(res["afterResolve"]["counterText"], "1 of 2 tools enabled")
+        self.assertEqual(len(res["afterResolve"]["announcements"]), 1)
+        self.assertIn(
+            "read_file disabled", res["afterResolve"]["announcements"][0]["msg"]
+        )
+        self.assertIn(
+            "1 of 2 tools enabled", res["afterResolve"]["announcements"][0]["msg"]
+        )
+
+        # Early return / failure without re-render clears busy/disabled state
+        self.assertTrue(res["afterFailedNoRerender"]["sameNodeFocused"])
+        self.assertIsNone(res["afterFailedNoRerender"]["ariaDisabled"])
+        self.assertIsNone(res["afterFailedNoRerender"]["ariaBusy"])
+        self.assertEqual(res["afterFailedNoRerender"]["announcementsAdded"], 0)
+
+        # Read-Only fallback to card header & native disabled preserved
+        self.assertTrue(res["afterReadOnlyFallback"]["activeIsHeader"])
+        self.assertEqual(
+            res["afterReadOnlyFallback"]["activeToolKey"], "alpha-srv::write_file"
+        )
+        self.assertTrue(res["afterReadOnlyFallback"]["writeSwitchDisabled"])
+
+        # Tool removal fallback to active server tab
+        self.assertEqual(res["afterSwitchToolRemoved"]["activeId"], "mcp-server-tab-0")
+
     def test_command_palette_combobox_aria_keyboard_live_region_and_focus_handoff(self):
         # 1. Open Command Palette from a known trigger (#btn-new-chat) and inspect
         #    combobox/listbox ARIA, groups, option IDs/tabindex, and live-region inert exemption.

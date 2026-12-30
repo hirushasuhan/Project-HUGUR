@@ -27,7 +27,7 @@ export function getFollowUpPrefs() {
     keepInChat = localStorage.getItem(FOLLOWUP_PREF_KEYS.keepInChat) === "1";
     insertOnClick = localStorage.getItem(FOLLOWUP_PREF_KEYS.insertOnClick) === "1";
     model = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
-  } catch (_) {}
+  } catch {}
   const chkAuto = document.getElementById("chk-auto-followups");
   const chkKeep = document.getElementById("chk-keep-followups");
   const chkInsert = document.getElementById("chk-insert-followup");
@@ -44,7 +44,7 @@ export function abortPendingFollowupRequest() {
   if (activeFollowupAbortController) {
     try {
       activeFollowupAbortController.abort();
-    } catch (_) {}
+    } catch {}
     activeFollowupAbortController = null;
   }
 }
@@ -214,7 +214,7 @@ export function populateFollowUpModelSelector(models) {
   let savedVal = "";
   try {
     savedVal = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
-  } catch (_) {}
+  } catch {}
   const prevVal = savedVal || sel.value || "";
   sel.innerHTML = "";
   const optAuto = document.createElement("option");
@@ -299,7 +299,7 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
       renderFollowupChipsForMessageEl(msgEl, followUps);
     }
     setComposerFollowupGhostText(followUps[0]);
-  } catch (_) {
+  } catch {
     // Fail silently on network errors, aborts, timeouts, or malformed JSON
   } finally {
     if (activeFollowupAbortController === controller) {
@@ -455,7 +455,7 @@ export function setupPcControlBar() {
       try {
         await fetch(`${API_BASE}/api/desktop/abort`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         showToast("Emergency Stop signal sent to PC Automation.", "warning");
-      } catch (_) {}
+      } catch {}
     });
   }
 }
@@ -1360,7 +1360,7 @@ export async function attachUrlToChat(rawUrl) {
     let data = {};
     try {
       data = await res.json();
-    } catch (_) {
+    } catch {
       data = { success: false, error: `HTTP ${res.status}` };
     }
     if (pendingEntry.canceled) {
@@ -1815,7 +1815,7 @@ export function loadPersistedRagState() {
         activeRagCollectionIds = parsedCols.filter(id => typeof id === "string" && id.trim());
       }
     }
-  } catch (_) {
+  } catch {
     activeRagCollectionIds = [];
   }
   try {
@@ -1826,7 +1826,7 @@ export function loadPersistedRagState() {
         currentChatAttachments = parsedAtts.filter(a => a && typeof a === "object" && a.name);
       }
     }
-  } catch (_) {
+  } catch {
     currentChatAttachments = [];
   }
 }
@@ -1840,13 +1840,13 @@ export function savePinnedChatAttachments() {
         content: att.auto_rag && att.rag_doc_id ? "" : String(att.content || "").slice(0, 15000),
       }));
     localStorage.setItem(PINNED_ATTACHMENTS_STORAGE_KEY, JSON.stringify(toPersist));
-  } catch (_) {}
+  } catch {}
 }
 
 export function saveActiveRagCollections() {
   try {
     localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(activeRagCollectionIds || []));
-  } catch (_) {}
+  } catch {}
 }
 
 export function updateDocumentsActiveBadge() {
@@ -1958,13 +1958,13 @@ export function createCompressedThumbnailDataUrl(dataUrl, maxDim = 160, quality 
             thumb = canvas.toDataURL("image/jpeg", 0.5);
           }
           resolve(thumb.length <= MAX_STORED_THUMBNAIL_CHARS && isSafeImageDataUrl(thumb) ? thumb : "");
-        } catch (_) {
+        } catch {
           resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
         }
       };
       img.onerror = () => resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
       img.src = dataUrl;
-    } catch (_) {
+    } catch {
       resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
     }
   });
@@ -2035,7 +2035,7 @@ export async function loadAttachmentThumbnailIntoElement(att, imgEl) {
       attachmentThumbCache.set(cacheKey, dataUrl);
       imgEl.src = dataUrl;
     }
-  } catch (_) {}
+  } catch {}
 }
 
 export function hydrateAttachmentThumbnailsInContainer(container, attachments) {
@@ -2108,12 +2108,12 @@ export function cancelPendingAttachment(pendingId) {
     if (entry.reader && entry.reader.readyState === 1) {
       entry.reader.abort();
     }
-  } catch (_) {}
+  } catch {}
   try {
     if (entry.abortController) {
       entry.abortController.abort();
     }
-  } catch (_) {}
+  } catch {}
   renderChatAttachmentsTray();
   syncAttachmentSendGuardState();
   if (window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
@@ -2157,7 +2157,7 @@ export function closeAttachmentPreviewModal() {
   if (attachmentPreviewAbortController) {
     try {
       attachmentPreviewAbortController.abort();
-    } catch (_) {}
+    } catch {}
     attachmentPreviewAbortController = null;
   }
   const modal = document.getElementById("attachment-preview-modal");
@@ -2201,7 +2201,7 @@ export async function openAttachmentPreviewModal(att) {
   if (attachmentPreviewAbortController) {
     try {
       attachmentPreviewAbortController.abort();
-    } catch (_) {}
+    } catch {}
     attachmentPreviewAbortController = null;
   }
   const reqSeq = ++attachmentPreviewRequestSeq;

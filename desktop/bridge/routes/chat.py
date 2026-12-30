@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `chat` domain namespace."""
 
 from __future__ import annotations
@@ -15,6 +15,32 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..auth import _get_adaptive_budget
+from ..chat_jobs import _chat_job_manager
+from ..chat_pipeline import _is_ephemeral_request
+from ..lazy import (
+    _MAX_PARSE_FILE_BODY,
+    _VAULT_IMAGE_EXTENSIONS,
+    _VAULT_SAFE_THUMBNAIL_MIMES,
+    VaultSecurityError,
+    _local_rag_store,
+    append_log,
+    ephemeral_policy,
+    fetch_url_text,
+    get_attachment_vault,
+    is_cloud_model,
+    is_internet_enabled,
+    sanitize_session_id,
+)
+from ..logging_store import _log
+from ..models_service import (
+    _compute_local_rag_embeddings,
+    get_current_model,
+    get_rag_char_budget,
+    get_rag_settings,
+    is_vision_model_installed,
+)
+from ..presets import _sync_chat_abort_event
 from ..router import RouteContext, RouteRegistry
 
 

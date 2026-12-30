@@ -492,7 +492,7 @@ export function toggleCompareModelSelection(modelValue) {
   }
   try {
     localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
-  } catch (_) {}
+  } catch {}
   syncCompareModeUi();
   populateModelSelectors(availableModels);
 }
@@ -518,7 +518,7 @@ export function setupCompareModeToggle() {
       }
       try {
         localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
-      } catch (_) {}
+      } catch {}
     }
     syncCompareModeUi();
     populateModelSelectors(availableModels);
@@ -713,7 +713,7 @@ export function _renderCompareCouncilSynthesis(cardEl, councilResult) {
       await navigator.clipboard.writeText(synthText);
       copyBtn.textContent = "Copied";
       setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-    } catch (_) {}
+    } catch {}
   });
   hdr.appendChild(copyBtn);
   block.appendChild(hdr);
@@ -818,7 +818,7 @@ export function _applyCompareColumnUiState(cardEl, colIdx) {
             await navigator.clipboard.writeText((currentCol && currentCol.text) || "");
             copyBtn.textContent = "Copied";
             setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-          } catch (_) {}
+          } catch {}
         });
         actionsEl.appendChild(copyBtn);
 
@@ -1160,7 +1160,7 @@ export async function dispatchCompareChatRequest(promptToSend, sentAttachments, 
         (m) => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim())))
       );
     }
-  } catch (_) {
+  } catch {
     effectiveHistory = [];
   }
 
@@ -1319,7 +1319,7 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
       let payload = {};
-      try { payload = JSON.parse(rawData); } catch (_) { return; }
+      try { payload = JSON.parse(rawData); } catch { return; }
       jobInfo.streamOffset = (jobInfo.streamOffset || 0) + 1;
 
       if (evName === "phase" && payload.phase) {
@@ -1458,13 +1458,13 @@ export function stopCompareColumnJob(taskId, options = {}) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
   if (typeof jobInfo._cancelScheduledRender === "function") {
-    try { jobInfo._cancelScheduledRender(); } catch (_) {}
+    try { jobInfo._cancelScheduledRender(); } catch {}
     jobInfo._cancelScheduledRender = null;
   }
   if (typeof _cancelStreamingMarkdownJob === "function") {
     _cancelStreamingMarkdownJob(taskId);
   }
-  try { jobInfo.abortController?.abort(); } catch (_) {}
+  try { jobInfo.abortController?.abort(); } catch {}
   fetch(`${API_BASE}/api/chat/stop`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1476,7 +1476,7 @@ export function stopCompareColumnJob(taskId, options = {}) {
     const col = cardEl._compareState.columns[jobInfo.compareColIndex];
     if (col) {
       if (typeof col._cancelScheduledRender === "function") {
-        try { col._cancelScheduledRender(); } catch (_) {}
+        try { col._cancelScheduledRender(); } catch {}
         col._cancelScheduledRender = null;
       }
       const dom = _getCompareColumnDom(cardEl, jobInfo.compareColIndex);
@@ -1500,7 +1500,7 @@ export async function retryCompareColumn(cardEl, colIdx) {
   if (!col) return;
 
   if (typeof col._cancelScheduledRender === "function") {
-    try { col._cancelScheduledRender(); } catch (_) {}
+    try { col._cancelScheduledRender(); } catch {}
     col._cancelScheduledRender = null;
   }
   if (col.taskId) {
@@ -1508,10 +1508,10 @@ export async function retryCompareColumn(cardEl, colIdx) {
     const prevJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(prevTaskId) : null;
     if (prevJob) {
       if (typeof prevJob._cancelScheduledRender === "function") {
-        try { prevJob._cancelScheduledRender(); } catch (_) {}
+        try { prevJob._cancelScheduledRender(); } catch {}
         prevJob._cancelScheduledRender = null;
       }
-      try { prevJob.abortController?.abort(); } catch (_) {}
+      try { prevJob.abortController?.abort(); } catch {}
       activeChatJobs.delete(prevTaskId);
     }
     if (typeof _cancelStreamingMarkdownJob === "function") {
@@ -1693,7 +1693,7 @@ export function parsePromptVariableOptions(rawSpec) {
     if (Array.isArray(parsed)) {
       return parsed.map((v) => String(v)).filter((v) => v.length > 0);
     }
-  } catch (_) {
+  } catch {
     // Fallback for single-quoted or unquoted comma-separated options
     const inner = bracketStr.slice(1, -1).trim();
     if (!inner) return [];
@@ -1825,7 +1825,7 @@ export async function resolvePromptSystemVariables(systemVarsSet) {
       } else {
         clipboardStatus = "Clipboard: unavailable";
       }
-    } catch (_) {
+    } catch {
       values.CLIPBOARD = "";
       clipboardStatus = "Clipboard: unavailable";
     }
@@ -2068,7 +2068,7 @@ export function closePromptVariablesModal(options = {}) {
       document.activeElement !== session.triggerEl &&
       typeof session.triggerEl.focus === "function"
     ) {
-      try { session.triggerEl.focus(); } catch (_) {}
+      try { session.triggerEl.focus(); } catch {}
     }
   }
 }
@@ -2137,7 +2137,7 @@ export async function loadPromptTemplates() {
     renderPromptsCategoryFilter();
     renderPromptsDrawerList();
     mergeUserPromptTemplatesIntoSlashCommands();
-  } catch (_) {
+  } catch {
     // Non-fatal: bridge may still be starting up
   }
 }
@@ -2419,7 +2419,7 @@ export async function deletePromptTemplate(template) {
     }
     showToast(`Deleted ${template.command}`, "info", "Prompts");
     await loadPromptTemplates();
-  } catch (_) {
+  } catch {
     showToast("Failed to delete prompt template.", "error", "Prompts");
   }
 }
@@ -2646,7 +2646,7 @@ export function setupPromptsDrawer() {
         closePromptEditor();
         showToast(`Saved prompt ${data.prompt.command}`, "success", "Prompts");
         await loadPromptTemplates();
-      } catch (_) {
+      } catch {
         setErr("Unable to reach bridge server to save prompt.");
       }
     });
@@ -2708,7 +2708,7 @@ export function setupPromptsDrawer() {
           return;
         }
         showPromptImportPreview(list);
-      } catch (_) {
+      } catch {
         showToast("Invalid JSON file.", "error", "Import Prompts");
       }
     });
@@ -2751,7 +2751,7 @@ export function setupPromptsDrawer() {
           "Import Prompts"
         );
         await loadPromptTemplates();
-      } catch (_) {
+      } catch {
         showToast("Failed to import prompt templates.", "error", "Import Prompts");
       }
     });
