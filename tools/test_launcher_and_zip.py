@@ -1251,7 +1251,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         import winreg
 
         root_install_bat = self.repo_root / "install.bat"
+        update_path_ps1 = self.repo_root / "packaging" / "update_path.ps1"
         self.assertTrue(root_install_bat.is_file())
+        self.assertTrue(update_path_ps1.is_file())
 
         # Directory with single quote and PowerShell command injection payload
         canary_file = Path(self.tmp_dir) / "pwned.txt"
@@ -1259,6 +1261,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         tricky_dir.mkdir(parents=True, exist_ok=True)
         copied_bat = tricky_dir / "install.bat"
         shutil.copy2(root_install_bat, copied_bat)
+        packaging_dir = tricky_dir / "packaging"
+        packaging_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(update_path_ps1, packaging_dir / "update_path.ps1")
 
         test_reg_subkey = "PAI_TEST_Root_Install_Bat"
         key_init = winreg.CreateKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
