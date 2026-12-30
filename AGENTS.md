@@ -67,13 +67,16 @@ HUGUR AI (PAI) uses a multi-tier architecture:
 ### Python Lint, Formatting & Pre-Commit (run from repo root)
 ```powershell
 pip install ruff==0.17.6 pre-commit
+pip install --require-hashes -r tools/requirements-mypy.txt
 pre-commit install
 git config blame.ignoreRevsFile .git-blame-ignore-revs
 
-ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
+ruff check .                                         # Enforces E, F, W, I, UP, B, PLE, PLW, and S314 repo-wide (pyproject.toml; matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
+python tools/check_mypy_ratchet.py                   # Mypy baseline ratchet on research/ and desktop/ (matches CI python-lint)
+python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v  # Mypy ratchet & Ruff typing gate tests (matches CI python-lint)
 python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
-pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, validate-tauri-ipc, and core/ + desktop/src-tauri/ Rust hooks
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-mypy-ratchet, check-codeowners-parity, check-trust-root, ui-stylelint, ui-eslint, check-unsafe-isolation, validate-tauri-config, validate-tauri-ipc, and core/ + desktop/src-tauri/ Rust hooks
 ```
 
 ### Python Research & Policy Suites (run from `research/` unless noted)
@@ -92,6 +95,9 @@ cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
 cargo test
 cargo run -- --conformance ../research/conformance
 cargo build --release
+cd ..
+python tools/check_unsafe_isolation.py               # ADR-009 unsafe isolation guard (win32.rs only; matches CI rust-core, linux-portability & release)
+python tools/test_check_unsafe_isolation.py -v       # Unsafe isolation guard unit & negative-control tests
 ```
 
 ### Desktop Verification (`desktop/` — matches `Desktop CI Gate`)
@@ -112,7 +118,7 @@ cd ../rich_bundle
 npm ci
 npm run build
 
-# Tauri Config, Bundle/Spec Freshness & Capabilities Validation (run from repo root)
+# Tauri Config, IPC Parity, Bundle/Spec Freshness & Capabilities Validation (run from repo root)
 cd ../..
 git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui research/openui_spec.json
 # If research/openui_spec.json changed, refresh the research/ tree pin across
@@ -127,8 +133,17 @@ npm ci --prefix tools/stylelint
 node tools/stylelint/node_modules/stylelint/bin/stylelint.mjs "desktop/ui/**/*.css"
 python -m unittest tools/test_ui_stylelint_gate.py -v
 
+# UI ESLint JavaScript Static Analysis (locked toolchain, run from repo root)
+npm ci --prefix tools/eslint
+./tools/eslint/node_modules/.bin/eslint desktop/ui
+python -m unittest tools/test_ui_eslint_gate.py -v
+
 # Unified Node.js Behavioral & Security-Regression Suites (zero skips, run from repo root)
 python tools/ci_gate_runner.py js-suite
+
+# Desktop UI Playwright Browser & Accessibility Suite (zero skips, run from repo root)
+npm ci --prefix tools/axe
+python tools/ci_gate_runner.py browser-suite
 ```
 
 ### Cross-Repo, Differential & Pin Audits (run from repo root)
@@ -141,6 +156,7 @@ python tools/check_trust_root.py --pr-base-ref origin/master  # Trust-root & CI 
 python tools/test_ci_gate_workflow.py -v             # CI gate, ruleset, pre-commit & docs parity unit tests
 python tools/test_check_ruleset_drift.py -v          # Branch ruleset drift detector unit tests
 python tools/check_secrets.py                        # Tracked-file secret leak scanner
+python tools/check_import_boundaries.py              # AST import-boundary & sys.path mutation guard (enforced by tools-unit-suite)
 python tools/check_release_version.py                # Release version alignment across VERSION, UI VERSION/HTML, Cargo, Tauri
 python tools/publish_release.py --version <ver> --dry-run  # Local pre-release gate (clean git, version alignment, secrets, trust root, pins)
 python tools/check_pins.py                           # Core/research tree & binary pin audit
@@ -154,6 +170,10 @@ python -m unittest tools/test_check_pins.py -v
 python -m unittest tools/test_check_n_plus_1.py -v
 python -m unittest tests/e2e_security/test_harness_smoke.py -v
 python tools/verify_release_archive.py --version <version> --dist-dir dist  # Release zip & manifest verification gate
+python -m tools.package_release --version <version> --channel <channel> --output-dir dist  # Release packaging entrypoint (run from repo root)
+python -m tools.sign_catalog --catalog <input_path> --private-key-file <key_path> --out <output_path>  # Offline model catalog signing
+python -m packaging.build_installer --version <version> --tag <tag>         # Windows installer build from release tag
+python -m unittest tools/test_release_packaging.py -v                       # Release packaging, verifier negative controls & clean-PYTHONPATH subprocess smoke tests
 python -m unittest discover -s tools -p "test_release_packaging.py" -v      # Release packaging & verifier negative controls
 ```
 
