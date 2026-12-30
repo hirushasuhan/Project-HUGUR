@@ -42,6 +42,7 @@ structured pass (0) and fail (1) exit codes across eleven gate modes:
 from __future__ import annotations
 
 import argparse
+import ast
 import faulthandler
 import importlib.util
 import os
@@ -62,18 +63,6 @@ TESTS_DIR = RESEARCH_DIR / "tests"
 ROOT_TESTS_DIR = REPO_ROOT / "tests"
 DESKTOP_BROWSER_TESTS_DIR = REPO_ROOT / "desktop" / "tests" / "browser"
 TOOLS_DIR = REPO_ROOT / "tools"
-
-# Frozen Playwright browser test modules kept in research/tests/ to preserve
-# research/ release-tree hashes and typing ignore scopes.
-RESEARCH_BROWSER_TEST_FILES: tuple[str, ...] = (
-    "test_assistant_presets.py",
-    "test_chat_folders.py",
-    "test_desktop_accessibility.py",
-    "test_desktop_command_palette.py",
-    "test_desktop_dag_reconciliation.py",
-    "test_modular_css_browser_regression.py",
-    "test_ui_layout_regressions.py",
-)
 
 # Exhaustive CI profile assignment for every tools/test_*.py suite.
 # tools-suite fails closed if any tools/test_*.py file on disk is unassigned
@@ -158,20 +147,20 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 90,
     },
     "browser-suite": {
-        "win32": 360,
-        "linux": 360,
+        "win32": 390,
+        "linux": 390,
     },
     "root-unit-suite": {
-        "win32": 180,
-        "linux": 180,
+        "win32": 230,
+        "linux": 230,
     },
     "tools-unit-suite": {
         "win32": 200,
         "linux": 200,
     },
     "js-suite": {
-        "win32": 17,
-        "linux": 17,
+        "win32": 20,
+        "linux": 20,
     },
 }
 
@@ -393,20 +382,56 @@ def ensure_research_paths() -> None:
             sys.path.insert(0, p)
 
 
+def is_playwright_test_file(path: Path) -> bool:
+    """Return True if a Python test file imports playwright or playwright_test_helper.
+
+    Fails closed (propagating SyntaxError/OSError) if the candidate file cannot
+    be read or parsed.
+    """
+    source = path.read_text(encoding="utf-8")
+    tree = ast.parse(source, filename=str(path))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.name
+                if (
+                    name == "playwright"
+                    or name.startswith("playwright.")
+                    or name
+                    in ("playwright_test_helper", "tools.playwright_test_helper")
+                ):
+                    return True
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if (
+                mod == "playwright"
+                or mod.startswith("playwright.")
+                or mod in ("playwright_test_helper", "tools.playwright_test_helper")
+            ):
+                return True
+            if mod == "tools" and any(
+                alias.name == "playwright_test_helper" for alias in node.names
+            ):
+                return True
+    return False
+
+
 def discover_browser_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
-    """Discover all Playwright browser test modules directly from research/tests/ and desktop/tests/browser/."""
+    """Discover all Playwright browser test modules from research/tests/ and desktop/tests/browser/."""
     discovered: list[Path] = []
     research_tests_dir = repo_root / "research" / "tests"
     if research_tests_dir.is_dir():
-        for filename in sorted(RESEARCH_BROWSER_TEST_FILES):
-            candidate = research_tests_dir / filename
-            if candidate.is_file():
+        for candidate in sorted(research_tests_dir.rglob("test_*.py")):
+            if not candidate.is_file() or "__pycache__" in candidate.parts:
+                continue
+            if is_playwright_test_file(candidate):
                 discovered.append(candidate)
 
     desktop_browser_dir = repo_root / "desktop" / "tests" / "browser"
     if desktop_browser_dir.is_dir():
         for candidate in sorted(desktop_browser_dir.rglob("test_*.py")):
-            if "__pycache__" in candidate.parts:
+            if not candidate.is_file() or "__pycache__" in candidate.parts:
                 continue
             discovered.append(candidate)
     return discovered
