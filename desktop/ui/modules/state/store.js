@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: state/store.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 /**
  * PAI Studio Desktop UI Client Application.
@@ -270,5 +270,5 @@ export async function initBridgeConfig() {
 }
 
 
-registerCompatGlobals({ resolveLoopbackApiBase, sanitizeUrl, sanitizeImageDataUrl, hugurOpenExternalUrl, initBridgeConfig, _bridgeAuth, _originalWindowOpen }, "state/store.js");
+registerCompatGlobals({ sanitizeUrl, sanitizeImageDataUrl, hugurOpenExternalUrl, initBridgeConfig, _bridgeAuth }, "state/store.js");
 defineGlobalState("API_BASE", () => API_BASE, (__v) => { API_BASE = __v; });

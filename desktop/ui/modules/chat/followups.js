@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/followups.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // -----------------------------------------------------------------------------
 // Async Follow-Up Suggestions & Composer Tab Ghost Text
@@ -2759,20 +2759,13 @@ export async function parseAndAddAttachment(file, options = {}) {
 }
 
 
-registerCompatGlobals({ getFollowUpPrefs, abortPendingFollowupRequest, syncComposerFollowupGhost, setComposerFollowupGhostText, clearFollowupGhostText, clearRenderedFollowupChips, buildFollowupChipsHtml, handleFollowupChipClick, attachFollowupChipHandlers, renderFollowupChipsForMessageEl, populateFollowUpModelSelector, requestAndRenderFollowups, setupPcControlBar, setupSlashCommands, isSkillsViewActive, loadAgencyCatalog, getFilteredAgencyAgentsWithTotal, getFilteredAgencyAgents, setupMentionAutocomplete, detectContextAtCursor, isContextUrlQuery, normalizeContextUrl, toggleRagCollectionById, attachUrlToChat, setupContextAutocomplete, formatBytes, formatTokenCount, loadPersistedRagState, savePinnedChatAttachments, saveActiveRagCollections, updateDocumentsActiveBadge, formatTokensCompact, getActiveModelContextWindow, getAttachmentTokenEstimate, isSafeImageDataUrl, getAttachmentThumbnailUrl, getAttachmentTypeIconSvg, getTruncationShortLabel, createCompressedThumbnailDataUrl, stripAttachmentForStorage, loadAttachmentThumbnailIntoElement, hydrateAttachmentThumbnailsInContainer, hasPendingAttachmentParses, getPendingAttachmentCount, getPendingAttachmentWaitLabel, syncAttachmentSendGuardState, cancelPendingAttachment, registerRenderedAttachmentForPreview, buildAttachmentPreviewMetaText, closeAttachmentPreviewModal, ensureAttachmentPreviewModalWired, openAttachmentPreviewModal, renderChatAttachmentsTray, toggleAttachmentInspectorDock, setChatAttachmentFitMode, deactivateRagCollection, removeChatAttachment, parseAndAddAttachment, ChatAutocompleteController, FOLLOWUP_PREF_KEYS, ZERO_ARG_SLASH_COMMANDS, chatAutocompleteController, MAX_SINGLE_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, MAX_STORED_THUMBNAIL_CHARS, PINNED_ATTACHMENTS_STORAGE_KEY, ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, DEFAULT_RAG_EMBEDDING_MODEL_META, renderedAttachmentPreviewRegistry }, "chat/followups.js");
-defineGlobalState("activeFollowupAbortController", () => activeFollowupAbortController, (__v) => { activeFollowupAbortController = __v; });
-defineGlobalState("activeFollowupRequestSeq", () => activeFollowupRequestSeq, (__v) => { activeFollowupRequestSeq = __v; });
+registerCompatGlobals({ getFollowUpPrefs, abortPendingFollowupRequest, syncComposerFollowupGhost, setComposerFollowupGhostText, clearFollowupGhostText, clearRenderedFollowupChips, buildFollowupChipsHtml, attachFollowupChipHandlers, populateFollowUpModelSelector, requestAndRenderFollowups, setupPcControlBar, setupSlashCommands, isSkillsViewActive, loadAgencyCatalog, getFilteredAgencyAgentsWithTotal, getFilteredAgencyAgents, setupMentionAutocomplete, detectContextAtCursor, normalizeContextUrl, attachUrlToChat, setupContextAutocomplete, formatBytes, formatTokenCount, loadPersistedRagState, savePinnedChatAttachments, saveActiveRagCollections, getActiveModelContextWindow, getAttachmentTokenEstimate, isSafeImageDataUrl, getAttachmentThumbnailUrl, getAttachmentTypeIconSvg, getTruncationShortLabel, stripAttachmentForStorage, hydrateAttachmentThumbnailsInContainer, hasPendingAttachmentParses, getPendingAttachmentWaitLabel, syncAttachmentSendGuardState, cancelPendingAttachment, registerRenderedAttachmentForPreview, closeAttachmentPreviewModal, openAttachmentPreviewModal, renderChatAttachmentsTray, toggleAttachmentInspectorDock, setChatAttachmentFitMode, deactivateRagCollection, removeChatAttachment, parseAndAddAttachment, ChatAutocompleteController, FOLLOWUP_PREF_KEYS, ZERO_ARG_SLASH_COMMANDS, chatAutocompleteController, MAX_SINGLE_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, MAX_STORED_THUMBNAIL_CHARS, DEFAULT_RAG_EMBEDDING_MODEL_META, renderedAttachmentPreviewRegistry }, "chat/followups.js");
 defineGlobalState("activeFollowupGhostText", () => activeFollowupGhostText, (__v) => { activeFollowupGhostText = __v; });
 defineGlobalState("agencyCatalog", () => agencyCatalog, (__v) => { agencyCatalog = __v; });
 defineGlobalState("agencyDivisions", () => agencyDivisions, (__v) => { agencyDivisions = __v; });
 defineGlobalState("agencyCatalogLoaded", () => agencyCatalogLoaded, (__v) => { agencyCatalogLoaded = __v; });
 defineGlobalState("agencyCatalogInFlight", () => agencyCatalogInFlight, (__v) => { agencyCatalogInFlight = __v; });
 defineGlobalState("_agencyDirectoryRendered", () => _agencyDirectoryRendered, (__v) => { _agencyDirectoryRendered = __v; });
-defineGlobalState("activeMentionIndex", () => activeMentionIndex, (__v) => { activeMentionIndex = __v; });
-defineGlobalState("activeMentionDivision", () => activeMentionDivision, (__v) => { activeMentionDivision = __v; });
-defineGlobalState("currentMentionRange", () => currentMentionRange, (__v) => { currentMentionRange = __v; });
-defineGlobalState("activeContextIndex", () => activeContextIndex, (__v) => { activeContextIndex = __v; });
-defineGlobalState("currentContextRange", () => currentContextRange, (__v) => { currentContextRange = __v; });
 defineGlobalState("ragCollections", () => ragCollections, (__v) => { ragCollections = __v; });
 defineGlobalState("activeRagCollectionIds", () => activeRagCollectionIds, (__v) => { activeRagCollectionIds = __v; });
 defineGlobalState("ragEmbeddingStatus", () => ragEmbeddingStatus, (__v) => { ragEmbeddingStatus = __v; });
@@ -2784,8 +2777,4 @@ defineGlobalState("ragPendingUploads", () => ragPendingUploads, (__v) => { ragPe
 defineGlobalState("ragPendingUploadSeq", () => ragPendingUploadSeq, (__v) => { ragPendingUploadSeq = __v; });
 defineGlobalState("pendingAttachmentParses", () => pendingAttachmentParses, (__v) => { pendingAttachmentParses = __v; });
 defineGlobalState("pendingAttachmentSeq", () => pendingAttachmentSeq, (__v) => { pendingAttachmentSeq = __v; });
-defineGlobalState("renderedAttachmentPreviewSeq", () => renderedAttachmentPreviewSeq, (__v) => { renderedAttachmentPreviewSeq = __v; });
-defineGlobalState("attachmentPreviewAbortController", () => attachmentPreviewAbortController, (__v) => { attachmentPreviewAbortController = __v; });
-defineGlobalState("attachmentPreviewRequestSeq", () => attachmentPreviewRequestSeq, (__v) => { attachmentPreviewRequestSeq = __v; });
-defineGlobalState("attachmentPreviewModalWired", () => attachmentPreviewModalWired, (__v) => { attachmentPreviewModalWired = __v; });
 defineGlobalState("isChatInputComposing", () => isChatInputComposing, (__v) => { isChatInputComposing = __v; });

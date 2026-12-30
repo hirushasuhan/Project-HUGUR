@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: ui/command_palette.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ==========================================================================
 // Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/)
@@ -1597,9 +1597,8 @@ export function setupCommandPaletteAndShortcuts() {
 }
 
 
-registerCompatGlobals({ isEditableKeyboardTarget, CHAT_CONTENT_SURFACE_SELECTOR, getChatFindElements, isChatContentSurfaceElement, getChatContentSurfaceContainers, findChatFindAncestorByClass, getChatFindMatchContextLabel, revealChatFindMatch, shouldSkipChatFindElement, collectChatFindTextNodes, updateChatFindUi, clearChatFindHighlights, setActiveChatFindMatch, applyChatFindHighlights, stepChatFindMatch, scheduleChatFindReindex, stopChatFindObserver, startChatFindObserver, openChatFindBar, closeChatFindBar, focusSidebarChatSearch, initChatFindBar, isElementVisibleOverlay, hasOpenOverlayForEscape, closeTopmostGenericModal, buildCommandPaletteGroups, updateCommandPaletteSelection, executeCommandPaletteItem, cancelPendingCommandPaletteRender, flushPendingCommandPaletteRender, handleCommandPaletteSearchBackfillUpdate, renderCommandPalette, openCommandPalette, closeCommandPalette, toggleCommandPalette, renderShortcutsHelpModal, openShortcutsHelpModal, closeShortcutsHelpModal, toggleShortcutsHelpModal, setupCommandPaletteAndShortcuts, CHAT_FIND_MAX_MATCHES, CHAT_FIND_REINDEX_DEBOUNCE_MS, CHAT_FIND_SKIP_TAGS, chatFindState, cancelPendingChatFindInput, cancelPendingChatFindReindex, cancelPendingChatFindScroll, scheduleChatFindScroll, unwrapChatFindMarksInRoot, highlightChatFindBody, applyIncrementalChatFindHighlights, findEnclosingMsgBody, collectDirtyBodiesFromRecords, scheduleChatFindInput, flushPendingChatFindInput, CHAT_FIND_INPUT_DEBOUNCE_MS }, "ui/command_palette.js");
+registerCompatGlobals({ isEditableKeyboardTarget, CHAT_CONTENT_SURFACE_SELECTOR, getChatFindElements, getChatContentSurfaceContainers, collectChatFindTextNodes, updateChatFindUi, clearChatFindHighlights, setActiveChatFindMatch, applyChatFindHighlights, stepChatFindMatch, openChatFindBar, closeChatFindBar, focusSidebarChatSearch, isElementVisibleOverlay, hasOpenOverlayForEscape, closeTopmostGenericModal, buildCommandPaletteGroups, renderCommandPalette, openCommandPalette, closeCommandPalette, toggleCommandPalette, renderShortcutsHelpModal, openShortcutsHelpModal, closeShortcutsHelpModal, toggleShortcutsHelpModal, setupCommandPaletteAndShortcuts, CHAT_FIND_MAX_MATCHES, chatFindState, highlightChatFindBody }, "ui/command_palette.js");
 defineGlobalState("_paletteFlatItems", () => _paletteFlatItems, (__v) => { _paletteFlatItems = __v; });
 defineGlobalState("_paletteActiveIndex", () => _paletteActiveIndex, (__v) => { _paletteActiveIndex = __v; });
 defineGlobalState("_paletteLastAnnouncedCount", () => _paletteLastAnnouncedCount, (__v) => { _paletteLastAnnouncedCount = __v; });
 defineGlobalState("commandPaletteDebounceTimer", () => commandPaletteDebounceTimer, (__v) => { commandPaletteDebounceTimer = __v; });
-defineGlobalState("_isRenderingCommandPalette", () => _isRenderingCommandPalette, (__v) => { _isRenderingCommandPalette = __v; });

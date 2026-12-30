@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: projects/workspace_providers.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 export async function loadCloudModels() {
   const res = await fetchBridgeJson("/api/cloud/config");
@@ -732,16 +732,6 @@ export async function runContinuousSupervisor({ task, project_path = "", use_tea
   } finally {
     if (btnRunTeam) btnRunTeam.disabled = false;
   }
-}
-
-export function appendLog(line) {
-  if (!antigravityLog) return;
-  antigravityLog.classList.remove("hidden");
-  const div = document.createElement("div");
-  div.className = "log-line info";
-  div.textContent = `[${new Date().toLocaleTimeString()}] ${line}`;
-  antigravityLog.appendChild(div);
-  antigravityLog.scrollTop = antigravityLog.scrollHeight;
 }
 
 // 9. Opt-in Labs: Humanizer & AI Detector Tool
@@ -2838,14 +2828,10 @@ export function resetInlineSetupDownloadUI(errorMsg = "") {
 }
 
 
-registerCompatGlobals({ loadCloudModels, renderCloudProvidersHub, renderConfiguredCloudModels, runContinuousSupervisor, appendLog, setupHumanizerTool, updateGithubTokenStorageCopy, applyPlatformOsCopy, loadSystemCapabilities, applySystemCapabilitiesToUI, renderInlineFitMatrix, applyDoctorHardwareTelemetry, loadDoctorTelemetry, isZeroKeyOnlineConsented, findZeroKeyPresetForModel, getOllamaOsGuidance, activateZeroKeyPreset, ensureZeroKeyFallbackOnStartup, renderZeroKeyProviderPopover, openZeroKeyProviderPopover, closeZeroKeyProviderPopover, formatInlineHardwareSummary, resolveZeroKeySetupPreset, activateZeroKeyCloudSetup, updateZeroKeySetupBanner, setupZeroKeySetupBanner, fetchSystemPreflight, stopPreflightPolling, dismissPreflightModal, startPreflightPolling, buildStarterCardsHtml, dismissInlineSetupCard, syncInlineSetupDownloadUI, resetInlineSetupDownloadUI, WEATHER_SVGS, ZERO_KEY_BANNER_DISMISSED_KEY, ZERO_KEY_CLOUD_PRESETS, STARTER_PROMPTS, _isSupervisorActiveStatus, _isSoloTaskActiveStatus, updateActiveRunsSummary, triggerSoloTaskAutoRun, renderSupervisorRuns, loadSupervisorRuns, stopSupervisorRun, _soloTaskDispatchErrors, _supervisorLogsExpanded }, "projects/workspace_providers.js");
+registerCompatGlobals({ loadCloudModels, renderCloudProvidersHub, renderConfiguredCloudModels, runContinuousSupervisor, setupHumanizerTool, applyPlatformOsCopy, loadSystemCapabilities, applySystemCapabilitiesToUI, applyDoctorHardwareTelemetry, loadDoctorTelemetry, getOllamaOsGuidance, activateZeroKeyPreset, ensureZeroKeyFallbackOnStartup, activateZeroKeyCloudSetup, updateZeroKeySetupBanner, setupZeroKeySetupBanner, fetchSystemPreflight, stopPreflightPolling, dismissPreflightModal, startPreflightPolling, buildStarterCardsHtml, dismissInlineSetupCard, syncInlineSetupDownloadUI, resetInlineSetupDownloadUI, ZERO_KEY_CLOUD_PRESETS, updateActiveRunsSummary, triggerSoloTaskAutoRun, loadSupervisorRuns, _soloTaskDispatchErrors }, "projects/workspace_providers.js");
 defineGlobalState("_detectedPlatformOs", () => _detectedPlatformOs, (__v) => { _detectedPlatformOs = __v; });
-defineGlobalState("preflightPollTimer", () => preflightPollTimer, (__v) => { preflightPollTimer = __v; });
 defineGlobalState("preflightDismissed", () => preflightDismissed, (__v) => { preflightDismissed = __v; });
 defineGlobalState("latestPreflightData", () => latestPreflightData, (__v) => { latestPreflightData = __v; });
-defineGlobalState("zeroKeyAutoRegistered", () => zeroKeyAutoRegistered, (__v) => { zeroKeyAutoRegistered = __v; });
 defineGlobalState("pendingZeroKeyPreset", () => pendingZeroKeyPreset, (__v) => { pendingZeroKeyPreset = __v; });
 defineGlobalState("openOnlineConsentModalFn", () => openOnlineConsentModalFn, (__v) => { openOnlineConsentModalFn = __v; });
-defineGlobalState("zeroKeyProviderMenuController", () => zeroKeyProviderMenuController, (__v) => { zeroKeyProviderMenuController = __v; });
 defineGlobalState("preflightRequestInFlight", () => preflightRequestInFlight, (__v) => { preflightRequestInFlight = __v; });
-defineGlobalState("_supervisorRuns", () => _supervisorRuns, (__v) => { _supervisorRuns = __v; });

@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/generation.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals } from "../compat/globals.js";
 
 // -----------------------------------------------------------------------------
 // Chat Generation State & Controller Management (Per-Session Stop / Abort)
@@ -379,4 +379,4 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 }
 
 
-registerCompatGlobals({ setSendButtonState, finalizeAbortedChatJob, stopChatGenerationForSession, stopCurrentChatGeneration, continueFromPartialResponse, continueAssistantMessageInPlace, renderGenerationStopped }, "chat/generation.js");
+registerCompatGlobals({ setSendButtonState, finalizeAbortedChatJob, stopChatGenerationForSession, stopCurrentChatGeneration, continueAssistantMessageInPlace, renderGenerationStopped }, "chat/generation.js");
