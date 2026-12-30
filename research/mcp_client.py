@@ -14,6 +14,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import threading
 import urllib.error
@@ -669,9 +670,15 @@ class StdioMCPTransport(MCPTransport):
         self._stdout_thread: threading.Thread | None = None
         self._stderr_thread: threading.Thread | None = None
 
+        spawn_cmd = list(validated_cmd)
+        if os.name == "nt":
+            resolved_exe = shutil.which(spawn_cmd[0], path=scrubbed_env.get("PATH"))
+            if resolved_exe is not None:
+                spawn_cmd[0] = resolved_exe
+
         try:
             proc = subprocess.Popen(
-                validated_cmd,
+                spawn_cmd,
                 **no_window_kwargs(
                     {
                         "stdin": subprocess.PIPE,
