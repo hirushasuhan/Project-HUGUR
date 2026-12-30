@@ -1759,7 +1759,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         self.assertNotIn("continue-on-error: true", build_release_block)
 
         rich_idx = build_release_block.find("working-directory: desktop/rich_bundle")
-        pkg_idx = build_release_block.find("python tools/package_release.py")
+        pkg_idx = build_release_block.find("python -m tools.package_release")
         self.assertGreater(rich_idx, -1)
         self.assertGreater(pkg_idx, rich_idx)
 
@@ -1923,7 +1923,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             "Verify OpenUI & Rich Bundle Assets Are Up To Date"
         )
         pins_idx = build_release_block.find("Verify Release Core Freeze Pins")
-        pkg_idx = build_release_block.find("python tools/package_release.py")
+        pkg_idx = build_release_block.find("python -m tools.package_release")
         self.assertGreater(openui_build_idx, -1)
         self.assertGreater(rich_build_idx, openui_build_idx)
         self.assertGreater(drift_idx, rich_build_idx)

@@ -153,6 +153,10 @@ python -m unittest tools/test_check_pins.py -v
 python -m unittest tools/test_check_n_plus_1.py -v
 python -m unittest tests/e2e_security/test_harness_smoke.py -v
 python tools/verify_release_archive.py --version <version> --dist-dir dist  # Release zip & manifest verification gate
+python -m tools.package_release --version <version> --channel <channel> --output-dir dist  # Release packaging entrypoint (run from repo root)
+python -m tools.sign_catalog --catalog <input_path> --private-key-file <key_path> --out <output_path>  # Offline model catalog signing
+python -m packaging.build_installer --version <version> --tag <tag>         # Windows installer build from release tag
+python -m unittest tools/test_release_packaging.py -v                       # Release packaging, verifier negative controls & clean-PYTHONPATH subprocess smoke tests
 python -m unittest discover -s tools -p "test_release_packaging.py" -v      # Release packaging & verifier negative controls
 ```
 
