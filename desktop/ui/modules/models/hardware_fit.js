@@ -243,7 +243,7 @@ export function renderHardwareReadinessSummary() {
   }
 }
 
-export async function refreshHardwareFitCache({ profileOverride = null, force = false } = {}) {
+export async function refreshHardwareFitCache({ profileOverride = null, force = false, skipRender = false } = {}) {
   const now = Date.now();
   if (!force && !profileOverride && hwFitCache.inFlight) {
     return hwFitCache.inFlight;
@@ -257,11 +257,20 @@ export async function refreshHardwareFitCache({ profileOverride = null, force = 
 
   const task = (async () => {
     try {
-      const deepRes = await fetch(`${API_BASE}/api/hardware/deep_status`);
-      const deepData = await deepRes.json();
+      const [deepRes, initialFitRes] = await Promise.all([
+        fetch(`${API_BASE}/api/hardware/deep_status`),
+        fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(requestedProf)}`),
+      ]);
+      const [deepData, initialFitData] = await Promise.all([
+        deepRes.json(),
+        initialFitRes.json(),
+      ]);
       const effectiveProf = profileOverride || (deepData && deepData.profile) || requestedProf || "auto_balanced";
-      const fitRes = await fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(effectiveProf)}`);
-      const fitData = await fitRes.json();
+      let fitData = initialFitData;
+      if (!profileOverride && effectiveProf !== requestedProf) {
+        const refetchedFitRes = await fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(effectiveProf)}`);
+        fitData = await refetchedFitRes.json();
+      }
 
       hwFitCache.profile = effectiveProf;
       if (deepData && deepData.deep_hardware) {
@@ -277,16 +286,20 @@ export async function refreshHardwareFitCache({ profileOverride = null, force = 
       hwFitCache.lastFetchedAt = Date.now();
 
       renderHardwareReadinessSummary();
-      if (Array.isArray(availableModels) && availableModels.length > 0) {
-        renderInstalledModels(availableModels);
-        populateModelSelectors(availableModels);
-      } else {
-        populateModelSelectors(availableModels || []);
+      if (!skipRender) {
+        if (Array.isArray(availableModels) && availableModels.length > 0) {
+          renderInstalledModels(availableModels);
+          populateModelSelectors(availableModels);
+        } else {
+          populateModelSelectors(availableModels || []);
+        }
       }
     } catch {
       // Non-blocking fallback: preserve any existing cached state
     } finally {
-      hwFitCache.inFlight = null;
+      if (hwFitCache.inFlight === task) {
+        hwFitCache.inFlight = null;
+      }
     }
     return hwFitCache;
   })();
@@ -363,8 +376,18 @@ export function setupHardwareReadinessControls() {
   }
 }
 
-export async function loadInstalledModels() {
-  const res = await fetchBridgeJson("/api/system/preflight");
+export async function loadInstalledModels(options = {}) {
+  const forceFit = Boolean(options && options.forceFit);
+  const [preflightResult] = await Promise.allSettled([
+    fetchBridgeJson("/api/system/preflight"),
+    refreshHardwareFitCache({ force: forceFit, skipRender: true }),
+  ]);
+  const res = preflightResult.status === "fulfilled" && preflightResult.value
+    ? preflightResult.value
+    : {
+        ok: false,
+        message: (preflightResult.reason && preflightResult.reason.message) || "Preflight request failed",
+      };
   if (res.ok && res.data && res.data.models) {
     const data = res.data;
     availableModels = data.models.installed || [];
@@ -379,7 +402,7 @@ export async function loadInstalledModels() {
     if (ollamaOffline && availableModels.length === 0 && installedModelsList) {
       renderPanelErrorState(installedModelsList, {
         message: "Local Ollama engine is offline. Start Ollama and retry to view installed models.",
-        onRetry: loadInstalledModels,
+        onRetry: () => loadInstalledModels({ forceFit: true }),
         panelKey: "installed-models",
         variant: "warning",
       });
@@ -397,7 +420,6 @@ export async function loadInstalledModels() {
       if (freeDisplay) {
         freeDisplay.textContent = `${data.models.storage.free_gb} GB Free (${data.models.storage.drive})`;
       }
-      refreshHardwareFitCache({ force: true });
     }
     return;
   }
@@ -406,7 +428,7 @@ export async function loadInstalledModels() {
   if (installedModelsList) {
     renderPanelErrorState(installedModelsList, {
       message: formatPanelErrorMessage("installed models", res),
-      onRetry: loadInstalledModels,
+      onRetry: () => loadInstalledModels({ forceFit: true }),
       panelKey: "installed-models",
     });
   }
@@ -427,7 +449,7 @@ export async function unlinkExternalGgufFolder(rootPath) {
     const data = await res.json();
     if (res.ok && data.success) {
       showToast(`Unlinked '${rootPath}'. Original files were not modified.`, "info", "Folder Unlinked");
-      await loadInstalledModels();
+      await loadInstalledModels({ forceFit: true });
     } else {
       showToast(data.error || "Failed to unlink folder.", "error");
     }
@@ -2245,7 +2267,7 @@ export async function switchModel(modelName) {
       updateModelTriggerStatusBadge();
       showToast(`Model switched to ${modelName}`, "success");
     }
-    loadInstalledModels();
+    loadInstalledModels({ forceFit: true });
     if (typeof updateZeroKeySetupBanner === "function") {
       updateZeroKeySetupBanner();
     }
@@ -2426,7 +2448,7 @@ export function handleDownloadSuccess(modelName) {
   const isEmbeddingInstall =
     /(?:embed|bge-|e5-|minilm)/i.test(modelName || "") ||
     (currentInstallTargetModel && currentInstallTargetModel.model_type === "embedding");
-  Promise.resolve(loadInstalledModels())
+  Promise.resolve(loadInstalledModels({ forceFit: true }))
     .then(() => {
       if (modelName && !isEmbeddingInstall) {
         return switchModel(modelName);

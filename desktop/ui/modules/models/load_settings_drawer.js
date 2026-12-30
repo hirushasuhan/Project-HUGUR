@@ -1,6 +1,7 @@
 // HUGUR Studio ES Module: models/load_settings_drawer.js
 import { fetchBridgeJson } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
+import { onDomReady } from "../compat/globals.js";
 import {
   activeModel,
   availableModels,
@@ -8,7 +9,7 @@ import {
   refreshHardwareFitCache,
 } from "./hardware_fit.js";
 import { formatLoadSettingsFitMode } from "./header_memory.js";
-import { _hubState } from "./model_hub.js";
+import { DisclosureOverlayController, _hubState, _modalA11yController } from "./model_hub.js";
 
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 
@@ -452,9 +453,42 @@ export function _scheduleLoadSettingsFitPreview(immediate = false) {
   }
 }
 
+function _getLoadSettingsRestoreFocusFallback() {
+  if (typeof document === "undefined") return null;
+  const preferred = [
+    document.getElementById("btn-vram-inspector-toggle"),
+    document.getElementById("rt-vram-gauge-btn"),
+    document.getElementById("btn-chat-tools"),
+    document.getElementById("chat-input"),
+  ];
+  return (
+    preferred.find(
+      (el) =>
+        el &&
+        el.isConnected !== false &&
+        !el.disabled &&
+        (!el.classList || !el.classList.contains("hidden"))
+    ) || null
+  );
+}
+
 export function _initModelLoadSettingsDrawer() {
   if (_modelLoadDrawerState.initialized) return;
   _modelLoadDrawerState.initialized = true;
+
+  const managedByDisclosure =
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.register === "function";
+  if (managedByDisclosure) {
+    DisclosureOverlayController.register("model-load-settings-drawer", {
+      panel: "#model-load-settings-drawer",
+      hiddenClass: "hidden",
+      initialFocus: "#btn-close-load-settings-drawer",
+      restoreFocusFallback: _getLoadSettingsRestoreFocusFallback,
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+    });
+  }
 
   const closeBtn = document.getElementById("btn-close-load-settings-drawer");
   if (closeBtn) {
@@ -631,14 +665,16 @@ export function _initModelLoadSettingsDrawer() {
   const saveLoadBtn = document.getElementById("btn-load-settings-save-load");
   if (saveLoadBtn) saveLoadBtn.addEventListener("click", () => saveHandler(true));
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      const drawer = document.getElementById("model-load-settings-drawer");
-      if (drawer && !drawer.classList.contains("hidden")) {
-        closeModelLoadSettingsDrawer();
+  if (!managedByDisclosure) {
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        const drawer = document.getElementById("model-load-settings-drawer");
+        if (drawer && !drawer.classList.contains("hidden")) {
+          closeModelLoadSettingsDrawer();
+        }
       }
-    }
-  });
+    });
+  }
 }
 
 export async function openModelLoadSettingsDrawer(modelName) {
@@ -674,11 +710,26 @@ export async function openModelLoadSettingsDrawer(modelName) {
   _resetLoadSettingsDrawerInputs();
   _setLoadSettingsDrawerState("loading");
 
-  drawer.classList.remove("hidden");
-  drawer.setAttribute("aria-hidden", "false");
+  const managedByDisclosure =
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.has === "function" &&
+    DisclosureOverlayController.has("model-load-settings-drawer");
+  if (managedByDisclosure) {
+    DisclosureOverlayController.open("model-load-settings-drawer", {
+      trigger: _modelLoadDrawerState.lastTriggerEl,
+      focus: true,
+    });
+  } else {
+    drawer.classList.remove("hidden");
+    drawer.setAttribute("aria-hidden", "false");
+    try { drawer.inert = false; } catch { /* ignore */ }
+    if (typeof drawer.removeAttribute === "function") {
+      drawer.removeAttribute("inert");
+    }
 
-  const closeBtn = document.getElementById("btn-close-load-settings-drawer");
-  if (closeBtn) closeBtn.focus();
+    const closeBtn = document.getElementById("btn-close-load-settings-drawer");
+    if (closeBtn) closeBtn.focus();
+  }
 
   let res;
   try {
@@ -710,13 +761,39 @@ export function closeModelLoadSettingsDrawer(opts = {}) {
     _modelLoadDrawerState.previewTimer = null;
   }
   _modelLoadDrawerState.status = "idle";
+  if (
+    typeof _modalA11yController !== "undefined" &&
+    _modalA11yController &&
+    typeof _modalA11yController.closeModalSync === "function"
+  ) {
+    _modalA11yController.closeModalSync(drawer, { skipRestoreFocus: true });
+  }
+  const managedByDisclosure =
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.has === "function" &&
+    DisclosureOverlayController.has("model-load-settings-drawer");
+  if (managedByDisclosure) {
+    DisclosureOverlayController.close("model-load-settings-drawer", {
+      restoreFocus: opts.restoreFocus !== false,
+    });
+    return;
+  }
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
-  if (
-    opts.restoreFocus !== false &&
-    _modelLoadDrawerState.lastTriggerEl &&
-    typeof _modelLoadDrawerState.lastTriggerEl.focus === "function"
-  ) {
-    _modelLoadDrawerState.lastTriggerEl.focus();
+  try { drawer.inert = true; } catch { /* ignore */ }
+  drawer.setAttribute("inert", "");
+  if (opts.restoreFocus !== false) {
+    const trig = _modelLoadDrawerState.lastTriggerEl;
+    if (trig && trig.isConnected !== false && typeof trig.focus === "function") {
+      trig.focus();
+    } else {
+      const fallback = _getLoadSettingsRestoreFocusFallback();
+      if (fallback && typeof fallback.focus === "function") {
+        fallback.focus();
+      }
+    }
   }
 }
+  if (typeof onDomReady === "function") {
+    onDomReady(() => _initModelLoadSettingsDrawer());
+  }

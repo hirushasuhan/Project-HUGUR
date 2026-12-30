@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: api/bridge.js
+import { reconcileBackendChatJobs } from "../chat/bulk_select.js";
 import { _maybePrependHistoryOnScroll } from "../chat/dag_branches.js";
 import { setupChat } from "../chat/folders.js";
 import { ensureChatHistoryReady } from "../chat/history_db.js";
@@ -600,8 +601,6 @@ export function createBoundedPoller({
 window.createBoundedPoller = createBoundedPoller;
 
 // State
-
-
 export const COMPARE_MIN_MODELS = 2;
 export const COMPARE_MAX_MODELS = 4;
 
@@ -645,7 +644,9 @@ export const tabViews = document.querySelectorAll(".tab-view");
 export const serverStatusDot = document.getElementById("server-status-dot");
 export const serverStatusText = document.getElementById("server-status-text");
 export const headerModelSelect = document.getElementById("header-model-select");
+export const headerProjectControl = document.getElementById("header-project-control");
 export const headerProjectSelect = document.getElementById("header-project-select");
+export const btnHeaderClearProject = document.getElementById("btn-header-clear-project");
 export const btnHeaderBrowseFolder = document.getElementById("btn-header-browse-folder");
 export const toggleInternet = document.getElementById("toggle-internet");
 export const toggleFactcheck = document.getElementById("toggle-factcheck");
@@ -1019,15 +1020,48 @@ export async function reportStartupProgress(stage, percent) {
   } catch { /* ignore */ }
 }
 
+let _initialBridgeStatusPayload = null;
+
+export function getInitialBridgeStatusPayload() {
+  return _initialBridgeStatusPayload;
+}
+
+export function _markStartupPerf(name) {
+  try {
+    if (typeof performance !== "undefined" && typeof performance.mark === "function") {
+      performance.mark(name);
+    }
+  } catch { /* ignore */ }
+}
+
 export async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
+  _initialBridgeStatusPayload = null;
   for (let i = 0; i < maxAttempts; i++) {
+    let tId = null;
     try {
       const controller = new AbortController();
-      const tId = setTimeout(() => controller.abort(), 1200);
+      tId = setTimeout(() => controller.abort(), 1200);
       const res = await fetch(`${API_BASE}/api/status`, { signal: controller.signal });
       clearTimeout(tId);
-      if (res && res.ok) return true;
-    } catch { /* ignore */ }
+      tId = null;
+      if (res && res.ok) {
+        let payload = null;
+        if (typeof res.json === "function") {
+          try {
+            payload = await res.json();
+          } catch {
+            payload = null;
+          }
+        }
+        if (payload && typeof payload === "object") {
+          _initialBridgeStatusPayload = payload;
+          return payload;
+        }
+        return true;
+      }
+    } catch {
+      if (tId !== null) clearTimeout(tId);
+    }
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return false;
@@ -1066,6 +1100,155 @@ export const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
 
 let _a11yGeneratedIdCounter = 0;
 let _a11yObserver = null;
+let _a11yVisibilityObserver = null;
+let _a11yEnhancedContainers = new WeakSet();
+let _a11yDeferredScheduled = false;
+
+const DEFERRED_OVERLAY_SELECTOR = [
+  '.modal-backdrop',
+  '[role="dialog"][aria-modal="true"]',
+  '#cowork-handoff-modal',
+  '#security-verification-drawer',
+  '#vram-inspector-drawer',
+  '#model-load-settings-drawer',
+  '#desktop-context-menu',
+  '#msg-selection-popover',
+  '#floating-download-widget',
+  '#floating-update-widget',
+  '#hugur-mcp-app-drawer',
+].join(', ');
+
+function _isElementVisibleForA11y(el) {
+  if (!el || el.nodeType !== 1) return false;
+  if (el.hasAttribute && el.hasAttribute("hidden")) return false;
+  if (el.classList) {
+    if (el.classList.contains("hidden") || el.classList.contains("collapsed")) return false;
+    if (el.classList.contains("tab-view") && !el.classList.contains("active")) return false;
+  }
+  if (el.style && el.style.display === "none") return false;
+  return true;
+}
+
+function _dedupeContainerRoots(candidates) {
+  const unique = [];
+  for (const el of candidates) {
+    if (!el || el.nodeType !== 1) continue;
+    if (unique.includes(el)) continue;
+    unique.push(el);
+  }
+  return unique.filter(
+    (el) => !unique.some((other) => other !== el && typeof other.contains === "function" && other.contains(el))
+  );
+}
+
+export function getVisibleStartupAccessibilityRoots() {
+  if (typeof document === "undefined") return [];
+  const candidates = [];
+  const pushById = (id) => {
+    const el = typeof document.getElementById === "function" ? document.getElementById(id) : null;
+    if (el) candidates.push(el);
+  };
+
+  pushById("desktop-titlebar");
+  pushById("app-sidebar");
+  if (typeof document.querySelector === "function") {
+    const topNav = document.querySelector(".top-nav");
+    if (topNav) candidates.push(topNav);
+  }
+  pushById("runtime-telemetry-bar");
+
+  const activeViews = typeof document.querySelectorAll === "function"
+    ? Array.from(document.querySelectorAll(".tab-view.active"))
+    : [];
+  if (activeViews.length > 0) {
+    activeViews.forEach((view) => candidates.push(view));
+  } else {
+    pushById("view-chat");
+  }
+
+  pushById("startup-resource-overlay");
+  pushById("toast-container");
+
+  if (typeof document.querySelectorAll === "function") {
+    document.querySelectorAll(DEFERRED_OVERLAY_SELECTOR).forEach((el) => {
+      if (_isElementVisibleForA11y(el)) {
+        candidates.push(el);
+      }
+    });
+  }
+
+  return _dedupeContainerRoots(candidates);
+}
+
+export function getDeferredAccessibilityRoots() {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return [];
+  const candidates = [];
+  document.querySelectorAll(".tab-view").forEach((view) => {
+    if (!_a11yEnhancedContainers.has(view) && !_isElementVisibleForA11y(view)) {
+      candidates.push(view);
+    }
+  });
+  document.querySelectorAll(DEFERRED_OVERLAY_SELECTOR).forEach((el) => {
+    if (!_a11yEnhancedContainers.has(el) && !_isElementVisibleForA11y(el)) {
+      candidates.push(el);
+    }
+  });
+  return _dedupeContainerRoots(candidates);
+}
+
+export function ensureContainerAccessibilityEnhanced(container) {
+  if (!container || container.nodeType !== 1) return false;
+  if (_a11yEnhancedContainers.has(container)) return false;
+  enhanceControlAccessibility(container);
+  _a11yEnhancedContainers.add(container);
+  return true;
+}
+
+export function scheduleDeferredAccessibilityEnhancement() {
+  if (_a11yDeferredScheduled) return;
+  const queue = getDeferredAccessibilityRoots();
+  if (queue.length === 0) {
+    _markStartupPerf("hugur:startup:a11y-deferred-end");
+    return;
+  }
+  _a11yDeferredScheduled = true;
+
+  const scheduleSlice = (cb) => {
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(cb, { timeout: 1500 });
+    } else {
+      setTimeout(() => cb({ timeRemaining: () => 8, didTimeout: true }), 32);
+    }
+  };
+
+  let idx = 0;
+  const runSlice = (deadline) => {
+    let processedInSlice = 0;
+    while (idx < queue.length) {
+      const container = queue[idx++];
+      if (container && container.isConnected !== false) {
+        ensureContainerAccessibilityEnhanced(container);
+      }
+      processedInSlice += 1;
+      const remaining = deadline && typeof deadline.timeRemaining === "function" ? deadline.timeRemaining() : 0;
+      if (remaining < 4 && processedInSlice >= 2) {
+        break;
+      }
+    }
+    if (idx < queue.length) {
+      scheduleSlice(runSlice);
+    } else {
+      if (_a11yVisibilityObserver) {
+        _a11yVisibilityObserver.disconnect();
+        _a11yVisibilityObserver = null;
+      }
+      _a11yDeferredScheduled = false;
+      _markStartupPerf("hugur:startup:a11y-deferred-end");
+    }
+  };
+
+  scheduleSlice(runSlice);
+}
 
 export function _escapeCssIdent(value) {
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
@@ -1180,8 +1363,45 @@ export function enhanceControlAccessibility(root = document) {
   });
 }
 
-export function initAccessibilityEnhancer() {
-  enhanceControlAccessibility(document);
+export function initAccessibilityEnhancer({ deferHidden = true } = {}) {
+  _a11yEnhancedContainers = new WeakSet();
+  _a11yDeferredScheduled = false;
+
+  const visibleRoots = deferHidden ? getVisibleStartupAccessibilityRoots() : [];
+  if (deferHidden && visibleRoots.length > 0) {
+    visibleRoots.forEach((root) => {
+      ensureContainerAccessibilityEnhanced(root);
+    });
+  } else {
+    enhanceControlAccessibility(document);
+  }
+
+  if (_a11yVisibilityObserver) {
+    _a11yVisibilityObserver.disconnect();
+    _a11yVisibilityObserver = null;
+  }
+
+  if (deferHidden && typeof MutationObserver === "function") {
+    const deferredRoots = getDeferredAccessibilityRoots();
+    if (deferredRoots.length > 0) {
+      _a11yVisibilityObserver = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          const target = mutation.target;
+          if (!target || target.nodeType !== 1) continue;
+          if (_a11yEnhancedContainers.has(target)) continue;
+          if (_isElementVisibleForA11y(target)) {
+            ensureContainerAccessibilityEnhanced(target);
+          }
+        }
+      });
+      deferredRoots.forEach((root) => {
+        _a11yVisibilityObserver.observe(root, {
+          attributes: true,
+          attributeFilter: ["class", "style", "hidden"],
+        });
+      });
+    }
+  }
 
   if (_a11yObserver) {
     _a11yObserver.disconnect();
@@ -1235,12 +1455,26 @@ window.enhanceControlAccessibility = enhanceControlAccessibility;
 
 // Initial Setup: Reveal main window immediately after bridge readiness & minimal model checks
 onDomReady( async () => {
-  initAccessibilityEnhancer();
+  _markStartupPerf("hugur:startup:dom-ready");
+  _markStartupPerf("hugur:startup:a11y-visible-start");
+  initAccessibilityEnhancer({ deferHidden: true });
+  _markStartupPerf("hugur:startup:a11y-visible-end");
+
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
   const browserOverlay = document.getElementById("startup-resource-overlay");
   if (!isTauri && browserOverlay) {
     browserOverlay.style.display = "flex";
   }
+
+  // Start local IndexedDB chat history hydration immediately so it overlaps with bridge config & readiness
+  _markStartupPerf("hugur:startup:chat-history-start");
+  const chatHistoryPromise = typeof ensureChatHistoryReady === "function"
+    ? ensureChatHistoryReady({ deferBackendReconcile: true })
+    : Promise.resolve();
+  chatHistoryPromise.then(
+    () => _markStartupPerf("hugur:startup:chat-history-end"),
+    () => _markStartupPerf("hugur:startup:chat-history-end")
+  );
 
   await reportStartupProgress("Connecting local HUGUR bridge server...", 24);
   await initBridgeConfig();
@@ -1253,7 +1487,10 @@ onDomReady( async () => {
     });
   }
 
-  const bridgeReady = await waitForBridgeReady(12, 220);
+  _markStartupPerf("hugur:startup:bridge-ready-start");
+  const bridgeStatus = await waitForBridgeReady(12, 220);
+  _markStartupPerf("hugur:startup:bridge-ready-end");
+  const bridgeReady = Boolean(bridgeStatus);
   if (!bridgeReady) {
     BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
   }
@@ -1284,7 +1521,13 @@ onDomReady( async () => {
   setupMessageSelectionPopover();
   setupCommandPaletteAndShortcuts();
 
-  await checkServerHealth();
+  if (bridgeStatus && typeof bridgeStatus === "object") {
+    await checkServerHealth({ statusPayload: bridgeStatus });
+  } else if (bridgeReady) {
+    await checkServerHealth();
+  } else {
+    BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
+  }
 
   await reportStartupProgress(
     bridgeReady ? "Checking AI engine & cloud readiness..." : "Bridge offline — rendering recovery actions...",
@@ -1292,7 +1535,7 @@ onDomReady( async () => {
   );
   let startupPreflight = null;
   const minimalModelTasks = Promise.allSettled([
-    ensureChatHistoryReady(),
+    chatHistoryPromise,
     checkStartupPreflight(true).then((pf) => {
       startupPreflight = pf;
     }),
@@ -1301,6 +1544,12 @@ onDomReady( async () => {
     await ensureZeroKeyFallbackOnStartup(startupPreflight);
     updateZeroKeySetupBanner();
   });
+
+  if (bridgeReady && typeof reconcileBackendChatJobs === "function") {
+    chatHistoryPromise.then(() => {
+      reconcileBackendChatJobs();
+    });
+  }
 
   // Never block window reveal beyond 3000ms after bridge readiness (non-blocking preflight finishes in <200ms)
   await Promise.race([minimalModelTasks, new Promise((r) => setTimeout(r, 3000))]);
@@ -1313,10 +1562,12 @@ onDomReady( async () => {
   if (browserOverlay) {
     browserOverlay.style.display = "none";
   }
+  _markStartupPerf("hugur:startup:window-ready");
   await invokeTauri("app_window_ready");
 
-  // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state & prompt sync) until after reveal
+  // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state, prompt sync & hidden view a11y) until after reveal
   setTimeout(() => {
+    scheduleDeferredAccessibilityEnhancement();
     hydrateDeferredStartupCatalogs();
     loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands());
   }, 0);

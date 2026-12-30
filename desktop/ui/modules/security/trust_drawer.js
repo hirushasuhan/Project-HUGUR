@@ -1249,15 +1249,50 @@ export async function deleteProject(folderPath) {
 }
 
 export function updateActiveProjectUI() {
+  const headerProjControl = document.getElementById("header-project-control");
+  const headerProjSelect = document.getElementById("header-project-select");
+  const clearProjBtn = document.getElementById("btn-header-clear-project");
+
   if (activeProjectPath && activeProjectName) {
-    chatProjectBanner.classList.remove("hidden");
-    chatProjectName.textContent = activeProjectName;
-    chatProjectPath.textContent = activeProjectPath;
+    const fullTooltip = `Active Project: ${activeProjectName} (${activeProjectPath})`;
+    if (chatProjectBanner) {
+      chatProjectBanner.classList.remove("hidden");
+    }
+    if (chatProjectName) {
+      chatProjectName.textContent = activeProjectName;
+    }
+    if (chatProjectPath) {
+      chatProjectPath.textContent = activeProjectPath;
+    }
+    if (headerProjControl) {
+      headerProjControl.title = fullTooltip;
+    }
+    if (headerProjSelect) {
+      headerProjSelect.title = fullTooltip;
+    }
+    if (clearProjBtn) {
+      clearProjBtn.classList.remove("hidden");
+      clearProjBtn.title = `Detach ${activeProjectName} (${activeProjectPath})`;
+      clearProjBtn.setAttribute("aria-label", `Detach active project ${activeProjectName}`);
+    }
     if (teamTargetProjNote) {
       teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
     }
   } else {
-    chatProjectBanner.classList.add("hidden");
+    if (chatProjectBanner) {
+      chatProjectBanner.classList.add("hidden");
+    }
+    if (headerProjControl) {
+      headerProjControl.title = "No Active Project (Global)";
+    }
+    if (headerProjSelect) {
+      headerProjSelect.title = "No Active Project (Global)";
+    }
+    if (clearProjBtn) {
+      clearProjBtn.classList.add("hidden");
+      clearProjBtn.title = "Detach active project";
+      clearProjBtn.setAttribute("aria-label", "Detach active project");
+    }
     if (teamTargetProjNote) {
       teamTargetProjNote.textContent = "Target: Active project directory";
     }
@@ -1533,12 +1568,30 @@ export async function openDeliverableProjectFile(projPath, filePath) {
 }
 
 export async function loadProjectFiles(folderPath) {
-  if (!folderPath) return;
+  if (!folderPath || !fileTreeContainer) return;
+  const fallbackError = "Could not load project files. Check that the folder exists and try again.";
+  const renderLoadError = (rawMessage) => {
+    const cleanMessage = typeof rawMessage === "string" ? rawMessage.trim() : "";
+    const message = cleanMessage || fallbackError;
+    fileTreeContainer.innerHTML = `
+      <div class="file-tree-empty file-tree-error" role="alert">
+        <p class="error-text">${escapeHtml(message)}</p>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="retry-load-files">Retry</button>
+      </div>
+    `;
+    const retryBtn = fileTreeContainer.querySelector("[data-action='retry-load-files']");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => {
+        loadProjectFiles(folderPath);
+      });
+    }
+  };
+
   fileTreeContainer.innerHTML = `<div class="file-tree-empty text-muted">Loading project files...</div>`;
   try {
     const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
-    if (data.success) {
+    if (data && data.success) {
       if (pathsMatch(folderPath, activeProjectPath)) {
         activeProjectFiles = (data.files || [])
           .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
@@ -1547,10 +1600,10 @@ export async function loadProjectFiles(folderPath) {
       }
       renderFileTree(data.files, folderPath);
     } else {
-      fileTreeContainer.innerHTML = `<div class="file-tree-empty error-text">${escapeHtml(data.error)}</div>`;
+      renderLoadError(data && data.error);
     }
   } catch (err) {
-    fileTreeContainer.innerHTML = `<div class="file-tree-empty error-text">${escapeHtml(err.message)}</div>`;
+    renderLoadError(err && err.message);
   }
 }
 

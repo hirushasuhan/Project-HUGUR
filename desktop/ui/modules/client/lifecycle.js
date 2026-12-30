@@ -36,6 +36,7 @@ import {
   chatInput,
   contextMentionsPopup,
   createBoundedPoller,
+  ensureContainerAccessibilityEnhanced,
   headerModelSelect,
   headerProjectSelect,
   mentionAgentsPopup,
@@ -69,7 +70,7 @@ import {
   triggerActiveMemoryPolling,
   updateModelTriggerStatusBadge,
 } from "../models/header_memory.js";
-import { loadHubQueue, loadHubSearch, loadHubWatchFolders } from "../models/model_hub.js";
+import { _hubState, loadHubQueue, loadHubSearch, loadHubWatchFolders } from "../models/model_hub.js";
 import {
   _activeOfficeSubscription,
   _lastOfficeState,
@@ -912,6 +913,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
     toastOpts && typeof toastOpts.actionLabel === "string" ? toastOpts.actionLabel.trim() : "";
   const onAction =
     toastOpts && typeof toastOpts.onAction === "function" ? toastOpts.onAction : null;
+  const skipLiveAnnounce = Boolean(toastOpts && toastOpts.announce === false);
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
@@ -921,7 +923,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
     ? `${resolvedTitle}: ${resolvedMessage}`
     : (resolvedMessage || resolvedTitle);
 
-  if (typeof window !== "undefined" && window.HugurA11y) {
+  if (!skipLiveAnnounce && typeof window !== "undefined" && window.HugurA11y) {
     if (isAlert && typeof window.HugurA11y.announceAlert === "function") {
       window.HugurA11y.announceAlert(announceText);
     } else if (!isAlert && typeof window.HugurA11y.announceStatus === "function") {
@@ -992,7 +994,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
 
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
-  if (typeof toast.setAttribute === "function") {
+  if (!skipLiveAnnounce && typeof toast.setAttribute === "function") {
     toast.setAttribute("role", isAlert ? "alert" : "status");
     toast.setAttribute("aria-atomic", "true");
   }
@@ -1265,6 +1267,18 @@ export function setupNavigation() {
       syncHeaderProjectSelection();
     }
   });
+
+  const btnHeaderClearProj = document.getElementById("btn-header-clear-project");
+  if (btnHeaderClearProj) {
+    btnHeaderClearProj.addEventListener("click", async () => {
+      btnHeaderClearProj.disabled = true;
+      try {
+        await activateProject("");
+      } finally {
+        btnHeaderClearProj.disabled = false;
+      }
+    });
+  }
 
   btnHeaderBrowseFolder.addEventListener("click", async () => {
     btnHeaderBrowseFolder.disabled = true;
@@ -1550,6 +1564,10 @@ export function updateComposerPrivacyBar(isOnline, isFactcheck) {
   if (bar) {
     bar.classList.toggle("is-local-only", !online);
     bar.classList.toggle("is-online", online);
+    const setupBanner = document.getElementById("zero-key-setup-banner");
+    const setupVisible = Boolean(setupBanner && !setupBanner.classList.contains("hidden"));
+    bar.classList.toggle("hidden", setupVisible);
+    bar.setAttribute("aria-hidden", setupVisible ? "true" : "false");
   }
   if (iconLocal) iconLocal.classList.toggle("hidden", online);
   if (iconOnline) iconOnline.classList.toggle("hidden", !online);
@@ -1699,16 +1717,24 @@ export function switchTab(tab) {
   tabViews.forEach((view) => {
     if (view.id === `view-${tab}`) {
       view.classList.add("active");
+      if (typeof ensureContainerAccessibilityEnhanced === "function") {
+        ensureContainerAccessibilityEnhanced(view);
+      }
     } else {
       view.classList.remove("active");
     }
   });
 
   if (tab === "models") {
-    loadInstalledModels();
-    if (typeof loadHubSearch === "function") loadHubSearch();
-    if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
-    if (typeof loadHubQueue === "function") loadHubQueue();
+    loadInstalledModels({ forceFit: false });
+    const activeHubTab = (typeof _hubState !== "undefined" && _hubState && _hubState.activeTab) || "discover";
+    if (activeHubTab === "local") {
+      if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
+    } else if (activeHubTab === "queue") {
+      if (typeof loadHubQueue === "function") loadHubQueue();
+    } else {
+      if (typeof loadHubSearch === "function") loadHubSearch();
+    }
   }
   if (tab === "cloud") loadCloudModels();
   if (tab !== "projects" && typeof setProjectsWorkspacesDrawerOpen === "function") {

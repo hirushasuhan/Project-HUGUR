@@ -205,9 +205,18 @@ export function renderRuntimeTelemetry(data) {
   const hasResidentEngine = engines.some((e) => e && e.status === "resident")
     || (Array.isArray(data.active_engines) && data.active_engines.length > 0);
 
+  const isActiveTelemetryState =
+    state === "LOADING" ||
+    state === "RESIDENT" ||
+    state === "EVICTING" ||
+    state === "ERROR";
+
   if (bar) {
     bar.classList.remove("state-idle", "state-loading", "state-resident", "state-evicting", "state-error");
-    bar.classList.add(`state-${state.toLowerCase()}`);
+    bar.classList.add(isActiveTelemetryState ? `state-${state.toLowerCase()}` : "state-idle");
+    bar.removeAttribute("aria-hidden");
+    try { bar.inert = false; } catch { /* ignore */ }
+    bar.removeAttribute("inert");
   }
   if (badge && statusText) {
     badge.classList.remove("rt-badge-idle", "rt-badge-loading", "rt-badge-resident", "rt-badge-evicting", "rt-badge-error");
@@ -257,39 +266,67 @@ export function renderRuntimeTelemetry(data) {
   if (vramFill && vramText) {
     vramFill.classList.remove("vram-warn", "vram-crit");
     vramText.classList.remove("vram-warn", "vram-crit");
+    const syncVramGaugeDesc = (descText) => {
+      if (!vramGaugeBtn) return;
+      if (vramGaugeBtn.hasAttribute("aria-label")) {
+        vramGaugeBtn.removeAttribute("aria-label");
+      }
+      if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.setAccessibleDescription === "function") {
+        window.HugurA11y.setAccessibleDescription(vramGaugeBtn, descText, { id: "rt-vram-gauge-desc" });
+      } else {
+        let descEl = document.getElementById("rt-vram-gauge-desc");
+        if (!descEl && vramGaugeBtn.parentNode) {
+          descEl = document.createElement("span");
+          descEl.id = "rt-vram-gauge-desc";
+          descEl.className = "sr-only";
+          if (typeof vramGaugeBtn.parentNode.insertBefore === "function") {
+            vramGaugeBtn.parentNode.insertBefore(descEl, vramGaugeBtn.nextSibling || null);
+          } else if (typeof vramGaugeBtn.parentNode.appendChild === "function") {
+            vramGaugeBtn.parentNode.appendChild(descEl);
+          }
+        }
+        if (descEl) {
+          descEl.textContent = descText;
+          vramGaugeBtn.setAttribute("aria-describedby", "rt-vram-gauge-desc");
+        }
+      }
+    };
     if (vramTotalMb && vramTotalMb > 0) {
       const usedGbStr = vramUsedMb != null ? _formatGbFromMb(vramUsedMb) : "0.0";
       const totalGbStr = _formatGbFromMb(vramTotalMb);
       vramFill.style.width = `${vramPct}%`;
-      let vramSuffix = "";
+      let vramStateLabel = "";
       let vramAriaState = "";
       if (vramPct >= 90) {
         vramFill.classList.add("vram-crit");
         vramText.classList.add("vram-crit");
-        vramSuffix = " \u26a0 (Critical)";
+        vramStateLabel = "(Critical)";
         vramAriaState = ", Critical VRAM";
       } else if (vramPct >= 75) {
         vramFill.classList.add("vram-warn");
         vramText.classList.add("vram-warn");
-        vramSuffix = " \u26a0 (High)";
+        vramStateLabel = "(High)";
         vramAriaState = ", High VRAM";
       }
-      vramText.textContent = `VRAM ${usedGbStr} / ${totalGbStr} GB (${vramPct}%)${vramSuffix}`;
-      if (vramGaugeBtn) {
-        vramGaugeBtn.setAttribute(
-          "aria-label",
-          `VRAM ${usedGbStr} of ${totalGbStr} GB used (${vramPct}%)${vramAriaState}. Toggle VRAM and Engine Inspector drawer`
-        );
+      vramText.textContent = "";
+      vramText.appendChild(document.createTextNode(`VRAM ${usedGbStr} / ${totalGbStr} GB (${vramPct}%)`));
+      if (vramStateLabel) {
+        vramText.appendChild(document.createTextNode(" "));
+        const iconSpan = document.createElement("span");
+        iconSpan.setAttribute("aria-hidden", "true");
+        iconSpan.textContent = "\u26a0";
+        vramText.appendChild(iconSpan);
+        vramText.appendChild(document.createTextNode(` ${vramStateLabel}`));
       }
+      syncVramGaugeDesc(
+        `VRAM ${usedGbStr} of ${totalGbStr} GB used (${vramPct}%)${vramAriaState}. Toggle VRAM and Engine Inspector drawer`
+      );
     } else {
       vramFill.style.width = "0%";
       vramText.textContent = "VRAM N/A (CPU)";
-      if (vramGaugeBtn) {
-        vramGaugeBtn.setAttribute(
-          "aria-label",
-          "VRAM not available (CPU mode). Toggle VRAM and Engine Inspector drawer"
-        );
-      }
+      syncVramGaugeDesc(
+        "VRAM not available (CPU mode). Toggle VRAM and Engine Inspector drawer"
+      );
     }
   }
 

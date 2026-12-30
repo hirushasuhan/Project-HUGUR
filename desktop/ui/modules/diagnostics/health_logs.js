@@ -339,7 +339,7 @@ export async function startDeveloperLogStream() {
 
   // 1. Load buffered logs immediately so drawer is populated on open
   try {
-    const initRes = await fetch(`${API_BASE}/api/logs?limit=300`);
+    const initRes = await fetch(`${API_BASE}/api/logs?limit=300&compact=1`);
     if (initRes.ok) {
       const initData = await initRes.json();
       if (Array.isArray(initData.entries)) {

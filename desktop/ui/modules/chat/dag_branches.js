@@ -1067,9 +1067,26 @@ export async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
   }
 
   const opts = options && typeof options === "object" ? options : {};
-  const upToTurnId = String(opts.upToTurnId || "").trim() || null;
+  let upToTurnId = String(opts.upToTurnId || "").trim() || null;
   const hasExplicitIndex = typeof opts.upToMessageIndex === "number" && Number.isFinite(opts.upToMessageIndex);
-  const isSplit = Boolean(upToTurnId || hasExplicitIndex || opts.messageEl || opts.sessionMsgRef);
+  const explicitSessionMsgId =
+    String(
+      opts.sessionMsgId ||
+      (opts.sessionMsgRef && opts.sessionMsgRef.id) ||
+      (opts.messageEl && typeof opts.messageEl.getAttribute === "function"
+        ? opts.messageEl.getAttribute("data-session-msg-id")
+        : "") ||
+      (opts.messageEl && opts.messageEl.dataset ? opts.messageEl.dataset.sessionMsgId : "") ||
+      ""
+    ).trim() || null;
+  const isSplit = Boolean(
+    opts.mode === "split" ||
+    upToTurnId ||
+    hasExplicitIndex ||
+    explicitSessionMsgId ||
+    opts.messageEl ||
+    opts.sessionMsgRef
+  );
 
   const baseTitle = String(sourceSession.title || "Conversation").trim() || "Conversation";
   const defaultTitle =
@@ -1086,14 +1103,43 @@ export async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
     }
   };
 
+  let resolvedLocalIdx = -1;
+  if (isSplit) {
+    if (hasExplicitIndex && sourceMsgs.length > 0) {
+      resolvedLocalIdx = Math.max(0, Math.min(sourceMsgs.length - 1, Math.floor(opts.upToMessageIndex)));
+    }
+    if (resolvedLocalIdx < 0 && upToTurnId) {
+      resolvedLocalIdx = sourceMsgs.findIndex((m) => m && String(m.turn_id || "").trim() === upToTurnId);
+    }
+    if (resolvedLocalIdx < 0 && opts.sessionMsgRef) {
+      resolvedLocalIdx = sourceMsgs.indexOf(opts.sessionMsgRef);
+    }
+    if (resolvedLocalIdx < 0 && explicitSessionMsgId) {
+      resolvedLocalIdx = sourceMsgs.findIndex((m) => m && String(m.id || "").trim() === explicitSessionMsgId);
+    }
+    if (!upToTurnId && resolvedLocalIdx >= 0) {
+      const recoveredTurnId = String(sourceMsgs[resolvedLocalIdx]?.turn_id || "").trim();
+      if (recoveredTurnId) {
+        upToTurnId = recoveredTurnId;
+      }
+    }
+    if (!upToTurnId && resolvedLocalIdx < 0) {
+      showToast("Unable to split from this message yet. Wait for it to finish syncing and try again.", "error");
+      return null;
+    }
+  }
+
   let newId = null;
   let newTitle = defaultTitle;
   let clonedMessages = null;
-  let useLocalFallback = Boolean(sourceSession.ephemeral);
+  let useLocalFallback = Boolean(sourceSession.ephemeral) || (isSplit && !upToTurnId);
 
   if (!useLocalFallback) {
     try {
-      const payload = { title: defaultTitle };
+      const payload = {
+        title: defaultTitle,
+        mode: isSplit ? "split" : "clone",
+      };
       if (upToTurnId) {
         payload.up_to_turn_id = upToTurnId;
       }
@@ -1106,10 +1152,30 @@ export async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
       if (res.ok && data && data.success && data.session && data.session.id) {
         newId = String(data.session.id);
         newTitle = String(data.session.title || defaultTitle).trim() || defaultTitle;
+        const localByTurnId = new Map();
+        const localById = new Map();
+        for (const sm of sourceMsgs) {
+          if (!sm || typeof sm !== "object") continue;
+          const smTid = String(sm.turn_id || "").trim();
+          if (smTid && !localByTurnId.has(smTid)) {
+            localByTurnId.set(smTid, sm);
+          }
+          const smId = String(sm.id || "").trim();
+          if (smId && !localById.has(smId)) {
+            localById.set(smId, sm);
+          }
+        }
         const backendMsgs = Array.isArray(data.session.messages) ? data.session.messages : [];
-        clonedMessages = backendMsgs.map((bm, idx) => {
+        clonedMessages = backendMsgs.map((bm) => {
           const rec = cloneMsgRecord(bm);
-          const matchingLocal = sourceMsgs[idx];
+          const srcTid = String(rec.source_turn_id || "").trim();
+          const bmTid = String(rec.turn_id || "").trim();
+          const bmId = String(rec.id || "").trim();
+          const matchingLocal =
+            (srcTid ? localByTurnId.get(srcTid) : null) ||
+            (bmTid ? localByTurnId.get(bmTid) : null) ||
+            (bmId ? localById.get(bmId) : null) ||
+            null;
           if (matchingLocal && typeof matchingLocal === "object" && matchingLocal.role === rec.role) {
             if (rec.attachments === undefined && Array.isArray(matchingLocal.attachments)) {
               rec.attachments = cloneMsgRecord(matchingLocal.attachments);
@@ -1133,26 +1199,11 @@ export async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
   if (useLocalFallback) {
     let endIdx = sourceMsgs.length - 1;
     if (isSplit) {
-      let resolvedIdx = -1;
-      if (hasExplicitIndex) {
-        resolvedIdx = Math.max(0, Math.min(sourceMsgs.length - 1, Math.floor(opts.upToMessageIndex)));
+      if (resolvedLocalIdx < 0) {
+        showToast("Unable to split from this message yet. Wait for it to finish syncing and try again.", "error");
+        return null;
       }
-      if (resolvedIdx < 0 && upToTurnId) {
-        resolvedIdx = sourceMsgs.findIndex((m) => m && String(m.turn_id || "") === upToTurnId);
-      }
-      if (resolvedIdx < 0 && opts.sessionMsgRef) {
-        resolvedIdx = sourceMsgs.indexOf(opts.sessionMsgRef);
-      }
-      if (resolvedIdx < 0 && opts.messageEl && typeof messagesList !== "undefined" && messagesList) {
-        const renderedMsgs = Array.from(messagesList.querySelectorAll(".message"));
-        const domIdx = renderedMsgs.indexOf(opts.messageEl);
-        if (domIdx >= 0 && domIdx < sourceMsgs.length) {
-          resolvedIdx = domIdx;
-        }
-      }
-      if (resolvedIdx >= 0) {
-        endIdx = resolvedIdx;
-      }
+      endIdx = resolvedLocalIdx;
     }
     const sliced = endIdx >= 0 ? sourceMsgs.slice(0, endIdx + 1) : [];
     clonedMessages = sliced.map((m) => cloneMsgRecord(m));
@@ -1173,6 +1224,23 @@ export async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
             num_ctx: null,
           };
 
+  const preservedAttachmentCount = Array.isArray(clonedMessages)
+    ? clonedMessages.reduce(
+        (sum, m) => sum + (m && Array.isArray(m.attachments) ? m.attachments.length : 0),
+        0
+      )
+    : 0;
+  const splitOrigin = isSplit
+    ? {
+        sourceSessionId: sourceSession.id,
+        sourceTitle: baseTitle,
+        messageCount: Array.isArray(clonedMessages) ? clonedMessages.length : 0,
+        attachmentCount: preservedAttachmentCount,
+        historySource: useLocalFallback ? "local" : "synced",
+        dismissed: false,
+      }
+    : null;
+
   const newSession = {
     id: newId,
     title: newTitle,
@@ -1192,6 +1260,7 @@ export async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
     _messagesLoaded: true,
     presetId: sourceSession.presetId || "",
     inferenceParams: clonedInferenceParams,
+    ...(splitOrigin ? { splitOrigin } : {}),
   };
 
   chatSessions.unshift(newSession);
@@ -1589,11 +1658,113 @@ export function syncArchivedChatUi(sessionOverride = null) {
   const banner = document.getElementById("archived-chat-banner");
   const restoreBtn = document.getElementById("btn-restore-archived-chat");
 
-  if (banner) {
-    banner.classList.toggle("hidden", !isArchived);
+  if (!banner) {
+    if (restoreBtn) {
+      restoreBtn.disabled = !isArchived;
+    }
+    return;
   }
-  if (restoreBtn) {
-    restoreBtn.disabled = !isArchived;
+
+  const a11y = typeof window !== "undefined" && window.HugurA11y ? window.HugurA11y : null;
+
+  if (!isArchived) {
+    if (banner.dataset) banner.dataset.announcedArchivedSessionId = "";
+    if (a11y && typeof a11y.hideBanner === "function") {
+      a11y.hideBanner(banner, {
+        fallbacks: ["#messages-list"],
+        disableControls: restoreBtn ? [restoreBtn] : [],
+      });
+    } else {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+        const input = document.getElementById("chat-input");
+        if (input && !input.disabled && typeof input.focus === "function") {
+          input.focus();
+        }
+      }
+      banner.classList.add("hidden");
+      if (restoreBtn) {
+        restoreBtn.disabled = true;
+      }
+    }
+    return;
+  }
+
+  const sessionKey = String(ses && ses.id ? ses.id : "__archived__");
+  const wasHidden = banner.classList.contains("hidden");
+  const isNewArchivedSession = !banner.dataset || banner.dataset.announcedArchivedSessionId !== sessionKey;
+  const copyEl = typeof banner.querySelector === "function" ? banner.querySelector(".archived-chat-banner-copy") : null;
+  const noticeText =
+    (copyEl && copyEl.textContent && copyEl.textContent.replace(/\s+/g, " ").trim()) ||
+    "Archived Chat. Hidden from Saved Chats. Sending a reply restores this chat.";
+
+  if (a11y && typeof a11y.syncBannerVisibility === "function") {
+    a11y.syncBannerVisibility(banner, true, {
+      disableControls: restoreBtn ? [restoreBtn] : [],
+      announce: wasHidden || isNewArchivedSession ? noticeText : "",
+      announceWhenVisible: isNewArchivedSession,
+    });
+  } else {
+    banner.classList.remove("hidden");
+    if (restoreBtn) {
+      restoreBtn.disabled = false;
+    }
+    if ((wasHidden || isNewArchivedSession) && a11y && typeof a11y.announceStatus === "function") {
+      a11y.announceStatus(noticeText);
+    }
+  }
+  if (banner.dataset) {
+    banner.dataset.announcedArchivedSessionId = sessionKey;
+  }
+}
+
+export function syncSplitOriginUi(sessionOverride = null) {
+  const ses = sessionOverride || (Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null);
+  const origin = ses && ses.splitOrigin && typeof ses.splitOrigin === "object" ? ses.splitOrigin : null;
+  const shouldShow = Boolean(origin && !origin.dismissed);
+  const banner = document.getElementById("split-origin-banner");
+  if (!banner) return;
+
+  banner.classList.toggle("hidden", !shouldShow);
+  if (!shouldShow) return;
+
+  const textEl = document.getElementById("split-origin-banner-text");
+  const badgeEl = document.getElementById("split-origin-banner-badge");
+  const viewSourceBtn = document.getElementById("btn-split-origin-view-source");
+
+  const sourceTitle = String(origin.sourceTitle || "Conversation").trim() || "Conversation";
+  const msgCount = Number.isFinite(Number(origin.messageCount)) ? Math.max(0, Math.floor(Number(origin.messageCount))) : 0;
+  const attCount = Number.isFinite(Number(origin.attachmentCount)) ? Math.max(0, Math.floor(Number(origin.attachmentCount))) : 0;
+
+  if (textEl) {
+    textEl.textContent = "";
+    textEl.appendChild(document.createTextNode("Split from "));
+    const strongTitle = document.createElement("strong");
+    strongTitle.className = "split-origin-banner-title";
+    strongTitle.textContent = sourceTitle;
+    textEl.appendChild(strongTitle);
+    const msgLabel = msgCount === 1 ? "message" : "messages";
+    let suffix = ` \u00b7 ${msgCount} ${msgLabel}`;
+    if (attCount > 0) {
+      const attLabel = attCount === 1 ? "attachment" : "attachments";
+      suffix += ` \u00b7 ${attCount} ${attLabel} preserved`;
+    }
+    textEl.appendChild(document.createTextNode(suffix));
+  }
+
+  if (badgeEl) {
+    badgeEl.textContent = origin.historySource === "synced" ? "Synced History" : "Local History";
+  }
+
+  if (viewSourceBtn) {
+    const sourceId = String(origin.sourceSessionId || "").trim();
+    const hasSource = Boolean(
+      sourceId &&
+      Array.isArray(chatSessions) &&
+      chatSessions.some((s) => s && s.id === sourceId)
+    );
+    viewSourceBtn.classList.toggle("hidden", !hasSource);
+    viewSourceBtn.dataset.sourceSessionId = hasSource ? sourceId : "";
   }
 }
 
@@ -1808,6 +1979,9 @@ export function createNewChatSession(render = true) {
   }
   if (typeof syncArchivedChatUi === "function") {
     syncArchivedChatUi(newSession);
+  }
+  if (typeof syncSplitOriginUi === "function") {
+    syncSplitOriginUi(newSession);
   }
   resetActiveDagState(newId);
 
@@ -2127,6 +2301,9 @@ export function loadSessionMessages(session) {
   if (typeof clearChatFindHighlights === "function") {
     clearChatFindHighlights();
   }
+  if (typeof syncSplitOriginUi === "function") {
+    syncSplitOriginUi(session);
+  }
   messagesList.setAttribute("data-session-id", session.id || "");
   (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(true) : (globalThis._ignoreProgrammaticMessagesScroll = (true)));
   messagesList.innerHTML = "";
@@ -2429,6 +2606,8 @@ function _renderHistoryMessageRange(session, startIdx, endIdx, targetFrag, ctx) 
       const uEl = appendUserMessage(item.text, item.attachments || [], turnMeta, {
         container: targetFrag,
         skipScroll: true,
+        sessionMsgRef: item,
+        sessionMsgId: item.id,
       });
       if (uEl) uEl.dataset.sessionMsgId = item.id;
     } else if (item.role === "assistant") {
@@ -2639,6 +2818,9 @@ export function activateChatSession(session) {
   }
   if (typeof syncArchivedChatUi === "function") {
     syncArchivedChatUi(session);
+  }
+  if (typeof syncSplitOriginUi === "function") {
+    syncSplitOriginUi(session);
   }
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(session);

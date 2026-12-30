@@ -365,6 +365,54 @@ class TestBridgeChatCloneAndSplitAPI(unittest.TestCase):
         self.assertEqual(code, 404)
         self.assertEqual(body.get("error_code"), "turn_not_found")
 
+        # 7. mode='split' without up_to_turn_id (or blank) -> 400
+        code, body = _http_request(
+            self.port,
+            "POST",
+            "/api/sessions/sess_guard/clone",
+            token=self.token,
+            body={"mode": "split"},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("up_to_turn_id", body.get("error", ""))
+
+        code, body = _http_request(
+            self.port,
+            "POST",
+            "/api/sessions/sess_guard/clone",
+            token=self.token,
+            body={"mode": "split", "up_to_turn_id": "   "},
+        )
+        self.assertEqual(code, 400)
+        self.assertIn("up_to_turn_id", body.get("error", ""))
+
+        # 8. Invalid mode value or type -> 400
+        for bad_mode in ("invalid", 123, ["split"]):
+            code, body = _http_request(
+                self.port,
+                "POST",
+                "/api/sessions/sess_guard/clone",
+                token=self.token,
+                body={"mode": bad_mode},
+            )
+            self.assertEqual(code, 400)
+            self.assertIn("mode", body.get("error", ""))
+
+        # 9. Explicit mode='clone' without up_to_turn_id -> 200 full clone
+        code, body = _http_request(
+            self.port,
+            "POST",
+            "/api/sessions/sess_guard/clone",
+            token=self.token,
+            body={"mode": "clone"},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(body.get("success"))
+        self.assertGreaterEqual(len(body["session"]["messages"]), 1)
+        self.assertTrue(
+            all(m.get("source_turn_id") for m in body["session"]["messages"])
+        )
+
 
 class TestChatCloneAndSplitUiContracts(unittest.TestCase):
     """Static UI contract checks for sidebar clone, message split, and CSS width."""
@@ -465,9 +513,19 @@ class _MockCloneUiHandler(SimpleHTTPRequestHandler):
                 return
             parts = path.strip("/").split("/")
             src_sid = parts[2] if len(parts) >= 4 else "unknown"
+            mode = body.get("mode")
+            up_to = body.get("up_to_turn_id")
+            if mode == "split" and not (isinstance(up_to, str) and up_to.strip()):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Field 'up_to_turn_id' is required when mode is 'split'.",
+                    },
+                    status=400,
+                )
+                return
             self.__class__.clone_counter += 1
             new_sid = f"{src_sid}_copy_{self.__class__.clone_counter}"
-            up_to = body.get("up_to_turn_id")
             msgs = list(self.__class__.seeded_messages.get(src_sid, []))
             if up_to:
                 idx = next(
@@ -476,7 +534,12 @@ class _MockCloneUiHandler(SimpleHTTPRequestHandler):
                 )
                 msgs = msgs[: idx + 1]
             copied_msgs = [
-                {**m, "turn_id": f"{new_sid}_t{i + 1}"} for i, m in enumerate(msgs)
+                {
+                    **m,
+                    "source_turn_id": m.get("turn_id"),
+                    "turn_id": f"{new_sid}_t{i + 1}",
+                }
+                for i, m in enumerate(msgs)
             ]
             self._send_json(
                 {
@@ -756,6 +819,219 @@ class TestChatCloneAndSplitPlaywright(unittest.TestCase):
             self.assertEqual(
                 fallback_res["firstText"],
                 "Why does asyncio.Lock deadlock across threads?",
+            )
+        finally:
+            context.close()
+
+    def test_chunked_local_split_attachment_alignment_and_origin_banner(self) -> None:
+        context, page = self._open_seeded_page()
+        try:
+            # --- Case A: Chunked history (> HISTORY_TAIL_WINDOW_SIZE=16) without turn_ids ---
+            _MockCloneUiHandler.recorded_requests = []
+            _MockCloneUiHandler.clone_mode = "ok"
+
+            page.evaluate(
+                """async () => {
+                    const chunkedMsgs = [];
+                    for (let i = 0; i < 22; i++) {
+                        const isUser = i % 2 === 0;
+                        const rec = {
+                            id: `chunk_msg_${i}`,
+                            role: isUser ? "user" : "assistant",
+                            text: isUser ? `Chunked user prompt #${i}` : `Chunked assistant reply #${i}`,
+                        };
+                        if (i === 0) {
+                            rec.attachments = [{ name: "schema.sql", size: 120, type: "text" }];
+                        } else if (i === 18) {
+                            rec.attachments = [{ name: "migration.sql", size: 240, type: "text" }];
+                        }
+                        chunkedMsgs.push(rec);
+                    }
+                    const chunkedSession = {
+                        id: "s_chunked_local",
+                        title: "API Migration Debug",
+                        createdAt: "2026-04-06T12:00:00Z",
+                        updatedAt: "2026-04-06T12:05:00Z",
+                        pinned: false,
+                        archived: false,
+                        messages: chunkedMsgs,
+                        _messagesLoaded: true,
+                    };
+                    chatSessions.unshift(chunkedSession);
+                    await saveChatSessions(chunkedSession.id, { immediate: true });
+                    await switchChatSession(chunkedSession.id);
+                    renderChatHistorySidebar();
+                }"""
+            )
+            page.wait_for_selector(
+                '#messages-list .message.user[data-session-msg-id="chunk_msg_18"] .btn-split-msg'
+            )
+
+            # Click Split on chunk_msg_18 (index 18 in 22-msg session, mounted in 16-msg tail)
+            page.locator(
+                '#messages-list .message.user[data-session-msg-id="chunk_msg_18"] .btn-split-msg'
+            ).click()
+            page.wait_for_function("activeSessionId !== 's_chunked_local'")
+
+            # Verify ZERO /clone backend requests were sent (no silent full-session clone!)
+            clone_posts = [
+                r
+                for r in _MockCloneUiHandler.recorded_requests
+                if r[1].endswith("/clone")
+            ]
+            self.assertEqual(
+                len(clone_posts),
+                0,
+                f"Expected no /clone POST when turn_id is absent, got: {clone_posts}",
+            )
+
+            chunked_res = page.evaluate(
+                """() => {
+                    const ses = chatSessions.find((s) => s.id === activeSessionId);
+                    const banner = document.getElementById("split-origin-banner");
+                    const textEl = document.getElementById("split-origin-banner-text");
+                    const badgeEl = document.getElementById("split-origin-banner-badge");
+                    const srcBtn = document.getElementById("btn-split-origin-view-source");
+                    return {
+                        len: ses ? ses.messages.length : -1,
+                        lastText: ses && ses.messages.length ? ses.messages[ses.messages.length - 1].text : null,
+                        bannerVisible: Boolean(banner && !banner.classList.contains("hidden")),
+                        bannerText: textEl ? textEl.textContent : "",
+                        badgeText: badgeEl ? badgeEl.textContent : "",
+                        viewSourceVisible: Boolean(srcBtn && !srcBtn.classList.contains("hidden")),
+                    };
+                }"""
+            )
+            self.assertEqual(chunked_res["len"], 19)
+            self.assertEqual(chunked_res["lastText"], "Chunked user prompt #18")
+            self.assertTrue(chunked_res["bannerVisible"])
+            self.assertIn("API Migration Debug", chunked_res["bannerText"])
+            self.assertIn("19 messages", chunked_res["bannerText"])
+            self.assertIn("2 attachments preserved", chunked_res["bannerText"])
+            self.assertEqual(chunked_res["badgeText"], "Local History")
+            self.assertTrue(chunked_res["viewSourceVisible"])
+
+            # Capture visual verification screenshot of the split-origin banner
+            page.set_viewport_size({"width": 1280, "height": 840})
+            page.screenshot(path="/tmp/split_origin_banner_verification.png")
+
+            # Click "View source" -> returns to source session and hides split banner
+            split_sid = page.evaluate("activeSessionId")
+            page.locator("#btn-split-origin-view-source").click()
+            page.wait_for_function("activeSessionId === 's_chunked_local'")
+            self.assertTrue(
+                page.evaluate(
+                    'document.getElementById("split-origin-banner").classList.contains("hidden")'
+                )
+            )
+
+            # Switch back to split session and dismiss banner
+            page.evaluate(f"switchChatSession({json.dumps(split_sid)})")
+            page.wait_for_function(
+                '!document.getElementById("split-origin-banner").classList.contains("hidden")'
+            )
+            page.locator("#btn-split-origin-dismiss").click()
+            page.wait_for_function(
+                'document.getElementById("split-origin-banner").classList.contains("hidden")'
+            )
+
+            # --- Case B: Synced split with client-only error record + attachment alignment ---
+            _MockCloneUiHandler.recorded_requests = []
+            _MockCloneUiHandler.seeded_messages["s_synced_err"] = [
+                {"role": "user", "text": "Inspect schema.sql", "turn_id": "t_sync_u1"},
+                {"role": "assistant", "text": "Looks good", "turn_id": "t_sync_a1"},
+                {"role": "user", "text": "Check migration.sql", "turn_id": "t_sync_u2"},
+                {"role": "assistant", "text": "Ready to run", "turn_id": "t_sync_a2"},
+            ]
+            page.evaluate(
+                """async () => {
+                    const syncedSes = {
+                        id: "s_synced_err",
+                        title: '<img src=x onerror="window.__splitBannerXss=1">Synced Session',
+                        createdAt: "2026-04-06T12:10:00Z",
+                        updatedAt: "2026-04-06T12:15:00Z",
+                        pinned: false,
+                        archived: false,
+                        messages: [
+                            { id: "sm_1", role: "user", text: "Inspect schema.sql", turn_id: "t_sync_u1", attachments: [{ name: "schema.sql", size: 120, type: "text" }] },
+                            { id: "sm_err", role: "assistant", text: "Temporary network error", isError: true },
+                            { id: "sm_2", role: "assistant", text: "Looks good", turn_id: "t_sync_a1" },
+                            { id: "sm_3", role: "user", text: "Check migration.sql", turn_id: "t_sync_u2", attachments: [{ name: "migration.sql", size: 240, type: "text" }] },
+                            { id: "sm_4", role: "assistant", text: "Ready to run", turn_id: "t_sync_a2" },
+                        ],
+                        _messagesLoaded: true,
+                    };
+                    chatSessions.unshift(syncedSes);
+                    await saveChatSessions(syncedSes.id, { immediate: true });
+                    await switchChatSession(syncedSes.id);
+                }"""
+            )
+            page.wait_for_selector(
+                '#messages-list .message.user[data-turn-id="t_sync_u2"] .btn-split-msg'
+            )
+            page.locator(
+                '#messages-list .message.user[data-turn-id="t_sync_u2"] .btn-split-msg'
+            ).click()
+            page.wait_for_function("activeSessionId !== 's_synced_err'")
+
+            clone_posts = [
+                r
+                for r in _MockCloneUiHandler.recorded_requests
+                if r[1].endswith("/clone")
+            ]
+            self.assertEqual(len(clone_posts), 1)
+            self.assertEqual(clone_posts[0][2].get("mode"), "split")
+            self.assertEqual(clone_posts[0][2].get("up_to_turn_id"), "t_sync_u2")
+
+            synced_res = page.evaluate(
+                """() => {
+                    const ses = chatSessions.find((s) => s.id === activeSessionId);
+                    const banner = document.getElementById("split-origin-banner");
+                    const textEl = document.getElementById("split-origin-banner-text");
+                    const badgeEl = document.getElementById("split-origin-banner-badge");
+                    return {
+                        len: ses ? ses.messages.length : -1,
+                        att0: ses && ses.messages[0] && ses.messages[0].attachments ? ses.messages[0].attachments.map(a => a.name) : [],
+                        att1: ses && ses.messages[1] && ses.messages[1].attachments ? ses.messages[1].attachments.map(a => a.name) : [],
+                        att2: ses && ses.messages[2] && ses.messages[2].attachments ? ses.messages[2].attachments.map(a => a.name) : [],
+                        badgeText: badgeEl ? badgeEl.textContent : "",
+                        bannerText: textEl ? textEl.textContent : "",
+                        xssImgCount: banner ? banner.querySelectorAll("img").length : -1,
+                        xssTriggered: Boolean(window.__splitBannerXss),
+                    };
+                }"""
+            )
+            self.assertEqual(synced_res["len"], 3)
+            self.assertEqual(synced_res["att0"], ["schema.sql"])
+            self.assertEqual(synced_res["att1"], [])
+            self.assertEqual(synced_res["att2"], ["migration.sql"])
+            self.assertEqual(synced_res["badgeText"], "Synced History")
+            self.assertIn("2 attachments preserved", synced_res["bannerText"])
+            # XSS negative control: HTML in source title must render as text, never DOM elements
+            self.assertEqual(synced_res["xssImgCount"], 0)
+            self.assertFalse(synced_res["xssTriggered"])
+
+            # --- Case C: Unresolvable split target negative control ---
+            _MockCloneUiHandler.recorded_requests = []
+            unresolvable = page.evaluate(
+                """async () => {
+                    const prevCount = chatSessions.length;
+                    const orphanEl = document.createElement("div");
+                    const res = await cloneOrSplitChatSession("s_synced_err", { messageEl: orphanEl });
+                    return { res, countDelta: chatSessions.length - prevCount };
+                }"""
+            )
+            self.assertIsNone(unresolvable["res"])
+            self.assertEqual(unresolvable["countDelta"], 0)
+            self.assertEqual(
+                len(
+                    [
+                        r
+                        for r in _MockCloneUiHandler.recorded_requests
+                        if r[1].endswith("/clone")
+                    ]
+                ),
+                0,
             )
         finally:
             context.close()

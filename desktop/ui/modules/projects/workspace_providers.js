@@ -2439,6 +2439,17 @@ export async function activateZeroKeyCloudSetup(presetOrBtn) {
   return await activateZeroKeyPreset(preset, { silent: false });
 }
 
+export function syncComposerStatusStripVisibility() {
+  const banner = document.getElementById("zero-key-setup-banner");
+  const privacyBar = document.getElementById("composer-privacy-bar");
+  if (!privacyBar) return;
+  const setupVisible = Boolean(banner && !banner.classList.contains("hidden"));
+  privacyBar.classList.toggle("hidden", setupVisible);
+  if (typeof privacyBar.setAttribute === "function") {
+    privacyBar.setAttribute("aria-hidden", setupVisible ? "true" : "false");
+  }
+}
+
 export function updateZeroKeySetupBanner() {
   const banner = document.getElementById("zero-key-setup-banner");
   if (!banner) return;
@@ -2457,6 +2468,7 @@ export function updateZeroKeySetupBanner() {
     banner.classList.add("hidden");
     banner.classList.remove("is-offline");
     closeZeroKeyProviderPopover();
+    syncComposerStatusStripVisibility();
     return;
   }
 
@@ -2466,6 +2478,7 @@ export function updateZeroKeySetupBanner() {
   if (sessionDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
+    syncComposerStatusStripVisibility();
     return;
   }
 
@@ -2516,36 +2529,44 @@ export function updateZeroKeySetupBanner() {
   if (isOffline) {
     banner.classList.remove("hidden");
     banner.classList.add("is-offline");
+    let detailTooltip;
     if (olRunning) {
       if (titleEl) {
-        titleEl.textContent = `Offline Mode — Ready to Download Local AI (${osGuidance.label})`;
+        titleEl.textContent = "Offline Mode · Download a local model";
       }
+      detailTooltip = "Local-only default is active. Download your hardware-matched model in 1 click for private offline chat, or opt in to Online Mode to use zero-key cloud providers.";
       if (subtitleEl) {
-        subtitleEl.textContent = "Local-only default is active. Download your hardware-matched model in 1 click for private offline chat, or opt in to Online Mode to use zero-key cloud providers.";
+        subtitleEl.textContent = detailTooltip;
       }
       if (setupBtn) {
         setupBtn.textContent = rec ? `Download ${rec.name || rec.tag} (1-Click)` : "Download Local Model (1-Click)";
       }
     } else if (olInstalled) {
       if (titleEl) {
-        titleEl.textContent = `Offline Mode — Local Ollama Stopped (${osGuidance.label})`;
+        titleEl.textContent = `Offline Mode · Ollama stopped (${osGuidance.label})`;
       }
+      detailTooltip = `Local-only default is active. Ollama is installed on ${osGuidance.label} but not running — start Ollama for private offline chat, or opt in to Online Mode to use zero-key cloud providers.`;
       if (subtitleEl) {
-        subtitleEl.textContent = `Local-only default is active. Ollama is installed on ${osGuidance.label} but not running — start Ollama for private offline chat, or opt in to Online Mode to use zero-key cloud providers.`;
+        subtitleEl.textContent = detailTooltip;
       }
       if (setupBtn) {
         setupBtn.textContent = "Start Ollama Engine";
       }
     } else {
       if (titleEl) {
-        titleEl.textContent = `Offline Mode — Local Ollama Required (${osGuidance.label})`;
+        titleEl.textContent = "Offline Mode · Ollama required";
       }
+      detailTooltip = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
       if (subtitleEl) {
-        subtitleEl.textContent = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
+        subtitleEl.textContent = detailTooltip;
       }
       if (setupBtn) {
         setupBtn.textContent = `Install Ollama (${osGuidance.label})`;
       }
+    }
+    if (titleEl && typeof titleEl.setAttribute === "function") {
+      const fullTitle = hwSummary ? `${detailTooltip} (${hwSummary})` : detailTooltip;
+      titleEl.setAttribute("title", fullTitle);
     }
     if (switchBtn) {
       switchBtn.textContent = "Enable Online Cloud...";
@@ -2555,6 +2576,7 @@ export function updateZeroKeySetupBanner() {
     if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
       syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
     }
+    syncComposerStatusStripVisibility();
     return;
   }
 
@@ -2565,6 +2587,7 @@ export function updateZeroKeySetupBanner() {
   if (isDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
+    syncComposerStatusStripVisibility();
     return;
   }
 
@@ -2579,16 +2602,21 @@ export function updateZeroKeySetupBanner() {
   if (usingCustomNonZeroModel && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
+    syncComposerStatusStripVisibility();
     return;
   }
 
   const displayPreset = activePreset || ZERO_KEY_CLOUD_PRESETS[0];
   banner.classList.remove("hidden", "is-offline");
+  const cloudSubtitle = `No API key or download needed. Prompts route via ${displayPreset.name} (free cloud) until local Ollama is installed.`;
   if (titleEl) {
-    titleEl.textContent = `Ready to chat on Zero-Key Cloud (${displayPreset.name})`;
+    titleEl.textContent = `Online · Zero-Key Cloud (${displayPreset.name})`;
+    if (typeof titleEl.setAttribute === "function") {
+      titleEl.setAttribute("title", cloudSubtitle);
+    }
   }
   if (subtitleEl) {
-    subtitleEl.textContent = `No API key or download needed. Prompts route via ${displayPreset.name} (free cloud) until local Ollama is installed.`;
+    subtitleEl.textContent = cloudSubtitle;
   }
   if (setupBtn) {
     if (olRunning) {
@@ -2604,6 +2632,7 @@ export function updateZeroKeySetupBanner() {
   if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
     syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
   }
+  syncComposerStatusStripVisibility();
 }
 
 export function setupZeroKeySetupBanner() {
@@ -2746,8 +2775,16 @@ export function setupZeroKeySetupBanner() {
         } catch { /* ignore */ }
       }
       const banner = document.getElementById("zero-key-setup-banner");
+      const wasFocused = typeof document !== "undefined" && document.activeElement === dismissBtn;
       if (banner) banner.classList.add("hidden");
       closeZeroKeyProviderPopover();
+      syncComposerStatusStripVisibility();
+      if (wasFocused) {
+        const privacyAction = document.getElementById("btn-composer-privacy-action");
+        if (privacyAction && typeof privacyAction.focus === "function") {
+          privacyAction.focus();
+        }
+      }
     });
   }
 
@@ -2875,6 +2912,7 @@ export function dismissInlineSetupCard() {
   const banner = document.getElementById("zero-key-setup-banner");
   if (banner) banner.classList.add("hidden");
   closeZeroKeyProviderPopover();
+  syncComposerStatusStripVisibility();
 }
 
 export function syncInlineSetupDownloadUI(isPaused = false) {
@@ -2887,6 +2925,7 @@ export function syncInlineSetupDownloadUI(isPaused = false) {
 
   if (isModelDownloading || isDownloadPaused) {
     banner.classList.remove("hidden");
+    syncComposerStatusStripVisibility();
     if (actionsEl) actionsEl.classList.add("hidden");
     if (errorEl) errorEl.classList.add("hidden");
     progressEl.classList.remove("hidden");
