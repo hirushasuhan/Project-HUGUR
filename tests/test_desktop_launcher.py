@@ -769,6 +769,22 @@ def _create_fake_executable(target_dir: Path, stem: str, py_body: str) -> Path:
 def _is_pid_alive(pid: int) -> bool:
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -782,6 +798,14 @@ def _is_pid_alive(pid: int) -> bool:
 
 def _terminate_pid(pid: int) -> None:
     if pid <= 0:
+        return
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(pid)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
         return
     try:
         sig = signal.SIGTERM if hasattr(signal, "SIGTERM") else 15
@@ -842,14 +866,17 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                 "hugur-desktop",
                 (
                     "import os, pathlib, time\n"
-                    f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+                    f"pathlib.Path({str(pid_file)!r}).write_text(f'{{os.getpid()}},{{os.getppid()}}', encoding='utf-8')\n"
                     "time.sleep(2.0)\n"
                 ),
             )
             launcher_code = (
+                "import os, pathlib\n"
                 "from desktop import desktop_launcher as _real\n"
                 f"_real.find_native_desktop_executable = lambda: {str(fake_native)!r}\n"
-                "run_detached_launcher_helper = _real.run_detached_launcher_helper\n"
+                "def run_detached_launcher_helper(status_file, wait_for_exit=False):\n"
+                f"    pathlib.Path({str(tmp_path / 'helper.pid')!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+                "    return _real.run_detached_launcher_helper(status_file, wait_for_exit=wait_for_exit)\n"
             )
 
             started = time.monotonic()
@@ -869,13 +896,37 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                     f"Native non-blocking launch blocked for {elapsed:.2f}s",
                 )
             finally:
+                # On Windows the .cmd wrapper can finish writing native.pid just after
+                # the detached helper returns; wait briefly so we clean up both processes
+                # before TemporaryDirectory removes fake_repo.
+                if sys.platform == "win32":
+                    wait_deadline = time.monotonic() + 1.5
+                    while not pid_file.is_file() and time.monotonic() < wait_deadline:
+                        time.sleep(0.05)
                 if pid_file.is_file():
+                    parts = [
+                        p.strip()
+                        for p in pid_file.read_text(encoding="utf-8").split(",")
+                        if p.strip()
+                    ]
+                    if parts:
+                        try:
+                            native_pid = int(parts[0])
+                            _terminate_pid(native_pid)
+                            if sys.platform == "win32" and len(parts) > 1:
+                                _terminate_pid(int(parts[1]))
+                        except ValueError:
+                            pass
+                helper_pid_file = tmp_path / "helper.pid"
+                if helper_pid_file.is_file():
                     try:
                         _terminate_pid(
-                            int(pid_file.read_text(encoding="utf-8").strip())
+                            int(helper_pid_file.read_text(encoding="utf-8").strip())
                         )
                     except ValueError:
                         pass
+                time.sleep(0.15)
+                desktop_hook._reap_finished_helpers()
 
     def test_browser_app_mode_keeps_bridge_alive_and_closes_on_browser_exit(
         self,
@@ -982,8 +1033,9 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
             )
             # Small pause before launch_desktop_app polls proc so immediate exit is observed
             # even on fast systems, matching Scenario 3 (existing-profile handoff).
+            helper_pid_file = tmp_path / "handoff_helper.pid"
             launcher_code = (
-                "import time\n"
+                "import os, pathlib, time\n"
                 "from desktop import desktop_launcher as _real\n"
                 "_real.find_native_desktop_executable = lambda: None\n"
                 f"_real.find_browser_app_executable = lambda: {str(fake_browser)!r}\n"
@@ -993,7 +1045,9 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                 "    p.wait(timeout=5.0)\n"
                 "    return p\n"
                 "_real.subprocess.Popen = _handoff_popen\n"
-                "run_detached_launcher_helper = _real.run_detached_launcher_helper\n"
+                "def run_detached_launcher_helper(status_file, wait_for_exit=False):\n"
+                f"    pathlib.Path({str(helper_pid_file)!r}).write_text(str(os.getpid()), encoding='utf-8')\n"
+                "    return _real.run_detached_launcher_helper(status_file, wait_for_exit=wait_for_exit)\n"
             )
 
             ok, msg = self._run_boundary_with_temp_launcher(
@@ -1006,7 +1060,13 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
             try:
                 self.assertTrue(probe_file.is_file(), "Fake browser did not run")
                 probe_data = json.loads(probe_file.read_text(encoding="utf-8"))
-                helper_pid = int(probe_data["ppid"])
+                # On Windows fake_browser runs under a .bat wrapper so getppid() is cmd.exe;
+                # prefer the PID written directly by the launcher helper.
+                helper_pid = (
+                    int(helper_pid_file.read_text(encoding="utf-8").strip())
+                    if helper_pid_file.is_file()
+                    else int(probe_data["ppid"])
+                )
                 app_url = str(probe_data["app"]).split("=", 1)[1]
                 base_url, _, _ = app_url.partition("/#token=")
 
