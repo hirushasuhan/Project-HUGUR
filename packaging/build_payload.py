@@ -922,7 +922,7 @@ def build_payload(
 
     # Collect all relative files for manifest.files
     rel_files: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(str(out)):
+    for dirpath, _dirnames, filenames in os.walk(str(out)):
         for f in filenames:
             full_f = Path(dirpath) / f
             rel = str(full_f.relative_to(out)).replace("\\", "/")

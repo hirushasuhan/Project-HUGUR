@@ -131,9 +131,26 @@ class TestLiveRepositoryParity(unittest.TestCase):
             f"Live CODEOWNERS parity failed: {report.errors}",
         )
         self.assertEqual(report.core_covered, report.core_total)
-        self.assertGreaterEqual(report.core_total, 96)
+        self.assertGreaterEqual(report.core_total, 105)
+        self.assertEqual(report.reverse_trigger_covered, report.reverse_trigger_total)
+        self.assertGreaterEqual(report.reverse_trigger_total, 88)
+        self.assertEqual(report.uncovered_core_by_trigger, {})
         self.assertEqual(report.trigger_covered, report.trigger_total)
-        self.assertGreaterEqual(report.trigger_total, 145)
+        self.assertGreaterEqual(report.trigger_total, 170)
+
+        # Confirm _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6 has no duplicate paths
+        # (including desktop/ui/csp_sanitizer.js).
+        raw_domain_paths = [
+            path
+            for _, domain_paths in parity._CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6
+            for path in domain_paths
+        ]
+        self.assertEqual(
+            len(raw_domain_paths),
+            len(set(raw_domain_paths)),
+            "Duplicate entries found in _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6",
+        )
+        self.assertEqual(raw_domain_paths.count("desktop/ui/csp_sanitizer.js"), 1)
         self.assertEqual(report.dead_rules, [])
         self.assertEqual(report.uncovered_governance, [])
         self.assertEqual(report.unprotected_workflow_gates, {})
@@ -179,6 +196,15 @@ class TestLiveRepositoryParity(unittest.TestCase):
             "research/ephemeral_policy.py",
             "desktop/ui/csp_sanitizer.js",
             "packaging/build_launcher.py",
+            "desktop/attachment_vault.py",
+            "desktop/linux_portal.py",
+            "desktop/platform_ops.py",
+            "research/safe_xml.py",
+            "research/linux_binary_resolver.py",
+            "research/mcp_stdio_server.py",
+            "research/local_rag.py",
+            "research/model_hub.py",
+            "research/pai_setup.py",
         ):
             with self.subTest(security_module=security_module):
                 self.assertIn(security_module, parity._DOMAINS_1_TO_6_FILES)
@@ -247,15 +273,26 @@ class TestLiveRepositoryParity(unittest.TestCase):
             "tools/check_ruleset_drift.py",
             "tools/apply_ruleset.py",
             "tools/check_subprocess_win32.py",
+            "tools/check_import_boundaries.py",
+            "tools/check_mypy_ratchet.py",
+            "tools/mypy_baseline.json",
             "tools/check_release_version.py",
             "tools/playwright_test_helper.py",
             "tools/windows_parity_run.py",
+            "eslint.config.mjs",
         ):
             with self.subTest(gate_script=gate_script):
                 self.assertEqual(
                     parity.resolve_owners(rules, gate_script),
                     ("@hirushasuhan",),
                 )
+
+        # Confirm desktop-ci.yml ESLint invocation extracts eslint.config.mjs.
+        desktop_wf_text = (
+            REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
+        ).read_text(encoding="utf-8")
+        desktop_refs = parity.extract_workflow_gate_references(desktop_wf_text)
+        self.assertIn("eslint.config.mjs", desktop_refs)
 
         rich_bundle_files = [
             f for f in tracked_files if f.startswith("desktop/rich_bundle/")
@@ -288,10 +325,14 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             "tools/detect_desktop_ci_changes.py",
             "tools/check_ruleset_drift.py",
             "tools/check_subprocess_win32.py",
+            "tools/check_import_boundaries.py",
+            "tools/check_mypy_ratchet.py",
+            "tools/mypy_baseline.json",
             "tools/check_release_version.py",
             "desktop/scripts/validate_tauri_config.py",
             "pyproject.toml",
             ".stylelintrc.json",
+            "eslint.config.mjs",
         )
         for gate_file in gate_files:
             with self.subTest(gate_file=gate_file):
@@ -362,6 +403,7 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
                 "    steps:",
                 "      - run: ruff check .",
                 "      - run: ./tools/stylelint/node_modules/.bin/stylelint 'desktop/ui/**/*.css'",
+                "      - run: ./tools/eslint/node_modules/.bin/eslint desktop/ui",
                 "      - run: python -m unittest tools/test_unlisted_unit_suite.py -v",
                 "      - run: node tools/test_unlisted_js_suite.js",
             ]
@@ -373,15 +415,15 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             workflow_contents={"lint-and-test.yml": synthetic_workflow},
         )
         self.assertTrue(report_pass.passed, report_pass.errors)
-        self.assertEqual(report_pass.workflow_gates_total, 2)
-        self.assertEqual(report_pass.workflow_gates_protected, 2)
+        self.assertEqual(report_pass.workflow_gates_total, 3)
+        self.assertEqual(report_pass.workflow_gates_protected, 3)
         self.assertEqual(report_pass.unprotected_workflow_gates, {})
 
-        # Negative control: omitting pyproject.toml and .stylelintrc.json from protected files fails closed.
+        # Negative control: omitting pyproject.toml, .stylelintrc.json, and eslint.config.mjs fails closed.
         reduced_protected = tuple(
             p
             for p in parity.check_trust_root.PROTECTED_TRUST_ROOT_FILES
-            if p not in ("pyproject.toml", ".stylelintrc.json")
+            if p not in ("pyproject.toml", ".stylelintrc.json", "eslint.config.mjs")
         )
         report_fail = parity.evaluate_parity(
             self.codeowners_text,
@@ -392,6 +434,55 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
         self.assertFalse(report_fail.passed)
         self.assertIn("pyproject.toml", report_fail.unprotected_workflow_gates)
         self.assertIn(".stylelintrc.json", report_fail.unprotected_workflow_gates)
+        self.assertIn("eslint.config.mjs", report_fail.unprotected_workflow_gates)
+
+    def test_eslint_config_flag_and_live_desktop_ci_negative_control(self) -> None:
+        custom_workflow = "\n".join(
+            [
+                "name: Custom ESLint",
+                "on: [pull_request]",
+                "jobs:",
+                "  lint:",
+                "    runs-on: ubuntu-latest",
+                "    steps:",
+                "      - run: ./tools/eslint/node_modules/.bin/eslint --config custom/eslint.config.mjs desktop/ui",
+            ]
+        )
+        self.assertIn(
+            "custom/eslint.config.mjs",
+            parity.extract_workflow_gate_references(custom_workflow),
+        )
+        report_custom = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            workflow_contents={"custom-eslint.yml": custom_workflow},
+        )
+        self.assertFalse(report_custom.passed)
+        self.assertIn(
+            "custom/eslint.config.mjs", report_custom.unprotected_workflow_gates
+        )
+
+        # Negative control against live workflows: removing eslint.config.mjs from
+        # PROTECTED_TRUST_ROOT_FILES fails check_codeowners_parity.py.
+        reduced_protected = tuple(
+            p
+            for p in parity.check_trust_root.PROTECTED_TRUST_ROOT_FILES
+            if p != "eslint.config.mjs"
+        )
+        report_live_fail = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            protected_trust_root_files=reduced_protected,
+        )
+        self.assertFalse(
+            report_live_fail.passed,
+            "Removing eslint.config.mjs from PROTECTED_TRUST_ROOT_FILES must fail parity",
+        )
+        self.assertIn("eslint.config.mjs", report_live_fail.unprotected_workflow_gates)
+        self.assertIn(
+            "desktop-ci.yml",
+            report_live_fail.unprotected_workflow_gates["eslint.config.mjs"],
+        )
 
     def test_empty_workflows_map_fails_closed(self) -> None:
         report = parity.evaluate_parity(
@@ -588,6 +679,71 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             "research/ed25519_ref.py",
             report.uncovered_core["Ed25519 verification and updater"],
         )
+
+    def test_reverse_parity_uncovered_core_domain_file_fails_closed(self) -> None:
+        synthetic_path = "research/synthetic_uncovered_boundary.py"
+        mutated_codeowners = (
+            self.codeowners_text + f"\n/{synthetic_path} @hirushasuhan\n"
+        )
+        tracked_with_synthetic = [*self.tracked_files, synthetic_path]
+        extended_domains_1_to_6 = (
+            *parity._CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6,
+            ("Synthetic boundary domain", (synthetic_path,)),
+        )
+        report = parity.evaluate_parity(
+            mutated_codeowners,
+            tracked_with_synthetic,
+            core_domains_1_to_6=extended_domains_1_to_6,
+        )
+        self.assertFalse(
+            report.passed,
+            "Tracked file in _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6 absent from TRIGGER_RULES must fail closed",
+        )
+        self.assertIn("Synthetic boundary domain", report.uncovered_core_by_trigger)
+        self.assertEqual(
+            report.uncovered_core_by_trigger["Synthetic boundary domain"],
+            [synthetic_path],
+        )
+        self.assertEqual(
+            report.reverse_trigger_covered, report.reverse_trigger_total - 1
+        )
+        self.assertTrue(
+            any(
+                "TRIGGER_RULES" in err and synthetic_path in err
+                for err in report.errors
+            ),
+            report.errors,
+        )
+
+    def test_removing_newly_registered_security_modules_ownership_fails_closed(
+        self,
+    ) -> None:
+        cases = (
+            ("desktop/attachment_vault.py", "Tauri desktop shell and bridge server"),
+            ("desktop/linux_portal.py", "Tauri desktop shell and bridge server"),
+            ("desktop/platform_ops.py", "Tauri desktop shell and bridge server"),
+            ("research/safe_xml.py", "Air-gap isolation"),
+            ("research/linux_binary_resolver.py", "GGUF KV-cache memory sizing"),
+            ("research/mcp_stdio_server.py", "Win32 and Linux sandboxing"),
+            ("research/local_rag.py", "Air-gap isolation"),
+            ("research/model_hub.py", "GGUF KV-cache memory sizing"),
+            ("research/pai_setup.py", "Ed25519 verification and updater"),
+        )
+        for module_path, expected_domain in cases:
+            with self.subTest(module_path=module_path):
+                mutated = "\n".join(
+                    line
+                    for line in self.codeowners_text.splitlines()
+                    if not line.strip().startswith(f"/{module_path} ")
+                )
+                report = parity.evaluate_parity(mutated, self.tracked_files)
+                self.assertFalse(
+                    report.passed,
+                    f"Removing CODEOWNERS rule for {module_path} must fail closed",
+                )
+                self.assertIn(expected_domain, report.uncovered_core)
+                self.assertIn(module_path, report.uncovered_core[expected_domain])
+                self.assertIn(module_path, report.uncovered_trigger)
 
     def test_cli_fails_closed_on_missing_codeowners_or_git_error(self) -> None:
         with tempfile.TemporaryDirectory(prefix="hugur-parity-test-") as tmp_dir:

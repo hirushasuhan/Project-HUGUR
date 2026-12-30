@@ -24,7 +24,9 @@
 /tools/check_ruleset_drift.py @hirushasuhan
 /tools/apply_ruleset.py @hirushasuhan
 /tools/check_subprocess_win32.py @hirushasuhan
+/tools/check_import_boundaries.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
+/tools/mypy_baseline.json @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
 /tools/windows_parity_run.py @hirushasuhan
@@ -33,7 +35,6 @@
 /.stylelintrc.json @hirushasuhan
 /eslint.config.mjs @hirushasuhan
 /.pre-commit-config.yaml @hirushasuhan
-/tools/mypy_baseline.json @hirushasuhan
 /tools/requirements-ruff.txt @hirushasuhan
 /tools/requirements-mypy.txt @hirushasuhan
 /research/requirements-ci.txt @hirushasuhan
@@ -66,6 +67,7 @@
 /research/atomic_io.py @hirushasuhan
 /research/hash_utils.py @hirushasuhan
 /research/sign_release.py @hirushasuhan
+/research/pai_setup.py @hirushasuhan
 /desktop/apply_pending_update.py @hirushasuhan
 /packaging/ @hirushasuhan
 /tools/package_release.py @hirushasuhan
@@ -83,10 +85,13 @@
 /research/outbound_policy.py @hirushasuhan
 /research/raw_http.py @hirushasuhan
 /research/internet_service.py @hirushasuhan
+/research/search_providers.py @hirushasuhan
 /research/network_pipeline.py @hirushasuhan
 /research/cloud_ai.py @hirushasuhan
+/research/reasoning_effort.py @hirushasuhan
 /research/data_verifier.py @hirushasuhan
 /research/ingest.py @hirushasuhan
+/research/safe_xml.py @hirushasuhan
 /research/graphql_agent.py @hirushasuhan
 /research/github_tools.py @hirushasuhan
 /research/fact_checker.py @hirushasuhan
@@ -100,7 +105,6 @@
 /research/model_family_spec.py @hirushasuhan
 /research/model_profiles.json @hirushasuhan
 /research/service_manager.py @hirushasuhan
-/research/pai_setup.py @hirushasuhan
 /research/linux_binary_resolver.py @hirushasuhan
 /research/local_sidecars.py @hirushasuhan
 /research/sidecar_installer.py @hirushasuhan
@@ -126,13 +130,13 @@
 /desktop/platform_ops.py @hirushasuhan
 /desktop/asset_manifest.py @hirushasuhan
 /desktop/desktop_launcher.py @hirushasuhan
-/research/safe_xml.py @hirushasuhan
 /research/path_security.py @hirushasuhan
 /desktop/src-tauri/ @hirushasuhan
 /desktop/src-tauri/tauri.conf.json @hirushasuhan
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
 /desktop/scripts/validate_tauri_config.py @hirushasuhan
 /desktop/scripts/validate_tauri_ipc.py @hirushasuhan
+/desktop/scripts/validate_csharp_helpers.py @hirushasuhan
 /desktop/ui/index.html @hirushasuhan
 /desktop/ui/app.js @hirushasuhan
 /desktop/ui/csp_sanitizer.js @hirushasuhan
@@ -155,6 +159,7 @@
 # --- Threat-Model Triggered Surfaces: CLI & Agent Commands ---
 /research/hugur.py @hirushasuhan
 /research/pai.py @hirushasuhan
+/research/cli_server.py @hirushasuhan
 /research/shell.py @hirushasuhan
 /research/main.py @hirushasuhan
 /research/agent_core.py @hirushasuhan

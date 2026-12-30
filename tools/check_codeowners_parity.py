@@ -19,7 +19,10 @@ last-match-wins semantics and verifies that:
   6. The `check-trust-root` hook `files:` regex in `.pre-commit-config.yaml`
      matches every entry in `PROTECTED_TRUST_ROOT_FILES` in
      `tools/check_trust_root.py` (fail-closed pre-commit trust-root parity).
-  7. Every non-exempt transitive local Python import of a file in
+  7. Every tracked file in `_CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6` (Domains
+     1-6) matches at least one category in `TRIGGER_RULES` in
+     `tools/check_threat_model_sync.py` (fail-closed reverse-parity invariant).
+  8. Every non-exempt transitive local Python import of a file in
      `PROTECTED_TRUST_ROOT_FILES` is registered in `PROTECTED_TRUST_ROOT_FILES`
      and `.github/CODEOWNERS`, and every non-exempt transitive local Python
      import of a file in `CORE_SECURITY_BOUNDARY_DOMAINS` is owned in
@@ -193,6 +196,7 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "research/safe_code_runner.py",
             "research/verify_loop.py",
             "research/eval_harness.py",
+            "research/mcp_stdio_server.py",
             "core/src/verify_loop.rs",
             "core/src/win32.rs",
         ),
@@ -205,6 +209,7 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "research/atomic_io.py",
             "research/hash_utils.py",
             "research/sign_release.py",
+            "research/pai_setup.py",
             "research/trust.json",
             "desktop/apply_pending_update.py",
             "core/src/ed25519.rs",
@@ -230,6 +235,8 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "research/cloud_ai.py",
             "research/data_verifier.py",
             "research/ingest.py",
+            "research/safe_xml.py",
+            "research/local_rag.py",
             "core/src/url_policy.rs",
             "core/src/ingest.rs",
         ),
@@ -239,12 +246,12 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
         (
             "research/model_resource_manager.py",
             "research/model_hub.py",
-            "research/local_rag.py",
             "research/memory_optimizer.py",
             "research/memory_probe.py",
             "research/model_family_spec.py",
             "research/model_profiles.json",
             "research/service_manager.py",
+            "research/linux_binary_resolver.py",
             "research/local_sidecars.py",
             "research/sidecar_installer.py",
             "research/hardware_telemetry.py",
@@ -297,7 +304,6 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "desktop/src-tauri/Cargo.toml",
             "desktop/src-tauri/build.rs",
             "desktop/scripts/validate_tauri_config.py",
-            "research/mcp_stdio_server.py",
             "research/ephemeral_policy.py",
         ),
     ),
@@ -381,6 +387,11 @@ class ParityReport:
     pre_commit_trust_root_total: int = 0
     pre_commit_trust_root_matched: int = 0
     unmatched_pre_commit_trust_root: List[str] = dataclasses.field(default_factory=list)
+    reverse_trigger_total: int = 0
+    reverse_trigger_covered: int = 0
+    uncovered_core_by_trigger: Dict[str, List[str]] = dataclasses.field(
+        default_factory=dict
+    )
     trust_root_imports_total: int = 0
     trust_root_imports_protected: int = 0
     unprotected_trust_root_imports: Dict[str, List[str]] = dataclasses.field(
@@ -429,7 +440,7 @@ _PYTHON_MODULE_TOOLS_RE = re.compile(
 )
 _RUFF_CMD_RE = re.compile(r"\bruff\s+(?:check|format)\b")
 _STYLELINT_CMD_RE = re.compile(r"(?:^|[\s/\\])stylelint(?:\s|$)")
-_ESLINT_CMD_RE = re.compile(r"(?:^|[\s/\\])eslint(?:\s|$)")
+_ESLINT_CMD_RE = re.compile(r"(?:^|[\s/\\])eslint(?:\.js)?(?:\s|$)")
 _CONFIG_FLAG_RE = re.compile(r"--config(?:=|\s+)['\"]?([^\s'\"]+)['\"]?")
 _PIP_INSTALL_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?pip(?:3(?:\.\d+)?)?\s+install\b"
@@ -624,7 +635,6 @@ def extract_workflow_gate_references(workflow_text: str) -> set[str]:
                     if cfg_match
                     else "eslint.config.mjs"
                 )
-
             if _PIP_INSTALL_CMD_RE.search(trimmed):
                 for req_match in _PIP_REQUIREMENT_FLAG_RE.finditer(trimmed):
                     req_path = _resolve_workflow_rel_path(
@@ -1155,6 +1165,10 @@ def evaluate_parity(
     check_workflow_gates: bool = True,
     pre_commit_text: Optional[str] = None,
     check_pre_commit_trust_root: bool = True,
+    core_domains_1_to_6: Sequence[
+        Tuple[str, Sequence[str]]
+    ] = _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6,
+    check_reverse_trigger_parity: bool = True,
     repo_root: Path = REPO_ROOT,
     python_sources: Optional[Dict[str, str]] = None,
     check_import_closure: bool = True,
@@ -1331,7 +1345,38 @@ def evaluate_parity(
                 + ". Update the `files:` regex in .pre-commit-config.yaml."
             )
 
-    # 7. Fail-closed Python AST transitive local-import closure audit.
+    # 7. Reverse-parity invariant: every tracked file in Domains 1-6
+    # (_CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6) must match at least one category
+    # in TRIGGER_RULES in tools/check_threat_model_sync.py.
+    reverse_seen: set[str] = set()
+    reverse_covered_set: set[str] = set()
+    uncovered_core_by_trigger: Dict[str, List[str]] = {}
+    if check_reverse_trigger_parity:
+        for domain_name, domain_paths in core_domains_1_to_6:
+            for raw_path in domain_paths:
+                norm = normalize_repo_path(raw_path)
+                if not norm or norm not in tracked_set:
+                    continue
+                reverse_seen.add(norm)
+                if check_threat_model_sync.match_trigger_categories(norm):
+                    reverse_covered_set.add(norm)
+                else:
+                    domain_uncovered = uncovered_core_by_trigger.setdefault(
+                        domain_name, []
+                    )
+                    if norm not in domain_uncovered:
+                        domain_uncovered.append(norm)
+
+        if uncovered_core_by_trigger:
+            for domain, paths in sorted(uncovered_core_by_trigger.items()):
+                errors.append(
+                    f"Core boundary domain '{domain}' has tracked file(s) not matched "
+                    "by TRIGGER_RULES in tools/check_threat_model_sync.py: "
+                    + ", ".join(sorted(paths))
+                    + ". Add them to TRIGGER_RULES in tools/check_threat_model_sync.py."
+                )
+
+    # 8. Fail-closed Python AST transitive local-import closure audit.
     trust_root_imports_total = 0
     trust_root_imports_protected = 0
     unprotected_trust_root_imports: Dict[str, List[str]] = {}
@@ -1401,6 +1446,9 @@ def evaluate_parity(
         pre_commit_trust_root_total=pre_commit_trust_root_total,
         pre_commit_trust_root_matched=pre_commit_trust_root_matched,
         unmatched_pre_commit_trust_root=unmatched_pre_commit_trust_root,
+        reverse_trigger_total=len(reverse_seen),
+        reverse_trigger_covered=len(reverse_covered_set),
+        uncovered_core_by_trigger=uncovered_core_by_trigger,
         trust_root_imports_total=trust_root_imports_total,
         trust_root_imports_protected=trust_root_imports_protected,
         unprotected_trust_root_imports=unprotected_trust_root_imports,
@@ -1417,6 +1465,7 @@ def format_markdown_summary(report: ParityReport) -> str:
         "",
         f"- **Status:** {'PASS' if report.passed else 'FAIL'}",
         f"- **Core security-boundary files covered:** {report.core_covered}/{report.core_total}",
+        f"- **Core Domains 1-6 reverse TRIGGER_RULES parity:** {report.reverse_trigger_covered}/{report.reverse_trigger_total}",
         f"- **TRIGGER_RULES tracked files covered:** {report.trigger_covered}/{report.trigger_total}",
         f"- **Workflow gate scripts/configs/lockfiles protected:** {report.workflow_gates_protected}/{report.workflow_gates_total}",
         f"- **Pre-commit trust-root entries matched:** {report.pre_commit_trust_root_matched}/{report.pre_commit_trust_root_total}",
@@ -1439,6 +1488,9 @@ def print_report(report: ParityReport) -> None:
     print("=" * 80)
     print(
         f"Core security-boundary coverage : {report.core_covered}/{report.core_total}"
+    )
+    print(
+        f"Core-to-TRIGGER_RULES parity    : {report.reverse_trigger_covered}/{report.reverse_trigger_total}"
     )
     print(
         f"TRIGGER_RULES tracked coverage  : {report.trigger_covered}/{report.trigger_total}"
@@ -1493,6 +1545,13 @@ def print_report(report: ParityReport) -> None:
         print("Unmatched pre-commit check-trust-root entries:")
         for entry in report.unmatched_pre_commit_trust_root:
             print(f"  - {entry}")
+
+    if report.uncovered_core_by_trigger:
+        print("")
+        print("Core security-boundary files missing from TRIGGER_RULES:")
+        for domain, paths in sorted(report.uncovered_core_by_trigger.items()):
+            for path in sorted(paths):
+                print(f"  - [{domain}] {path}")
 
     if report.unprotected_trust_root_imports:
         print("")

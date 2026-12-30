@@ -689,6 +689,44 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn(r"files: ^(research|desktop|tools)/.*\.py$", hook_body)
         self.assertIn("pass_filenames: false", hook_body)
 
+        import_hook_body = extract_pre_commit_hook_block(
+            pre_commit_text, "check-import-boundaries"
+        )
+        self.assertIsNotNone(
+            import_hook_body,
+            "check-import-boundaries hook missing from .pre-commit-config.yaml",
+        )
+        assert import_hook_body is not None
+        self.assertIn(
+            "entry: python tools/check_import_boundaries.py", import_hook_body
+        )
+        self.assertIn("language: system", import_hook_body)
+        self.assertIn("pass_filenames: false", import_hook_body)
+
+    def test_python_lint_and_pre_commit_enforce_import_boundaries_guard(self) -> None:
+        py_lint_block = extract_job_block(self.workflow_text, "python-lint")
+        self.assertIn("python tools/check_import_boundaries.py", py_lint_block)
+        self.assertNotIn("continue-on-error: true", py_lint_block)
+
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        hook_match = re.search(
+            r"^\s*- id:\s*check-import-boundaries\s*\n(?P<body>(?:        .*\n?)*)",
+            pre_commit_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            hook_match,
+            "check-import-boundaries hook missing from .pre-commit-config.yaml",
+        )
+        hook_body = hook_match.group("body")
+        self.assertIn("entry: python tools/check_import_boundaries.py", hook_body)
+        self.assertIn("language: system", hook_body)
+        self.assertIn(
+            r"files: ^(desktop|packaging|research|tests|tools)/.*\.py$",
+            hook_body,
+        )
+        self.assertIn("pass_filenames: false", hook_body)
+
     def test_pre_commit_and_agents_md_enforce_ci_static_guards(self) -> None:
         for job_id in ("ui-stylelint", "trust-root-guard", "codeowners-parity"):
             self.assertIn(job_id, self.ci_gate_block)
@@ -840,7 +878,7 @@ class TestCiGateWorkflow(unittest.TestCase):
             "python tools/check_import_boundaries.py",
         ):
             with self.subTest(removed_command=command):
-                mutated = agents_text.replace(command, "", 1)
+                mutated = agents_text.replace(command, "")
                 self.assertNotEqual(mutated, agents_text)
                 violations = find_agents_md_lint_parity_violations(mutated)
                 self.assertTrue(
@@ -1036,9 +1074,9 @@ class TestCiGateWorkflow(unittest.TestCase):
 
         self.assertIn("Run Secret Leak Scanner", steps)
         secret_step = steps["Run Secret Leak Scanner"]
-        self.assertIn(
-            "if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}",
-            secret_step,
+        self.assertIsNone(
+            re.search(r"^\s+if:\s*", secret_step, flags=re.MULTILINE),
+            "Run Secret Leak Scanner must run unconditionally on PRs, pushes, and workflow_call",
         )
         self.assertIn("python tools/check_secrets.py", secret_step)
 
@@ -1430,8 +1468,8 @@ class TestCiGateWorkflow(unittest.TestCase):
             script_lines.append(line)
         step_script = textwrap.dedent("\n".join(script_lines)).strip()
         step_script = step_script.replace(
-            "python tools/check_threat_model_sync.py",
-            f'"{sys.executable}" tools/check_threat_model_sync.py',
+            'python "${BASE_TMS_DIR}/check_threat_model_sync.py"',
+            f'"{sys.executable}" "${{BASE_TMS_DIR}}/check_threat_model_sync.py"',
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1982,7 +2020,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             self.workflow_text, "desktop-frontend-and-config"
         )
         # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
-        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertIn("timeout-minutes: 30", frontend_block)
         self.assertNotIn("continue-on-error: true", frontend_block)
 
         # Node cache must cover both openui_bundle and rich_bundle lockfiles.
@@ -2213,7 +2251,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             self.workflow_text, "desktop-frontend-and-config"
         )
         # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
-        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertIn("timeout-minutes: 30", frontend_block)
         self.assertNotIn("continue-on-error: true", frontend_block)
 
         # OpenUI install, build, and drift check must run before Playwright tests.
@@ -4190,6 +4228,413 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
         self.assertTrue(any("--upgrade pip" in v for v in violations))
         self.assertTrue(any("pip install playwright" in v for v in violations))
         self.assertTrue(any("pip3 install ruff==0.17.6" in v for v in violations))
+
+    def _extract_step_run_script(self, job_id: str, step_name: str) -> str:
+        job_block = extract_job_block(WORKFLOW_PATH.read_text(encoding="utf-8"), job_id)
+        step_marker = f"- name: {step_name}"
+        self.assertIn(step_marker, job_block)
+        step_text = job_block.split(step_marker, 1)[1]
+        lines = step_text.splitlines()
+        run_idx = None
+        run_indent = 0
+        for idx, line in enumerate(lines):
+            m = re.match(r"^(\s+)run:\s*\|\s*$", line)
+            if m:
+                run_idx = idx
+                run_indent = len(m.group(1))
+                break
+        self.assertIsNotNone(
+            run_idx, f"Could not extract run script for {job_id} / {step_name}"
+        )
+        assert run_idx is not None
+        script_lines: list[str] = []
+        for line in lines[run_idx + 1 :]:
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= run_indent:
+                break
+            script_lines.append(line)
+        return textwrap.dedent("\n".join(script_lines)).strip()
+
+    @staticmethod
+    def _find_bash_bin() -> str:
+        bash_bin = shutil.which("bash")
+        if not bash_bin:
+            for candidate in (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            ):
+                if Path(candidate).is_file():
+                    bash_bin = candidate
+                    break
+        return bash_bin or "bash"
+
+    def test_threat_model_sync_runs_from_base_ref_and_resists_pr_head_tampering(
+        self,
+    ) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        tms_block = extract_job_block(workflow_text, "threat-model-sync")
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_threat_model_sync.py"',
+            tms_block,
+            "threat-model-sync must extract tools/check_threat_model_sync.py from $BASE_REF",
+        )
+        self.assertIn('--repo-root "$PWD"', tms_block)
+        self.assertNotIn(
+            "python tools/check_threat_model_sync.py",
+            tms_block,
+            "threat-model-sync must not execute the PR-head copy of check_threat_model_sync.py",
+        )
+
+        step_script = self._extract_step_run_script(
+            "threat-model-sync",
+            "Verify Threat-Model Synchronization for Boundary Changes",
+        ).replace(
+            'python "${BASE_TMS_DIR}/check_threat_model_sync.py"',
+            f'"{sys.executable}" "${{BASE_TMS_DIR}}/check_threat_model_sync.py"',
+        )
+        bash_bin = self._find_bash_bin()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "tools").mkdir(parents=True)
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "check_threat_model_sync.py",
+                repo / "tools" / "check_threat_model_sync.py",
+            )
+            (repo / "research").mkdir(parents=True)
+            (repo / "research" / "net_guard.py").write_text("# v1\n", encoding="utf-8")
+
+            def _git(*git_args: str) -> str:
+                res = subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return res.stdout.strip()
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "base commit")
+            c0 = _git("rev-parse", "HEAD")
+
+            # Hostile PR head weakens check_threat_model_sync.py to exit 0 AND touches a boundary file.
+            (repo / "tools" / "check_threat_model_sync.py").write_text(
+                "import sys\nsys.exit(0)\n", encoding="utf-8"
+            )
+            (repo / "research" / "net_guard.py").write_text("# v2\n", encoding="utf-8")
+            _git("add", ".")
+            _git("commit", "-m", "tamper checker and touch boundary")
+            c1 = _git("rev-parse", "HEAD")
+
+            env_pr = dict(os.environ)
+            env_pr.pop("GITHUB_EVENT_PATH", None)
+            env_pr.update(
+                {
+                    "EVENT_NAME": "pull_request",
+                    "PR_BASE_SHA": c0,
+                    "PR_HEAD_SHA": c1,
+                }
+            )
+            proc = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_pr,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc.returncode,
+                0,
+                "Base-ref threat-model-sync must reject PR-head boundary change even when PR weakens checker",
+            )
+            self.assertIn("research/net_guard.py", proc.stdout)
+
+            # Negative control: missing/invalid BASE_REF on pull_request fails closed.
+            env_bad_base = dict(os.environ)
+            env_bad_base.pop("GITHUB_EVENT_PATH", None)
+            env_bad_base.update(
+                {
+                    "EVENT_NAME": "pull_request",
+                    "PR_BASE_SHA": "",
+                    "PR_BASE_REF": "",
+                    "PR_HEAD_SHA": c1,
+                }
+            )
+            proc_bad = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_bad_base,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_bad.returncode,
+                0,
+                "Missing BASE_REF on pull_request must fail closed",
+            )
+
+    def test_codeowners_parity_runs_from_base_ref_with_isolated_imports(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        cp_block = extract_job_block(workflow_text, "codeowners-parity")
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_codeowners_parity.py"',
+            cp_block,
+        )
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_threat_model_sync.py"',
+            cp_block,
+        )
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_trust_root.py"',
+            cp_block,
+        )
+        self.assertIn('tools/__init__.py"', cp_block)
+        self.assertIn('PYTHONPATH="$BASE_PARITY_DIR"', cp_block)
+        self.assertIn('--repo-root "$PWD"', cp_block)
+
+        step_script = (
+            self._extract_step_run_script(
+                "codeowners-parity",
+                "Verify CODEOWNERS Security-Boundary Parity",
+            )
+            .replace(
+                'python "${BASE_PARITY_DIR}/tools/check_codeowners_parity.py"',
+                f'"{sys.executable}" "${{BASE_PARITY_DIR}}/tools/check_codeowners_parity.py"',
+            )
+            .replace(
+                "python tools/check_codeowners_parity.py",
+                f'"{sys.executable}" tools/check_codeowners_parity.py',
+            )
+        )
+        bash_bin = self._find_bash_bin()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "tools").mkdir(parents=True)
+            (repo / ".github").mkdir(parents=True)
+            # Base commit has strict sentinel checker that verifies base-ref imports and inspects --repo-root.
+            (repo / "tools" / "check_threat_model_sync.py").write_text(
+                'MARKER = "base_tms"\n', encoding="utf-8"
+            )
+            (repo / "tools" / "check_trust_root.py").write_text(
+                'MARKER = "base_trust"\n', encoding="utf-8"
+            )
+            (repo / "tools" / "check_codeowners_parity.py").write_text(
+                textwrap.dedent(
+                    """\
+                    import argparse
+                    import sys
+                    from pathlib import Path
+
+                    TOOLS_DIR = Path(__file__).resolve().parent
+                    REPO_ROOT = TOOLS_DIR.parent
+                    for p in (str(REPO_ROOT), str(TOOLS_DIR)):
+                        if p not in sys.path:
+                            sys.path.insert(0, p)
+
+                    import check_threat_model_sync
+                    from tools import check_trust_root
+
+                    parser = argparse.ArgumentParser()
+                    parser.add_argument("--repo-root", type=Path, required=True)
+                    args = parser.parse_args()
+                    assert check_threat_model_sync.MARKER == "base_tms", check_threat_model_sync.MARKER
+                    assert check_trust_root.MARKER == "base_trust", check_trust_root.MARKER
+                    codeowners = (args.repo_root / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+                    if "@hirushasuhan" not in codeowners:
+                        print("BASE_PARITY_FAIL: missing required owner")
+                        raise SystemExit(1)
+                    print("BASE_PARITY_PASS")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                "* @hirushasuhan\n", encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> str:
+                res = subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return res.stdout.strip()
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "base commit")
+            c0 = _git("rev-parse", "HEAD")
+
+            # Hostile PR head replaces all three checker scripts with no-ops AND breaks CODEOWNERS.
+            (repo / "tools" / "check_codeowners_parity.py").write_text(
+                "raise SystemExit(0)\n", encoding="utf-8"
+            )
+            (repo / "tools" / "check_threat_model_sync.py").write_text(
+                'MARKER = "pr_head_tampered"\n', encoding="utf-8"
+            )
+            (repo / "tools" / "check_trust_root.py").write_text(
+                'MARKER = "pr_head_tampered"\n', encoding="utf-8"
+            )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                "# owner removed\n", encoding="utf-8"
+            )
+            _git("add", ".")
+            _git("commit", "-m", "tamper parity scripts and drop owner")
+
+            env_pr = dict(os.environ)
+            env_pr.update({"EVENT_NAME": "pull_request", "PR_BASE_SHA": c0})
+            proc = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_pr,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc.returncode,
+                0,
+                "Base-ref codeowners-parity must fail when PR breaks CODEOWNERS even if PR tampers scripts",
+            )
+            self.assertIn("BASE_PARITY_FAIL", proc.stdout)
+
+            # Negative control: missing BASE_REF on pull_request fails closed.
+            env_missing = dict(os.environ)
+            env_missing.update(
+                {"EVENT_NAME": "pull_request", "PR_BASE_SHA": "", "PR_BASE_REF": ""}
+            )
+            proc_missing = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_missing,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_missing.returncode,
+                0,
+                "Missing BASE_REF on pull_request must fail closed",
+            )
+
+            # A protected-branch push must evaluate its committed checker, including
+            # newly registered gates absent from the preceding commit.
+            head_checker = repo / "tools" / "check_codeowners_parity.py"
+            head_checker.write_text("print('HEAD_PARITY_PASS')\n", encoding="utf-8")
+            env_push = dict(os.environ)
+            env_push.update(
+                {"EVENT_NAME": "push", "PUSH_BEFORE_SHA": c0, "PUSH_HEAD_SHA": "HEAD"}
+            )
+            proc_push = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_push,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_push.returncode, 0, proc_push.stderr)
+            self.assertIn("HEAD_PARITY_PASS", proc_push.stdout)
+
+            head_checker.write_text("raise SystemExit(1)\n", encoding="utf-8")
+            proc_push_bad = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_push,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_push_bad.returncode, 0)
+
+    def test_packaging_ci_pins_inno_setup_with_sha256_verification(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "choco install innosetup",
+            workflow_text,
+            "windows-ci.yml must not invoke unpinned choco install innosetup",
+        )
+        pkg_block = extract_job_block(workflow_text, "packaging-ci")
+        self.assertIn("packaging/release_pins.json", pkg_block)
+        self.assertIn("inno_setup", pkg_block)
+        self.assertIn("Inno Setup installer SHA-256 mismatch", pkg_block)
+
+        pins_path = REPO_ROOT / "packaging" / "release_pins.json"
+        pins = json.loads(pins_path.read_text(encoding="utf-8"))
+        self.assertIn("inno_setup", pins)
+        inno = pins["inno_setup"]
+        self.assertTrue(re.fullmatch(r"\d+\.\d+\.\d+", str(inno.get("version", ""))))
+        self.assertTrue(str(inno.get("source_url", "")).startswith("https://"))
+        self.assertTrue(
+            re.fullmatch(r"[0-9a-f]{64}", str(inno.get("sha256", "")).lower())
+        )
+        self.assertTrue(
+            re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(inno.get("checked_on", "")))
+        )
+
+        # Dynamic negative control: extract the inline Python script and verify SHA-256 mismatch fails closed.
+        step_script = self._extract_step_run_script(
+            "packaging-ci", "Ensure Pinned Inno Setup Compiler"
+        )
+        py_match = re.search(r'python -c "\n(.*)\n"$', step_script, flags=re.DOTALL)
+        self.assertIsNotNone(
+            py_match, "Could not extract inline Inno Setup Python script"
+        )
+        assert py_match is not None
+        inline_py = textwrap.dedent(py_match.group(1))
+
+        class _FakeResp:
+            def __init__(self, data: bytes) -> None:
+                self._buf = io.BytesIO(data)
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"LOCALAPPDATA": tmpdir, "PROGRAMFILES(X86)": tmpdir},
+                ),
+                mock.patch.object(shutil, "which", return_value=None),
+                mock.patch.object(tempfile, "gettempdir", return_value=tmpdir),
+                mock.patch.object(
+                    urllib.request,
+                    "urlopen",
+                    return_value=_FakeResp(b"tampered-installer-bytes"),
+                ),
+                mock.patch.object(subprocess, "run") as mock_run,
+            ):
+                orig_cwd = os.getcwd()
+                try:
+                    os.chdir(REPO_ROOT)
+                    with self.assertRaises(SystemExit) as ctx:
+                        exec(compile(inline_py, "<inno-setup-pin>", "exec"), {})
+                finally:
+                    os.chdir(orig_cwd)
+            self.assertIn("SHA-256 mismatch", str(ctx.exception))
+            mock_run.assert_not_called()
+            self.assertEqual(list(Path(tmpdir).iterdir()), [])
 
 
 if __name__ == "__main__":
