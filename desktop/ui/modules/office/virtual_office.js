@@ -1517,7 +1517,7 @@ export async function syncDynamicMcpPromptsToSlashCommands() {
       const data = await res.json();
       if (!data || !data.success) return;
       refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
-    } catch (_) {
+    } catch {
       // Non-fatal slash-command sync failure; next trigger will retry.
     } finally {
       if (_mcpPromptsSyncInFlight === run) {
@@ -2363,7 +2363,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
               label: "Insert at cursor (inside string)",
               reason: "",
             };
-          } catch (_) {
+          } catch {
             // Fall through to copy-only fallback if surrounding JSON is invalid
           }
         }
@@ -2379,7 +2379,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
         label: "Insert at cursor (quoted string)",
         reason: "",
       };
-    } catch (_) {
+    } catch {
       // Fall through to copy-only fallback
     }
   }
@@ -2526,7 +2526,7 @@ function closeMcpSecretModal(options = {}) {
     const applyFocus = () => {
       if (!targetFocus || !targetFocus.isConnected || targetFocus.disabled) return;
       if (typeof targetFocus.focus === "function") {
-        try { targetFocus.focus(); } catch (_) {}
+        try { targetFocus.focus(); } catch {}
       }
     };
     applyFocus();
@@ -2891,10 +2891,18 @@ export function renderMcpInspector() {
   const focusedToolKey = hadToolsFocus && prevActiveEl && prevActiveEl.dataset
     ? (prevActiveEl.dataset.toolKey || "")
     : "";
+  const focusedToolSwitch = Boolean(
+    hadToolsFocus &&
+    prevActiveEl &&
+    ((prevActiveEl.classList &&
+      typeof prevActiveEl.classList.contains === "function" &&
+      prevActiveEl.classList.contains("mcp-tool-switch")) ||
+      (typeof prevActiveEl.matches === "function" &&
+        prevActiveEl.matches(".mcp-tool-switch")))
+  );
 
   const servers = getInspectorServerList();
   const serverErrors = (typeof _mcpServerErrors !== "undefined" && _mcpServerErrors) ? _mcpServerErrors : {};
-  const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
   const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
 
   if (mcpServersCount) {
@@ -3085,7 +3093,7 @@ export function renderMcpInspector() {
             selectedSrv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
           ].filter(Boolean).join(" ");
       const toolsCounterHtml = totalDiscoveredTools > 0
-        ? `<span class="mcp-tools-enabled-counter" id="mcp-inspector-tools-counter">${enabledToolsCount} of ${totalDiscoveredTools} tools enabled</span>`
+        ? `<span class="mcp-tools-enabled-counter" id="mcp-inspector-tools-counter" role="status" aria-live="polite" aria-atomic="true">${enabledToolsCount} of ${totalDiscoveredTools} tools enabled</span>`
         : "";
       const badges = [
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
@@ -3247,15 +3255,41 @@ export function renderMcpInspector() {
           }
         });
       }
+      if (toolSwitchBtn && toolSwitchBtn.dataset) {
+        toolSwitchBtn.dataset.toolKey = key;
+      }
       if (toolSwitchBtn && !blockedByReadOnly && selectedSrv) {
         toolSwitchBtn.addEventListener("click", async () => {
+          if (
+            toolSwitchBtn.getAttribute("aria-disabled") === "true" ||
+            toolSwitchBtn.getAttribute("aria-busy") === "true"
+          ) {
+            return;
+          }
           const currentlyOn = toolSwitchBtn.getAttribute("aria-checked") === "true";
           const nextState = !currentlyOn;
-          toolSwitchBtn.disabled = true;
+          toolSwitchBtn.setAttribute("aria-disabled", "true");
+          toolSwitchBtn.setAttribute("aria-busy", "true");
           toolSwitchBtn.setAttribute("aria-checked", String(nextState));
           card.classList.toggle("is-disabled", !nextState);
-          if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpTool === "function") {
-            await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
+          try {
+            let updated = false;
+            if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpTool === "function") {
+              updated = await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
+            }
+            if (updated && typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+              const counterEl = typeof document !== "undefined" ? document.getElementById("mcp-inspector-tools-counter") : null;
+              const counterText = counterEl && counterEl.textContent ? counterEl.textContent.trim() : "";
+              const statusLabel = nextState ? "enabled" : "disabled";
+              const toolLabel = String(t.tool || "Tool");
+              const announcement = counterText
+                ? `${toolLabel} ${statusLabel}. ${counterText}.`
+                : `${toolLabel} ${statusLabel}.`;
+              window.HugurA11y.announceStatus(announcement, { force: true });
+            }
+          } finally {
+            toolSwitchBtn.removeAttribute("aria-disabled");
+            toolSwitchBtn.removeAttribute("aria-busy");
           }
         });
       }
@@ -3275,11 +3309,20 @@ export function renderMcpInspector() {
       targetPill.focus();
     }
   } else if (hadToolsFocus && typeof mcpInspectorToolsList.querySelectorAll === "function") {
-    const toolBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-card-header"));
-    const targetToolBtn =
-      toolBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey) || null;
-    if (targetToolBtn && typeof targetToolBtn.focus === "function") {
-      targetToolBtn.focus();
+    let targetEl = null;
+    if (focusedToolSwitch && focusedToolKey) {
+      const switchBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-switch"));
+      targetEl =
+        switchBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey && !el.disabled) ||
+        null;
+    }
+    if (!targetEl && focusedToolKey) {
+      const toolBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-card-header"));
+      targetEl =
+        toolBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey) || null;
+    }
+    if (targetEl && typeof targetEl.focus === "function") {
+      targetEl.focus();
     } else if (typeof mcpInspectorServerStrip.querySelectorAll === "function") {
       const pills = Array.from(mcpInspectorServerStrip.querySelectorAll('.mcp-server-pill[role="tab"]'));
       const activePill =
@@ -3725,7 +3768,7 @@ export function setupMcpForm() {
           let d = null;
           try {
             d = await res.json();
-          } catch (_) {
+          } catch {
             d = null;
           }
           if (!res.ok || !d || !d.success) {
@@ -3820,7 +3863,7 @@ export function setupMcpForm() {
             await navigator.clipboard.writeText(placeholder);
             copied = true;
           }
-        } catch (_) {
+        } catch {
           copied = false;
         }
         showToast(
@@ -4611,7 +4654,7 @@ export function setupFineTuneLab() {
         }
         statusBox.textContent = d.note || "Ready to export dataset or script.";
       }
-    } catch (_) {}
+    } catch {}
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
@@ -4858,7 +4901,7 @@ export function setupModels() {
       typeof triggerEl.focus === "function" &&
       document.contains(triggerEl)
     ) {
-      try { triggerEl.focus(); } catch (_) {}
+      try { triggerEl.focus(); } catch {}
     }
     switchHubImportMode(mode);
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.remove("hidden");
@@ -5441,7 +5484,7 @@ export function setupModels() {
           installModalPathInput.value = data.path;
           checkInstallPathStorage(data.path);
         }
-      } catch (e) {
+      } catch {
         const fallbackPath = window.__HUGUR_CAPABILITIES__?.default_model_storage_path || "";
         if (installModalPathInput && fallbackPath) {
           installModalPathInput.value = fallbackPath;

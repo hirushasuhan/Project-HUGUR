@@ -1386,9 +1386,9 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
     def test_js_suite_enforces_floor_zero_skips_and_failures(self):
         import subprocess
 
-        fake_mjs = [ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(5)]
+        fake_mjs = [ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(6)]
         fake_tools = [
-            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js" for i in range(12)
+            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js" for i in range(14)
         ]
         ok_tap = (
             "# tests 10\n# pass 10\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n"
@@ -1402,7 +1402,7 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
                 args=["node"], returncode=rc, stdout=stdout, stderr=""
             )
 
-        # Passing run with exact floor (17 suites) succeeds.
+        # Passing run with exact floor (20 suites) succeeds.
         with (
             mock.patch.object(
                 ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs
@@ -1423,7 +1423,7 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
             )
         self.assertEqual(rc_ok, 0)
 
-        # Sub-floor (< 17 suites) fails closed.
+        # Sub-floor (< 20 suites) fails closed.
         with (
             mock.patch.object(
                 ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs

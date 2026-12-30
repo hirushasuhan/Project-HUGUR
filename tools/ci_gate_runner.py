@@ -147,20 +147,20 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 90,
     },
     "browser-suite": {
-        "win32": 360,
-        "linux": 360,
+        "win32": 390,
+        "linux": 390,
     },
     "root-unit-suite": {
-        "win32": 180,
-        "linux": 180,
+        "win32": 200,
+        "linux": 200,
     },
     "tools-unit-suite": {
         "win32": 200,
         "linux": 200,
     },
     "js-suite": {
-        "win32": 17,
-        "linux": 17,
+        "win32": 20,
+        "linux": 20,
     },
 }
 
