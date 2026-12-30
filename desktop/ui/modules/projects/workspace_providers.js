@@ -95,16 +95,24 @@ export function renderCloudProvidersHub(providers, activeModel) {
       statusText = "No Keys";
     }
 
-    const hasActiveModel = online && (pData.models || []).includes(activeModel);
+    const providerName = pData.name || pId;
+    const needsKey = (pData.key_count || 0) === 0 && !pData.zero_key;
+    const hasActiveModel = online && !needsKey && (pData.models || []).includes(activeModel);
     card.className = `provider-hub-card ${hasActiveModel ? 'active-prov' : ''} ${!online ? 'is-offline-card' : ''}`.trim();
     card.setAttribute("data-provider", pId);
 
     const modelsHtml = (pData.models || []).map((m) => {
-      const isMActive = online && m === activeModel;
-      const pillTitle = online
-        ? `Click to activate ${escapeHtml(m)}`
-        : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`;
-      return `<button type="button" class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${escapeHtml(m)}</button>`;
+      const isMActive = online && !needsKey && m === activeModel;
+      const pillTitle = needsKey
+        ? `Add a ${escapeHtml(providerName)} API key to activate ${escapeHtml(m)}`
+        : (online
+          ? `Click to activate ${escapeHtml(m)}`
+          : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`);
+      const lockIconHtml = needsKey
+        ? `<svg class="phub-lock-icon" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>`
+        : "";
+      const extraPillClasses = `${isMActive ? " active" : ""}${needsKey ? " phub-model-pill-locked" : ""}`;
+      return `<button type="button" class="phub-model-pill${extraPillClasses}" data-model="${escapeHtml(m)}"${needsKey ? ' data-needs-key="true"' : ''} aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${lockIconHtml}<span>${escapeHtml(m)}</span></button>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
@@ -127,7 +135,7 @@ export function renderCloudProvidersHub(providers, activeModel) {
                   label: `Remove API key ${k.masked || ""}`.trim(),
                   title: "Remove this key",
                   className: "btn-del-key-chip",
-                  attrs: { "data-provider": pId, "data-key-index": k.index },
+                  attrs: { "data-provider": pId, "data-key-index": k.index, "data-key-masked": k.masked || "" },
                   iconText: "&times;",
                 })}
               </div>
@@ -193,6 +201,10 @@ export function renderCloudProvidersHub(providers, activeModel) {
       pill.addEventListener("click", () => {
         const targetModel = pill.getAttribute("data-model");
         if (!targetModel) return;
+        if (needsKey || pill.getAttribute("data-needs-key") === "true") {
+          openApiKeyModal(pId, pData, { pendingModel: targetModel });
+          return;
+        }
         if (!isInternetOnline()) {
           openOnlineConsentModal("internet", {
             onConfirm: () => switchModel(targetModel),
@@ -204,28 +216,15 @@ export function renderCloudProvidersHub(providers, activeModel) {
     });
 
     card.querySelectorAll(".btn-del-key-chip").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
+      btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const keyIdx = btn.getAttribute("data-key-index");
-        btn.disabled = true;
-        try {
-          const res = await fetch(`${API_BASE}/api/cloud/remove_key`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ provider: pId, key_index: parseInt(keyIdx, 10) }),
-          });
-          const resData = await res.json();
-          if (resData.success) {
-            showToast(`Key removed from ${pData.name || pId.toUpperCase()}`, "info", "Key Removed");
-            loadCloudModels();
-          } else {
-            showToast(`Failed to remove key: ${resData.error || "Unknown error"}`, "error");
-          }
-        } catch (err) {
-          showToast(`Error removing key: ${err.message}`, "error");
-        } finally {
-          btn.disabled = false;
-        }
+        const keyIdx = parseInt(btn.getAttribute("data-key-index"), 10);
+        const masked = btn.getAttribute("data-key-masked") || "";
+        openRemoveKeyModal(pId, pData, {
+          index: Number.isNaN(keyIdx) ? -1 : keyIdx,
+          masked,
+          activeModel,
+        });
       });
     });
 
@@ -239,7 +238,7 @@ export function renderCloudProvidersHub(providers, activeModel) {
     const removeKeyBtn = card.querySelector(".btn-remove-key");
     if (removeKeyBtn) {
       removeKeyBtn.addEventListener("click", () => {
-        openRemoveKeyModal(pId, pData);
+        openRemoveKeyModal(pId, pData, { activeModel });
       });
     }
 
@@ -414,10 +413,21 @@ export function renderConfiguredCloudModels(customModels, activeModel, cloudProv
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ model_name: m.model_name }),
           });
-          const d = await res.json();
-          if (d.success) {
+          let d = null;
+          try {
+            d = await res.json();
+          } catch (_parseErr) {
+            d = null;
+          }
+          if (res.ok && d && d.success) {
             showToast(`Model ${m.model_name} removed`, "info");
             loadCloudModels();
+          } else {
+            const errMsg =
+              (d && typeof d.error === "string" && d.error.trim()) ||
+              (d && typeof d.message === "string" && d.message.trim()) ||
+              `Failed to delete model ${m.model_name} (HTTP ${res.status})`;
+            showToast(errMsg, "error", "Delete Failed");
           }
         } catch (err) {
           showToast(`Delete failed: ${err.message}`, "error");
@@ -513,72 +523,50 @@ async function triggerSoloTaskAutoRun(taskId) {
   }
 }
 
-function renderSupervisorRuns() {
-  const container = document.getElementById("cowork-supervisor-runs");
-  if (!container) return;
+const _boundSupervisorRunContainers = new WeakSet();
 
-  if (!Array.isArray(_supervisorRuns) || _supervisorRuns.length === 0) {
-    container.innerHTML = "";
-    updateActiveRunsSummary();
-    return;
+function _formatSupervisorLogsAriaLabel(taskTitle, runId) {
+  const cleanTitle = String(taskTitle || "").trim() || "Continuous Supervisor";
+  return `Logs for ${cleanTitle} (${runId})`;
+}
+
+function _formatSupervisorStopAriaLabel(taskTitle, runId, isStopping) {
+  const cleanTitle = String(taskTitle || "").trim() || "Continuous Supervisor";
+  return isStopping
+    ? `Stopping ${cleanTitle} (${runId})`
+    : `Stop Supervisor ${cleanTitle} (${runId})`;
+}
+
+function _sanitizeSupervisorDomId(rawId) {
+  if (typeof sanitizeActiveRunsDomId === "function") {
+    return sanitizeActiveRunsDomId(rawId);
   }
+  const raw = String(rawId ?? "").trim();
+  return raw.replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "run";
+}
 
-  container.innerHTML = _supervisorRuns.map((run) => {
-    const rid = String(run.run_id || "");
-    const statusUpper = String(run.status || "RUNNING").toUpperCase();
-    const statusClass = statusUpper === "RUNNING"
-      ? "status-running"
-      : (statusUpper === "STOPPING"
-        ? "status-stopping"
-        : (statusUpper === "COMPLETED"
-          ? "status-completed"
-          : (statusUpper === "FAILED" ? "status-stalled" : "status-stopped")));
-    const isRunning = statusUpper === "RUNNING";
-    const isStopping = statusUpper === "STOPPING";
-    const canStop = isRunning || isStopping;
-    const expanded = _supervisorLogsExpanded.has(rid)
-      ? Boolean(_supervisorLogsExpanded.get(rid))
-      : canStop;
-    const currentTurn = Number(run.current_turn || 1);
-    const maxTurns = Number(run.max_turns || 6);
-    const logs = Array.isArray(run.logs) ? run.logs : [];
-    const logsHtml = logs.length > 0
-      ? logs.map((entry) => {
-          const ts = escapeHtml(entry?.ts || "");
-          const txt = escapeHtml(entry?.text || "");
-          const lvl = String(entry?.level || "info");
-          const lvlClass = lvl === "error" ? " is-error" : (lvl === "warn" ? " is-warn" : "");
-          return `<div class="supervisor-log-line${lvlClass}"><span class="supervisor-log-ts">[${ts}]</span>${txt}</div>`;
-        }).join("")
-      : `<div class="supervisor-log-line">Waiting for supervisor telemetry...</div>`;
+function _escapeSupervisorSelector(val) {
+  if (typeof _escapeActiveRunsSelector === "function") {
+    return _escapeActiveRunsSelector(val);
+  }
+  const str = String(val ?? "");
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(str);
+  }
+  return str.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
 
-    return `
-      <div class="supervisor-run-row" data-run-id="${escapeHtml(rid)}">
-        <div class="supervisor-run-header">
-          <div class="cowork-task-title-line">
-            <span class="cowork-run-mode-tag">Supervisor</span>
-            <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(statusUpper)}</span>
-            <strong>${escapeHtml(run.task || "Continuous Supervisor")}</strong>
-            <span class="supervisor-run-meta">${escapeHtml(rid)} &middot; Turn ${escapeHtml(String(currentTurn))} of ${escapeHtml(String(maxTurns))}</span>
-          </div>
-          <div class="cowork-task-actions">
-            <button type="button" class="btn btn-secondary btn-xs btn-toggle-supervisor-logs" data-run-id="${escapeHtml(rid)}" aria-expanded="${expanded ? "true" : "false"}">Logs</button>
-            ${canStop ? `
-              <button type="button" class="btn btn-secondary btn-xs btn-stop-supervisor" data-run-id="${escapeHtml(rid)}" ${isStopping ? "disabled" : ""}>${isStopping ? "Stopping..." : "Stop Supervisor"}</button>
-            ` : ""}
-          </div>
-        </div>
-        <div class="supervisor-telemetry-console${expanded ? "" : " hidden"}" data-run-log-id="${escapeHtml(rid)}" role="log" aria-live="polite">
-          ${logsHtml}
-        </div>
-      </div>
-    `;
-  }).join("");
+function _bindSupervisorRunsDelegatedEvents(container) {
+  if (!container || _boundSupervisorRunContainers.has(container)) return;
+  _boundSupervisorRunContainers.add(container);
+  container.addEventListener("click", async (e) => {
+    const target = e.target;
+    const btn = target && typeof target.closest === "function" ? target.closest("button") : target;
+    if (!btn) return;
 
-  container.querySelectorAll(".btn-toggle-supervisor-logs").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    if (btn.classList.contains("btn-toggle-supervisor-logs")) {
       const rid = btn.getAttribute("data-run-id") || "";
-      const logBox = container.querySelector(`[data-run-log-id="${CSS.escape(rid)}"]`);
+      const logBox = container.querySelector(`[data-run-log-id="${_escapeSupervisorSelector(rid)}"]`);
       const nextExpanded = logBox ? logBox.classList.contains("hidden") : true;
       _supervisorLogsExpanded.set(rid, nextExpanded);
       if (logBox) {
@@ -588,20 +576,272 @@ function renderSupervisorRuns() {
         }
       }
       btn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
-    });
-  });
+      return;
+    }
 
-  container.querySelectorAll(".btn-stop-supervisor").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    if (btn.classList.contains("btn-stop-supervisor")) {
+      if (btn.disabled) return;
       const rid = btn.getAttribute("data-run-id") || "";
       if (!rid) return;
       await stopSupervisorRun(rid, btn);
-    });
+    }
+  });
+}
+
+function _createSupervisorRunRow(rid) {
+  const row = document.createElement("div");
+  row.className = "supervisor-run-row";
+  row.setAttribute("data-run-id", rid);
+
+  const header = document.createElement("div");
+  header.className = "supervisor-run-header";
+
+  const titleLine = document.createElement("div");
+  titleLine.className = "cowork-task-title-line";
+
+  const modeTag = document.createElement("span");
+  modeTag.className = "cowork-run-mode-tag";
+  modeTag.textContent = "Supervisor";
+
+  const statusBadge = document.createElement("span");
+  statusBadge.className = "cowork-task-status-badge";
+
+  const titleStrong = document.createElement("strong");
+  titleStrong.className = "supervisor-run-task-title";
+
+  const metaSpan = document.createElement("span");
+  metaSpan.className = "supervisor-run-meta";
+
+  titleLine.appendChild(modeTag);
+  titleLine.appendChild(statusBadge);
+  titleLine.appendChild(titleStrong);
+  titleLine.appendChild(metaSpan);
+
+  const actions = document.createElement("div");
+  actions.className = "cowork-task-actions";
+
+  const toggleLogsBtn = document.createElement("button");
+  toggleLogsBtn.type = "button";
+  toggleLogsBtn.className = "btn btn-secondary btn-xs btn-toggle-supervisor-logs";
+  toggleLogsBtn.textContent = "Logs";
+  actions.appendChild(toggleLogsBtn);
+
+  header.appendChild(titleLine);
+  header.appendChild(actions);
+
+  const logConsole = document.createElement("div");
+  logConsole.className = "supervisor-telemetry-console";
+  logConsole.setAttribute("role", "log");
+  logConsole.setAttribute("aria-live", "polite");
+
+  row.appendChild(header);
+  row.appendChild(logConsole);
+
+  row._refs = {
+    statusBadge,
+    titleStrong,
+    metaSpan,
+    actions,
+    toggleLogsBtn,
+    stopBtn: null,
+    logConsole,
+    renderedLogCount: 0,
+    isPlaceholder: false,
+    firstLogKey: "",
+  };
+  return row;
+}
+
+function _appendSupervisorLogEntry(logConsole, entry) {
+  const line = document.createElement("div");
+  const lvl = String(entry?.level || "info");
+  const lvlClass = lvl === "error" ? " is-error" : (lvl === "warn" ? " is-warn" : "");
+  line.className = `supervisor-log-line${lvlClass}`;
+
+  const tsSpan = document.createElement("span");
+  tsSpan.className = "supervisor-log-ts";
+  tsSpan.textContent = `[${String(entry?.ts || "")}]`;
+  line.appendChild(tsSpan);
+
+  const txt = String(entry?.text || "");
+  if (typeof document.createTextNode === "function") {
+    line.appendChild(document.createTextNode(txt));
+  } else {
+    const txtSpan = document.createElement("span");
+    txtSpan.className = "supervisor-log-text";
+    txtSpan.textContent = txt;
+    line.appendChild(txtSpan);
+  }
+
+  logConsole.appendChild(line);
+}
+
+function _reconcileSupervisorRunRow(row, run) {
+  const refs = row._refs;
+  const rid = String(run.run_id || "");
+  const safeRunId = _sanitizeSupervisorDomId(rid);
+  const consoleId = `supervisor-log-console-${safeRunId}`;
+  const taskTitle = String(run.task || "Continuous Supervisor");
+  const statusUpper = String(run.status || "RUNNING").toUpperCase();
+  const statusClass = statusUpper === "RUNNING"
+    ? "status-running"
+    : (statusUpper === "STOPPING"
+      ? "status-stopping"
+      : (statusUpper === "COMPLETED"
+        ? "status-completed"
+        : (statusUpper === "FAILED" ? "status-stalled" : "status-stopped")));
+  const isRunning = statusUpper === "RUNNING";
+  const isStopping = statusUpper === "STOPPING";
+  const canStop = isRunning || isStopping;
+  const expanded = _supervisorLogsExpanded.has(rid)
+    ? Boolean(_supervisorLogsExpanded.get(rid))
+    : canStop;
+  const currentTurn = Number(run.current_turn || 1);
+  const maxTurns = Number(run.max_turns || 6);
+  const logs = Array.isArray(run.logs) ? run.logs : [];
+
+  row.setAttribute("data-run-id", rid);
+
+  const nextStatusClass = `cowork-task-status-badge ${statusClass}`;
+  if (refs.statusBadge.className !== nextStatusClass) refs.statusBadge.className = nextStatusClass;
+  if (refs.statusBadge.textContent !== statusUpper) refs.statusBadge.textContent = statusUpper;
+  if (refs.titleStrong.textContent !== taskTitle) refs.titleStrong.textContent = taskTitle;
+  const metaText = `${rid} \u00b7 Turn ${currentTurn} of ${maxTurns}`;
+  if (refs.metaSpan.textContent !== metaText) refs.metaSpan.textContent = metaText;
+
+  // Update Logs toggle button in place
+  refs.toggleLogsBtn.setAttribute("data-run-id", rid);
+  refs.toggleLogsBtn.setAttribute("data-focus-key", `supervisor:${rid}:logs`);
+  refs.toggleLogsBtn.setAttribute("aria-controls", consoleId);
+  refs.toggleLogsBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+  refs.toggleLogsBtn.setAttribute("aria-label", _formatSupervisorLogsAriaLabel(taskTitle, rid));
+
+  // Update Stop Supervisor button in place
+  if (canStop) {
+    if (!refs.stopBtn) {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "btn btn-secondary btn-xs btn-stop-supervisor";
+      refs.actions.appendChild(stopBtn);
+      refs.stopBtn = stopBtn;
+    }
+    refs.stopBtn.setAttribute("data-run-id", rid);
+    refs.stopBtn.setAttribute("data-task-title", taskTitle);
+    refs.stopBtn.setAttribute("data-focus-key", `supervisor:${rid}:stop`);
+    refs.stopBtn.disabled = isStopping;
+    const stopText = isStopping ? "Stopping..." : "Stop Supervisor";
+    if (refs.stopBtn.textContent !== stopText) refs.stopBtn.textContent = stopText;
+    refs.stopBtn.setAttribute("aria-label", _formatSupervisorStopAriaLabel(taskTitle, rid, isStopping));
+  } else if (refs.stopBtn) {
+    if (refs.stopBtn.parentNode) refs.stopBtn.parentNode.removeChild(refs.stopBtn);
+    refs.stopBtn = null;
+  }
+
+  // Update telemetry console in place with incremental log line appends
+  if (refs.logConsole.id !== consoleId) refs.logConsole.id = consoleId;
+  refs.logConsole.setAttribute("data-run-log-id", rid);
+  refs.logConsole.setAttribute("role", "log");
+  refs.logConsole.setAttribute("aria-live", "polite");
+  refs.logConsole.classList.toggle("hidden", !expanded);
+
+  let newLinesAppended = 0;
+  if (logs.length === 0) {
+    if (!refs.isPlaceholder) {
+      while (refs.logConsole.firstChild) {
+        refs.logConsole.removeChild(refs.logConsole.firstChild);
+      }
+      const placeholder = document.createElement("div");
+      placeholder.className = "supervisor-log-line";
+      placeholder.textContent = "Waiting for supervisor telemetry...";
+      refs.logConsole.appendChild(placeholder);
+      refs.isPlaceholder = true;
+      refs.renderedLogCount = 0;
+      refs.firstLogKey = "";
+    }
+  } else {
+    const firstKey = `${String(logs[0]?.ts || "")}|${String(logs[0]?.text || "")}|${String(logs[0]?.level || "info")}`;
+    const shouldReset = refs.isPlaceholder || logs.length < refs.renderedLogCount || (refs.renderedLogCount > 0 && refs.firstLogKey !== firstKey);
+    if (shouldReset) {
+      while (refs.logConsole.firstChild) {
+        refs.logConsole.removeChild(refs.logConsole.firstChild);
+      }
+      refs.renderedLogCount = 0;
+      refs.isPlaceholder = false;
+    }
+    for (let i = refs.renderedLogCount; i < logs.length; i += 1) {
+      _appendSupervisorLogEntry(refs.logConsole, logs[i]);
+      newLinesAppended += 1;
+    }
+    refs.renderedLogCount = logs.length;
+    refs.firstLogKey = firstKey;
+  }
+
+  if (newLinesAppended > 0 && expanded) {
+    refs.logConsole.scrollTop = refs.logConsole.scrollHeight;
+  }
+}
+
+function renderSupervisorRuns() {
+  const container = document.getElementById("cowork-supervisor-runs");
+  if (!container) return;
+
+  _bindSupervisorRunsDelegatedEvents(container);
+
+  const focusSnapshot = typeof captureActiveRunsFocusState === "function"
+    ? captureActiveRunsFocusState(container, ".supervisor-run-row", "data-run-id")
+    : { wasInside: false };
+
+  if (!Array.isArray(_supervisorRuns) || _supervisorRuns.length === 0) {
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    if (typeof restoreActiveRunsFocusState === "function") {
+      restoreActiveRunsFocusState(container, focusSnapshot, ".supervisor-run-row", "data-run-id");
+    }
+    updateActiveRunsSummary();
+    return;
+  }
+
+  const existingRowsById = new Map();
+  Array.from(container.children).forEach((child) => {
+    if (child.classList && child.classList.contains("supervisor-run-row") && child._refs) {
+      const key = child.getAttribute("data-run-id") || "";
+      if (key && !existingRowsById.has(key)) {
+        existingRowsById.set(key, child);
+        return;
+      }
+    }
+    if (child.parentNode) child.parentNode.removeChild(child);
   });
 
-  container.querySelectorAll(".supervisor-telemetry-console:not(.hidden)").forEach((el) => {
-    el.scrollTop = el.scrollHeight;
+  const orderedRows = [];
+  for (const run of _supervisorRuns) {
+    const rid = String(run.run_id || "");
+    let row = existingRowsById.get(rid);
+    if (row) {
+      existingRowsById.delete(rid);
+    } else {
+      row = _createSupervisorRunRow(rid);
+    }
+    _reconcileSupervisorRunRow(row, run);
+    orderedRows.push(row);
+  }
+
+  existingRowsById.forEach((staleRow) => {
+    if (staleRow.parentNode) staleRow.parentNode.removeChild(staleRow);
   });
+
+  for (let i = 0; i < orderedRows.length; i += 1) {
+    const row = orderedRows[i];
+    const currentAtIdx = container.children[i] || null;
+    if (currentAtIdx !== row) {
+      container.insertBefore(row, currentAtIdx);
+    }
+  }
+
+  if (typeof restoreActiveRunsFocusState === "function") {
+    restoreActiveRunsFocusState(container, focusSnapshot, ".supervisor-run-row", "data-run-id");
+  }
 
   updateActiveRunsSummary();
 }
@@ -636,9 +876,26 @@ async function loadSupervisorRuns({ fromPoller = false } = {}) {
 async function stopSupervisorRun(runId, triggerBtn = null) {
   const rid = String(runId || "").trim();
   if (!rid) return;
+  const matchedRun = _supervisorRuns.find((r) => String(r.run_id || "") === rid);
+  const taskTitle = (triggerBtn && triggerBtn.getAttribute("data-task-title"))
+    || matchedRun?.task
+    || "Continuous Supervisor";
   if (triggerBtn) {
+    const wasFocused = typeof document !== "undefined" && document.activeElement === triggerBtn;
     triggerBtn.disabled = true;
     triggerBtn.textContent = "Stopping...";
+    triggerBtn.setAttribute("aria-label", _formatSupervisorStopAriaLabel(taskTitle, rid, true));
+    if (wasFocused) {
+      const row = typeof triggerBtn.closest === "function" ? triggerBtn.closest(".supervisor-run-row") : null;
+      const logsBtn = row && typeof row.querySelector === "function" ? row.querySelector(".btn-toggle-supervisor-logs") : null;
+      if (logsBtn && typeof logsBtn.focus === "function") {
+        try {
+          logsBtn.focus({ preventScroll: true });
+        } catch (_) {
+          logsBtn.focus();
+        }
+      }
+    }
   }
   try {
     const res = await fetch(`${API_BASE}/api/cowork/supervisor/stop`, {
@@ -652,6 +909,7 @@ async function stopSupervisorRun(runId, triggerBtn = null) {
       if (triggerBtn) {
         triggerBtn.disabled = false;
         triggerBtn.textContent = "Stop Supervisor";
+        triggerBtn.setAttribute("aria-label", _formatSupervisorStopAriaLabel(taskTitle, rid, false));
       }
       return;
     }
@@ -673,6 +931,7 @@ async function stopSupervisorRun(runId, triggerBtn = null) {
     if (triggerBtn) {
       triggerBtn.disabled = false;
       triggerBtn.textContent = "Stop Supervisor";
+      triggerBtn.setAttribute("aria-label", _formatSupervisorStopAriaLabel(taskTitle, rid, false));
     }
   }
 }

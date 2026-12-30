@@ -45,15 +45,28 @@ jobs:
             --spec .github/rulesets/master-ci-gate.json \
             --live-rulesets-file .github/rulesets/master-ci-gate.json
 
+      - name: Mint Read-Only GitHub App Token
+        id: ruleset_audit_app_token
+        # Mint a short-lived (1-hour) installation token scoped strictly to Administration: Read-only.
+        # Skipped on pull_request so fork PRs never request secrets, and skipped when
+        # vars.RULESET_AUDIT_APP_ID is unset so the audit step fails closed with an actionable
+        # empty-credentials diagnostic.
+        if: github.event_name != 'pull_request' && vars.RULESET_AUDIT_APP_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.RULESET_AUDIT_APP_ID }}
+          private-key: ${{ secrets.RULESET_AUDIT_APP_PRIVATE_KEY }}
+          permission-administration: read
+
       - name: Verify Live GitHub Rulesets Match .github/rulesets/master-ci-gate.json
         # Live API parity runs fail-closed on push (master/build-stage), schedule, and
         # workflow_dispatch. On pull_request, secrets are unavailable on forks/pre-provisioned
         # repos and unmerged spec edits are not yet applied to live GitHub settings.
         if: github.event_name != 'pull_request'
         env:
-          # Minimal fine-grained PAT or GitHub App token with Administration: Read-only only.
+          # Short-lived read-only GitHub App installation token (Administration: Read-only only).
           # Never mutates live rulesets.
-          RULESET_AUDIT_TOKEN: ${{ secrets.RULESET_AUDIT_TOKEN }}
+          RULESET_AUDIT_TOKEN: ${{ steps.ruleset_audit_app_token.outputs.token }}
           TARGET_REPO: ${{ github.repository }}
         run: |
           python tools/check_ruleset_drift.py \
