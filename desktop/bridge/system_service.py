@@ -1755,9 +1755,10 @@ def detect_system_hardware(
     """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
     global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     now = time.time()
+    cached_hw = _HARDWARE_CACHE
     if (
         fresh
-        or not isinstance(_HARDWARE_CACHE, dict)
+        or not isinstance(cached_hw, dict)
         or (now - _HARDWARE_CACHE_TS) > _HARDWARE_CACHE_TTL
     ):
         try:
@@ -1811,7 +1812,8 @@ def detect_system_hardware(
                 "detect_system_hardware (line 2509) suppressed exception", exc_info=True
             )
 
-    if isinstance(_HARDWARE_CACHE, dict):
+    cached_hw = _HARDWARE_CACHE
+    if isinstance(cached_hw, dict):
         try:
             if isinstance(deep_snapshot, dict):
                 snap_storage = deep_snapshot.get("storage")

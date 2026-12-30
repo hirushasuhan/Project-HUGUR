@@ -725,7 +725,11 @@ def _post_route_104(self: Any, ctx: RouteContext) -> None:
                         isinstance(removed_attachments, int) and removed_attachments > 0
                     ):
                         removed_sessions += 1
-                except (_attachment_vault_mod.VaultSecurityError, OSError, RuntimeError):
+                except (
+                    _attachment_vault_mod.VaultSecurityError,
+                    OSError,
+                    RuntimeError,
+                ):
                     failed_session_ids.append(sid)
             self._send_json(
                 {

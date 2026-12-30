@@ -619,9 +619,7 @@ for _cp_method_name in _CHAT_PIPELINE_METHODS:
     setattr(
         PAIBridgeHandler,
         _cp_method_name,
-        _LazyMixinMethod(
-            "chat_pipeline", "_ChatPipelineHandlerMixin", _cp_method_name
-        ),
+        _LazyMixinMethod("chat_pipeline", "_ChatPipelineHandlerMixin", _cp_method_name),
     )
 
 for _hm_method_name in _HANDLER_MIXIN_METHODS:

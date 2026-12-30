@@ -23,13 +23,17 @@ import uuid
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 sys.dont_write_bytecode = True
 
 
 class _BridgeHandlerMethodsMixin:
     """Non-boot PAIBridgeHandler methods bound lazily via descriptor dispatch."""
+
+    if TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any: ...
 
     @staticmethod
     def _parse_session_dag_path(
@@ -953,7 +957,7 @@ class _BridgeHandlerMethodsMixin:
                 raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
                 snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         built_idle = snap is None
-        if built_idle:
+        if snap is None:
             raw_snap = _build_idle_office_state()
             snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         if not snap.get("tickets") or not (snap.get("tickets") or {}).get("tickets"):
@@ -1154,7 +1158,7 @@ class _BridgeHandlerMethodsMixin:
             ledger = QuotaLedger.get_instance()
         except Exception:
             try:
-                from quota_engine import QuotaLedger
+                from quota_engine import QuotaLedger  # type: ignore[no-redef]
 
                 ledger = QuotaLedger.get_instance()
             except Exception:
@@ -1836,7 +1840,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research import ingest
         except ImportError:
-            import ingest
+            import ingest  # type: ignore[no-redef]
         files = []
         max_files = 350
         excluded_dirs = {
@@ -1985,7 +1989,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research import ingest
         except ImportError:
-            import ingest
+            import ingest  # type: ignore[no-redef]
 
         # Safeguard: prevent loading files > 1.5 MB into the in-app textarea
         try:
@@ -2052,8 +2056,8 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research import ast_guard, ingest
         except ImportError:
-            import ast_guard
-            import ingest
+            import ast_guard  # type: ignore[no-redef]
+            import ingest  # type: ignore[no-redef]
         if target.suffix.lower() == ".py":
             rep = ast_guard.check_source(content)
             if not rep.ok:
@@ -2085,7 +2089,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research.multi_agent import TeamRoleModelRegistry
         except ImportError:
-            from multi_agent import TeamRoleModelRegistry
+            from multi_agent import TeamRoleModelRegistry  # type: ignore[no-redef]
         reg = TeamRoleModelRegistry()
         reg.load_saved_config()
         local_models, _ = get_all_installed_local_models()
@@ -2168,7 +2172,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research.multi_agent import TeamRoleModelRegistry
         except ImportError:
-            from multi_agent import TeamRoleModelRegistry
+            from multi_agent import TeamRoleModelRegistry  # type: ignore[no-redef]
         reg = TeamRoleModelRegistry()
         ok, msg = reg.set_role_model(role, model, persist=True)
         self._send_json({"success": ok, "message": msg, "role": role, "model": model})
@@ -2633,7 +2637,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
         except ImportError:
-            from multi_agent import MultiAgentTeam, TeamRoleModelRegistry
+            from multi_agent import MultiAgentTeam, TeamRoleModelRegistry  # type: ignore[no-redef]
 
         team_registry = TeamRoleModelRegistry(model_override=requested_model)
 
@@ -2887,7 +2891,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research.multi_agent import MultiAgentTeam
         except ImportError:
-            from multi_agent import MultiAgentTeam
+            from multi_agent import MultiAgentTeam  # type: ignore[no-redef]
 
         if not async_mode:
             team = MultiAgentTeam()
@@ -3009,7 +3013,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research.multi_agent import MultiAgentTeam
         except ImportError:
-            from multi_agent import MultiAgentTeam
+            from multi_agent import MultiAgentTeam  # type: ignore[no-redef]
         team = MultiAgentTeam()
         res = team.run_implementation_planning(task_prompt=task, project_dir=p_dir)
         self._send_json({"success": True, **res})
@@ -3805,7 +3809,7 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research import ingest as _ingest_mod
         except ModuleNotFoundError:
-            import ingest as _ingest_mod
+            import ingest as _ingest_mod  # type: ignore[no-redef]
         if _ingest_mod._is_symlink_or_reparse(
             str(dest_dir)
         ) or _ingest_mod._is_symlink_or_reparse(str(dest_file)):

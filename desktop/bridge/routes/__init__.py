@@ -13,9 +13,7 @@ sys.dont_write_bytecode = True
 
 from ..router import RouteContext, RouteRegistry
 
-_ROUTE_MODULE_SPECS: tuple[
-    tuple[str, tuple[str, ...], tuple[str, ...], bool], ...
-] = (
+_ROUTE_MODULE_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], bool], ...] = (
     # (module_name, exact_paths, prefixes, non_api_fallback)
     ("static", (), (), True),
     (
@@ -111,7 +109,9 @@ def _load_route_module(mod_name: str) -> ModuleType:
             return mod
         mod = importlib.import_module(f".{mod_name}", __name__)
         _LOADED_ROUTE_MODULES[mod_name] = mod
-        parent_pkg = sys.modules.get(__package__.rsplit(".", 1)[0]) if __package__ else None
+        parent_pkg = (
+            sys.modules.get(__package__.rsplit(".", 1)[0]) if __package__ else None
+        )
         if parent_pkg is not None:
             register_fn = getattr(parent_pkg, "register_loaded_route_module", None)
             if callable(register_fn):

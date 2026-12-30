@@ -798,7 +798,10 @@ def _bind_newly_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
             continue
         if name not in _ORIGINAL_SYMBOLS:
             _ORIGINAL_SYMBOLS[name] = val
-        if name not in _EXPORTED_SYMBOLS or _LAZY_SYMBOL_TO_MODULE.get(name) == mod_name:
+        if (
+            name not in _EXPORTED_SYMBOLS
+            or _LAZY_SYMBOL_TO_MODULE.get(name) == mod_name
+        ):
             effective = _PENDING_PATCHES.get(name, val)
             _EXPORTED_SYMBOLS[name] = effective
             newly_owned[name] = effective
@@ -821,7 +824,9 @@ def _bind_newly_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
             other_dict = other_mod.__dict__
             for name, effective in newly_owned.items():
                 existing = other_dict.get(name)
-                if name not in other_dict or isinstance(existing, _LazyDomainSymbolProxy):
+                if name not in other_dict or isinstance(
+                    existing, _LazyDomainSymbolProxy
+                ):
                     other_dict[name] = effective
 
     # 4. Replay active test/runtime monkeypatches onto the newly loaded module.
