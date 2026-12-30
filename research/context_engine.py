@@ -30,6 +30,7 @@ if __package__ == "research":
         ingest,
         mcp_hub,
         model_resource_manager,
+        path_security,
         prompt_optimizer,
     )
     from research.capabilities import PermissionDenied, ToolRequest
@@ -39,6 +40,7 @@ else:
     import ingest
     import mcp_hub
     import model_resource_manager
+    import path_security
     import prompt_optimizer
     from capabilities import PermissionDenied, ToolRequest
     from thinking_engine import ContextBudget
@@ -576,13 +578,7 @@ _RETRIEVAL_DENIED_FILENAMES = frozenset(
 )
 
 
-def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    attrs = getattr(st, "st_file_attributes", None)
-    if attrs is None:
-        return False
-    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+_stat_is_symlink_or_reparse = path_security.stat_is_symlink_or_reparse
 
 
 @dataclass(frozen=True, slots=True)

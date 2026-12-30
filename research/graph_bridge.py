@@ -29,7 +29,6 @@ import os
 import pickle
 import re
 import stat
-import sys
 import threading
 import time
 from collections import Counter, defaultdict, deque
@@ -39,11 +38,12 @@ from pathlib import Path
 from typing import Any
 
 if __package__ == "research":
-    from research import ingest
+    from research import ingest, path_security
     from research.atomic_io import atomic_write_bytes
     from research.memory_reflector import ReflectionStore
 else:
     import ingest
+    import path_security
     from atomic_io import atomic_write_bytes
     from memory_reflector import ReflectionStore
 
@@ -1696,8 +1696,6 @@ class WorkspaceGraphBridge:
         skipped_cnt = 0
         # Stack items: (abs_dir_path, rel_dir_posix)
         stack: list[tuple[str, str]] = [(str(self.root), "")]
-        is_win = sys.platform == "win32"
-        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
         while stack and len(found) < max_files:
             cur_dir, rel_dir = stack.pop()
@@ -1762,9 +1760,7 @@ class WorkspaceGraphBridge:
                 except OSError:
                     skipped_cnt += 1
                     continue
-                if stat.S_ISLNK(st.st_mode) or (
-                    is_win and (getattr(st, "st_file_attributes", 0) & reparse_flag)
-                ):
+                if path_security.stat_is_symlink_or_reparse(st):
                     skipped_cnt += 1
                     continue
                 if not stat.S_ISREG(st.st_mode) or st.st_size > 512_000:
@@ -2970,8 +2966,6 @@ class WorkspaceGraphWatcher:
     def _scan_workspace_stats(self) -> dict[str, tuple[int, int]]:
         stats_map: dict[str, tuple[int, int]] = {}
         stack: list[tuple[str, str]] = [(str(self.bridge.root), "")]
-        is_win = sys.platform == "win32"
-        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
         while stack:
             cur_dir, rel_dir = stack.pop()
@@ -3005,9 +2999,7 @@ class WorkspaceGraphWatcher:
                     st = entry.stat(follow_symlinks=False)
                 except OSError:
                     continue
-                if stat.S_ISLNK(st.st_mode) or (
-                    is_win and (getattr(st, "st_file_attributes", 0) & reparse_flag)
-                ):
+                if path_security.stat_is_symlink_or_reparse(st):
                     continue
                 rel = f"{rel_dir}/{name}" if rel_dir else name
                 stats_map[rel] = (st.st_mtime_ns, st.st_size)

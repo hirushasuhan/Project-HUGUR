@@ -28,6 +28,25 @@ from typing import Any
 
 _log = logging.getLogger(__name__)
 
+_PATH_SECURITY_UNSET = object()
+_path_security_mod: Any = _PATH_SECURITY_UNSET
+_path_security_lock = threading.Lock()
+
+
+def _get_path_security() -> Any:
+    """Lazily import path_security so cold-importing attachment_vault does not load research.*."""
+    global _path_security_mod
+    if _path_security_mod is _PATH_SECURITY_UNSET:
+        with _path_security_lock:
+            if _path_security_mod is _PATH_SECURITY_UNSET:
+                try:
+                    from research import path_security as _mod
+                except ImportError:
+                    import path_security as _mod  # type: ignore[no-redef]
+                _path_security_mod = _mod
+    return _path_security_mod
+
+
 _EPHEMERAL_POLICY_UNSET = object()
 _ephemeral_policy_mod: Any = _EPHEMERAL_POLICY_UNSET
 _ephemeral_policy_lock = threading.Lock()
@@ -211,26 +230,14 @@ def _is_symlink_or_reparse(path: Path) -> bool:
     Always inspects the unresolved path via ``os.lstat`` so links pointing either
     inside or outside the vault are caught before ``Path.resolve()``.
     """
-    try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return False
-    except OSError:
-        # Fail closed on unexpected stat errors (e.g. broken reparse/permission issues)
-        return True
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    attrs = getattr(st, "st_file_attributes", 0)
-    if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-        return True
-    is_junction = getattr(path, "is_junction", None)
-    if callable(is_junction):
-        try:
-            if is_junction():
-                return True
-        except OSError:
-            return True
-    return False
+    return bool(
+        _get_path_security().is_symlink_or_reparse(
+            path,
+            fail_closed=True,
+            check_junction=True,
+            lstat_fn=os.lstat,
+        )
+    )
 
 
 def sanitize_session_id(session_id: str | None) -> str:
