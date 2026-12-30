@@ -1,8 +1,10 @@
 // HUGUR Studio ES Module: settings/preflight_runtime.js
 import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { applyHealthStatusPayload, checkServerHealth } from "../client/bridge.js";
+export { applyHealthStatusPayload, checkServerHealth };
 
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
-export async function checkStartupPreflight(deferModal = true) {
+export async function checkStartupPreflight() {
   try {
     const data = await fetchSystemPreflight();
     if (data && data.success) {
@@ -137,7 +139,7 @@ export function showPreflightModal(data, forceOpen = false) {
       try {
         await navigator.clipboard.writeText(osGuidance.installCommand);
         showToast(`Copied ${osGuidance.label} Ollama install command.`, "success");
-      } catch (_) {
+      } catch {
         showToast(osGuidance.installCommand, "info", "Install Command");
       }
     });
@@ -161,7 +163,7 @@ export function showPreflightModal(data, forceOpen = false) {
         const res = await fetch(`${API_BASE}/api/system/preflight`);
         const updated = await res.json();
         if (updated.success) showPreflightModal(updated, true);
-      } catch (_) {}
+      } catch {}
     });
     startPreflightPolling();
   } else if (mdCount === 0) {
@@ -241,12 +243,12 @@ export function setupSettings() {
   });
 
   try {
-    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
+    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
       if (currentColorMode === "auto") {
         setColorMode("auto", false);
       }
     });
-  } catch (_) {}
+  } catch {}
 
   try {
     window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
@@ -254,7 +256,7 @@ export function setupSettings() {
         setMotionMode("auto", false);
       }
     });
-  } catch (_) {}
+  } catch {}
 
   function persistTypographySettings(toastMessage) {
     const font = settingFontFamily ? settingFontFamily.value : "jetbrains";
@@ -262,7 +264,7 @@ export function setupSettings() {
     applySettings({ font, size });
     try {
       localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
-    } catch (_) {}
+    } catch {}
     if (toastMessage) {
       showToast(toastMessage, "info", "Appearance");
     }
@@ -281,7 +283,7 @@ export function setupSettings() {
     const enabled = Boolean(e.target && e.target.checked);
     try {
       localStorage.setItem("pai_notify_complete", enabled ? "true" : "false");
-    } catch (_) {}
+    } catch {}
     showToast(
       enabled
         ? "Desktop notifications enabled for completed background tasks"
@@ -362,7 +364,7 @@ export function setupSettings() {
         localStorage.removeItem("pai_settings");
         localStorage.removeItem("pai_color_mode");
         localStorage.removeItem("pai_reduced_motion");
-      } catch (_) {}
+      } catch {}
       resetGroups.push("Appearance & Developer Fonts");
     }
 
@@ -375,7 +377,7 @@ export function setupSettings() {
     if (resetAudio) {
       try {
         localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
-      } catch (_) {}
+      } catch {}
       syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
       resetGroups.push("Audio & Voice");
     }
@@ -385,7 +387,7 @@ export function setupSettings() {
         localStorage.setItem("pai_close_behavior", "tray");
         localStorage.setItem("pai_notify_complete", "true");
         localStorage.removeItem(TEMP_CHAT_DEFAULT_KEY);
-      } catch (_) {}
+      } catch {}
       const trayRadio = document.querySelector('input[name="setting-close-behavior"][value="tray"]');
       if (trayRadio) trayRadio.checked = true;
       invokeTauri("set_close_behavior", { toTray: true });
@@ -418,7 +420,7 @@ export function setupSettings() {
     const enabled = Boolean(e.target && e.target.checked);
     try {
       localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, enabled ? "true" : "false");
-    } catch (_) {}
+    } catch {}
     showToast(
       enabled
         ? "New sessions will open in Temporary Chat mode by default"
@@ -459,8 +461,16 @@ export function setupSettings() {
     const btnFt = document.getElementById("btn-launch-lab-finetune");
     const ftCard = document.getElementById("finetune-lab-card");
 
-    if (chkHm) chkHm.checked = hmOn;
-    if (chkFt) chkFt.checked = ftOn;
+    if (chkHm) {
+      chkHm.checked = hmOn;
+      const hmLabel = chkHm.closest(".toggle-pill")?.querySelector(".toggle-text");
+      if (hmLabel) hmLabel.textContent = hmOn ? "Enabled" : "Off";
+    }
+    if (chkFt) {
+      chkFt.checked = ftOn;
+      const ftLabel = chkFt.closest(".toggle-pill")?.querySelector(".toggle-text");
+      if (ftLabel) ftLabel.textContent = ftOn ? "Enabled" : "Off";
+    }
     if (btnHm) btnHm.classList.toggle("hidden", !hmOn);
     if (btnFt) btnFt.classList.toggle("hidden", !ftOn);
     if (ftCard) ftCard.classList.toggle("hidden", !ftOn);
@@ -984,7 +994,7 @@ function switchSettingsCategoryTab(categoryKey, opts = {}) {
   _settingsActiveCategory = normalized;
   try {
     sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, normalized);
-  } catch (_) {}
+  } catch {}
 
   const searchInput = document.getElementById("settings-search-input");
   if (searchInput && searchInput.value) {
@@ -1016,11 +1026,15 @@ function switchSettingsCategoryTab(categoryKey, opts = {}) {
 window.switchSettingsCategoryTab = switchSettingsCategoryTab;
 
 function applySettingsSearchFilter(rawQuery) {
-  const query = String(rawQuery || "").trim().toLowerCase();
+  const trimmedQuery = String(rawQuery || "").trim();
+  const query = trimmedQuery.toLowerCase();
   const clearBtn = document.getElementById("btn-clear-settings-search");
   const emptyState = document.getElementById("settings-search-empty");
   const emptyTitle = document.getElementById("settings-search-empty-title");
+  const resultsBar = document.getElementById("settings-search-results-bar");
+  const resultsSummary = document.getElementById("settings-search-results-summary");
   const statusEl = document.getElementById("settings-search-status");
+  const tabs = Array.from(document.querySelectorAll("#settings-category-tabs .settings-category-tab"));
   const panels = Array.from(document.querySelectorAll("#settings-content-pane .settings-tab-panel"));
   const cards = Array.from(document.querySelectorAll("#settings-content-pane [data-settings-card]"));
 
@@ -1031,39 +1045,81 @@ function applySettingsSearchFilter(rawQuery) {
   if (!query) {
     cards.forEach((card) => card.classList.remove("hidden"));
     if (emptyState) emptyState.classList.add("hidden");
-    panels.forEach((panel) => {
-      const isSelected = panel.getAttribute("data-settings-panel") === _settingsActiveCategory;
-      panel.classList.toggle("hidden", !isSelected);
+    if (resultsBar) resultsBar.classList.add("hidden");
+    tabs.forEach((tab) => {
+      const badge = tab.querySelector(".settings-tab-match-count");
+      if (badge) {
+        badge.classList.add("hidden");
+        badge.classList.remove("is-zero");
+        badge.textContent = "";
+      }
     });
+    if (_settingsTabsController) {
+      _settingsTabsController.sync(_settingsActiveCategory);
+    } else {
+      tabs.forEach((btn) => {
+        const isSelected = btn.getAttribute("data-settings-tab") === _settingsActiveCategory;
+        btn.classList.toggle("active", isSelected);
+        btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+        btn.setAttribute("tabindex", isSelected ? "0" : "-1");
+      });
+      panels.forEach((panel) => {
+        const isSelected = panel.getAttribute("data-settings-panel") === _settingsActiveCategory;
+        panel.classList.toggle("hidden", !isSelected);
+      });
+    }
     if (statusEl) statusEl.textContent = "";
     return;
   }
 
   let matchCount = 0;
+  const countsByCategory = {};
   panels.forEach((panel) => {
+    const panelKey = panel.getAttribute("data-settings-panel") || "";
     const panelCards = Array.from(panel.querySelectorAll("[data-settings-card]"));
-    let panelHasMatch = false;
+    let panelMatches = 0;
     panelCards.forEach((card) => {
       const haystack = (card.textContent || "").toLowerCase();
       const matched = haystack.includes(query);
       card.classList.toggle("hidden", !matched);
       if (matched) {
-        panelHasMatch = true;
+        panelMatches += 1;
         matchCount += 1;
       }
     });
-    panel.classList.toggle("hidden", !panelHasMatch);
+    countsByCategory[panelKey] = panelMatches;
+    panel.classList.toggle("hidden", panelMatches === 0);
   });
+
+  tabs.forEach((tab) => {
+    const tabKey = tab.getAttribute("data-settings-tab") || "";
+    tab.classList.remove("active");
+    tab.setAttribute("aria-selected", "false");
+    const badge = tab.querySelector(".settings-tab-match-count");
+    if (badge) {
+      const catCount = countsByCategory[tabKey] || 0;
+      badge.textContent = String(catCount);
+      badge.classList.remove("hidden");
+      badge.classList.toggle("is-zero", catCount === 0);
+    }
+  });
+
+  if (resultsBar) {
+    resultsBar.classList.toggle("hidden", matchCount === 0);
+  }
+  if (resultsSummary && matchCount > 0) {
+    resultsSummary.textContent = `Showing ${matchCount} matching section${matchCount === 1 ? "" : "s"} for "${trimmedQuery}"`;
+  }
 
   if (emptyState) {
     emptyState.classList.toggle("hidden", matchCount > 0);
   }
   if (emptyTitle && matchCount === 0) {
-    emptyTitle.textContent = `No settings match "${String(rawQuery || "").trim()}".`;
+    emptyTitle.textContent = `No settings match "${trimmedQuery}".`;
   }
   if (statusEl) {
     statusEl.textContent = matchCount === 0
-      ? `No settings match ${String(rawQuery || "").trim()}.`
+      ? `No settings match ${trimmedQuery}.`
       : `Showing ${matchCount} matching settings section${matchCount === 1 ? "" : "s"}.`;
   }
 }
@@ -1079,7 +1135,7 @@ function setupSettingsCategoryNavigation() {
     if (stored && SETTINGS_VALID_TABS.includes(stored)) {
       savedTab = stored;
     }
-  } catch (_) {}
+  } catch {}
   _settingsActiveCategory = savedTab;
 
   if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
@@ -1095,7 +1151,7 @@ function setupSettingsCategoryNavigation() {
         _settingsActiveCategory = SETTINGS_VALID_TABS.includes(key) ? key : "general";
         try {
           sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, _settingsActiveCategory);
-        } catch (_) {}
+        } catch {}
         const searchInput = document.getElementById("settings-search-input");
         if (searchInput && searchInput.value) {
           searchInput.value = "";
@@ -1117,7 +1173,16 @@ function setupSettingsCategoryNavigation() {
 
   const searchInput = document.getElementById("settings-search-input");
   const clearBtn = document.getElementById("btn-clear-settings-search");
+  const clearBarBtn = document.getElementById("btn-clear-settings-search-bar");
   const resetEmptyBtn = document.getElementById("btn-reset-settings-search");
+
+  const clearSettingsSearch = () => {
+    if (searchInput) {
+      searchInput.value = "";
+      searchInput.focus();
+    }
+    applySettingsSearchFilter("");
+  };
 
   searchInput?.addEventListener("input", (e) => {
     applySettingsSearchFilter(e.target ? e.target.value : "");
@@ -1129,20 +1194,9 @@ function setupSettingsCategoryNavigation() {
       applySettingsSearchFilter("");
     }
   });
-  clearBtn?.addEventListener("click", () => {
-    if (searchInput) {
-      searchInput.value = "";
-      searchInput.focus();
-    }
-    applySettingsSearchFilter("");
-  });
-  resetEmptyBtn?.addEventListener("click", () => {
-    if (searchInput) {
-      searchInput.value = "";
-      searchInput.focus();
-    }
-    applySettingsSearchFilter("");
-  });
+  clearBtn?.addEventListener("click", clearSettingsSearch);
+  clearBarBtn?.addEventListener("click", clearSettingsSearch);
+  resetEmptyBtn?.addEventListener("click", clearSettingsSearch);
 }
 
 registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setupSettings, _diagCreateCell, renderDiagnosticsTableError, renderSidecarsTable, renderRecentTracesTable, fetchRuntimeSidecars, fetchRuntimeTraces, retryRuntimeDiagnosticsPanel, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, setupSettingsHealthMenus, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, HUGUR_REPORT_ISSUE_URL, switchSettingsCategoryTab, applySettingsSearchFilter, setupSettingsCategoryNavigation, SETTINGS_ACTIVE_TAB_STORAGE_KEY, SETTINGS_VALID_TABS }, "settings/preflight_runtime.js");

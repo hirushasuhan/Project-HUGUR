@@ -260,7 +260,7 @@ export function syncPresetFromSession(session, options = {}) {
     } else {
       localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
     }
-  } catch (_) {}
+  } catch {}
   if (validPreset) {
     const resolvedModel = getResolvedModelForPreset(validPreset);
     activeModel = resolvedModel;
@@ -294,7 +294,7 @@ export function clearActivePreset(options = {}) {
   }
   try {
     localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
-  } catch (_) {}
+  } catch {}
   updateActivePresetBadge();
   validateActivePresetResources();
   if (typeof syncCompareModeOptionsAndStatusBar === "function") {
@@ -319,7 +319,7 @@ export function selectAssistantPreset(presetId, options = {}) {
   }
   try {
     localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, activePresetId);
-  } catch (_) {}
+  } catch {}
 
   const resolvedModel = getResolvedModelForPreset(preset);
   activeModel = resolvedModel;
@@ -361,7 +361,7 @@ export async function fetchAssistantPresets() {
       activePresetId = "";
       try {
         localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
-      } catch (_) {}
+      } catch {}
     } else if (activePresetId) {
       const activePreset = getActivePresetObject();
       if (activePreset) {
@@ -373,7 +373,7 @@ export async function fetchAssistantPresets() {
     if (typeof populateModelSelectors === "function" && (hadPresets || assistantPresets.length > 0 || activePresetId)) {
       populateModelSelectors(availableModels || []);
     }
-  } catch (_) {}
+  } catch {}
 }
 
 export async function fetchPresetMcpServers() {
@@ -383,7 +383,7 @@ export async function fetchPresetMcpServers() {
     const data = await res.json();
     const list = Array.isArray(data.servers) ? data.servers : (Array.isArray(data) ? data : []);
     presetMcpServersCache = list;
-  } catch (_) {}
+  } catch {}
   return presetMcpServersCache;
 }
 
@@ -913,7 +913,7 @@ export async function renderPresetAgencyPickerList(query = "") {
       if (data.success && Array.isArray(data.agents)) {
         items = data.agents;
       }
-    } catch (_) {}
+    } catch {}
   }
   if (!items.length) {
     listEl.innerHTML = `<div class="preset-checklist-empty">No matching Agency roles found.</div>`;
@@ -1582,7 +1582,7 @@ export function initAssistantPresets() {
           fetchPresetMcpServers().catch(() => {}),
         ]);
         openPresetImportPreview(result.items, { returnFocusEl: btnImportJson });
-      } catch (_) {
+      } catch {
         if (typeof showToast === "function") {
           showToast("Invalid JSON file. Please select a valid preset JSON export.", "error", "Import Presets");
         }

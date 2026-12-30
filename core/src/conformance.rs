@@ -648,49 +648,6 @@ pub struct Ed25519VectorsFile {
     pub total_cases: usize,
 }
 
-fn decode_hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn decode_hex_bytes_strict(s: &str) -> Option<Vec<u8>> {
-    if !s.is_ascii() || !s.len().is_multiple_of(2) {
-        return None;
-    }
-    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
-    if !rem.is_empty() {
-        return None;
-    }
-    let mut out = Vec::with_capacity(chunks.len());
-    for &[hi_b, lo_b] in chunks {
-        let hi = decode_hex_nibble(hi_b)?;
-        let lo = decode_hex_nibble(lo_b)?;
-        out.push((hi << 4) | lo);
-    }
-    Some(out)
-}
-
-fn decode_hex_fixed<const N: usize>(s: &str) -> Option<[u8; N]> {
-    if !s.is_ascii() || s.len() != N * 2 {
-        return None;
-    }
-    let (chunks, rem) = s.as_bytes().as_chunks::<2>();
-    if !rem.is_empty() {
-        return None;
-    }
-    let mut out = [0u8; N];
-    for (slot, &[hi_b, lo_b]) in out.iter_mut().zip(chunks) {
-        let hi = decode_hex_nibble(hi_b)?;
-        let lo = decode_hex_nibble(lo_b)?;
-        *slot = (hi << 4) | lo;
-    }
-    Some(out)
-}
-
 pub fn run_ed25519_conformance(path: &Path) -> Result<usize, String> {
     let file = File::open(path).map_err(|e| format!("Failed to open {}: {}", path.display(), e))?;
     let reader = BufReader::new(file);
@@ -720,9 +677,9 @@ pub fn run_ed25519_conformance(path: &Path) -> Result<usize, String> {
     let mut failed = 0usize;
     for c in &vec_file.cases {
         let got = match (
-            decode_hex_fixed::<32>(&c.public_key_hex),
-            decode_hex_fixed::<64>(&c.signature_hex),
-            decode_hex_bytes_strict(&c.message_hex),
+            crate::sha256::decode_hex_array::<32>(&c.public_key_hex),
+            crate::sha256::decode_hex_array::<64>(&c.signature_hex),
+            crate::sha256::decode_hex_bytes(&c.message_hex),
         ) {
             (Some(pk), Some(sig), Some(msg)) => {
                 match std::panic::catch_unwind(|| ed25519::verify(&pk, &msg, &sig)) {

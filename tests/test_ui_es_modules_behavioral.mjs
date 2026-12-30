@@ -284,3 +284,84 @@ describe("11. Inline multi-model compare helpers (modules/chat/compare.js)", () 
     assert.ok(text.length > 0);
   });
 });
+
+describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client/bridge.js, settings/preflight_runtime.js)", () => {
+  it("waitForBridgeReady parses and caches /api/status JSON payload and checkServerHealth reuses it without a second fetch", async () => {
+    const preflightMod = await import("../desktop/ui/modules/settings/preflight_runtime.js");
+    const origFetch = globalThis.fetch;
+    let statusCalls = 0;
+    const statusPayload = {
+      status: "ready",
+      bridge_ok: true,
+      ollama_online: true,
+      engine_status: "ready",
+      version: "2.3.4",
+    };
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/api/status")) {
+        statusCalls += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => statusPayload,
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    };
+    try {
+      const readiness = await bridgeMod.waitForBridgeReady(1, 1);
+      assert.deepEqual(readiness, statusPayload);
+      assert.deepEqual(bridgeMod.getInitialBridgeStatusPayload(), statusPayload);
+      assert.equal(statusCalls, 1);
+
+      const ok = await preflightMod.checkServerHealth({ statusPayload: readiness });
+      assert.equal(ok, true);
+      assert.equal(statusCalls, 1, "checkServerHealth({ statusPayload }) must not issue a second GET /api/status");
+
+      // Manual reconnect and polling callers without statusPayload must still fetch /api/status
+      const manualOk = await preflightMod.checkServerHealth({ manual: true, statusPayload: readiness });
+      assert.equal(manualOk, true);
+      assert.equal(statusCalls, 2, "manual checkServerHealth must always fetch fresh /api/status");
+
+      const pollOk = await preflightMod.checkServerHealth();
+      assert.equal(pollOk, true);
+      assert.equal(statusCalls, 3, "polling checkServerHealth() without statusPayload must fetch /api/status");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("waitForBridgeReady returns false when /api/status is unreachable", async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      throw new Error("ECONNREFUSED");
+    };
+    try {
+      const readiness = await bridgeMod.waitForBridgeReady(1, 1);
+      assert.equal(readiness, false);
+      assert.equal(bridgeMod.getInitialBridgeStatusPayload(), null);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("bridge.js onDomReady starts ensureChatHistoryReady before initBridgeConfig and scopes initial a11y scan", async () => {
+    const fs = await import("node:fs");
+    const bridgeSrc = fs.readFileSync(new URL("../desktop/ui/modules/client/bridge.js", import.meta.url), "utf8");
+    const domReadyIdx = bridgeSrc.indexOf("onDomReady(");
+    assert.ok(domReadyIdx > 0);
+    const startupBody = bridgeSrc.slice(domReadyIdx);
+
+    const a11yInitIdx = startupBody.indexOf("initAccessibilityEnhancer({ deferHidden: true })");
+    const chatHydrateIdx = startupBody.indexOf("ensureChatHistoryReady(");
+    const bridgeCfgIdx = startupBody.indexOf("await initBridgeConfig()");
+    const bridgeReadyIdx = startupBody.indexOf("await waitForBridgeReady(");
+    const reuseHealthIdx = startupBody.indexOf("checkServerHealth({ statusPayload: bridgeStatus })");
+
+    assert.ok(a11yInitIdx >= 0, "startup must scope initAccessibilityEnhancer with deferHidden: true");
+    assert.equal(startupBody.includes("enhanceControlAccessibility(document)"), false, "startup must not run full-document enhanceControlAccessibility(document)");
+    assert.ok(chatHydrateIdx >= 0 && chatHydrateIdx < bridgeCfgIdx, "ensureChatHistoryReady must start before initBridgeConfig");
+    assert.ok(bridgeCfgIdx < bridgeReadyIdx, "initBridgeConfig must precede waitForBridgeReady");
+    assert.ok(reuseHealthIdx > bridgeReadyIdx, "startup must pass bridgeStatus into checkServerHealth");
+  });
+});

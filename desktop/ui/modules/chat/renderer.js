@@ -53,7 +53,7 @@ export function renderAttachmentsHtml(attachments = []) {
   `;
 }
 
-export function bindUserMessageActions(msg, text, attachments = [], turnMeta = null) {
+export function bindUserMessageActions(msg, text, attachments = [], turnMeta = null, options = {}) {
   const btnCopy = msg.querySelector(".btn-copy-msg");
   if (btnCopy) {
     btnCopy.addEventListener("click", () => copyToClipboard(text, btnCopy));
@@ -73,9 +73,17 @@ export function bindUserMessageActions(msg, text, attachments = [], turnMeta = n
   if (btnSplit) {
     btnSplit.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      const sessionMsgId =
+        msg.getAttribute("data-session-msg-id") ||
+        (msg.dataset && msg.dataset.sessionMsgId) ||
+        (options && options.sessionMsgId) ||
+        (options && options.sessionMsgRef && options.sessionMsgRef.id) ||
+        "";
       cloneOrSplitChatSession(activeSessionId, {
         upToTurnId: tid || null,
         messageEl: msg,
+        sessionMsgRef: (options && options.sessionMsgRef) || null,
+        sessionMsgId: sessionMsgId || null,
       });
     });
   }
@@ -94,6 +102,13 @@ export function appendUserMessage(text, attachments = [], turnMeta = null, optio
   const msg = document.createElement("div");
   msg.className = "message user";
   msg.setAttribute("data-raw-prompt", text);
+  const resolvedSessionMsgId =
+    (options && options.sessionMsgId) ||
+    (options && options.sessionMsgRef && options.sessionMsgRef.id) ||
+    "";
+  if (resolvedSessionMsgId) {
+    msg.dataset.sessionMsgId = String(resolvedSessionMsgId);
+  }
   if (turnMeta) {
     applyTurnMetaAttributes(msg, turnMeta);
   } else {
@@ -141,7 +156,10 @@ export function appendUserMessage(text, attachments = [], turnMeta = null, optio
       </div>
     </div>
   `;
-  bindUserMessageActions(msg, text, attachments, turnMeta);
+  bindUserMessageActions(msg, text, attachments, turnMeta, {
+    sessionMsgRef: (options && options.sessionMsgRef) || null,
+    sessionMsgId: resolvedSessionMsgId || null,
+  });
   hydrateAttachmentThumbnailsInContainer(msg, attachments);
   const targetContainer = (options && options.container) || messagesList;
   targetContainer.appendChild(msg);
@@ -710,7 +728,7 @@ export function setComposerContextPopoverOpen(open, opts) {
   }
   popover.classList.toggle("hidden", !shouldOpen);
   popover.setAttribute("aria-hidden", String(!shouldOpen));
-  try { popover.inert = !shouldOpen; } catch (_) {}
+  try { popover.inert = !shouldOpen; } catch {}
   if (shouldOpen) {
     if (typeof popover.removeAttribute === "function") popover.removeAttribute("inert");
   } else {
@@ -789,7 +807,27 @@ export function initComposerOverflowBannerEvents() {
         );
       }
       const banner = document.getElementById("composer-overflow-banner");
-      if (banner) banner.classList.add("hidden");
+      if (banner) {
+        if (banner.dataset) banner.dataset.lastAnnouncedOverflow = "";
+        if (
+          typeof window !== "undefined" &&
+          window.HugurA11y &&
+          typeof window.HugurA11y.hideBanner === "function"
+        ) {
+          window.HugurA11y.hideBanner(banner, {
+            fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+          });
+        } else {
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+            const input = document.getElementById("chat-input");
+            if (input && !input.disabled && typeof input.focus === "function") {
+              input.focus();
+            }
+          }
+          banner.classList.add("hidden");
+        }
+      }
     });
   }
 
@@ -808,7 +846,26 @@ export function initComposerOverflowBannerEvents() {
       const banner = document.getElementById("composer-overflow-banner");
       if (banner) {
         _dismissedOverflowBannerSig = banner.dataset.overflowSig || "__dismissed__";
-        banner.classList.add("hidden");
+        if (banner.dataset) banner.dataset.lastAnnouncedOverflow = "";
+        if (
+          typeof window !== "undefined" &&
+          window.HugurA11y &&
+          typeof window.HugurA11y.hideBanner === "function"
+        ) {
+          window.HugurA11y.hideBanner(banner, {
+            fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+            announce: "Context overflow warning dismissed.",
+          });
+        } else {
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+            const input = document.getElementById("chat-input");
+            if (input && !input.disabled && typeof input.focus === "function") {
+              input.focus();
+            }
+          }
+          banner.classList.add("hidden");
+        }
       }
     });
   }
@@ -821,11 +878,33 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const switchBtn = document.getElementById("btn-composer-overflow-switch-policy");
   if (!banner || !textEl) return;
 
+  const hideOverflowBanner = () => {
+    if (banner.dataset) banner.dataset.lastAnnouncedOverflow = "";
+    if (
+      typeof window !== "undefined" &&
+      window.HugurA11y &&
+      typeof window.HugurA11y.hideBanner === "function"
+    ) {
+      window.HugurA11y.hideBanner(banner, {
+        fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+      });
+    } else {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+        const input = document.getElementById("chat-input");
+        if (input && !input.disabled && typeof input.focus === "function") {
+          input.focus();
+        }
+      }
+      banner.classList.add("hidden");
+    }
+  };
+
   const opts = options && typeof options === "object" ? options : {};
   const finishReason = String(opts.finishReason || "").trim().toLowerCase();
 
   if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
-    banner.classList.add("hidden");
+    hideOverflowBanner();
     banner.dataset.overflowSig = "";
     return;
   }
@@ -842,7 +921,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const totalTokStr = Number.isFinite(totalTokRaw) && totalTokRaw > 0 ? Math.round(totalTokRaw).toLocaleString() : "";
 
   if (!exceeded && compacted <= 0 && dropped <= 0) {
-    banner.classList.add("hidden");
+    hideOverflowBanner();
     banner.dataset.overflowSig = "";
     return;
   }
@@ -850,7 +929,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
   banner.dataset.overflowSig = sig;
   if (_dismissedOverflowBannerSig && _dismissedOverflowBannerSig === sig) {
-    banner.classList.add("hidden");
+    hideOverflowBanner();
     return;
   }
 
@@ -891,13 +970,26 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
 
   _activeOverflowBannerNextPolicy = nextPolicy;
   banner.setAttribute("data-severity", severity);
-  banner.setAttribute("role", severity === "danger" ? "alert" : "status");
-  banner.setAttribute("aria-live", severity === "danger" ? "assertive" : "polite");
   textEl.textContent = message;
   if (switchBtn) {
     switchBtn.textContent = nextPolicyLabel;
   }
+  const wasHidden = banner.classList.contains("hidden");
+  const announceKey = `${severity}:${message}`;
+  const shouldAnnounce =
+    Boolean(message) &&
+    (wasHidden || !banner.dataset || banner.dataset.lastAnnouncedOverflow !== announceKey);
   banner.classList.remove("hidden");
+  if (shouldAnnounce) {
+    if (banner.dataset) banner.dataset.lastAnnouncedOverflow = announceKey;
+    if (typeof window !== "undefined" && window.HugurA11y) {
+      if (severity === "danger" && typeof window.HugurA11y.announceAlert === "function") {
+        window.HugurA11y.announceAlert(message);
+      } else if (typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus(message);
+      }
+    }
+  }
 }
 
 export function updateComposerContextBar(ctxTelemetry, options) {
@@ -1193,14 +1285,14 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
       : (riskBadgeLabel === "READ_ONLY" ? "read" : "write");
     const argsPanelId = `hitl-mcp-args-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
     html += `
-      <div class="hitl-action-card mt-2" role="region" aria-label="MCP Tool Approval Required">
+      <div class="hitl-action-card mt-2" role="region" aria-label="MCP Tool Approval Required" tabindex="-1">
         <div class="hitl-header-row">
           <div class="hitl-header-title">
             <svg class="hitl-shield-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
             <span class="hitl-header">MCP Tool Approval Required</span>
             <span class="mcp-risk-badge ${riskBadgeCls}">${escapeHtml(riskBadgeLabel)}</span>
           </div>
-          <span class="hitl-status-badge hidden" aria-live="polite"></span>
+          <span class="hitl-status-badge hidden"></span>
         </div>
         <div class="hitl-detail">Tool: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code> — ${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
         <div class="hitl-args-panel">
@@ -1211,7 +1303,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
             </span>
             <span class="hitl-args-count">${escapeHtml(argFieldLabel)}</span>
           </button>
-          <div id="${argsPanelId}" class="hitl-args-body">
+          <div id="${argsPanelId}" class="hitl-args-body a11y-scroll-region" tabindex="0" role="region" aria-label="Tool arguments JSON">
             <pre class="hitl-args-pre"><code>${escapeHtml(argsJsonStr)}</code></pre>
           </div>
         </div>
@@ -1386,7 +1478,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         <div class="grounding-badge-list">
           ${grounding.map(g => {
             const cleanTitle = _decodeCitTitle(g.title || g.url);
-            const host = (() => { try { return new URL(sanitizeUrl(g.url)).hostname.replace(/^www\./, ""); } catch (_) { return ""; } })();
+            const host = (() => { try { return new URL(sanitizeUrl(g.url)).hostname.replace(/^www\./, ""); } catch { return ""; } })();
             return `<a href="${escapeHtml(sanitizeUrl(g.url))}" target="_blank" rel="noopener noreferrer" class="grounding-pill" title="${escapeHtml(g.url || "")}">${escapeHtml(cleanTitle)}${host ? `<span class="grounding-host">${escapeHtml(host)}</span>` : ""}</a>`;
           }).join("")}
         </div>
@@ -1712,14 +1804,39 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     const statusBadgeEl = hitlCard.querySelector(".hitl-status-badge");
     let decisionLocked = false;
 
+    const isFocusInActionButtons = () => {
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      if (!activeEl) return false;
+      return allActionBtns.some(
+        (b) => b === activeEl || (typeof b.contains === "function" && b.contains(activeEl)),
+      );
+    };
+
+    const focusCardOrComposer = () => {
+      if (hitlCard && hitlCard.isConnected !== false && typeof hitlCard.focus === "function") {
+        hitlCard.focus({ preventScroll: true });
+        return;
+      }
+      const fallbackInput =
+        (typeof document !== "undefined" && typeof document.getElementById === "function"
+          ? document.getElementById("chat-input")
+          : null) || (typeof chatInput !== "undefined" ? chatInput : null);
+      if (fallbackInput && typeof fallbackInput.focus === "function") {
+        fallbackInput.focus({ preventScroll: true });
+      }
+    };
+
     const setButtonsDisabled = (disabled) => {
       allActionBtns.forEach((b) => {
         b.disabled = disabled;
       });
     };
 
-    const finalizeCard = (stateCls, badgeText, detailText) => {
+    const finalizeCard = (stateCls, badgeText, detailText, announceOpts = null) => {
       decisionLocked = true;
+      if (isFocusInActionButtons()) {
+        focusCardOrComposer();
+      }
       setButtonsDisabled(true);
       extra.pending_mcp_confirmation = null;
       hitlCard.classList.add("is-resolved", stateCls);
@@ -1730,10 +1847,24 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
       if (noteEl && detailText) {
         noteEl.textContent = detailText;
       }
+      if (typeof window !== "undefined" && window.HugurA11y) {
+        const isAlertOutcome = Boolean(announceOpts && announceOpts.isAlert) || badgeText === "Blocked / Error";
+        const announcementText = (announceOpts && announceOpts.announcement)
+          ? String(announceOpts.announcement)
+          : `${badgeText}: ${pm.server}:${pm.tool}`;
+        if (isAlertOutcome && typeof window.HugurA11y.announceAlert === "function") {
+          window.HugurA11y.announceAlert(announcementText, { force: true });
+        } else if (!isAlertOutcome && typeof window.HugurA11y.announceStatus === "function") {
+          window.HugurA11y.announceStatus(announcementText, { force: true });
+        }
+      }
     };
 
-    const executeDecision = async (mode) => {
+    const executeDecision = async (mode, triggerBtn = null) => {
       if (decisionLocked) return;
+      if (isFocusInActionButtons()) {
+        focusCardOrComposer();
+      }
       setButtonsDisabled(true);
       try {
         const payload = mode === "deny"
@@ -1760,8 +1891,13 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         });
         const d = await res.json();
         if (mode === "deny") {
-          showToast(`Denied ${pm.server}:${pm.tool}`, "info", "MCP Tool Denied");
-          finalizeCard("is-denied", "Denied", `Denied: ${pm.server}:${pm.tool} (logged to ToolFirewall).`);
+          showToast(`Denied ${pm.server}:${pm.tool}`, "info", "MCP Tool Denied", null, { announce: false });
+          finalizeCard(
+            "is-denied",
+            "Denied",
+            `Denied: ${pm.server}:${pm.tool} (logged to ToolFirewall).`,
+            { isAlert: false, announcement: `MCP tool ${pm.server}:${pm.tool} Denied.` },
+          );
           return;
         }
         if (d.success) {
@@ -1770,30 +1906,49 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
           showToast(
             isSess ? `Executed & allowed for session: ${pm.server}:${pm.tool}` : `Executed ${pm.server}:${pm.tool}`,
             "success",
+            "",
+            null,
+            { announce: false },
           );
           finalizeCard(
             isSess ? "is-session-approved" : "is-approved",
             badge,
             String(d.result || "Completed."),
+            { isAlert: false, announcement: `MCP tool ${pm.server}:${pm.tool} ${badge}.` },
           );
         } else {
-          showToast(d.error || "Tool failed", "error");
-          finalizeCard("is-denied", "Blocked / Error", `Denied/Error: ${d.error || "Execution failed"}`);
+          showToast(d.error || "Tool failed", "error", "", null, { announce: false });
+          finalizeCard(
+            "is-denied",
+            "Blocked / Error",
+            `Denied/Error: ${d.error || "Execution failed"}`,
+            { isAlert: true, announcement: `MCP tool ${pm.server}:${pm.tool} Blocked / Error: ${d.error || "Execution failed"}` },
+          );
         }
       } catch (err) {
         setButtonsDisabled(false);
+        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+        if (
+          activeEl === hitlCard &&
+          triggerBtn &&
+          triggerBtn.isConnected !== false &&
+          !triggerBtn.disabled &&
+          typeof triggerBtn.focus === "function"
+        ) {
+          triggerBtn.focus({ preventScroll: true });
+        }
         showToast(`MCP execution failed: ${err.message}`, "error");
       }
     };
 
     if (btnAllowOnce) {
-      btnAllowOnce.addEventListener("click", () => executeDecision("allow_once"));
+      btnAllowOnce.addEventListener("click", () => executeDecision("allow_once", btnAllowOnce));
     }
     if (btnAllowSession) {
-      btnAllowSession.addEventListener("click", () => executeDecision("allow_session"));
+      btnAllowSession.addEventListener("click", () => executeDecision("allow_session", btnAllowSession));
     }
     if (btnDeny) {
-      btnDeny.addEventListener("click", () => executeDecision("deny"));
+      btnDeny.addEventListener("click", () => executeDecision("deny", btnDeny));
     }
   }
 
@@ -1844,7 +1999,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         } else {
           btnEnablePc.disabled = false;
         }
-      } catch (_) {
+      } catch {
         btnEnablePc.disabled = false;
       }
     });
@@ -1897,10 +2052,16 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   if (btnSplit) {
     btnSplit.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      const sessionMsgId =
+        msg.getAttribute("data-session-msg-id") ||
+        (msg.dataset && msg.dataset.sessionMsgId) ||
+        (extra && extra.sessionMsgRef && extra.sessionMsgRef.id) ||
+        "";
       cloneOrSplitChatSession(activeSessionId, {
         upToTurnId: tid || null,
         messageEl: msg,
         sessionMsgRef: (extra && extra.sessionMsgRef) || null,
+        sessionMsgId: sessionMsgId || null,
       });
     });
   }

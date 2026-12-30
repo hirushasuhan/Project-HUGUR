@@ -178,7 +178,7 @@ export async function refreshHardwareFitCache({ profileOverride = null, force = 
           populateModelSelectors(availableModels || []);
         }
       }
-    } catch (_) {
+    } catch {
       // Non-blocking fallback: preserve any existing cached state
     } finally {
       if (hwFitCache.inFlight === task) {
@@ -1321,7 +1321,7 @@ export function openCustomModelMenu(options = {}) {
     menu.classList.remove("hidden");
     menu.removeAttribute("hidden");
     menu.setAttribute("aria-hidden", "false");
-    try { menu.inert = false; } catch (_) {}
+    try { menu.inert = false; } catch {}
     menu.removeAttribute("inert");
     trigger.classList.add("is-open");
     trigger.setAttribute("aria-expanded", "true");
@@ -1363,7 +1363,7 @@ export function closeCustomModelMenu(options = {}) {
   menu.classList.add("hidden");
   menu.setAttribute("hidden", "");
   menu.setAttribute("aria-hidden", "true");
-  try { menu.inert = true; } catch (_) {}
+  try { menu.inert = true; } catch {}
   menu.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -1919,7 +1919,7 @@ export function populateModelSelectors(models) {
         if (typeof compareModels !== "undefined") {
           compareModels = [];
         }
-        try { localStorage.setItem("hugur_compare_models", "[]"); } catch (_) {}
+        try { localStorage.setItem("hugur_compare_models", "[]"); } catch {}
         if (typeof syncCompareModeUi === "function") {
           syncCompareModeUi();
         }
@@ -2096,9 +2096,14 @@ export function syncActiveModelAcrossViews(modelName) {
     populateModelSelectors(availableModels || []);
   }
   document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-    const isMatch = pill.getAttribute("data-model") === modelName;
+    const isLocked = pill.getAttribute("data-needs-key") === "true";
+    const isMatch = !isLocked && pill.getAttribute("data-model") === modelName;
     pill.classList.toggle("active", isMatch);
     pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
+  });
+  document.querySelectorAll(".provider-hub-card").forEach((card) => {
+    const hasActivePill = Boolean(card.querySelector(".phub-model-pill.active"));
+    card.classList.toggle("active-prov", hasActivePill);
   });
 }
 
@@ -2127,7 +2132,7 @@ export async function switchModel(modelName) {
     if (contentType.toLowerCase().includes("application/json")) {
       try {
         data = await res.json();
-      } catch (_parseErr) {
+      } catch {
         data = null;
       }
     }
@@ -2148,7 +2153,8 @@ export async function switchModel(modelName) {
       activeModel = modelName;
       if (headerModelSelect) headerModelSelect.value = modelName;
       document.querySelectorAll(".phub-model-pill").forEach((pill) => {
-        const isMatch = pill.getAttribute("data-model") === modelName;
+        const isLocked = pill.getAttribute("data-needs-key") === "true";
+        const isMatch = !isLocked && pill.getAttribute("data-model") === modelName;
         pill.classList.toggle("active", isMatch);
         pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
       });
@@ -2225,12 +2231,12 @@ export async function checkInstallPathStorage(pathVal) {
     } else {
       infoEl.textContent = "Custom folder destination verified.";
     }
-  } catch (e) {
+  } catch {
     infoEl.textContent = "Storage destination verified.";
   }
 }
 
-export async function openModelInstallModal(modelInfo, autoStart = false) {
+export async function openModelInstallModal(modelInfo) {
   currentInstallTargetModel = modelInfo;
 
   const modal = document.getElementById("model-install-modal");
@@ -2378,7 +2384,7 @@ export function formatDownloadError(rawError) {
   if (typeof rawError !== "string") {
     try {
       rawError = JSON.stringify(rawError);
-    } catch (_) {
+    } catch {
       rawError = String(rawError);
     }
   }
@@ -2412,7 +2418,7 @@ export function formatDownloadError(rawError) {
       if (parsed.detail) return parsed.detail;
       if (parsed.title) return parsed.title;
       if (parsed.message) return parsed.message;
-    } catch (_) {}
+    } catch {}
   }
   // Clean up prefix
   return rawError.replace(/^pull model manifest:\s*/i, "").replace(/^error:\s*/i, "").trim();
@@ -2523,7 +2529,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
       try {
         const errJson = await response.json();
         if (errJson.error) errDetail = errJson.error;
-      } catch (_) {}
+      } catch {}
       throw new Error(errDetail);
     }
 
@@ -2608,7 +2614,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
             handleDownloadSuccess(modelName);
             return false;
           }
-        } catch (e) {}
+        } catch {}
       },
     });
 
@@ -2651,7 +2657,7 @@ export function setupCloudKeys() {
       if (ghBadge && d && d.success) {
         ghBadge.textContent = d.configured ? `Configured (${d.source}: ${d.masked})` : "Using Git Credential Manager / None";
       }
-    } catch (_) {}
+    } catch {}
   };
   refreshGhStatus();
   if (ghSaveBtn && ghInput) {
@@ -3158,21 +3164,40 @@ export const PROVIDER_KEY_LINKS = {
 
 let pendingRemoveProviderId = null;
 let pendingRemoveProviderName = null;
+let pendingRemoveKeyIndex = -1;
+let pendingRemoveKeyMasked = null;
+let pendingKeyActivationModel = null;
 
-export function openApiKeyModal(pId, pData) {
+export function openApiKeyModal(pId, pData, options = {}) {
   const modal = document.getElementById("api-key-modal");
   const provIdInp = document.getElementById("key-modal-provider-id");
   const titleEl = document.getElementById("api-key-modal-title");
   const subtitleEl = document.getElementById("api-key-modal-subtitle");
+  const pendingBannerEl = document.getElementById("key-modal-pending-banner");
   const keyInp = document.getElementById("key-modal-input");
   const helpEl = document.getElementById("key-modal-help");
 
   if (!modal || !provIdInp || !keyInp) return;
 
   const provName = pData?.name || pId.toUpperCase();
+  const pendingModel =
+    options && typeof options.pendingModel === "string"
+      ? options.pendingModel.trim()
+      : "";
+  pendingKeyActivationModel = pendingModel || null;
+
   provIdInp.value = pId;
   if (titleEl) titleEl.textContent = `Add API Key - ${provName}`;
   if (subtitleEl) subtitleEl.textContent = `Add an API key to the ${provName} provider pool.`;
+  if (pendingBannerEl) {
+    if (pendingKeyActivationModel) {
+      pendingBannerEl.textContent = `Saving a key will automatically activate ${pendingKeyActivationModel}.`;
+      pendingBannerEl.classList.remove("hidden");
+    } else {
+      pendingBannerEl.textContent = "";
+      pendingBannerEl.classList.add("hidden");
+    }
+  }
 
   keyInp.value = "";
   keyInp.type = "password";
@@ -3202,33 +3227,99 @@ export function openApiKeyModal(pId, pData) {
 
 export function closeApiKeyModal() {
   const modal = document.getElementById("api-key-modal");
+  const pendingBannerEl = document.getElementById("key-modal-pending-banner");
   if (modal) {
     modal.classList.add("hidden");
     modal.style.display = "none";
   }
+  if (pendingBannerEl) {
+    pendingBannerEl.textContent = "";
+    pendingBannerEl.classList.add("hidden");
+  }
+  pendingKeyActivationModel = null;
 }
 
-export function openRemoveKeyModal(pId, pData) {
+export function openRemoveKeyModal(pId, pData, targetKey = null) {
   const modal = document.getElementById("api-key-remove-modal");
   const descEl = document.getElementById("remove-key-modal-desc");
+  const warnEl = document.getElementById("remove-key-modal-warning");
   if (!modal) return;
   pendingRemoveProviderId = pId;
   pendingRemoveProviderName = pData?.name || pId.toUpperCase();
-  if (descEl) {
-    descEl.textContent = `Are you sure you want to remove the most recently added API key from the ${pendingRemoveProviderName} pool?`;
+
+  const hasExplicitIndex =
+    targetKey &&
+    targetKey.index !== undefined &&
+    targetKey.index !== null &&
+    !Number.isNaN(Number(targetKey.index));
+  pendingRemoveKeyIndex = hasExplicitIndex ? Number(targetKey.index) : -1;
+
+  const maskedList = Array.isArray(pData?.masked_keys) ? pData.masked_keys : [];
+  let maskedLabel =
+    targetKey && typeof targetKey.masked === "string" && targetKey.masked.trim()
+      ? targetKey.masked.trim()
+      : "";
+  if (!maskedLabel && maskedList.length > 0) {
+    const fallbackEntry =
+      pendingRemoveKeyIndex >= 0 && pendingRemoveKeyIndex < maskedList.length
+        ? maskedList[pendingRemoveKeyIndex]
+        : maskedList[maskedList.length - 1];
+    if (fallbackEntry && typeof fallbackEntry.masked === "string") {
+      maskedLabel = fallbackEntry.masked.trim();
+    }
   }
+  pendingRemoveKeyMasked = maskedLabel || null;
+
+  if (descEl) {
+    if (pendingRemoveKeyMasked) {
+      descEl.textContent = `Remove saved API key ${pendingRemoveKeyMasked} from ${pendingRemoveProviderName}? You will need to re-enter this key to restore it to the pool.`;
+    } else {
+      descEl.textContent = `Are you sure you want to remove the most recently added API key from the ${pendingRemoveProviderName} pool?`;
+    }
+  }
+
+  if (warnEl) {
+    const keyCount =
+      typeof pData?.key_count === "number" ? pData.key_count : maskedList.length;
+    const isFinalKey = keyCount <= 1 && !pData?.zero_key;
+    const currentActive =
+      (targetKey && typeof targetKey.activeModel === "string" && targetKey.activeModel.trim()) ||
+      (typeof activeModel === "string" && activeModel.trim()) ||
+      (typeof window !== "undefined" && typeof window.activeModel === "string" && window.activeModel.trim()) ||
+      "";
+    const ownsActiveModel =
+      Boolean(currentActive) &&
+      Array.isArray(pData?.models) &&
+      pData.models.includes(currentActive);
+
+    if (isFinalKey && ownsActiveModel) {
+      warnEl.textContent = `Warning: Removing the final key for ${pendingRemoveProviderName} means the currently active model (${currentActive}) will no longer have credentials.`;
+      warnEl.classList.remove("hidden");
+    } else {
+      warnEl.textContent = "";
+      warnEl.classList.add("hidden");
+    }
+  }
+
   modal.classList.remove("hidden");
   modal.style.display = "flex";
 }
 
 export function closeRemoveKeyModal() {
   const modal = document.getElementById("api-key-remove-modal");
+  const warnEl = document.getElementById("remove-key-modal-warning");
   if (modal) {
     modal.classList.add("hidden");
     modal.style.display = "none";
   }
+  if (warnEl) {
+    warnEl.textContent = "";
+    warnEl.classList.add("hidden");
+  }
   pendingRemoveProviderId = null;
   pendingRemoveProviderName = null;
+  pendingRemoveKeyIndex = -1;
+  pendingRemoveKeyMasked = null;
 }
 
 export function initApiKeyModals() {
@@ -3269,18 +3360,27 @@ export function initApiKeyModals() {
     if (submitBtn) submitBtn.disabled = true;
 
     try {
+      const modelToActivate = pendingKeyActivationModel;
       const res = await fetch(`${API_BASE}/api/cloud/add_key`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider: provId, key: keyVal, api_key: keyVal }),
       });
-      const resData = await res.json();
-      if (resData.success) {
+      let resData = null;
+      try {
+        resData = await res.json();
+      } catch (_parseErr) {
+        resData = null;
+      }
+      if (res.ok && resData && resData.success) {
         closeApiKeyModal();
         showToast(resData.message || `API Key added to ${provId.toUpperCase()} pool (${resData.key_count || 1} keys active)`, "success", "Pool Expanded");
-        loadCloudModels();
+        await loadCloudModels();
+        if (modelToActivate) {
+          await switchModel(modelToActivate);
+        }
       } else {
-        showToast(`Failed to add key: ${resData.error || resData.message || "Unknown error"}`, "error");
+        showToast(`Failed to add key: ${(resData && (resData.error || resData.message)) || `HTTP ${res.status}`}`, "error");
       }
     } catch (err) {
       showToast(`Error adding key: ${err.message}`, "error");
@@ -3305,20 +3405,30 @@ export function initApiKeyModals() {
     if (!pendingRemoveProviderId) return;
     const pId = pendingRemoveProviderId;
     const pName = pendingRemoveProviderName;
+    const keyIdx = pendingRemoveKeyIndex;
+    const maskedLabel = pendingRemoveKeyMasked;
     btnConfirmRem.disabled = true;
     try {
       const res = await fetch(`${API_BASE}/api/cloud/remove_key`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: pId, key_index: -1 }),
+        body: JSON.stringify({ provider: pId, key_index: keyIdx }),
       });
-      const resData = await res.json();
-      if (resData.success) {
+      let resData = null;
+      try {
+        resData = await res.json();
+      } catch (_parseErr) {
+        resData = null;
+      }
+      if (res.ok && resData && resData.success) {
         closeRemoveKeyModal();
-        showToast(`Key removed from ${pName} (${resData.remaining_keys || 0} remaining)`, "info");
+        const keyMsg = maskedLabel
+          ? `Removed API key ${maskedLabel} from ${pName} (${resData.remaining_keys || 0} remaining)`
+          : `Key removed from ${pName} (${resData.remaining_keys || 0} remaining)`;
+        showToast(keyMsg, "info", "Key Removed");
         loadCloudModels();
       } else {
-        showToast(`Failed to remove key: ${resData.error || resData.message || "Unknown error"}`, "error");
+        showToast(`Failed to remove key: ${(resData && (resData.error || resData.message)) || `HTTP ${res.status}`}`, "error");
       }
     } catch (err) {
       showToast(`Error removing key: ${err.message}`, "error");
@@ -3417,7 +3527,7 @@ export function closeChatToolsMenu({ restoreFocus = false } = {}) {
   const wasOpen = !menu.classList.contains("hidden");
   menu.classList.add("hidden");
   menu.setAttribute("aria-hidden", "true");
-  try { menu.inert = true; } catch (_) {}
+  try { menu.inert = true; } catch {}
   menu.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -3489,7 +3599,7 @@ export function setupChatToolsMenu() {
       const willOpen = menu.classList.contains("hidden");
       menu.classList.toggle("hidden", !willOpen);
       menu.setAttribute("aria-hidden", String(!willOpen));
-      try { menu.inert = !willOpen; } catch (_) {}
+      try { menu.inert = !willOpen; } catch {}
       if (willOpen) {
         menu.removeAttribute("inert");
         positionHeaderFloatingPopover(trigger, menu);
@@ -3573,7 +3683,7 @@ export function closeChatOptionsPopover({ restoreFocus = false } = {}) {
   const wasOpen = !popover.classList.contains("hidden");
   popover.classList.add("hidden");
   popover.setAttribute("aria-hidden", "true");
-  try { popover.inert = true; } catch (_) {}
+  try { popover.inert = true; } catch {}
   popover.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");

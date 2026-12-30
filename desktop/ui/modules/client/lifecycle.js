@@ -169,7 +169,7 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
         }
       }
     }
-  } catch (_) {}
+  } catch {}
 }, 2000, { allowWhileHidden: true });
 const _supervisorPoller = createSingleFlightPoller(async () => {
   if (typeof loadSupervisorRuns === "function") {
@@ -228,7 +228,7 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   let payload = null;
   try {
     payload = JSON.parse(rawData);
-  } catch (_) {
+  } catch {
     return;
   }
   if (!payload || typeof payload !== "object") return;
@@ -304,7 +304,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
   if (targetMode === "disconnected") {
     _sseConnectSeq += 1;
     if (_sseController) {
-      try { _sseController.abort(); } catch (_) {}
+      try { _sseController.abort(); } catch {}
       _sseController = null;
     }
     _sseConnected = false;
@@ -323,7 +323,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
 
   const seq = ++_sseConnectSeq;
   if (_sseController) {
-    try { _sseController.abort(); } catch (_) {}
+    try { _sseController.abort(); } catch {}
     _sseController = null;
   }
 
@@ -389,7 +389,7 @@ export function onAppWindowHidden(source = "unknown") {
     window.HugurPoller.notifyVisibilityChange(true);
   }
   for (const fn of _visibilityListeners) {
-    try { fn(true, source); } catch (_) {}
+    try { fn(true, source); } catch {}
   }
   stopForegroundFallbackPollers();
 
@@ -410,7 +410,7 @@ export function onAppWindowShown(source = "unknown") {
     window.HugurPoller.notifyVisibilityChange(false);
   }
   for (const fn of _visibilityListeners) {
-    try { fn(false, source); } catch (_) {}
+    try { fn(false, source); } catch {}
   }
   _sseBackoffMs = 1000;
   if (_officeRenderDirty && _lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
@@ -432,7 +432,7 @@ export function setupWindowLifecycleCoordinator() {
       const pShow = listenFn("hugur://window-shown", () => onAppWindowShown("tauri"));
       if (pShow && typeof pShow.catch === "function") pShow.catch(() => {});
     }
-  } catch (_) {}
+  } catch {}
 
   // Browser-mode / fallback visibilitychange coordination
   document.addEventListener("visibilitychange", () => {
@@ -503,7 +503,7 @@ export async function applyChatJobLifecycleEvent(payload) {
           finalizeCompletedChatJob(taskId, jobInfo, data.task.result || {});
         }
       }
-    } catch (_) {
+    } catch {
     } finally {
       jobInfo._finalizing = false;
     }
@@ -814,6 +814,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
     toastOpts && typeof toastOpts.actionLabel === "string" ? toastOpts.actionLabel.trim() : "";
   const onAction =
     toastOpts && typeof toastOpts.onAction === "function" ? toastOpts.onAction : null;
+  const skipLiveAnnounce = Boolean(toastOpts && toastOpts.announce === false);
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
@@ -823,7 +824,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
     ? `${resolvedTitle}: ${resolvedMessage}`
     : (resolvedMessage || resolvedTitle);
 
-  if (typeof window !== "undefined" && window.HugurA11y) {
+  if (!skipLiveAnnounce && typeof window !== "undefined" && window.HugurA11y) {
     if (isAlert && typeof window.HugurA11y.announceAlert === "function") {
       window.HugurA11y.announceAlert(announceText);
     } else if (!isAlert && typeof window.HugurA11y.announceStatus === "function") {
@@ -842,7 +843,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
       typeof localStorage !== "undefined" &&
       localStorage !== null &&
       localStorage.getItem("pai_toast_auto_dismiss") === "false";
-  } catch (_) {
+  } catch {
     autoDismissDisabled = false;
   }
 
@@ -894,7 +895,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
 
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
-  if (typeof toast.setAttribute === "function") {
+  if (!skipLiveAnnounce && typeof toast.setAttribute === "function") {
     toast.setAttribute("role", isAlert ? "alert" : "status");
     toast.setAttribute("aria-atomic", "true");
   }
@@ -1169,6 +1170,18 @@ export function setupNavigation() {
       syncHeaderProjectSelection();
     }
   });
+
+  const btnHeaderClearProj = document.getElementById("btn-header-clear-project");
+  if (btnHeaderClearProj) {
+    btnHeaderClearProj.addEventListener("click", async () => {
+      btnHeaderClearProj.disabled = true;
+      try {
+        await activateProject("");
+      } finally {
+        btnHeaderClearProj.disabled = false;
+      }
+    });
+  }
 
   btnHeaderBrowseFolder.addEventListener("click", async () => {
     btnHeaderBrowseFolder.disabled = true;
@@ -1450,6 +1463,10 @@ export function updateComposerPrivacyBar(isOnline, isFactcheck) {
   if (bar) {
     bar.classList.toggle("is-local-only", !online);
     bar.classList.toggle("is-online", online);
+    const setupBanner = document.getElementById("zero-key-setup-banner");
+    const setupVisible = Boolean(setupBanner && !setupBanner.classList.contains("hidden"));
+    bar.classList.toggle("hidden", setupVisible);
+    bar.setAttribute("aria-hidden", setupVisible ? "true" : "false");
   }
   if (iconLocal) iconLocal.classList.toggle("hidden", online);
   if (iconOnline) iconOnline.classList.toggle("hidden", !online);
@@ -1601,6 +1618,9 @@ export function switchTab(tab) {
   tabViews.forEach((view) => {
     if (view.id === `view-${tab}`) {
       view.classList.add("active");
+      if (typeof ensureContainerAccessibilityEnhanced === "function") {
+        ensureContainerAccessibilityEnhanced(view);
+      }
     } else {
       view.classList.remove("active");
     }
@@ -1637,7 +1657,7 @@ export function switchTab(tab) {
         const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
         if (!activeProjectPath && savedList.length === 0) {
           if (typeof setProjectsWorkspacesDrawerOpen === "function") {
-            setProjectsWorkspacesDrawerOpen(true, { focus: false });
+            setProjectsWorkspacesDrawerOpen(true, { focus: false, inertBackground: false });
           }
           showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
         }
@@ -1978,7 +1998,7 @@ export function saveChatDrafts() {
   chatDraftsDirty = false;
   try {
     localStorage.setItem(CHAT_DRAFTS_STORAGE_KEY, JSON.stringify(chatDrafts));
-  } catch (_) {
+  } catch {
     // Ignore localStorage quota or privacy mode errors gracefully
   }
 }
