@@ -198,14 +198,28 @@ class TestModularCSSBrowserRegression(unittest.TestCase):
                 "styles/layout.css",
                 "styles/components.css",
                 "styles/views/chat.css",
+                "styles/views/projects.css",
+                "styles/views/models.css",
+                "styles/views/providers.css",
+                "styles/views/cowork.css",
+                "styles/views/tools.css",
+                "styles/views/office.css",
+                "styles/views/diagnostics_shell.css",
                 "styles/views/responsive.css",
                 "styles/views/drawers.css",
+                "styles/views/model_hub.css",
+                "styles/views/developer.css",
+                "styles/views/security_diagnostics.css",
+                "styles/views/onboarding.css",
+                "styles/views/cowork_composer.css",
+                "styles/views/prompts_presets.css",
+                "openui_theme.css",
             ]
             actual_links = page.evaluate(
                 """() => Array.from(document.head.querySelectorAll('link[rel="stylesheet"]'))
                 .map(el => (el.getAttribute('href') || '').split('?')[0])"""
             )
-            self.assertEqual(actual_links[: len(expected_links)], expected_links)
+            self.assertEqual(actual_links, expected_links)
 
             # Dark mode default assertions
             dark_state = page.evaluate(

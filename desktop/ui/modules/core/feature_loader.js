@@ -59,6 +59,36 @@ export function ensureStylesheet(href) {
   for (const link of existingLinks) {
     const existingHref = link.getAttribute ? link.getAttribute("href") : "";
     if (_normalizeAssetPath(existingHref) === norm) {
+      const currentMedia =
+        typeof link.media === "string"
+          ? link.media.trim().toLowerCase()
+          : link.getAttribute
+            ? String(link.getAttribute("media") || "").trim().toLowerCase()
+            : "";
+      if (currentMedia && currentMedia !== "all" && currentMedia !== "screen") {
+        if ("media" in link) {
+          link.media = "all";
+        } else if (typeof link.setAttribute === "function") {
+          link.setAttribute("media", "all");
+        }
+      }
+      if (!link.sheet && typeof link.addEventListener === "function") {
+        const pendingPromise = new Promise((resolve) => {
+          let settled = false;
+          const done = (ok) => {
+            if (settled) return;
+            settled = true;
+            _inFlightStylesheets.delete(norm);
+            if (ok) _loadedStylesheets.add(norm);
+            resolve();
+          };
+          link.addEventListener("load", () => done(true), { once: true });
+          link.addEventListener("error", () => done(false), { once: true });
+          setTimeout(() => done(true), 4000);
+        });
+        _inFlightStylesheets.set(norm, pendingPromise);
+        return pendingPromise;
+      }
       _loadedStylesheets.add(norm);
       return Promise.resolve();
     }
