@@ -68,7 +68,8 @@ RAW_SOCKET_CALLS: frozenset[str] = frozenset(
 APPROVED_URLLIB_OPEN_MODULES: dict[str, str] = {
     "research/humanizer_engine.py": "Legacy local Ollama logprob probe (audited; out of scope for targeted migration).",
     "research/measure_cold_profile.py": "Standalone local Ollama cold-start benchmark helper.",
-    "research/pai.py": "Legacy CLI local Ollama inference/health requests (audited; out of scope for targeted migration).",
+    "research/_pai_pkg/doctor.py": "Legacy CLI local Ollama doctor health probe split from research/pai.py (audited; out of scope for targeted migration).",
+    "research/_pai_pkg/runtime.py": "Legacy CLI local Ollama inference/runtime requests split from research/pai.py (audited; out of scope for targeted migration).",
     "desktop/desktop_launcher.py": "Localhost desktop bridge startup/health probes.",
 }
 
