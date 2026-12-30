@@ -73,8 +73,9 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ruff check .                                         # Enforces E, F, W, I, UP, B, PLE, PLW, and S314 repo-wide (pyproject.toml; matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
-python tools/check_mypy_ratchet.py                   # Mypy baseline ratchet on research/ and desktop/ (matches CI python-lint)
-python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v  # Mypy ratchet & Ruff typing gate tests (matches CI python-lint)
+python tools/check_mypy_ratchet.py                   # Mypy zero-error & legacy baseline ratchet check (local quick check)
+python tools/check_mypy_ratchet.py --base-ref origin/master  # Mypy ratchet + base-branch monotonicity check (matches CI python-lint on PRs)
+python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v  # Mypy ratchet, monotonicity & Ruff typing gate tests (matches CI python-lint)
 python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
 python tools/check_import_boundaries.py              # AST guard enforcing T216 import boundaries & sys.path hygiene (matches CI python-lint)
 pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-import-boundaries, check-mypy-ratchet, check-codeowners-parity, check-trust-root, ui-stylelint, ui-eslint, check-unsafe-isolation, validate-tauri-config, validate-tauri-ipc, and core/ + desktop/src-tauri/ Rust hooks
