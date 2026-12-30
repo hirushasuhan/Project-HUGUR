@@ -173,7 +173,13 @@ class _McpStudioMockHandler(SimpleHTTPRequestHandler):
                         {"success": False, "error": "Bridge offline"}, status=503
                     )
                     return
-                self._send_json({"success": True, "registry": []})
+                self._send_json(
+                    {
+                        "success": True,
+                        "catalog": self.state.get("registry", []),
+                        "registry": self.state.get("registry", []),
+                    }
+                )
                 return
             if path == "/api/mcp/prompts":
                 self._send_json({"success": True, "prompts": []})
@@ -312,6 +318,62 @@ class _McpStudioMockHandler(SimpleHTTPRequestHandler):
                     "live": {"tools_count": 2, "resources_count": 0},
                 }
             )
+            return
+        if path == "/api/mcp/toggle":
+            srv_name = body.get("name", "")
+            for srv in self.state["servers"]:
+                if srv["name"] == srv_name:
+                    if "enabled" in body:
+                        srv["enabled"] = bool(body["enabled"])
+                    if "read_only" in body:
+                        srv["read_only"] = bool(body["read_only"])
+                    if "lockdown_mode" in body:
+                        srv["lockdown_mode"] = bool(body["lockdown_mode"])
+                    if "excluded_tools" in body:
+                        srv["excluded_tools"] = list(body["excluded_tools"])
+                    if "allowed_tools" in body:
+                        srv["allowed_tools"] = list(body["allowed_tools"])
+                    mcp_cfg = self.state["config"].setdefault("mcpServers", {})
+                    entry = mcp_cfg.setdefault(srv_name, {"command": "npx"})
+                    entry["readOnly"] = bool(srv.get("read_only", False))
+                    entry["lockdownMode"] = bool(srv.get("lockdown_mode", False))
+                    if srv.get("excluded_tools"):
+                        entry["excludedTools"] = list(srv["excluded_tools"])
+                    else:
+                        entry.pop("excludedTools", None)
+                    self._send_json({"success": True, "server": srv})
+                    return
+            self._send_json({"success": False, "error": "Unknown server"}, status=404)
+            return
+        if path == "/api/mcp/vault/set":
+            self.state.setdefault("vault_set_calls", []).append(body)
+            self._send_json({"success": True})
+            return
+        if path == "/api/mcp/save":
+            self.state.setdefault("save_calls", []).append(body)
+            srv_name = str(body.get("name") or "").strip()
+            if not srv_name:
+                self._send_json({"success": False, "error": "Missing name"}, status=400)
+                return
+            self.state["servers"] = [
+                s for s in self.state["servers"] if s.get("name") != srv_name
+            ] + [
+                {
+                    "name": srv_name,
+                    "transport": body.get("transport", "stdio"),
+                    "enabled": True,
+                    "read_only": bool(body.get("read_only", False)),
+                    "lockdown_mode": bool(body.get("lockdown_mode", True)),
+                    "has_vault_secret": bool(body.get("credential_ref")),
+                    "live_connected": False,
+                    "tools_count": 0,
+                }
+            ]
+            entry = {"command": body.get("command", "npx")}
+            if body.get("env"):
+                entry["env"] = dict(body["env"])
+            self.state["config"].setdefault("mcpServers", {})[srv_name] = entry
+            self._send_json({"success": True})
             return
         self._send_json({"success": True})
 
@@ -710,6 +772,322 @@ class TestMcpStudioGuardrails(unittest.TestCase):
         self.assertEqual(nav_info["role"], "tab")
         self.assertEqual(nav_info["server"], "postgres")
         self.assertEqual(nav_info["ariaSelected"], "true")
+
+    def test_dirty_draft_preserved_with_sync_banner_on_policy_toggle_and_tab_switch(
+        self,
+    ) -> None:
+        draft_doc = _initial_config()
+        draft_doc["mcpServers"]["local-notes"] = {
+            "command": "node",
+            "args": ["./scripts/notes-mcp.js"],
+        }
+        draft_text = json.dumps(draft_doc, indent=2)
+        self.page.fill("#mcp-json-editor", draft_text)
+        self.page.evaluate(
+            'document.getElementById("mcp-json-editor").dispatchEvent(new Event("input"))'
+        )
+
+        # Typing a valid edit switches badge to UNSAVED DRAFT
+        badge_after_edit = self.page.evaluate(
+            'document.getElementById("mcp-json-status-badge").textContent.trim()'
+        )
+        self.assertEqual(badge_after_edit, "UNSAVED DRAFT")
+
+        # Toggle Read-Only policy on github in the Inspector and approve confirmation modal
+        self.page.click(
+            '#mcp-inspector-server-bar button[role="switch"][data-flag="read_only"]'
+        )
+        self.page.wait_for_selector("#pai-dialog-confirm", timeout=5000)
+        self.page.click("#pai-dialog-confirm")
+        self.page.wait_for_selector("#mcp-sync-banner:not(.hidden)", timeout=5000)
+
+        after_toggle = self.page.evaluate(
+            """() => ({
+                value: document.getElementById("mcp-json-editor").value,
+                badgeText: document.getElementById("mcp-json-status-badge").textContent.trim(),
+                badgeHasDraftClass: document.getElementById("mcp-json-status-badge").classList.contains("draft"),
+                bannerHidden: document.getElementById("mcp-sync-banner").classList.contains("hidden"),
+                bannerText: document.getElementById("mcp-sync-banner-text").textContent.trim(),
+                hasReloadBtn: Boolean(document.getElementById("btn-mcp-reload-latest")),
+                hasKeepBtn: Boolean(document.getElementById("btn-mcp-keep-draft")),
+            })"""
+        )
+        self.assertEqual(after_toggle["value"], draft_text)
+        self.assertEqual(after_toggle["badgeText"], "UNSAVED DRAFT")
+        self.assertTrue(after_toggle["badgeHasDraftClass"])
+        self.assertFalse(after_toggle["bannerHidden"])
+        self.assertIn("github policy changed", after_toggle["bannerText"])
+        self.assertTrue(after_toggle["hasReloadBtn"])
+        self.assertTrue(after_toggle["hasKeepBtn"])
+
+        # Clicking Keep Draft dismisses the banner while keeping draft text and UNSAVED DRAFT badge
+        self.page.click("#btn-mcp-keep-draft")
+        after_keep = self.page.evaluate(
+            """() => ({
+                value: document.getElementById("mcp-json-editor").value,
+                badgeText: document.getElementById("mcp-json-status-badge").textContent.trim(),
+                bannerHidden: document.getElementById("mcp-sync-banner").classList.contains("hidden"),
+            })"""
+        )
+        self.assertEqual(after_keep["value"], draft_text)
+        self.assertEqual(after_keep["badgeText"], "UNSAVED DRAFT")
+        self.assertTrue(after_keep["bannerHidden"])
+
+        # Switching away from skills tab and back must still preserve the unsaved draft
+        self.page.click('button.nav-item[data-tab="chat"]')
+        self.page.wait_for_selector("#view-chat.active", timeout=5000)
+        self.page.click('button.nav-item[data-tab="skills"]')
+        self.page.wait_for_selector("#view-skills.active", timeout=5000)
+        self.page.wait_for_timeout(200)
+        after_tab_switch = self.page.evaluate(
+            """() => ({
+                value: document.getElementById("mcp-json-editor").value,
+                badgeText: document.getElementById("mcp-json-status-badge").textContent.trim(),
+            })"""
+        )
+        self.assertEqual(after_tab_switch["value"], draft_text)
+        self.assertEqual(after_tab_switch["badgeText"], "UNSAVED DRAFT")
+
+        # Toggle Lockdown policy so banner reappears, then click Reload Latest
+        self.page.click(
+            '#mcp-inspector-server-bar button[role="switch"][data-flag="lockdown_mode"]'
+        )
+        self.page.wait_for_selector("#pai-dialog-confirm", timeout=5000)
+        self.page.click("#pai-dialog-confirm")
+        self.page.wait_for_selector("#mcp-sync-banner:not(.hidden)", timeout=5000)
+
+        self.page.click("#btn-mcp-reload-latest")
+        after_reload = self.page.evaluate(
+            """() => ({
+                value: document.getElementById("mcp-json-editor").value,
+                badgeText: document.getElementById("mcp-json-status-badge").textContent.trim(),
+                bannerHidden: document.getElementById("mcp-sync-banner").classList.contains("hidden"),
+            })"""
+        )
+        reloaded_doc = json.loads(after_reload["value"])
+        self.assertNotIn("local-notes", reloaded_doc["mcpServers"])
+        self.assertTrue(reloaded_doc["mcpServers"]["github"]["readOnly"])
+        self.assertFalse(reloaded_doc["mcpServers"]["github"]["lockdownMode"])
+        self.assertEqual(after_reload["badgeText"], "VALID")
+        self.assertTrue(after_reload["bannerHidden"])
+
+    def test_dirty_draft_preserved_on_registry_quick_add_vault_install_and_cleared_on_validate_apply(
+        self,
+    ) -> None:
+        self.state["registry"] = [
+            {
+                "name": "memory_srv",
+                "title": "Memory Graph",
+                "source": "modelcontextprotocol/servers",
+                "description": "Knowledge graph memory server",
+                "command": "npx -y @modelcontextprotocol/server-memory",
+                "transport": "stdio",
+                "trust_tier": "Verified",
+                "requires_secret_ref": False,
+                "supports_read_only": False,
+                "supports_lockdown": True,
+            },
+            {
+                "name": "brave_search",
+                "title": "Brave Search",
+                "source": "modelcontextprotocol/servers",
+                "description": "Web search via Brave API",
+                "command": "npx -y @modelcontextprotocol/server-brave-search",
+                "transport": "stdio",
+                "trust_tier": "Verified",
+                "requires_secret_ref": True,
+                "env_var": "BRAVE_API_KEY",
+                "secret_ref": "brave_api_key",
+                "supports_read_only": True,
+                "supports_lockdown": True,
+            },
+        ]
+        self.page.evaluate("loadMcpVerifiedRegistry(false)")
+        self.page.wait_for_selector(
+            "#mcp-verified-registry-grid .btn-install-mcp-reg", timeout=5000
+        )
+
+        # Create an unsaved draft in #mcp-json-editor
+        draft_doc = _initial_config()
+        draft_doc["mcpServers"]["custom-draft"] = {
+            "command": "node",
+            "args": ["./custom-draft.js"],
+        }
+        draft_text = json.dumps(draft_doc, indent=2)
+        self.page.fill("#mcp-json-editor", draft_text)
+        self.page.evaluate(
+            'document.getElementById("mcp-json-editor").dispatchEvent(new Event("input"))'
+        )
+
+        # 1. Quick-add non-secret Verified Registry server
+        self.page.locator("#mcp-verified-registry-grid .btn-install-mcp-reg").nth(
+            0
+        ).click()
+        self.page.wait_for_selector("#pai-dialog-confirm", timeout=5000)
+        self.page.click("#pai-dialog-confirm")
+        self.page.wait_for_selector(
+            '.mcp-server-pill[data-server="memory_srv"]', timeout=5000
+        )
+        self.page.wait_for_selector("#mcp-sync-banner:not(.hidden)", timeout=5000)
+
+        after_quick_add = self.page.evaluate(
+            """() => ({
+                value: document.getElementById("mcp-json-editor").value,
+                badgeText: document.getElementById("mcp-json-status-badge").textContent.trim(),
+                bannerHidden: document.getElementById("mcp-sync-banner").classList.contains("hidden"),
+            })"""
+        )
+        self.assertEqual(after_quick_add["value"], draft_text)
+        self.assertEqual(after_quick_add["badgeText"], "UNSAVED DRAFT")
+        self.assertFalse(after_quick_add["bannerHidden"])
+
+        # Dismiss banner via Keep Draft before testing Local Secret Vault install
+        self.page.click("#btn-mcp-keep-draft")
+        self.assertTrue(
+            self.page.evaluate(
+                'document.getElementById("mcp-sync-banner").classList.contains("hidden")'
+            )
+        )
+
+        # 2. Vaulted registry install via Local Secret Vault modal
+        self.page.locator("#mcp-verified-registry-grid .btn-install-mcp-reg").nth(
+            1
+        ).click()
+        self.page.wait_for_selector("#mcp-secret-modal:not(.hidden)", timeout=5000)
+        fake_val = "".join(["BSA_", "test_secret_token_987654321"])
+        self.page.fill("#mcp-secret-value-input", fake_val)
+        self.page.click("#btn-save-mcp-secret-modal")
+        self.page.wait_for_selector(
+            '.mcp-server-pill[data-server="brave_search"]', timeout=5000
+        )
+        self.page.wait_for_selector("#mcp-sync-banner:not(.hidden)", timeout=5000)
+
+        after_vault_add = self.page.evaluate(
+            """() => ({
+                value: document.getElementById("mcp-json-editor").value,
+                badgeText: document.getElementById("mcp-json-status-badge").textContent.trim(),
+                bannerHidden: document.getElementById("mcp-sync-banner").classList.contains("hidden"),
+            })"""
+        )
+        self.assertEqual(after_vault_add["value"], draft_text)
+        self.assertEqual(after_vault_add["badgeText"], "UNSAVED DRAFT")
+        self.assertFalse(after_vault_add["bannerHidden"])
+
+        # 3. Validate & Apply overwrites cleanly with canonical config and clears dirty/banner state
+        self.page.click("#btn-mcp-validate-apply")
+        self.page.wait_for_selector("#pai-dialog-confirm", timeout=5000)
+        self.page.click("#pai-dialog-confirm")
+        self.page.wait_for_function(
+            'document.getElementById("mcp-sync-banner").classList.contains("hidden") && '
+            'document.getElementById("mcp-json-status-badge").textContent.trim() === "VALID"',
+            timeout=5000,
+        )
+        after_apply = self.page.evaluate(
+            """() => ({
+                value: document.getElementById("mcp-json-editor").value,
+                badgeText: document.getElementById("mcp-json-status-badge").textContent.trim(),
+                bannerHidden: document.getElementById("mcp-sync-banner").classList.contains("hidden"),
+            })"""
+        )
+        applied_doc = json.loads(after_apply["value"])
+        self.assertIn("custom-draft", applied_doc["mcpServers"])
+        self.assertEqual(after_apply["badgeText"], "VALID")
+        self.assertTrue(after_apply["bannerHidden"])
+
+    def test_tool_switch_rollback_on_missing_server_and_thrown_error(self) -> None:
+        self.page.wait_for_selector(
+            "#mcp-inspector-tools-list .mcp-tool-switch", timeout=5000
+        )
+
+        # Negative control 1: target server missing from local state (early false return)
+        self.page.evaluate(
+            """() => {
+                if (typeof TrustStateStore !== "undefined") {
+                    TrustStateStore.mcpServers = [];
+                }
+                if (typeof _mcpStudioServers !== "undefined") {
+                    _mcpStudioServers = [];
+                }
+            }"""
+        )
+        # Keep the rendered switch in the DOM without re-rendering first, then click it
+        # Wait: TrustStateStore.toggleMcpTool calls renderMcpInspector on early return,
+        # which would clear the empty server list; let's also verify direct rollback when
+        # toggleMcpTool returns false without wiping the switch, AND verify the full flow
+        # with server absent from TrustStateStore.mcpServers while inspector still shows it.
+        # First test: server absent from local state -> toast shown & switch not stuck.
+        self.page.evaluate(
+            """() => {
+                // Temporarily stub renderMcpInspector to a no-op so we can inspect the exact
+                // switch DOM node rollback in place as well as toast output.
+                window._origRenderMcpInspector = window.renderMcpInspector;
+                window.renderMcpInspector = () => {};
+            }"""
+        )
+        self.page.locator("#mcp-inspector-tools-list .mcp-tool-switch").first.click()
+        self.page.wait_for_timeout(150)
+
+        after_missing = self.page.evaluate(
+            """() => {
+                const sw = document.querySelector("#mcp-inspector-tools-list .mcp-tool-switch");
+                const card = sw ? sw.closest(".mcp-tool-card") : null;
+                const toasts = Array.from(document.querySelectorAll("#toast-container .toast"))
+                    .map((t) => t.textContent.trim());
+                return {
+                    ariaChecked: sw ? sw.getAttribute("aria-checked") : null,
+                    disabled: sw ? sw.disabled : null,
+                    cardDisabled: card ? card.classList.contains("is-disabled") : null,
+                    toasts,
+                };
+            }"""
+        )
+        self.assertEqual(after_missing["ariaChecked"], "true")
+        self.assertFalse(after_missing["disabled"])
+        self.assertFalse(after_missing["cardDisabled"])
+        self.assertTrue(
+            any("no longer available" in msg for msg in after_missing["toasts"]),
+            after_missing["toasts"],
+        )
+
+        # Negative control 2: TrustStateStore.toggleMcpTool throws an exception
+        self.page.evaluate(
+            """() => {
+                window._origToggleMcpTool = TrustStateStore.toggleMcpTool;
+                TrustStateStore.toggleMcpTool = async () => {
+                    throw new Error("Simulated bridge failure");
+                };
+            }"""
+        )
+        self.page.locator("#mcp-inspector-tools-list .mcp-tool-switch").first.click()
+        self.page.wait_for_timeout(150)
+
+        after_throw = self.page.evaluate(
+            """() => {
+                const sw = document.querySelector("#mcp-inspector-tools-list .mcp-tool-switch");
+                const card = sw ? sw.closest(".mcp-tool-card") : null;
+                const toasts = Array.from(document.querySelectorAll("#toast-container .toast"))
+                    .map((t) => t.textContent.trim());
+                if (window._origToggleMcpTool) {
+                    TrustStateStore.toggleMcpTool = window._origToggleMcpTool;
+                }
+                if (window._origRenderMcpInspector) {
+                    window.renderMcpInspector = window._origRenderMcpInspector;
+                }
+                return {
+                    ariaChecked: sw ? sw.getAttribute("aria-checked") : null,
+                    disabled: sw ? sw.disabled : null,
+                    cardDisabled: card ? card.classList.contains("is-disabled") : null,
+                    toasts,
+                };
+            }"""
+        )
+        self.assertEqual(after_throw["ariaChecked"], "true")
+        self.assertFalse(after_throw["disabled"])
+        self.assertFalse(after_throw["cardDisabled"])
+        self.assertTrue(
+            any("Simulated bridge failure" in msg for msg in after_throw["toasts"]),
+            after_throw["toasts"],
+        )
 
 
 if __name__ == "__main__":
