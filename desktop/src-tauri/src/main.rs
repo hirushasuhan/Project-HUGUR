@@ -745,6 +745,53 @@ fn wait_for_bridge_ready_port<R: Read + Send + 'static>(
     rx.recv_timeout(timeout).ok().flatten()
 }
 
+fn build_bridge_pythonpath(
+    resolved_script: &Path,
+    active_release_dir: Option<&Path>,
+    existing_pythonpath: Option<&std::ffi::OsStr>,
+) -> Option<std::ffi::OsString> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if candidate.as_os_str().is_empty() {
+            return;
+        }
+        if !entries.iter().any(|existing| existing == &candidate) {
+            entries.push(candidate);
+        }
+    };
+
+    if let Some(rel_dir) = active_release_dir {
+        push_unique(rel_dir.to_path_buf());
+    }
+
+    if let Some(script_dir) = script_working_dir(resolved_script) {
+        push_unique(script_dir.to_path_buf());
+        let is_desktop_dir = script_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("desktop"))
+            .unwrap_or(false);
+        if is_desktop_dir {
+            if let Some(repo_root) = script_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                push_unique(repo_root.to_path_buf());
+            }
+        }
+    }
+
+    if let Some(existing) = existing_pythonpath {
+        if !existing.is_empty() {
+            for path in std::env::split_paths(existing) {
+                push_unique(path);
+            }
+        }
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+    std::env::join_paths(entries).ok()
+}
+
 // Pass package root and script path strictly via sys.argv (no code interpolation).
 // Works identically on standard Python and Windows embeddable Python (where ._pth ignores PYTHONPATH).
 const BRIDGE_BOOTSTRAP_CODE: &str = "import runpy, sys; root, script = sys.argv[1], sys.argv[2]; sys.argv = [script] + sys.argv[3:]; sys.path.insert(0, root); runpy.run_path(script, run_name='__main__')";
@@ -804,6 +851,14 @@ fn spawn_bridge_once(script: &Path, active_release_dir: Option<&Path>) -> Bridge
         cmd.env_remove("PAI_ACTIVE_RELEASE_DIR");
     }
 
+    let existing_pythonpath = std::env::var_os("PYTHONPATH");
+    if let Some(pythonpath) = build_bridge_pythonpath(
+        &resolved_script,
+        active_release_dir,
+        existing_pythonpath.as_deref(),
+    ) {
+        cmd.env("PYTHONPATH", pythonpath);
+    }
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     cmd.stdout(std::process::Stdio::piped());
@@ -2021,5 +2076,59 @@ mod tests {
             format_tray_status_label("1.5.5", &BridgeLifecycleState::Running, 0),
             "HUGUR Studio v1.5.5 (Starting)"
         );
+    }
+
+    #[test]
+    fn build_bridge_pythonpath_orders_repository_desktop_layout_ahead_of_existing() {
+        let repo = PathBuf::from("/workspace/Project-HUGUR");
+        let desktop_dir = repo.join("desktop");
+        let script = desktop_dir.join("bridge_server.py");
+        let existing = std::env::join_paths([
+            PathBuf::from("/custom/site-packages"),
+            repo.clone(),
+            PathBuf::from("/extra/lib"),
+        ])
+        .expect("join existing paths");
+
+        let built = build_bridge_pythonpath(&script, None, Some(existing.as_os_str()))
+            .expect("PYTHONPATH should be built");
+        let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(
+            parts,
+            vec![
+                desktop_dir,
+                repo,
+                PathBuf::from("/custom/site-packages"),
+                PathBuf::from("/extra/lib"),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_bridge_pythonpath_places_flat_release_slot_first_without_parent_leak() {
+        let slot = PathBuf::from("/install/HUGUR/releases/1.5.4");
+        let script = slot.join("bridge_server.py");
+        let existing =
+            std::env::join_paths([PathBuf::from("/install/HUGUR")]).expect("join existing paths");
+
+        let built = build_bridge_pythonpath(&script, Some(&slot), Some(existing.as_os_str()))
+            .expect("PYTHONPATH should be built");
+        let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(parts, vec![slot, PathBuf::from("/install/HUGUR")]);
+    }
+
+    #[test]
+    fn build_bridge_pythonpath_places_nested_desktop_release_slot_first() {
+        let slot = PathBuf::from("/install/HUGUR/releases/1.5.4");
+        let script_dir = slot.join("desktop");
+        let script = script_dir.join("bridge_server.py");
+
+        let built =
+            build_bridge_pythonpath(&script, Some(&slot), None).expect("PYTHONPATH should build");
+        let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(parts, vec![slot, script_dir]);
     }
 }

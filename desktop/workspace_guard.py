@@ -19,9 +19,10 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from research import ingest
+    from research import ingest, path_security
 except ImportError:
     import ingest  # type: ignore[no-redef]
+    import path_security  # type: ignore[no-redef]
 
 
 def _norm_key(p: Path) -> str:
@@ -199,29 +200,11 @@ def resolve_registered_workspace(
 
 def _has_symlink_or_reparse_ancestor(raw_path: Path) -> bool:
     """Return True if raw_path or any existing ancestor component is a symlink or reparse point."""
-    candidates: list[Path] = []
-    seen: set[str] = set()
-
-    def _collect(p: Path) -> None:
-        for item in (p, *p.parents):
-            s = str(item)
-            if not s or s in seen:
-                continue
-            seen.add(s)
-            candidates.append(item)
-
-    _collect(raw_path)
-    if not raw_path.is_absolute():
-        _collect(Path.cwd() / raw_path)
-    _collect(Path(os.path.abspath(str(raw_path))))
-
-    for item in candidates:
-        try:
-            if item.is_symlink() or ingest._is_symlink_or_reparse(str(item)):
-                return True
-        except OSError:
-            return True
-    return False
+    return path_security.has_symlink_or_reparse_ancestor(
+        raw_path,
+        check_fn=ingest._is_symlink_or_reparse,
+        fail_closed_on_os_error=True,
+    )
 
 
 def validate_registration_workspace_path(
