@@ -1900,7 +1900,7 @@ function closeServer(server) {
         self.assertLess(tokens["--z-submenu"], tokens["--z-modal"])
         self.assertLess(tokens["--z-modal"], tokens["--z-dialog"])
         self.assertLess(tokens["--z-dialog"], tokens["--z-toast"])
-        for lower, higher in zip(expected_order, expected_order[1:]):
+        for lower, higher in zip(expected_order, expected_order[1:], strict=False):
             self.assertLess(
                 tokens[lower],
                 tokens[higher],

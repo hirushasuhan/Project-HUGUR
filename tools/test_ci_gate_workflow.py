@@ -2020,7 +2020,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             self.workflow_text, "desktop-frontend-and-config"
         )
         # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
-        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertIn("timeout-minutes: 30", frontend_block)
         self.assertNotIn("continue-on-error: true", frontend_block)
 
         # Node cache must cover both openui_bundle and rich_bundle lockfiles.
@@ -2251,7 +2251,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             self.workflow_text, "desktop-frontend-and-config"
         )
         # Preserve bounded timeout and fail-closed enforcement (no continue-on-error).
-        self.assertIn("timeout-minutes: 15", frontend_block)
+        self.assertIn("timeout-minutes: 30", frontend_block)
         self.assertNotIn("continue-on-error: true", frontend_block)
 
         # OpenUI install, build, and drift check must run before Playwright tests.

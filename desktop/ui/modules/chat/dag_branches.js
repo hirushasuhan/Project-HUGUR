@@ -826,6 +826,8 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
             {
               visual_data: localMeta.visual_data || null,
               pending_confirmation: localMeta.pending_confirmation || null,
+              pending_mcp_confirmation: localMeta.pending_mcp_confirmation || null,
+              mcp_confirmation_resolution: localMeta.mcp_confirmation_resolution || null,
               workflow_worthy: localMeta.workflow_worthy,
               applied_skills: localMeta.applied_skills,
               summoned_agents: localMeta.summoned_agents,
@@ -1945,6 +1947,7 @@ export function buildAssistantVersionSnapshot(src = {}, fallbackTimestamp = "") 
     openui_state: src.openui_state || null,
     pending_confirmation: src.pending_confirmation || null,
     pending_mcp_confirmation: src.pending_mcp_confirmation || null,
+    mcp_confirmation_resolution: src.mcp_confirmation_resolution || null,
     pending_question: src.pending_question || null,
     auto_saved_memory: src.auto_saved_memory || null,
     council_result: src.council_result || null,
@@ -1985,6 +1988,8 @@ export function syncRecordTopLevelFromVersion(record, version) {
   record.openui_profile = version.openui_profile || "off";
   record.openui_state = version.openui_state || null;
   record.pending_confirmation = version.pending_confirmation || null;
+  record.pending_mcp_confirmation = version.pending_mcp_confirmation || null;
+  record.mcp_confirmation_resolution = version.mcp_confirmation_resolution || null;
   record.document_citations = Array.isArray(version.document_citations) ? version.document_citations : [];
   record.rag_meta = version.rag_meta || null;
   record.inference_telemetry = version.inference_telemetry || null;
@@ -2134,6 +2139,7 @@ export function renderAssistantSessionRecord(botId, item, opts = {}) {
       visual_data: active.visual_data || null,
       pending_confirmation: active.pending_confirmation || null,
       pending_mcp_confirmation: active.pending_mcp_confirmation || null,
+      mcp_confirmation_resolution: active.mcp_confirmation_resolution || null,
       pending_question: active.pending_question || null,
       council_result: active.council_result || null,
       desktop_steps: active.desktop_steps || null,

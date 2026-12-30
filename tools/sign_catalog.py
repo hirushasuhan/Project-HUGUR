@@ -155,7 +155,7 @@ def sign_catalog(
     try:
         public_key.verify(sig_bytes, canonical_bytes)
     except Exception as e:
-        raise RuntimeError(f"Cryptographic self-verification failed: {e}")
+        raise RuntimeError(f"Cryptographic self-verification failed: {e}") from e
 
     cat_data["signature"] = sig_bytes.hex()
 
@@ -176,7 +176,7 @@ def sign_catalog(
             raise CatalogSecurityError(
                 f"Production trust root verification failed against "
                 f"{'default trust root' if trust_file is None else str(trust_file)}: {e}"
-            )
+            ) from e
 
     # 3. Write output atomically via temporary file + rename
     out_path.parent.mkdir(parents=True, exist_ok=True)

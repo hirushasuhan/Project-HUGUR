@@ -27,6 +27,7 @@ TOKENS_CSS = REPO_ROOT / "desktop" / "ui" / "styles" / "tokens.css"
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 LOAD_SETTINGS_JS = UI_DIR / "modules" / "models" / "load_settings_drawer.js"
 MODEL_HUB_JS = UI_DIR / "modules" / "models" / "model_hub.js"
+UI_DRAWERS_JS = UI_DIR / "modules" / "ui" / "drawers.js"
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -350,9 +351,9 @@ class TestModelLoadSettingsDrawerMarkup(unittest.TestCase):
         self.assertIn("onDomReady(() => _initModelLoadSettingsDrawer())", drawer_js)
         self.assertIn("if (!managedByDisclosure)", drawer_js)
 
-        hub_js = MODEL_HUB_JS.read_text(encoding="utf-8")
-        self.assertIn('case "model-load-settings-drawer":', hub_js)
-        self.assertIn("closeModelLoadSettingsDrawer();", hub_js)
+        drawers_js = UI_DRAWERS_JS.read_text(encoding="utf-8")
+        self.assertIn('case "model-load-settings-drawer":', drawers_js)
+        self.assertIn("closeModelLoadSettingsDrawer();", drawers_js)
 
     def test_switch_contrast_tokens_meet_wcag_aa_in_dark_and_light_themes(
         self,
@@ -489,7 +490,22 @@ function makeEl(id, extra = {{}}) {{
       (listeners[ev] || []).forEach((fn) => fn(payload));
     }},
     focus() {{ el.focused = true; }},
+    children: [],
+    appendChild(child) {{
+      el.children.push(child);
+      return child;
+    }},
   }};
+  let _textContent = el.textContent || "";
+  Object.defineProperty(el, "textContent", {{
+    get() {{ return _textContent; }},
+    set(v) {{
+      _textContent = String(v == null ? "" : v);
+      if (_textContent === "") el.children.length = 0;
+    }},
+    enumerable: true,
+    configurable: true,
+  }});
   return el;
 }}
 
@@ -506,6 +522,7 @@ const elements = {{
   "load-settings-fit-vram-text": makeEl("load-settings-fit-vram-text"),
   "load-settings-fit-mode-text": makeEl("load-settings-fit-mode-text"),
   "load-settings-fit-fill": makeEl("load-settings-fit-fill"),
+  "load-settings-fit-fill-draft": makeEl("load-settings-fit-fill-draft"),
   "load-settings-fit-progress": makeEl("load-settings-fit-progress"),
   "load-settings-fit-subtext": makeEl("load-settings-fit-subtext"),
   "load-settings-preview-error-row": makeEl("load-settings-preview-error-row", {{ classes: ["hidden"] }}),
@@ -518,6 +535,12 @@ const elements = {{
   "load-settings-ngl-readout": makeEl("load-settings-ngl-readout"),
   "load-settings-kv-k": makeEl("load-settings-kv-k", {{ value: "q8_0" }}),
   "load-settings-kv-v": makeEl("load-settings-kv-v", {{ value: "q8_0" }}),
+  "load-settings-draft-model": makeEl("load-settings-draft-model", {{ value: "" }}),
+  "load-settings-draft-status": makeEl("load-settings-draft-status", {{ classes: ["hidden"] }}),
+  "load-settings-draft-status-text": makeEl("load-settings-draft-status-text"),
+  "load-settings-draft-advanced": makeEl("load-settings-draft-advanced", {{ classes: ["hidden"] }}),
+  "load-settings-draft-max-tokens": makeEl("load-settings-draft-max-tokens", {{ value: "16" }}),
+  "load-settings-draft-p-min": makeEl("load-settings-draft-p-min", {{ value: "0.25" }}),
   "load-settings-flash-attn": makeEl("load-settings-flash-attn", {{ attrs: {{ "aria-checked": "true" }} }}),
   "load-settings-kv-offload": makeEl("load-settings-kv-offload", {{ attrs: {{ "aria-checked": "true" }} }}),
   "load-settings-idle-ttl": makeEl("load-settings-idle-ttl", {{ value: "15" }}),
@@ -549,11 +572,13 @@ const sandbox = {{
   JSON,
   encodeURIComponent,
   parseInt,
+  parseFloat,
   availableModels: [],
   currentModel: "",
   document: {{
     activeElement: null,
     getElementById: (id) => elements[id] || null,
+    createElement: (tag) => makeEl(tag),
     addEventListener: (ev, fn) => {{
       if (!docListeners[ev]) docListeners[ev] = [];
       docListeners[ev].push(fn);
@@ -1528,6 +1553,197 @@ vm.runInContext(
             out["buttons"],
             [{"id": "btn-popover-retry-load", "text": "Retry Load"}],
         )
+
+    def test_speculative_decoding_drawer_markup_present(self) -> None:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+        for marker in (
+            'id="load-settings-fit-fill-draft"',
+            'id="load-settings-speculative-section"',
+            'id="load-settings-draft-model"',
+            'id="load-settings-draft-status"',
+            'id="load-settings-draft-advanced"',
+            'id="load-settings-draft-max-tokens"',
+            'id="load-settings-draft-p-min"',
+            "None (Off)",
+        ):
+            self.assertIn(marker, html)
+
+
+class TestSpeculativeDecodingDrawerBehavior(TestModelLoadSettingsDrawerDynamicBehavior):
+    """Verify draft model picker, combined VRAM bar, debounced preview, save, and reset."""
+
+    def test_draft_selection_updates_combined_vram_bar_and_persists_or_resets(
+        self,
+    ) -> None:
+        out = self._run_node_scenario(
+            """
+            const initialResp = {
+              success: true,
+              has_custom_override: false,
+              compatible_draft_models: [
+                {
+                  name: "Qwen2.5-0.5B-Instruct-Q8_0.gguf",
+                  size_gb: 0.64,
+                  compatibility_label: "Shared Qwen2 vocabulary",
+                },
+              ],
+              effective: {
+                native_ctx: 32768,
+                total_layers: 48,
+                ctx_size: 8192,
+                n_gpu_layers: 48,
+                kv_cache_k: "q8_0",
+                kv_cache_v: "q8_0",
+                flash_attention: true,
+                offload_kv_cache_to_gpu: true,
+                idle_ttl_minutes: 15,
+                auto_evict: true,
+                draft_model: null,
+                draft_max_tokens: 16,
+                draft_p_min: 0.25,
+              },
+              fit: {
+                fit_mode: "GPU_FULL",
+                vram_total_mb: 16384,
+                vram_used_est_gb: 11.4,
+                main_vram_est_gb: 11.4,
+                draft_model: null,
+                draft_vram_est_gb: 0.0,
+                ram_weights_gb: 0.0,
+                effective_ram_mb: 32768,
+                kv_cache_gb: 1.42,
+                kv_dtype: "q8_0",
+                kv_on_gpu: true,
+                vram_spillover_risk: false,
+              },
+            };
+
+            const combinedFit = {
+              fit_mode: "GPU_FULL",
+              vram_total_mb: 16384,
+              vram_used_est_gb: 12.2,
+              main_vram_est_gb: 11.4,
+              draft_model: "Qwen2.5-0.5B-Instruct-Q8_0.gguf",
+              draft_vram_est_gb: 0.8,
+              ram_weights_gb: 0.0,
+              effective_ram_mb: 32768,
+              kv_cache_gb: 1.42,
+              kv_dtype: "q8_0",
+              kv_on_gpu: true,
+              vram_spillover_risk: false,
+            };
+
+            __setFetchMock(async (url, opts) => {
+              if (opts && opts.method === "POST") {
+                const body = JSON.parse(opts.body);
+                if (body.reset) {
+                  return { ok: true, data: initialResp };
+                }
+                return {
+                  ok: true,
+                  data: {
+                    ...initialResp,
+                    has_custom_override: true,
+                    reloading: true,
+                    effective: {
+                      ...initialResp.effective,
+                      draft_model: body.config.draft_model,
+                      draft_max_tokens: body.config.draft_max_tokens || 16,
+                      draft_p_min: body.config.draft_p_min != null ? body.config.draft_p_min : 0.25,
+                    },
+                    fit: combinedFit,
+                  },
+                };
+              }
+              if (url.includes("draft_model=Qwen2.5-0.5B-Instruct-Q8_0.gguf")) {
+                return {
+                  ok: true,
+                  data: { ...initialResp, fit: combinedFit },
+                };
+              }
+              return { ok: true, data: initialResp };
+            });
+
+            await openModelLoadSettingsDrawer("Qwen2.5-14B-Instruct-Q4_K_M.gguf");
+            const initialOpts = __elements["load-settings-draft-model"].children.map((o) => ({
+              value: o.value,
+              text: o.textContent,
+            }));
+            const initialStatusHidden = __elements["load-settings-draft-status"].classList.contains("hidden");
+
+            // Select draft model and adjust tuning
+            __elements["load-settings-draft-model"].value = "Qwen2.5-0.5B-Instruct-Q8_0.gguf";
+            __elements["load-settings-draft-model"].dispatchEvent("change");
+            __elements["load-settings-draft-max-tokens"].value = "20";
+            __elements["load-settings-draft-p-min"].value = "0.2";
+            await new Promise((r) => setTimeout(r, 170));
+
+            const afterSelect = {
+              statusHidden: __elements["load-settings-draft-status"].classList.contains("hidden"),
+              statusText: __elements["load-settings-draft-status-text"].textContent,
+              advHidden: __elements["load-settings-draft-advanced"].classList.contains("hidden"),
+              mainWidth: __elements["load-settings-fit-fill"].style.width,
+              draftWidth: __elements["load-settings-fit-fill-draft"].style.width,
+              vramText: __elements["load-settings-fit-vram-text"].textContent,
+              subtext: __elements["load-settings-fit-subtext"].textContent,
+            };
+
+            // Save & Load
+            __elements["btn-load-settings-save-load"].dispatchEvent("click");
+            await new Promise((r) => setTimeout(r, 30));
+
+            // Reset to Auto
+            __elements["btn-load-settings-reset"].dispatchEvent("click");
+            await new Promise((r) => setTimeout(r, 30));
+
+            return {
+              initialOpts,
+              initialStatusHidden,
+              afterSelect,
+              afterResetDraft: __elements["load-settings-draft-model"].value,
+              afterResetDraftWidth: __elements["load-settings-fit-fill-draft"].style.width,
+              fetchCalls: __fetchCalls,
+            };
+            """
+        )
+
+        self.assertEqual(len(out["initialOpts"]), 2)
+        self.assertEqual(out["initialOpts"][0]["text"], "None (Off)")
+        self.assertIn("Qwen2.5-0.5B-Instruct-Q8_0.gguf", out["initialOpts"][1]["text"])
+        self.assertTrue(out["initialStatusHidden"])
+
+        self.assertFalse(out["afterSelect"]["statusHidden"])
+        self.assertIn("Shared Qwen2 vocabulary", out["afterSelect"]["statusText"])
+        self.assertFalse(out["afterSelect"]["advHidden"])
+        self.assertEqual(out["afterSelect"]["mainWidth"], "71%")
+        self.assertEqual(out["afterSelect"]["draftWidth"], "5%")
+        self.assertEqual(out["afterSelect"]["vramText"], "12.2 / 16.0 GB VRAM")
+        self.assertIn("Main: 11.4 GB", out["afterSelect"]["subtext"])
+        self.assertIn("Draft: 0.8 GB", out["afterSelect"]["subtext"])
+
+        preview_urls = [
+            c["url"]
+            for c in out["fetchCalls"]
+            if c["opts"] is None and "draft_model=" in c["url"]
+        ]
+        self.assertTrue(preview_urls, out["fetchCalls"])
+        self.assertIn("draft_max_tokens=20", preview_urls[0])
+        self.assertIn("draft_p_min=0.2", preview_urls[0])
+
+        post_calls = [
+            json.loads(c["opts"]["body"])
+            for c in out["fetchCalls"]
+            if c["opts"] and c["opts"].get("method") == "POST"
+        ]
+        self.assertEqual(len(post_calls), 2)
+        self.assertEqual(
+            post_calls[0]["config"]["draft_model"], "Qwen2.5-0.5B-Instruct-Q8_0.gguf"
+        )
+        self.assertEqual(post_calls[0]["config"]["draft_max_tokens"], 20)
+        self.assertEqual(post_calls[0]["config"]["draft_p_min"], 0.2)
+        self.assertTrue(post_calls[1]["reset"])
+        self.assertEqual(out["afterResetDraft"], "")
+        self.assertEqual(out["afterResetDraftWidth"], "0%")
 
 
 if __name__ == "__main__":

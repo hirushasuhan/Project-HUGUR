@@ -94,7 +94,7 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
       Array.from(mainSrc.matchAll(/import\s+["']\.\/([^"']+\.js)["'];/g), (m) => m[1])
     );
     assert.ok(Array.isArray(mainMod.LAZY_UI_MODULES));
-    assert.equal(mainMod.LAZY_UI_MODULES.length, 15);
+    assert.equal(mainMod.LAZY_UI_MODULES.length, 17);
     for (const lazyMod of mainMod.LAZY_UI_MODULES) {
       assert.equal(
         staticImports.has(lazyMod),
@@ -102,7 +102,7 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
         `Non-initial module ${lazyMod} must not be statically imported in main.js`
       );
     }
-    assert.ok(staticImports.size <= 18);
+    assert.ok(staticImports.size <= 19);
   });
 
   it("exports full module manifest and lazily registers all domain modules via feature_loader.js", async () => {

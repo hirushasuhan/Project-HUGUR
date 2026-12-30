@@ -229,10 +229,12 @@ export const LAZY_FEATURE_MODULES = Object.freeze([
   "settings/preflight_runtime.js",
   "settings/local_server.js",
   "chat/import_modal.js",
+  "chat/python_runner.js",
   "models/load_settings_drawer.js",
   "diagnostics/health_logs.js",
   "rag/documents_drawer.js",
   "cowork/cowork_controller.js",
+  "settings/web_search.js",
 ]);
 
 export const FEATURE_REGISTRY = Object.freeze({
@@ -264,6 +266,7 @@ export const FEATURE_REGISTRY = Object.freeze({
       _callGlobalIfFn("setupChatOptionsPopover");
       _callGlobalIfFn("setupHardwareReadinessControls");
       _callGlobalIfFn("setupCloudKeys");
+      ensureFeature("web_search").catch(() => {});
     },
   },
   trust_drawer: {
@@ -374,6 +377,18 @@ export const FEATURE_REGISTRY = Object.freeze({
     ],
     init: () => {},
   },
+  python_runner: {
+    module: "chat/python_runner.js",
+    styles: [],
+    init: () => {},
+  },
+  web_search: {
+    module: "settings/web_search.js",
+    styles: [],
+    init: () => {
+      _callGlobalIfFn("setupWebSearchSettings");
+    },
+  },
 });
 
 export const TAB_FEATURE_MAP = Object.freeze({
@@ -431,7 +446,7 @@ export const TAB_FEATURE_MAP = Object.freeze({
     ],
   },
   settings: {
-    features: ["preflight_runtime", "workspace_providers", "updater_controller", "health_logs", "trust_drawer"],
+    features: ["preflight_runtime", "web_search", "workspace_providers", "updater_controller", "health_logs", "trust_drawer"],
     styles: [
       "styles/views/providers.css?v=20261212",
       "styles/views/diagnostics_shell.css?v=20261212",
@@ -701,6 +716,8 @@ const _LAZY_ASYNC_STUBS = [
   ["browseAndActivateProjectFolder", "workspace_providers"],
   ["openNativeFolderDialog", "workspace_providers"],
   ["openNativeFileDialog", "workspace_providers"],
+  ["loadWebSearchConfig", "web_search"],
+  ["setupWebSearchSettings", "web_search"],
 ];
 
 let _lazyTriggersWired = false;

@@ -6,6 +6,7 @@
 
 import "./core/feature_loader.js";
 import "./state/store.js";
+import "./state/workspace_context_store.js";
 import "./client/bridge.js";
 import "./client/lifecycle.js";
 import "./chat/followups.js";
@@ -26,6 +27,7 @@ import "./ui/command_palette.js";
 export const CORE_UI_MODULES = Object.freeze([
   "core/feature_loader.js",
   "state/store.js",
+  "state/workspace_context_store.js",
   "client/bridge.js",
   "client/lifecycle.js",
   "chat/followups.js",
@@ -48,11 +50,13 @@ export const LAZY_UI_MODULES = Object.freeze([
   "rag/documents_drawer.js",
   "presets/presets_controller.js",
   "chat/import_modal.js",
+  "chat/python_runner.js",
   "security/trust_drawer.js",
   "office/virtual_office.js",
   "models/hardware_fit.js",
   "projects/workspace_providers.js",
   "settings/preflight_runtime.js",
+  "settings/web_search.js",
   "diagnostics/health_logs.js",
   "settings/updater_controller.js",
   "cowork/cowork_controller.js",

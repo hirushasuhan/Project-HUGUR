@@ -161,6 +161,8 @@ class TestValueCodecNegativeControls(unittest.TestCase):
 
     def test_equality_hijack_rejection(self):
         class HijackObject:
+            __hash__ = None
+
             def __eq__(self, other):
                 return True
 

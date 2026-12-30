@@ -651,6 +651,19 @@
                           <input type="checkbox" id="toggle-internet" />
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </label>
+                        <div class="chat-opt-provider-row" id="chat-opt-search-provider-row">
+                          <span class="chat-opt-provider-meta">
+                            <span class="chat-opt-provider-caption">Engine:</span>
+                            <span class="chat-opt-provider-name" id="chat-opt-search-provider-name">DuckDuckGo Lite</span>
+                          </span>
+                          <button
+                            type="button"
+                            id="btn-chat-opt-configure-search"
+                            class="chat-opt-provider-link"
+                            aria-label="Configure Web Search provider in Settings"
+                            title="Open Web Search settings"
+                          >Configure</button>
+                        </div>
                         <label class="chat-opt-row" title="Toggle automatic fact-checking against web sources">
                           <span class="chat-opt-label">Fact-Check</span>
                           <input type="checkbox" id="toggle-factcheck" />
@@ -1493,8 +1506,9 @@
             </div>
             <div class="documents-drawer-body">
               <button type="button" class="btn btn-primary btn-sm btn-new-rag-collection" id="btn-new-rag-collection">+ New Collection</button>
-              <form id="rag-new-collection-form" class="rag-new-collection-form hidden">
-                <input type="text" id="rag-new-collection-name" class="form-input form-input-sm" placeholder="Collection name (e.g. API Specs)" maxlength="80" autocomplete="off" aria-label="New collection name" />
+              <form id="rag-new-collection-form" class="rag-new-collection-form hidden" novalidate>
+                <input type="text" id="rag-new-collection-name" class="form-input form-input-sm" placeholder="Collection name (e.g. API Specs)" maxlength="80" autocomplete="off" aria-label="New collection name" aria-describedby="rag-new-collection-error" aria-invalid="false" />
+                <div id="rag-new-collection-error" class="rag-form-error hidden" role="alert"></div>
                 <div class="rag-new-collection-actions">
                   <button type="submit" id="btn-submit-rag-collection" class="btn btn-primary btn-xs">Create</button>
                   <button type="button" id="btn-cancel-rag-collection" class="btn btn-xs">Cancel</button>
@@ -1507,13 +1521,21 @@
               <div class="rag-collections-section">
                 <span class="rag-section-label">SAVED COLLECTIONS</span>
                 <div class="rag-collections-list" id="rag-collections-list" tabindex="0" role="region" aria-label="Saved document collections">
-                  <div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>
+                  <div class="rag-collections-empty">No saved collections yet. Create a collection above to index files locally.</div>
                 </div>
               </div>
-              <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-labelledby="rag-dropzone-text rag-dropzone-target" aria-describedby="rag-dropzone-target">
+              <div class="rag-dropzone-target-row" id="rag-dropzone-target-row">
+                <label class="rag-dropzone-target-label" for="rag-dropzone-target-select">Upload target</label>
+                <div class="rag-dropzone-select-wrap">
+                  <select id="rag-dropzone-target-select" class="rag-dropzone-target-select" disabled>
+                    <option value="">Create a collection first</option>
+                  </select>
+                </div>
+              </div>
+              <div class="rag-dropzone is-muted" id="rag-dropzone" role="button" tabindex="0" aria-labelledby="rag-dropzone-text rag-dropzone-target" aria-describedby="rag-dropzone-target">
                 <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <p class="rag-dropzone-text" id="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
-                <span class="rag-dropzone-target" id="rag-dropzone-target">Select a collection above to index files</span>
+                <span class="rag-dropzone-target" id="rag-dropzone-target">Create a collection above to index files</span>
                 <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
               </div>
             </div>
@@ -3487,6 +3509,105 @@
               </div>
 
               <div class="settings-tab-panel hidden" id="settings-panel-integrations" role="tabpanel" aria-labelledby="settings-tab-integrations" data-settings-panel="integrations">
+          <!-- Web Search Provider Settings Card -->
+          <div class="glass-card mb-4 web-search-card" id="settings-web-search-card" data-settings-card="web-search" data-settings-category="integrations">
+            <div class="flex-between mb-2 web-search-header">
+              <h3 class="card-title flex-center-gap mb-0">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18"></path>
+                </svg>
+                <span>Web Search</span>
+              </h3>
+              <span class="mcp-policy-pill web-search-status-pill" id="web-search-status-pill" role="status" aria-live="polite">DuckDuckGo Lite · Default</span>
+            </div>
+            <p class="text-muted text-sm mb-3">
+              Configure the search engine used for live web grounding and citations. API keys are encrypted locally.
+            </p>
+
+            <div class="web-search-grid mb-3">
+              <div class="form-group mb-0">
+                <label class="form-label" for="setting-web-search-provider">Search Provider</label>
+                <select id="setting-web-search-provider" class="input-select">
+                  <option value="duckduckgo">DuckDuckGo Lite (Built-in)</option>
+                  <option value="searxng">SearXNG (Self-Hosted)</option>
+                  <option value="brave">Brave Search</option>
+                  <option value="tavily">Tavily</option>
+                  <option value="exa">Exa</option>
+                  <option value="kagi">Kagi</option>
+                  <option value="custom_http">Custom HTTP</option>
+                </select>
+                <span class="field-hint web-search-hint">Supports DuckDuckGo Lite, SearXNG, Brave, Tavily, Exa, Kagi, Custom HTTP</span>
+              </div>
+              <div class="form-group mb-0">
+                <label class="form-label" for="setting-web-search-result-count">Result Count</label>
+                <select id="setting-web-search-result-count" class="input-select">
+                  <option value="3">3 results</option>
+                  <option value="5" selected>5 results</option>
+                  <option value="6">6 results</option>
+                  <option value="8">8 results</option>
+                  <option value="10">10 results</option>
+                  <option value="15">15 results</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group mb-3 hidden" id="web-search-endpoint-row">
+              <label class="form-label" for="setting-web-search-endpoint" id="web-search-endpoint-label">SearXNG Endpoint URL</label>
+              <input
+                type="url"
+                id="setting-web-search-endpoint"
+                class="input-text web-search-mono-input"
+                placeholder="http://127.0.0.1:8080/search"
+                autocomplete="off"
+              />
+              <label class="checkbox-container web-search-checkbox-row" for="setting-web-search-allow-private">
+                <input type="checkbox" id="setting-web-search-allow-private" />
+                <span>Allow local or private network endpoint</span>
+              </label>
+            </div>
+
+            <div class="form-group mb-3 hidden" id="web-search-api-key-row">
+              <label class="form-label" for="setting-web-search-api-key" id="web-search-api-key-label">API Key</label>
+              <div class="input-group">
+                <input
+                  type="password"
+                  id="setting-web-search-api-key"
+                  class="input-text web-search-mono-input"
+                  placeholder="Enter API key (stored encrypted locally)"
+                  autocomplete="off"
+                />
+                <button type="button" id="btn-clear-web-search-key" class="btn btn-secondary btn-sm hidden">Clear Key</button>
+              </div>
+              <span class="field-hint web-search-hint" id="web-search-api-key-hint">Encrypted at rest in owner-only search_credentials.json. Never written to config.json.</span>
+            </div>
+
+            <div class="form-group mb-3">
+              <label class="form-label" for="setting-web-search-domains">Domain Filter List</label>
+              <input
+                type="text"
+                id="setting-web-search-domains"
+                class="input-text web-search-mono-input"
+                placeholder="docs.python.org, github.com, -pinterest.com"
+                autocomplete="off"
+              />
+              <span class="field-hint web-search-hint">Comma-separated domains to include or prefix with minus to exclude.</span>
+            </div>
+
+            <div class="web-search-feedback hidden" id="web-search-feedback" role="status" aria-live="polite"></div>
+
+            <div class="web-search-footer">
+              <label class="checkbox-container web-search-checkbox-row" for="setting-web-search-fallback">
+                <input type="checkbox" id="setting-web-search-fallback" checked />
+                <span>Fallback to DuckDuckGo Lite on error</span>
+              </label>
+              <div class="web-search-actions">
+                <button type="button" id="btn-test-web-search" class="btn btn-secondary btn-sm">Test Connection</button>
+                <button type="button" id="btn-save-web-search" class="btn btn-primary btn-sm">Save Search Settings</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Integrations Settings Card (GitHub PAT) -->
           <div class="glass-card mb-4" id="settings-integrations-card" data-settings-card="integrations" data-settings-category="integrations">
             <div class="flex-between mb-2">
@@ -3908,7 +4029,7 @@
             <div class="dev-header-row">
               <div class="dev-header-title">
                 <h1>Developer &middot; Local OpenAI Server</h1>
-                <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI and Anthropic-compatible loopback API.</p>
+                <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI, Responses, and Anthropic-compatible loopback API.</p>
               </div>
               <div class="dev-header-controls">
                 <button type="button" id="dev-server-toggle-btn" class="dev-server-toggle-btn" aria-pressed="false" title="Start or stop the local OpenAI-compatible server">
@@ -4014,6 +4135,7 @@
                       <button type="button" id="dev-tab-continue" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Continue</button>
                       <button type="button" id="dev-tab-curl" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">cURL</button>
                       <button type="button" id="dev-tab-claude-code" class="dev-seg-btn" data-dev-snippet="claude-code" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Claude Code</button>
+                      <button type="button" id="dev-tab-codex" class="dev-seg-btn" data-dev-snippet="codex" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Codex CLI</button>
                     </div>
                   </div>
                   <pre class="dev-code-block" id="dev-quick-connect-code" role="tabpanel" aria-labelledby="dev-tab-cursor" tabindex="0"></pre>
@@ -4103,6 +4225,11 @@
               Finish: <strong id="dev-inspector-finish-reason">--</strong>
             </div>
 
+            <div id="dev-inspector-chain-meta" class="dev-inspector-chain-meta hidden">
+              <span class="dev-inspector-chain-label">previous_response_id:</span>
+              <strong id="dev-inspector-prev-id" class="dev-inspector-chain-val">--</strong>
+            </div>
+
             <div id="dev-inspector-notice" class="dev-inspector-notice hidden" role="status"></div>
 
             <div class="dev-inspector-tabs" role="tablist" aria-label="Request inspector sections">
@@ -4164,7 +4291,7 @@
             </button>
             <button type="button" id="cowork-tab-memory" class="cowork-subnav-btn" role="tab" aria-selected="false" aria-controls="cowork-subview-memory" tabindex="-1" data-subview="memory">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
-              <span>Memory &amp; Tone Profile</span>
+              <span>Memory &amp; Folders</span>
             </button>
           </div>
 
@@ -4239,6 +4366,7 @@
                         </button>
                       </div>
                       <div class="form-hint text-xs text-muted mt-1" id="cowork-run-folder-hint">Defaults to the active project directory in the top bar.</div>
+                      <div class="cowork-folder-error-alert hidden" id="cowork-run-folder-error" role="alert"></div>
                     </div>
 
                     <div class="form-group mb-2">
@@ -4485,37 +4613,15 @@
                 </div>
               </div>
 
-              <!-- Pane 3: PARA Organizational Memory -->
+              <!-- Pane 3: Team Memory Summary (links to Cowork Context Hub) -->
               <div id="office-ctrl-pane-para" class="office-ctrl-pane hidden" role="tabpanel" aria-labelledby="office-ctrl-tab-para">
-                <div class="office-inline-form mb-2">
-                  <div class="form-group mb-0" style="max-width: 120px;">
-                    <label for="para-new-cat" class="form-label">Category</label>
-                    <select id="para-new-cat" class="select-field" style="max-width: 120px;">
-                      <option value="projects">Projects</option>
-                      <option value="areas">Areas</option>
-                      <option value="resources">Resources</option>
-                      <option value="daily">Daily Note</option>
-                    </select>
-                  </div>
-                  <div class="form-group mb-0" style="max-width: 160px;">
-                    <label for="para-new-name" class="form-label">Topic</label>
-                    <input type="text" id="para-new-name" class="input-text" style="max-width: 160px;" placeholder="Topic (e.g. architecture)" />
-                  </div>
-                  <div class="form-group mb-0" style="flex: 1; min-width: 160px;">
-                    <label for="para-new-content" class="form-label">Memory Entry</label>
-                    <input type="text" id="para-new-content" class="input-text" placeholder="Save enduring team convention or architecture decision..." />
-                  </div>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-para">+ Save Memory</button>
+                <div class="office-para-summary-bar mb-2">
+                  <span class="text-xs text-muted" id="office-para-summary-note">Read-only preview of shared Team Memory entries.</span>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-open-team-memory-hub">Manage in Team Memory</button>
                 </div>
                 <div id="office-para-list" class="office-list-stack">
                   <div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>
                 </div>
-                <details class="tech-details-disclosure mt-2">
-                  <summary>Technical details (Local storage path)</summary>
-                  <div class="tech-details-body">
-                    <div><strong>Storage path:</strong> Durable team notes are stored under <code>~/.pai/virtual_office</code>.</div>
-                  </div>
-                </details>
               </div>
             </div>
           </div>
@@ -4593,45 +4699,82 @@
             </div>
           </div>
 
-          <!-- SUBVIEW 4: Memory & Tone Profile -->
+          <!-- SUBVIEW 4: Cowork Context Hub (Memory & Folders) -->
           <div id="cowork-subview-memory" class="cowork-subview hidden" role="tabpanel" aria-labelledby="cowork-tab-memory">
-            <div class="cowork-grid mb-4">
-              <!-- Persistent Auto-Memory -->
-              <div class="glass-card">
-                <div class="card-header flex-between mb-3">
-                  <h3 class="card-title flex-center-gap">
-                    <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
-                    <span>Persistent Auto-Memory</span>
-                  </h3>
-                  <div class="flex-center-gap">
-                    <span class="badge badge-subtle" id="cowork-memory-count">0 entries</span>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-manage-memories" title="Open Memory Manager to add, edit, search, or clear entries">Manage Memories</button>
+            <div class="cowork-context-hub-grid mb-4" id="cowork-context-hub">
+              <!-- Left Column: Unified Persistent Memory Explorer (Personal + Team PARA) -->
+              <section class="glass-card cowork-hub-memory-card" aria-label="Persistent Memory">
+                <div class="cowork-hub-card-header">
+                  <div class="cowork-hub-title-group">
+                    <h3 class="card-title mb-0">Persistent Memory</h3>
+                    <span class="badge badge-subtle font-mono" id="cowork-memory-count">0 entries</span>
+                  </div>
+                  <div class="cowork-hub-header-actions">
+                    <div class="cowork-hub-toggle-wrap">
+                      <span class="cowork-hub-toggle-label" id="cowork-memory-toggle-label">Memory Active</span>
+                      <button type="button" id="btn-cowork-memory-toggle" class="memory-switch-btn" role="switch" aria-checked="true" aria-label="Toggle persistent memory" aria-labelledby="cowork-memory-toggle-label">
+                        <span class="memory-switch-thumb" aria-hidden="true"></span>
+                      </button>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-xs" id="btn-cowork-add-memory">+ Add Memory</button>
                   </div>
                 </div>
-                <p class="text-xs text-muted mb-3">Categorized persistent knowledge (User profile, feedback, project conventions).</p>
-                <div id="cowork-memory-list" class="cowork-items-list">
+
+                <div id="cowork-memory-paused-banner" class="memory-manager-paused-banner cowork-hub-paused-banner hidden" role="status" aria-live="polite">
+                  Memory is currently paused. Saved entries remain intact on disk, and automatic Personal and Team Memory reads and writes are paused.
+                </div>
+
+                <div class="cowork-hub-controls">
+                  <div class="cowork-hub-controls-row">
+                    <div class="memory-scope-segmented" id="cowork-memory-scope-tabs" role="tablist" aria-label="Memory scope">
+                      <button type="button" class="memory-scope-btn is-active" data-memory-scope="personal" role="tab" aria-selected="true">Personal</button>
+                      <button type="button" class="memory-scope-btn" data-memory-scope="team" role="tab" aria-selected="false">Team (PARA)</button>
+                    </div>
+                    <div class="memory-manager-search-wrap cowork-hub-search-wrap">
+                      <svg class="memory-manager-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                      </svg>
+                      <input type="text" id="cowork-memory-search" class="memory-manager-search-input" placeholder="Search memories..." aria-label="Search cowork memories" autocomplete="off" spellcheck="false" />
+                    </div>
+                  </div>
+                  <div class="memory-manager-category-filters" id="cowork-memory-category-filters" role="group" aria-label="Filter cowork memories by category">
+                    <button type="button" class="memory-cat-filter-btn is-active" data-memory-cat="" aria-pressed="true">All</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="user" aria-pressed="false">User</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="feedback" aria-pressed="false">Feedback</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="project" aria-pressed="false">Project</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="reference" aria-pressed="false">Reference</button>
+                  </div>
+                </div>
+
+                <div id="cowork-memory-list" class="cowork-hub-memory-list" role="list" aria-label="Persistent memory entries">
                   <div class="text-xs text-muted">No memory entries yet.</div>
                 </div>
-              </div>
+              </section>
 
-              <!-- Author Writing Style & Tone Calibration Profile -->
-              <div class="glass-card">
-                <div class="card-header flex-between mb-3">
-                  <h3 class="card-title flex-center-gap">
-                    <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"></path><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path><path d="M2 2l7.586 7.586"></path><circle cx="11" cy="11" r="2"></circle></svg>
-                    <span>Author Writing Style & Tone</span>
-                  </h3>
-                  <div class="flex-center-gap">
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-voice-setup" title="Calibrate your authentic writing tone and phrasing style">
-                      <span>Calibrate Style</span>
-                    </button>
+              <!-- Right Rail: Connected Workspace Folders & Compact Author Writing Style Summary -->
+              <section class="glass-card cowork-hub-folders-card" aria-label="Connected Workspace Folders">
+                <div class="cowork-hub-folders-top">
+                  <div class="cowork-hub-card-header cowork-hub-folders-header">
+                    <h3 class="card-title mb-0">Connected Workspace Folders</h3>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-hub-mount-folder" title="Mount local folder">+ Mount Folder</button>
+                  </div>
+                  <div id="cowork-folders-error-banner" class="cowork-folder-error-alert hidden" role="alert"></div>
+                  <div id="cowork-hub-folders-list" class="cowork-hub-folders-list">
+                    <div class="text-xs text-muted">No folders mounted. Click '+ Mount Folder' to connect your workspace.</div>
                   </div>
                 </div>
-                <p class="text-xs text-muted mb-3">Calibrates AI syntax, sentence cadence, and vocabulary to match your authentic writing style across sprints and reports.</p>
-                <div id="cowork-voice-summary" class="cowork-items-list">
-                  <div class="text-xs text-muted">No writing style calibrated yet. Click 'Calibrate Style' to train your authentic persona.</div>
+
+                <div class="cowork-hub-style-footer">
+                  <div class="cowork-hub-style-copy">
+                    <div class="cowork-hub-style-title">Author Writing Style</div>
+                    <div id="cowork-voice-summary" class="cowork-hub-voice-summary">
+                      <div class="text-xs text-muted">No writing style calibrated yet. Click 'Calibrate Style' to train your authentic persona.</div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-voice-setup" title="Calibrate your authentic writing tone and phrasing style">Calibrate Style</button>
                 </div>
-              </div>
+              </section>
             </div>
           </div>
         </section>
@@ -4786,6 +4929,7 @@
             </div>
             <div class="model-load-fit-track" role="progressbar" id="load-settings-fit-progress" aria-label="Estimated VRAM utilization" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
               <div id="load-settings-fit-fill" class="model-load-fit-fill fit-ok" style="width: 0%;"></div>
+              <div id="load-settings-fit-fill-draft" class="model-load-fit-fill-draft fit-ok" style="width: 0%;"></div>
             </div>
             <div id="load-settings-fit-subtext" class="model-load-fit-subtext font-mono-target">KV Cache: -- · RAM: --</div>
             <div id="load-settings-preview-error-row" class="model-load-preview-error-row hidden">
@@ -4839,6 +4983,37 @@
                 </select>
               </div>
             </div>
+          </div>
+
+          <!-- Speculative Decoding -->
+          <div class="model-load-section-divider model-load-speculative-section" id="load-settings-speculative-section">
+            <div class="model-load-field-copy">
+              <div class="model-load-label">Speculative Decoding</div>
+              <span class="model-load-hint">Accelerate generation with a vocabulary-compatible draft model</span>
+            </div>
+            <div class="model-load-sub-field">
+              <label for="load-settings-draft-model" class="model-load-sub-label">Draft Model</label>
+              <select id="load-settings-draft-model" class="model-load-select font-mono-target">
+                <option value="">None (Off)</option>
+              </select>
+              <div id="load-settings-draft-status" class="model-load-draft-status font-mono-target hidden">
+                <span class="model-load-draft-dot" aria-hidden="true"></span>
+                <span id="load-settings-draft-status-text">Tokenizer verified</span>
+              </div>
+            </div>
+            <details id="load-settings-draft-advanced" class="model-load-draft-advanced hidden">
+              <summary class="model-load-draft-advanced-summary font-mono-target">Advanced draft tuning</summary>
+              <div class="model-load-kv-grid model-load-draft-advanced-grid">
+                <div class="model-load-sub-field">
+                  <label for="load-settings-draft-max-tokens" class="model-load-sub-label">Max draft tokens</label>
+                  <input type="number" id="load-settings-draft-max-tokens" class="model-load-number model-load-draft-input font-mono-target" min="1" max="64" step="1" value="16" />
+                </div>
+                <div class="model-load-sub-field">
+                  <label for="load-settings-draft-p-min" class="model-load-sub-label">Min probability</label>
+                  <input type="number" id="load-settings-draft-p-min" class="model-load-number model-load-draft-input font-mono-target" min="0" max="1" step="0.05" value="0.25" />
+                </div>
+              </div>
+            </details>
           </div>
 
           <!-- Toggle Switches: Flash Attention & Offload KV Cache -->
@@ -6000,6 +6175,10 @@
       </div>
 
       <div class="memory-manager-toolbar">
+        <div class="memory-scope-segmented" id="memory-manager-scope-tabs" role="tablist" aria-label="Memory Manager scope">
+          <button type="button" class="memory-scope-btn is-active" data-memory-scope="personal" role="tab" aria-selected="true">Personal</button>
+          <button type="button" class="memory-scope-btn" data-memory-scope="team" role="tab" aria-selected="false">Team (PARA)</button>
+        </div>
         <div class="memory-manager-search-wrap">
           <svg class="memory-manager-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle>
