@@ -658,7 +658,8 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
         self.page.wait_for_function(
             """() => {
               const card = document.querySelector(".rag-collection-card[data-col-id='col-api-specs']");
-              return card && card.textContent.includes('openapi.yaml');
+              return card && [...card.querySelectorAll('.rag-file-item:not(.is-indexing) .rag-file-name')]
+                .some(el => el.textContent === 'openapi.yaml');
             }""",
             timeout=5000,
         )
@@ -731,7 +732,8 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
         self.page.wait_for_function(
             """() => {
               const card = document.querySelector(".rag-collection-card[data-col-id='col-product-notes']");
-              return card && card.textContent.includes('release-notes.md');
+              return card && [...card.querySelectorAll('.rag-file-item:not(.is-indexing) .rag-file-name')]
+                .some(el => el.textContent === 'release-notes.md');
             }""",
             timeout=5000,
         )
@@ -757,7 +759,8 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
         self.page.wait_for_function(
             """() => {
               const card = document.querySelector(".rag-collection-card[data-col-id='col-product-notes']");
-              return card && card.textContent.includes('picked-spec.txt');
+              return card && [...card.querySelectorAll('.rag-file-item:not(.is-indexing) .rag-file-name')]
+                .some(el => el.textContent === 'picked-spec.txt');
             }""",
             timeout=5000,
         )
