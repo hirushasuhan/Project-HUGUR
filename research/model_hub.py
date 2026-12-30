@@ -40,6 +40,7 @@ from typing import Any
 
 if __package__:
     from . import (
+        atomic_io,
         ingest,
         internet_service,
         local_sidecars,
@@ -47,6 +48,7 @@ if __package__:
         net_guard,
     )
 else:
+    import atomic_io  # type: ignore[no-redef]
     import ingest  # type: ignore[no-redef]
     import internet_service  # type: ignore[no-redef]
     import local_sidecars  # type: ignore[no-redef]
@@ -101,21 +103,13 @@ def get_download_queue_path() -> Path:
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 4:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-            time.sleep(0.02 * (attempt + 1))
+    atomic_io.atomic_write_json(
+        path,
+        payload,
+        indent=2,
+        ensure_ascii=True,
+        max_attempts=5,
+    )
 
 
 # ---------------------------------------------------------------------------

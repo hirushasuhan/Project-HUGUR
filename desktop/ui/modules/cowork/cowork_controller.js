@@ -213,9 +213,601 @@ export async function loadCoworkVoiceProfile() {
   }
 }
 
+const _boundCoworkTasksContainers = new WeakSet();
+
+function _fnv1aHex8(str) {
+  let hash = 0x811c9dc5;
+  const input = String(str || "");
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+export function sanitizeActiveRunsDomId(rawId) {
+  const raw = String(rawId ?? "").trim();
+  const safeBase = raw
+    .replace(/[^A-Za-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  const needsHash = !raw || safeBase !== raw;
+  if (!needsHash) return safeBase;
+  const prefix = safeBase || "run";
+  return `${prefix}-${_fnv1aHex8(raw)}`;
+}
+
+export function _escapeActiveRunsSelector(val) {
+  const str = String(val ?? "");
+  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+    return CSS.escape(str);
+  }
+  if (typeof _escapeCssIdent === "function") {
+    return _escapeCssIdent(str);
+  }
+  return str.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function _isElementInsideContainer(node, container) {
+  if (!node || !container) return false;
+  if (typeof container.contains === "function") {
+    return container.contains(node);
+  }
+  let cur = node;
+  while (cur) {
+    if (cur === container) return true;
+    cur = cur.parentNode || null;
+  }
+  return false;
+}
+
+function _findClosestBySelector(node, selector, stopAt) {
+  if (!node) return null;
+  if (typeof node.closest === "function") {
+    const found = node.closest(selector);
+    if (found && (!stopAt || _isElementInsideContainer(found, stopAt))) {
+      return found;
+    }
+    return null;
+  }
+  const className = selector.startsWith(".") ? selector.slice(1) : "";
+  let cur = node;
+  while (cur && cur !== stopAt) {
+    if (className && cur.classList && typeof cur.classList.contains === "function" && cur.classList.contains(className)) {
+      return cur;
+    }
+    cur = cur.parentNode || null;
+  }
+  return null;
+}
+
+function _isFocusableActiveRunsControl(el) {
+  if (!el || el.isConnected === false) return false;
+  if (el.disabled) return false;
+  if (el.classList && typeof el.classList.contains === "function" && el.classList.contains("hidden")) {
+    return false;
+  }
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") {
+    return false;
+  }
+  return true;
+}
+
+function _focusActiveRunsElementNoScroll(el) {
+  if (!el || typeof el.focus !== "function") return false;
+  try {
+    el.focus({ preventScroll: true });
+  } catch (_) {
+    el.focus();
+  }
+  return true;
+}
+
+export function captureActiveRunsFocusState(container, rowSelector = ".cowork-task-row", rowKeyAttr = "data-task-id") {
+  const containerScrollTop = container && typeof container.scrollTop === "number" ? container.scrollTop : null;
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  if (!container || !active || !_isElementInsideContainer(active, container)) {
+    return { wasInside: false, containerScrollTop };
+  }
+  const row = _findClosestBySelector(active, rowSelector, container);
+  const rows = typeof container.querySelectorAll === "function"
+    ? Array.from(container.querySelectorAll(rowSelector))
+    : [];
+  const rowIndex = row ? rows.indexOf(row) : -1;
+  const rowId = row && typeof row.getAttribute === "function" ? (row.getAttribute(rowKeyAttr) || "") : "";
+  let buttonIndexInRow = 0;
+  if (row && typeof row.querySelectorAll === "function") {
+    const rowButtons = Array.from(row.querySelectorAll("button"));
+    const idx = rowButtons.indexOf(active);
+    if (idx >= 0) buttonIndexInRow = idx;
+  }
+  return {
+    wasInside: true,
+    activeElement: active,
+    focusKey: typeof active.getAttribute === "function" ? (active.getAttribute("data-focus-key") || "") : "",
+    rowId,
+    rowIndex,
+    buttonIndexInRow,
+    containerScrollTop,
+  };
+}
+
+export function restoreActiveRunsFocusState(container, snapshot, rowSelector = ".cowork-task-row", rowKeyAttr = "data-task-id") {
+  if (!container || !snapshot) return false;
+  if (typeof snapshot.containerScrollTop === "number" && typeof container.scrollTop === "number") {
+    container.scrollTop = snapshot.containerScrollTop;
+  }
+  if (!snapshot.wasInside) return false;
+
+  const activeNow = typeof document !== "undefined" ? document.activeElement : null;
+  if (
+    snapshot.activeElement &&
+    activeNow === snapshot.activeElement &&
+    _isElementInsideContainer(snapshot.activeElement, container) &&
+    _isFocusableActiveRunsControl(snapshot.activeElement)
+  ) {
+    return true;
+  }
+
+  // 1. Exact data-focus-key match inside the updated container
+  if (snapshot.focusKey && typeof container.querySelector === "function") {
+    const escapedKey = _escapeActiveRunsSelector(snapshot.focusKey);
+    const exactMatch = container.querySelector(`[data-focus-key="${escapedKey}"]`);
+    if (_isFocusableActiveRunsControl(exactMatch)) {
+      if (activeNow !== exactMatch) {
+        _focusActiveRunsElementNoScroll(exactMatch);
+      }
+      return true;
+    }
+  }
+
+  // 2. Fallback: next focusable button in the same row
+  if (snapshot.rowId && typeof container.querySelector === "function") {
+    const escapedRowId = _escapeActiveRunsSelector(snapshot.rowId);
+    const sameRow = container.querySelector(`${rowSelector}[${rowKeyAttr}="${escapedRowId}"]`);
+    if (sameRow && typeof sameRow.querySelectorAll === "function") {
+      const sameRowButtons = Array.from(sameRow.querySelectorAll("button")).filter(_isFocusableActiveRunsControl);
+      if (sameRowButtons.length > 0) {
+        const targetIdx = Math.min(Math.max(0, snapshot.buttonIndexInRow || 0), sameRowButtons.length - 1);
+        return _focusActiveRunsElementNoScroll(sameRowButtons[targetIdx]);
+      }
+    }
+  }
+
+  // 3. Fallback: first focusable button in the adjacent row (next row, then previous row)
+  if (typeof container.querySelectorAll === "function") {
+    const rows = Array.from(container.querySelectorAll(rowSelector));
+    if (rows.length > 0) {
+      const baseIdx = snapshot.rowIndex >= 0 ? snapshot.rowIndex : 0;
+      const candidateIndices = [];
+      for (let offset = 0; offset < rows.length; offset += 1) {
+        const nextIdx = baseIdx + offset;
+        if (nextIdx >= 0 && nextIdx < rows.length) candidateIndices.push(nextIdx);
+        const prevIdx = baseIdx - offset - 1;
+        if (prevIdx >= 0 && prevIdx < rows.length) candidateIndices.push(prevIdx);
+      }
+      const seen = new Set();
+      for (const idx of candidateIndices) {
+        if (seen.has(idx)) continue;
+        seen.add(idx);
+        const rowBtns = Array.from(rows[idx].querySelectorAll("button")).filter(_isFocusableActiveRunsControl);
+        if (rowBtns.length > 0) {
+          return _focusActiveRunsElementNoScroll(rowBtns[0]);
+        }
+      }
+    }
+  }
+
+  // 4. Final fallback: #cowork-active-runs-title (with tabindex="-1")
+  const fallbackHeading = typeof document !== "undefined" ? document.getElementById("cowork-active-runs-title") : null;
+  if (fallbackHeading) {
+    if (typeof fallbackHeading.getAttribute === "function" && fallbackHeading.getAttribute("tabindex") !== "-1") {
+      fallbackHeading.setAttribute("tabindex", "-1");
+    }
+    return _focusActiveRunsElementNoScroll(fallbackHeading);
+  }
+  return false;
+}
+
+onDomReady(() => {
+  const heading = typeof document !== "undefined" ? document.getElementById("cowork-active-runs-title") : null;
+  if (heading && typeof heading.setAttribute === "function" && !heading.hasAttribute("tabindex")) {
+    heading.setAttribute("tabindex", "-1");
+  }
+});
+
+function _formatCoworkTaskAriaLabel(visibleLabel, taskTitle, taskId) {
+  const cleanTitle = String(taskTitle || "").trim() || `Task #${taskId}`;
+  return `${visibleLabel} ${cleanTitle} (#${taskId})`;
+}
+
+function _clearContainerChildren(container) {
+  while (container.firstChild) {
+    container.removeChild(container.firstChild);
+  }
+}
+
+function _syncElementOrder(parent, orderedNodes) {
+  for (let i = 0; i < orderedNodes.length; i += 1) {
+    const node = orderedNodes[i];
+    const currentAtIdx = parent.children[i] || null;
+    if (currentAtIdx !== node) {
+      parent.insertBefore(node, currentAtIdx);
+    }
+  }
+}
+
+function _bindCoworkTasksDelegatedEvents(tasksTable) {
+  if (!tasksTable || _boundCoworkTasksContainers.has(tasksTable)) return;
+  _boundCoworkTasksContainers.add(tasksTable);
+  tasksTable.addEventListener("click", async (e) => {
+    const target = e.target;
+    const btn = target && typeof target.closest === "function" ? target.closest("button") : target;
+    if (!btn || !_isElementInsideContainer(btn, tasksTable)) return;
+    const tid = btn.getAttribute("data-id");
+    if (!tid) return;
+
+    if (btn.classList.contains("btn-retry-task")) {
+      if (btn.disabled) return;
+      const taskObj = _coworkTasksById.get(String(tid));
+      const taskTitle = taskObj?.title || "";
+      btn.disabled = true;
+      btn.textContent = "Retrying...";
+      btn.setAttribute("aria-label", _formatCoworkTaskAriaLabel("Retrying", taskTitle, tid));
+      await triggerSoloTaskAutoRun(tid, taskTitle);
+      return;
+    }
+
+    if (btn.classList.contains("btn-package-cowork-skill")) {
+      const ws = btn.getAttribute("data-ws") || activeProjectPath || "";
+      openSkillDistillModal({ task_id: tid, project_path: ws, scope: ws ? "project" : "global", sourceBtn: btn });
+      return;
+    }
+
+    if (btn.classList.contains("btn-graph-task")) {
+      const gres = await fetchBridgeJson(`/api/cowork/tasks/graph?task_id=${encodeURIComponent(tid)}`);
+      if (!gres.ok || !gres.data) {
+        showToast(gres.message || "Could not load thought graph.", "error", "Graph Error");
+        return;
+      }
+      const gdata = gres.data;
+      if (gdata.success && gdata.mermaid) {
+        await showPaiAlert({
+          title: `Thought Graph (#${tid})`,
+          badge: "Reasoning Tree",
+          message: "Mermaid thought graph generated for this Cowork session.",
+          code: gdata.mermaid,
+          confirmText: "Close",
+        });
+      } else {
+        showToast(`No Thought Graph recorded yet for task #${tid}.`, "info", "Thought Graph");
+      }
+      return;
+    }
+
+    if (btn.classList.contains("btn-pause-task")) {
+      const result = await runBridgeAction("/api/cowork/tasks/pause", {
+        body: { task_id: tid },
+        button: btn,
+        busyLabel: "Pausing...",
+        errorTitle: "Pause Task Failed",
+        errorMessage: "Could not pause the task.",
+      });
+      if (result.ok) {
+        await loadCoworkTasks();
+      }
+      return;
+    }
+
+    if (btn.classList.contains("btn-resume-task")) {
+      const result = await runBridgeAction("/api/cowork/tasks/resume", {
+        body: { task_id: tid },
+        button: btn,
+        busyLabel: "Resuming...",
+        errorTitle: "Resume Task Failed",
+        errorMessage: "Could not resume the task.",
+      });
+      if (result.ok) {
+        await loadCoworkTasks();
+      }
+      return;
+    }
+
+    if (btn.classList.contains("btn-cancel-task")) {
+      const result = await runBridgeAction("/api/cowork/tasks/cancel", {
+        body: { task_id: tid },
+        button: btn,
+        busyLabel: "Cancelling...",
+        errorTitle: "Cancel Task Failed",
+        errorMessage: "Could not cancel the task.",
+      });
+      if (result.ok) {
+        await loadCoworkTasks();
+      }
+      return;
+    }
+
+    if (btn.classList.contains("btn-handoff-task")) {
+      const taskObj = _coworkTasksById.get(String(tid)) || { task_id: tid, title: `Task #${tid}` };
+      if (typeof window.openCoworkHandoffModal === "function") {
+        window.openCoworkHandoffModal(taskObj);
+      }
+      return;
+    }
+
+    if (btn.classList.contains("btn-complete-task")) {
+      const result = await runBridgeAction("/api/cowork/tasks/complete", {
+        body: { task_id: tid, summary: "Completed by user in UI" },
+        button: btn,
+        busyLabel: "Completing...",
+        errorTitle: "Complete Task Failed",
+        errorMessage: "Could not mark the task complete.",
+      });
+      if (result.ok) {
+        await loadCoworkTasks();
+      }
+    }
+  });
+}
+
+function _createCoworkTaskRow(tid) {
+  const row = document.createElement("div");
+  row.className = "cowork-task-row";
+  row.setAttribute("data-task-id", tid);
+
+  const main = document.createElement("div");
+  main.className = "cowork-task-main";
+
+  const titleLine = document.createElement("div");
+  titleLine.className = "cowork-task-title-line";
+
+  const modeTag = document.createElement("span");
+  modeTag.className = "cowork-run-mode-tag";
+  modeTag.textContent = "Solo Task";
+
+  const statusBadge = document.createElement("span");
+  statusBadge.className = "cowork-task-status-badge";
+
+  const titleStrong = document.createElement("strong");
+  titleStrong.className = "cowork-task-title";
+
+  const idSpan = document.createElement("span");
+  idSpan.className = "font-mono text-xs text-muted cowork-task-id";
+
+  titleLine.appendChild(modeTag);
+  titleLine.appendChild(statusBadge);
+  titleLine.appendChild(titleStrong);
+  titleLine.appendChild(idSpan);
+
+  const metaDiv = document.createElement("div");
+  metaDiv.className = "text-xs font-mono text-muted cowork-task-meta";
+
+  main.appendChild(titleLine);
+  main.appendChild(metaDiv);
+
+  const actions = document.createElement("div");
+  actions.className = "cowork-task-actions";
+
+  row.appendChild(main);
+  row.appendChild(actions);
+
+  row._refs = {
+    main,
+    titleLine,
+    statusBadge,
+    titleStrong,
+    idSpan,
+    metaDiv,
+    actions,
+    stallBadge: null,
+    qualBadge: null,
+    errorBanner: null,
+    errorText: null,
+    retryBtn: null,
+    terminalLabel: null,
+  };
+  return row;
+}
+
+function _reconcileCoworkTaskRow(row, t) {
+  const refs = row._refs;
+  const tid = String(t.task_id ?? "");
+  const taskTitle = String(t.title || "");
+  const statusUpper = String(t.status || "PENDING").toUpperCase();
+  const statusClass = statusUpper === "COMPLETED"
+    ? "status-completed"
+    : (statusUpper === "PAUSED" ? "status-paused" : (statusUpper === "STALLED_RECOVERING" || statusUpper === "FAILED" || statusUpper === "CANCELLED" ? "status-stalled" : "status-running"));
+  const completedCount = (t.checklist || []).filter((i) => i.completed).length;
+  const totalCount = (t.checklist || []).length;
+  const isActive = statusUpper === "RUNNING" || statusUpper === "STALLED_RECOVERING";
+  const isPaused = statusUpper === "PAUSED";
+  const dispatchErr = _soloTaskDispatchErrors.get(tid) || "";
+  const wsRaw = String(t.workspace_dir || t.folder || "").trim();
+  const wsLabel = wsRaw ? wsRaw.split(/[\\/]/).filter(Boolean).pop() || wsRaw : "";
+  const metaParts = [`Checklist: ${completedCount}/${totalCount} completed`];
+  if (wsLabel) metaParts.push(`Workspace: ${wsLabel}`);
+  if (t.last_stall_reason) metaParts.push(`Last stall: ${t.last_stall_reason}`);
+
+  row.setAttribute("data-task-id", tid);
+
+  const nextStatusClass = `cowork-task-status-badge ${statusClass}`;
+  if (refs.statusBadge.className !== nextStatusClass) refs.statusBadge.className = nextStatusClass;
+  if (refs.statusBadge.textContent !== statusUpper) refs.statusBadge.textContent = statusUpper;
+  if (refs.titleStrong.textContent !== taskTitle) refs.titleStrong.textContent = taskTitle;
+  const idText = `#${tid}`;
+  if (refs.idSpan.textContent !== idText) refs.idSpan.textContent = idText;
+
+  // Optional stall badge
+  if (t.stall_count && t.stall_count > 0) {
+    if (!refs.stallBadge) {
+      refs.stallBadge = document.createElement("span");
+      refs.stallBadge.className = "badge badge-subtle cowork-task-stall-badge";
+      refs.titleLine.appendChild(refs.stallBadge);
+    }
+    const stallTitle = String(t.last_stall_reason || "");
+    if (refs.stallBadge.title !== stallTitle) refs.stallBadge.title = stallTitle;
+    const stallText = `Stall recoveries: ${t.stall_count}`;
+    if (refs.stallBadge.textContent !== stallText) refs.stallBadge.textContent = stallText;
+  } else if (refs.stallBadge) {
+    if (refs.stallBadge.parentNode) refs.stallBadge.parentNode.removeChild(refs.stallBadge);
+    refs.stallBadge = null;
+  }
+
+  // Optional quality badge
+  if (t.quality_score && t.quality_score > 0) {
+    if (!refs.qualBadge) {
+      refs.qualBadge = document.createElement("span");
+      refs.qualBadge.className = "badge badge-subtle cowork-task-quality-badge";
+      refs.titleLine.appendChild(refs.qualBadge);
+    }
+    const qualText = `Quality ${(t.quality_score * 100).toFixed(0)}%`;
+    if (refs.qualBadge.textContent !== qualText) refs.qualBadge.textContent = qualText;
+  } else if (refs.qualBadge) {
+    if (refs.qualBadge.parentNode) refs.qualBadge.parentNode.removeChild(refs.qualBadge);
+    refs.qualBadge = null;
+  }
+
+  const metaText = metaParts.join(" \u00b7 ");
+  if (refs.metaDiv.textContent !== metaText) refs.metaDiv.textContent = metaText;
+
+  // Optional error banner
+  if (dispatchErr) {
+    if (!refs.errorBanner) {
+      const banner = document.createElement("div");
+      banner.className = "cowork-task-error-banner";
+      banner.setAttribute("role", "alert");
+
+      const errSpan = document.createElement("span");
+      errSpan.className = "cowork-task-error-text";
+
+      const retryBtn = document.createElement("button");
+      retryBtn.type = "button";
+      retryBtn.className = "btn btn-secondary btn-xs btn-retry-task";
+
+      banner.appendChild(errSpan);
+      banner.appendChild(retryBtn);
+      refs.main.appendChild(banner);
+      refs.errorBanner = banner;
+      refs.errorText = errSpan;
+      refs.retryBtn = retryBtn;
+    }
+    const errMsg = `Auto-execution failed: ${dispatchErr}`;
+    if (refs.errorText.textContent !== errMsg) refs.errorText.textContent = errMsg;
+    refs.retryBtn.setAttribute("data-id", tid);
+    refs.retryBtn.setAttribute("data-focus-key", `task:${tid}:retry`);
+    if (!refs.retryBtn.disabled) {
+      if (refs.retryBtn.textContent !== "Retry") refs.retryBtn.textContent = "Retry";
+      refs.retryBtn.setAttribute("aria-label", _formatCoworkTaskAriaLabel("Retry", taskTitle, tid));
+    }
+  } else if (refs.errorBanner) {
+    if (refs.errorBanner.parentNode) refs.errorBanner.parentNode.removeChild(refs.errorBanner);
+    refs.errorBanner = null;
+    refs.errorText = null;
+    refs.retryBtn = null;
+  }
+
+  // Reconcile action buttons in place by data-focus-key
+  const desiredButtons = [
+    {
+      focusKey: `task:${tid}:graph`,
+      className: "btn btn-secondary btn-xs btn-graph-task",
+      label: "Graph",
+      title: "View Deep Thought Graph",
+    },
+    {
+      focusKey: `task:${tid}:handoff`,
+      className: "btn btn-secondary btn-xs btn-handoff-task",
+      label: "Handoff",
+      title: "Generate Cursor-style author handoff artifact",
+    },
+  ];
+  let terminalText = "";
+
+  if (isActive) {
+    desiredButtons.push(
+      { focusKey: `task:${tid}:pause`, className: "btn btn-secondary btn-xs btn-pause-task", label: "Pause" },
+      { focusKey: `task:${tid}:cancel`, className: "btn btn-secondary btn-xs btn-cancel-task", label: "Cancel" },
+      { focusKey: `task:${tid}:complete`, className: "btn btn-secondary btn-xs btn-complete-task", label: "Mark Done" },
+    );
+  } else if (isPaused) {
+    desiredButtons.push(
+      { focusKey: `task:${tid}:resume`, className: "btn btn-primary btn-xs btn-resume-task", label: "Resume" },
+      { focusKey: `task:${tid}:cancel`, className: "btn btn-secondary btn-xs btn-cancel-task", label: "Cancel" },
+    );
+  } else if (statusUpper === "COMPLETED") {
+    desiredButtons.push({
+      focusKey: `task:${tid}:package-skill`,
+      className: "btn btn-primary btn-xs btn-package-cowork-skill",
+      label: "Package Skill",
+      title: "Package this finished Cowork workflow into a reusable SKILL.md",
+      ws: String(t.workspace_dir || ""),
+    });
+    terminalText = "Finished";
+  } else {
+    terminalText = String(t.status || "");
+  }
+
+  const existingBtnsByKey = new Map();
+  Array.from(refs.actions.children).forEach((child) => {
+    if (child.tagName === "BUTTON") {
+      const fk = child.getAttribute("data-focus-key") || "";
+      if (fk) existingBtnsByKey.set(fk, child);
+    }
+  });
+
+  const orderedActionNodes = [];
+  for (const spec of desiredButtons) {
+    let btn = existingBtnsByKey.get(spec.focusKey);
+    if (btn) {
+      existingBtnsByKey.delete(spec.focusKey);
+    } else {
+      btn = document.createElement("button");
+      btn.type = "button";
+    }
+    if (btn.className !== spec.className) btn.className = spec.className;
+    btn.setAttribute("data-id", tid);
+    btn.setAttribute("data-focus-key", spec.focusKey);
+    if (spec.ws !== undefined) {
+      btn.setAttribute("data-ws", spec.ws);
+    }
+    if (spec.title) {
+      if (btn.title !== spec.title) btn.title = spec.title;
+    } else if (btn.title) {
+      btn.title = "";
+    }
+    const isBusy = btn.getAttribute("aria-busy") === "true";
+    if (!isBusy) {
+      if (btn.textContent !== spec.label) btn.textContent = spec.label;
+      btn.setAttribute("aria-label", _formatCoworkTaskAriaLabel(spec.label, taskTitle, tid));
+    }
+    orderedActionNodes.push(btn);
+  }
+
+  // Remove obsolete action buttons
+  existingBtnsByKey.forEach((staleBtn) => {
+    if (staleBtn.parentNode) staleBtn.parentNode.removeChild(staleBtn);
+  });
+
+  // Manage trailing terminal status text span
+  if (terminalText) {
+    if (!refs.terminalLabel) {
+      refs.terminalLabel = document.createElement("span");
+      refs.terminalLabel.className = "text-xs text-muted cowork-task-terminal-label";
+    }
+    if (refs.terminalLabel.textContent !== terminalText) refs.terminalLabel.textContent = terminalText;
+    orderedActionNodes.push(refs.terminalLabel);
+  } else if (refs.terminalLabel) {
+    if (refs.terminalLabel.parentNode) refs.terminalLabel.parentNode.removeChild(refs.terminalLabel);
+    refs.terminalLabel = null;
+  }
+
+  _syncElementOrder(refs.actions, orderedActionNodes);
+}
+
 export async function loadCoworkTasks() {
   const tasksTable = document.getElementById("cowork-tasks-table");
   if (!tasksTable) return;
+
+  _bindCoworkTasksDelegatedEvents(tasksTable);
 
   const res = await fetchBridgeJson("/api/cowork/tasks");
   if (!res.ok || !res.data || res.data.success === false) {
@@ -232,6 +824,8 @@ export async function loadCoworkTasks() {
   const data = res.data;
   _coworkTasksById.clear();
 
+  const focusSnapshot = captureActiveRunsFocusState(tasksTable, ".cowork-task-row", "data-task-id");
+
   if (Array.isArray(data.tasks) && data.tasks.length > 0) {
     data.tasks.forEach((t) => {
       if (t && t.task_id) {
@@ -239,191 +833,42 @@ export async function loadCoworkTasks() {
       }
     });
 
-    tasksTable.innerHTML = data.tasks.map((t) => {
-      const statusUpper = String(t.status || "PENDING").toUpperCase();
-      const statusClass = statusUpper === "COMPLETED"
-        ? "status-completed"
-        : (statusUpper === "PAUSED" ? "status-paused" : (statusUpper === "STALLED_RECOVERING" || statusUpper === "FAILED" || statusUpper === "CANCELLED" ? "status-stalled" : "status-running"));
-      const completedCount = (t.checklist || []).filter((i) => i.completed).length;
-      const totalCount = (t.checklist || []).length;
-      const stallBadge = (t.stall_count && t.stall_count > 0)
-        ? `<span class="badge badge-subtle" title="${escapeHtml(t.last_stall_reason || "")}">Stall recoveries: ${t.stall_count}</span>`
-        : "";
-      const qualBadge = (t.quality_score && t.quality_score > 0)
-        ? `<span class="badge badge-subtle">Quality ${(t.quality_score * 100).toFixed(0)}%</span>`
-        : "";
-      const isActive = statusUpper === "RUNNING" || statusUpper === "STALLED_RECOVERING";
-      const isPaused = statusUpper === "PAUSED";
-      const dispatchErr = _soloTaskDispatchErrors.get(String(t.task_id)) || "";
-      const wsRaw = String(t.workspace_dir || t.folder || "").trim();
-      const wsLabel = wsRaw ? wsRaw.split(/[\\/]/).filter(Boolean).pop() || wsRaw : "";
-      const metaParts = [`Checklist: ${completedCount}/${totalCount} completed`];
-      if (wsLabel) metaParts.push(`Workspace: ${escapeHtml(wsLabel)}`);
-      if (t.last_stall_reason) metaParts.push(`Last stall: ${escapeHtml(t.last_stall_reason)}`);
-      const errorBannerHtml = dispatchErr
-        ? `
-          <div class="cowork-task-error-banner" role="alert">
-            <span class="cowork-task-error-text">Auto-execution failed: ${escapeHtml(dispatchErr)}</span>
-            <button type="button" class="btn btn-secondary btn-xs btn-retry-task" data-id="${escapeHtml(t.task_id)}">Retry</button>
-          </div>
-        `
-        : "";
-      return `
-        <div class="cowork-task-row" data-task-id="${escapeHtml(t.task_id)}">
-          <div class="cowork-task-main">
-            <div class="cowork-task-title-line">
-              <span class="cowork-run-mode-tag">Solo Task</span>
-              <span class="cowork-task-status-badge ${statusClass}">${escapeHtml(statusUpper)}</span>
-              <strong>${escapeHtml(t.title)}</strong>
-              <span class="font-mono text-xs text-muted">#${escapeHtml(t.task_id)}</span>
-              ${stallBadge}
-              ${qualBadge}
-            </div>
-            <div class="text-xs font-mono text-muted">${metaParts.join(" &middot; ")}</div>
-            ${errorBannerHtml}
-          </div>
-          <div class="cowork-task-actions">
-            <button type="button" class="btn btn-secondary btn-xs btn-graph-task" data-id="${escapeHtml(t.task_id)}" title="View Deep Thought Graph">Graph</button>
-            <button type="button" class="btn btn-secondary btn-xs btn-handoff-task" data-id="${escapeHtml(t.task_id)}" title="Generate Cursor-style author handoff artifact">Handoff</button>
-            ${isActive ? `
-              <button type="button" class="btn btn-secondary btn-xs btn-pause-task" data-id="${escapeHtml(t.task_id)}">Pause</button>
-              <button type="button" class="btn btn-secondary btn-xs btn-cancel-task" data-id="${escapeHtml(t.task_id)}">Cancel</button>
-              <button type="button" class="btn btn-secondary btn-xs btn-complete-task" data-id="${escapeHtml(t.task_id)}">Mark Done</button>
-            ` : (isPaused ? `
-              <button type="button" class="btn btn-primary btn-xs btn-resume-task" data-id="${escapeHtml(t.task_id)}">Resume</button>
-              <button type="button" class="btn btn-secondary btn-xs btn-cancel-task" data-id="${escapeHtml(t.task_id)}">Cancel</button>
-            ` : (statusUpper === "COMPLETED" ? `
-              <button type="button" class="btn btn-primary btn-xs btn-package-cowork-skill" data-id="${escapeHtml(t.task_id)}" data-ws="${escapeHtml(t.workspace_dir || "")}" title="Package this finished Cowork workflow into a reusable SKILL.md">Package Skill</button>
-              <span class="text-xs text-muted">Finished</span>
-            ` : `<span class="text-xs text-muted">${escapeHtml(t.status)}</span>`))}
-          </div>
-        </div>
-      `;
-    }).join("");
-
-    tasksTable.querySelectorAll(".btn-retry-task").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const tid = btn.getAttribute("data-id");
-        if (!tid) return;
-        btn.disabled = true;
-        btn.textContent = "Retrying...";
-        const taskObj = _coworkTasksById.get(String(tid));
-        await triggerSoloTaskAutoRun(tid, taskObj?.title || "");
-      });
-    });
-
-    tasksTable.querySelectorAll(".btn-package-cowork-skill").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        const btnEl = e.currentTarget || e.target?.closest?.("button");
-        const tid = btnEl?.getAttribute("data-id");
-        const ws = btnEl?.getAttribute("data-ws") || activeProjectPath || "";
-        openSkillDistillModal({ task_id: tid, project_path: ws, scope: ws ? "project" : "global", sourceBtn: btnEl });
-      });
-    });
-
-    tasksTable.querySelectorAll(".btn-graph-task").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        const btnEl = e.currentTarget || e.target?.closest?.("button");
-        const tid = btnEl?.getAttribute("data-id");
-        if (!tid) return;
-        const gres = await fetchBridgeJson(`/api/cowork/tasks/graph?task_id=${encodeURIComponent(tid)}`);
-        if (!gres.ok || !gres.data) {
-          showToast(gres.message || "Could not load thought graph.", "error", "Graph Error");
+    // Remove any non-row children (e.g., prior renderPanelErrorState banner)
+    const existingRowsById = new Map();
+    Array.from(tasksTable.children).forEach((child) => {
+      if (child.classList && child.classList.contains("cowork-task-row") && child._refs) {
+        const key = child.getAttribute("data-task-id") || "";
+        if (key && !existingRowsById.has(key)) {
+          existingRowsById.set(key, child);
           return;
         }
-        const gdata = gres.data;
-        if (gdata.success && gdata.mermaid) {
-          await showPaiAlert({
-            title: `Thought Graph (#${tid})`,
-            badge: "Reasoning Tree",
-            message: "Mermaid thought graph generated for this Cowork session.",
-            code: gdata.mermaid,
-            confirmText: "Close",
-          });
-        } else {
-          showToast(`No Thought Graph recorded yet for task #${tid}.`, "info", "Thought Graph");
-        }
-      });
+      }
+      if (child.parentNode) child.parentNode.removeChild(child);
     });
 
-    tasksTable.querySelectorAll(".btn-pause-task").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const tid = btn.getAttribute("data-id");
-        const result = await runBridgeAction("/api/cowork/tasks/pause", {
-          body: { task_id: tid },
-          button: btn,
-          busyLabel: "Pausing...",
-          errorTitle: "Pause Task Failed",
-          errorMessage: "Could not pause the task.",
-        });
-        if (result.ok) {
-          await loadCoworkTasks();
-        }
-      });
+    const orderedRows = [];
+    for (const t of data.tasks) {
+      const tid = String(t.task_id ?? "");
+      let row = existingRowsById.get(tid);
+      if (row) {
+        existingRowsById.delete(tid);
+      } else {
+        row = _createCoworkTaskRow(tid);
+      }
+      _reconcileCoworkTaskRow(row, t);
+      orderedRows.push(row);
+    }
+
+    existingRowsById.forEach((staleRow) => {
+      if (staleRow.parentNode) staleRow.parentNode.removeChild(staleRow);
     });
 
-    tasksTable.querySelectorAll(".btn-resume-task").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const tid = btn.getAttribute("data-id");
-        const result = await runBridgeAction("/api/cowork/tasks/resume", {
-          body: { task_id: tid },
-          button: btn,
-          busyLabel: "Resuming...",
-          errorTitle: "Resume Task Failed",
-          errorMessage: "Could not resume the task.",
-        });
-        if (result.ok) {
-          await loadCoworkTasks();
-        }
-      });
-    });
-
-    tasksTable.querySelectorAll(".btn-cancel-task").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const tid = btn.getAttribute("data-id");
-        const result = await runBridgeAction("/api/cowork/tasks/cancel", {
-          body: { task_id: tid },
-          button: btn,
-          busyLabel: "Cancelling...",
-          errorTitle: "Cancel Task Failed",
-          errorMessage: "Could not cancel the task.",
-        });
-        if (result.ok) {
-          await loadCoworkTasks();
-        }
-      });
-    });
-
-    tasksTable.querySelectorAll(".btn-handoff-task").forEach((btn) => {
-      btn.addEventListener("click", (e) => {
-        const btnEl = e.currentTarget || e.target?.closest?.("button");
-        const tid = btnEl?.getAttribute("data-id");
-        if (!tid) return;
-        const taskObj = _coworkTasksById.get(String(tid)) || { task_id: tid, title: `Task #${tid}` };
-        if (typeof window.openCoworkHandoffModal === "function") {
-          window.openCoworkHandoffModal(taskObj);
-        }
-      });
-    });
-
-    tasksTable.querySelectorAll(".btn-complete-task").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const tid = btn.getAttribute("data-id");
-        const result = await runBridgeAction("/api/cowork/tasks/complete", {
-          body: { task_id: tid, summary: "Completed by user in UI" },
-          button: btn,
-          busyLabel: "Completing...",
-          errorTitle: "Complete Task Failed",
-          errorMessage: "Could not mark the task complete.",
-        });
-        if (result.ok) {
-          await loadCoworkTasks();
-        }
-      });
-    });
+    _syncElementOrder(tasksTable, orderedRows);
   } else {
-    tasksTable.innerHTML = "";
+    _clearContainerChildren(tasksTable);
   }
+
+  restoreActiveRunsFocusState(tasksTable, focusSnapshot, ".cowork-task-row", "data-task-id");
   updateActiveRunsSummary();
 }
 
@@ -449,4 +894,4 @@ export async function loadCoworkData() {
 }
 
 
-registerCompatGlobals({ loadCoworkFolders, loadCoworkMemory, loadCoworkVoiceProfile, loadCoworkTasks, loadCoworkData, _coworkTasksById }, "cowork/cowork_controller.js");
+registerCompatGlobals({ loadCoworkFolders, loadCoworkMemory, loadCoworkVoiceProfile, loadCoworkTasks, loadCoworkData, _coworkTasksById, sanitizeActiveRunsDomId, _escapeActiveRunsSelector, captureActiveRunsFocusState, restoreActiveRunsFocusState }, "cowork/cowork_controller.js");

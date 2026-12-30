@@ -1385,5 +1385,75 @@ class TestReleaseZipDeterminism(unittest.TestCase):
             )
 
 
+class TestReleaseModuleInvocationSmoke(unittest.TestCase):
+    """Clean-environment subprocess smoke tests for python -m release, signing, and packaging modules."""
+
+    HELP_MODULES: tuple[str, ...] = (
+        "tools.package_release",
+        "tools.finalize_signed_release",
+        "tools.sign_exact_manifest",
+        "tools.sign_catalog",
+        "packaging.build_installer",
+        "packaging.build_portable_zip",
+    )
+
+    @staticmethod
+    def _clean_env(**overrides: str) -> dict[str, str]:
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env.update(overrides)
+        return env
+
+    def test_help_smoke_with_clean_pythonpath(self) -> None:
+        env = self._clean_env()
+        for module in self.HELP_MODULES:
+            with self.subTest(module=module):
+                proc = subprocess.run(
+                    [sys.executable, "-m", module, "--help"],
+                    cwd=REPO_ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"python -m {module} --help failed (rc={proc.returncode}): "
+                    f"stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                )
+                self.assertNotIn("ModuleNotFoundError", proc.stderr)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertIn("usage:", proc.stdout.lower())
+
+    def test_update_installed_desktop_pai_smoke_with_clean_pythonpath(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            isolated_localappdata = Path(td)
+            env = self._clean_env(LOCALAPPDATA=str(isolated_localappdata))
+            proc = subprocess.run(
+                [sys.executable, "-m", "tools.update_installed_desktop_pai"],
+                cwd=REPO_ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            combined = f"{proc.stdout}\n{proc.stderr}"
+            self.assertNotIn("ModuleNotFoundError", combined)
+            self.assertNotIn("Traceback", combined)
+            self.assertEqual(
+                proc.returncode,
+                1,
+                f"Expected fail-closed exit 1 when target install dir is missing: "
+                f"stdout={proc.stdout!r} stderr={proc.stderr!r}",
+            )
+            self.assertIn("Target directory not found", combined)
+            self.assertEqual(
+                list(isolated_localappdata.iterdir()),
+                [],
+                "Smoke run must not create or modify any local installation directory",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
