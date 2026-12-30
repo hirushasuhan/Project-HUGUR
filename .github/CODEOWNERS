@@ -27,6 +27,7 @@
 /tools/check_import_boundaries.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
 /tools/mypy_baseline.json @hirushasuhan
+/tools/check_s110_ratchet.py @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/check_dead_css.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
