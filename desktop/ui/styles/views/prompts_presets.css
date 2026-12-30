@@ -2093,13 +2093,8 @@
     padding: 6px 32px 6px 32px;
     font-size: var(--text-xs);
     background-color: var(--bg-input);
-    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     color: var(--text-main);
-  }
-
-  .settings-search-input:focus {
-    border-color: var(--border-glow);
   }
 
   .settings-search-input:focus-visible {

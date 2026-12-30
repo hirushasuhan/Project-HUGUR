@@ -873,37 +873,43 @@ function syncMemoryScopeControlsUI() {
   ["memory-manager-category-filters", "cowork-memory-category-filters"].forEach((id) => {
     const wrap = document.getElementById(id);
     if (!wrap) return;
-    wrap.textContent = "";
-    const allBtn = document.createElement("button");
-    allBtn.type = "button";
-    allBtn.className = "memory-cat-filter-btn";
-    allBtn.setAttribute("data-memory-cat", "");
-    const allActive = memoryManagerState.category === "";
-    allBtn.classList.toggle("is-active", allActive);
-    allBtn.setAttribute("aria-pressed", allActive ? "true" : "false");
-    allBtn.textContent = "All";
-    allBtn.addEventListener("click", () => {
-      memoryManagerState.category = "";
-      syncMemoryScopeControlsUI();
-      renderAllMemorySurfaces();
-    });
-    wrap.appendChild(allBtn);
-
-    cats.forEach((catVal) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "memory-cat-filter-btn";
-      btn.setAttribute("data-memory-cat", catVal);
-      const isAct = memoryManagerState.category === catVal;
-      btn.classList.toggle("is-active", isAct);
-      btn.setAttribute("aria-pressed", isAct ? "true" : "false");
-      btn.textContent = formatCategoryLabel(catVal);
-      btn.addEventListener("click", () => {
-        memoryManagerState.category = catVal;
+    const expectedCount = cats.length + 1;
+    const existingButtons = wrap.querySelectorAll(".memory-cat-filter-btn");
+    if (wrap.dataset.renderedScope !== scope || existingButtons.length !== expectedCount) {
+      wrap.textContent = "";
+      wrap.dataset.renderedScope = scope;
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = "memory-cat-filter-btn";
+      allBtn.setAttribute("data-memory-cat", "");
+      allBtn.textContent = "All";
+      allBtn.addEventListener("click", () => {
+        memoryManagerState.category = "";
         syncMemoryScopeControlsUI();
         renderAllMemorySurfaces();
       });
-      wrap.appendChild(btn);
+      wrap.appendChild(allBtn);
+
+      cats.forEach((catVal) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "memory-cat-filter-btn";
+        btn.setAttribute("data-memory-cat", catVal);
+        btn.textContent = formatCategoryLabel(catVal);
+        btn.addEventListener("click", () => {
+          memoryManagerState.category = catVal;
+          syncMemoryScopeControlsUI();
+          renderAllMemorySurfaces();
+        });
+        wrap.appendChild(btn);
+      });
+    }
+
+    wrap.querySelectorAll(".memory-cat-filter-btn").forEach((btn) => {
+      const catVal = btn.getAttribute("data-memory-cat") || "";
+      const isAct = memoryManagerState.category === catVal;
+      btn.classList.toggle("is-active", isAct);
+      btn.setAttribute("aria-pressed", isAct ? "true" : "false");
     });
   });
 
@@ -967,6 +973,122 @@ async function refreshMemorySummaryCount() {
   }
 }
 
+const MEMORY_MANAGER_FALLBACK_FOCUS_IDS = [
+  "btn-memory-manager-add",
+  "memory-manager-search",
+  "btn-close-memory-manager-modal",
+];
+
+function syncMemoryManagerListSemantics(listEl, hasListItems) {
+  if (!listEl) return;
+  if (hasListItems) {
+    listEl.setAttribute("role", "list");
+    listEl.setAttribute("aria-label", "Saved memories");
+  } else {
+    listEl.removeAttribute("role");
+    listEl.removeAttribute("aria-label");
+  }
+}
+
+function appendMemoryInlineForm(listEl, formEl, asListItem) {
+  if (!listEl || !formEl) return;
+  if (!asListItem) {
+    listEl.appendChild(formEl);
+    return;
+  }
+  const item = document.createElement("div");
+  item.className = "memory-manager-form-item";
+  item.setAttribute("role", "listitem");
+  item.appendChild(formEl);
+  listEl.appendChild(item);
+}
+
+function isMemoryManagerTopModal() {
+  const modal = document.getElementById("memory-manager-modal");
+  if (!modal || modal.classList.contains("hidden")) return false;
+  if (_modalA11yController && typeof _modalA11yController.getTopModal === "function") {
+    const topModal = _modalA11yController.getTopModal();
+    if (topModal && topModal !== modal) return false;
+  }
+  return true;
+}
+
+function focusMemoryManagerFallback(fallbackIds = MEMORY_MANAGER_FALLBACK_FOCUS_IDS) {
+  if (!isMemoryManagerTopModal()) return null;
+  const modal = document.getElementById("memory-manager-modal");
+  if (Array.isArray(fallbackIds)) {
+    for (let i = 0; i < fallbackIds.length; i += 1) {
+      const fb = document.getElementById(fallbackIds[i]);
+      if (fb && modal && modal.contains(fb) && !fb.disabled && typeof fb.focus === "function") {
+        fb.focus();
+        return fb;
+      }
+    }
+  }
+  return null;
+}
+
+function findMemoryManagerRow(cat, key) {
+  const listEl = document.getElementById("memory-manager-list");
+  if (!listEl) return null;
+  const targetCat = String(cat || "").toLowerCase();
+  const targetKey = String(key || "");
+  const rows = listEl.querySelectorAll(".memory-manager-row");
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (
+      String(row.dataset.cat || "").toLowerCase() === targetCat &&
+      String(row.dataset.key || "") === targetKey
+    ) {
+      return row;
+    }
+  }
+  return null;
+}
+
+function focusMemoryManagerEntryControl(
+  cat,
+  key,
+  buttonSelector = ".btn-memory-edit",
+  fallbackIds = MEMORY_MANAGER_FALLBACK_FOCUS_IDS
+) {
+  if (!isMemoryManagerTopModal()) return null;
+  const row = findMemoryManagerRow(cat, key);
+  const btn = row ? row.querySelector(buttonSelector) : null;
+  if (btn && !btn.disabled && typeof btn.focus === "function") {
+    btn.focus();
+    return btn;
+  }
+  return focusMemoryManagerFallback(fallbackIds);
+}
+
+function focusAdjacentMemoryManagerControl(
+  preferredIdx,
+  selector = ".btn-memory-delete",
+  fallbackIds = MEMORY_MANAGER_FALLBACK_FOCUS_IDS
+) {
+  if (!isMemoryManagerTopModal()) return null;
+  const listEl = document.getElementById("memory-manager-list");
+  if (listEl && typeof listEl.querySelectorAll === "function") {
+    const controls = Array.from(listEl.querySelectorAll(selector)).filter((el) => !el.disabled);
+    if (controls.length > 0) {
+      const idx = Math.max(0, Math.min(Number(preferredIdx) || 0, controls.length - 1));
+      if (typeof controls[idx].focus === "function") {
+        controls[idx].focus();
+        return controls[idx];
+      }
+    }
+  }
+  return focusMemoryManagerFallback(fallbackIds);
+}
+
+function announceMemoryManagerStatus(message) {
+  const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+  if (a11y && typeof a11y.announceStatus === "function") {
+    a11y.announceStatus(message);
+  }
+}
+
 async function fetchMemoryManagerEntries(options = {}) {
   const surface = options.surface || "modal";
   const listEl = document.getElementById(
@@ -975,6 +1097,7 @@ async function fetchMemoryManagerEntries(options = {}) {
   const res = await fetchBridgeJson("/api/cowork/memory");
   if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
     if (listEl) {
+      syncMemoryManagerListSemantics(listEl, false);
       renderPanelErrorState(listEl, {
         message: formatPanelErrorMessage(
           surface === "cowork" ? "persistent memory entries" : "saved memories",
@@ -1231,6 +1354,7 @@ function buildMemoryInlineFormElement({
   cancelBtn.textContent = "Cancel";
   cancelBtn.disabled = memoryManagerState.busy;
   cancelBtn.addEventListener("click", () => {
+    const wasEdit = mode === "edit";
     memoryManagerState.addingNew = false;
     memoryManagerState.editingScope = null;
     memoryManagerState.editingCat = null;
@@ -1239,6 +1363,11 @@ function buildMemoryInlineFormElement({
     memoryManagerState.formError = "";
     memoryManagerState.pendingCollision = null;
     renderAllMemorySurfaces();
+    if (wasEdit) {
+      focusMemoryManagerEntryControl(oldCat, oldKey, ".btn-memory-edit");
+    } else {
+      focusMemoryManagerFallback();
+    }
   });
 
   const saveBtn = document.createElement("button");
@@ -1287,6 +1416,7 @@ async function submitMemoryManagerForm({
   if (memoryManagerState.busy) return;
   const targetScope = scope === "team" ? "team" : "personal";
   const validCats = getCategoriesForScope(targetScope);
+  const formMode = isEdit ? "edit" : "add";
   const trimmedKey = String(newKey || "").trim();
   const trimmedContent = String(newContent || "").trim();
   const targetCat = validCats.includes(String(newCat || "").toLowerCase())
@@ -1297,12 +1427,20 @@ async function submitMemoryManagerForm({
     memoryManagerState.formError = "Memory key cannot be empty.";
     memoryManagerState.pendingCollision = null;
     renderAllMemorySurfaces();
+    focusMemoryManagerFallback([
+      `memory-form-key-${formMode}`,
+      ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS,
+    ]);
     return;
   }
   if (!trimmedContent) {
     memoryManagerState.formError = "Memory content cannot be empty.";
     memoryManagerState.pendingCollision = null;
     renderAllMemorySurfaces();
+    focusMemoryManagerFallback([
+      `memory-form-content-${formMode}`,
+      ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS,
+    ]);
     return;
   }
 
@@ -1344,6 +1482,22 @@ async function submitMemoryManagerForm({
 
   try {
     let savedKey = trimmedKey;
+    let savedCat = targetCat;
+
+    const focusInvalidMemoryField = () => {
+      const primaryInvalidId = /\bkey\b/i.test(memoryManagerState.formError)
+        ? `memory-form-key-${formMode}`
+        : `memory-form-content-${formMode}`;
+      const secondaryInvalidId =
+        primaryInvalidId === `memory-form-key-${formMode}`
+          ? `memory-form-content-${formMode}`
+          : `memory-form-key-${formMode}`;
+      focusMemoryManagerFallback([
+        primaryInvalidId,
+        secondaryInvalidId,
+        ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS,
+      ]);
+    };
 
     if (targetScope === "team") {
       const saveRes = await fetchBridgeJson("/api/team/para_memory", {
@@ -1368,6 +1522,7 @@ async function submitMemoryManagerForm({
           "Could not save Team Memory entry.";
         memoryManagerState.busy = false;
         renderAllMemorySurfaces();
+        focusInvalidMemoryField();
         return;
       }
       savedKey = String(saveRes.data.slug || trimmedKey);
@@ -1393,12 +1548,13 @@ async function submitMemoryManagerForm({
           "Could not save memory entry.";
         memoryManagerState.busy = false;
         renderAllMemorySurfaces();
+        focusInvalidMemoryField();
         return;
       }
 
       const savedEntry = saveRes.data.entry || {};
       savedKey = String(savedEntry.key || trimmedKey);
-      const savedCat = String(savedEntry.mem_type || targetCat).toLowerCase();
+      savedCat = String(savedEntry.mem_type || targetCat).toLowerCase();
 
       if (isEdit && oldKey && oldCat && (savedKey !== oldKey || savedCat !== oldCat)) {
         const delRes = await fetchBridgeJson("/api/cowork/memory/delete", {
@@ -1434,16 +1590,31 @@ async function submitMemoryManagerForm({
       isEdit ? "Memory Updated" : "Memory Saved"
     );
     await fetchMemoryManagerEntries({ surface });
+    focusMemoryManagerEntryControl(savedCat, savedKey, ".btn-memory-edit");
   } catch (err) {
     memoryManagerState.formError = err?.message || "Unexpected error while saving memory.";
     memoryManagerState.busy = false;
     renderAllMemorySurfaces();
+    focusMemoryManagerFallback([
+      `memory-form-key-${formMode}`,
+      `memory-form-content-${formMode}`,
+      ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS,
+    ]);
   }
 }
 
 async function deleteMemoryManagerEntry(cat, key, options = {}) {
   const scope = options.scope || memoryManagerState.scope || "personal";
   const rawLine = options.rawLine || "";
+  const listEl = document.getElementById("memory-manager-list");
+  const rows = listEl ? Array.from(listEl.querySelectorAll(".memory-manager-row")) : [];
+  const targetCat = String(cat || "").toLowerCase();
+  const targetKey = String(key || "");
+  const deletedIdx = rows.findIndex(
+    (row) =>
+      String(row.dataset.cat || "").toLowerCase() === targetCat &&
+      String(row.dataset.key || "") === targetKey
+  );
   const ok = await showPaiConfirm({
     title: "Delete Memory Entry",
     badge: scope === "team" ? "Team Memory" : "Memory",
@@ -1493,6 +1664,7 @@ async function deleteMemoryManagerEntry(cat, key, options = {}) {
   if (scope === "team" && typeof fetchOfficeControlPlane === "function") {
     fetchOfficeControlPlane().catch(() => {});
   }
+  focusAdjacentMemoryManagerControl(deletedIdx >= 0 ? deletedIdx : 0, ".btn-memory-delete");
 }
 
 async function clearAllMemoryManagerEntries() {
@@ -1539,6 +1711,8 @@ async function clearAllMemoryManagerEntries() {
   memoryManagerState.pendingCollision = null;
   showToast("Cleared all saved memories.", "success", "Memories Cleared");
   await fetchMemoryManagerEntries();
+  focusMemoryManagerFallback();
+  announceMemoryManagerStatus("Cleared all saved memories. No saved memories remain.");
 }
 
 function renderMemoryListIntoContainer(listEl, { surface }) {
@@ -1567,15 +1741,22 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
     );
   });
 
+  const hasListItems = filtered.length > 0;
+  syncMemoryManagerListSemantics(listEl, hasListItems);
   listEl.textContent = "";
 
   if (memoryManagerState.addingNew && memoryManagerState.activeSurface === surface) {
-    listEl.appendChild(buildMemoryInlineFormElement({ mode: "add", surface }));
+    appendMemoryInlineForm(
+      listEl,
+      buildMemoryInlineFormElement({ mode: "add", surface }),
+      hasListItems
+    );
   }
 
   if (filtered.length === 0 && !(memoryManagerState.addingNew && memoryManagerState.activeSurface === surface)) {
     const empty = document.createElement("div");
     empty.className = surface === "cowork" ? "cowork-memory-empty" : "memory-manager-empty";
+    empty.setAttribute("role", "status");
     empty.textContent =
       activeEntries.length === 0
         ? scope === "team"
@@ -1593,14 +1774,16 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
       memoryManagerState.editingCat === entry.cat &&
       memoryManagerState.editingKey === entry.key
     ) {
-      listEl.appendChild(
+      appendMemoryInlineForm(
+        listEl,
         buildMemoryInlineFormElement({
           mode: "edit",
           oldCat: entry.cat,
           oldKey: entry.key,
           oldRawLine: entry.raw_line || "",
           surface,
-        })
+        }),
+        hasListItems
       );
       return;
     }

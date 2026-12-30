@@ -36,6 +36,9 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[3]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 INDEX_HTML = UI_DIR / "index.html"
+A11Y_LIVE_JS = UI_DIR / "a11y_live.js"
+HEADER_MEMORY_JS = UI_DIR / "modules" / "models" / "header_memory.js"
+TELEMETRY_BAR_JS = UI_DIR / "modules" / "diagnostics" / "telemetry_bar.js"
 MARKDOWN_CORE_JS = UI_DIR / "markdown_core.js"
 RICH_RENDER_JS = UI_DIR / "rich_render.js"
 AXE_DIR = REPO_ROOT / "tools" / "axe"
@@ -173,6 +176,46 @@ class TestDesktopLabelInNameStatic(unittest.TestCase):
         self.assertNotIn('aria-label="Math equation (click to copy LaTeX)"', md_js)
         self.assertIn('aria-describedby="hugur-math-copy-hint"', md_js)
         self.assertIn('title="Click to copy LaTeX"', md_js)
+
+    def test_shell_model_trigger_and_vram_gauge_use_visible_text_and_describedby(
+        self,
+    ) -> None:
+        html = INDEX_HTML.read_text(encoding="utf-8")
+
+        trigger_match = re.search(
+            r'<button\b[^>]*\bid="custom-model-trigger"[^>]*>', html
+        )
+        self.assertIsNotNone(trigger_match, "Missing #custom-model-trigger button")
+        assert trigger_match is not None
+        self.assertNotIn("aria-label=", trigger_match.group(0))
+        self.assertIn(
+            'aria-describedby="custom-model-trigger-desc"', trigger_match.group(0)
+        )
+        self.assertIn('id="custom-model-trigger-desc" class="sr-only"', html)
+
+        vram_match = re.search(r'<button\b[^>]*\bid="rt-vram-gauge-btn"[^>]*>', html)
+        self.assertIsNotNone(vram_match, "Missing #rt-vram-gauge-btn button")
+        assert vram_match is not None
+        self.assertNotIn("aria-label=", vram_match.group(0))
+        self.assertIn('aria-describedby="rt-vram-gauge-desc"', vram_match.group(0))
+        self.assertIn('id="rt-vram-gauge-desc" class="sr-only"', html)
+
+        a11y_js = A11Y_LIVE_JS.read_text(encoding="utf-8")
+        self.assertIn("function setAccessibleDescription(", a11y_js)
+        self.assertIn("setAccessibleDescription,", a11y_js)
+
+        header_js = HEADER_MEMORY_JS.read_text(encoding="utf-8")
+        self.assertNotIn('trigger.setAttribute("aria-label"', header_js)
+        self.assertIn("setAccessibleDescription(trigger", header_js)
+        self.assertIn('iconSpan.setAttribute("aria-hidden", "true")', header_js)
+
+        telemetry_js = TELEMETRY_BAR_JS.read_text(encoding="utf-8")
+        self.assertNotIn(
+            'vramGaugeBtn.setAttribute(\n          "aria-label"', telemetry_js
+        )
+        self.assertNotIn('vramGaugeBtn.setAttribute("aria-label"', telemetry_js)
+        self.assertIn("setAccessibleDescription(vramGaugeBtn", telemetry_js)
+        self.assertIn('iconSpan.setAttribute("aria-hidden", "true")', telemetry_js)
 
     def test_axe_core_toolchain_pinned(self) -> None:
         pkg = json.loads((AXE_DIR / "package.json").read_text(encoding="utf-8"))
@@ -599,6 +642,356 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
                     [],
                     f"Mermaid/Math ({theme}) reported label-content-name-mismatch: {violations}",
                 )
+
+    def test_set_accessible_description_helper_contract(self) -> None:
+        self._reset_surfaces()
+        res = self.page.evaluate(
+            """() => {
+                const btn = document.createElement('button');
+                btn.id = 'a11y-desc-helper-test-btn';
+                btn.type = 'button';
+                btn.textContent = 'Test Control';
+                btn.setAttribute('aria-describedby', 'existing-hint');
+                document.body.appendChild(btn);
+
+                const desc1 = window.HugurA11y.setAccessibleDescription(btn, '  First   description  ');
+                const afterSet = {
+                    id: desc1 ? desc1.id : null,
+                    hasSrOnly: desc1 ? desc1.classList.contains('sr-only') : false,
+                    text: desc1 ? desc1.textContent : '',
+                    describedBy: btn.getAttribute('aria-describedby'),
+                };
+
+                const desc2 = window.HugurA11y.setAccessibleDescription(btn, 'Updated description');
+                const afterUpdate = {
+                    sameNode: desc1 === desc2,
+                    text: desc2 ? desc2.textContent : '',
+                    describedBy: btn.getAttribute('aria-describedby'),
+                };
+
+                window.HugurA11y.setAccessibleDescription(btn, '');
+                const afterClear = {
+                    text: desc2 ? desc2.textContent : '',
+                    describedBy: btn.getAttribute('aria-describedby'),
+                };
+
+                if (desc2) desc2.remove();
+                btn.remove();
+                return { afterSet, afterUpdate, afterClear };
+            }"""
+        )
+        self.assertEqual(res["afterSet"]["id"], "a11y-desc-helper-test-btn-desc")
+        self.assertTrue(res["afterSet"]["hasSrOnly"])
+        self.assertEqual(res["afterSet"]["text"], "First description")
+        self.assertEqual(
+            res["afterSet"]["describedBy"],
+            "existing-hint a11y-desc-helper-test-btn-desc",
+        )
+        self.assertTrue(res["afterUpdate"]["sameNode"])
+        self.assertEqual(res["afterUpdate"]["text"], "Updated description")
+        self.assertEqual(
+            res["afterUpdate"]["describedBy"],
+            "existing-hint a11y-desc-helper-test-btn-desc",
+        )
+        self.assertEqual(res["afterClear"]["text"], "")
+        self.assertEqual(res["afterClear"]["describedBy"], "existing-hint")
+
+    def test_shell_model_trigger_and_vram_gauge_label_in_name_all_states_and_themes(
+        self,
+    ) -> None:
+        cdp = self.context.new_cdp_session(self.page)
+
+        def ax_info(dom_id: str) -> dict[str, Any]:
+            tree = cdp.send("Accessibility.getFullAXTree")["nodes"]
+            doc = cdp.send("DOM.getDocument")["root"]["nodeId"]
+            nid = cdp.send(
+                "DOM.querySelector", {"nodeId": doc, "selector": f"#{dom_id}"}
+            )["nodeId"]
+            bnid = cdp.send("DOM.describeNode", {"nodeId": nid})["node"][
+                "backendNodeId"
+            ]
+            for node in tree:
+                if node.get("backendDOMNodeId") == bnid:
+                    return {
+                        "name": (node.get("name") or {}).get("value", ""),
+                        "description": (node.get("description") or {}).get("value", ""),
+                    }
+            return {"name": "", "description": ""}
+
+        try:
+            self.page.evaluate(
+                """() => {
+                    if (typeof pauseRuntimeTelemetryStream === 'function') {
+                        pauseRuntimeTelemetryStream();
+                    }
+                    if (typeof stopRuntimePollingFallback === 'function') {
+                        stopRuntimePollingFallback();
+                    }
+                    if (typeof _memoryFallbackPoller !== 'undefined' && _memoryFallbackPoller && typeof _memoryFallbackPoller.stop === 'function') {
+                        _memoryFallbackPoller.stop();
+                    }
+                }"""
+            )
+            for theme in THEMES:
+                with self.subTest(theme=theme):
+                    self._reset_surfaces()
+                    self._set_theme(theme)
+                    self.page.set_viewport_size({"width": 1440, "height": 900})
+
+                    # 1. Reset to clean initial-like VRAM -- and Auto state
+                    self.page.evaluate(
+                        """() => {
+                            activeModel = 'auto';
+                            _activeTriggerLabel = 'Auto (Balanced Routing)';
+                            compareMode = false;
+                            compareModels = [];
+                            _latestMemoryStatus = null;
+                            document.getElementById('cmd-trigger-mem').textContent = 'RAM --';
+                            document.getElementById('cmd-trigger-warn').classList.add('hidden');
+                            document.getElementById('cmd-trigger-warn').textContent = '';
+                            document.getElementById('custom-model-trigger').classList.remove('mem-low');
+                            document.getElementById('header-vram-bar-fill').classList.remove('vram-warn', 'vram-crit');
+                            updateUnifiedHeaderTrigger();
+                            document.getElementById('rt-vram-text').textContent = 'VRAM --';
+                            window.HugurA11y.setAccessibleDescription(
+                                document.getElementById('rt-vram-gauge-btn'),
+                                'VRAM telemetry pending. Toggle VRAM and Engine Inspector drawer',
+                                { id: 'rt-vram-gauge-desc' }
+                            );
+                        }"""
+                    )
+                    self.assertIsNone(
+                        self.page.get_attribute("#custom-model-trigger", "aria-label")
+                    )
+                    self.assertIsNone(
+                        self.page.get_attribute("#rt-vram-gauge-btn", "aria-label")
+                    )
+                    self.assertEqual(
+                        self._accessible_name("#custom-model-trigger"),
+                        "Auto (Balanced Routing) RAM --",
+                    )
+                    self.assertEqual(
+                        self._accessible_name("#rt-vram-gauge-btn"), "VRAM --"
+                    )
+                    self.assertEqual(ax_info("rt-vram-gauge-btn")["name"], "VRAM --")
+                    self.assertIn(
+                        "Toggle VRAM and Engine Inspector drawer",
+                        ax_info("rt-vram-gauge-btn")["description"],
+                    )
+                    self.assertEqual(self._run_axe_label_in_name(".top-nav"), [])
+                    self.assertEqual(
+                        self._run_axe_label_in_name("#runtime-telemetry-bar"), []
+                    )
+
+                    # 2. Local model status badge transitions via updateModelTriggerStatusBadge()
+                    self.page.evaluate(
+                        """() => {
+                            activeModel = 'qwen2.5:7b';
+                            _activeTriggerLabel = 'qwen2.5:7b';
+                            _latestMemoryStatus = {
+                                avail_ram_mb: 8192,
+                                total_ram_mb: 16384,
+                                vram_total_mb: 8192,
+                                vram_used_mb: 4096,
+                                loading_model: 'qwen2.5:7b',
+                                ollama_loaded_models: [],
+                            };
+                            updateUnifiedHeaderTrigger();
+                        }"""
+                    )
+                    self.assertEqual(
+                        self._accessible_name("#custom-model-trigger"),
+                        "qwen2.5:7b Loading 8.0G RAM · 4.0/8.0G VRAM",
+                    )
+                    self.assertIn(
+                        "Status: Loading",
+                        ax_info("custom-model-trigger")["description"],
+                    )
+
+                    # Independent status badge update -> Loaded
+                    self.page.evaluate(
+                        """() => {
+                            _latestMemoryStatus = {
+                                ..._latestMemoryStatus,
+                                loading_model: null,
+                                ollama_loaded_models: ['qwen2.5:7b'],
+                            };
+                            updateModelTriggerStatusBadge();
+                        }"""
+                    )
+                    self.assertEqual(
+                        self._accessible_name("#custom-model-trigger"),
+                        "qwen2.5:7b Loaded 8.0G RAM · 4.0/8.0G VRAM",
+                    )
+                    self.assertIn(
+                        "Status: Loaded",
+                        ax_info("custom-model-trigger")["description"],
+                    )
+
+                    # 3. Compare mode state
+                    self.page.evaluate(
+                        """() => {
+                            compareMode = true;
+                            compareModels = ['llama3.2:3b', 'qwen2.5:7b', 'mistral:7b'];
+                            updateUnifiedHeaderTrigger();
+                        }"""
+                    )
+                    self.assertIn(
+                        "llama3.2:3b + qwen2.5:7b (+1)",
+                        self._accessible_name("#custom-model-trigger"),
+                    )
+                    self.assertEqual(self._run_axe_label_in_name(".top-nav"), [])
+
+                    # 4. Low memory, High VRAM, Critical VRAM + GPU / CPU telemetry states
+                    self.page.evaluate(
+                        """() => {
+                            compareMode = false;
+                            compareModels = [];
+                            activeModel = 'auto';
+                            _activeTriggerLabel = 'Auto (Balanced Routing)';
+                            _latestMemoryStatus = {
+                                avail_ram_mb: 1024,
+                                total_ram_mb: 16384,
+                                vram_total_mb: 0,
+                                vram_used_mb: 0,
+                            };
+                            updateUnifiedHeaderTrigger();
+                            renderRuntimeTelemetry({
+                                state: 'IDLE',
+                                avail_ram_mb: 1024,
+                                total_ram_mb: 16384,
+                                vram_total_mb: 0,
+                                vram_used_mb: 0,
+                            });
+                        }"""
+                    )
+                    self.assertEqual(
+                        self._accessible_name("#custom-model-trigger"),
+                        "Auto (Balanced Routing) Low memory 1.0G RAM · CPU",
+                    )
+                    self.assertEqual(
+                        ax_info("custom-model-trigger")["name"],
+                        "Auto (Balanced Routing) Low memory 1.0G RAM · CPU",
+                    )
+                    self.assertIn(
+                        "Warning: Low memory",
+                        ax_info("custom-model-trigger")["description"],
+                    )
+                    self.assertEqual(
+                        self._accessible_name("#rt-vram-gauge-btn"), "VRAM N/A (CPU)"
+                    )
+                    self.assertEqual(
+                        ax_info("rt-vram-gauge-btn")["name"], "VRAM N/A (CPU)"
+                    )
+                    self.assertIn(
+                        "VRAM not available (CPU mode)",
+                        ax_info("rt-vram-gauge-btn")["description"],
+                    )
+                    self.assertEqual(self._run_axe_label_in_name(".top-nav"), [])
+                    self.assertEqual(
+                        self._run_axe_label_in_name("#runtime-telemetry-bar"), []
+                    )
+
+                    # GPU normal, High, Critical states
+                    for used_mb, expected_vram_name, expected_desc_part in (
+                        (4096, "VRAM 4.0 / 8.0 GB (50%)", "4.0 of 8.0 GB used (50%)"),
+                        (
+                            6900,
+                            "VRAM 6.7 / 8.0 GB (84%) (High)",
+                            "6.7 of 8.0 GB used (84%), High VRAM",
+                        ),
+                        (
+                            7900,
+                            "VRAM 7.7 / 8.0 GB (96%) (Critical)",
+                            "7.7 of 8.0 GB used (96%), Critical VRAM",
+                        ),
+                    ):
+                        self.page.evaluate(
+                            """(usedMb) => {
+                                _latestMemoryStatus = {
+                                    avail_ram_mb: 8192,
+                                    total_ram_mb: 16384,
+                                    vram_total_mb: 8192,
+                                    vram_used_mb: usedMb,
+                                };
+                                updateUnifiedHeaderTrigger();
+                                renderRuntimeTelemetry({
+                                    state: 'RESIDENT',
+                                    active_model: 'qwen2.5:7b',
+                                    avail_ram_mb: 8192,
+                                    total_ram_mb: 16384,
+                                    vram_total_mb: 8192,
+                                    vram_used_mb: usedMb,
+                                });
+                            }""",
+                            used_mb,
+                        )
+                        self.assertIsNone(
+                            self.page.get_attribute(
+                                "#custom-model-trigger", "aria-label"
+                            )
+                        )
+                        self.assertIsNone(
+                            self.page.get_attribute("#rt-vram-gauge-btn", "aria-label")
+                        )
+                        self.assertEqual(
+                            self._accessible_name("#rt-vram-gauge-btn"),
+                            expected_vram_name,
+                        )
+                        self.assertEqual(
+                            ax_info("rt-vram-gauge-btn")["name"], expected_vram_name
+                        )
+                        self.assertIn(
+                            expected_desc_part,
+                            ax_info("rt-vram-gauge-btn")["description"],
+                        )
+                        self.assertEqual(self._run_axe_label_in_name(".top-nav"), [])
+                        self.assertEqual(
+                            self._run_axe_label_in_name("#runtime-telemetry-bar"), []
+                        )
+
+                    # 5. Narrow / compact viewport hides #cmd-trigger-mem and .cmd-trigger-warn-detail
+                    self.page.set_viewport_size({"width": 1024, "height": 768})
+                    self.page.wait_for_timeout(100)
+                    compact_ax = ax_info("custom-model-trigger")
+                    self.assertEqual(compact_ax["name"], "Auto (Balanced Routing) Crit")
+                    self.assertIn("RAM: 8.0 of 16.0 GB free", compact_ax["description"])
+                    self.assertIn("Warning: Critical VRAM", compact_ax["description"])
+                    self.assertEqual(self._run_axe_label_in_name(".top-nav"), [])
+
+                    # 6. Check persistent shell controls across all eight desktop views
+                    self.page.set_viewport_size({"width": 1440, "height": 900})
+                    for view_name in (
+                        "chat",
+                        "models",
+                        "projects",
+                        "team",
+                        "cowork",
+                        "mcp",
+                        "developer",
+                        "settings",
+                    ):
+                        self.page.evaluate(
+                            """(v) => {
+                                if (typeof switchView === 'function') {
+                                    switchView(v);
+                                }
+                            }""",
+                            view_name,
+                        )
+                        self.assertEqual(
+                            self._run_axe_label_in_name("#custom-model-trigger"),
+                            [],
+                            f"View {view_name} ({theme}): #custom-model-trigger mismatch",
+                        )
+                        self.assertEqual(
+                            self._run_axe_label_in_name("#rt-vram-gauge-btn"),
+                            [],
+                            f"View {view_name} ({theme}): #rt-vram-gauge-btn mismatch",
+                        )
+        finally:
+            self.page.set_viewport_size({"width": 1440, "height": 900})
+            cdp.detach()
 
     def test_negative_control_detects_mismatched_aria_label(self) -> None:
         self._reset_surfaces()
