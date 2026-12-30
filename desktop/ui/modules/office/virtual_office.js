@@ -4175,7 +4175,58 @@ let _skillModalState = {
   skillId: "",
   projectPath: "",
   sourceBtn: null,
+  initialSnapshot: null,
+  isLoading: false,
 };
+
+function getSkillModalFormSnapshot() {
+  return {
+    name: document.getElementById("skill-draft-name")?.value ?? "",
+    slug: document.getElementById("skill-draft-slug")?.value ?? "",
+    scope: document.getElementById("skill-draft-scope")?.value ?? "global",
+    category: document.getElementById("skill-draft-category")?.value ?? "",
+    description: document.getElementById("skill-draft-description")?.value ?? "",
+    tags: document.getElementById("skill-draft-tags")?.value ?? "",
+    skill_md: document.getElementById("skill-draft-md")?.value ?? "",
+  };
+}
+
+function isSkillModalDirty() {
+  if (_skillModalState.isLoading || !_skillModalState.initialSnapshot) return false;
+  const current = getSkillModalFormSnapshot();
+  const initial = _skillModalState.initialSnapshot;
+  return (
+    current.name !== initial.name
+    || current.slug !== initial.slug
+    || current.scope !== initial.scope
+    || current.category !== initial.category
+    || current.description !== initial.description
+    || current.tags !== initial.tags
+    || current.skill_md !== initial.skill_md
+  );
+}
+
+function syncSkillModalDirtyState() {
+  const dirtyEl = document.getElementById("skill-draft-dirty-indicator");
+  if (dirtyEl) {
+    dirtyEl.classList.toggle("hidden", !isSkillModalDirty());
+  }
+}
+
+function setSkillModalInlineError(message) {
+  const banner = document.getElementById("skill-draft-error-banner");
+  const textEl = document.getElementById("skill-draft-error-text");
+  const msg = String(message || "").trim();
+  if (textEl) textEl.textContent = msg;
+  if (banner) banner.classList.toggle("hidden", !msg);
+}
+
+function isSkillSecurityRejection(d) {
+  if (!d || typeof d !== "object") return false;
+  if (d.scan) return true;
+  const errMsg = String(d.error || "");
+  return /secret or credential|pluginscanner|trust scanner|security policy/i.test(errMsg);
+}
 
 export function initSkillDistillModal() {
   const modal = document.getElementById("skill-distill-modal");
@@ -4188,55 +4239,25 @@ export function initSkillDistillModal() {
   if (!modal || !form || modal._wired) return;
   modal._wired = true;
 
-  const closeModal = () => modal.classList.add("hidden");
+  const closeModal = () => {
+    modal.classList.add("hidden");
+    setSkillModalInlineError("");
+  };
   closeBtn?.addEventListener("click", closeModal);
   cancelBtn?.addEventListener("click", closeModal);
   modal.addEventListener("click", (e) => {
     if (e.target === modal) closeModal();
   });
 
+  form.addEventListener("input", syncSkillModalDirtyState);
+  form.addEventListener("change", syncSkillModalDirtyState);
+
   slugInput?.addEventListener("input", () => {
     const norm = slugInput.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "custom-workflow";
     if (cmdPreview) cmdPreview.textContent = `/${norm}`;
   });
 
-  optBtn?.addEventListener("click", async () => {
-    const sid = _skillModalState.skillId;
-    if (!sid) return;
-    optBtn.disabled = true;
-    const origText = optBtn.textContent;
-    optBtn.textContent = "Optimizing...";
-    try {
-      const res = await fetch(`${API_BASE}/api/skills/optimize`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          skill_id: sid,
-          project_path: _skillModalState.projectPath || activeProjectPath || "",
-          max_rounds: 2,
-        }),
-      });
-      const d = await res.json();
-      if (d.success) {
-        const msg = d.improved
-          ? `Baseline ${Math.round((d.baseline_score || 0) * 100)}% -> Improved ${Math.round((d.final_score || 0) * 100)}%`
-          : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
-        showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
-        await openSkillDistillModal({ mode: "edit", skill_id: sid, project_path: _skillModalState.projectPath });
-        invalidateSkillsCache();
-      } else {
-        showToast(d.error || "Optimization failed", "error");
-      }
-    } catch (err) {
-      showToast(`Optimize error: ${err.message}`, "error");
-    } finally {
-      optBtn.disabled = false;
-      optBtn.textContent = origText;
-    }
-  });
-
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  const saveSkillDraft = async ({ closeOnSuccess = true } = {}) => {
     const saveBtn = document.getElementById("btn-confirm-save-skill");
     const name = document.getElementById("skill-draft-name")?.value.trim() || "";
     const slug = document.getElementById("skill-draft-slug")?.value.trim() || "";
@@ -4248,9 +4269,11 @@ export function initSkillDistillModal() {
     const skillMd = document.getElementById("skill-draft-md")?.value.trim() || "";
     const projPath = _skillModalState.projectPath || activeProjectPath || "";
 
+    setSkillModalInlineError("");
+
     if (scope === "project" && !projPath) {
-      showToast("Select an Active Project folder before saving to Workspace (.hugur/skills/).", "warning", "Workspace Required");
-      return;
+      setSkillModalInlineError("Workspace project required: select an Active Project folder before saving to Workspace (.hugur/skills/).");
+      return false;
     }
     if (saveBtn) saveBtn.disabled = true;
     try {
@@ -4271,7 +4294,12 @@ export function initSkillDistillModal() {
         }),
       });
       const d = await res.json();
-      if (d.success) {
+      if (res.ok && d.success) {
+        if (d.skill?.id) {
+          _skillModalState.skillId = d.skill.id;
+        }
+        _skillModalState.initialSnapshot = getSkillModalFormSnapshot();
+        syncSkillModalDirtyState();
         const badge = d.scan ? ` (${d.scan.trust_badge} ${d.scan.trust_score}/100)` : "";
         showToast(`Saved /${d.skill?.slug || slug}${badge}`, "success", "Workflow Skill Saved");
         if (_skillModalState.sourceBtn) {
@@ -4279,9 +4307,13 @@ export function initSkillDistillModal() {
           if (sp) sp.textContent = "Saved Skill";
           _skillModalState.sourceBtn.disabled = true;
         }
-        closeModal();
+        if (closeOnSuccess) {
+          closeModal();
+        }
         invalidateSkillsCache();
-      } else {
+        return true;
+      }
+      if (isSkillSecurityRejection(d)) {
         const detail = d.scan?.findings?.length ? `\n\nFindings:\n- ${d.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
           title: "Skill Blocked by Trust Scanner",
@@ -4289,12 +4321,81 @@ export function initSkillDistillModal() {
           badgeTone: "danger",
           message: (d.error || "Skill could not be saved.") + detail,
         });
+      } else {
+        setSkillModalInlineError(d.error || "Skill could not be saved.");
       }
+      return false;
     } catch (err) {
+      setSkillModalInlineError(`Save failed: ${err.message}`);
       showToast(`Save failed: ${err.message}`, "error");
+      return false;
     } finally {
       if (saveBtn) saveBtn.disabled = false;
     }
+  };
+
+  optBtn?.addEventListener("click", async () => {
+    const sid = _skillModalState.skillId;
+    if (!sid) return;
+    if (isSkillModalDirty()) {
+      const choice = await showPaiConfirm({
+        title: "Unsaved Skill Changes",
+        badge: "Unsaved Edits",
+        badgeTone: "warn",
+        message: "AutoResearch Optimize runs on the saved copy of this skill and reloads the editor. Save your changes first, or discard them to optimize the saved copy?",
+        safety: "Cancel leaves all unsaved edits intact in the editor.",
+        confirmText: "Save & Optimize",
+        confirmResult: "save",
+        secondaryText: "Discard & Optimize",
+        secondaryResult: "discard",
+        secondaryDanger: true,
+        cancelText: "Cancel",
+        cancelResult: false,
+      });
+      if (!choice || choice === "cancel") {
+        return;
+      }
+      if (choice === "save" || choice === true) {
+        const saved = await saveSkillDraft({ closeOnSuccess: false });
+        if (!saved) return;
+      }
+    }
+    const activeSid = _skillModalState.skillId || sid;
+    optBtn.disabled = true;
+    const origText = optBtn.textContent;
+    optBtn.textContent = "Optimizing...";
+    try {
+      const res = await fetch(`${API_BASE}/api/skills/optimize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          skill_id: activeSid,
+          project_path: _skillModalState.projectPath || activeProjectPath || "",
+          max_rounds: 2,
+        }),
+      });
+      const d = await res.json();
+      if (res.ok && d.success) {
+        const msg = d.improved
+          ? `Baseline ${Math.round((d.baseline_score || 0) * 100)}% -> Improved ${Math.round((d.final_score || 0) * 100)}%`
+          : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
+        showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
+        await openSkillDistillModal({ mode: "edit", skill_id: activeSid, project_path: _skillModalState.projectPath });
+        invalidateSkillsCache();
+      } else {
+        showToast(d.error || "Optimization failed", "error");
+      }
+    } catch (err) {
+      showToast(`Optimize error: ${err.message}`, "error");
+    } finally {
+      optBtn.disabled = false;
+      optBtn.textContent = origText;
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await saveSkillDraft({ closeOnSuccess: true });
   });
 }
 
@@ -4316,6 +4417,7 @@ export async function openSkillDistillModal(opts = {}) {
   const l3Wrap = document.getElementById("skill-draft-l3-wrap");
   const l3List = document.getElementById("skill-draft-l3-list");
   const optBtn = document.getElementById("btn-optimize-skill-modal");
+  const optHint = document.getElementById("skill-optimize-hint");
 
   const projPath = opts.project_path || activeProjectPath || "";
   const isEdit = opts.mode === "edit" && opts.skill_id;
@@ -4324,7 +4426,11 @@ export async function openSkillDistillModal(opts = {}) {
     skillId: opts.skill_id || "",
     projectPath: projPath,
     sourceBtn: opts.sourceBtn || null,
+    initialSnapshot: null,
+    isLoading: true,
   };
+  setSkillModalInlineError("");
+  syncSkillModalDirtyState();
 
   if (scopeSel) {
     const projOpt = scopeSel.querySelector('option[value="project"]');
@@ -4337,6 +4443,7 @@ export async function openSkillDistillModal(opts = {}) {
 
   if (titleEl) titleEl.textContent = isEdit ? "Inspect & Edit Workflow Skill (SKILL.md)" : "Save Workflow Skill (Draft Review)";
   if (optBtn) optBtn.classList.toggle("hidden", !isEdit);
+  if (optHint) optHint.classList.toggle("hidden", !isEdit);
   if (l3Wrap) l3Wrap.classList.add("hidden");
   if (scanBadge) {
     scanBadge.className = "mcp-policy-pill readonly";
@@ -4403,10 +4510,13 @@ export async function openSkillDistillModal(opts = {}) {
       scanBadge.className = `mcp-policy-pill ${cls}`;
       scanBadge.textContent = `${scanInfo.trust_badge || "VERIFIED"} ${Number(scanInfo.trust_score || 95)}/100`;
     }
+    _skillModalState.initialSnapshot = getSkillModalFormSnapshot();
   } catch (err) {
     showToast(`Skill preview failed: ${err.message}`, "error");
     modal.classList.add("hidden");
   } finally {
+    _skillModalState.isLoading = false;
+    syncSkillModalDirtyState();
     if (loadingEl) loadingEl.classList.add("hidden");
   }
 }
@@ -4604,9 +4714,11 @@ export function renderSkillsList(skills) {
             body: JSON.stringify({ id: skill.id, project_path: activeProjectPath || "" }),
           });
           const d = await res.json();
-          if (d.success) {
+          if (res.ok && d.success) {
             showToast(`Deleted plugin "${skill.name}"`, "success");
             invalidateSkillsCache();
+          } else {
+            showToast(d.error || `Failed to delete plugin "${skill.name}"`, "error", "Delete Failed");
           }
         } catch (err) {
           showToast(`Failed to delete plugin: ${err.message}`, "error");

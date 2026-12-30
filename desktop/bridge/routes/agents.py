@@ -447,7 +447,7 @@ def _post_route_180(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_181(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     sid = str(body.get("id") or "").strip()
     new_md = str(body.get("skill_md") or "").strip()
@@ -489,6 +489,10 @@ def _post_route_181(self: Any, ctx: RouteContext) -> None:
                 status=400,
             )
             return
+        req_tags = body.get("tags")
+        submitted_tags = (
+            req_tags if isinstance(req_tags, list) else (existing.get("tags") or [])
+        )
         upd_res = _skill_learner.save_distilled_skill(
             skill_id=existing.get("id", sid),
             name=str(body.get("name") or existing.get("name") or sid),
@@ -500,7 +504,7 @@ def _post_route_181(self: Any, ctx: RouteContext) -> None:
             category=str(
                 body.get("category") or existing.get("category") or "Workflow Skill"
             ),
-            tags=existing.get("tags") or [],
+            tags=submitted_tags,
             scope=target_scope,
             project_path=proj_p,
         )
