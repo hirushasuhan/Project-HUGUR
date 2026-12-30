@@ -547,6 +547,16 @@ is_internet_enabled = _LazySymbolProxy(_internet_service_mod, "is_internet_enabl
 search_web = _LazySymbolProxy(_internet_service_mod, "search_web")
 set_internet_enabled = _LazySymbolProxy(_internet_service_mod, "set_internet_enabled")
 
+_search_providers_mod = _LazyModuleProxy("search_providers")
+get_public_search_config = _LazySymbolProxy(
+    _search_providers_mod, "get_public_search_config"
+)
+list_search_providers = _LazySymbolProxy(_search_providers_mod, "list_search_providers")
+save_web_search_config = _LazySymbolProxy(
+    _search_providers_mod, "save_web_search_config"
+)
+test_search_provider = _LazySymbolProxy(_search_providers_mod, "test_search_provider")
+
 _humanizer_engine_mod = _LazyModuleProxy("humanizer_engine")
 AIDetector = _LazySymbolProxy(_humanizer_engine_mod, "AIDetector")
 GrammarChecker = _LazySymbolProxy(_humanizer_engine_mod, "GrammarChecker")

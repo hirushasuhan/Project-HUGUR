@@ -17,8 +17,12 @@ from ..lazy import (
     _safe_asdict,
     fetch_live_weather,
     format_factcheck_report,
+    get_public_search_config,
     is_internet_enabled,
+    list_search_providers,
+    save_web_search_config,
     search_web,
+    test_search_provider,
     verify_text_claims,
 )
 from ..models_service import (
@@ -72,8 +76,89 @@ def _get_route_19(self: Any, ctx: RouteContext) -> None:
 def _get_route_20(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     q = query_params.get("q", [""])[0]
-    ok, msg, res = search_web(q)
-    self._send_json({"success": ok, "message": msg, "results": res})
+    raw_max = (query_params.get("max_results", [""])[0] or "").strip()
+    max_results: int | None = None
+    if raw_max:
+        try:
+            parsed_max = int(raw_max)
+        except ValueError:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "'max_results' must be an integer between 1 and 20.",
+                    "results": [],
+                },
+                status=400,
+            )
+            return
+        max_results = max(1, min(20, parsed_max))
+    if max_results is None:
+        ok, msg, res = search_web(q)
+    else:
+        ok, msg, res = search_web(q, max_results=max_results)
+    pub_cfg = get_public_search_config()
+    self._send_json(
+        {
+            "success": ok,
+            "message": msg,
+            "results": res,
+            "provider": pub_cfg.get("provider", "duckduckgo"),
+        }
+    )
+
+
+def _get_search_config(self: Any, ctx: RouteContext) -> None:
+    pub_cfg = get_public_search_config()
+    self._send_json(
+        {
+            "success": True,
+            "config": pub_cfg,
+            "providers": list_search_providers(),
+            "internet_enabled": bool(is_internet_enabled()),
+        }
+    )
+
+
+def _post_search_config(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body if isinstance(ctx.body, dict) else {}
+    api_key = body.get("api_key")
+    clear_api_key = bool(body.get("clear_api_key", False))
+    settings_payload = {
+        k: v for k, v in body.items() if k not in ("api_key", "clear_api_key")
+    }
+    ok, msg, pub_cfg = save_web_search_config(
+        settings_payload,
+        api_key=str(api_key) if api_key is not None else None,
+        clear_api_key=clear_api_key,
+    )
+    if not ok:
+        self._send_json({"success": False, "error": msg}, status=400)
+        return
+    self._send_json({"success": True, "message": msg, "config": pub_cfg})
+
+
+def _post_search_test(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body if isinstance(ctx.body, dict) else {}
+    if not is_internet_enabled():
+        self._send_json(
+            {
+                "success": False,
+                "error": "Internet access is disabled in HUGUR settings (offline air-gap mode).",
+                "latency_ms": 0,
+                "result_count": 0,
+                "sample_results": [],
+            }
+        )
+        return
+    api_key = body.get("api_key")
+    test_query = str(body.get("query") or "python documentation").strip()
+    settings_payload = {k: v for k, v in body.items() if k not in ("api_key", "query")}
+    result = test_search_provider(
+        settings_payload,
+        api_key=str(api_key) if api_key is not None else None,
+        query=test_query,
+    )
+    self._send_json(result)
 
 
 def _get_route_86(self: Any, ctx: RouteContext) -> None:
@@ -363,6 +448,11 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register("GET", "/api/graph/overview", _get_route_14, namespace="rag")
     registry.register("GET", "/api/weather", _get_route_19, namespace="rag")
     registry.register("GET", "/api/search", _get_route_20, namespace="rag")
+    registry.register("GET", "/api/search/config", _get_search_config, namespace="rag")
+    registry.register(
+        "POST", "/api/search/config", _post_search_config, namespace="rag"
+    )
+    registry.register("POST", "/api/search/test", _post_search_test, namespace="rag")
     registry.register("GET", "/api/rag/collections", _get_route_86, namespace="rag")
     registry.register("GET", "/api/rag/status", _get_route_87, namespace="rag")
     registry.register("POST", "/api/graph/query", _post_route_140, namespace="rag")
