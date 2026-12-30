@@ -29,9 +29,17 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
+    from .net_guard import NoRedirect
     from .subprocess_win32 import no_window_kwargs
 else:
+    from net_guard import NoRedirect  # type: ignore[no-redef]
     from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+
+
+def _open_loopback(req: urllib.request.Request, *, timeout: float) -> Any:
+    """Open a loopback-only HTTP request with system proxies and redirects disabled."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    return opener.open(req, timeout=timeout)
 
 
 BRIDGE_HOST = "127.0.0.1"
@@ -333,7 +341,7 @@ class BridgeClient:
         )
         req_timeout = self.timeout if timeout is None else float(timeout)
         try:
-            with urllib.request.urlopen(req, timeout=req_timeout) as resp:
+            with _open_loopback(req, timeout=req_timeout) as resp:
                 status_code = int(getattr(resp, "status", 200))
                 raw_bytes = resp.read()
                 if not raw_bytes:
@@ -388,7 +396,7 @@ class BridgeClient:
         hdrs["Accept"] = "text/event-stream, application/json"
         req = urllib.request.Request(url, data=data, headers=hdrs, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
+            with _open_loopback(req, timeout=float(timeout)) as resp:
                 content_type = (resp.headers.get("Content-Type") or "").lower()
                 if "text/event-stream" not in content_type:
                     raw = resp.read().decode("utf-8", errors="replace").strip()
