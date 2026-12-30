@@ -703,6 +703,30 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("language: system", import_hook_body)
         self.assertIn("pass_filenames: false", import_hook_body)
 
+    def test_python_lint_and_pre_commit_enforce_import_boundaries_guard(self) -> None:
+        py_lint_block = extract_job_block(self.workflow_text, "python-lint")
+        self.assertIn("python tools/check_import_boundaries.py", py_lint_block)
+        self.assertNotIn("continue-on-error: true", py_lint_block)
+
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        hook_match = re.search(
+            r"^\s*- id:\s*check-import-boundaries\s*\n(?P<body>(?:        .*\n?)*)",
+            pre_commit_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            hook_match,
+            "check-import-boundaries hook missing from .pre-commit-config.yaml",
+        )
+        hook_body = hook_match.group("body")
+        self.assertIn("entry: python tools/check_import_boundaries.py", hook_body)
+        self.assertIn("language: system", hook_body)
+        self.assertIn(
+            r"files: ^(desktop|packaging|research|tests|tools)/.*\.py$",
+            hook_body,
+        )
+        self.assertIn("pass_filenames: false", hook_body)
+
     def test_pre_commit_and_agents_md_enforce_ci_static_guards(self) -> None:
         for job_id in ("ui-stylelint", "trust-root-guard", "codeowners-parity"):
             self.assertIn(job_id, self.ci_gate_block)
