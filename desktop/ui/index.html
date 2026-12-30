@@ -2066,6 +2066,17 @@
                   <button type="button" id="btn-mcp-move-to-vault" class="btn btn-primary btn-xs">Move to Local Secret Vault</button>
                 </div>
 
+                <!-- External Config Sync Banner (shown when backend config updates while editor has unsaved draft) -->
+                <div class="mcp-sync-banner hidden" id="mcp-sync-banner" role="status" aria-live="polite">
+                  <div class="mcp-sync-banner-text" id="mcp-sync-banner-text">
+                    Server config updated externally. Your unsaved mcp.json draft was preserved.
+                  </div>
+                  <div class="mcp-sync-banner-actions">
+                    <button type="button" id="btn-mcp-reload-latest" class="mcp-sync-reload-btn">Reload Latest</button>
+                    <button type="button" id="btn-mcp-keep-draft" class="mcp-sync-keep-btn">Keep Draft</button>
+                  </div>
+                </div>
+
                 <!-- Monospace JSON Editor -->
                 <div class="mcp-editor-body">
                   <textarea
