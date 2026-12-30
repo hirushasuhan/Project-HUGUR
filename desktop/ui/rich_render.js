@@ -61,7 +61,7 @@
       if (existing) {
         try {
           existing.remove();
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
       const script = document.createElement("script");
       script.src = src;
@@ -75,7 +75,7 @@
           } else {
             try {
               script.remove();
-            } catch (_) {}
+            } catch { /* ignore */ }
             reject(new Error(`${label} loaded without initializing global API`));
           }
         },
@@ -86,7 +86,7 @@
         () => {
           try {
             script.remove();
-          } catch (_) {}
+          } catch { /* ignore */ }
           reject(new Error(`Failed to load ${label}: ${src}`));
         },
         { once: true }
@@ -134,7 +134,7 @@
           () => {
             try {
               existing.remove();
-            } catch (_) {}
+            } catch { /* ignore */ }
             reject(new Error(`Failed to load KaTeX stylesheet: ${_KATEX_CSS_HREF}`));
           },
           { once: true }
@@ -164,7 +164,7 @@
         () => {
           try {
             link.remove();
-          } catch (_) {}
+          } catch { /* ignore */ }
           reject(new Error(`Failed to load KaTeX stylesheet: ${_KATEX_CSS_HREF}`));
         },
         { once: true }
@@ -608,7 +608,7 @@
       if (rendered && typeof rendered.bindFunctions === "function") {
         try {
           rendered.bindFunctions(targetEl);
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
       if (errEl) {
         errEl.textContent = "";
@@ -676,7 +676,7 @@
   function _extractCodeLanguage(codeEl) {
     if (!codeEl) return "";
     const cls = typeof codeEl.className === "string" ? codeEl.className : "";
-    const m = cls.match(/\blanguage-([a-zA-Z0-9_\-]+)\b/);
+    const m = cls.match(/\blanguage-([a-zA-Z0-9_-]+)\b/);
     if (!m || !m[1]) return "";
     const lang = m[1].trim();
     const lower = lang.toLowerCase();
@@ -782,7 +782,7 @@
         node.removeAttribute("data-math-pending");
       }
       return true;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -947,7 +947,7 @@
               if (observer && typeof observer.unobserve === "function") {
                 try {
                   observer.unobserve(target);
-                } catch (_) {}
+                } catch { /* ignore */ }
               }
               _hydrateTarget(target);
             }
@@ -958,7 +958,7 @@
             threshold,
           }
         );
-      } catch (_) {
+      } catch {
         observer = null;
       }
     }
@@ -984,7 +984,7 @@
         if (observer && typeof observer.unobserve === "function") {
           try {
             observer.unobserve(el);
-          } catch (_) {}
+          } catch { /* ignore */ }
         }
       },
       disconnect() {
@@ -994,7 +994,7 @@
         if (observer && typeof observer.disconnect === "function") {
           try {
             observer.disconnect();
-          } catch (_) {}
+          } catch { /* ignore */ }
         }
         observer = null;
       },

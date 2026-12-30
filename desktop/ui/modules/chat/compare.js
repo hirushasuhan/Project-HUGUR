@@ -1,5 +1,47 @@
 // HUGUR Studio ES Module: chat/compare.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { syncSendButtonForActiveSession } from "./bulk_select.js";
+import {
+  buildCleanHistoryFromMessages,
+  isTemporarySession,
+  renderBranchesDrawer,
+  switchDagBranch,
+  syncLocalSessionFromDagPath,
+} from "./dag_branches.js";
+import {
+  _cancelStreamingMarkdownJob,
+  _getStreamingMarkdownClient,
+  _invalidateStreamingMarkdownJob,
+  _renderIncrementalMarkdown,
+  activeChatJobs,
+  createAdaptiveStreamRenderScheduler,
+  resetStreamingContainerState,
+} from "./dispatcher.js";
+import { renderChatHistorySidebar } from "./folders.js";
+import {
+  DEFAULT_CHAT_INFERENCE_PARAMS,
+  ensureStructuredOutputValidBeforeSend,
+  getActiveSessionInferenceParams,
+  renderStructuredOutputValidationStatus,
+  setParamsInspectorOpen,
+} from "./inference_params.js";
+import {
+  COMPARE_MAX_MODELS,
+  COMPARE_MIN_MODELS,
+  _scrollMessagesListToBottom,
+  chatInput,
+  messagesList,
+  toggleInternet,
+} from "../client/bridge.js";
+import { SLASH_COMMANDS, resizeChatInput, setChatDraft, showToast } from "../client/lifecycle.js";
+import { closeChatToolsMenu, openCustomModelMenu, populateModelSelectors, syncChatToolsBadge } from "../models/hardware_fit.js";
+import { updateUnifiedHeaderTrigger } from "../models/header_memory.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { getActivePresetObject } from "../presets/presets_controller.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml, formatMarkdown } from "../settings/updater_controller.js";
+import { uiState } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+
 
 // ======================================================================
 // INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
@@ -18,8 +60,8 @@ export function _collectConcreteAvailableModels() {
       out.push(s);
     }
   };
-  if (typeof activeModel === "string") add(activeModel);
-  (availableModels || []).forEach((m) => add(m && m.name ? m.name : m));
+  if (typeof uiState.activeModel === "string") add(uiState.activeModel);
+  (uiState.availableModels || []).forEach((m) => add(m && m.name ? m.name : m));
   const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
   if (!isOffline) {
     (window.__cloudProviders || []).forEach((p) => {
@@ -109,8 +151,8 @@ export function showComposerValidationBanner({ code = "", message = "", actionLa
 export function validateBeforeChatSubmit({ isTeam = false } = {}) {
   const minModels = typeof COMPARE_MIN_MODELS === "number" ? COMPARE_MIN_MODELS : 2;
   const maxModels = typeof COMPARE_MAX_MODELS === "number" ? COMPARE_MAX_MODELS : 4;
-  if (compareMode && !isTeam) {
-    const selectedCount = Array.isArray(compareModels) ? compareModels.length : 0;
+  if (uiState.compareMode && !isTeam) {
+    const selectedCount = Array.isArray(uiState.compareModels) ? uiState.compareModels.length : 0;
     if (selectedCount < minModels) {
       const msg = `Compare Mode requires ${minModels} to ${maxModels} selected models (currently ${selectedCount}).`;
       showComposerValidationBanner({
@@ -220,17 +262,17 @@ export function buildChatSubmitPayload(options = {}) {
           response_format: null,
         });
 
-  const resolvedSessionId = opts.sessionId ?? (typeof activeSessionId !== "undefined" ? activeSessionId : "");
-  const resolvedProjectPath = opts.projectPath ?? (typeof activeProjectPath !== "undefined" ? activeProjectPath : "");
+  const resolvedSessionId = opts.sessionId ?? (typeof uiState.activeSessionId !== "undefined" ? uiState.activeSessionId : "");
+  const resolvedProjectPath = opts.projectPath ?? (typeof uiState.activeProjectPath !== "undefined" ? uiState.activeProjectPath : "");
   const resolvedCollectionIds = Array.isArray(opts.collectionIds)
     ? [...opts.collectionIds]
-    : typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)
-      ? [...activeRagCollectionIds]
+    : typeof uiState.activeRagCollectionIds !== "undefined" && Array.isArray(uiState.activeRagCollectionIds)
+      ? [...uiState.activeRagCollectionIds]
       : [];
 
   const payload = {
     prompt: promptText,
-    model: opts.model ?? (typeof activeModel !== "undefined" ? activeModel : "auto"),
+    model: opts.model ?? (typeof uiState.activeModel !== "undefined" ? uiState.activeModel : "auto"),
     session_id: resolvedSessionId,
     project_path: resolvedProjectPath,
     is_team_mode: isTeam,
@@ -262,8 +304,8 @@ export function buildChatSubmitPayload(options = {}) {
   const resolvedPresetId =
     opts.presetId !== undefined
       ? opts.presetId
-      : typeof activePresetId !== "undefined"
-        ? activePresetId
+      : typeof uiState.activePresetId !== "undefined"
+        ? uiState.activePresetId
         : "";
   if (resolvedPresetId) {
     payload.preset_id = resolvedPresetId;
@@ -333,7 +375,7 @@ export function buildChatSubmitPayload(options = {}) {
 }
 
 export function syncCompareModeOptionsAndStatusBar() {
-  const isCompare = Boolean(typeof compareMode !== "undefined" && compareMode);
+  const isCompare = Boolean(typeof uiState.compareMode !== "undefined" && uiState.compareMode);
   const pausedToggles = [
     {
       inputId: "chk-chat-council-mode",
@@ -382,7 +424,7 @@ export function syncCompareModeOptionsAndStatusBar() {
     return;
   }
 
-  const selectedCount = Array.isArray(compareModels) ? compareModels.length : 0;
+  const selectedCount = Array.isArray(uiState.compareModels) ? uiState.compareModels.length : 0;
   const maxModels = typeof COMPARE_MAX_MODELS === "number" ? COMPARE_MAX_MODELS : 4;
   if (statusLabel) {
     statusLabel.textContent = `Compare (${selectedCount}/${maxModels})`;
@@ -417,8 +459,8 @@ export function syncCompareModeOptionsAndStatusBar() {
   }
 
   const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
-  if (typeof activePresetId !== "undefined" && activePresetId) {
-    const presetName = presetObj && presetObj.name ? presetObj.name : activePresetId;
+  if (typeof uiState.activePresetId !== "undefined" && uiState.activePresetId) {
+    const presetName = presetObj && presetObj.name ? presetObj.name : uiState.activePresetId;
     appendChip(`Preset: ${presetName} · Forwarded`, "is-forwarded", "Active preset and parameter overrides are forwarded to each compared model.");
   }
 
@@ -440,12 +482,12 @@ export function syncCompareModeUi() {
   const toggleBtn = document.getElementById("btn-compare-mode-toggle");
   const toggleLabel = document.getElementById("compare-mode-toggle-label");
   if (toggleBtn) {
-    toggleBtn.classList.toggle("is-active", Boolean(compareMode));
-    toggleBtn.setAttribute("aria-pressed", compareMode ? "true" : "false");
+    toggleBtn.classList.toggle("is-active", Boolean(uiState.compareMode));
+    toggleBtn.setAttribute("aria-pressed", uiState.compareMode ? "true" : "false");
   }
   if (toggleLabel) {
-    if (compareMode) {
-      const count = compareModels.length;
+    if (uiState.compareMode) {
+      const count = uiState.compareModels.length;
       toggleLabel.textContent = count > 0
         ? `Compare · ${count} ${count === 1 ? "model" : "models"}`
         : "Compare";
@@ -454,7 +496,7 @@ export function syncCompareModeUi() {
     }
   }
   const minModels = typeof COMPARE_MIN_MODELS === "number" ? COMPARE_MIN_MODELS : 2;
-  if (!compareMode || (Array.isArray(compareModels) && compareModels.length >= minModels)) {
+  if (!uiState.compareMode || (Array.isArray(uiState.compareModels) && uiState.compareModels.length >= minModels)) {
     clearComposerValidationBanner("compare_min_models");
   }
   syncCompareModeOptionsAndStatusBar();
@@ -466,21 +508,21 @@ export function syncCompareModeUi() {
 export function toggleCompareModelSelection(modelValue) {
   const val = String(modelValue || "").trim();
   if (!val) return;
-  const idx = compareModels.indexOf(val);
+  const idx = uiState.compareModels.indexOf(val);
   if (idx >= 0) {
-    compareModels.splice(idx, 1);
+    uiState.compareModels.splice(idx, 1);
   } else {
-    if (compareModels.length >= COMPARE_MAX_MODELS) {
+    if (uiState.compareModels.length >= COMPARE_MAX_MODELS) {
       showToast(`Compare mode supports up to ${COMPARE_MAX_MODELS} models at once.`, "warning", "Compare Limit");
       return;
     }
-    compareModels.push(val);
+    uiState.compareModels.push(val);
   }
   try {
-    localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
-  } catch (_) {}
+    localStorage.setItem("hugur_compare_models", JSON.stringify(uiState.compareModels));
+  } catch { /* ignore */ }
   syncCompareModeUi();
-  populateModelSelectors(availableModels);
+  populateModelSelectors(uiState.availableModels);
 }
 
 export function setupCompareModeToggle() {
@@ -490,25 +532,25 @@ export function setupCompareModeToggle() {
 
   toggleBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    compareMode = !compareMode;
-    if (compareMode) {
+    uiState.compareMode = !uiState.compareMode;
+    if (uiState.compareMode) {
       const concrete = _collectConcreteAvailableModels();
-      compareModels = compareModels.filter((m) => concrete.includes(m));
-      if (compareModels.length < COMPARE_MIN_MODELS) {
+      uiState.compareModels = uiState.compareModels.filter((m) => concrete.includes(m));
+      if (uiState.compareModels.length < COMPARE_MIN_MODELS) {
         for (const cand of concrete) {
-          if (!compareModels.includes(cand)) {
-            compareModels.push(cand);
+          if (!uiState.compareModels.includes(cand)) {
+            uiState.compareModels.push(cand);
           }
-          if (compareModels.length >= COMPARE_MIN_MODELS) break;
+          if (uiState.compareModels.length >= COMPARE_MIN_MODELS) break;
         }
       }
       try {
-        localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
-      } catch (_) {}
+        localStorage.setItem("hugur_compare_models", JSON.stringify(uiState.compareModels));
+      } catch { /* ignore */ }
     }
     syncCompareModeUi();
-    populateModelSelectors(availableModels);
-    if (compareMode && compareModels.length < COMPARE_MIN_MODELS) {
+    populateModelSelectors(uiState.availableModels);
+    if (uiState.compareMode && uiState.compareModels.length < COMPARE_MIN_MODELS) {
       openCustomModelMenu({ focusMode: "initial" });
     }
   });
@@ -699,7 +741,7 @@ export function _renderCompareCouncilSynthesis(cardEl, councilResult) {
       await navigator.clipboard.writeText(synthText);
       copyBtn.textContent = "Copied";
       setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-    } catch (_) {}
+    } catch { /* ignore */ }
   });
   hdr.appendChild(copyBtn);
   block.appendChild(hdr);
@@ -804,7 +846,7 @@ export function _applyCompareColumnUiState(cardEl, colIdx) {
             await navigator.clipboard.writeText((currentCol && currentCol.text) || "");
             copyBtn.textContent = "Copied";
             setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-          } catch (_) {}
+          } catch { /* ignore */ }
         });
         actionsEl.appendChild(copyBtn);
 
@@ -923,7 +965,7 @@ export function createCompareTurnCardElement({
     compareGroupId: compareGroupId || "",
     userTurnId: userTurnId || "",
     topicId: topicId || "",
-    sessionId: sessionId || activeSessionId,
+    sessionId: sessionId || uiState.activeSessionId,
     prompt: prompt || "",
     attachments: Array.isArray(attachments) ? [...attachments] : [],
     selectedTurnId: selectedTurnId || "",
@@ -1118,8 +1160,8 @@ export function renderHydratedCompareTurnCard({
 }
 
 export async function dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord) {
-  const targetSessionId = activeSessionId;
-  const modelsToCompare = [...compareModels].slice(0, COMPARE_MAX_MODELS);
+  const targetSessionId = uiState.activeSessionId;
+  const modelsToCompare = [...uiState.compareModels].slice(0, COMPARE_MAX_MODELS);
   const cardId = "compare-" + Date.now();
   const activeInfParams = getActiveSessionInferenceParams();
   const structuredGuard =
@@ -1134,19 +1176,19 @@ export async function dispatchCompareChatRequest(promptToSend, sentAttachments, 
 
   let effectiveHistory = [];
   try {
-    const activeSesObj = chatSessions.find((s) => s.id === targetSessionId);
+    const activeSesObj = uiState.chatSessions.find((s) => s.id === targetSessionId);
     if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
       const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
       effectiveHistory = buildCleanHistoryFromMessages(
         activeSesObj.messages,
         userIdx >= 0 ? userIdx : activeSesObj.messages.length
       );
-    } else if (Array.isArray(chatHistory)) {
-      effectiveHistory = chatHistory.filter(
+    } else if (Array.isArray(uiState.chatHistory)) {
+      effectiveHistory = uiState.chatHistory.filter(
         (m) => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim())))
       );
     }
-  } catch (_) {
+  } catch {
     effectiveHistory = [];
   }
 
@@ -1154,7 +1196,7 @@ export async function dispatchCompareChatRequest(promptToSend, sentAttachments, 
     cardId,
     compareGroupId: "",
     userTurnId: "",
-    topicId: activeDagState?.activeTopicId || "",
+    topicId: uiState.activeDagState?.activeTopicId || "",
     sessionId: targetSessionId,
     prompt: promptToSend,
     attachments: sentAttachments,
@@ -1180,20 +1222,20 @@ export async function dispatchCompareChatRequest(promptToSend, sentAttachments, 
     model: modelsToCompare[0],
     models: modelsToCompare,
     sessionId: targetSessionId,
-    projectPath: activeProjectPath,
+    projectPath: uiState.activeProjectPath,
     compareMode: true,
     attachments: sentAttachments,
     includeHistory: true,
     history: effectiveHistory,
     isEphemeral: typeof isTemporarySession === "function" && isTemporarySession(targetSessionId),
-    presetId: typeof activePresetId !== "undefined" ? activePresetId : "",
+    presetId: typeof uiState.activePresetId !== "undefined" ? uiState.activePresetId : "",
     presetObj: typeof getActivePresetObject === "function" ? getActivePresetObject() : null,
     inferenceParams: activeInfParams,
-    collectionIds: [...activeRagCollectionIds],
+    collectionIds: [...uiState.activeRagCollectionIds],
   });
 
   try {
-    const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
+    const submitRes = await fetch(`${uiState.API_BASE}/api/chat/submit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1295,7 +1337,7 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
 
   try {
     const res = await fetch(
-      `${API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${Number(jobInfo.streamOffset || 0)}`,
+      `${uiState.API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${Number(jobInfo.streamOffset || 0)}`,
       { signal: jobInfo.abortController ? jobInfo.abortController.signal : undefined }
     );
     if (!res.ok || !res.body) {
@@ -1304,8 +1346,8 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
-      let payload = {};
-      try { payload = JSON.parse(rawData); } catch (_) { return; }
+      let payload;
+      try { payload = JSON.parse(rawData); } catch { return; }
       jobInfo.streamOffset = (jobInfo.streamOffset || 0) + 1;
 
       if (evName === "phase" && payload.phase) {
@@ -1354,21 +1396,21 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
           cardEl.setAttribute("data-turn-id", col.turnId);
         }
         if (r.topic_routing && Array.isArray(r.topic_routing.branches)) {
-          const isTargetActive = activeSessionId === jobInfo.targetSessionId;
+          const isTargetActive = uiState.activeSessionId === jobInfo.targetSessionId;
           if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
             syncLocalSessionFromDagPath(jobInfo.targetSessionId, r.dag_active_path, { forceSave: true });
           }
           if (isTargetActive) {
-            activeDagState = {
-              ...activeDagState,
+            uiState.activeDagState = {
+              ...uiState.activeDagState,
               sessionId: jobInfo.targetSessionId,
-              activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
+              activeTopicId: r.topic_routing.topic_id || uiState.activeDagState.activeTopicId,
               branches: r.topic_routing.branches,
-              activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
+              activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : uiState.activeDagState.activePath,
             };
             renderBranchesDrawer();
             if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
-              chatHistory = r.dag_active_path
+              uiState.chatHistory = r.dag_active_path
                 .filter((n) => n && (n.role === "user" || n.role === "assistant"))
                 .map((n) => ({ role: n.role, content: n.content || "" }));
             }
@@ -1444,14 +1486,14 @@ export function stopCompareColumnJob(taskId, options = {}) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
   if (typeof jobInfo._cancelScheduledRender === "function") {
-    try { jobInfo._cancelScheduledRender(); } catch (_) {}
+    try { jobInfo._cancelScheduledRender(); } catch { /* ignore */ }
     jobInfo._cancelScheduledRender = null;
   }
   if (typeof _cancelStreamingMarkdownJob === "function") {
     _cancelStreamingMarkdownJob(taskId);
   }
-  try { jobInfo.abortController?.abort(); } catch (_) {}
-  fetch(`${API_BASE}/api/chat/stop`, {
+  try { jobInfo.abortController?.abort(); } catch { /* ignore */ }
+  fetch(`${uiState.API_BASE}/api/chat/stop`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ task_id: taskId }),
@@ -1462,7 +1504,7 @@ export function stopCompareColumnJob(taskId, options = {}) {
     const col = cardEl._compareState.columns[jobInfo.compareColIndex];
     if (col) {
       if (typeof col._cancelScheduledRender === "function") {
-        try { col._cancelScheduledRender(); } catch (_) {}
+        try { col._cancelScheduledRender(); } catch { /* ignore */ }
         col._cancelScheduledRender = null;
       }
       const dom = _getCompareColumnDom(cardEl, jobInfo.compareColIndex);
@@ -1486,7 +1528,7 @@ export async function retryCompareColumn(cardEl, colIdx) {
   if (!col) return;
 
   if (typeof col._cancelScheduledRender === "function") {
-    try { col._cancelScheduledRender(); } catch (_) {}
+    try { col._cancelScheduledRender(); } catch { /* ignore */ }
     col._cancelScheduledRender = null;
   }
   if (col.taskId) {
@@ -1494,10 +1536,10 @@ export async function retryCompareColumn(cardEl, colIdx) {
     const prevJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(prevTaskId) : null;
     if (prevJob) {
       if (typeof prevJob._cancelScheduledRender === "function") {
-        try { prevJob._cancelScheduledRender(); } catch (_) {}
+        try { prevJob._cancelScheduledRender(); } catch { /* ignore */ }
         prevJob._cancelScheduledRender = null;
       }
-      try { prevJob.abortController?.abort(); } catch (_) {}
+      try { prevJob.abortController?.abort(); } catch { /* ignore */ }
       activeChatJobs.delete(prevTaskId);
     }
     if (typeof _cancelStreamingMarkdownJob === "function") {
@@ -1520,8 +1562,8 @@ export async function retryCompareColumn(cardEl, colIdx) {
   const payload = buildChatSubmitPayload({
     prompt: state.prompt,
     model: col.model,
-    sessionId: state.sessionId || activeSessionId,
-    projectPath: activeProjectPath,
+    sessionId: state.sessionId || uiState.activeSessionId,
+    projectPath: uiState.activeProjectPath,
     compareMode: true,
     attachments: Array.isArray(state.attachments) ? state.attachments : [],
     includeHistory: false,
@@ -1533,7 +1575,7 @@ export async function retryCompareColumn(cardEl, colIdx) {
   });
 
   try {
-    const res = await fetch(`${API_BASE}/api/chat/submit`, {
+    const res = await fetch(`${uiState.API_BASE}/api/chat/submit`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -1554,7 +1596,7 @@ export async function retryCompareColumn(cardEl, colIdx) {
       compareColIndex: colIdx,
       compareModel: col.model,
       sharedUserTurnId: state.userTurnId,
-      targetSessionId: state.sessionId || activeSessionId,
+      targetSessionId: state.sessionId || uiState.activeSessionId,
       promptToSend: state.prompt,
       abortController: new AbortController(),
       streamText: "",
@@ -1599,7 +1641,7 @@ export async function mergeCompareWithCouncil(cardEl) {
   state.merging = true;
   _updateCompareCardFooterState(cardEl);
   try {
-    const mergeSessionId = state.sessionId || activeSessionId;
+    const mergeSessionId = state.sessionId || uiState.activeSessionId;
     const mergeBody = {
       session_id: mergeSessionId,
       compare_group_id: state.compareGroupId || "",
@@ -1610,7 +1652,7 @@ export async function mergeCompareWithCouncil(cardEl) {
     if (typeof isTemporarySession === "function" && isTemporarySession(mergeSessionId)) {
       mergeBody.ephemeral = true;
     }
-    const res = await fetch(`${API_BASE}/api/chat/compare/merge`, {
+    const res = await fetch(`${uiState.API_BASE}/api/chat/compare/merge`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(mergeBody),
@@ -1679,7 +1721,7 @@ export function parsePromptVariableOptions(rawSpec) {
     if (Array.isArray(parsed)) {
       return parsed.map((v) => String(v)).filter((v) => v.length > 0);
     }
-  } catch (_) {
+  } catch {
     // Fallback for single-quoted or unquoted comma-separated options
     const inner = bracketStr.slice(1, -1).trim();
     if (!inner) return [];
@@ -1791,7 +1833,7 @@ export async function resolvePromptSystemVariables(systemVarsSet) {
     CURRENT_DATE: dateStr,
     CURRENT_DATETIME: datetimeStr,
     USER_NAME: promptTemplateUserName || "User",
-    WORKSPACE_PATH: activeProjectPath || "(no workspace attached)",
+    WORKSPACE_PATH: uiState.activeProjectPath || "(no workspace attached)",
     CLIPBOARD: "",
   };
   let clipboardStatus = "";
@@ -1811,7 +1853,7 @@ export async function resolvePromptSystemVariables(systemVarsSet) {
       } else {
         clipboardStatus = "Clipboard: unavailable";
       }
-    } catch (_) {
+    } catch {
       values.CLIPBOARD = "";
       clipboardStatus = "Clipboard: unavailable";
     }
@@ -1869,7 +1911,7 @@ export function insertExpandedPromptIntoComposer(expandedText, options = {}) {
     chatInput.value = `${chatInput.value}${sep}${text}`;
   }
   resizeChatInput();
-  setChatDraft(activeSessionId, chatInput.value);
+  setChatDraft(uiState.activeSessionId, chatInput.value);
   chatInput.focus();
   chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
 }
@@ -2030,8 +2072,8 @@ export function closePromptVariablesModal(options = {}) {
 
   let closeResult = null;
   if (modal) {
-    if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
-      closeResult = _modalA11yController.closeModal(modal, {
+    if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
+      closeResult = uiState._modalA11yController.closeModal(modal, {
         skipRestoreFocus: !cancelled || openedFromChatInput,
       });
     } else {
@@ -2043,7 +2085,7 @@ export function closePromptVariablesModal(options = {}) {
     // Always preserve prior draft text untouched even when focus returns to a drawer trigger
     chatInput.value = session.priorDraft;
     resizeChatInput();
-    setChatDraft(activeSessionId, chatInput.value);
+    setChatDraft(uiState.activeSessionId, chatInput.value);
     const previousFocus = closeResult && closeResult.previousFocus;
     if (openedFromChatInput || (!session.triggerEl && previousFocus === chatInput)) {
       chatInput.focus();
@@ -2054,7 +2096,7 @@ export function closePromptVariablesModal(options = {}) {
       document.activeElement !== session.triggerEl &&
       typeof session.triggerEl.focus === "function"
     ) {
-      try { session.triggerEl.focus(); } catch (_) {}
+      try { session.triggerEl.focus(); } catch { /* ignore */ }
     }
   }
 }
@@ -2112,8 +2154,8 @@ export function setPromptsDrawerOpen(isOpen, options = {}) {
 
 export async function loadPromptTemplates() {
   try {
-    const pq = encodeURIComponent(activeProjectPath || "");
-    const res = await fetch(`${API_BASE}/api/prompts?project_path=${pq}`);
+    const pq = encodeURIComponent(uiState.activeProjectPath || "");
+    const res = await fetch(`${uiState.API_BASE}/api/prompts?project_path=${pq}`);
     if (!res.ok) return;
     const data = await res.json();
     if (!data || !data.success) return;
@@ -2123,7 +2165,7 @@ export async function loadPromptTemplates() {
     renderPromptsCategoryFilter();
     renderPromptsDrawerList();
     mergeUserPromptTemplatesIntoSlashCommands();
-  } catch (_) {
+  } catch {
     // Non-fatal: bridge may still be starting up
   }
 }
@@ -2326,9 +2368,9 @@ export function openPromptEditor(template = null) {
 
   const wsOpt = scopeSelect ? scopeSelect.querySelector('option[value="workspace"]') : null;
   if (wsOpt) {
-    wsOpt.disabled = !activeProjectPath;
-    wsOpt.textContent = activeProjectPath
-      ? `Workspace (${activeProjectName || "Active Project"})`
+    wsOpt.disabled = !uiState.activeProjectPath;
+    wsOpt.textContent = uiState.activeProjectPath
+      ? `Workspace (${uiState.activeProjectName || "Active Project"})`
       : "Workspace (Attach a project first)";
   }
 
@@ -2339,7 +2381,7 @@ export function openPromptEditor(template = null) {
     if (cmdInput) cmdInput.value = template.command || "";
     if (titleInput) titleInput.value = template.title || "";
     if (catInput) catInput.value = template.category || "General";
-    if (scopeSelect) scopeSelect.value = template.scope === "workspace" && activeProjectPath ? "workspace" : "global";
+    if (scopeSelect) scopeSelect.value = template.scope === "workspace" && uiState.activeProjectPath ? "workspace" : "global";
     if (descInput) descInput.value = template.description || "";
     if (contentInput) contentInput.value = template.content || "";
     if (delBtn) delBtn.classList.remove("hidden");
@@ -2385,14 +2427,14 @@ export async function deletePromptTemplate(template) {
     if (!ok) return;
   }
   try {
-    const res = await fetch(`${API_BASE}/api/prompts/delete`, {
+    const res = await fetch(`${uiState.API_BASE}/api/prompts/delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         id: template.id || "",
         command: template.command || "",
         scope: template.scope || "global",
-        project_path: template.scope === "workspace" ? activeProjectPath || "" : "",
+        project_path: template.scope === "workspace" ? uiState.activeProjectPath || "" : "",
       }),
     });
     const data = await res.json();
@@ -2405,7 +2447,7 @@ export async function deletePromptTemplate(template) {
     }
     showToast(`Deleted ${template.command}`, "info", "Prompts");
     await loadPromptTemplates();
-  } catch (_) {
+  } catch {
     showToast("Failed to delete prompt template.", "error", "Prompts");
   }
 }
@@ -2602,7 +2644,7 @@ export function setupPromptsDrawer() {
         setErr("Prompt template content cannot be empty.");
         return;
       }
-      if (scope === "workspace" && !activeProjectPath) {
+      if (scope === "workspace" && !uiState.activeProjectPath) {
         setErr("Attach an active project workspace before saving a workspace-scoped prompt.");
         return;
       }
@@ -2615,11 +2657,11 @@ export function setupPromptsDrawer() {
         category: (document.getElementById("prompt-form-category")?.value || "General").trim() || "General",
         scope,
         content,
-        project_path: scope === "workspace" ? activeProjectPath || "" : "",
+        project_path: scope === "workspace" ? uiState.activeProjectPath || "" : "",
       };
 
       try {
-        const res = await fetch(`${API_BASE}/api/prompts`, {
+        const res = await fetch(`${uiState.API_BASE}/api/prompts`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -2632,7 +2674,7 @@ export function setupPromptsDrawer() {
         closePromptEditor();
         showToast(`Saved prompt ${data.prompt.command}`, "success", "Prompts");
         await loadPromptTemplates();
-      } catch (_) {
+      } catch {
         setErr("Unable to reach bridge server to save prompt.");
       }
     });
@@ -2694,7 +2736,7 @@ export function setupPromptsDrawer() {
           return;
         }
         showPromptImportPreview(list);
-      } catch (_) {
+      } catch {
         showToast("Invalid JSON file.", "error", "Import Prompts");
       }
     });
@@ -2713,7 +2755,7 @@ export function setupPromptsDrawer() {
       const items = _promptDrawerState.pendingImportItems;
       if (!Array.isArray(items) || items.length === 0) return;
       try {
-        const res = await fetch(`${API_BASE}/api/prompts/import`, {
+        const res = await fetch(`${uiState.API_BASE}/api/prompts/import`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -2737,7 +2779,7 @@ export function setupPromptsDrawer() {
           "Import Prompts"
         );
         await loadPromptTemplates();
-      } catch (_) {
+      } catch {
         showToast("Failed to import prompt templates.", "error", "Import Prompts");
       }
     });
@@ -2843,11 +2885,3 @@ export function setupPromptsDrawer() {
   // Initial load so saved prompts appear in slash autocomplete immediately
   loadPromptTemplates();
 }
-
-
-registerCompatGlobals({ _collectConcreteAvailableModels, clearComposerValidationBanner, showComposerValidationBanner, validateBeforeChatSubmit, buildChatSubmitPayload, syncCompareModeOptionsAndStatusBar, syncCompareModeUi, toggleCompareModelSelection, setupCompareModeToggle, _formatCompareTelemetryText, getCompareSiblingsForDagNode, getMergedCouncilSiblingForDagNode, _renderCompareMarkdownInto, _getCompareColumnDom, _renderCompareLiveMarkdownInto, _renderCompareColumnStreamTick, _updateCompareCardFooterState, _renderCompareCouncilSynthesis, _applyCompareColumnUiState, createCompareTurnCardElement, renderHydratedCompareTurnCard, dispatchCompareChatRequest, streamCompareColumnJob, stopCompareColumnJob, retryCompareColumn, selectCompareWinner, mergeCompareWithCouncil, normalizePromptSlug, isBuiltInSlashCommand, parsePromptVariableOptions, parsePromptVariableQuotedAttr, parsePromptTemplateVariables, resolvePromptSystemVariables, substitutePromptTemplate, mergeUserPromptTemplatesIntoSlashCommands, insertExpandedPromptIntoComposer, invokePromptTemplate, openPromptVariablesModal, closePromptVariablesModal, setPromptsDrawerOpen, loadPromptTemplates, updatePromptsCountBadge, renderPromptsCategoryFilter, renderPromptsDrawerList, updatePromptCommandFeedback, openPromptEditor, closePromptEditor, deletePromptTemplate, exportPromptTemplatesJson, showPromptImportPreview, setupPromptsDrawer, PROMPT_SYSTEM_VARIABLES, _promptDrawerState }, "chat/compare.js");
-defineGlobalState("_activeComposerValidationCode", () => _activeComposerValidationCode, (__v) => { _activeComposerValidationCode = __v; });
-defineGlobalState("_activeComposerValidationAction", () => _activeComposerValidationAction, (__v) => { _activeComposerValidationAction = __v; });
-defineGlobalState("userPromptTemplates", () => userPromptTemplates, (__v) => { userPromptTemplates = __v; });
-defineGlobalState("promptTemplateUserName", () => promptTemplateUserName, (__v) => { promptTemplateUserName = __v; });
-defineGlobalState("_promptVarsModalSession", () => _promptVarsModalSession, (__v) => { _promptVarsModalSession = __v; });

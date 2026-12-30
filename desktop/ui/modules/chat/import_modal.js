@@ -1,5 +1,19 @@
 // HUGUR Studio ES Module: chat/import_modal.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import {
+  extractImportTags,
+  formatFolderAsJson,
+  invalidateSavedChatTagsCache,
+  normalizeChatTags,
+  sanitizeExportFilename,
+  triggerBlobDownload,
+} from "./bulk_select.js";
+import { fetchAndHydrateSessionDag, loadSessionMessages, switchChatSession } from "./dag_branches.js";
+import { closeAllChatExportMenus, collectDescendantFolderIds, renderChatHistorySidebar } from "./folders.js";
+import { chatHistoryStore, ensureChatHistoryReady, ensureSessionMessagesLoaded } from "./history_db.js";
+import { chatHistorySidebar } from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { uiState } from "../state/store.js";
+
 
 // =========================================================================
 // Guided Chat Import Modal (HUGUR, ChatGPT conversations.json, Open WebUI)
@@ -30,7 +44,7 @@ export function isUnsafeImportSessionId(rawId) {
 export function sanitizeImportSessionId(rawId) {
   const s = String(rawId || "").trim();
   if (!s) return `import_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  return s.replace(/[^a-zA-Z0-9_\-]/g, "_") || `import_${Date.now()}`;
+  return s.replace(/[^a-zA-Z0-9_-]/g, "_") || `import_${Date.now()}`;
 }
 
 export function normalizeImportIsoTimestamp(val, fallbackIso) {
@@ -43,7 +57,7 @@ export function normalizeImportIsoTimestamp(val, fallbackIso) {
     const ms = val > 1e12 ? val : val * 1000;
     try {
       return new Date(ms).toISOString();
-    } catch (_) {
+    } catch {
       return fallbackIso;
     }
   }
@@ -94,8 +108,8 @@ export function parseTreeMapConversation(rawNodes, currentNodeId, mode) {
   for (const [nid, node] of Object.entries(rawNodes || {})) {
     if (!node || typeof node !== "object") continue;
     const key = String(nid);
-    let parentId = null;
-    let children = [];
+    let parentId;
+    let children;
     let extracted = null;
     if (mode === "chatgpt") {
       parentId = node.parent != null ? String(node.parent) : null;
@@ -297,15 +311,15 @@ export function detectAndParseChatImportData(parsed, existingIdSet) {
       ? sanitizeImportSessionId(rawId)
       : `import_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
 
-    let title = "Imported Conversation";
+    let title;
     let createdAt = nowIso;
-    let updatedAt = nowIso;
+    let updatedAt;
     let pinned = false;
     let titleEdited = true;
-    let activeMessages = [];
-    let messageCount = 0;
-    let branchCount = 1;
-    let rawPayload = null;
+    let activeMessages;
+    let messageCount;
+    let branchCount;
+    let rawPayload;
 
     if (formatKey === "chatgpt") {
       if (!isObj(entry.mapping)) {
@@ -513,7 +527,7 @@ export async function parseLoadedChatImportFile(file) {
   chatImportState.formatKey = "";
   chatImportState.formatLabel = "";
 
-  let rawText = "";
+  let rawText;
   try {
     rawText = await file.text();
   } catch (err) {
@@ -522,7 +536,7 @@ export async function parseLoadedChatImportFile(file) {
     return;
   }
 
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(rawText);
   } catch (err) {
@@ -533,7 +547,7 @@ export async function parseLoadedChatImportFile(file) {
 
   try {
     await ensureChatHistoryReady();
-    const existingIds = new Set((chatSessions || []).map((s) => s.id));
+    const existingIds = new Set((uiState.chatSessions || []).map((s) => s.id));
     const result = detectAndParseChatImportData(parsed, existingIds);
     chatImportState.formatKey = result.formatKey;
     chatImportState.formatLabel = result.formatLabel;
@@ -775,7 +789,7 @@ export async function commitChatImport() {
 
   try {
     await ensureChatHistoryReady();
-    const existingIds = new Set((chatSessions || []).map((s) => s.id));
+    const existingIds = new Set((uiState.chatSessions || []).map((s) => s.id));
     const prepared = [];
 
     for (const item of selectedItems) {
@@ -805,7 +819,7 @@ export async function commitChatImport() {
     const backendIdQueues = new Map();
     let backendErrors = [];
     try {
-      const res = await fetch(`${API_BASE}/api/sessions/import`, {
+      const res = await fetch(`${uiState.API_BASE}/api/sessions/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -896,14 +910,14 @@ export async function commitChatImport() {
 
       // 3. Merge into in-memory chatSessions list
       for (const ses of sessionsToPersist) {
-        const existingIdx = chatSessions.findIndex((s) => s.id === ses.id);
+        const existingIdx = uiState.chatSessions.findIndex((s) => s.id === ses.id);
         if (existingIdx >= 0) {
-          chatSessions[existingIdx] = ses;
+          uiState.chatSessions[existingIdx] = ses;
         } else {
-          chatSessions.unshift(ses);
+          uiState.chatSessions.unshift(ses);
         }
       }
-      chatSessions.sort((a, b) => {
+      uiState.chatSessions.sort((a, b) => {
         const ta = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
         const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
         return tb - ta;
@@ -919,8 +933,8 @@ export async function commitChatImport() {
     // 4. Select the first newly imported conversation and hydrate its DAG
     if (sessionsToPersist.length > 0) {
       const firstId = sessionsToPersist[0].id;
-      if (activeSessionId === firstId) {
-        const cur = chatSessions.find((s) => s.id === firstId);
+      if (uiState.activeSessionId === firstId) {
+        const cur = uiState.chatSessions.find((s) => s.id === firstId);
         if (cur) loadSessionMessages(cur);
       } else {
         await switchChatSession(firstId);
@@ -1045,7 +1059,7 @@ export function initChatImportUi() {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
     });
-    sidebar.addEventListener("dragleave", (e) => {
+    sidebar.addEventListener("dragleave", () => {
       if (dragDepth > 0) dragDepth -= 1;
       if (dragDepth === 0) setDragState(false);
     });
@@ -1068,7 +1082,7 @@ export function initChatImportUi() {
 
 export async function exportChatFolder(folderId) {
   await ensureChatHistoryReady();
-  const foldersArr = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const foldersArr = typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : [];
   const folder = foldersArr.find((f) => f && f.id === folderId);
   if (!folder) {
     showToast("Folder not found.", "info");
@@ -1076,16 +1090,13 @@ export async function exportChatFolder(folderId) {
   }
   const subtreeIds = collectDescendantFolderIds(folderId, foldersArr);
   subtreeIds.add(folderId);
-  const targetSessions = chatSessions.filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
+  const targetSessions = uiState.chatSessions.filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
   await Promise.all(targetSessions.map((s) => ensureSessionMessagesLoaded(s)));
   const baseName = sanitizeExportFilename(`${folder.name || "folder"}-folder`, "hugur-folder");
-  const jsonText = formatFolderAsJson(folder, foldersArr, chatSessions);
+  const jsonText = formatFolderAsJson(folder, foldersArr, uiState.chatSessions);
   triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
   showToast(
     `Exported folder "${folder.name}" (${targetSessions.length} chat${targetSessions.length === 1 ? "" : "s"}) as JSON`,
     "success"
   );
 }
-
-
-registerCompatGlobals({ isUnsafeImportSessionId, sanitizeImportSessionId, normalizeImportIsoTimestamp, extractChatGptNodeText, parseTreeMapConversation, detectAndParseChatImportData, openChatImportModal, closeChatImportModal, applyConflictModeSelectionDefaults, parseLoadedChatImportFile, handleChatImportFileSelected, renderChatImportModal, allocateClientUniqueSessionId, commitChatImport, initChatImportUi, exportChatFolder, CHAT_IMPORT_WARN_BYTES, chatImportState }, "chat/import_modal.js");

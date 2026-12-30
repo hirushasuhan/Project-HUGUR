@@ -1,5 +1,50 @@
 // HUGUR Studio ES Module: api/bridge.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { _maybePrependHistoryOnScroll } from "../chat/dag_branches.js";
+import { setupChat } from "../chat/folders.js";
+import { ensureChatHistoryReady } from "../chat/history_db.js";
+import { loadProjects, setupProjects } from "../chat/renderer.js";
+import {
+  invokeTauri,
+  isAppWindowHidden,
+  setupDesktopTitlebar,
+  setupNavigation,
+  setupWindowLifecycleCoordinator,
+  showToast,
+} from "./lifecycle.js";
+import { onDomReady } from "../compat/globals.js";
+import { setupDeveloperLogsAndHealth, updateEngineHealthPopoverState } from "../diagnostics/health_logs.js";
+import {
+  setupChatOptionsPopover,
+  setupChatToolsMenu,
+  setupCloudKeys,
+  setupCustomModelDropdown,
+  setupHardwareReadinessControls,
+} from "../models/hardware_fit.js";
+import { refreshMemoryOptimizerPill, setupMemoryOptimizer } from "../models/header_memory.js";
+import { setupModalAccessibilityController } from "../models/model_hub.js";
+import {
+  loadMcpServers,
+  loadModelStoragePath,
+  loadTeamRoster,
+  setupFineTuneLab,
+  setupModels,
+  setupSkills,
+  syncDynamicMcpPromptsToSlashCommands,
+} from "../office/virtual_office.js";
+import {
+  ensureZeroKeyFallbackOnStartup,
+  loadCloudModels,
+  setupHumanizerTool,
+  setupZeroKeySetupBanner,
+  updateZeroKeySetupBanner,
+} from "../projects/workspace_providers.js";
+import { TrustStateStore, initSecurityDrawer, setupTeam } from "../security/trust_drawer.js";
+import { setupDeveloperLocalServer } from "../settings/local_server.js";
+import { applyStoredSettings, checkServerHealth, checkStartupPreflight, setupSettings } from "../settings/preflight_runtime.js";
+import { setupDesktopContextMenu, setupMessageSelectionPopover, setupUpdateSystem } from "../settings/updater_controller.js";
+import { initBridgeConfig, uiState } from "../state/store.js";
+import { setupCommandPaletteAndShortcuts } from "../ui/command_palette.js";
+
 
 // ==========================================================================
 // Shared Bridge Connection Store, Fetch Helper, Error Renderer & Bounded Poller
@@ -141,7 +186,7 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
   } = options || {};
 
   const url = typeof pathOrUrl === "string" && pathOrUrl.startsWith("/")
-    ? `${API_BASE}${pathOrUrl}`
+    ? `${uiState.API_BASE}${pathOrUrl}`
     : pathOrUrl;
 
   const controller = new AbortController();
@@ -168,7 +213,7 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
     let data = null;
     try {
       data = await res.json();
-    } catch (_) {
+    } catch {
       data = null;
     }
 
@@ -227,7 +272,7 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
     }
 
     return { ok: true, status: res.status, data };
-  } catch (_) {
+  } catch {
     clearTimeout(timerId);
     if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
     if (callerSignal && callerSignal.aborted && !timedOut) {
@@ -435,7 +480,7 @@ export function createBoundedPoller({
       activeAbortController = null;
       try {
         ctrl.abort();
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
   };
 
@@ -552,22 +597,12 @@ export function createBoundedPoller({
 window.createBoundedPoller = createBoundedPoller;
 
 // State
-let currentTab = "chat";
-let activeModel = "llama3.2:3b";
-let compareMode = false;
-let compareModels = (() => {
-  try {
-    const raw = localStorage.getItem("hugur_compare_models");
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string" && m.trim()).slice(0, 4) : [];
-  } catch (_) {
-    return [];
-  }
-})();
+
+
 export const COMPARE_MIN_MODELS = 2;
 export const COMPARE_MAX_MODELS = 4;
-let activeProjectPath = "";
-let activeProjectName = "";
+
+
 export const projectEditorState = {
   projectPath: "",
   filePath: "",
@@ -578,16 +613,7 @@ export const projectEditorState = {
   isSaving: false,
   loadError: "",
 };
-let activeProjectFiles = [];
-let activeProjectFilesPath = "";
-let projectEditorLoadSeq = 0;
-let lastAnnouncedEditorState = "";
-let chatHistory = [];
-let availableModels = [];
-let lastSentPrompt = "";
-let projectsData = { active_project: "", projects: [] };
-let teamRosterData = [];
-let currentDeliverables = { plan: "", specialist: "", code: {}, qa: "" };
+
 
 // SVG Icon Library
 export const SVG_ICONS = {
@@ -623,35 +649,34 @@ export const toggleFactcheck = document.getElementById("toggle-factcheck");
 
 // Chat DOM
 export const messagesList = document.getElementById("messages-list");
-let isMessagesListSticky = true;
-let _ignoreProgrammaticMessagesScroll = false;
-let _programmaticMessagesScrollToken = 0;
+
+
 export function _scrollMessagesListToBottom() {
   if (!messagesList) return;
-  isMessagesListSticky = true;
-  _ignoreProgrammaticMessagesScroll = true;
-  const token = ++_programmaticMessagesScrollToken;
+  uiState.isMessagesListSticky = true;
+  uiState._ignoreProgrammaticMessagesScroll = true;
+  const token = ++uiState._programmaticMessagesScrollToken;
   messagesList.scrollTop = 1e9;
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
-      if (_programmaticMessagesScrollToken === token) {
-        _ignoreProgrammaticMessagesScroll = false;
+      if (uiState._programmaticMessagesScrollToken === token) {
+        uiState._ignoreProgrammaticMessagesScroll = false;
       }
     });
   } else {
-    _ignoreProgrammaticMessagesScroll = false;
+    uiState._ignoreProgrammaticMessagesScroll = false;
   }
 }
 if (messagesList) {
   messagesList.addEventListener(
     "scroll",
     () => {
-      if (_ignoreProgrammaticMessagesScroll) {
-        _ignoreProgrammaticMessagesScroll = false;
+      if (uiState._ignoreProgrammaticMessagesScroll) {
+        uiState._ignoreProgrammaticMessagesScroll = false;
         return;
       }
       const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
-      isMessagesListSticky = distFromBottom < 220;
+      uiState.isMessagesListSticky = distFromBottom < 220;
       if (messagesList.scrollTop < 300 && typeof _maybePrependHistoryOnScroll === "function") {
         _maybePrependHistoryOnScroll();
       }
@@ -693,19 +718,6 @@ export const CHAT_TAGS_MAX_PER_SESSION = 20;
 export const CHAT_TAG_UNTAGGED_FILTER = "__untagged__";
 export const activeChatTagFilters = new Set();
 
-let currentChatAttachments = [];
-let chatSessions = [];
-let activeSessionId = null;
-let chatHistorySearchQuery = "";
-let editingSessionId = null;
-let activeRowExportMenu = null;
-let activeRowExportRow = null;
-let activeTagPopover = null;
-let activeTagPopoverSessionId = null;
-let activeTagPopoverAnchor = null;
-let activeTagPopoverRow = null;
-let lastSidebarClickId = null;
-let lastSidebarClickAt = 0;
 
 // Projects DOM
 export const createProjectForm = document.getElementById("create-project-form");
@@ -715,13 +727,13 @@ export const btnBrowseProjFolder = document.getElementById("btn-browse-proj-fold
 export const btnEmptyBrowseFolder = document.getElementById("btn-empty-browse-folder");
 export const projectsListContainer = document.getElementById("projects-list-container");
 export const savedProjectsCount = document.getElementById("saved-projects-count");
-const projectsWorkspacesDrawer = document.getElementById("projects-workspaces-drawer");
-const projectsWorkspacesDrawerBackdrop = document.getElementById("projects-workspaces-drawer-backdrop");
-const btnToggleProjectsWorkspacesDrawer = document.getElementById("btn-toggle-projects-workspaces-drawer");
-const btnToggleProjectsWorkspacesLabel = document.getElementById("btn-toggle-projects-workspaces-label");
-const btnCloseProjectsWorkspacesDrawer = document.getElementById("btn-close-projects-workspaces-drawer");
-const btnToggleFileTree = document.getElementById("btn-toggle-file-tree");
-const editorSplitBody = document.getElementById("editor-split-body");
+export const projectsWorkspacesDrawer = document.getElementById("projects-workspaces-drawer");
+export const projectsWorkspacesDrawerBackdrop = document.getElementById("projects-workspaces-drawer-backdrop");
+export const btnToggleProjectsWorkspacesDrawer = document.getElementById("btn-toggle-projects-workspaces-drawer");
+export const btnToggleProjectsWorkspacesLabel = document.getElementById("btn-toggle-projects-workspaces-label");
+export const btnCloseProjectsWorkspacesDrawer = document.getElementById("btn-close-projects-workspaces-drawer");
+export const btnToggleFileTree = document.getElementById("btn-toggle-file-tree");
+export const editorSplitBody = document.getElementById("editor-split-body");
 export const currentOpenFilename = document.getElementById("current-open-filename");
 export const editorDirtyBadge = document.getElementById("editor-dirty-badge");
 export const editorStatusLive = document.getElementById("editor-status-live");
@@ -744,7 +756,7 @@ export const teamTargetProjNote = document.getElementById("team-target-proj-note
 export const teamActivityFeed = document.getElementById("team-activity-feed");
 export const teamDeliverableView = document.getElementById("team-deliverable-view");
 export const delivTabBtns = document.querySelectorAll(".deliverables-tab-bar .deliv-tab-btn");
-let deliverablesTabController = null;
+
 export const btnCopyDeliverable = document.getElementById("btn-copy-deliverable");
 
 /**
@@ -1001,7 +1013,7 @@ export async function reportStartupProgress(stage, percent) {
     const stageEl = document.getElementById("startup-overlay-stage");
     if (stageEl && stage) stageEl.textContent = stage;
     await invokeTauri("set_startup_progress", { stage: String(stage || ""), percent: Math.round(Number(percent) || 0) });
-  } catch (_) {}
+  } catch { /* ignore */ }
 }
 
 export async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
@@ -1009,10 +1021,10 @@ export async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
     try {
       const controller = new AbortController();
       const tId = setTimeout(() => controller.abort(), 1200);
-      const res = await fetch(`${API_BASE}/api/status`, { signal: controller.signal });
+      const res = await fetch(`${uiState.API_BASE}/api/status`, { signal: controller.signal });
       clearTimeout(tId);
       if (res && res.ok) return true;
-    } catch (_) {}
+    } catch { /* ignore */ }
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return false;
@@ -1318,41 +1330,3 @@ export function hydrateDeferredStartupCatalogs() {
     TrustStateStore.syncFromServer(),
   ]);
 }
-
-
-registerCompatGlobals({ fetchBridgeJson, runBridgeAction, formatPerformativeLabel, formatPanelErrorMessage, renderPanelErrorState, createBoundedPoller, _scrollMessagesListToBottom, reportStartupProgress, waitForBridgeReady, _escapeCssIdent, _hasProgrammaticLabel, _isLabelableFormControl, _collectMatchingElements, enhanceControlAccessibility, initAccessibilityEnhancer, hydrateDeferredStartupCatalogs, BridgeConnectionStore, FIPA_PERFORMATIVE_LABELS, COMPARE_MIN_MODELS, COMPARE_MAX_MODELS, projectEditorState, SVG_ICONS, navItems, tabViews, serverStatusDot, serverStatusText, headerModelSelect, headerProjectSelect, btnHeaderBrowseFolder, toggleInternet, toggleFactcheck, messagesList, chatForm, chatInput, btnSend, chatProjectBanner, chatProjectName, chatProjectPath, btnClearChatProj, btnAttachFile, chatFileInput, chatAttachmentsTray, chatDropOverlay, chatHistorySidebar, btnNewChat, chatHistorySearchInput, btnClearChatSearch, chatTagFilterBar, chatHistoryList, btnExportAllHistory, btnClearAllHistory, btnToggleChatHistory, chatSessionIndicator, currentChatTitle, btnChatHeaderTags, chatHeaderTagsLabel, btnExportCurrentChat, chatHeaderExportMenu, CHAT_TAG_MAX_LEN, CHAT_TAGS_MAX_PER_SESSION, CHAT_TAG_UNTAGGED_FILTER, activeChatTagFilters, createProjectForm, projNameInput, projPathInput, btnBrowseProjFolder, btnEmptyBrowseFolder, projectsListContainer, savedProjectsCount, currentOpenFilename, editorDirtyBadge, editorStatusLive, btnRefreshFiles, btnNewFile, btnSaveFile, btnSaveFileLabel, fileTreeContainer, editorLoadErrorBanner, editorLoadErrorText, btnRetryOpenFile, codeEditorTextarea, teamRosterCards, teamSprintForm, teamTaskInput, btnRunTeam, teamTargetProjNote, teamActivityFeed, teamDeliverableView, delivTabBtns, btnCopyDeliverable, AriaTabController, skillsCatalogGrid, installedModelsList, recommendedModelsGrid, btnRefreshModels, pullModelNameInput, btnPullModel, pullProgressContainer, pullProgressBar, pullStatusText, pullPercentText, cloudForm, cfgModelName, cfgProviderUrl, cfgApiKey, btnToggleKeyVis, antigravityLog, toggleAgTeamMode, toastContainer, btnResetSettings, settingFontFamily, settingFontSize, slashCommandsPopup, slashCommandsList, mentionAgentsPopup, mentionAgentsList, mentionDivisionPills, mentionPopupTitle, contextMentionsPopup, contextMentionsList, contextPopupTitle, chatAutocompleteStatus, mcpStudioSplit, mcpJsonEditor, mcpJsonStatusBadge, mcpJsonErrorBar, mcpSecretWarningBanner, mcpSecretWarningText, btnMcpMoveToVault, btnMcpImportFile, mcpJsonFileInput, btnMcpFormatJson, btnMcpVaultSecret, btnMcpProbeChanges, btnMcpValidateApply, mcpInspectorSummary, mcpInspectorServerStrip, mcpInspectorServerBar, mcpInspectorServerBadges, btnMcpInspectorConnect, mcpProbeStatusBanner, mcpProbeStatusContent, btnMcpDismissProbe, mcpToolFilterInput, mcpInspectorToolsList, mcpServersCount, formAddPlugin, pluginNameInput, pluginCatInput, pluginDescInput, preflightModal, btnClosePreflight, btnDismissPreflight, preflightStatusItems, preflightActionBox, preflightActionText, preflightActionButtons, CONTROL_ACCESSIBLE_LABELS, projectsWorkspacesDrawer, projectsWorkspacesDrawerBackdrop, btnToggleProjectsWorkspacesDrawer, btnToggleProjectsWorkspacesLabel, btnCloseProjectsWorkspacesDrawer, btnToggleFileTree, editorSplitBody }, "api/bridge.js");
-defineGlobalState("currentTab", () => currentTab, (__v) => { currentTab = __v; });
-defineGlobalState("activeModel", () => activeModel, (__v) => { activeModel = __v; });
-defineGlobalState("compareMode", () => compareMode, (__v) => { compareMode = __v; });
-defineGlobalState("compareModels", () => compareModels, (__v) => { compareModels = __v; });
-defineGlobalState("activeProjectPath", () => activeProjectPath, (__v) => { activeProjectPath = __v; });
-defineGlobalState("activeProjectName", () => activeProjectName, (__v) => { activeProjectName = __v; });
-defineGlobalState("activeProjectFiles", () => activeProjectFiles, (__v) => { activeProjectFiles = __v; });
-defineGlobalState("activeProjectFilesPath", () => activeProjectFilesPath, (__v) => { activeProjectFilesPath = __v; });
-defineGlobalState("projectEditorLoadSeq", () => projectEditorLoadSeq, (__v) => { projectEditorLoadSeq = __v; });
-defineGlobalState("lastAnnouncedEditorState", () => lastAnnouncedEditorState, (__v) => { lastAnnouncedEditorState = __v; });
-defineGlobalState("chatHistory", () => chatHistory, (__v) => { chatHistory = __v; });
-defineGlobalState("availableModels", () => availableModels, (__v) => { availableModels = __v; });
-defineGlobalState("lastSentPrompt", () => lastSentPrompt, (__v) => { lastSentPrompt = __v; });
-defineGlobalState("projectsData", () => projectsData, (__v) => { projectsData = __v; });
-defineGlobalState("teamRosterData", () => teamRosterData, (__v) => { teamRosterData = __v; });
-defineGlobalState("currentDeliverables", () => currentDeliverables, (__v) => { currentDeliverables = __v; });
-defineGlobalState("isMessagesListSticky", () => isMessagesListSticky, (__v) => { isMessagesListSticky = __v; });
-defineGlobalState("_ignoreProgrammaticMessagesScroll", () => _ignoreProgrammaticMessagesScroll, (__v) => { _ignoreProgrammaticMessagesScroll = __v; });
-defineGlobalState("_programmaticMessagesScrollToken", () => _programmaticMessagesScrollToken, (__v) => { _programmaticMessagesScrollToken = __v; });
-defineGlobalState("currentChatAttachments", () => currentChatAttachments, (__v) => { currentChatAttachments = __v; });
-defineGlobalState("chatSessions", () => chatSessions, (__v) => { chatSessions = __v; });
-defineGlobalState("activeSessionId", () => activeSessionId, (__v) => { activeSessionId = __v; });
-defineGlobalState("chatHistorySearchQuery", () => chatHistorySearchQuery, (__v) => { chatHistorySearchQuery = __v; });
-defineGlobalState("editingSessionId", () => editingSessionId, (__v) => { editingSessionId = __v; });
-defineGlobalState("activeRowExportMenu", () => activeRowExportMenu, (__v) => { activeRowExportMenu = __v; });
-defineGlobalState("activeRowExportRow", () => activeRowExportRow, (__v) => { activeRowExportRow = __v; });
-defineGlobalState("activeTagPopover", () => activeTagPopover, (__v) => { activeTagPopover = __v; });
-defineGlobalState("activeTagPopoverSessionId", () => activeTagPopoverSessionId, (__v) => { activeTagPopoverSessionId = __v; });
-defineGlobalState("activeTagPopoverAnchor", () => activeTagPopoverAnchor, (__v) => { activeTagPopoverAnchor = __v; });
-defineGlobalState("activeTagPopoverRow", () => activeTagPopoverRow, (__v) => { activeTagPopoverRow = __v; });
-defineGlobalState("lastSidebarClickId", () => lastSidebarClickId, (__v) => { lastSidebarClickId = __v; });
-defineGlobalState("lastSidebarClickAt", () => lastSidebarClickAt, (__v) => { lastSidebarClickAt = __v; });
-defineGlobalState("deliverablesTabController", () => deliverablesTabController, (__v) => { deliverablesTabController = __v; });
-defineGlobalState("_a11yGeneratedIdCounter", () => _a11yGeneratedIdCounter, (__v) => { _a11yGeneratedIdCounter = __v; });
-defineGlobalState("_a11yObserver", () => _a11yObserver, (__v) => { _a11yObserver = __v; });

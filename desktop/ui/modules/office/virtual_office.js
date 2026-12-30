@@ -1,18 +1,113 @@
 // HUGUR Studio ES Module: office/virtual_office.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { showSystemNotification } from "../chat/bulk_select.js";
+import { getFilteredAgencyAgents, isSkillsViewActive } from "../chat/followups.js";
+import { openNativeFileDialog, openNativeFolderDialog } from "../chat/renderer.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  SVG_ICONS,
+  btnMcpDismissProbe,
+  btnMcpFormatJson,
+  btnMcpImportFile,
+  btnMcpInspectorConnect,
+  btnMcpMoveToVault,
+  btnMcpProbeChanges,
+  btnMcpValidateApply,
+  btnMcpVaultSecret,
+  btnPullModel,
+  btnRefreshModels,
+  btnRunTeam,
+  chatInput,
+  delivTabBtns,
+  fetchBridgeJson,
+  formAddPlugin,
+  formatPanelErrorMessage,
+  formatPerformativeLabel,
+  mcpInspectorServerBadges,
+  mcpInspectorServerBar,
+  mcpInspectorServerStrip,
+  mcpInspectorSummary,
+  mcpInspectorToolsList,
+  mcpJsonEditor,
+  mcpJsonErrorBar,
+  mcpJsonFileInput,
+  mcpJsonStatusBadge,
+  mcpProbeStatusBanner,
+  mcpProbeStatusContent,
+  mcpSecretWarningBanner,
+  mcpSecretWarningText,
+  mcpServersCount,
+  mcpStudioSplit,
+  mcpToolFilterInput,
+  pluginCatInput,
+  pluginDescInput,
+  pluginNameInput,
+  pullModelNameInput,
+  renderPanelErrorState,
+  skillsCatalogGrid,
+  teamActivityFeed,
+  teamDeliverableView,
+  teamRosterCards,
+  toggleFactcheck,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  _officeFallbackPoller,
+  applyFactcheckState,
+  applyInternetState,
+  isAppWindowHidden,
+  isInternetOnline,
+  isLabEnabled,
+  openOnlineConsentModal,
+  refreshSkillSlashCommands,
+  renderAccessibleIconButtonHtml,
+  showToast,
+  switchTab,
+  updateComposerPrivacyBar,
+  updateInternetUIState,
+} from "../client/lifecycle.js";
+import { loadCoworkData } from "../cowork/cowork_controller.js";
+import {
+  cancelActiveDownload,
+  checkInstallPathStorage,
+  closeDeleteModelModal,
+  isSameModelTag,
+  loadInstalledModels,
+  loadRecommendedModels,
+  openModelInstallModal,
+  pauseActiveDownload,
+  renderRecommendedModels,
+  resumeActiveDownload,
+  startModelDownload,
+  syncChatOptionsUI,
+} from "../models/hardware_fit.js";
+import { addHubWatchFolder, initModelHub, loadHubWatchFolders } from "../models/model_hub.js";
+import { cloneAgencyRoleIntoPresetDrawer } from "../presets/presets_controller.js";
+import {
+  TrustStateStore,
+  _focusAdjacentOfficeControl,
+  buildCatalogHirePayload,
+  fetchOfficeControlPlane,
+  isCatalogAgentStaffed,
+  loadProjectFiles,
+  renderOfficeControlPanes,
+  showPaiAlert,
+  showPaiConfirm,
+  syncOfficeRosterSelectors,
+  updateTeamRosterHeadingCount,
+} from "../security/trust_drawer.js";
+import { escapeHtml, renderAccessibleTable, renderScrollableCodeRegion } from "../settings/updater_controller.js";
+import { sanitizeUrl, uiState } from "../state/store.js";
+
 
 // ============================================================================
 // Virtual Software Development Office Controller (Live Desks, Batons & Thoughts)
 // ============================================================================
-let _activeOfficeRunId = "";
-let _lastOfficeState = null;
-let _selectedOfficeRole = "project_manager";
-let _pendingRemoveOfficeRole = null;
-let _officeAutoFollow = true;
-let _lastOfficeRunId = "";
+
+
 let _lastOfficeSeq = 0;
 let _lastOfficeRevisions = { tickets: 0, budget: 0, office_control: 0, deliverables: 0 };
-let _officeRenderDirty = false;
+
 let _officePendingMessages = false;
 let _officeRafId = null;
 let _officeResyncInFlight = false;
@@ -25,23 +120,23 @@ let _renderedFipaMsgIds = new Set();
 
 export function isVirtualOfficeVisible() {
   if (isAppWindowHidden()) return false;
-  if (typeof currentTab !== "undefined" && currentTab !== "cowork") return false;
+  if (typeof uiState.currentTab !== "undefined" && uiState.currentTab !== "cowork") return false;
   const sessionsEl = document.getElementById("cowork-subview-sessions");
   if (!sessionsEl) return false;
   return !sessionsEl.classList.contains("hidden");
 }
 
 export function flushVirtualOfficeRender(opts = {}) {
-  if (!isVirtualOfficeVisible() || !_lastOfficeState) {
-    _officeRenderDirty = true;
+  if (!isVirtualOfficeVisible() || !uiState._lastOfficeState) {
+    uiState._officeRenderDirty = true;
     return;
   }
   const hadPendingMessages = _officePendingMessages;
-  _officeRenderDirty = false;
+  uiState._officeRenderDirty = false;
   _officePendingMessages = false;
-  renderVirtualOfficeStage(_lastOfficeState, { forceWires: Boolean(opts.forceWires) });
-  if (hadPendingMessages && Array.isArray(_lastOfficeState.messages) && _lastOfficeState.messages.length > 0 && teamActivityFeed) {
-    renderTeamMessages(_lastOfficeState.messages);
+  renderVirtualOfficeStage(uiState._lastOfficeState, { forceWires: Boolean(opts.forceWires) });
+  if (hadPendingMessages && Array.isArray(uiState._lastOfficeState.messages) && uiState._lastOfficeState.messages.length > 0 && teamActivityFeed) {
+    renderTeamMessages(uiState._lastOfficeState.messages);
   }
 }
 
@@ -50,11 +145,11 @@ export function scheduleVirtualOfficeRender(opts = {}) {
     _officePendingMessages = true;
   }
   if (!isVirtualOfficeVisible()) {
-    _officeRenderDirty = true;
+    uiState._officeRenderDirty = true;
     return;
   }
   if (_officeRafId !== null) {
-    _officeRenderDirty = true;
+    uiState._officeRenderDirty = true;
     return;
   }
   const forceWires = Boolean(opts.forceWires);
@@ -286,7 +381,7 @@ export function renderOfficeWires(handoff, opts = {}) {
 
 export function renderOfficeRoleInspector(state) {
   const roles = (state && state.roles) || {};
-  const roleId = _selectedOfficeRole && roles[_selectedOfficeRole] ? _selectedOfficeRole : "project_manager";
+  const roleId = uiState._selectedOfficeRole && roles[uiState._selectedOfficeRole] ? uiState._selectedOfficeRole : "project_manager";
   const r = roles[roleId] || {};
   const meta = OFFICE_ROLE_UI[roleId] || { badge: roleId.toUpperCase(), fullTitle: roleId };
 
@@ -323,10 +418,10 @@ export function renderOfficeRoleInspector(state) {
   if (removeBtn) {
     removeBtn.classList.toggle("hidden", !isCustomRole);
   }
-  const pendingRemove = typeof _pendingRemoveOfficeRole !== "undefined" ? _pendingRemoveOfficeRole : null;
+  const pendingRemove = typeof uiState._pendingRemoveOfficeRole !== "undefined" ? uiState._pendingRemoveOfficeRole : null;
   if (!isCustomRole || pendingRemove !== roleId) {
-    if (typeof _pendingRemoveOfficeRole !== "undefined" && _pendingRemoveOfficeRole !== null && _pendingRemoveOfficeRole !== roleId) {
-      _pendingRemoveOfficeRole = null;
+    if (typeof uiState._pendingRemoveOfficeRole !== "undefined" && uiState._pendingRemoveOfficeRole !== null && uiState._pendingRemoveOfficeRole !== roleId) {
+      uiState._pendingRemoveOfficeRole = null;
     }
     if (removeConfirmBar) {
       removeConfirmBar.classList.add("hidden");
@@ -411,12 +506,12 @@ export function ensureOfficeDeskListeners(pmRow, floorGrid) {
     if (!card) return;
     const rid = card.getAttribute("data-office-role");
     if (!rid) return;
-    _selectedOfficeRole = rid;
-    _officeAutoFollow = false;
+    uiState._selectedOfficeRole = rid;
+    uiState._officeAutoFollow = false;
     const af = document.getElementById("office-auto-follow");
     if (af) af.checked = false;
-    if (_lastOfficeState) {
-      renderVirtualOfficeStage(_lastOfficeState);
+    if (uiState._lastOfficeState) {
+      renderVirtualOfficeStage(uiState._lastOfficeState);
     }
   };
   if (pmRow) pmRow.addEventListener("click", onDeskClick);
@@ -535,15 +630,15 @@ export function renderVirtualOfficeStage(state, opts = {}) {
   const floorGrid = document.getElementById("office-floor-grid");
   if (!pmRow || !floorGrid || !state) return;
 
-  _lastOfficeState = state;
+  uiState._lastOfficeState = state;
   ensureOfficeDeskListeners(pmRow, floorGrid);
 
   const statusUpper = String(state.status || "IDLE").toUpperCase();
   const isRunning = statusUpper === "RUNNING";
   const activeRole = state.active_role || "project_manager";
 
-  if (_officeAutoFollow && isRunning && activeRole) {
-    _selectedOfficeRole = activeRole;
+  if (uiState._officeAutoFollow && isRunning && activeRole) {
+    uiState._selectedOfficeRole = activeRole;
   }
 
   const isSprintError = statusUpper === "FAILED" || statusUpper === "CANCELLED";
@@ -580,7 +675,7 @@ export function renderVirtualOfficeStage(state, opts = {}) {
 
   const cancelBtn = document.getElementById("btn-office-cancel-run");
   if (cancelBtn) {
-    cancelBtn.classList.toggle("hidden", !isRunning || !_activeOfficeRunId);
+    cancelBtn.classList.toggle("hidden", !isRunning || !uiState._activeOfficeRunId);
   }
 
   const policyEl = document.getElementById("office-policy-pill");
@@ -617,7 +712,7 @@ export function renderVirtualOfficeStage(state, opts = {}) {
   }
 
   const orgChartSnap = (state.office_control && state.office_control.org_chart) || state.org_chart ||
-    (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.org_chart) || null;
+    (uiState._lastOfficeControlSnapshot && uiState._lastOfficeControlSnapshot.org_chart) || null;
   const roles = { ...(state.roles || {}) };
   if (orgChartSnap && typeof orgChartSnap === "object") {
     Object.entries(orgChartSnap).forEach(([rid, orgMeta]) => {
@@ -625,7 +720,7 @@ export function renderVirtualOfficeStage(state, opts = {}) {
         const lifecycle = String(orgMeta.lifecycle_state || "ready");
         roles[rid] = {
           role: rid,
-          title: String(orgMeta.title || rid.replace(/[_\-]+/g, " ")),
+          title: String(orgMeta.title || rid.replace(/[_-]+/g, " ")),
           badge: String(orgMeta.badge || rid.slice(0, 2).toUpperCase()),
           status: lifecycle === "paused" ? "PAUSED" : "WAITING",
           progress_pct: 0,
@@ -648,7 +743,7 @@ export function renderVirtualOfficeStage(state, opts = {}) {
     pmRow,
     "project_manager",
     roles.project_manager || {},
-    _selectedOfficeRole === "project_manager",
+    uiState._selectedOfficeRole === "project_manager",
     activeRole === "project_manager" && isRunning,
     0
   );
@@ -666,7 +761,7 @@ export function renderVirtualOfficeStage(state, opts = {}) {
       floorGrid,
       rid,
       roles[rid] || {},
-      _selectedOfficeRole === rid,
+      uiState._selectedOfficeRole === rid,
       activeRole === rid && isRunning,
       idx
     );
@@ -678,7 +773,7 @@ export function renderVirtualOfficeStage(state, opts = {}) {
     }
   });
 
-  const bud = state.budget || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
+  const bud = state.budget || (uiState._lastOfficeControlSnapshot && uiState._lastOfficeControlSnapshot.budget) || {};
   const bTextEl = document.getElementById("office-budget-text");
   const bFillEl = document.getElementById("office-budget-fill");
   const bPillEl = document.getElementById("office-budget-status");
@@ -719,9 +814,9 @@ export function renderVirtualOfficeStage(state, opts = {}) {
     }
   }
   renderOfficeControlPanes({
-    tickets: state.tickets || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.tickets) || {},
-    routines: (state.office_control || {}).routines || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.routines),
-    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.para_memory),
+    tickets: state.tickets || (uiState._lastOfficeControlSnapshot && uiState._lastOfficeControlSnapshot.tickets) || {},
+    routines: (state.office_control || {}).routines || (uiState._lastOfficeControlSnapshot && uiState._lastOfficeControlSnapshot.routines),
+    para_memory: (state.office_control || {}).para || (state.office_control || {}).para_memory || (uiState._lastOfficeControlSnapshot && uiState._lastOfficeControlSnapshot.para_memory),
   });
 
   renderOfficeRoleInspector(state);
@@ -739,22 +834,22 @@ export function renderVirtualOfficeStage(state, opts = {}) {
 }
 
 export function stopOfficePolling() {
-  _activeOfficeSubscription = null;
+  uiState._activeOfficeSubscription = null;
   _officeFallbackPoller.stop();
 }
 
 export function triggerOfficeResync(runId = "") {
   if (_officeResyncInFlight) return;
   _officeResyncInFlight = true;
-  fetchOfficeStatusOnce(runId || _activeOfficeRunId, "", false).finally(() => {
+  fetchOfficeStatusOnce(runId || uiState._activeOfficeRunId, "", false).finally(() => {
     _officeResyncInFlight = false;
   });
 }
 
 export function handleOfficePollingError(errInfo, runId = "", taskId = "") {
-  const sub = _activeOfficeSubscription;
-  _activeOfficeSubscription = null;
-  _activeOfficeRunId = "";
+  const sub = uiState._activeOfficeSubscription;
+  uiState._activeOfficeSubscription = null;
+  uiState._activeOfficeRunId = "";
   if (btnRunTeam) btnRunTeam.disabled = false;
 
   const errMsg = errInfo && errInfo.status === 404
@@ -787,12 +882,12 @@ export async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = 
   }
   const data = res.data;
   if (data.office_control) {
-    _lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
+    uiState._lastOfficeControlSnapshot = { ...(data.office_control || {}), budget: data.budget || (data.office_control || {}).budget };
   }
   if (!fromPoll) {
     applyOfficeStatusSnapshot(data, { fromFullFetch: true, silentRender: Boolean(opts.silentRender) });
     if (data.run_id && data.status === "RUNNING") {
-      _activeOfficeRunId = data.run_id;
+      uiState._activeOfficeRunId = data.run_id;
       ensureOfficePolling(data.run_id, "");
     }
   }
@@ -802,11 +897,11 @@ export async function fetchOfficeStatusOnce(runId = "", taskId = "", fromPoll = 
 export function mergeOfficeDeltaIntoState(delta) {
   const runId = delta.run_id || "";
   const incomingSeq = Number(delta.seq || 0);
-  const sameRun = Boolean(_lastOfficeState && (!runId || !_lastOfficeState.run_id || _lastOfficeState.run_id === runId));
+  const sameRun = Boolean(uiState._lastOfficeState && (!runId || !uiState._lastOfficeState.run_id || uiState._lastOfficeState.run_id === runId));
 
   if (sameRun && incomingSeq > 0 && _lastOfficeSeq > 0) {
     if (incomingSeq <= _lastOfficeSeq) {
-      return { ignored: true, state: _lastOfficeState, hasNewMessages: false };
+      return { ignored: true, state: uiState._lastOfficeState, hasNewMessages: false };
     }
     if (incomingSeq > _lastOfficeSeq + 1) {
       triggerOfficeResync(runId);
@@ -815,19 +910,19 @@ export function mergeOfficeDeltaIntoState(delta) {
     triggerOfficeResync(runId);
   }
 
-  const base = sameRun && _lastOfficeState
-    ? _lastOfficeState
+  const base = sameRun && uiState._lastOfficeState
+    ? uiState._lastOfficeState
     : {
         run_id: runId,
         status: delta.status || "RUNNING",
         overall_progress_pct: Number(delta.overall_progress_pct || 0),
         active_role: delta.active_role || "project_manager",
         current_handoff: null,
-        execution_policy: (_lastOfficeState && _lastOfficeState.execution_policy) || {},
+        execution_policy: (uiState._lastOfficeState && uiState._lastOfficeState.execution_policy) || {},
         roles: {},
-        tickets: (_lastOfficeState && _lastOfficeState.tickets) || {},
-        budget: (_lastOfficeState && _lastOfficeState.budget) || {},
-        office_control: (_lastOfficeState && _lastOfficeState.office_control) || _lastOfficeControlSnapshot || {},
+        tickets: (uiState._lastOfficeState && uiState._lastOfficeState.tickets) || {},
+        budget: (uiState._lastOfficeState && uiState._lastOfficeState.budget) || {},
+        office_control: (uiState._lastOfficeState && uiState._lastOfficeState.office_control) || uiState._lastOfficeControlSnapshot || {},
         messages: [],
       };
 
@@ -895,7 +990,7 @@ export function mergeOfficeDeltaIntoState(delta) {
     merged.revisions = { ..._lastOfficeRevisions };
   }
 
-  if (runId) _lastOfficeRunId = runId;
+  if (runId) { /* runId tracked via uiState._activeOfficeRunId */ }
   if (incomingSeq > 0) _lastOfficeSeq = incomingSeq;
   return { ignored: false, state: merged, hasNewMessages };
 }
@@ -903,15 +998,15 @@ export function mergeOfficeDeltaIntoState(delta) {
 export function updateCurrentDeliverablesFromSnap(snap) {
   if (!snap || typeof snap !== "object") return;
   if (snap.plan || snap.explorer_findings || snap.specialist_assets || snap.qa_verdict || (snap.code_updates && Object.keys(snap.code_updates).length > 0)) {
-    currentDeliverables = {
-      plan: snap.plan || currentDeliverables.plan || "",
-      specialist: snap.specialist_assets || currentDeliverables.specialist || "",
-      code: (snap.code_updates && Object.keys(snap.code_updates).length > 0) ? snap.code_updates : (currentDeliverables.code || {}),
-      qa: snap.qa_verdict || currentDeliverables.qa || "",
-      explorer_findings: snap.explorer_findings || currentDeliverables.explorer_findings || "",
-      citations: snap.citations || currentDeliverables.citations || [],
-      critical_files: snap.critical_files || currentDeliverables.critical_files || [],
-      debug_report: snap.debug_report || currentDeliverables.debug_report || {},
+    uiState.currentDeliverables = {
+      plan: snap.plan || uiState.currentDeliverables.plan || "",
+      specialist: snap.specialist_assets || uiState.currentDeliverables.specialist || "",
+      code: (snap.code_updates && Object.keys(snap.code_updates).length > 0) ? snap.code_updates : (uiState.currentDeliverables.code || {}),
+      qa: snap.qa_verdict || uiState.currentDeliverables.qa || "",
+      explorer_findings: snap.explorer_findings || uiState.currentDeliverables.explorer_findings || "",
+      citations: snap.citations || uiState.currentDeliverables.citations || [],
+      critical_files: snap.critical_files || uiState.currentDeliverables.critical_files || [],
+      debug_report: snap.debug_report || uiState.currentDeliverables.debug_report || {},
     };
   }
 }
@@ -919,7 +1014,7 @@ export function updateCurrentDeliverablesFromSnap(snap) {
 export function applyOfficeStatusSnapshot(snap, opts = {}) {
   if (!snap || typeof snap !== "object") return;
   let merged = snap;
-  let hasNewMessages = false;
+  let hasNewMessages;
 
   if (snap.delta === true) {
     const res = mergeOfficeDeltaIntoState(snap);
@@ -928,7 +1023,7 @@ export function applyOfficeStatusSnapshot(snap, opts = {}) {
     hasNewMessages = res.hasNewMessages;
   } else {
     merged = snap;
-    if (snap.run_id) _lastOfficeRunId = snap.run_id;
+    if (snap.run_id) { /* run_id tracked via uiState._activeOfficeRunId */ }
     if (typeof snap.seq === "number") _lastOfficeSeq = snap.seq;
     if (snap.revisions && typeof snap.revisions === "object") {
       _lastOfficeRevisions = { ..._lastOfficeRevisions, ...snap.revisions };
@@ -936,9 +1031,9 @@ export function applyOfficeStatusSnapshot(snap, opts = {}) {
     hasNewMessages = Array.isArray(snap.messages) && snap.messages.length > 0;
   }
 
-  _lastOfficeState = merged;
+  uiState._lastOfficeState = merged;
   if (merged.office_control) {
-    _lastOfficeControlSnapshot = { ...(merged.office_control || {}), budget: merged.budget || (merged.office_control || {}).budget };
+    uiState._lastOfficeControlSnapshot = { ...(merged.office_control || {}), budget: merged.budget || (merged.office_control || {}).budget };
   }
 
   updateCurrentDeliverablesFromSnap(merged);
@@ -948,23 +1043,23 @@ export function applyOfficeStatusSnapshot(snap, opts = {}) {
   }
 
   const st = String(merged.status || "").toUpperCase();
-  if (st === "RUNNING" && merged.run_id && !_activeOfficeSubscription) {
-    _activeOfficeRunId = merged.run_id;
+  if (st === "RUNNING" && merged.run_id && !uiState._activeOfficeSubscription) {
+    uiState._activeOfficeRunId = merged.run_id;
     ensureOfficePolling(merged.run_id, "");
   } else if (st === "COMPLETED" || st === "FAILED" || st === "CANCELLED") {
-    const sub = _activeOfficeSubscription;
+    const sub = uiState._activeOfficeSubscription;
     const expectedRunId = sub ? (sub.runId || (sub.taskId ? `cowork_${sub.taskId}` : "")) : "";
     if (!expectedRunId || !merged.run_id || merged.run_id === expectedRunId) {
-      _activeOfficeSubscription = null;
+      uiState._activeOfficeSubscription = null;
       _officeFallbackPoller.stop();
-      _activeOfficeRunId = "";
+      uiState._activeOfficeRunId = "";
       if (btnRunTeam) btnRunTeam.disabled = false;
 
       const finishLifecycle = (finalSnap) => {
         updateCurrentDeliverablesFromSnap(finalSnap);
         if (st === "COMPLETED") {
           if (typeof renderDeliverableTab === "function") renderDeliverableTab("plan");
-          if (activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(activeProjectPath);
+          if (uiState.activeProjectPath && typeof loadProjectFiles === "function") loadProjectFiles(uiState.activeProjectPath);
         }
         if (typeof loadCoworkData === "function") loadCoworkData();
         if (sub && typeof sub.onComplete === "function") {
@@ -995,8 +1090,8 @@ export function applyOfficeStatusSnapshot(snap, opts = {}) {
 
 export function ensureOfficePolling(runId = "", taskId = "", onComplete = null) {
   _officeFallbackPoller.stop();
-  _activeOfficeSubscription = { runId, taskId, onComplete };
-  if (!_sseConnected && !isAppWindowHidden()) {
+  uiState._activeOfficeSubscription = { runId, taskId, onComplete };
+  if (!uiState._sseConnected && !isAppWindowHidden()) {
     _officeFallbackPoller.start();
   }
 }
@@ -1005,7 +1100,7 @@ export async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
   const triggerBtn = opts.triggerBtn || btnRunTeam;
   if (triggerBtn) triggerBtn.disabled = true;
   if (btnRunTeam) btnRunTeam.disabled = true;
-  _officeAutoFollow = true;
+  uiState._officeAutoFollow = true;
   const af = document.getElementById("office-auto-follow");
   if (af) af.checked = true;
   showToast(opts.startLabel || "Starting Virtual Software Office flow...", "info");
@@ -1035,16 +1130,16 @@ export async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
       showToast(data.error || "Workflow failed to start", "error");
       return;
     }
-    _activeOfficeRunId = data.run_id || "";
+    uiState._activeOfficeRunId = data.run_id || "";
     renderVirtualOfficeStage(data);
-    ensureOfficePolling(_activeOfficeRunId, "", (finalSnap) => {
+    ensureOfficePolling(uiState._activeOfficeRunId, "", (finalSnap) => {
       if (triggerBtn) triggerBtn.disabled = false;
       if (btnRunTeam) btnRunTeam.disabled = false;
       if (finalSnap.status === "COMPLETED") {
         if (opts.deliverableTab && typeof renderDeliverableTab === "function") {
           renderDeliverableTab(opts.deliverableTab);
-          if (deliverablesTabController) {
-            deliverablesTabController.sync(opts.deliverableTab);
+          if (uiState.deliverablesTabController) {
+            uiState.deliverablesTabController.sync(opts.deliverableTab);
           } else {
             delivTabBtns.forEach(b => b.classList.toggle("active", b.dataset.tab === opts.deliverableTab));
           }
@@ -1064,7 +1159,7 @@ export async function startAsyncOfficeAction(endpoint, payload, opts = {}) {
 
 export async function startAsyncTeamSprint({ task, project_dir = "", runbook = "auto", model = "", cowork_task_id = "" }) {
   if (!task) return;
-  await startAsyncOfficeAction(`${API_BASE}/api/team/run`, {
+  await startAsyncOfficeAction(`${uiState.API_BASE}/api/team/run`, {
     task,
     project_dir,
     runbook,
@@ -1081,7 +1176,7 @@ export async function startAsyncTeamSprint({ task, project_dir = "", runbook = "
 export async function loadTeamRoster() {
   const res = await fetchBridgeJson("/api/team/roster");
   if (res.ok && res.data && res.data.success) {
-    teamRosterData = res.data.roster;
+    uiState.teamRosterData = res.data.roster;
     BridgeConnectionStore.clearFailedPanel("team-roster");
     if (typeof syncOfficeRosterSelectors === "function") {
       syncOfficeRosterSelectors(res.data.org_chart || res.data.roster);
@@ -1101,14 +1196,14 @@ export async function loadTeamRoster() {
 
 export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstationDefault = false, localList = null) {
   const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
-  const localRaw = Array.isArray(localList) ? localList : (Array.isArray(availableModels) ? availableModels : []);
+  const localRaw = Array.isArray(localList) ? localList : (Array.isArray(uiState.availableModels) ? uiState.availableModels : []);
   const localNames = localRaw
     .map((m) => (typeof m === "string" ? m : (m?.name || "")))
     .filter(Boolean);
 
   let html = "";
   if (includeWorkstationDefault) {
-    const activeLbl = activeModel ? `Use Active Workstation Model (${escapeHtml(activeModel)})` : "Use Active Workstation Model";
+    const activeLbl = uiState.activeModel ? `Use Active Workstation Model (${escapeHtml(uiState.activeModel)})` : "Use Active Workstation Model";
     html += `<option value="" ${!selectedValue ? "selected" : ""}>${activeLbl}</option>`;
   }
 
@@ -1190,7 +1285,7 @@ export function renderTeamRoster(roster, availableModels) {
     select.addEventListener("change", async (e) => {
       const newModel = e.target.value;
       try {
-        const res = await fetch(`${API_BASE}/api/team/assign`, {
+        const res = await fetch(`${uiState.API_BASE}/api/team/assign`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ role: member.role, model: newModel }),
@@ -1198,7 +1293,7 @@ export function renderTeamRoster(roster, availableModels) {
         const d = await res.json();
         if (d.success) {
           showToast(`Assigned ${newModel} to ${member.title}`, "success");
-          fetchOfficeStatusOnce(_activeOfficeRunId, "");
+          fetchOfficeStatusOnce(uiState._activeOfficeRunId, "");
         }
       } catch (err) {
         showToast(`Assignment failed: ${err.message}`, "error");
@@ -1212,13 +1307,13 @@ export function renderTeamRoster(roster, availableModels) {
 export function renderTeamMessages(messages) {
   if (!teamActivityFeed) return;
   if (!messages || messages.length === 0) {
-    _renderedFipaRunId = (_lastOfficeState && _lastOfficeState.run_id) || "";
+    _renderedFipaRunId = (uiState._lastOfficeState && uiState._lastOfficeState.run_id) || "";
     _renderedFipaMsgIds.clear();
     teamActivityFeed.innerHTML = `<div class="text-muted feed-placeholder">Sprint completed without agent activity log.</div>`;
     return;
   }
 
-  const runId = (_lastOfficeState && _lastOfficeState.run_id) || "";
+  const runId = (uiState._lastOfficeState && uiState._lastOfficeState.run_id) || "";
   const firstMsg = messages[0];
   const firstKey = firstMsg && firstMsg.id !== undefined ? `id:${firstMsg.id}` : `idx:0:${firstMsg && firstMsg.sender}:${firstMsg && firstMsg.timestamp}`;
   const firstDomCard = teamActivityFeed.querySelector(".fipa-msg-card[data-msg-id]");
@@ -1267,10 +1362,10 @@ export function renderTeamMessages(messages) {
 export function renderDeliverableTab(tab) {
   if (tab === "plan") {
     let html = renderScrollableCodeRegion(
-      escapeHtml(currentDeliverables.plan || "No task plan generated yet."),
+      escapeHtml(uiState.currentDeliverables.plan || "No task plan generated yet."),
       { label: "Task plan deliverable" }
     );
-    const crit = currentDeliverables.critical_files || [];
+    const crit = uiState.currentDeliverables.critical_files || [];
     if (crit.length > 0) {
       html = `<div class="mb-3"><h4>Critical Files for Implementation (${crit.length}):</h4><ul>` +
              crit.map(f => `<li><code>${escapeHtml(f)}</code></li>`).join("") +
@@ -1278,9 +1373,9 @@ export function renderDeliverableTab(tab) {
     }
     teamDeliverableView.innerHTML = html;
   } else if (tab === "explore") {
-    const cites = currentDeliverables.citations || [];
+    const cites = uiState.currentDeliverables.citations || [];
     let html = `<div class="mb-3"><strong>Scout Findings:</strong>${renderScrollableCodeRegion(
-      escapeHtml(currentDeliverables.explorer_findings || "No codebase citations scouted."),
+      escapeHtml(uiState.currentDeliverables.explorer_findings || "No codebase citations scouted."),
       { label: "Scout findings deliverable" }
     )}</div>`;
     if (cites.length > 0) {
@@ -1293,11 +1388,11 @@ export function renderDeliverableTab(tab) {
     teamDeliverableView.innerHTML = html;
   } else if (tab === "specialist") {
     teamDeliverableView.innerHTML = renderScrollableCodeRegion(
-      escapeHtml(currentDeliverables.specialist || "No specialist assets generated."),
+      escapeHtml(uiState.currentDeliverables.specialist || "No specialist assets generated."),
       { label: "Specialist assets deliverable" }
     );
   } else if (tab === "code") {
-    const files = currentDeliverables.code || {};
+    const files = uiState.currentDeliverables.code || {};
     const keys = Object.keys(files);
     if (keys.length === 0) {
       teamDeliverableView.innerHTML = `<div class="text-muted">No synthesized code files.</div>`;
@@ -1314,11 +1409,11 @@ export function renderDeliverableTab(tab) {
     teamDeliverableView.innerHTML = html;
   } else if (tab === "qa") {
     teamDeliverableView.innerHTML = renderScrollableCodeRegion(
-      escapeHtml(currentDeliverables.qa || "No QA verdict available."),
+      escapeHtml(uiState.currentDeliverables.qa || "No QA verdict available."),
       { label: "QA verdict deliverable" }
     );
   } else if (tab === "debug") {
-    const dReport = currentDeliverables.debug_report || {};
+    const dReport = uiState.currentDeliverables.debug_report || {};
     const hyps = dReport.hypotheses || [];
     if (!dReport.bug && hyps.length === 0) {
       teamDeliverableView.innerHTML = `<div class="text-muted">No active runtime debugging report. Debug engine triggers automatically on QA revision or via manual debug.</div>`;
@@ -1512,12 +1607,12 @@ export async function syncDynamicMcpPromptsToSlashCommands() {
   }
   const run = (async () => {
     try {
-      const pq = encodeURIComponent(activeProjectPath || "");
-      const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
+      const pq = encodeURIComponent(uiState.activeProjectPath || "");
+      const res = await fetch(`${uiState.API_BASE}/api/mcp/prompts?project_path=${pq}`);
       const data = await res.json();
       if (!data || !data.success) return;
       refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
-    } catch (_) {
+    } catch {
       // Non-fatal slash-command sync failure; next trigger will retry.
     } finally {
       if (_mcpPromptsSyncInFlight === run) {
@@ -1536,12 +1631,12 @@ export function setupSkills() {
   const btnScanExt = document.getElementById("btn-scan-external-skills");
   if (btnScanExt) {
     btnScanExt.addEventListener("click", () => {
-      if (!activeProjectPath) {
+      if (!uiState.activeProjectPath) {
         showToast("Select or attach an Active Project folder in the top bar first to scan .claude/.cursor skills.", "warning", "Workspace Needed");
         return;
       }
-      _scanExternalWorkspaceSkills = !_scanExternalWorkspaceSkills;
-      btnScanExt.textContent = _scanExternalWorkspaceSkills ? "Hide .claude / .cursor Scans" : "Scan .claude / .cursor Skills";
+      uiState._scanExternalWorkspaceSkills = !uiState._scanExternalWorkspaceSkills;
+      btnScanExt.textContent = uiState._scanExternalWorkspaceSkills ? "Hide .claude / .cursor Scans" : "Scan .claude / .cursor Skills";
       invalidateSkillsCache();
     });
   }
@@ -1550,7 +1645,7 @@ export function setupSkills() {
   if (btnFirewall) {
     btnFirewall.addEventListener("click", async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/mcp/firewall`);
+        const res = await fetch(`${uiState.API_BASE}/api/mcp/firewall`);
         const data = await res.json();
         const events = (data && data.events) || [];
         const body = events.length
@@ -1680,7 +1775,7 @@ let skillsInFlight = null;
 let _skillsInFlightKey = null;
 
 export function _getSkillsCacheKey() {
-  return `${activeProjectPath || ""}::${_scanExternalWorkspaceSkills ? "1" : "0"}`;
+  return `${uiState.activeProjectPath || ""}::${uiState._scanExternalWorkspaceSkills ? "1" : "0"}`;
 }
 
 export function _renderSkillsPayload(data, cacheKey) {
@@ -1723,15 +1818,15 @@ export async function loadSkills(forceRefresh = false) {
 
   const reqVersion = _skillsCacheVersion;
   const requestPromise = (async () => {
-    const pq = encodeURIComponent(activeProjectPath || "");
-    const extQ = _scanExternalWorkspaceSkills ? "1" : "0";
+    const pq = encodeURIComponent(uiState.activeProjectPath || "");
+    const extQ = uiState._scanExternalWorkspaceSkills ? "1" : "0";
     const endpoint = `/api/skills?project_path=${pq}&scan_external=${extQ}`;
     let res;
     if (typeof fetchBridgeJson === "function") {
       res = await fetchBridgeJson(endpoint);
     } else {
       try {
-        const raw = await fetch(`${API_BASE}${endpoint}`);
+        const raw = await fetch(`${uiState.API_BASE}${endpoint}`);
         const data = await raw.json();
         res = { ok: true, data };
       } catch (err) {
@@ -1808,12 +1903,12 @@ export function renderAgencyDivisionOptions() {
   const divSelect = document.getElementById("agency-division-filter");
   const countBadge = document.getElementById("agency-count-badge");
   if (countBadge) {
-    countBadge.textContent = `${agencyCatalog.length} Specialist Roles`;
+    countBadge.textContent = `${uiState.agencyCatalog.length} Specialist Roles`;
   }
   if (!divSelect) return;
   const currentVal = divSelect.value || "all";
-  divSelect.innerHTML = `<option value="all">All Divisions (${agencyCatalog.length})</option>`;
-  agencyDivisions.forEach((d) => {
+  divSelect.innerHTML = `<option value="all">All Divisions (${uiState.agencyCatalog.length})</option>`;
+  uiState.agencyDivisions.forEach((d) => {
     const opt = document.createElement("option");
     opt.value = d.division;
     opt.textContent = `${d.division.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())} (${d.count})`;
@@ -1936,7 +2031,7 @@ export function createAgencyDirectoryCard(ag) {
     const btn = e.currentTarget;
     btn.disabled = true;
     try {
-      const res = await fetch(`${API_BASE}/api/agents/activate`, {
+      const res = await fetch(`${uiState.API_BASE}/api/agents/activate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: cur.id, enabled: true }),
@@ -1964,7 +2059,7 @@ export function createAgencyDirectoryCard(ag) {
     btn.textContent = "Hiring...";
     const payload = buildCatalogHirePayload(cur, "project_manager");
     try {
-      const res = await fetch(`${API_BASE}/api/team/hire`, {
+      const res = await fetch(`${uiState.API_BASE}/api/team/hire`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -1985,7 +2080,7 @@ export function createAgencyDirectoryCard(ag) {
             chatBtn.focus();
           }
         }
-        await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+        await Promise.all([fetchOfficeStatusOnce(uiState._activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
       } else {
         showToast(d.error || "Failed to hire specialist into office.", "error");
         btn.disabled = false;
@@ -2153,7 +2248,7 @@ export function renderMcpVerifiedRegistry() {
         if (!ok) return;
         btnAdd.disabled = true;
         try {
-          const res = await fetch(`${API_BASE}/api/mcp/save`, {
+          const res = await fetch(`${uiState.API_BASE}/api/mcp/save`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -2229,14 +2324,11 @@ export async function loadMcpVerifiedRegistry(refreshLive = false) {
   }
 }
 
-let _mcpStudioServers = [];
-let _mcpStudioLiveTools = [];
-let _mcpStudioProbeCache = {};
+
 let _mcpServerErrors = {};
 let _mcpLastValidJsonSnapshot = "";
-let _mcpSelectedServerName = "";
-let _mcpExpandedToolKeys = new Set();
-let _mcpDetectedSecrets = [];
+
+
 let _mcpVaultRefsSet = new Set();
 let _mcpVaultStorageMeta = {
   storage_mode: "local_file_permissions",
@@ -2363,7 +2455,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
               label: "Insert at cursor (inside string)",
               reason: "",
             };
-          } catch (_) {
+          } catch {
             // Fall through to copy-only fallback if surrounding JSON is invalid
           }
         }
@@ -2379,7 +2471,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
         label: "Insert at cursor (quoted string)",
         reason: "",
       };
-    } catch (_) {
+    } catch {
       // Fall through to copy-only fallback
     }
   }
@@ -2456,7 +2548,7 @@ function _resetMcpSecretModalToVaultDefaults() {
   if (placementField) placementField.classList.remove("hidden");
 }
 
-function closeMcpSecretModal(options = {}) {
+export function closeMcpSecretModal(options = {}) {
   const restoreFocus = options.restoreFocus !== false;
   const modal = document.getElementById("mcp-secret-modal");
   const refInput = document.getElementById("mcp-secret-ref-input");
@@ -2490,12 +2582,12 @@ function closeMcpSecretModal(options = {}) {
   if (modal) {
     modal.classList.add("hidden");
     if (
-      typeof _modalA11yController !== "undefined" &&
-      _modalA11yController &&
-      typeof _modalA11yController.closeModalSync === "function"
+      typeof uiState._modalA11yController !== "undefined" &&
+      uiState._modalA11yController &&
+      typeof uiState._modalA11yController.closeModalSync === "function"
     ) {
       // closeMcpSecretModal handles focus restoration itself (including after registry re-renders).
-      _modalA11yController.closeModalSync(modal, { skipRestoreFocus: true });
+      uiState._modalA11yController.closeModalSync(modal, { skipRestoreFocus: true });
     }
   }
   const prev = _mcpSecretModalState.previousFocus;
@@ -2526,7 +2618,7 @@ function closeMcpSecretModal(options = {}) {
     const applyFocus = () => {
       if (!targetFocus || !targetFocus.isConnected || targetFocus.disabled) return;
       if (typeof targetFocus.focus === "function") {
-        try { targetFocus.focus(); } catch (_) {}
+        try { targetFocus.focus(); } catch { /* ignore */ }
       }
     };
     applyFocus();
@@ -2743,7 +2835,7 @@ export function parseMcpEditorConfigForMerge(actionLabel = "modifying mcp.json")
   if (!raw.trim()) {
     return { ok: true, doc: { mcpServers: {} } };
   }
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
@@ -2783,11 +2875,10 @@ export function parseMcpEditorConfigForMerge(actionLabel = "modifying mcp.json")
 export function lintMcpJsonEditor() {
   if (!mcpJsonEditor) return { valid: false, parsed: null, secrets: [] };
   const raw = mcpJsonEditor.value || "";
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    _mcpDetectedSecrets = [];
     if (mcpJsonStatusBadge) {
       mcpJsonStatusBadge.textContent = "INVALID JSON";
       mcpJsonStatusBadge.className = "mcp-status-badge invalid";
@@ -2798,7 +2889,6 @@ export function lintMcpJsonEditor() {
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.mcpServers || typeof parsed.mcpServers !== "object" || Array.isArray(parsed.mcpServers)) {
-    _mcpDetectedSecrets = [];
     if (mcpJsonStatusBadge) {
       mcpJsonStatusBadge.textContent = "INVALID SCHEMA";
       mcpJsonStatusBadge.className = "mcp-status-badge invalid";
@@ -2809,7 +2899,6 @@ export function lintMcpJsonEditor() {
   }
 
   const secrets = detectPlaintextSecretsInMcpJson(parsed);
-  _mcpDetectedSecrets = secrets;
   renderMcpJsonErrorBar("");
 
   if (secrets.length > 0) {
@@ -2836,10 +2925,10 @@ export function lintMcpJsonEditor() {
 
 export function getInspectorServerList() {
   const byName = new Map();
-  (_mcpStudioServers || []).forEach((s) => {
+  (uiState._mcpStudioServers || []).forEach((s) => {
     byName.set(s.name, { ...s });
   });
-  Object.entries(_mcpStudioProbeCache || {}).forEach(([name, probe]) => {
+  Object.entries(uiState._mcpStudioProbeCache || {}).forEach(([name, probe]) => {
     if (!byName.has(name)) {
       byName.set(name, {
         name,
@@ -2894,8 +2983,7 @@ export function renderMcpInspector() {
 
   const servers = getInspectorServerList();
   const serverErrors = (typeof _mcpServerErrors !== "undefined" && _mcpServerErrors) ? _mcpServerErrors : {};
-  const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
-  const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
+  const liveCount = uiState._mcpStudioServers.filter((s) => s.live_connected).length;
 
   if (mcpServersCount) {
     mcpServersCount.textContent = `${liveCount} Connected`;
@@ -2906,16 +2994,16 @@ export function renderMcpInspector() {
   }
 
   // Ensure a valid selected server
-  if (!_mcpSelectedServerName || !servers.some((s) => s.name === _mcpSelectedServerName)) {
+  if (!uiState._mcpSelectedServerName || !servers.some((s) => s.name === uiState._mcpSelectedServerName)) {
     const firstLive = servers.find((s) => s.live_connected);
-    const firstProbed = servers.find((s) => _mcpStudioProbeCache[s.name] && _mcpStudioProbeCache[s.name].ok);
-    _mcpSelectedServerName = (firstLive || firstProbed || servers[0] || {}).name || "";
+    const firstProbed = servers.find((s) => uiState._mcpStudioProbeCache[s.name] && uiState._mcpStudioProbeCache[s.name].ok);
+    uiState._mcpSelectedServerName = (firstLive || firstProbed || servers[0] || {}).name || "";
   }
 
   // Compute inspector summary
   const totalTools = servers.reduce((acc, s) => {
     if (s.live_connected) return acc + Number(s.tools_count || 0);
-    const pr = _mcpStudioProbeCache[s.name];
+    const pr = uiState._mcpStudioProbeCache[s.name];
     if (pr && pr.ok) return acc + Number(pr.tools_count || 0);
     return acc;
   }, 0);
@@ -2944,7 +3032,7 @@ export function renderMcpInspector() {
     servers.forEach((srv, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
-      const isSelected = srv.name === _mcpSelectedServerName;
+      const isSelected = srv.name === uiState._mcpSelectedServerName;
       const tabId = `mcp-server-tab-${idx}`;
       if (isSelected) {
         activeTabId = tabId;
@@ -2957,7 +3045,7 @@ export function renderMcpInspector() {
       btn.setAttribute("tabindex", isSelected ? "0" : "-1");
       btn.dataset.server = srv.name;
 
-      const probe = _mcpStudioProbeCache[srv.name];
+      const probe = uiState._mcpStudioProbeCache[srv.name];
       const srvErr = serverErrors[srv.name];
       let badgeCls = "mcp-server-pill-badge";
       let badgeTxt = srv.enabled === false ? "DISABLED" : "OFFLINE";
@@ -2977,7 +3065,7 @@ export function renderMcpInspector() {
 
       btn.innerHTML = `<span>${escapeHtml(srv.name)}</span><span class="${badgeCls}">${escapeHtml(badgeTxt)}</span>`;
       btn.addEventListener("click", () => {
-        _mcpSelectedServerName = srv.name;
+        uiState._mcpSelectedServerName = srv.name;
         if (
           typeof document !== "undefined" &&
           document.activeElement &&
@@ -3005,7 +3093,7 @@ export function renderMcpInspector() {
             onSelectTab: (tabEl) => {
               const nextServer = tabEl && tabEl.dataset ? tabEl.dataset.server : "";
               if (nextServer) {
-                _mcpSelectedServerName = nextServer;
+                uiState._mcpSelectedServerName = nextServer;
                 renderMcpInspector();
               }
             },
@@ -3024,14 +3112,14 @@ export function renderMcpInspector() {
   }
 
   // Resolve discovered tools for selected server before applying search filter
-  const selectedSrv = servers.find((s) => s.name === _mcpSelectedServerName) || null;
+  const selectedSrv = servers.find((s) => s.name === uiState._mcpSelectedServerName) || null;
   let allServerTools = [];
-  if (_mcpSelectedServerName) {
-    const liveToolsForSrv = (_mcpStudioLiveTools || []).filter((t) => t.server === _mcpSelectedServerName);
+  if (uiState._mcpSelectedServerName) {
+    const liveToolsForSrv = (uiState._mcpStudioLiveTools || []).filter((t) => t.server === uiState._mcpSelectedServerName);
     if (liveToolsForSrv.length > 0) {
       allServerTools = liveToolsForSrv;
-    } else if (_mcpStudioProbeCache[_mcpSelectedServerName] && Array.isArray(_mcpStudioProbeCache[_mcpSelectedServerName].tools)) {
-      allServerTools = _mcpStudioProbeCache[_mcpSelectedServerName].tools;
+    } else if (uiState._mcpStudioProbeCache[uiState._mcpSelectedServerName] && Array.isArray(uiState._mcpStudioProbeCache[uiState._mcpSelectedServerName].tools)) {
+      allServerTools = uiState._mcpStudioProbeCache[uiState._mcpSelectedServerName].tools;
     }
   }
   const srvExcludedSet = new Set(
@@ -3060,7 +3148,7 @@ export function renderMcpInspector() {
       mcpInspectorServerBar.classList.add("hidden");
     } else {
       mcpInspectorServerBar.classList.remove("hidden");
-      const isSaved = _mcpStudioServers.some((s) => s.name === selectedSrv.name);
+      const isSaved = uiState._mcpStudioServers.some((s) => s.name === selectedSrv.name);
       const transLabel = (selectedSrv.transport === "sse" || selectedSrv.transport === "http" || selectedSrv.transport === "streamable_http") ? "HTTP/SSE" : "STDIO";
       const isEnabled = selectedSrv.enabled !== false;
       const isReadOnly = !!selectedSrv.read_only;
@@ -3117,9 +3205,9 @@ export function renderMcpInspector() {
   }
 
   mcpInspectorToolsList.innerHTML = "";
-  const selectedIsSaved = Boolean(selectedSrv && _mcpStudioServers.some((s) => s.name === selectedSrv.name));
-  const selectedProbe = _mcpSelectedServerName ? _mcpStudioProbeCache[_mcpSelectedServerName] : null;
-  const selectedRecordedErr = _mcpSelectedServerName ? serverErrors[_mcpSelectedServerName] : null;
+  const selectedIsSaved = Boolean(selectedSrv && uiState._mcpStudioServers.some((s) => s.name === selectedSrv.name));
+  const selectedProbe = uiState._mcpSelectedServerName ? uiState._mcpStudioProbeCache[uiState._mcpSelectedServerName] : null;
+  const selectedRecordedErr = uiState._mcpSelectedServerName ? serverErrors[uiState._mcpSelectedServerName] : null;
   const activeServerError = (selectedRecordedErr && selectedRecordedErr.message)
     ? selectedRecordedErr
     : (selectedProbe && !selectedProbe.ok && selectedProbe.error
@@ -3142,14 +3230,14 @@ export function renderMcpInspector() {
             <line x1="12" y1="9" x2="12" y2="13"></line>
             <line x1="12" y1="17" x2="12.01" y2="17"></line>
           </svg>
-          <span class="mcp-server-error-text">${escapeHtml(errPrefix)} <strong>${escapeHtml(_mcpSelectedServerName)}</strong>: <span class="mcp-server-error-reason">${escapeHtml(activeServerError.message)}</span></span>
+          <span class="mcp-server-error-text">${escapeHtml(errPrefix)} <strong>${escapeHtml(uiState._mcpSelectedServerName)}</strong>: <span class="mcp-server-error-reason">${escapeHtml(activeServerError.message)}</span></span>
         </div>
         <button type="button" class="mcp-toolbar-btn mcp-retry-connect-btn">${escapeHtml(retryLabel)}</button>
       </div>
     `;
     const retryBtn = errBanner.querySelector(".mcp-retry-connect-btn");
     if (retryBtn) {
-      const targetServer = _mcpSelectedServerName;
+      const targetServer = uiState._mcpSelectedServerName;
       retryBtn.addEventListener("click", () => {
         if (selectedIsSaved) {
           if (typeof connectMcpServer === "function") {
@@ -3163,29 +3251,29 @@ export function renderMcpInspector() {
     mcpInspectorToolsList.appendChild(errBanner);
   }
 
-  if (!_mcpSelectedServerName) {
+  if (!uiState._mcpSelectedServerName) {
     mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">Add an MCP server in <code>mcp.json</code> to inspect its tools and JSON input schemas.</div>`;
   } else if (tools.length === 0) {
     if (filterQ) {
-      mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools matched "<code>${escapeHtml(filterQ)}</code>" on <strong>${escapeHtml(_mcpSelectedServerName)}</strong>.</div>`;
+      mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools matched "<code>${escapeHtml(filterQ)}</code>" on <strong>${escapeHtml(uiState._mcpSelectedServerName)}</strong>.</div>`;
     } else if (activeServerError && (!selectedSrv || !selectedSrv.live_connected)) {
       // Inline error banner already rendered above with direct retry action.
     } else if (selectedSrv && !selectedSrv.live_connected) {
-      mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty"><strong>${escapeHtml(_mcpSelectedServerName)}</strong> is not connected yet. Click <strong>Connect</strong>, <strong>Probe Changes</strong>, or <strong>Validate &amp; Apply</strong> to discover tools and schemas.</div>`;
+      mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty"><strong>${escapeHtml(uiState._mcpSelectedServerName)}</strong> is not connected yet. Click <strong>Connect</strong>, <strong>Probe Changes</strong>, or <strong>Validate &amp; Apply</strong> to discover tools and schemas.</div>`;
     } else {
-      mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools exposed by <strong>${escapeHtml(_mcpSelectedServerName)}</strong> under the current toolset/policy filters.</div>`;
+      mcpInspectorToolsList.innerHTML = `<div class="mcp-inspector-empty">No tools exposed by <strong>${escapeHtml(uiState._mcpSelectedServerName)}</strong> under the current toolset/policy filters.</div>`;
     }
   } else {
     // Default expand first tool if none expanded for this server yet
-    const serverPrefix = `${_mcpSelectedServerName}::`;
-    const hasAnyExpanded = Array.from(_mcpExpandedToolKeys).some((k) => k.startsWith(serverPrefix));
+    const serverPrefix = `${uiState._mcpSelectedServerName}::`;
+    const hasAnyExpanded = Array.from(uiState._mcpExpandedToolKeys).some((k) => k.startsWith(serverPrefix));
     if (!hasAnyExpanded && tools[0]) {
-      _mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
+      uiState._mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
     }
 
     tools.forEach((t, idx) => {
       const key = `${serverPrefix}${t.tool}`;
-      const isExpanded = _mcpExpandedToolKeys.has(key);
+      const isExpanded = uiState._mcpExpandedToolKeys.has(key);
       const bodyId = `mcp-tool-card-body-${idx}`;
       const riskRaw = String(t.risk || "READ").toUpperCase();
       const riskLabel = riskRaw === "READ" ? "READ_ONLY" : riskRaw;
@@ -3234,11 +3322,11 @@ export function renderMcpInspector() {
           headerBtn.dataset.toolKey = key;
         }
         headerBtn.addEventListener("click", () => {
-          const nextExpanded = !_mcpExpandedToolKeys.has(key);
+          const nextExpanded = !uiState._mcpExpandedToolKeys.has(key);
           if (nextExpanded) {
-            _mcpExpandedToolKeys.add(key);
+            uiState._mcpExpandedToolKeys.add(key);
           } else {
-            _mcpExpandedToolKeys.delete(key);
+            uiState._mcpExpandedToolKeys.delete(key);
           }
           card.classList.toggle("expanded", nextExpanded);
           headerBtn.setAttribute("aria-expanded", nextExpanded ? "true" : "false");
@@ -3301,7 +3389,7 @@ export async function loadMcpServers(preserveEditorText = false) {
     const cfgData = cfgRes.data;
     updateMcpVaultStorageCopy(cfgData);
     const srvList = cfgData.servers || [];
-    _mcpStudioServers = srvList;
+    uiState._mcpStudioServers = srvList;
     srvList.forEach((s) => {
       if (s && s.name && s.live_connected) {
         delete _mcpServerErrors[s.name];
@@ -3324,7 +3412,7 @@ export async function loadMcpServers(preserveEditorText = false) {
       lintMcpJsonEditor();
     }
     if (toolsRes.ok && toolsRes.data && toolsRes.data.success && Array.isArray(toolsRes.data.tools)) {
-      _mcpStudioLiveTools = toolsRes.data.tools;
+      uiState._mcpStudioLiveTools = toolsRes.data.tools;
     }
     BridgeConnectionStore.clearFailedPanel("mcp-servers");
     renderMcpInspector();
@@ -3379,14 +3467,14 @@ export async function connectMcpServer(srvName, triggerBtn = null) {
     triggerBtn.textContent = "Connecting...";
   }
   try {
-    const res = await fetch(`${API_BASE}/api/mcp/connect`, {
+    const res = await fetch(`${uiState.API_BASE}/api/mcp/connect`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: srvName, confirm: true }),
     });
     const d = await res.json();
     if (d.success) {
-      delete _mcpStudioProbeCache[srvName];
+      delete uiState._mcpStudioProbeCache[srvName];
       delete _mcpServerErrors[srvName];
       showToast(`"${srvName}" live (${d.live.tools_count} tools, ${d.live.resources_count} resources)`, "success");
       await loadMcpServers(true);
@@ -3705,7 +3793,7 @@ export function setupMcpForm() {
         }
         showMcpSecretError("");
         try {
-          const res = await fetch(`${API_BASE}/api/mcp/save`, {
+          const res = await fetch(`${uiState.API_BASE}/api/mcp/save`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -3725,7 +3813,7 @@ export function setupMcpForm() {
           let d = null;
           try {
             d = await res.json();
-          } catch (_) {
+          } catch {
             d = null;
           }
           if (!res.ok || !d || !d.success) {
@@ -3774,7 +3862,7 @@ export function setupMcpForm() {
       if (btnSaveMcpSecretModal) btnSaveMcpSecretModal.disabled = true;
       showMcpSecretError("");
       try {
-        const res = await fetch(`${API_BASE}/api/mcp/vault_secret`, {
+        const res = await fetch(`${uiState.API_BASE}/api/mcp/vault_secret`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ref: cleanRef, value: secretVal }),
@@ -3820,7 +3908,7 @@ export function setupMcpForm() {
             await navigator.clipboard.writeText(placeholder);
             copied = true;
           }
-        } catch (_) {
+        } catch {
           copied = false;
         }
         showToast(
@@ -3851,7 +3939,7 @@ export function setupMcpForm() {
       let moved = 0;
       try {
         for (const item of lint.secrets) {
-          const res = await fetch(`${API_BASE}/api/mcp/vault_secret`, {
+          const res = await fetch(`${uiState.API_BASE}/api/mcp/vault_secret`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ ref: item.suggestedRef, value: item.secretValue }),
@@ -3897,7 +3985,7 @@ export function setupMcpForm() {
       btnMcpProbeChanges.disabled = true;
       btnMcpProbeChanges.textContent = "Probing...";
       try {
-        const res = await fetch(`${API_BASE}/api/mcp/probe`, {
+        const res = await fetch(`${uiState.API_BASE}/api/mcp/probe`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ config: lint.parsed, confirm: true }),
@@ -3911,7 +3999,7 @@ export function setupMcpForm() {
         const results = Array.isArray(d.results) ? d.results : [];
         results.forEach((r) => {
           if (r && r.name) {
-            _mcpStudioProbeCache[r.name] = r;
+            uiState._mcpStudioProbeCache[r.name] = r;
             if (r.ok) {
               delete _mcpServerErrors[r.name];
             } else {
@@ -3923,7 +4011,7 @@ export function setupMcpForm() {
           }
         });
         if (results.length > 0 && results[0].name) {
-          _mcpSelectedServerName = results[0].name;
+          uiState._mcpSelectedServerName = results[0].name;
         }
         if (mcpProbeStatusBanner && mcpProbeStatusContent) {
           if (results.length === 0) {
@@ -3972,7 +4060,7 @@ export function setupMcpForm() {
       btnMcpValidateApply.textContent = "Validating...";
       try {
         // 1. Dry-run validate & compute server diff
-        const dryRes = await fetch(`${API_BASE}/api/mcp/config_json`, {
+        const dryRes = await fetch(`${uiState.API_BASE}/api/mcp/config_json`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ config: lint.parsed, dry_run: true }),
@@ -4004,7 +4092,7 @@ export function setupMcpForm() {
 
         // 2. Apply & reconnect changed servers
         btnMcpValidateApply.textContent = "Applying...";
-        const applyRes = await fetch(`${API_BASE}/api/mcp/config_json`, {
+        const applyRes = await fetch(`${uiState.API_BASE}/api/mcp/config_json`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ config: lint.parsed, confirm: true, connect_changed: true }),
@@ -4020,7 +4108,7 @@ export function setupMcpForm() {
         if (Array.isArray(diff.removed)) {
           diff.removed.forEach((removedName) => {
             delete _mcpServerErrors[removedName];
-            delete _mcpStudioProbeCache[removedName];
+            delete uiState._mcpStudioProbeCache[removedName];
           });
         }
 
@@ -4036,14 +4124,14 @@ export function setupMcpForm() {
           _mcpServerErrors[n] = { message: detail, source: "reconnect" };
         });
         if (reconErr.length > 0) {
-          if (!_mcpSelectedServerName || !reconErr.includes(_mcpSelectedServerName)) {
-            _mcpSelectedServerName = reconErr[0];
+          if (!uiState._mcpSelectedServerName || !reconErr.includes(uiState._mcpSelectedServerName)) {
+            uiState._mcpSelectedServerName = reconErr[0];
           }
         } else if (reconOk.length > 0) {
-          _mcpSelectedServerName = reconOk[0];
+          uiState._mcpSelectedServerName = reconOk[0];
         }
         reconNames.forEach((n) => {
-          delete _mcpStudioProbeCache[n];
+          delete uiState._mcpStudioProbeCache[n];
         });
 
         await loadMcpServers(false);
@@ -4075,7 +4163,7 @@ export function setupMcpForm() {
 
   if (btnMcpInspectorConnect) {
     btnMcpInspectorConnect.addEventListener("click", async () => {
-      const srvName = _mcpSelectedServerName;
+      const srvName = uiState._mcpSelectedServerName;
       if (!srvName) return;
       await connectMcpServer(srvName, btnMcpInspectorConnect);
     });
@@ -4097,7 +4185,7 @@ export function setupPluginForm() {
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/plugins/save`, {
+      const res = await fetch(`${uiState.API_BASE}/api/plugins/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, category, description, skill_prompt: skillPrompt }),
@@ -4164,12 +4252,12 @@ export function initSkillDistillModal() {
     const origText = optBtn.textContent;
     optBtn.textContent = "Optimizing...";
     try {
-      const res = await fetch(`${API_BASE}/api/skills/optimize`, {
+      const res = await fetch(`${uiState.API_BASE}/api/skills/optimize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           skill_id: sid,
-          project_path: _skillModalState.projectPath || activeProjectPath || "",
+          project_path: _skillModalState.projectPath || uiState.activeProjectPath || "",
           max_rounds: 2,
         }),
       });
@@ -4203,7 +4291,7 @@ export function initSkillDistillModal() {
     const tagsRaw = document.getElementById("skill-draft-tags")?.value || "";
     const tags = tagsRaw.split(",").map((s) => s.trim()).filter(Boolean);
     const skillMd = document.getElementById("skill-draft-md")?.value.trim() || "";
-    const projPath = _skillModalState.projectPath || activeProjectPath || "";
+    const projPath = _skillModalState.projectPath || uiState.activeProjectPath || "";
 
     if (scope === "project" && !projPath) {
       showToast("Select an Active Project folder before saving to Workspace (.hugur/skills/).", "warning", "Workspace Required");
@@ -4212,7 +4300,7 @@ export function initSkillDistillModal() {
     if (saveBtn) saveBtn.disabled = true;
     try {
       const endpoint = _skillModalState.mode === "edit" ? "/api/skills/update" : "/api/skills/save_distilled";
-      const res = await fetch(`${API_BASE}${endpoint}`, {
+      const res = await fetch(`${uiState.API_BASE}${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -4274,7 +4362,7 @@ export async function openSkillDistillModal(opts = {}) {
   const l3List = document.getElementById("skill-draft-l3-list");
   const optBtn = document.getElementById("btn-optimize-skill-modal");
 
-  const projPath = opts.project_path || activeProjectPath || "";
+  const projPath = opts.project_path || uiState.activeProjectPath || "";
   const isEdit = opts.mode === "edit" && opts.skill_id;
   _skillModalState = {
     mode: isEdit ? "edit" : "distill",
@@ -4306,7 +4394,7 @@ export async function openSkillDistillModal(opts = {}) {
     let payloadSkill = null;
     let scanInfo = null;
     if (isEdit) {
-      const res = await fetch(`${API_BASE}/api/skills/read?id=${encodeURIComponent(opts.skill_id)}&project_path=${encodeURIComponent(projPath)}`);
+      const res = await fetch(`${uiState.API_BASE}/api/skills/read?id=${encodeURIComponent(opts.skill_id)}&project_path=${encodeURIComponent(projPath)}`);
       const d = await res.json();
       if (!d.success || !d.skill) {
         showToast(d.error || "Could not load SKILL.md", "error");
@@ -4320,7 +4408,7 @@ export async function openSkillDistillModal(opts = {}) {
         l3Wrap.classList.remove("hidden");
       }
     } else {
-      const res = await fetch(`${API_BASE}/api/skills/preview_distill`, {
+      const res = await fetch(`${uiState.API_BASE}/api/skills/preview_distill`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -4451,7 +4539,7 @@ export function renderSkillsList(skills) {
     });
 
     card.querySelector(".btn-edit-skill-md")?.addEventListener("click", () => {
-      openSkillDistillModal({ mode: "edit", skill_id: skill.id, project_path: activeProjectPath || "" });
+      openSkillDistillModal({ mode: "edit", skill_id: skill.id, project_path: uiState.activeProjectPath || "" });
     });
 
     card.querySelector(".btn-optimize-skill-card")?.addEventListener("click", async (ev) => {
@@ -4459,10 +4547,10 @@ export function renderSkillsList(skills) {
       btn.disabled = true;
       btn.textContent = "Optimizing...";
       try {
-        const res = await fetch(`${API_BASE}/api/skills/optimize`, {
+        const res = await fetch(`${uiState.API_BASE}/api/skills/optimize`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ skill_id: skill.id, project_path: activeProjectPath || "", max_rounds: 2 }),
+          body: JSON.stringify({ skill_id: skill.id, project_path: uiState.activeProjectPath || "", max_rounds: 2 }),
         });
         const d = await res.json();
         if (d.success) {
@@ -4513,7 +4601,7 @@ export function renderSkillsList(skills) {
         return;
       }
       try {
-        const res = await fetch(`${API_BASE}/api/skills/toggle`, {
+        const res = await fetch(`${uiState.API_BASE}/api/skills/toggle`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ skill: skill.id, enabled: val }),
@@ -4555,10 +4643,10 @@ export function renderSkillsList(skills) {
         });
         if (!ok) return;
         try {
-          const res = await fetch(`${API_BASE}/api/plugins/delete`, {
+          const res = await fetch(`${uiState.API_BASE}/api/plugins/delete`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: skill.id, project_path: activeProjectPath || "" }),
+            body: JSON.stringify({ id: skill.id, project_path: uiState.activeProjectPath || "" }),
           });
           const d = await res.json();
           if (d.success) {
@@ -4597,7 +4685,7 @@ export function setupFineTuneLab() {
   async function refreshFtStatus() {
     try {
       const rId = encodeURIComponent(recipeSel.value || "gemma3-270m");
-      const res = await fetch(`${API_BASE}/api/finetune/status?recipe=${rId}`);
+      const res = await fetch(`${uiState.API_BASE}/api/finetune/status?recipe=${rId}`);
       const d = await res.json();
       if (d && d.success) {
         if (badgeEl) {
@@ -4611,7 +4699,7 @@ export function setupFineTuneLab() {
         }
         statusBox.textContent = d.note || "Ready to export dataset or script.";
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
@@ -4623,7 +4711,7 @@ export function setupFineTuneLab() {
   btnDataset?.addEventListener("click", async () => {
     btnDataset.disabled = true;
     try {
-      const res = await fetch(`${API_BASE}/api/finetune/build_splits`, {
+      const res = await fetch(`${uiState.API_BASE}/api/finetune/build_splits`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ max_examples: 400 }),
@@ -4648,7 +4736,7 @@ export function setupFineTuneLab() {
     btnGen.disabled = true;
     const grpoChk = document.getElementById("ft-enable-grpo");
     try {
-      const res = await fetch(`${API_BASE}/api/finetune/generate`, {
+      const res = await fetch(`${uiState.API_BASE}/api/finetune/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -4697,7 +4785,7 @@ export function setupFineTuneLab() {
     });
     if (!ok) return;
     try {
-      const res = await fetch(`${API_BASE}/api/finetune/run`, {
+      const res = await fetch(`${uiState.API_BASE}/api/finetune/run`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ script_path: lastFtScriptPath, confirm: true }),
@@ -4733,7 +4821,7 @@ export function setupModels() {
       btnRefreshRec.disabled = true;
       if (recSyncStatus) recSyncStatus.textContent = "Checking remote catalog...";
       try {
-        const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
+        const res = await fetch(`${uiState.API_BASE}/api/models/recommended/refresh`, { method: "POST" });
         const data = await res.json();
         if (data.recommended) {
           renderRecommendedModels(data.recommended);
@@ -4766,8 +4854,8 @@ export function setupModels() {
   const recFilterInput = document.getElementById("recommended-filter-input");
   if (recFilterInput) {
     recFilterInput.addEventListener("input", () => {
-      recommendedSearchQuery = recFilterInput.value.trim().toLowerCase();
-      renderRecommendedModels(latestRecommendedModels);
+      uiState.recommendedSearchQuery = recFilterInput.value.trim().toLowerCase();
+      renderRecommendedModels(uiState.latestRecommendedModels);
     });
   }
 
@@ -4777,13 +4865,13 @@ export function setupModels() {
       const btn = e.target.closest(".rec-category-pill");
       if (!btn) return;
       const cat = (btn.getAttribute("data-category") || "all").toLowerCase();
-      recommendedCategoryFilter = cat;
+      uiState.recommendedCategoryFilter = cat;
       recCategoryPills.querySelectorAll(".rec-category-pill").forEach((pill) => {
         const isActive = pill === btn;
         pill.classList.toggle("active", isActive);
         pill.setAttribute("aria-pressed", isActive ? "true" : "false");
       });
-      renderRecommendedModels(latestRecommendedModels);
+      renderRecommendedModels(uiState.latestRecommendedModels);
     });
   }
 
@@ -4858,7 +4946,7 @@ export function setupModels() {
       typeof triggerEl.focus === "function" &&
       document.contains(triggerEl)
     ) {
-      try { triggerEl.focus(); } catch (_) {}
+      try { triggerEl.focus(); } catch { /* ignore */ }
     }
     switchHubImportMode(mode);
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.remove("hidden");
@@ -4876,8 +4964,8 @@ export function setupModels() {
   function closeHubImportDrawer() {
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.add("hidden");
     if (hubImportDrawer) {
-      if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
-        _modalA11yController.closeModal(hubImportDrawer);
+      if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
+        uiState._modalA11yController.closeModal(hubImportDrawer);
       } else {
         hubImportDrawer.classList.add("hidden");
       }
@@ -4991,7 +5079,7 @@ export function setupModels() {
       return null;
     }
     try {
-      const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
+      const res = await fetch(`${uiState.API_BASE}/api/models/import_gguf`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path: trimmed, action: "inspect" }),
@@ -5081,7 +5169,7 @@ export function setupModels() {
       btnRegisterGguf.textContent = "Registering...";
       clearGgufError();
       try {
-        const res = await fetch(`${API_BASE}/api/models/import_gguf`, {
+        const res = await fetch(`${uiState.API_BASE}/api/models/import_gguf`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -5143,11 +5231,11 @@ export function setupModels() {
       btnChangePath.textContent = "Browsing...";
       try {
         const modelStoragePathEl = document.getElementById("model-storage-path-display");
-        const initPath = currentInstallTargetPath || (modelStoragePathEl ? modelStoragePathEl.textContent.trim() : "");
+        const initPath = uiState.currentInstallTargetPath || (modelStoragePathEl ? modelStoragePathEl.textContent.trim() : "");
         const picked = await openNativeFolderDialog("Select Custom Model Storage Directory", initPath);
         if (picked && picked.path) {
           try {
-            const res = await fetch(`${API_BASE}/api/models/storage`, {
+            const res = await fetch(`${uiState.API_BASE}/api/models/storage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ path: picked.path, confirm: true }),
@@ -5231,9 +5319,9 @@ export function setupModels() {
 
   if (btnConfirmDeleteModel) {
     btnConfirmDeleteModel.addEventListener("click", async () => {
-      if (!pendingDeleteModel) return;
-      const m = pendingDeleteModel;
-      const delBtn = pendingDeleteBtn;
+      if (!uiState.pendingDeleteModel) return;
+      const m = uiState.pendingDeleteModel;
+      const delBtn = uiState.pendingDeleteBtn;
       const confirmLabel = document.getElementById("btn-confirm-delete-label");
 
       btnConfirmDeleteModel.disabled = true;
@@ -5244,7 +5332,7 @@ export function setupModels() {
       }
 
       try {
-        const res = await fetch(`${API_BASE}/api/models/delete`, {
+        const res = await fetch(`${uiState.API_BASE}/api/models/delete`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: m.name }),
@@ -5282,17 +5370,17 @@ export function setupModels() {
   }
 
   function reopenDownloadingModal() {
-    if (currentInstallTargetModel) {
-      openModelInstallModal(currentInstallTargetModel);
-    } else if (activeDownloadingModelTag) {
-      openModelInstallModal({ tag: activeDownloadingModelTag, name: activeDownloadingModelTag });
+    if (uiState.currentInstallTargetModel) {
+      openModelInstallModal(uiState.currentInstallTargetModel);
+    } else if (uiState.activeDownloadingModelTag) {
+      openModelInstallModal({ tag: uiState.activeDownloadingModelTag, name: uiState.activeDownloadingModelTag });
     }
   }
 
   if (btnCloseInstallModal) btnCloseInstallModal.addEventListener("click", closeInstallModal);
   if (btnCancelInstallModal) {
     btnCancelInstallModal.addEventListener("click", () => {
-      if (isModelDownloading || isDownloadPaused) {
+      if (uiState.isModelDownloading || uiState.isDownloadPaused) {
         cancelActiveDownload();
       }
       closeInstallModal();
@@ -5363,12 +5451,12 @@ export function setupModels() {
       btnChangeStorage.disabled = true;
       btnChangeStorage.textContent = "Browsing...";
       try {
-        const initPath = currentInstallTargetPath || "";
+        const initPath = uiState.currentInstallTargetPath || "";
         const picked = await openNativeFolderDialog("Select Global Model Storage Directory", initPath);
         if (picked && picked.path) {
-          currentInstallTargetPath = picked.path;
+          uiState.currentInstallTargetPath = picked.path;
           try {
-            const res = await fetch(`${API_BASE}/api/models/storage`, {
+            const res = await fetch(`${uiState.API_BASE}/api/models/storage`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ path: picked.path, confirm: true }),
@@ -5408,14 +5496,14 @@ export function setupModels() {
       btnBrowseInstallPath.disabled = true;
       btnBrowseInstallPath.textContent = "Browsing...";
       try {
-        const initPath = (installModalPathInput ? installModalPathInput.value.trim() : "") || currentInstallTargetPath || "";
+        const initPath = (installModalPathInput ? installModalPathInput.value.trim() : "") || uiState.currentInstallTargetPath || "";
         const picked = await openNativeFolderDialog("Select Custom Model Storage Directory", initPath, installModalPathInput);
         if (picked && picked.path) {
           if (installModalPathInput) {
             installModalPathInput.value = picked.path;
             checkInstallPathStorage(picked.path);
           }
-          currentInstallTargetPath = picked.path;
+          uiState.currentInstallTargetPath = picked.path;
         }
       } catch (err) {
         console.error("Browse error:", err);
@@ -5435,13 +5523,13 @@ export function setupModels() {
   if (btnResetInstallPath) {
     btnResetInstallPath.addEventListener("click", async () => {
       try {
-        const res = await fetch(`${API_BASE}/api/models/storage`);
+        const res = await fetch(`${uiState.API_BASE}/api/models/storage`);
         const data = await res.json();
         if (data.success && data.path && installModalPathInput) {
           installModalPathInput.value = data.path;
           checkInstallPathStorage(data.path);
         }
-      } catch (e) {
+      } catch {
         const fallbackPath = window.__HUGUR_CAPABILITIES__?.default_model_storage_path || "";
         if (installModalPathInput && fallbackPath) {
           installModalPathInput.value = fallbackPath;
@@ -5467,21 +5555,21 @@ export function setupModels() {
         showToast("Download running in background. Click floating widget to reopen popup.", "info", "Background Download");
         return;
       }
-      if (isDownloadPaused) {
-        const mTag = currentInstallTargetModel?.tag || currentInstallTargetModel?.name;
-        if (isSameModelTag(mTag, activeDownloadingModelTag)) {
+      if (uiState.isDownloadPaused) {
+        const mTag = uiState.currentInstallTargetModel?.tag || uiState.currentInstallTargetModel?.name;
+        if (isSameModelTag(mTag, uiState.activeDownloadingModelTag)) {
           resumeActiveDownload();
           return;
         } else {
           cancelActiveDownload();
         }
       }
-      if (isModelDownloading) {
+      if (uiState.isModelDownloading) {
         return;
       }
-      if (!currentInstallTargetModel) return;
+      if (!uiState.currentInstallTargetModel) return;
       const targetPath = installModalPathInput ? installModalPathInput.value.trim() : "";
-      startModelDownload(currentInstallTargetModel, targetPath);
+      startModelDownload(uiState.currentInstallTargetModel, targetPath);
     });
   }
 
@@ -5585,49 +5673,3 @@ export async function loadModelStoragePath() {
     freeDisplay.textContent = "-- GB Free";
   }
 }
-
-
-registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, _syncOfficeStatusBanner, buildOfficeDeskCardHtml, renderOfficeWires, renderOfficeRoleInspector, ensureOfficeDeskListeners, patchOfficeDeskCardInContainer, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, renderEccSkillsLibrary, _getSkillsCacheKey, _renderSkillsPayload, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, createAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, loadMcpVerifiedRegistry, getMcpVaultStoragePhrase, updateMcpVaultStorageCopy, sanitizeMcpVaultRef, analyzeMcpJsonInsertionPoint, insertMcpVaultPlaceholder, closeMcpSecretModal, detectPlaintextSecretsInMcpJson, renderMcpJsonErrorBar, parseMcpEditorConfigForMerge, lintMcpJsonEditor, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, connectMcpServer, setupMcpForm, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, MCP_PRESETS, PLUGIN_PRESETS, MCP_VAULT_PLACEHOLDER_RE, MCP_SECRET_KEY_RE, MCP_SECRET_VALUE_RE, _resetMcpSecretModalToVaultDefaults, openMcpRegistrySecretModal }, "office/virtual_office.js");
-defineGlobalState("_activeOfficeRunId", () => _activeOfficeRunId, (__v) => { _activeOfficeRunId = __v; });
-defineGlobalState("_lastOfficeState", () => _lastOfficeState, (__v) => { _lastOfficeState = __v; });
-defineGlobalState("_selectedOfficeRole", () => _selectedOfficeRole, (__v) => { _selectedOfficeRole = __v; });
-defineGlobalState("_pendingRemoveOfficeRole", () => _pendingRemoveOfficeRole, (__v) => { _pendingRemoveOfficeRole = __v; });
-defineGlobalState("_officeAutoFollow", () => _officeAutoFollow, (__v) => { _officeAutoFollow = __v; });
-defineGlobalState("_lastOfficeRunId", () => _lastOfficeRunId, (__v) => { _lastOfficeRunId = __v; });
-defineGlobalState("_lastOfficeSeq", () => _lastOfficeSeq, (__v) => { _lastOfficeSeq = __v; });
-defineGlobalState("_lastOfficeRevisions", () => _lastOfficeRevisions, (__v) => { _lastOfficeRevisions = __v; });
-defineGlobalState("_officeRenderDirty", () => _officeRenderDirty, (__v) => { _officeRenderDirty = __v; });
-defineGlobalState("_officePendingMessages", () => _officePendingMessages, (__v) => { _officePendingMessages = __v; });
-defineGlobalState("_officeRafId", () => _officeRafId, (__v) => { _officeRafId = __v; });
-defineGlobalState("_officeResyncInFlight", () => _officeResyncInFlight, (__v) => { _officeResyncInFlight = __v; });
-defineGlobalState("_lastOfficeWireSig", () => _lastOfficeWireSig, (__v) => { _lastOfficeWireSig = __v; });
-defineGlobalState("_lastOfficeWireHandoffKey", () => _lastOfficeWireHandoffKey, (__v) => { _lastOfficeWireHandoffKey = __v; });
-defineGlobalState("_lastOfficeWireLayoutKey", () => _lastOfficeWireLayoutKey, (__v) => { _lastOfficeWireLayoutKey = __v; });
-defineGlobalState("_officeDeskListenersBound", () => _officeDeskListenersBound, (__v) => { _officeDeskListenersBound = __v; });
-defineGlobalState("_renderedFipaRunId", () => _renderedFipaRunId, (__v) => { _renderedFipaRunId = __v; });
-defineGlobalState("_renderedFipaMsgIds", () => _renderedFipaMsgIds, (__v) => { _renderedFipaMsgIds = __v; });
-defineGlobalState("_mcpPromptsSyncInFlight", () => _mcpPromptsSyncInFlight, (__v) => { _mcpPromptsSyncInFlight = __v; });
-defineGlobalState("eccSkillsCatalog", () => eccSkillsCatalog, (__v) => { eccSkillsCatalog = __v; });
-defineGlobalState("_skillsCacheData", () => _skillsCacheData, (__v) => { _skillsCacheData = __v; });
-defineGlobalState("_skillsCacheKey", () => _skillsCacheKey, (__v) => { _skillsCacheKey = __v; });
-defineGlobalState("_skillsCacheDirty", () => _skillsCacheDirty, (__v) => { _skillsCacheDirty = __v; });
-defineGlobalState("_skillsRenderedKey", () => _skillsRenderedKey, (__v) => { _skillsRenderedKey = __v; });
-defineGlobalState("_skillsCacheVersion", () => _skillsCacheVersion, (__v) => { _skillsCacheVersion = __v; });
-defineGlobalState("skillsInFlight", () => skillsInFlight, (__v) => { skillsInFlight = __v; });
-defineGlobalState("_skillsInFlightKey", () => _skillsInFlightKey, (__v) => { _skillsInFlightKey = __v; });
-defineGlobalState("mcpVerifiedCatalog", () => mcpVerifiedCatalog, (__v) => { mcpVerifiedCatalog = __v; });
-defineGlobalState("mcpInstalledNamesSet", () => mcpInstalledNamesSet, (__v) => { mcpInstalledNamesSet = __v; });
-defineGlobalState("_mcpStudioServers", () => _mcpStudioServers, (__v) => { _mcpStudioServers = __v; });
-defineGlobalState("_mcpStudioLiveTools", () => _mcpStudioLiveTools, (__v) => { _mcpStudioLiveTools = __v; });
-defineGlobalState("_mcpStudioProbeCache", () => _mcpStudioProbeCache, (__v) => { _mcpStudioProbeCache = __v; });
-defineGlobalState("_mcpServerErrors", () => _mcpServerErrors, (__v) => { _mcpServerErrors = __v; });
-defineGlobalState("_mcpLastValidJsonSnapshot", () => _mcpLastValidJsonSnapshot, (__v) => { _mcpLastValidJsonSnapshot = __v; });
-defineGlobalState("_mcpSelectedServerName", () => _mcpSelectedServerName, (__v) => { _mcpSelectedServerName = __v; });
-defineGlobalState("_mcpExpandedToolKeys", () => _mcpExpandedToolKeys, (__v) => { _mcpExpandedToolKeys = __v; });
-defineGlobalState("_mcpDetectedSecrets", () => _mcpDetectedSecrets, (__v) => { _mcpDetectedSecrets = __v; });
-defineGlobalState("_mcpVaultStorageMeta", () => _mcpVaultStorageMeta, (__v) => { _mcpVaultStorageMeta = __v; });
-defineGlobalState("_mcpSecretModalState", () => _mcpSecretModalState, (__v) => { _mcpSecretModalState = __v; });
-defineGlobalState("_skillModalState", () => _skillModalState, (__v) => { _skillModalState = __v; });
-defineGlobalState("lastFtDatasetPath", () => lastFtDatasetPath, (__v) => { lastFtDatasetPath = __v; });
-defineGlobalState("lastFtScriptPath", () => lastFtScriptPath, (__v) => { lastFtScriptPath = __v; });
-defineGlobalState("_mcpVaultRefsSet", () => _mcpVaultRefsSet, (__v) => { _mcpVaultRefsSet = __v; });

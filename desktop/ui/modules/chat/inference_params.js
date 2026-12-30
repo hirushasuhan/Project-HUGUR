@@ -1,5 +1,13 @@
 // HUGUR Studio ES Module: chat/inference_params.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { saveChatSessions } from "./bulk_select.js";
+import { clearComposerValidationBanner, syncCompareModeOptionsAndStatusBar } from "./compare.js";
+import { resolveSessionInferenceParams } from "./folders.js";
+import { AriaTabController } from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { uiState } from "../state/store.js";
+import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+
 
 // ==========================================================================
 // Per-Chat Inference Parameters Inspector (System Prompt, Temp, Top-P, Tokens, Ctx)
@@ -165,7 +173,7 @@ export function validateStructuredOutputSchema(rawText) {
   if (text.length > 32768) {
     return { valid: false, parsed: null, message: "JSON Schema exceeds 32 KB limit." };
   }
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(text);
   } catch (err) {
@@ -263,7 +271,7 @@ export function normalizeStructuredOutputState(rawSo, rawRf) {
 }
 
 export function parseStopSequences(raw) {
-  let parts = [];
+  let parts;
   if (Array.isArray(raw)) {
     parts = raw;
   } else if (typeof raw === "string") {
@@ -443,7 +451,7 @@ export function extractStructuredJsonFromReply(rawText) {
       };
     }
     return { valid: false, jsonText: candidate, parsed: null };
-  } catch (_) {
+  } catch {
     return { valid: false, jsonText: candidate, parsed: null };
   }
 }
@@ -498,13 +506,13 @@ export function ensureStructuredOutputValidBeforeSend(params, options) {
 }
 
 export function getActiveSessionObj() {
-  return chatSessions.find(s => s.id === activeSessionId) || null;
+  return uiState.chatSessions.find(s => s.id === uiState.activeSessionId) || null;
 }
 
 export function getActiveSessionInferenceParams() {
   const session = getActiveSessionObj();
   if (typeof resolveSessionInferenceParams === "function") {
-    return resolveSessionInferenceParams(session, typeof chatFolders !== "undefined" ? chatFolders : []);
+    return resolveSessionInferenceParams(session, typeof uiState.chatFolders !== "undefined" ? uiState.chatFolders : []);
   }
   return normalizeChatInferenceParams(session ? session.inferenceParams : null);
 }
@@ -720,7 +728,7 @@ export function setParamsInspectorOpen(isOpen, options = {}) {
   if (open) {
     inspector.classList.remove("collapsed");
     inspector.removeAttribute("inert");
-    try { inspector.inert = false; } catch (_) {}
+    try { inspector.inert = false; } catch { /* ignore */ }
     inspector.setAttribute("aria-hidden", "false");
     if (toggleBtn) {
       toggleBtn.setAttribute("aria-expanded", "true");
@@ -744,7 +752,7 @@ export function setParamsInspectorOpen(isOpen, options = {}) {
     );
     inspector.classList.add("collapsed");
     inspector.setAttribute("inert", "");
-    try { inspector.inert = true; } catch (_) {}
+    try { inspector.inert = true; } catch { /* ignore */ }
     inspector.setAttribute("aria-hidden", "true");
     if (toggleBtn) {
       toggleBtn.setAttribute("aria-expanded", "false");
@@ -1167,6 +1175,3 @@ export function initChatParamsInspector() {
     syncParamsInspectorFromSession(session);
   });
 }
-
-
-registerCompatGlobals({ normalizeReasoningEffort, normalizeContextOverflowPolicy, _getJsonNestingDepth, validateStructuredOutputSchema, sanitizeSchemaName, buildResponseFormatFromStructuredState, normalizeStructuredOutputState, parseStopSequences, normalizeChatInferenceParams, hasActiveInferenceOverrides, extractStructuredJsonFromReply, renderStructuredOutputValidationStatus, ensureStructuredOutputValidBeforeSend, getActiveSessionObj, getActiveSessionInferenceParams, updateParamsToggleIndicator, syncParamsInspectorFromSession, persistActiveSessionInferenceParams, setParamsInspectorOpen, initChatParamsInspector, STRUCTURED_OUTPUT_TEMPLATES, DEFAULT_STRUCTURED_OUTPUT_STATE, VALID_REASONING_EFFORT_LEVELS, VALID_CONTEXT_OVERFLOW_POLICIES, CONTEXT_OVERFLOW_POLICY_HELPERS, DEFAULT_CHAT_INFERENCE_PARAMS }, "chat/inference_params.js");

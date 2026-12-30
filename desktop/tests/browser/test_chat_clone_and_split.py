@@ -722,13 +722,12 @@ class TestChatCloneAndSplitPlaywright(unittest.TestCase):
             blocked = page.evaluate(
                 """async () => {
                     const prevCount = chatSessions.length;
-                    const origGen = isSessionGenerating;
-                    isSessionGenerating = (sid) => sid === activeSessionId;
+                    activeChatJobs.set("__test_active_gen_guard__", { targetSessionId: activeSessionId });
                     try {
                         const res = await cloneOrSplitChatSession(activeSessionId);
                         return { res, countDelta: chatSessions.length - prevCount };
                     } finally {
-                        isSessionGenerating = origGen;
+                        activeChatJobs.delete("__test_active_gen_guard__");
                     }
                 }"""
             )

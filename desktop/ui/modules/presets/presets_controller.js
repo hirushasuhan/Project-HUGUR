@@ -1,12 +1,25 @@
 // HUGUR Studio ES Module: presets/presets_controller.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { saveChatSessions } from "../chat/bulk_select.js";
+import { setPromptsDrawerOpen, syncCompareModeOptionsAndStatusBar } from "../chat/compare.js";
+import { toggleBranchesDrawer } from "../chat/dag_branches.js";
+import { getFilteredAgencyAgents } from "../chat/followups.js";
+import { getActiveSessionObj, normalizeReasoningEffort } from "../chat/inference_params.js";
+import { headerModelSelect, toggleInternet } from "../client/bridge.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
+import { closeChatToolsMenu, closeCustomModelMenu, populateModelSelectors } from "../models/hardware_fit.js";
+import { fetchRagCollections, setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { uiState } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+
 
 // ==========================================================================
 // Custom Assistant Presets Store, Editor Drawer & Agency Clone Controller
 // ==========================================================================
 export const ACTIVE_PRESET_STORAGE_KEY = "hugur_active_preset_id";
-let assistantPresets = [];
-let activePresetId = localStorage.getItem(ACTIVE_PRESET_STORAGE_KEY) || "";
+
+uiState.activePresetId = localStorage.getItem(ACTIVE_PRESET_STORAGE_KEY) || "";
 let presetMcpServersCache = [];
 let _presetDrawerReturnFocusEl = null;
 let _presetWarningDismissedForKey = "";
@@ -149,8 +162,8 @@ function revertPresetClonedDraft() {
 }
 
 export function getActivePresetObject() {
-  if (!activePresetId) return null;
-  return assistantPresets.find((p) => p && p.id === activePresetId) || null;
+  if (!uiState.activePresetId) return null;
+  return uiState.assistantPresets.find((p) => p && p.id === uiState.activePresetId) || null;
 }
 
 export function isModelAvailableForPreset(modelName) {
@@ -160,7 +173,7 @@ export function isModelAvailableForPreset(modelName) {
   if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
     return true;
   }
-  if (Array.isArray(availableModels) && availableModels.some((item) => item && item.name && item.name.toLowerCase() === low)) {
+  if (Array.isArray(uiState.availableModels) && uiState.availableModels.some((item) => item && item.name && item.name.toLowerCase() === low)) {
     return true;
   }
   const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
@@ -181,7 +194,7 @@ export function isModelAvailableForPreset(modelName) {
 }
 
 export function getResolvedModelForPreset(preset) {
-  if (!preset) return activeModel || "auto";
+  if (!preset) return uiState.activeModel || "auto";
   const bound = String(preset.base_model || "auto").trim() || "auto";
   if (isModelAvailableForPreset(bound)) {
     return bound;
@@ -202,18 +215,18 @@ export function validateActivePresetResources() {
 
   const warnings = [];
   const boundModel = String(preset.base_model || "auto").trim() || "auto";
-  const modelsLoaded = Array.isArray(availableModels) && (availableModels.length > 0 || window.__modelsHydratedOnce);
+  const modelsLoaded = Array.isArray(uiState.availableModels) && (uiState.availableModels.length > 0 || window.__modelsHydratedOnce);
   if (modelsLoaded && !isModelAvailableForPreset(boundModel)) {
     warnings.push(`Bound model "${boundModel}" is not installed or available — falling back to Auto routing.`);
-    if (activeModel !== "auto") {
-      activeModel = "auto";
+    if (uiState.activeModel !== "auto") {
+      uiState.activeModel = "auto";
       if (headerModelSelect) headerModelSelect.value = "auto";
     }
   }
 
   const boundCols = Array.isArray(preset.collection_ids) ? preset.collection_ids : [];
-  if (boundCols.length > 0 && Array.isArray(ragCollections)) {
-    const validColIds = new Set(ragCollections.map((c) => c && c.id).filter(Boolean));
+  if (boundCols.length > 0 && Array.isArray(uiState.ragCollections)) {
+    const validColIds = new Set(uiState.ragCollections.map((c) => c && c.id).filter(Boolean));
     const missingCols = boundCols.filter((cid) => !validColIds.has(cid));
     if (missingCols.length > 0) {
       warnings.push(`Missing RAG collection${missingCols.length > 1 ? "s" : ""}: ${missingCols.join(", ")}.`);
@@ -246,24 +259,24 @@ export function updateActivePresetBadge() {
 }
 
 export function syncPresetFromSession(session, options = {}) {
-  const prevPresetId = activePresetId;
+  const prevPresetId = uiState.activePresetId;
   const boundId = session && typeof session.presetId === "string" ? session.presetId.trim() : "";
-  const validPreset = boundId ? assistantPresets.find((p) => p && p.id === boundId) || null : null;
-  activePresetId = validPreset ? validPreset.id : boundId;
-  if (prevPresetId === activePresetId && !validPreset) {
+  const validPreset = boundId ? uiState.assistantPresets.find((p) => p && p.id === boundId) || null : null;
+  uiState.activePresetId = validPreset ? validPreset.id : boundId;
+  if (prevPresetId === uiState.activePresetId && !validPreset) {
     return;
   }
   _presetWarningDismissedForKey = "";
   try {
-    if (activePresetId) {
-      localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, activePresetId);
+    if (uiState.activePresetId) {
+      localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, uiState.activePresetId);
     } else {
       localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   if (validPreset) {
     const resolvedModel = getResolvedModelForPreset(validPreset);
-    activeModel = resolvedModel;
+    uiState.activeModel = resolvedModel;
     if (headerModelSelect) {
       const hasOpt = Array.from(headerModelSelect.options).some((o) => o.value === resolvedModel);
       if (hasOpt) {
@@ -276,14 +289,14 @@ export function syncPresetFromSession(session, options = {}) {
   if (typeof syncCompareModeOptionsAndStatusBar === "function") {
     syncCompareModeOptionsAndStatusBar();
   }
-  if (!options.skipRepopulate && prevPresetId !== activePresetId && typeof populateModelSelectors === "function") {
-    populateModelSelectors(availableModels || []);
+  if (!options.skipRepopulate && prevPresetId !== uiState.activePresetId && typeof populateModelSelectors === "function") {
+    populateModelSelectors(uiState.availableModels || []);
   }
 }
 
 export function clearActivePreset(options = {}) {
-  if (!activePresetId) return;
-  activePresetId = "";
+  if (!uiState.activePresetId) return;
+  uiState.activePresetId = "";
   _presetWarningDismissedForKey = "";
   const activeSession = typeof getActiveSessionObj === "function" ? getActiveSessionObj() : null;
   if (activeSession && activeSession.presetId) {
@@ -294,21 +307,21 @@ export function clearActivePreset(options = {}) {
   }
   try {
     localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
-  } catch (_) {}
+  } catch { /* ignore */ }
   updateActivePresetBadge();
   validateActivePresetResources();
   if (typeof syncCompareModeOptionsAndStatusBar === "function") {
     syncCompareModeOptionsAndStatusBar();
   }
   if (!options.skipRepopulate && typeof populateModelSelectors === "function") {
-    populateModelSelectors(availableModels || []);
+    populateModelSelectors(uiState.availableModels || []);
   }
 }
 
 export function selectAssistantPreset(presetId, options = {}) {
-  const preset = assistantPresets.find((p) => p && p.id === presetId);
+  const preset = uiState.assistantPresets.find((p) => p && p.id === presetId);
   if (!preset) return;
-  activePresetId = preset.id;
+  uiState.activePresetId = preset.id;
   _presetWarningDismissedForKey = "";
   const activeSession = typeof getActiveSessionObj === "function" ? getActiveSessionObj() : null;
   if (activeSession) {
@@ -318,11 +331,11 @@ export function selectAssistantPreset(presetId, options = {}) {
     }
   }
   try {
-    localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, activePresetId);
-  } catch (_) {}
+    localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, uiState.activePresetId);
+  } catch { /* ignore */ }
 
   const resolvedModel = getResolvedModelForPreset(preset);
-  activeModel = resolvedModel;
+  uiState.activeModel = resolvedModel;
   if (headerModelSelect) {
     const hasOpt = Array.from(headerModelSelect.options).some((o) => o.value === resolvedModel);
     if (hasOpt) {
@@ -338,7 +351,7 @@ export function selectAssistantPreset(presetId, options = {}) {
     syncCompareModeOptionsAndStatusBar();
   }
   if (typeof populateModelSelectors === "function") {
-    populateModelSelectors(availableModels || []);
+    populateModelSelectors(uiState.availableModels || []);
   }
   if (!options.silent && typeof showToast === "function") {
     showToast(`Switched to assistant preset "${preset.name}" (${resolvedModel}).`, "info", "Assistant Preset Active");
@@ -347,42 +360,42 @@ export function selectAssistantPreset(presetId, options = {}) {
 
 export async function fetchAssistantPresets() {
   try {
-    const res = await fetch(`${API_BASE}/api/presets`);
+    const res = await fetch(`${uiState.API_BASE}/api/presets`);
     if (!res.ok) return;
     const data = await res.json();
     if (!data.success) return;
-    assistantPresets = Array.isArray(data.presets) ? data.presets : [];
+    uiState.assistantPresets = Array.isArray(data.presets) ? data.presets : [];
     const activeSession = typeof getActiveSessionObj === "function" ? getActiveSessionObj() : null;
     if (activeSession && typeof activeSession.presetId === "string" && activeSession.presetId.trim()) {
-      activePresetId = activeSession.presetId.trim();
+      uiState.activePresetId = activeSession.presetId.trim();
     }
-    if (activePresetId && !assistantPresets.some((p) => p && p.id === activePresetId)) {
-      activePresetId = "";
+    if (uiState.activePresetId && !uiState.assistantPresets.some((p) => p && p.id === uiState.activePresetId)) {
+      uiState.activePresetId = "";
       try {
         localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
-      } catch (_) {}
-    } else if (activePresetId) {
+      } catch { /* ignore */ }
+    } else if (uiState.activePresetId) {
       const activePreset = getActivePresetObject();
       if (activePreset) {
-        activeModel = getResolvedModelForPreset(activePreset);
+        uiState.activeModel = getResolvedModelForPreset(activePreset);
       }
     }
     updateActivePresetBadge();
     validateActivePresetResources();
     if (typeof populateModelSelectors === "function") {
-      populateModelSelectors(availableModels || []);
+      populateModelSelectors(uiState.availableModels || []);
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
 }
 
 export async function fetchPresetMcpServers() {
   try {
-    const res = await fetch(`${API_BASE}/api/mcp/list`);
+    const res = await fetch(`${uiState.API_BASE}/api/mcp/list`);
     if (!res.ok) return presetMcpServersCache;
     const data = await res.json();
     const list = Array.isArray(data.servers) ? data.servers : (Array.isArray(data) ? data : []);
     presetMcpServersCache = list;
-  } catch (_) {}
+  } catch { /* ignore */ }
   return presetMcpServersCache;
 }
 
@@ -407,10 +420,10 @@ export function populatePresetModelSelect(selectedModel) {
   });
   sel.appendChild(grpStrat);
 
-  if (Array.isArray(availableModels) && availableModels.length > 0) {
+  if (Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0) {
     const grpLocal = document.createElement("optgroup");
     grpLocal.label = "Local Models (Ollama / GGUF)";
-    availableModels.forEach((m) => {
+    uiState.availableModels.forEach((m) => {
       if (!m || !m.name) return;
       const opt = document.createElement("option");
       opt.value = m.name;
@@ -461,7 +474,7 @@ export function renderPresetCollectionsChecklist(selectedIds = []) {
   const box = document.getElementById("preset-collections-list");
   if (!box) return;
   const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const cols = Array.isArray(ragCollections) ? ragCollections : [];
+  const cols = Array.isArray(uiState.ragCollections) ? uiState.ragCollections : [];
   if (cols.length === 0 && selectedSet.size === 0) {
     box.innerHTML = `<div class="preset-checklist-empty">No RAG collections created yet. Create one in Docs drawer.</div>`;
     return;
@@ -725,7 +738,7 @@ export async function savePresetFromEditor(e) {
   if (errEl) errEl.classList.add("hidden");
 
   const editId = (document.getElementById("preset-field-id")?.value || "").trim();
-  const url = editId ? `${API_BASE}/api/presets/${encodeURIComponent(editId)}` : `${API_BASE}/api/presets`;
+  const url = editId ? `${uiState.API_BASE}/api/presets/${encodeURIComponent(editId)}` : `${uiState.API_BASE}/api/presets`;
   const method = editId ? "PUT" : "POST";
 
   if (saveBtn) {
@@ -770,7 +783,7 @@ export async function duplicatePresetFromEditor() {
   if (!payload.name) return;
   payload.name = `${payload.name} (Copy)`.slice(0, 80);
   try {
-    const res = await fetch(`${API_BASE}/api/presets`, {
+    const res = await fetch(`${uiState.API_BASE}/api/presets`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -796,7 +809,7 @@ export async function duplicatePresetFromEditor() {
 export async function deletePresetFromEditor() {
   const editId = (document.getElementById("preset-field-id")?.value || "").trim();
   if (!editId) return;
-  const preset = assistantPresets.find((p) => p && p.id === editId);
+  const preset = uiState.assistantPresets.find((p) => p && p.id === editId);
   const presetName = (preset?.name || document.getElementById("preset-field-name")?.value || editId).trim() || editId;
   if (typeof showPaiConfirm === "function") {
     const ok = await showPaiConfirm({
@@ -812,14 +825,14 @@ export async function deletePresetFromEditor() {
     if (!ok) return;
   }
   try {
-    const res = await fetch(`${API_BASE}/api/presets/${encodeURIComponent(editId)}`, {
+    const res = await fetch(`${uiState.API_BASE}/api/presets/${encodeURIComponent(editId)}`, {
       method: "DELETE",
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success) {
       throw new Error(data.error || "Failed to delete preset.");
     }
-    if (activePresetId === editId) {
+    if (uiState.activePresetId === editId) {
       clearActivePreset({ skipRepopulate: true });
     }
     await fetchAssistantPresets();
@@ -840,7 +853,7 @@ export async function cloneAgencyRoleIntoPresetDrawer(agentId, options = {}) {
   const id = String(agentId || "").trim();
   if (!id) return;
   try {
-    const res = await fetch(`${API_BASE}/api/agents/catalog?id=${encodeURIComponent(id)}`);
+    const res = await fetch(`${uiState.API_BASE}/api/agents/catalog?id=${encodeURIComponent(id)}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success || !data.agent) {
       throw new Error(data.error || `Could not load Agency role "${id}".`);
@@ -858,8 +871,8 @@ export async function cloneAgencyRoleIntoPresetDrawer(agentId, options = {}) {
       const existingEditId = (idInput?.value || "").trim();
       if (existingEditId) {
         _presetPreCloneSnapshot = _capturePresetFormSnapshot();
-        const savedPreset = Array.isArray(assistantPresets)
-          ? assistantPresets.find((p) => p && p.id === existingEditId)
+        const savedPreset = Array.isArray(uiState.assistantPresets)
+          ? uiState.assistantPresets.find((p) => p && p.id === existingEditId)
           : null;
         const originalLabel = savedPreset?.name || _presetPreCloneSnapshot.name || "";
         if (idInput) idInput.value = "";
@@ -903,16 +916,16 @@ export async function renderPresetAgencyPickerList(query = "") {
   const listEl = document.getElementById("preset-agency-picker-list");
   if (!listEl) return;
   let items = [];
-  if (typeof getFilteredAgencyAgents === "function" && Array.isArray(agencyCatalog) && agencyCatalog.length > 0) {
+  if (typeof getFilteredAgencyAgents === "function" && Array.isArray(uiState.agencyCatalog) && uiState.agencyCatalog.length > 0) {
     items = getFilteredAgencyAgents(query, "all", 25);
   } else {
     try {
-      const res = await fetch(`${API_BASE}/api/agents/catalog?q=${encodeURIComponent(query)}&limit=25`);
+      const res = await fetch(`${uiState.API_BASE}/api/agents/catalog?q=${encodeURIComponent(query)}&limit=25`);
       const data = await res.json().catch(() => ({}));
       if (data.success && Array.isArray(data.agents)) {
         items = data.agents;
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
   }
   if (!items.length) {
     listEl.innerHTML = `<div class="preset-checklist-empty">No matching Agency roles found.</div>`;
@@ -984,8 +997,8 @@ export function _slugifyPresetFilename(name) {
 export async function exportAssistantPresetsJson(presetId = null) {
   const id = String(presetId || "").trim();
   const url = id
-    ? `${API_BASE}/api/presets/export?id=${encodeURIComponent(id)}`
-    : `${API_BASE}/api/presets/export`;
+    ? `${uiState.API_BASE}/api/presets/export?id=${encodeURIComponent(id)}`
+    : `${uiState.API_BASE}/api/presets/export`;
   try {
     const res = await fetch(url);
     const data = await res.json().catch(() => ({}));
@@ -1187,8 +1200,8 @@ export function parsePresetImportFilePayload(parsed) {
 export function _computePresetImportWarnings(item) {
   const warnings = [];
   const boundCols = Array.isArray(item.collection_ids) ? item.collection_ids : [];
-  if (boundCols.length > 0 && Array.isArray(ragCollections)) {
-    const validCols = new Set(ragCollections.map((c) => c && c.id).filter(Boolean));
+  if (boundCols.length > 0 && Array.isArray(uiState.ragCollections)) {
+    const validCols = new Set(uiState.ragCollections.map((c) => c && c.id).filter(Boolean));
     const missingCols = boundCols.filter((cid) => !validCols.has(cid));
     if (missingCols.length > 0) {
       warnings.push(
@@ -1198,7 +1211,7 @@ export function _computePresetImportWarnings(item) {
   }
 
   const boundModel = String(item.base_model || "auto").trim() || "auto";
-  const modelsLoaded = Array.isArray(availableModels) && (availableModels.length > 0 || window.__modelsHydratedOnce);
+  const modelsLoaded = Array.isArray(uiState.availableModels) && (uiState.availableModels.length > 0 || window.__modelsHydratedOnce);
   if (boundModel.toLowerCase() !== "auto" && modelsLoaded && !isModelAvailableForPreset(boundModel)) {
     warnings.push(`Model ${boundModel} not installed, will use Auto`);
   }
@@ -1303,7 +1316,7 @@ export function renderPresetImportPreview() {
   }
 
   const existingNames = new Set(
-    (assistantPresets || []).map((p) => String(p?.name || "").trim().toLowerCase()).filter(Boolean)
+    (uiState.assistantPresets || []).map((p) => String(p?.name || "").trim().toLowerCase()).filter(Boolean)
   );
   const seenInBatch = new Set();
   const mode = _presetImportState.conflictMode || "skip";
@@ -1463,7 +1476,7 @@ export async function confirmPresetImport() {
     confirmBtn.textContent = "Importing...";
   }
   try {
-    const res = await fetch(`${API_BASE}/api/presets/import`, {
+    const res = await fetch(`${uiState.API_BASE}/api/presets/import`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1581,7 +1594,7 @@ export function initAssistantPresets() {
           fetchPresetMcpServers().catch(() => {}),
         ]);
         openPresetImportPreview(result.items, { returnFocusEl: btnImportJson });
-      } catch (_) {
+      } catch {
         if (typeof showToast === "function") {
           showToast("Invalid JSON file. Please select a valid preset JSON export.", "error", "Import Presets");
         }
@@ -1660,14 +1673,3 @@ export function initAssistantPresets() {
 
   fetchAssistantPresets();
 }
-
-
-registerCompatGlobals({ getActivePresetObject, isModelAvailableForPreset, getResolvedModelForPreset, validateActivePresetResources, updateActivePresetBadge, syncPresetFromSession, clearActivePreset, selectAssistantPreset, fetchAssistantPresets, fetchPresetMcpServers, populatePresetModelSelect, renderPresetCollectionsChecklist, renderPresetMcpChecklist, openPresetEditorDrawer, closePresetEditorDrawer, collectPresetFormPayload, savePresetFromEditor, duplicatePresetFromEditor, deletePresetFromEditor, cloneAgencyRoleIntoPresetDrawer, renderPresetAgencyPickerList, _slugifyPresetFilename, exportAssistantPresetsJson, _mapSinglePresetImportEntry, parsePresetImportFilePayload, _computePresetImportWarnings, _createWarningTriangleIcon, closePresetImportPreview, renderPresetImportPreview, openPresetImportPreview, confirmPresetImport, initAssistantPresets, ACTIVE_PRESET_STORAGE_KEY, _presetImportState, _setPresetDrawerEditMode, _setPresetChecklistSyncing, _computeMergedChecklistSelection, _clearPresetClonedDraftBanner, _showPresetClonedDraftBanner, _capturePresetFormSnapshot, revertPresetClonedDraft, _presetChecklistUserEdits, PRESET_REASONING_EFFORT_LABELS }, "presets/presets_controller.js");
-defineGlobalState("assistantPresets", () => assistantPresets, (__v) => { assistantPresets = __v; });
-defineGlobalState("activePresetId", () => activePresetId, (__v) => { activePresetId = __v; });
-defineGlobalState("presetMcpServersCache", () => presetMcpServersCache, (__v) => { presetMcpServersCache = __v; });
-defineGlobalState("_presetDrawerReturnFocusEl", () => _presetDrawerReturnFocusEl, (__v) => { _presetDrawerReturnFocusEl = __v; });
-defineGlobalState("_presetWarningDismissedForKey", () => _presetWarningDismissedForKey, (__v) => { _presetWarningDismissedForKey = __v; });
-defineGlobalState("_presetDrawerOpenToken", () => _presetDrawerOpenToken, (__v) => { _presetDrawerOpenToken = __v; });
-defineGlobalState("_presetPreCloneSnapshot", () => _presetPreCloneSnapshot, (__v) => { _presetPreCloneSnapshot = __v; });
-defineGlobalState("_presetChecklistBaseline", () => _presetChecklistBaseline, (__v) => { _presetChecklistBaseline = __v; });

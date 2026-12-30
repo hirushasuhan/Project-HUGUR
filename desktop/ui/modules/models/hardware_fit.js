@@ -1,5 +1,77 @@
 // HUGUR Studio ES Module: models/hardware_fit.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { populateTitleGenerationModelSelectors } from "../chat/bulk_select.js";
+import { setupCompareModeToggle, syncCompareModeOptionsAndStatusBar, syncCompareModeUi, toggleCompareModelSelection } from "../chat/compare.js";
+import { isTemporarySession, toggleTemporaryChatMode } from "../chat/dag_branches.js";
+import { populateFollowUpModelSelector } from "../chat/followups.js";
+import { ensureChatHistoryReady } from "../chat/history_db.js";
+import {
+  BridgeConnectionStore,
+  COMPARE_MAX_MODELS,
+  SVG_ICONS,
+  btnPullModel,
+  btnToggleKeyVis,
+  cfgApiKey,
+  cfgModelName,
+  cfgProviderUrl,
+  cloudForm,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  headerModelSelect,
+  installedModelsList,
+  pullPercentText,
+  pullProgressBar,
+  pullProgressContainer,
+  pullStatusText,
+  recommendedModelsGrid,
+  renderPanelErrorState,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  isCloudModelName,
+  isInternetOnline,
+  openOnlineConsentModal,
+  showToast,
+  switchTab,
+  updateAttachmentCapabilities,
+  updateChatPlaceholderForActiveModel,
+} from "../client/lifecycle.js";
+import { _getResidentEngineForModel, applyRuntimeLifecyclePatch, ejectLocalEngine } from "../diagnostics/telemetry_bar.js";
+import {
+  executeMemoryOptimization,
+  formatFitModeInfo,
+  formatPopoverCtxTokens,
+  getResidentModelEntry,
+  isLocalModelName,
+  openMemoryOptimizerModal,
+  refreshMemoryOptimizerPill,
+  refreshModelFitMatrix,
+  triggerActiveMemoryPolling,
+  updateModelTriggerStatusBadge,
+  updateUnifiedHeaderTrigger,
+} from "./header_memory.js";
+import { _findActiveLocalGgufModel, openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
+import { DisclosureOverlayController, _sanitizeHubErrorMessage, switchHubTab } from "./model_hub.js";
+import { loadModelStoragePath } from "../office/virtual_office.js";
+import {
+  clearActivePreset,
+  getActivePresetObject,
+  getResolvedModelForPreset,
+  openPresetEditorDrawer,
+  selectAssistantPreset,
+  updateActivePresetBadge,
+  validateActivePresetResources,
+} from "../presets/presets_controller.js";
+import {
+  dismissInlineSetupCard,
+  loadCloudModels,
+  resetInlineSetupDownloadUI,
+  syncInlineSetupDownloadUI,
+  updateZeroKeySetupBanner,
+} from "../projects/workspace_providers.js";
+import { fetchRagCollections } from "../rag/documents_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { uiState } from "../state/store.js";
+
 
 // =========================================================================
 // Shared Hardware Readiness & Model Fit Matrix Cache
@@ -81,7 +153,7 @@ export function renderHardwareReadinessSummary() {
   const deep = hwFitCache.deepHardware || {};
   const tier = (deep.budget && deep.budget.compute_tier) || "BALANCED";
   const spillRisk = deep.vram_spillover_risk != null ? deep.vram_spillover_risk : deep.wddm_spillover_risk;
-  const spillTag = _detectedPlatformOs === "windows" ? " · WDDM Spill" : " · VRAM Spill";
+  const spillTag = uiState._detectedPlatformOs === "windows" ? " · WDDM Spill" : " · VRAM Spill";
   const tierLabel = `${formatComputeTierLabel(tier)}${spillRisk ? spillTag : ""}`;
 
   const profSel = document.getElementById("setting-hw-profile");
@@ -141,10 +213,10 @@ export async function refreshHardwareFitCache({ profileOverride = null, force = 
 
   const task = (async () => {
     try {
-      const deepRes = await fetch(`${API_BASE}/api/hardware/deep_status`);
+      const deepRes = await fetch(`${uiState.API_BASE}/api/hardware/deep_status`);
       const deepData = await deepRes.json();
       const effectiveProf = profileOverride || (deepData && deepData.profile) || requestedProf || "auto_balanced";
-      const fitRes = await fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(effectiveProf)}`);
+      const fitRes = await fetch(`${uiState.API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(effectiveProf)}`);
       const fitData = await fitRes.json();
 
       hwFitCache.profile = effectiveProf;
@@ -161,13 +233,13 @@ export async function refreshHardwareFitCache({ profileOverride = null, force = 
       hwFitCache.lastFetchedAt = Date.now();
 
       renderHardwareReadinessSummary();
-      if (Array.isArray(availableModels) && availableModels.length > 0) {
-        renderInstalledModels(availableModels);
-        populateModelSelectors(availableModels);
+      if (Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0) {
+        renderInstalledModels(uiState.availableModels);
+        populateModelSelectors(uiState.availableModels);
       } else {
-        populateModelSelectors(availableModels || []);
+        populateModelSelectors(uiState.availableModels || []);
       }
-    } catch (_) {
+    } catch {
       // Non-blocking fallback: preserve any existing cached state
     } finally {
       hwFitCache.inFlight = null;
@@ -186,7 +258,7 @@ export function setupHardwareReadinessControls() {
     profSel.addEventListener("change", async () => {
       const nextProf = profSel.value;
       try {
-        const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
+        const r = await fetch(`${uiState.API_BASE}/api/hardware/tune_profile`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ profile: nextProf }),
@@ -221,14 +293,14 @@ export function setupHardwareReadinessControls() {
   if (btnOpenHw && !btnOpenHw._boundHw) {
     btnOpenHw._boundHw = true;
     btnOpenHw.addEventListener("click", async () => {
-      window.__HUGUR_API_BASE__ = API_BASE;
+      window.__HUGUR_API_BASE__ = uiState.API_BASE;
       if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
         try {
           const profSelEl = document.getElementById("setting-hw-profile");
           const activeProf = (profSelEl && profSelEl.value) || hwFitCache.profile || "auto_balanced";
           const [deepRes, fitRes] = await Promise.all([
-            fetch(`${API_BASE}/api/hardware/deep_status`),
-            fetch(`${API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
+            fetch(`${uiState.API_BASE}/api/hardware/deep_status`),
+            fetch(`${uiState.API_BASE}/api/hardware/model_fit_matrix?profile=${encodeURIComponent(activeProf)}`),
           ]);
           const deepData = await deepRes.json();
           const fitData = await fitRes.json();
@@ -251,16 +323,16 @@ export async function loadInstalledModels() {
   const res = await fetchBridgeJson("/api/system/preflight");
   if (res.ok && res.data && res.data.models) {
     const data = res.data;
-    availableModels = data.models.installed || [];
-    serverVisionReady = Boolean(data.models.vision_ready);
+    uiState.availableModels = data.models.installed || [];
+    uiState.serverVisionReady = Boolean(data.models.vision_ready);
     if (typeof data.models.active_context_window === "number" && data.models.active_context_window >= 2048) {
-      serverContextWindow = data.models.active_context_window;
+      uiState.serverContextWindow = data.models.active_context_window;
     } else if (data.models.active_context_window) {
-      serverContextWindow = Number(data.models.active_context_window) || serverContextWindow;
+      uiState.serverContextWindow = Number(data.models.active_context_window) || uiState.serverContextWindow;
     }
     const ollamaOffline = Boolean(data.ollama && data.ollama.running === false);
 
-    if (ollamaOffline && availableModels.length === 0 && installedModelsList) {
+    if (ollamaOffline && uiState.availableModels.length === 0 && installedModelsList) {
       renderPanelErrorState(installedModelsList, {
         message: "Local Ollama engine is offline. Start Ollama and retry to view installed models.",
         onRetry: loadInstalledModels,
@@ -269,10 +341,10 @@ export async function loadInstalledModels() {
       });
     } else {
       BridgeConnectionStore.clearFailedPanel("installed-models");
-      renderInstalledModels(availableModels);
+      renderInstalledModels(uiState.availableModels);
     }
 
-    populateModelSelectors(availableModels);
+    populateModelSelectors(uiState.availableModels);
     BridgeConnectionStore.clearFailedPanel("recommended-models");
     renderRecommendedModels(data.models.recommended || []);
     updateAttachmentCapabilities();
@@ -305,7 +377,7 @@ export async function loadInstalledModels() {
 
 export async function unlinkExternalGgufFolder(rootPath) {
   try {
-    const res = await fetch(`${API_BASE}/api/models/gguf_roots?path=${encodeURIComponent(rootPath)}`, {
+    const res = await fetch(`${uiState.API_BASE}/api/models/gguf_roots?path=${encodeURIComponent(rootPath)}`, {
       method: "DELETE",
     });
     const data = await res.json();
@@ -373,11 +445,11 @@ export function renderInstalledModels(models) {
       (typeof _getResidentEngineForModel === "function"
         ? _getResidentEngineForModel(
             m.name,
-            typeof _lastRuntimeSnapshot !== "undefined" ? _lastRuntimeSnapshot : null
+            typeof uiState._lastRuntimeSnapshot !== "undefined" ? uiState._lastRuntimeSnapshot : null
           )
         : null) ||
       (typeof getResidentModelEntry === "function"
-        ? getResidentModelEntry(m.name, _latestMemoryStatus)
+        ? getResidentModelEntry(m.name, uiState._latestMemoryStatus)
         : null);
     const isResident = Boolean(residentInfo);
     const vramMb = residentInfo ? Number(residentInfo.vram_mb || 0) : 0;
@@ -559,12 +631,10 @@ export function renderInstalledModels(models) {
   }
 }
 
-let pendingDeleteModel = null;
-let pendingDeleteBtn = null;
 
 export function openDeleteModelModal(modelObj, btnElement) {
-  pendingDeleteModel = modelObj;
-  pendingDeleteBtn = btnElement;
+  uiState.pendingDeleteModel = modelObj;
+  uiState.pendingDeleteBtn = btnElement;
 
   const modal = document.getElementById("model-delete-confirm-modal");
   const nameEl = document.getElementById("delete-modal-model-name");
@@ -589,22 +659,11 @@ export function closeDeleteModelModal() {
     modal.classList.add("hidden");
     modal.style.display = "none";
   }
-  pendingDeleteModel = null;
-  pendingDeleteBtn = null;
+  uiState.pendingDeleteModel = null;
+  uiState.pendingDeleteBtn = null;
 }
 
-let latestRecommendedModels = [];
-let recommendedSearchQuery = "";
-let recommendedCategoryFilter = "all";
-let currentInstallTargetModel = null;
-let currentInstallTargetPath = "";
-let isModelDownloading = false;
-let isDownloadPaused = false;
-let activeDownloadingModelTag = null;
-let activeDownloadPct = 0;
-let activeDownloadBytes = "0 MB / 0 MB";
-let activeDownloadSpeed = "";
-let activeDownloadStatus = "";
+
 let activeDownloadAbortController = null;
 
 export function isSameModelTag(tagA, tagB) {
@@ -634,12 +693,12 @@ export function matchesRecommendedCategory(rec, categoryFilter) {
 
 export function renderRecommendedModels(recs) {
   if (!recommendedModelsGrid) return;
-  latestRecommendedModels = recs || [];
+  uiState.latestRecommendedModels = recs || [];
   recommendedModelsGrid.innerHTML = "";
 
-  const q = (recommendedSearchQuery || "").trim().toLowerCase();
-  const filtered = latestRecommendedModels.filter((rec) => {
-    if (!matchesRecommendedCategory(rec, recommendedCategoryFilter)) return false;
+  const q = (uiState.recommendedSearchQuery || "").trim().toLowerCase();
+  const filtered = uiState.latestRecommendedModels.filter((rec) => {
+    if (!matchesRecommendedCategory(rec, uiState.recommendedCategoryFilter)) return false;
     if (!q) return true;
     const hay = `${rec.name || ""} ${rec.tag || ""} ${rec.category || ""} ${rec.desc || ""}`.toLowerCase();
     return hay.includes(q);
@@ -650,7 +709,7 @@ export function renderRecommendedModels(recs) {
     return;
   }
 
-  const normActive = (activeDownloadingModelTag || "").trim().toLowerCase();
+  const normActive = (uiState.activeDownloadingModelTag || "").trim().toLowerCase();
 
   filtered.forEach((rec) => {
     const card = document.createElement("div");
@@ -659,22 +718,22 @@ export function renderRecommendedModels(recs) {
     const normTag = (rec.tag || "").trim().toLowerCase();
     const normName = (rec.name || "").trim().toLowerCase();
 
-    const isDownloadingThis = (isModelDownloading || isDownloadPaused) && normActive && (
+    const isDownloadingThis = (uiState.isModelDownloading || uiState.isDownloadPaused) && normActive && (
       isSameModelTag(normActive, normTag) ||
       isSameModelTag(normActive, normName)
     );
 
-    let footerBtnHtml = "";
+    let footerBtnHtml;
     if (rec.is_installed) {
       footerBtnHtml = `<span class="active-badge">${SVG_ICONS.check} Installed</span>`;
     } else if (isDownloadingThis) {
-      if (isDownloadPaused) {
-        footerBtnHtml = `<button type="button" class="btn btn-warning btn-sm btn-download-rec downloading-paused" data-tag="${escapeHtml(rec.tag)}" title="Click to view download popup or resume"><svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> <span>Paused (${activeDownloadPct || 0}%)</span></button>`;
+      if (uiState.isDownloadPaused) {
+        footerBtnHtml = `<button type="button" class="btn btn-warning btn-sm btn-download-rec downloading-paused" data-tag="${escapeHtml(rec.tag)}" title="Click to view download popup or resume"><svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> <span>Paused (${uiState.activeDownloadPct || 0}%)</span></button>`;
       } else {
-        footerBtnHtml = `<button type="button" class="btn btn-primary btn-sm btn-download-rec downloading-active" data-tag="${escapeHtml(rec.tag)}" title="Click to view live download progress in popup"><span class="spinner-inline"></span> <span>Downloading (${activeDownloadPct || 0}%)...</span></button>`;
+        footerBtnHtml = `<button type="button" class="btn btn-primary btn-sm btn-download-rec downloading-active" data-tag="${escapeHtml(rec.tag)}" title="Click to view live download progress in popup"><span class="spinner-inline"></span> <span>Downloading (${uiState.activeDownloadPct || 0}%)...</span></button>`;
       }
-    } else if (isModelDownloading || isDownloadPaused) {
-      footerBtnHtml = `<button type="button" class="btn btn-secondary btn-sm btn-download-rec" data-tag="${escapeHtml(rec.tag)}" title="Download in progress (${activeDownloadingModelTag || 'another model'}). Click to view details or switch.">Install Model</button>`;
+    } else if (uiState.isModelDownloading || uiState.isDownloadPaused) {
+      footerBtnHtml = `<button type="button" class="btn btn-secondary btn-sm btn-download-rec" data-tag="${escapeHtml(rec.tag)}" title="Download in progress (${uiState.activeDownloadingModelTag || 'another model'}). Click to view details or switch.">Install Model</button>`;
     } else {
       footerBtnHtml = `<button type="button" class="btn btn-primary btn-sm btn-download-rec" data-tag="${escapeHtml(rec.tag)}">Install Model</button>`;
     }
@@ -714,16 +773,16 @@ export function renderRecommendedModels(recs) {
 }
 
 export function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText = undefined) {
-  if (pct !== undefined && pct !== null) activeDownloadPct = pct;
-  if (statusText) activeDownloadStatus = statusText;
-  if (bytesText) activeDownloadBytes = bytesText;
-  if (speedText !== undefined) activeDownloadSpeed = speedText;
+  if (pct !== undefined && pct !== null) uiState.activeDownloadPct = pct;
+  if (statusText) uiState.activeDownloadStatus = statusText;
+  if (bytesText) uiState.activeDownloadBytes = bytesText;
+  if (speedText !== undefined) uiState.activeDownloadSpeed = speedText;
 
-  const tag = activeDownloadingModelTag || "Model";
-  const pctNum = Math.max(0, Math.min(100, Math.round(Number(activeDownloadPct) || 0)));
+  const tag = uiState.activeDownloadingModelTag || "Model";
+  const pctNum = Math.max(0, Math.min(100, Math.round(Number(uiState.activeDownloadPct) || 0)));
   const progressValueText = isPaused
-    ? `Paused at ${pctNum}%${activeDownloadBytes ? ` (${activeDownloadBytes})` : ""}`
-    : `${pctNum}%${activeDownloadBytes ? ` (${activeDownloadBytes})` : ""}`;
+    ? `Paused at ${pctNum}%${uiState.activeDownloadBytes ? ` (${uiState.activeDownloadBytes})` : ""}`
+    : `${pctNum}%${uiState.activeDownloadBytes ? ` (${uiState.activeDownloadBytes})` : ""}`;
   const applyProgressA11y = (trackEl, label) => {
     if (!trackEl) return;
     if (window.HugurA11y && typeof window.HugurA11y.setProgressBar === "function") {
@@ -752,11 +811,11 @@ export function syncDownloadUI(pct, statusText, bytesText, isPaused = false, spe
   const bytesEl = document.getElementById("install-modal-bytes-text");
   const pauseBtn = document.getElementById("btn-pause-install-download");
 
-  if (statusEl && activeDownloadStatus) statusEl.textContent = activeDownloadStatus;
-  if (pctEl) pctEl.textContent = `${activeDownloadPct}%`;
-  if (barEl) barEl.style.width = `${activeDownloadPct}%`;
+  if (statusEl && uiState.activeDownloadStatus) statusEl.textContent = uiState.activeDownloadStatus;
+  if (pctEl) pctEl.textContent = `${uiState.activeDownloadPct}%`;
+  if (barEl) barEl.style.width = `${uiState.activeDownloadPct}%`;
   applyProgressA11y(modalTrackEl, `Downloading ${tag}`);
-  if (bytesEl && activeDownloadBytes) bytesEl.textContent = activeDownloadBytes;
+  if (bytesEl && uiState.activeDownloadBytes) bytesEl.textContent = uiState.activeDownloadBytes;
 
   const playSvg = `<svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>`;
   const pauseSvg = `<svg class="btn-icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>`;
@@ -784,13 +843,13 @@ export function syncDownloadUI(pct, statusText, bytesText, isPaused = false, spe
   if (floatingWidget) {
     floatingWidget.classList.remove("hidden");
     if (floatingName) floatingName.textContent = isPaused ? `⏸ Paused: ${tag}` : `Downloading ${tag}`;
-    if (floatingPct) floatingPct.textContent = `${activeDownloadPct}%`;
-    if (floatingBar) floatingBar.style.width = `${activeDownloadPct}%`;
+    if (floatingPct) floatingPct.textContent = `${uiState.activeDownloadPct}%`;
+    if (floatingBar) floatingBar.style.width = `${uiState.activeDownloadPct}%`;
     applyProgressA11y(
       document.getElementById("floating-download-progress-track") || floatingBar?.parentElement,
       `Background download progress for ${tag}`
     );
-    if (floatingBytes) floatingBytes.textContent = activeDownloadBytes;
+    if (floatingBytes) floatingBytes.textContent = uiState.activeDownloadBytes;
     if (floatingPauseBtn) {
       floatingPauseBtn.classList.toggle("paused", !!isPaused);
       floatingPauseBtn.innerHTML = isPaused
@@ -805,7 +864,7 @@ export function syncDownloadUI(pct, statusText, bytesText, isPaused = false, spe
   if (headerPill) {
     headerPill.classList.remove("hidden");
     if (headerText) {
-      headerText.textContent = isPaused ? `⏸ ${tag} ${activeDownloadPct}%` : `⬇ ${tag} ${activeDownloadPct}%`;
+      headerText.textContent = isPaused ? `⏸ ${tag} ${uiState.activeDownloadPct}%` : `⬇ ${tag} ${uiState.activeDownloadPct}%`;
     }
   }
 
@@ -821,14 +880,14 @@ export function syncDownloadUI(pct, statusText, bytesText, isPaused = false, spe
   if (strip) {
     strip.classList.remove("hidden");
     if (stripTitle) stripTitle.textContent = isPaused ? `⏸ Paused: ${tag}` : `Downloading ${tag}`;
-    if (stripStatus) stripStatus.textContent = activeDownloadStatus || "In progress...";
-    if (stripBar) stripBar.style.width = `${activeDownloadPct}%`;
+    if (stripStatus) stripStatus.textContent = uiState.activeDownloadStatus || "In progress...";
+    if (stripBar) stripBar.style.width = `${uiState.activeDownloadPct}%`;
     applyProgressA11y(
       document.getElementById("models-strip-progress-track") || stripBar?.parentElement,
       `Model download progress for ${tag}`
     );
-    if (stripPct) stripPct.textContent = `${activeDownloadPct}%`;
-    if (stripBytes) stripBytes.textContent = activeDownloadBytes;
+    if (stripPct) stripPct.textContent = `${uiState.activeDownloadPct}%`;
+    if (stripBytes) stripBytes.textContent = uiState.activeDownloadBytes;
     if (stripPauseBtn) {
       stripPauseBtn.classList.toggle("paused", !!isPaused);
       stripPauseBtn.classList.toggle("text-danger", !isPaused);
@@ -845,28 +904,28 @@ export function syncDownloadUI(pct, statusText, bytesText, isPaused = false, spe
   if (activeCardBtn) {
     if (isPaused) {
       activeCardBtn.className = "btn btn-warning btn-sm btn-download-rec downloading-paused";
-      activeCardBtn.innerHTML = `<svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> <span>Paused (${activeDownloadPct}%)</span>`;
+      activeCardBtn.innerHTML = `<svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> <span>Paused (${uiState.activeDownloadPct}%)</span>`;
     } else {
       activeCardBtn.className = "btn btn-primary btn-sm btn-download-rec downloading-active";
-      activeCardBtn.innerHTML = `<span class="spinner-inline"></span> <span>Downloading (${activeDownloadPct}%)...</span>`;
+      activeCardBtn.innerHTML = `<span class="spinner-inline"></span> <span>Downloading (${uiState.activeDownloadPct}%)...</span>`;
     }
   }
 
   // 6. Pull input progress on main page
   if (pullProgressContainer) pullProgressContainer.classList.remove("hidden");
-  if (pullProgressBar) pullProgressBar.style.width = `${activeDownloadPct}%`;
+  if (pullProgressBar) pullProgressBar.style.width = `${uiState.activeDownloadPct}%`;
   applyProgressA11y(
     document.getElementById("pull-progress-track") || pullProgressBar?.parentElement,
     `Custom model download progress for ${tag}`
   );
-  if (pullPercentText) pullPercentText.textContent = `${activeDownloadPct}%`;
-  if (pullStatusText && activeDownloadStatus) pullStatusText.textContent = activeDownloadStatus;
+  if (pullPercentText) pullPercentText.textContent = `${uiState.activeDownloadPct}%`;
+  if (pullStatusText && uiState.activeDownloadStatus) pullStatusText.textContent = uiState.activeDownloadStatus;
 
   // 7. Inline chat first-run setup card progress
   syncInlineSetupDownloadUI(isPaused);
 
   // Announce only major milestones (paused, 25%, 50%, 75%) so rapid 1% ticks do not flood speech.
-  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function" && isModelDownloading) {
+  if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function" && uiState.isModelDownloading) {
     window.HugurA11y.announceProgressMilestone(`model-download:${tag}`, {
       label: `Downloading ${tag}`,
       status: isPaused ? "paused" : "progress",
@@ -900,27 +959,27 @@ export async function loadRecommendedModels() {
 }
 
 export function pauseActiveDownload() {
-  if (isModelDownloading) {
+  if (uiState.isModelDownloading) {
     if (activeDownloadAbortController) {
       activeDownloadAbortController.abort();
       activeDownloadAbortController = null;
     }
-    isModelDownloading = false;
-    isDownloadPaused = true;
+    uiState.isModelDownloading = false;
+    uiState.isDownloadPaused = true;
 
-    syncDownloadUI(activeDownloadPct, `Download paused at ${activeDownloadPct}%. Progress saved.`, activeDownloadBytes, true);
+    syncDownloadUI(uiState.activeDownloadPct, `Download paused at ${uiState.activeDownloadPct}%. Progress saved.`, uiState.activeDownloadBytes, true);
 
     const confirmLabel = document.getElementById("btn-confirm-install-label");
     if (confirmLabel) confirmLabel.textContent = "Confirm & Resume Download";
     const cancelBtn = document.getElementById("btn-cancel-install-modal");
     if (cancelBtn) cancelBtn.style.display = "";
 
-    showToast(`Model download paused for ${activeDownloadingModelTag || "model"} (${activeDownloadPct}%).`, "warning", "Download Paused");
+    showToast(`Model download paused for ${uiState.activeDownloadingModelTag || "model"} (${uiState.activeDownloadPct}%).`, "warning", "Download Paused");
 
-    if (latestRecommendedModels.length > 0) {
-      renderRecommendedModels(latestRecommendedModels);
+    if (uiState.latestRecommendedModels.length > 0) {
+      renderRecommendedModels(uiState.latestRecommendedModels);
     }
-  } else if (isDownloadPaused) {
+  } else if (uiState.isDownloadPaused) {
     resumeActiveDownload();
   }
 }
@@ -930,14 +989,14 @@ export function cancelActiveDownload() {
     activeDownloadAbortController.abort();
     activeDownloadAbortController = null;
   }
-  const cancelledModel = activeDownloadingModelTag || "model";
-  isModelDownloading = false;
-  isDownloadPaused = false;
-  activeDownloadingModelTag = null;
-  activeDownloadPct = 0;
-  activeDownloadBytes = "0 MB / 0 MB";
-  activeDownloadSpeed = "";
-  activeDownloadStatus = "";
+  const cancelledModel = uiState.activeDownloadingModelTag || "model";
+  uiState.isModelDownloading = false;
+  uiState.isDownloadPaused = false;
+  uiState.activeDownloadingModelTag = null;
+  uiState.activeDownloadPct = 0;
+  uiState.activeDownloadBytes = "0 MB / 0 MB";
+  uiState.activeDownloadSpeed = "";
+  uiState.activeDownloadStatus = "";
 
   hideDownloadWidgets();
   resetInlineSetupDownloadUI("");
@@ -964,19 +1023,19 @@ export function cancelActiveDownload() {
 
   showToast(`Cancelled download for ${cancelledModel}.`, "info", "Download Cancelled");
 
-  if (latestRecommendedModels.length > 0) {
-    renderRecommendedModels(latestRecommendedModels);
+  if (uiState.latestRecommendedModels.length > 0) {
+    renderRecommendedModels(uiState.latestRecommendedModels);
   }
 }
 
 export function resumeActiveDownload() {
-  isDownloadPaused = false;
-  if (!currentInstallTargetModel && activeDownloadingModelTag) {
-    currentInstallTargetModel = { tag: activeDownloadingModelTag, name: activeDownloadingModelTag };
+  uiState.isDownloadPaused = false;
+  if (!uiState.currentInstallTargetModel && uiState.activeDownloadingModelTag) {
+    uiState.currentInstallTargetModel = { tag: uiState.activeDownloadingModelTag, name: uiState.activeDownloadingModelTag };
   }
-  if (currentInstallTargetModel) {
-    showToast(`Resuming download for ${activeDownloadingModelTag || currentInstallTargetModel.name}...`, "info", "Download Resumed");
-    startModelDownload(currentInstallTargetModel, currentInstallTargetPath);
+  if (uiState.currentInstallTargetModel) {
+    showToast(`Resuming download for ${uiState.activeDownloadingModelTag || uiState.currentInstallTargetModel.name}...`, "info", "Download Resumed");
+    startModelDownload(uiState.currentInstallTargetModel, uiState.currentInstallTargetPath);
   }
 }
 
@@ -1047,7 +1106,7 @@ export function activateCustomModelOption(optEl) {
   }
   const val = optEl.getAttribute("data-value");
   if (!val) return;
-  if (typeof compareMode !== "undefined" && compareMode) {
+  if (typeof uiState.compareMode !== "undefined" && uiState.compareMode) {
     const virtualSet = new Set(["auto", "auto:fast", "auto:smart", "fusion"]);
     if (virtualSet.has(val.toLowerCase())) {
       showToast("Select 2 to 4 concrete local or cloud models for side-by-side comparison.", "info", "Compare Mode");
@@ -1291,7 +1350,7 @@ export function openCustomModelMenu(options = {}) {
     menu.classList.remove("hidden");
     menu.removeAttribute("hidden");
     menu.setAttribute("aria-hidden", "false");
-    try { menu.inert = false; } catch (_) {}
+    try { menu.inert = false; } catch { /* ignore */ }
     menu.removeAttribute("inert");
     trigger.classList.add("is-open");
     trigger.setAttribute("aria-expanded", "true");
@@ -1333,7 +1392,7 @@ export function closeCustomModelMenu(options = {}) {
   menu.classList.add("hidden");
   menu.setAttribute("hidden", "");
   menu.setAttribute("aria-hidden", "true");
-  try { menu.inert = true; } catch (_) {}
+  try { menu.inert = true; } catch { /* ignore */ }
   menu.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -1462,7 +1521,7 @@ export function getModelCategoryBadge(modelName) {
 }
 
 export function updateTriggerLabel(labelText) {
-  _activeTriggerLabel = labelText || "Auto (Balanced Routing)";
+  uiState._activeTriggerLabel = labelText || "Auto (Balanced Routing)";
   updateUnifiedHeaderTrigger();
   if (typeof updateModelTriggerStatusBadge === "function") {
     updateModelTriggerStatusBadge();
@@ -1486,19 +1545,22 @@ export function selectCustomModel(modelValue, options = {}) {
     clearActivePreset({ skipRepopulate: true });
   }
   headerModelSelect.value = modelValue;
-  activeModel = modelValue;
+  uiState.activeModel = modelValue;
   headerModelSelect.dispatchEvent(new Event("change"));
   closeCustomModelMenu({ restoreFocus: options.restoreFocus !== false });
-  populateModelSelectors(availableModels);
+  populateModelSelectors(uiState.availableModels);
 }
 
 export function populateModelSelectors(models) {
+  if (typeof uiState === "undefined") {
+    globalThis.uiState = globalThis;
+  }
   window.__modelsHydratedOnce = true;
   if (typeof populateFollowUpModelSelector === "function") {
     populateFollowUpModelSelector(models);
   }
   const isOffline = (toggleInternet && !toggleInternet.checked);
-  let currentVal = activeModel || (headerModelSelect ? headerModelSelect.value : "auto");
+  let currentVal = uiState.activeModel || (headerModelSelect ? headerModelSelect.value : "auto");
   if (isOffline) {
     const cloudProviders = window.__cloudProviders || [];
     const allCloudModels = [];
@@ -1507,7 +1569,7 @@ export function populateModelSelectors(models) {
     if (allCloudModels.includes(currentVal)) {
       const local = (models || []).find(m => m.name && !allCloudModels.includes(m.name));
       currentVal = local ? local.name : "auto";
-      activeModel = currentVal;
+      uiState.activeModel = currentVal;
     }
   }
 
@@ -1556,7 +1618,7 @@ export function populateModelSelectors(models) {
     const isAct = (vm.value === currentVal && !hasSelected);
     if (isAct) {
       opt.selected = true;
-      activeModel = vm.value;
+      uiState.activeModel = vm.value;
       hasSelected = true;
       activeDisplayLabel = vm.label;
     }
@@ -1602,7 +1664,7 @@ export function populateModelSelectors(models) {
         const isAct = (mName === currentVal && !hasSelected && !isOffline);
         if (isAct) {
           opt.selected = true;
-          activeModel = mName;
+          uiState.activeModel = mName;
           hasSelected = true;
           activeDisplayLabel = (isZeroKey && mName === prov.default_model)
             ? provTitle
@@ -1610,8 +1672,8 @@ export function populateModelSelectors(models) {
         }
         grpProv.appendChild(opt);
 
-        const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
-        const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+        const isCompareActive = typeof uiState.compareMode !== "undefined" && Boolean(uiState.compareMode);
+        const activeCompareModels = typeof uiState.compareModels !== "undefined" && Array.isArray(uiState.compareModels) ? uiState.compareModels : [];
         const optTitle = isOffline ? "Offline Mode: Cloud model disabled" : mName;
         const isCmpChecked = isCompareActive && activeCompareModels.includes(mName);
         const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
@@ -1679,14 +1741,14 @@ export function populateModelSelectors(models) {
       const isAct = (cm.model_name === currentVal && !hasSelected && !isOffline);
       if (isAct) {
         opt.selected = true;
-        activeModel = cm.model_name;
+        uiState.activeModel = cm.model_name;
         hasSelected = true;
         activeDisplayLabel = `${cm.model_name} (Custom)`;
       }
       grpCloud.appendChild(opt);
 
-      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
-      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+      const isCompareActive = typeof uiState.compareMode !== "undefined" && Boolean(uiState.compareMode);
+      const activeCompareModels = typeof uiState.compareModels !== "undefined" && Array.isArray(uiState.compareModels) ? uiState.compareModels : [];
       const customOptTitle = isOffline ? "Offline Mode: Custom endpoint disabled" : cm.model_name;
       const isCmpChecked = isCompareActive && activeCompareModels.includes(cm.model_name);
       const optRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
@@ -1740,7 +1802,7 @@ export function populateModelSelectors(models) {
       const opt = document.createElement("option");
       opt.value = m.name;
       const badge = getModelCategoryBadge(m.name);
-      const fitInfo = _latestFitMatrixByModel[m.name] || (typeof lookupModelFit === "function" ? lookupModelFit(m.name) : null);
+      const fitInfo = uiState._latestFitMatrixByModel[m.name] || (typeof lookupModelFit === "function" ? lookupModelFit(m.name) : null);
       const fitFmt = fitInfo ? formatFitModeInfo(fitInfo.fit_mode) : null;
       const ctxStr = fitInfo ? formatPopoverCtxTokens(fitInfo.recommended_ctx_size) : "";
       const kvStr = fitInfo ? `KV ${Number(fitInfo.kv_cache_gb ?? 0).toFixed(1)} GB` : "";
@@ -1750,7 +1812,7 @@ export function populateModelSelectors(models) {
       const isAct = (hasExactLocalMatch ? _sameTag(m.name, currentVal) : Boolean(m.is_active)) && !hasSelected;
       if (isAct) {
         opt.selected = true;
-        activeModel = m.name;
+        uiState.activeModel = m.name;
         hasSelected = true;
         activeDisplayLabel = m.name;
       }
@@ -1763,8 +1825,8 @@ export function populateModelSelectors(models) {
         ? `<span class="cmd-fit-badge ${fitFmt.cssClass}" title="${escapeHtml(fitInfo.advisory || fitFmt.label)}">${escapeHtml(fitFmt.label)}</span>`
         : `<span class="cmd-fit-badge">${escapeHtml(badge.label)}</span>`;
 
-      const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
-      const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+      const isCompareActive = typeof uiState.compareMode !== "undefined" && Boolean(uiState.compareMode);
+      const activeCompareModels = typeof uiState.compareModels !== "undefined" && Array.isArray(uiState.compareModels) ? uiState.compareModels : [];
       const isCmpChecked = isCompareActive && activeCompareModels.includes(m.name);
       const localRole = isCompareActive ? "menuitemcheckbox" : "menuitemradio";
       const localAriaChecked = isCompareActive ? (isCmpChecked ? "true" : "false") : (isAct ? "true" : "false");
@@ -1791,8 +1853,8 @@ export function populateModelSelectors(models) {
   }
 
   // 0. Custom Assistants Group (Top of #custom-model-menu)
-  const presetsList = (typeof assistantPresets !== "undefined" && Array.isArray(assistantPresets))
-    ? assistantPresets
+  const presetsList = (typeof uiState.assistantPresets !== "undefined" && Array.isArray(uiState.assistantPresets))
+    ? uiState.assistantPresets
     : [];
   const activePresetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
   let presetsHtml = `<div class="cmd-group" role="group" aria-label="Custom Assistants"><div class="cmd-group-header-row"><div class="cmd-group-title" aria-hidden="true">Custom Assistants</div><button type="button" class="cmd-new-preset-btn" id="cmd-new-preset-btn" role="menuitem" tabindex="-1">+ New Preset</button></div>`;
@@ -1821,8 +1883,8 @@ export function populateModelSelectors(models) {
   // Assemble left column of unified popover (Custom Assistants first, then Local Models, Routing Strategies & Cloud Providers)
   if (modelsColEl) {
     let fullMenuHtml = "";
-    const isCompareActive = typeof compareMode !== "undefined" && Boolean(compareMode);
-    const activeCompareModels = typeof compareModels !== "undefined" && Array.isArray(compareModels) ? compareModels : [];
+    const isCompareActive = typeof uiState.compareMode !== "undefined" && Boolean(uiState.compareMode);
+    const activeCompareModels = typeof uiState.compareModels !== "undefined" && Array.isArray(uiState.compareModels) ? uiState.compareModels : [];
     const maxCompareModels = typeof COMPARE_MAX_MODELS !== "undefined" ? COMPARE_MAX_MODELS : 4;
     if (isCompareActive) {
       fullMenuHtml += `
@@ -1844,8 +1906,8 @@ export function populateModelSelectors(models) {
       fullMenuHtml += `<div class="cmd-divider" role="separator"></div><div class="cmd-group" role="group" aria-label="Cloud AI Providers"><div class="cmd-group-title" aria-hidden="true">Cloud AI Providers (Hover / Click)</div>${cloudHtml}</div>`;
     }
     const footerProfileLabel = typeof formatHwProfileLabel === "function"
-      ? formatHwProfileLabel((typeof hwFitCache !== "undefined" && hwFitCache.profile) || _activeHwProfile)
-      : _activeHwProfile;
+      ? formatHwProfileLabel((typeof hwFitCache !== "undefined" && hwFitCache.profile) || uiState._activeHwProfile)
+      : uiState._activeHwProfile;
     const footerMemSummary = typeof formatLiveMemorySummary === "function"
       ? formatLiveMemorySummary()
       : "";
@@ -1886,14 +1948,14 @@ export function populateModelSelectors(models) {
     if (cmpClearBtn) {
       cmpClearBtn.addEventListener("click", (e) => {
         e.stopPropagation();
-        if (typeof compareModels !== "undefined") {
-          compareModels = [];
+        if (typeof uiState.compareModels !== "undefined") {
+          uiState.compareModels = [];
         }
-        try { localStorage.setItem("hugur_compare_models", "[]"); } catch (_) {}
+        try { localStorage.setItem("hugur_compare_models", "[]"); } catch { /* ignore */ }
         if (typeof syncCompareModeUi === "function") {
           syncCompareModeUi();
         }
-        populateModelSelectors(availableModels);
+        populateModelSelectors(uiState.availableModels);
       });
     }
     const cmpDoneBtn = modelsColEl.querySelector("#cmd-compare-done-btn");
@@ -2024,7 +2086,7 @@ export function populateModelSelectors(models) {
   // If nothing selected, choose first available model option
   if (!hasSelected && headerModelSelect.options.length > 0) {
     headerModelSelect.options[0].selected = true;
-    activeModel = headerModelSelect.options[0].value;
+    uiState.activeModel = headerModelSelect.options[0].value;
     activeDisplayLabel = headerModelSelect.options[0].textContent;
   }
 
@@ -2044,13 +2106,13 @@ export function populateModelSelectors(models) {
     validateActivePresetResources();
   }
   updateChatPlaceholderForActiveModel();
-  updateVirtualModelsBarActive(activeModel);
+  updateVirtualModelsBarActive(uiState.activeModel);
 }
 
 export function syncActiveModelAcrossViews(modelName) {
-  activeModel = modelName;
-  if (Array.isArray(availableModels)) {
-    availableModels.forEach((m) => {
+  uiState.activeModel = modelName;
+  if (Array.isArray(uiState.availableModels)) {
+    uiState.availableModels.forEach((m) => {
       if (m && typeof m === "object") {
         m.is_active = isSameModelTag(m.name, modelName);
       }
@@ -2059,11 +2121,11 @@ export function syncActiveModelAcrossViews(modelName) {
   if (headerModelSelect) {
     headerModelSelect.value = modelName;
   }
-  if (typeof renderInstalledModels === "function" && installedModelsList && Array.isArray(availableModels)) {
-    renderInstalledModels(availableModels);
+  if (typeof renderInstalledModels === "function" && installedModelsList && Array.isArray(uiState.availableModels)) {
+    renderInstalledModels(uiState.availableModels);
   }
   if (typeof populateModelSelectors === "function") {
-    populateModelSelectors(availableModels || []);
+    populateModelSelectors(uiState.availableModels || []);
   }
   document.querySelectorAll(".phub-model-pill").forEach((pill) => {
     const isMatch = pill.getAttribute("data-model") === modelName;
@@ -2082,12 +2144,12 @@ export async function switchModel(modelName) {
   const shouldPreload = isLocalModelName(modelName);
   try {
     if (shouldPreload) {
-      _pendingPreloadModel = modelName;
+      uiState._pendingPreloadModel = modelName;
       updateModelTriggerStatusBadge();
     } else {
-      _pendingPreloadModel = null;
+      uiState._pendingPreloadModel = null;
     }
-    const res = await fetch(`${API_BASE}/api/models/switch`, {
+    const res = await fetch(`${uiState.API_BASE}/api/models/switch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: modelName, preload: shouldPreload }),
@@ -2097,12 +2159,12 @@ export async function switchModel(modelName) {
     if (contentType.toLowerCase().includes("application/json")) {
       try {
         data = await res.json();
-      } catch (_parseErr) {
+      } catch {
         data = null;
       }
     }
     if (!res.ok || !data || !data.success) {
-      _pendingPreloadModel = null;
+      uiState._pendingPreloadModel = null;
       updateModelTriggerStatusBadge();
       const errMsg =
         (data && typeof data.error === "string" && data.error.trim()) ||
@@ -2115,7 +2177,7 @@ export async function switchModel(modelName) {
     if (typeof syncActiveModelAcrossViews === "function") {
       syncActiveModelAcrossViews(modelName);
     } else {
-      activeModel = modelName;
+      uiState.activeModel = modelName;
       if (headerModelSelect) headerModelSelect.value = modelName;
       document.querySelectorAll(".phub-model-pill").forEach((pill) => {
         const isMatch = pill.getAttribute("data-model") === modelName;
@@ -2130,12 +2192,12 @@ export async function switchModel(modelName) {
       applyRuntimeLifecyclePatch(data.lifecycle);
     }
     if (data.preloading) {
-      _pendingPreloadModel = data.loading_model || modelName;
+      uiState._pendingPreloadModel = data.loading_model || modelName;
       updateModelTriggerStatusBadge();
       triggerActiveMemoryPolling(true);
       showToast(`Loading ${modelName} into GPU memory...`, "info", "Preloading Model");
     } else {
-      _pendingPreloadModel = null;
+      uiState._pendingPreloadModel = null;
       updateModelTriggerStatusBadge();
       showToast(`Model switched to ${modelName}`, "success");
     }
@@ -2145,7 +2207,7 @@ export async function switchModel(modelName) {
     }
     return { ok: true, preloading: Boolean(data.preloading) };
   } catch (err) {
-    _pendingPreloadModel = null;
+    uiState._pendingPreloadModel = null;
     updateModelTriggerStatusBadge();
     const errMsg = _sanitizeHubErrorMessage(err, `Failed to switch model to ${modelName}.`);
     showToast(errMsg, "error", "Model Switch Failed");
@@ -2160,27 +2222,27 @@ export async function checkInstallPathStorage(pathVal) {
   infoEl.textContent = "Checking disk space, GPU/VRAM & RAM readiness...";
   infoEl.className = "storage-hint-ok";
   try {
-    const modelTag = (currentInstallTargetModel && (currentInstallTargetModel.tag || currentInstallTargetModel.name)) || "";
+    const modelTag = (uiState.currentInstallTargetModel && (uiState.currentInstallTargetModel.tag || uiState.currentInstallTargetModel.name)) || "";
     if (modelTag) {
       const pq = `?model=${encodeURIComponent(modelTag)}${pathVal ? `&path=${encodeURIComponent(pathVal)}` : ""}`;
-      const pRes = await fetch(`${API_BASE}/api/models/preflight_fit${pq}`);
+      const pRes = await fetch(`${uiState.API_BASE}/api/models/preflight_fit${pq}`);
       const fit = await pRes.json();
       if (fit && fit.success) {
         const diskLabel = `${fit.disk_free_gb} GB free (need ~${fit.required_disk_gb} GB)`;
         if (!fit.disk_ok) {
           infoEl.textContent = `Insufficient Disk: ${diskLabel} · ${fit.advisory || ""}`;
           infoEl.className = "storage-hint-warn";
-          if (confirmBtn && !isModelDownloading) confirmBtn.disabled = true;
+          if (confirmBtn && !uiState.isModelDownloading) confirmBtn.disabled = true;
           return;
         }
-        if (confirmBtn && !isModelDownloading) confirmBtn.disabled = false;
+        if (confirmBtn && !uiState.isModelDownloading) confirmBtn.disabled = false;
         infoEl.textContent = `Ready [${fit.fit_mode || "OK"}] · ${diskLabel} · ${fit.gpu_label || fit.gpu_backend || "CPU"}`;
         infoEl.className = fit.run_ready ? "storage-hint-ok" : "storage-hint-warn";
         return;
       }
     }
     const q = pathVal ? `?path=${encodeURIComponent(pathVal)}` : "";
-    const res = await fetch(`${API_BASE}/api/models/storage${q}`);
+    const res = await fetch(`${uiState.API_BASE}/api/models/storage${q}`);
     const data = await res.json();
     if (data.success && data.storage) {
       const free = data.storage.free_gb;
@@ -2195,13 +2257,13 @@ export async function checkInstallPathStorage(pathVal) {
     } else {
       infoEl.textContent = "Custom folder destination verified.";
     }
-  } catch (e) {
+  } catch {
     infoEl.textContent = "Storage destination verified.";
   }
 }
 
-export async function openModelInstallModal(modelInfo, autoStart = false) {
-  currentInstallTargetModel = modelInfo;
+export async function openModelInstallModal(modelInfo) {
+  uiState.currentInstallTargetModel = modelInfo;
 
   const modal = document.getElementById("model-install-modal");
   const titleEl = document.getElementById("install-modal-title");
@@ -2227,7 +2289,7 @@ export async function openModelInstallModal(modelInfo, autoStart = false) {
   if (descEl) descEl.textContent = modelInfo.desc || "High-performance open weights calibrated for coding, fast chat and deep reasoning.";
 
   // Populate install destination path cleanly from current storage or live API
-  const defaultPath = currentInstallTargetPath || (pathInput && pathInput.value ? pathInput.value : "") || "";
+  const defaultPath = uiState.currentInstallTargetPath || (pathInput && pathInput.value ? pathInput.value : "") || "";
   if (modelInfo.targetPath && pathInput) {
     pathInput.value = modelInfo.targetPath;
     checkInstallPathStorage(modelInfo.targetPath);
@@ -2237,10 +2299,10 @@ export async function openModelInstallModal(modelInfo, autoStart = false) {
   }
 
   // Non-blocking background fetch for live storage directory info
-  fetch(`${API_BASE}/api/models/storage`)
+  fetch(`${uiState.API_BASE}/api/models/storage`)
     .then((res) => res.json())
     .then((data) => {
-      if (data && data.success && data.path && pathInput && !modelInfo.targetPath && !currentInstallTargetPath) {
+      if (data && data.success && data.path && pathInput && !modelInfo.targetPath && !uiState.currentInstallTargetPath) {
         pathInput.value = data.path;
         checkInstallPathStorage(data.path);
       }
@@ -2248,19 +2310,19 @@ export async function openModelInstallModal(modelInfo, autoStart = false) {
     .catch(() => {});
 
   // Check if this model is actively downloading or paused
-  const normActive = (activeDownloadingModelTag || "").trim().toLowerCase();
+  const normActive = (uiState.activeDownloadingModelTag || "").trim().toLowerCase();
   const normTag = (mTag || "").trim().toLowerCase();
   const normName = (modelInfo.name || "").trim().toLowerCase();
-  const isThisActive = (isModelDownloading || isDownloadPaused) && normActive && (
+  const isThisActive = (uiState.isModelDownloading || uiState.isDownloadPaused) && normActive && (
     isSameModelTag(normActive, normTag) ||
     isSameModelTag(normActive, normName)
   );
 
-  if (isModelDownloading && !isThisActive) {
-    showToast(`Download already in progress: '${activeDownloadingModelTag}' (${Math.round(activeDownloadPct)}%).`, "warning", "Download in Progress");
-    const activeObj = latestRecommendedModels.find(r => isSameModelTag(r.tag, activeDownloadingModelTag) || isSameModelTag(r.name, activeDownloadingModelTag)) || {
-      tag: activeDownloadingModelTag,
-      name: activeDownloadingModelTag,
+  if (uiState.isModelDownloading && !isThisActive) {
+    showToast(`Download already in progress: '${uiState.activeDownloadingModelTag}' (${Math.round(uiState.activeDownloadPct)}%).`, "warning", "Download in Progress");
+    const activeObj = uiState.latestRecommendedModels.find(r => isSameModelTag(r.tag, uiState.activeDownloadingModelTag) || isSameModelTag(r.name, uiState.activeDownloadingModelTag)) || {
+      tag: uiState.activeDownloadingModelTag,
+      name: uiState.activeDownloadingModelTag,
       size: "Variable",
       desc: "Currently downloading model weights...",
     };
@@ -2269,8 +2331,8 @@ export async function openModelInstallModal(modelInfo, autoStart = false) {
 
   if (isThisActive && progressSec) {
     progressSec.classList.remove("hidden");
-    syncDownloadUI(activeDownloadPct, activeDownloadStatus, activeDownloadBytes, isDownloadPaused);
-    if (confirmLabel) confirmLabel.textContent = isDownloadPaused ? "Resume Download" : "Run in Background & Close";
+    syncDownloadUI(uiState.activeDownloadPct, uiState.activeDownloadStatus, uiState.activeDownloadBytes, uiState.isDownloadPaused);
+    if (confirmLabel) confirmLabel.textContent = uiState.isDownloadPaused ? "Resume Download" : "Run in Background & Close";
     if (cancelBtn) cancelBtn.style.display = "";
   } else {
     // Modal always opens in review/configure mode: user can freely check/browse path before confirming
@@ -2286,12 +2348,12 @@ export async function openModelInstallModal(modelInfo, autoStart = false) {
 }
 
 export function handleDownloadSuccess(modelName) {
-  isModelDownloading = false;
-  isDownloadPaused = false;
-  activeDownloadingModelTag = null;
+  uiState.isModelDownloading = false;
+  uiState.isDownloadPaused = false;
+  uiState.activeDownloadingModelTag = null;
   activeDownloadAbortController = null;
-  activeDownloadPct = 100;
-  activeDownloadSpeed = "";
+  uiState.activeDownloadPct = 100;
+  uiState.activeDownloadSpeed = "";
 
   if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function") {
     window.HugurA11y.announceProgressMilestone(`model-download:${modelName || "Model"}`, {
@@ -2302,7 +2364,7 @@ export function handleDownloadSuccess(modelName) {
     });
   }
 
-  syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false, "");
+  syncDownloadUI(100, `Successfully installed ${modelName}!`, uiState.activeDownloadBytes, false, "");
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -2319,7 +2381,7 @@ export function handleDownloadSuccess(modelName) {
   showToast(`Successfully downloaded and installed ${modelName}!`, "success", "Download Complete");
   const isEmbeddingInstall =
     /(?:embed|bge-|e5-|minilm)/i.test(modelName || "") ||
-    (currentInstallTargetModel && currentInstallTargetModel.model_type === "embedding");
+    (uiState.currentInstallTargetModel && uiState.currentInstallTargetModel.model_type === "embedding");
   Promise.resolve(loadInstalledModels())
     .then(() => {
       if (modelName && !isEmbeddingInstall) {
@@ -2339,7 +2401,7 @@ export function formatDownloadError(rawError) {
   if (typeof rawError !== "string") {
     try {
       rawError = JSON.stringify(rawError);
-    } catch (_) {
+    } catch {
       rawError = String(rawError);
     }
   }
@@ -2373,30 +2435,30 @@ export function formatDownloadError(rawError) {
       if (parsed.detail) return parsed.detail;
       if (parsed.title) return parsed.title;
       if (parsed.message) return parsed.message;
-    } catch (_) {}
+    } catch { /* ignore */ }
   }
   // Clean up prefix
   return rawError.replace(/^pull model manifest:\s*/i, "").replace(/^error:\s*/i, "").trim();
 }
 
 export function handleDownloadFailure(errorMsg) {
-  const failedTag = activeDownloadingModelTag || "Model";
-  isModelDownloading = false;
-  isDownloadPaused = false;
-  activeDownloadingModelTag = null;
+  const failedTag = uiState.activeDownloadingModelTag || "Model";
+  uiState.isModelDownloading = false;
+  uiState.isDownloadPaused = false;
+  uiState.activeDownloadingModelTag = null;
   activeDownloadAbortController = null;
 
   if (window.HugurA11y && typeof window.HugurA11y.announceProgressMilestone === "function") {
     window.HugurA11y.announceProgressMilestone(`model-download:${failedTag}`, {
       label: `Downloading ${failedTag}`,
       status: "failed",
-      pct: activeDownloadPct,
+      pct: uiState.activeDownloadPct,
       silent: true,
     });
   }
 
   const friendlyError = formatDownloadError(errorMsg);
-  activeDownloadSpeed = "";
+  uiState.activeDownloadSpeed = "";
 
   syncDownloadUI(0, `Download failed: ${friendlyError}`, "0 MB / 0 MB", false, "");
   hideDownloadWidgets();
@@ -2413,22 +2475,22 @@ export function handleDownloadFailure(errorMsg) {
   }
 
   showToast(`Model download failed: ${friendlyError}`, "error");
-  if (latestRecommendedModels.length > 0) {
-    renderRecommendedModels(latestRecommendedModels);
+  if (uiState.latestRecommendedModels.length > 0) {
+    renderRecommendedModels(uiState.latestRecommendedModels);
   }
 }
 
 export function startModelDownload(modelInfo, targetPath = "") {
-  currentInstallTargetModel = modelInfo;
-  currentInstallTargetPath = targetPath;
+  uiState.currentInstallTargetModel = modelInfo;
+  uiState.currentInstallTargetPath = targetPath;
   const modelName = modelInfo.tag || modelInfo.name;
-  isModelDownloading = true;
-  isDownloadPaused = false;
-  activeDownloadingModelTag = modelName;
+  uiState.isModelDownloading = true;
+  uiState.isDownloadPaused = false;
+  uiState.activeDownloadingModelTag = modelName;
   activeDownloadAbortController = new AbortController();
-  activeDownloadPct = 0;
-  activeDownloadBytes = "0 MB / 0 MB";
-  activeDownloadSpeed = "";
+  uiState.activeDownloadPct = 0;
+  uiState.activeDownloadBytes = "0 MB / 0 MB";
+  uiState.activeDownloadSpeed = "";
   let lastSpeedSampleTime = Date.now();
   let lastSpeedSampleBytes = 0;
 
@@ -2451,19 +2513,19 @@ export function startModelDownload(modelInfo, targetPath = "") {
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
 
   if (progressSec) progressSec.classList.remove("hidden");
-  if (targetEl) targetEl.textContent = targetPath ? `Target: ${targetPath.split(/[\/\\]/).filter(Boolean).pop() || targetPath}` : "Target: Default models folder";
+  if (targetEl) targetEl.textContent = targetPath ? `Target: ${targetPath.split(/[/\\]/).filter(Boolean).pop() || targetPath}` : "Target: Default models folder";
   if (confirmLabel) confirmLabel.textContent = "Run in Background & Close";
   if (cancelBtn) cancelBtn.style.display = "";
 
-  syncDownloadUI(activeDownloadPct || 0, `Connecting & initializing download for ${modelName}...`, activeDownloadBytes || "0 MB / 0 MB", false);
+  syncDownloadUI(uiState.activeDownloadPct || 0, `Connecting & initializing download for ${modelName}...`, uiState.activeDownloadBytes || "0 MB / 0 MB", false);
 
   if (btnPullModel) {
     btnPullModel.disabled = true;
     btnPullModel.innerHTML = `<span class="spinner-inline"></span> <span>Downloading ${escapeHtml(modelName)}...</span>`;
   }
 
-  if (latestRecommendedModels.length > 0) {
-    renderRecommendedModels(latestRecommendedModels);
+  if (uiState.latestRecommendedModels.length > 0) {
+    renderRecommendedModels(uiState.latestRecommendedModels);
   }
 
   const payload = { model: modelName };
@@ -2473,7 +2535,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
   if (modelInfo.filename) payload.filename = modelInfo.filename;
   if (modelInfo.size_bytes) payload.size_bytes = modelInfo.size_bytes;
 
-  fetch(`${API_BASE}/api/models/pull`, {
+  fetch(`${uiState.API_BASE}/api/models/pull`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -2484,7 +2546,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
       try {
         const errJson = await response.json();
         if (errJson.error) errDetail = errJson.error;
-      } catch (_) {}
+      } catch { /* ignore */ }
       throw new Error(errDetail);
     }
 
@@ -2512,9 +2574,9 @@ export function startModelDownload(modelInfo, targetPath = "") {
           }
 
           let statusMsg = d.status || "";
-          let bytesStr = activeDownloadBytes;
-          let speedStr = activeDownloadSpeed;
-          let pct = activeDownloadPct || 0;
+          let bytesStr = uiState.activeDownloadBytes;
+          let speedStr = uiState.activeDownloadSpeed;
+          let pct = uiState.activeDownloadPct || 0;
 
           const isRuntimePhase = d.phase === "runtime" || /runtime|cudart|extracting|\.zip|llama\.cpp|stable-diffusion\.cpp/i.test(statusMsg);
           if (typeof d.total === "number" && d.total > 0 && typeof d.completed === "number") {
@@ -2569,11 +2631,11 @@ export function startModelDownload(modelInfo, targetPath = "") {
             handleDownloadSuccess(modelName);
             return false;
           }
-        } catch (e) {}
+        } catch { /* ignore */ }
       },
     });
 
-    if (!terminalHandled && !activeDownloadAbortController?.signal?.aborted && !isDownloadPaused) {
+    if (!terminalHandled && !activeDownloadAbortController?.signal?.aborted && !uiState.isDownloadPaused) {
       if (hasCompletedSuccess) {
         handleDownloadSuccess(modelName);
       } else {
@@ -2581,7 +2643,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
       }
     }
   }).catch(err => {
-    if (err.name === "AbortError" || isDownloadPaused) {
+    if (err.name === "AbortError" || uiState.isDownloadPaused) {
       return;
     }
     handleDownloadFailure(err.message);
@@ -2607,19 +2669,19 @@ export function setupCloudKeys() {
   const ghBadge = document.getElementById("github-token-status");
   const refreshGhStatus = async () => {
     try {
-      const r = await fetch(`${API_BASE}/api/github/config`);
+      const r = await fetch(`${uiState.API_BASE}/api/github/config`);
       const d = await r.json();
       if (ghBadge && d && d.success) {
         ghBadge.textContent = d.configured ? `Configured (${d.source}: ${d.masked})` : "Using Git Credential Manager / None";
       }
-    } catch (_) {}
+    } catch { /* ignore */ }
   };
   refreshGhStatus();
   if (ghSaveBtn && ghInput) {
     ghSaveBtn.addEventListener("click", async () => {
       const tok = ghInput.value.trim();
       if (!tok) { showToast("Enter a GitHub token first.", "warn"); return; }
-      const r = await fetch(`${API_BASE}/api/github/token`, {
+      const r = await fetch(`${uiState.API_BASE}/api/github/token`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: tok }),
@@ -2636,7 +2698,7 @@ export function setupCloudKeys() {
   }
   if (ghClearBtn) {
     ghClearBtn.addEventListener("click", async () => {
-      await fetch(`${API_BASE}/api/github/token`, {
+      await fetch(`${uiState.API_BASE}/api/github/token`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: "" }),
@@ -2908,7 +2970,7 @@ export function setupCloudKeys() {
     setDiscoverNotice("");
 
     try {
-      const res = await fetch(`${API_BASE}/api/cloud/discover_models`, {
+      const res = await fetch(`${uiState.API_BASE}/api/cloud/discover_models`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -3007,7 +3069,7 @@ export function setupCloudKeys() {
     setCloudConnIndicator("testing", "Pinging endpoint...");
 
     try {
-      const res = await fetch(`${API_BASE}/api/cloud/test_connection`, {
+      const res = await fetch(`${uiState.API_BASE}/api/cloud/test_connection`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -3067,7 +3129,7 @@ export function setupCloudKeys() {
     }
 
     try {
-      const res = await fetch(`${API_BASE}/api/cloud/save_model`, {
+      const res = await fetch(`${uiState.API_BASE}/api/cloud/save_model`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -3117,8 +3179,6 @@ export const PROVIDER_KEY_LINKS = {
   together: { name: "Together AI Settings", url: "https://api.together.xyz/settings/api-keys" },
 };
 
-let pendingRemoveProviderId = null;
-let pendingRemoveProviderName = null;
 
 export function openApiKeyModal(pId, pData) {
   const modal = document.getElementById("api-key-modal");
@@ -3173,10 +3233,10 @@ export function openRemoveKeyModal(pId, pData) {
   const modal = document.getElementById("api-key-remove-modal");
   const descEl = document.getElementById("remove-key-modal-desc");
   if (!modal) return;
-  pendingRemoveProviderId = pId;
-  pendingRemoveProviderName = pData?.name || pId.toUpperCase();
+  uiState.pendingRemoveProviderId = pId;
+  uiState.pendingRemoveProviderName = pData?.name || pId.toUpperCase();
   if (descEl) {
-    descEl.textContent = `Are you sure you want to remove the most recently added API key from the ${pendingRemoveProviderName} pool?`;
+    descEl.textContent = `Are you sure you want to remove the most recently added API key from the ${uiState.pendingRemoveProviderName} pool?`;
   }
   modal.classList.remove("hidden");
   modal.style.display = "flex";
@@ -3188,8 +3248,8 @@ export function closeRemoveKeyModal() {
     modal.classList.add("hidden");
     modal.style.display = "none";
   }
-  pendingRemoveProviderId = null;
-  pendingRemoveProviderName = null;
+  uiState.pendingRemoveProviderId = null;
+  uiState.pendingRemoveProviderName = null;
 }
 
 export function initApiKeyModals() {
@@ -3230,7 +3290,7 @@ export function initApiKeyModals() {
     if (submitBtn) submitBtn.disabled = true;
 
     try {
-      const res = await fetch(`${API_BASE}/api/cloud/add_key`, {
+      const res = await fetch(`${uiState.API_BASE}/api/cloud/add_key`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider: provId, key: keyVal, api_key: keyVal }),
@@ -3263,12 +3323,12 @@ export function initApiKeyModals() {
   });
 
   btnConfirmRem?.addEventListener("click", async () => {
-    if (!pendingRemoveProviderId) return;
-    const pId = pendingRemoveProviderId;
-    const pName = pendingRemoveProviderName;
+    if (!uiState.pendingRemoveProviderId) return;
+    const pId = uiState.pendingRemoveProviderId;
+    const pName = uiState.pendingRemoveProviderName;
     btnConfirmRem.disabled = true;
     try {
-      const res = await fetch(`${API_BASE}/api/cloud/remove_key`, {
+      const res = await fetch(`${uiState.API_BASE}/api/cloud/remove_key`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider: pId, key_index: -1 }),
@@ -3378,7 +3438,7 @@ export function closeChatToolsMenu({ restoreFocus = false } = {}) {
   const wasOpen = !menu.classList.contains("hidden");
   menu.classList.add("hidden");
   menu.setAttribute("aria-hidden", "true");
-  try { menu.inert = true; } catch (_) {}
+  try { menu.inert = true; } catch { /* ignore */ }
   menu.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -3450,7 +3510,7 @@ export function setupChatToolsMenu() {
       const willOpen = menu.classList.contains("hidden");
       menu.classList.toggle("hidden", !willOpen);
       menu.setAttribute("aria-hidden", String(!willOpen));
-      try { menu.inert = !willOpen; } catch (_) {}
+      try { menu.inert = !willOpen; } catch { /* ignore */ }
       if (willOpen) {
         menu.removeAttribute("inert");
         positionHeaderFloatingPopover(trigger, menu);
@@ -3534,7 +3594,7 @@ export function closeChatOptionsPopover({ restoreFocus = false } = {}) {
   const wasOpen = !popover.classList.contains("hidden");
   popover.classList.add("hidden");
   popover.setAttribute("aria-hidden", "true");
-  try { popover.inert = true; } catch (_) {}
+  try { popover.inert = true; } catch { /* ignore */ }
   popover.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -3557,7 +3617,7 @@ export function syncChatOptionsUI() {
 
   const btnTempChat = document.getElementById("btn-toggle-temp-chat");
   const isTempActive =
-    (typeof isTemporarySession === "function" && isTemporarySession(activeSessionId)) ||
+    (typeof isTemporarySession === "function" && isTemporarySession(uiState.activeSessionId)) ||
     Boolean(btnTempChat && btnTempChat.getAttribute("aria-pressed") === "true");
   if (isTempActive) {
     activeModes.push({
@@ -3690,7 +3750,7 @@ export function setupChatOptionsPopover() {
 }
 
 export function updateVirtualModelsBarActive(modelName) {
-  const current = modelName || activeModel || "auto";
+  const current = modelName || uiState.activeModel || "auto";
 
   // Synchronize header dropdown to match active model if present
   if (headerModelSelect && headerModelSelect.value !== current) {
@@ -3700,24 +3760,3 @@ export function updateVirtualModelsBarActive(modelName) {
     }
   }
 }
-
-
-registerCompatGlobals({ formatCtxTokens, formatHwProfileLabel, formatComputeTierLabel, normalizeFitModelKey, lookupModelFit, formatLiveMemorySummary, renderHardwareReadinessSummary, refreshHardwareFitCache, setupHardwareReadinessControls, loadInstalledModels, unlinkExternalGgufFolder, renderInstalledModels, openDeleteModelModal, closeDeleteModelModal, isSameModelTag, matchesRecommendedCategory, renderRecommendedModels, syncDownloadUI, hideDownloadWidgets, loadRecommendedModels, pauseActiveDownload, cancelActiveDownload, resumeActiveDownload, getNavigableCustomModelItems, focusCustomModelItem, focusInitialCustomModelItem, setProviderSubmenuExpanded, activateCustomModelOption, setupCustomModelDropdown, positionProviderSubmenu, positionUnifiedPopover, openCustomModelMenu, closeCustomModelMenu, classifyModelTier, getModelCategoryBadge, updateTriggerLabel, selectCustomModel, populateModelSelectors, syncActiveModelAcrossViews, switchModel, checkInstallPathStorage, openModelInstallModal, handleDownloadSuccess, formatDownloadError, handleDownloadFailure, startModelDownload, pullModel, setupCloudKeys, openApiKeyModal, closeApiKeyModal, openRemoveKeyModal, closeRemoveKeyModal, initApiKeyModals, classifyModelStrategy, positionHeaderFloatingPopover, syncChatToolsBadge, closeChatToolsMenu, syncChatHeaderCompactMode, setupChatToolsMenu, closeChatOptionsPopover, syncChatOptionsUI, setupChatOptionsPopover, updateVirtualModelsBarActive, hwFitCache, MODEL_TIER_KEYWORDS, MODEL_TIER_BADGES, MODEL_TIER_STRATEGY, PROVIDER_KEY_LINKS, CHAT_OPTION_MODE_CHIPS }, "models/hardware_fit.js");
-defineGlobalState("pendingDeleteModel", () => pendingDeleteModel, (__v) => { pendingDeleteModel = __v; });
-defineGlobalState("pendingDeleteBtn", () => pendingDeleteBtn, (__v) => { pendingDeleteBtn = __v; });
-defineGlobalState("latestRecommendedModels", () => latestRecommendedModels, (__v) => { latestRecommendedModels = __v; });
-defineGlobalState("recommendedSearchQuery", () => recommendedSearchQuery, (__v) => { recommendedSearchQuery = __v; });
-defineGlobalState("recommendedCategoryFilter", () => recommendedCategoryFilter, (__v) => { recommendedCategoryFilter = __v; });
-defineGlobalState("currentInstallTargetModel", () => currentInstallTargetModel, (__v) => { currentInstallTargetModel = __v; });
-defineGlobalState("currentInstallTargetPath", () => currentInstallTargetPath, (__v) => { currentInstallTargetPath = __v; });
-defineGlobalState("isModelDownloading", () => isModelDownloading, (__v) => { isModelDownloading = __v; });
-defineGlobalState("isDownloadPaused", () => isDownloadPaused, (__v) => { isDownloadPaused = __v; });
-defineGlobalState("activeDownloadingModelTag", () => activeDownloadingModelTag, (__v) => { activeDownloadingModelTag = __v; });
-defineGlobalState("activeDownloadPct", () => activeDownloadPct, (__v) => { activeDownloadPct = __v; });
-defineGlobalState("activeDownloadBytes", () => activeDownloadBytes, (__v) => { activeDownloadBytes = __v; });
-defineGlobalState("activeDownloadSpeed", () => activeDownloadSpeed, (__v) => { activeDownloadSpeed = __v; });
-defineGlobalState("activeDownloadStatus", () => activeDownloadStatus, (__v) => { activeDownloadStatus = __v; });
-defineGlobalState("activeDownloadAbortController", () => activeDownloadAbortController, (__v) => { activeDownloadAbortController = __v; });
-defineGlobalState("customModelMenuController", () => customModelMenuController, (__v) => { customModelMenuController = __v; });
-defineGlobalState("pendingRemoveProviderId", () => pendingRemoveProviderId, (__v) => { pendingRemoveProviderId = __v; });
-defineGlobalState("pendingRemoveProviderName", () => pendingRemoveProviderName, (__v) => { pendingRemoveProviderName = __v; });

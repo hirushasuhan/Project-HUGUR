@@ -154,7 +154,7 @@
       const focusables = this._getFocusableElements();
       const target = focusables.length > 0 ? focusables[0] : this._panelEl;
       if (target && typeof target.focus === "function") {
-        try { target.focus(); } catch (_) {}
+        try { target.focus(); } catch { /* ignore */ }
       }
     },
 
@@ -174,7 +174,7 @@
         if (focusables.length === 0) {
           ev.preventDefault();
           if (this._panelEl && typeof this._panelEl.focus === "function") {
-            try { this._panelEl.focus(); } catch (_) {}
+            try { this._panelEl.focus(); } catch { /* ignore */ }
           }
           return;
         }
@@ -220,10 +220,10 @@
           confirm: !!confirm,
         }),
       });
-      let data = {};
+      let data;
       try {
         data = await resp.json();
-      } catch (_) {
+      } catch {
         data = { success: false, error: `HTTP ${resp.status}` };
       }
       return { status: resp.status, ok: resp.ok, data: data };
@@ -239,10 +239,10 @@
         return false;
       }
       const activeUri = this._activeUri || "ui://unknown";
-      let formattedArgs = "{}";
+      let formattedArgs;
       try {
         formattedArgs = JSON.stringify(toolArgs || {}, null, 2).slice(0, 4000);
-      } catch (_) {
+      } catch {
         formattedArgs = String(toolArgs || "");
       }
       return Boolean(
@@ -766,7 +766,7 @@
       const slug = raw.replace(/^ui:\/\/hugur\//i, "").replace(/^ui:\/\//i, "");
       if (!slug) return "Workstation Diagnostics";
       return slug
-        .split(/[\/_-]+/)
+        .split(/[/_-]+/)
         .filter(Boolean)
         .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
         .join(" ");
@@ -1831,9 +1831,9 @@
       this._openerEl = null;
       if (wasOpen && opts.restoreFocus !== false) {
         if (prev && prev.isConnected && typeof prev.focus === "function") {
-          try { prev.focus(); } catch (_) {}
+          try { prev.focus(); } catch { /* ignore */ }
         } else if (document.body && typeof document.body.focus === "function") {
-          try { document.body.focus(); } catch (_) {}
+          try { document.body.focus(); } catch { /* ignore */ }
         }
       }
     },

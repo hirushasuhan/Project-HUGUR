@@ -17,7 +17,7 @@
   function isDocumentHidden() {
     try {
       return Boolean(typeof document !== "undefined" && document && document.hidden === true);
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -27,7 +27,7 @@
   function getHiddenState() {
     try {
       return Boolean(isHiddenFn());
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -208,7 +208,7 @@
         if (onError) {
           try {
             onError(err);
-          } catch (_) {}
+          } catch { /* ignore */ }
         } else if (typeof console !== "undefined" && console.warn) {
           console.warn(`[Poller:${name}] tick error:`, err);
         }

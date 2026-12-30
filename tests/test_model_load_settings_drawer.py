@@ -1207,6 +1207,7 @@ const sandbox = {
   __getCounters: () => ({ menuClosedCount, pollingTriggered, fitCacheRefreshed }),
   __setFetchMock: (fn) => { fetchMock = fn; },
 };
+sandbox.uiState = sandbox;
 
 vm.createContext(sandbox);
 vm.runInContext(

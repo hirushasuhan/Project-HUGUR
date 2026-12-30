@@ -1,5 +1,26 @@
 // HUGUR Studio ES Module: models/model_hub.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { closePromptVariablesModal } from "../chat/compare.js";
+import { closeAttachmentPreviewModal } from "../chat/followups.js";
+import { closeChatImportModal } from "../chat/import_modal.js";
+import { hideChatInteractiveDock, openNativeFolderDialog } from "../chat/renderer.js";
+import { createSingleFlightPoller, showToast } from "../client/lifecycle.js";
+import {
+  closeApiKeyModal,
+  closeDeleteModelModal,
+  closeRemoveKeyModal,
+  loadInstalledModels,
+  openModelInstallModal,
+  switchModel,
+} from "./hardware_fit.js";
+import { closeMemoryOptimizerModal } from "./header_memory.js";
+import { openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
+import { closeMcpSecretModal } from "../office/virtual_office.js";
+import { dismissPreflightModal } from "../projects/workspace_providers.js";
+import { showPaiPrompt } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { uiState } from "../state/store.js";
+import { closeCommandPalette, closeShortcutsHelpModal, isElementVisibleOverlay } from "../ui/command_palette.js";
+
 
 // ============================================================================
 // Unified Multi-Registry Model Hub Controller
@@ -168,7 +189,7 @@ export function initModelHub() {
       btnReindex.disabled = true;
       btnReindex.textContent = "Indexing...";
       try {
-        const res = await fetch(`${API_BASE}/api/hub/reindex`, {
+        const res = await fetch(`${uiState.API_BASE}/api/hub/reindex`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ force: false }),
@@ -209,7 +230,7 @@ export async function promptAndAddWatchFolder() {
       const picked = await openNativeFolderDialog("Select GGUF Model Watch Folder", "");
       if (picked && picked.path) pickedPath = picked.path;
     }
-  } catch (e) {
+  } catch {
     // Fallback to prompt when running in browser preview
   }
   if (!pickedPath) {
@@ -228,7 +249,7 @@ export async function promptAndAddWatchFolder() {
 
 export async function addHubWatchFolder(folderPath, label = "") {
   try {
-    const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+    const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "add", path: folderPath, label }),
@@ -278,7 +299,7 @@ export async function _parseJsonResponseSafe(res) {
   try {
     const data = await res.json();
     return { isJson: true, data };
-  } catch (_err) {
+  } catch {
     return { isJson: false, data: null };
   }
 }
@@ -379,7 +400,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
   if (_hubState.searchAbortController) {
     try {
       _hubState.searchAbortController.abort();
-    } catch (_abortErr) {}
+    } catch { /* ignore */ }
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.searchAbortController = controller;
@@ -397,7 +418,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
 
   try {
     const fetchOpts = controller ? { signal: controller.signal } : undefined;
-    const res = await fetch(`${API_BASE}/api/hub/search?${qs.toString()}`, fetchOpts);
+    const res = await fetch(`${uiState.API_BASE}/api/hub/search?${qs.toString()}`, fetchOpts);
     if (reqSeq !== _hubState.searchRequestSeq) return null;
 
     if (!res.ok) {
@@ -435,7 +456,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
       if (_hubState.detailAbortController) {
         try {
           _hubState.detailAbortController.abort();
-        } catch (_abortErr) {}
+        } catch { /* ignore */ }
         _hubState.detailAbortController = null;
       }
       const insp = document.getElementById("hub-model-inspector");
@@ -502,7 +523,7 @@ export async function selectHubModel(modelSummary) {
   if (_hubState.detailAbortController) {
     try {
       _hubState.detailAbortController.abort();
-    } catch (_abortErr) {}
+    } catch { /* ignore */ }
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.detailAbortController = controller;
@@ -527,7 +548,7 @@ export async function selectHubModel(modelSummary) {
   try {
     const qs = new URLSearchParams({ id: modelSummary.id, registry: modelSummary.registry });
     const fetchOpts = controller ? { signal: controller.signal } : undefined;
-    const res = await fetch(`${API_BASE}/api/hub/model_detail?${qs.toString()}`, fetchOpts);
+    const res = await fetch(`${uiState.API_BASE}/api/hub/model_detail?${qs.toString()}`, fetchOpts);
     if (reqSeq !== _hubState.detailRequestSeq) return;
 
     const { isJson, data } = await _parseJsonResponseSafe(res);
@@ -598,7 +619,7 @@ export function renderHubInspector(detail) {
   const archLine = `${detail.arch || "llama"} · ${detail.num_layers || fit.total_layers || 32} layers · ${ctxK}`;
   const fitSummary = `${fit.fit_badge || "CPU OFFLOAD"} · ${fit.gpu_layers || 0}/${fit.total_layers || 32} GPU layers · ${fit.estimated_vram_gb || 0} GB VRAM`;
 
-  let quantHtml = "";
+  let quantHtml;
   if (quants.length > 0) {
     quantHtml = quants.map((q, idx) => {
       const checked = idx === _hubState.selectedQuantIdx;
@@ -760,7 +781,7 @@ export async function handleHubQueueAction(detail) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/api/hub/queue`, {
+    const res = await fetch(`${uiState.API_BASE}/api/hub/queue`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -821,7 +842,7 @@ function renderHubWatchFoldersError(message) {
 export async function loadHubWatchFolders() {
   const fallbackMsg = "The local HUGUR bridge could not load watch folders and indexed GGUF models. Retry once the bridge is available.";
   try {
-    const res = await fetch(`${API_BASE}/api/hub/watch_folders`);
+    const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`);
     if (!res.ok) {
       renderHubWatchFoldersError(fallbackMsg);
       return null;
@@ -872,7 +893,7 @@ export function renderHubWatchFolders() {
           unlinkBtn.addEventListener("click", async () => {
             unlinkBtn.disabled = true;
             try {
-              const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+              const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ action: "remove", path: wf.path }),
@@ -982,7 +1003,7 @@ export function renderHubIndexedModels() {
         const rt = e.target.value;
         runtimeSel.disabled = true;
         try {
-          const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
+          const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "set_runtime", model: m.name, runtime: rt }),
@@ -1044,7 +1065,7 @@ function renderHubQueueError(message) {
 export async function loadHubQueue() {
   const fallbackMsg = "The local HUGUR bridge could not load the download queue. Polling is paused until you retry.";
   try {
-    const res = await fetch(`${API_BASE}/api/hub/queue`);
+    const res = await fetch(`${uiState.API_BASE}/api/hub/queue`);
     if (!res.ok) {
       renderHubQueueError(fallbackMsg);
       return null;
@@ -1142,7 +1163,7 @@ export function renderHubQueue(jobs) {
           b.disabled = true;
         });
         try {
-          const res = await fetch(`${API_BASE}/api/hub/queue`, {
+          const res = await fetch(`${uiState.API_BASE}/api/hub/queue`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action, job_id: job.job_id }),
@@ -1205,11 +1226,11 @@ export const DisclosureOverlayController = (() => {
   function resolveEl(ref) {
     if (!ref) return null;
     if (typeof ref === "function") {
-      try { return ref(); } catch (_) { return null; }
+      try { return ref(); } catch { return null; }
     }
     if (typeof ref === "string") {
       if (typeof document === "undefined") return null;
-      if (ref.startsWith("#") && !/[\s.\[\]:>+~]/.test(ref.slice(1))) {
+      if (ref.startsWith("#") && !/[\s.[\]:>+~]/.test(ref.slice(1))) {
         return document.getElementById(ref.slice(1));
       }
       return document.querySelector(ref);
@@ -1273,21 +1294,21 @@ export const DisclosureOverlayController = (() => {
     return false;
   }
 
-  function applyPanelState(entry, open) {
+  function applyPanelState(entry, nextOpen) {
     const panel = resolveEl(entry.panel);
     if (!panel) return null;
     const hiddenClass = entry.hiddenClass || "hidden";
-    panel.classList.toggle(hiddenClass, !open);
+    panel.classList.toggle(hiddenClass, !nextOpen);
     if (entry.useHiddenAttr) {
-      if (open) {
+      if (nextOpen) {
         panel.removeAttribute("hidden");
       } else {
         panel.setAttribute("hidden", "");
       }
     }
-    panel.setAttribute("aria-hidden", open ? "false" : "true");
-    try { panel.inert = !open; } catch (_) {}
-    if (open) {
+    panel.setAttribute("aria-hidden", nextOpen ? "false" : "true");
+    try { panel.inert = !nextOpen; } catch { /* ignore */ }
+    if (nextOpen) {
       panel.removeAttribute("inert");
     } else {
       panel.setAttribute("inert", "");
@@ -1295,7 +1316,7 @@ export const DisclosureOverlayController = (() => {
 
     const triggers = resolveTriggers(entry);
     for (const trig of triggers) {
-      trig.setAttribute("aria-expanded", open ? "true" : "false");
+      trig.setAttribute("aria-expanded", nextOpen ? "true" : "false");
       if (panel.id && !trig.getAttribute("aria-controls")) {
         trig.setAttribute("aria-controls", panel.id);
       }
@@ -1319,7 +1340,7 @@ export const DisclosureOverlayController = (() => {
     if (!panel) return;
     let target = null;
     if (typeof entry.initialFocus === "function") {
-      try { target = entry.initialFocus(panel, opts); } catch (_) { target = null; }
+      try { target = entry.initialFocus(panel, opts); } catch { target = null; }
     } else if (typeof entry.initialFocus === "string") {
       target = panel.querySelector(entry.initialFocus) || resolveEl(entry.initialFocus);
     } else if (entry.initialFocus) {
@@ -1336,7 +1357,7 @@ export const DisclosureOverlayController = (() => {
       target = panel;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch (_) {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -1351,7 +1372,7 @@ export const DisclosureOverlayController = (() => {
         try {
           cand.focus();
           return cand;
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
     }
     return null;
@@ -1469,7 +1490,7 @@ export const DisclosureOverlayController = (() => {
     applyPanelState(entry, true);
     pushToStack(id);
     if (entry.onOpen) {
-      try { entry.onOpen(panel, opts); } catch (_) {}
+      try { entry.onOpen(panel, opts); } catch { /* ignore */ }
     }
     if (opts.focus !== false) {
       focusPanel(entry, panel, opts);
@@ -1484,7 +1505,7 @@ export const DisclosureOverlayController = (() => {
     const panel = applyPanelState(entry, false);
     removeFromStack(id);
     if (entry.onClose) {
-      try { entry.onClose(panel, opts); } catch (_) {}
+      try { entry.onClose(panel, opts); } catch { /* ignore */ }
     }
     const shouldRestore = opts.restoreFocus !== false;
     if (wasOpen && shouldRestore) {
@@ -1543,7 +1564,7 @@ export const DisclosureOverlayController = (() => {
       try {
         preferred.focus();
         return preferred;
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
 
     const container = resolveEl(opts.container);
@@ -1556,7 +1577,7 @@ export const DisclosureOverlayController = (() => {
           try {
             target.focus();
             return target;
-          } catch (_) {}
+          } catch { /* ignore */ }
         }
       }
     }
@@ -1568,7 +1589,7 @@ export const DisclosureOverlayController = (() => {
         try {
           el.focus();
           return el;
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
     }
     return null;
@@ -1593,12 +1614,10 @@ export const DisclosureOverlayController = (() => {
   return api;
 })();
 
-let _modalA11yInitialized = false;
-let _modalA11yController = null;
 
 export function setupModalAccessibilityController() {
-  if (_modalA11yInitialized) return _modalA11yController;
-  _modalA11yInitialized = true;
+  if (uiState._modalA11yInitialized) return uiState._modalA11yController;
+  uiState._modalA11yInitialized = true;
 
   const FOCUSABLE_SELECTOR = [
     "a[href]",
@@ -1657,13 +1676,13 @@ export function setupModalAccessibilityController() {
 
   function clearInert(el) {
     if (!el) return;
-    try { el.inert = false; } catch (_) {}
+    try { el.inert = false; } catch { /* ignore */ }
     el.removeAttribute("inert");
   }
 
   function applyInert(el) {
     if (!el) return;
-    try { el.inert = true; } catch (_) {}
+    try { el.inert = true; } catch { /* ignore */ }
     el.setAttribute("inert", "");
   }
 
@@ -1804,7 +1823,7 @@ export function setupModalAccessibilityController() {
       modal.setAttribute("tabindex", "-1");
     }
     const focusables = getFocusableElements(modal);
-    let target = null;
+    let target;
     if (isDestructiveModal(modal)) {
       target =
         focusables.find(
@@ -1818,7 +1837,7 @@ export function setupModalAccessibilityController() {
       target = focusables.length > 0 ? focusables[0] : modal;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch (_) {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -1836,7 +1855,7 @@ export function setupModalAccessibilityController() {
           try {
             previousFocus.focus();
             if (document.activeElement === previousFocus) return;
-          } catch (_) {}
+          } catch { /* ignore */ }
         }
         if (!top.contains(document.activeElement)) {
           focusIntoModal(top);
@@ -1848,10 +1867,10 @@ export function setupModalAccessibilityController() {
       try {
         previousFocus.focus();
         return;
-      } catch (_) {}
+      } catch { /* ignore */ }
     }
     if (document.body && typeof document.body.focus === "function") {
-      try { document.body.focus(); } catch (_) {}
+      try { document.body.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -1899,7 +1918,7 @@ export function setupModalAccessibilityController() {
     return onModalClosed(modal, options);
   }
 
-  _modalA11yController = {
+  uiState._modalA11yController = {
     closeModalSync,
     restoreFocus,
     hasOpenModal: () =>
@@ -2235,19 +2254,19 @@ export function setupModalAccessibilityController() {
     return { closed: wasOpen, previousFocus };
   }
 
-  _modalA11yController = {
+  uiState._modalA11yController = {
     hasOpenModal,
     getTopModal,
     closeModal,
     closeModalSync,
     restoreFocus,
   };
-  return _modalA11yController;
+  return uiState._modalA11yController;
 }
 
 export function shouldBlockGlobalShortcutForModal(e) {
-  const topModal = _modalA11yController
-    ? _modalA11yController.getTopModal()
+  const topModal = uiState._modalA11yController
+    ? uiState._modalA11yController.getTopModal()
     : Array.from(document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock'))
         .filter(isElementVisibleOverlay)
         .pop() || null;
@@ -2280,8 +2299,3 @@ export function shouldBlockGlobalShortcutForModal(e) {
 
   return true;
 }
-
-
-registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
-defineGlobalState("_modalA11yInitialized", () => _modalA11yInitialized, (__v) => { _modalA11yInitialized = __v; });
-defineGlobalState("_modalA11yController", () => _modalA11yController, (__v) => { _modalA11yController = __v; });

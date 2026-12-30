@@ -1,5 +1,10 @@
 // HUGUR Studio ES Module: diagnostics/health_logs.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { AriaTabController } from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { DisclosureOverlayController, shouldBlockGlobalShortcutForModal } from "../models/model_hub.js";
+import { HUGUR_REPORT_ISSUE_URL, navigateToSettingsDiagnostics } from "../settings/preflight_runtime.js";
+import { hugurOpenExternalUrl, uiState } from "../state/store.js";
+
 
 // ==========================================================================
 // Engine Health Popover, Developer Log Drawer (SSE) & Diagnostics Exporter
@@ -57,8 +62,8 @@ export async function refreshRuntimeDiagnosticsSummary() {
   const popSidecarsEl = document.getElementById("popover-sidecar-status");
 
   const [sidecarRes, traceRes] = await Promise.allSettled([
-    fetch(`${API_BASE}/api/system/sidecars`).then((r) => (r.ok ? r.json() : null)),
-    fetch(`${API_BASE}/api/traces/recent?summary=1`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${uiState.API_BASE}/api/system/sidecars`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${uiState.API_BASE}/api/traces/recent?summary=1`).then((r) => (r.ok ? r.json() : null)),
   ]);
 
   if (sidecarRes.status === "fulfilled" && sidecarRes.value) {
@@ -109,7 +114,7 @@ export async function exportDiagnosticsBundle() {
     btn.textContent = "Exporting...";
   }
   try {
-    const res = await fetch(`${API_BASE}/api/diagnostics/bundle`, { method: "GET" });
+    const res = await fetch(`${uiState.API_BASE}/api/diagnostics/bundle`, { method: "GET" });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -175,7 +180,7 @@ export async function copyTextToClipboardSafe(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -184,7 +189,7 @@ export async function copyDiagnosticsSummary() {
   const btn = document.getElementById("btn-copy-diagnostics-summary");
   if (btn) btn.disabled = true;
   try {
-    const res = await fetch(`${API_BASE}/api/diagnostics/bundle?format=json`, { method: "GET" });
+    const res = await fetch(`${uiState.API_BASE}/api/diagnostics/bundle?format=json`, { method: "GET" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
     const summary = buildDiagnosticsPlainTextSummary(payload);
@@ -323,7 +328,7 @@ export function stopDeveloperLogStream() {
   if (devLogStreamAbort) {
     try {
       devLogStreamAbort.abort();
-    } catch (_) {}
+    } catch { /* ignore */ }
     devLogStreamAbort = null;
   }
 }
@@ -334,7 +339,7 @@ export async function startDeveloperLogStream() {
 
   // 1. Load buffered logs immediately so drawer is populated on open
   try {
-    const initRes = await fetch(`${API_BASE}/api/logs?limit=300`);
+    const initRes = await fetch(`${uiState.API_BASE}/api/logs?limit=300`);
     if (initRes.ok) {
       const initData = await initRes.json();
       if (Array.isArray(initData.entries)) {
@@ -343,7 +348,7 @@ export async function startDeveloperLogStream() {
         renderDevLogDrawerBody(true);
       }
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
 
   if (!devLogDrawerOpen) return;
 
@@ -353,7 +358,7 @@ export async function startDeveloperLogStream() {
   _setDevLogLiveIndicator(devLogPaused ? "paused" : "live");
 
   try {
-    const streamUrl = `${API_BASE}/api/logs/stream?tail=0&after_id=${encodeURIComponent(String(devLogLastId))}`;
+    const streamUrl = `${uiState.API_BASE}/api/logs/stream?tail=0&after_id=${encodeURIComponent(String(devLogLastId))}`;
     const resp = await fetch(streamUrl, {
       method: "GET",
       headers: { Accept: "text/event-stream" },
@@ -370,7 +375,7 @@ export async function startDeveloperLogStream() {
         try {
           const entry = JSON.parse(rawJson);
           appendDevLogEntry(entry);
-        } catch (_) {}
+        } catch { /* ignore */ }
       },
     });
   } catch (err) {
@@ -408,7 +413,7 @@ export function openDeveloperLogDrawer(opts = {}) {
   } else {
     drawer.classList.remove("hidden");
     drawer.removeAttribute("inert");
-    try { drawer.inert = false; } catch (_) {}
+    try { drawer.inert = false; } catch { /* ignore */ }
     drawer.setAttribute("aria-hidden", "false");
     const focusTarget =
       document.getElementById("log-search-input") ||
@@ -437,7 +442,7 @@ export function closeDeveloperLogDrawer(options = {}) {
   if (drawer) {
     drawer.classList.add("hidden");
     drawer.setAttribute("inert", "");
-    try { drawer.inert = true; } catch (_) {}
+    try { drawer.inert = true; } catch { /* ignore */ }
     drawer.setAttribute("aria-hidden", "true");
   }
   const restoreTarget =
@@ -604,7 +609,7 @@ export function setupDeveloperLogsAndHealth() {
       try {
         await navigator.clipboard.writeText(text);
         showToast(`Copied ${visible.length} log line(s) to clipboard.`, "success");
-      } catch (_) {
+      } catch {
         showToast("Could not copy logs to clipboard.", "warning");
       }
     });
@@ -660,15 +665,3 @@ export function updateActiveVersionDisplay(version) {
     modalCurrVer.textContent = `v${cleanV}`;
   }
 }
-
-
-registerCompatGlobals({ openReportIssuePage, updateEngineHealthPopoverState, formatSidecarSummary, refreshRuntimeDiagnosticsSummary, exportDiagnosticsBundle, buildDiagnosticsPlainTextSummary, copyTextToClipboardSafe, copyDiagnosticsSummary, _entryMatchesDevLogFilters, _createDevLogRowElement, renderDevLogDrawerBody, appendDevLogEntry, _setDevLogLiveIndicator, stopDeveloperLogStream, startDeveloperLogStream, openDeveloperLogDrawer, closeDeveloperLogDrawer, toggleDeveloperLogDrawer, setupDeveloperLogsAndHealth, updateActiveVersionDisplay, DEV_LOG_MAX_BUFFER }, "diagnostics/health_logs.js");
-defineGlobalState("devLogBuffer", () => devLogBuffer, (__v) => { devLogBuffer = __v; });
-defineGlobalState("devLogActiveLevel", () => devLogActiveLevel, (__v) => { devLogActiveLevel = __v; });
-defineGlobalState("devLogSearchQuery", () => devLogSearchQuery, (__v) => { devLogSearchQuery = __v; });
-defineGlobalState("devLogPaused", () => devLogPaused, (__v) => { devLogPaused = __v; });
-defineGlobalState("devLogDrawerOpen", () => devLogDrawerOpen, (__v) => { devLogDrawerOpen = __v; });
-defineGlobalState("devLogLastId", () => devLogLastId, (__v) => { devLogLastId = __v; });
-defineGlobalState("devLogStreamAbort", () => devLogStreamAbort, (__v) => { devLogStreamAbort = __v; });
-defineGlobalState("devLogReconnectTimer", () => devLogReconnectTimer, (__v) => { devLogReconnectTimer = __v; });
-defineGlobalState("devLogPreviousFocus", () => devLogPreviousFocus, (__v) => { devLogPreviousFocus = __v; });

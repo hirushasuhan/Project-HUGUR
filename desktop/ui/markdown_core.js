@@ -72,7 +72,7 @@
             html: hljs.highlight(rawCode, { language: normalized, ignoreIllegals: true }).value,
             highlighted: true,
           };
-        } catch (_) {
+        } catch {
           // Fall back to escaped plain text if tokenizer throws
         }
       }
@@ -99,7 +99,7 @@
         return `<div class="hugur-math hugur-math-display a11y-scroll-region" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${rendered}</div>`;
       }
       return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${rendered}</span>`;
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -190,8 +190,8 @@
     const raw = String(text);
     if (!raw.includes("$") && !raw.includes("\\[") && !raw.includes("\\(")) return false;
     // Strip fenced code blocks before checking for math delimiters
-    let stripped = raw.replace(/```[a-zA-Z0-9_\-]*\r?\n[\s\S]*?```/g, "");
-    stripped = stripped.replace(/```[a-zA-Z0-9_\-]*\r?\n[\s\S]*$/, "");
+    let stripped = raw.replace(/```[a-zA-Z0-9_-]*\r?\n[\s\S]*?```/g, "");
+    stripped = stripped.replace(/```[a-zA-Z0-9_-]*\r?\n[\s\S]*$/, "");
     if (!stripped.includes("$") && !stripped.includes("\\[") && !stripped.includes("\\(")) return false;
 
     const blockDollar = /(^|\r?\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\r?\n|$)/g;
@@ -291,7 +291,7 @@
 
   function _renderColorProgressBar(pct, inverse = false, note = "") {
     const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-    let cls = "meter-good";
+    let cls;
     if (inverse) {
       cls = cleanPct >= 88 ? "meter-crit" : (cleanPct >= 68 ? "meter-warn" : "meter-good");
     } else {
@@ -531,13 +531,13 @@
     if (!text) return [];
     // Extract fenced code blocks before escaping/block parsing
     const codeBlocks = [];
-    let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+    let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = codeBlocks.length;
       codeBlocks.push(_buildCodeBlockHtml(lang, code, true));
       return `\n__CODE_BLOCK_${idx}__\n`;
     });
     // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
-    withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
+    withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
       const idx = codeBlocks.length;
       codeBlocks.push(_buildCodeBlockHtml(lang, code, false));
       return `\n__CODE_BLOCK_${idx}__\n`;
@@ -985,7 +985,7 @@
       if (worker) {
         try {
           worker.terminate();
-        } catch (_) {}
+        } catch { /* ignore */ }
         worker = null;
       }
       _fallbackSyncAll();
@@ -1005,7 +1005,7 @@
           text: req.text,
           isStreaming: !!req.isStreaming,
         });
-      } catch (_) {
+      } catch {
         st.inFlight = null;
         st.pending = req;
         _disableWorker();
@@ -1025,7 +1025,7 @@
             gen: req.gen,
             text: req.text,
           });
-        } catch (_) {
+        } catch {
           st.chunkInFlight = null;
           st.chunkQueue.unshift(req);
           _disableWorker();
@@ -1105,7 +1105,7 @@
         };
         worker = w;
         return true;
-      } catch (_) {
+      } catch {
         workerUnavailable = true;
         worker = null;
         return false;
@@ -1214,7 +1214,7 @@
         if (worker) {
           try {
             worker.terminate();
-          } catch (_) {}
+          } catch { /* ignore */ }
           worker = null;
         }
       },

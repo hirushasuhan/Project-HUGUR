@@ -1,5 +1,113 @@
 // HUGUR Studio ES Module: chat/renderer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { isSessionGenerating, saveChatSessions } from "./bulk_select.js";
+import { loadPromptTemplates } from "./compare.js";
+import {
+  _applyAsyncHistoryMarkdownHtml,
+  _observeHistoryBodyForHydration,
+  applyTurnMetaAttributes,
+  bindVersionSwitcher,
+  cloneOrSplitChatSession,
+  deleteTurnId,
+  ensureMessageId,
+  enterAssistantMessageEditMode,
+  forkFromTurnId,
+  loadSessionMessages,
+  normalizeAssistantVersions,
+  rebuildChatHistoryFromSession,
+  regenerateAssistantMessage,
+  renderAssistantSessionRecord,
+  renderDagVersionSwitcherHtml,
+  syncRecordTopLevelFromVersion,
+} from "./dag_branches.js";
+import { _getStreamingMarkdownClient, dispatchChatRequest, renderHybridContentIntoContainer, resetStreamingContainerState } from "./dispatcher.js";
+import { formatAudioSpeedLabel, getAudioSettings, saveAudioSettings, toggleReadAloudForMessage } from "./folders.js";
+import {
+  attachFollowupChipHandlers,
+  buildFollowupChipsHtml,
+  formatBytes,
+  formatTokenCount,
+  getAttachmentThumbnailUrl,
+  getAttachmentTokenEstimate,
+  getAttachmentTypeIconSvg,
+  getFollowUpPrefs,
+  getTruncationShortLabel,
+  hydrateAttachmentThumbnailsInContainer,
+  registerRenderedAttachmentForPreview,
+} from "./followups.js";
+import { continueAssistantMessageInPlace, stopCurrentChatGeneration } from "./generation.js";
+import {
+  extractStructuredJsonFromReply,
+  getActiveSessionObj,
+  normalizeContextOverflowPolicy,
+  persistActiveSessionInferenceParams,
+  setParamsInspectorOpen,
+  syncParamsInspectorFromSession,
+} from "./inference_params.js";
+import {
+  BridgeConnectionStore,
+  SVG_ICONS,
+  _scrollMessagesListToBottom,
+  btnBrowseProjFolder,
+  btnCloseProjectsWorkspacesDrawer,
+  btnEmptyBrowseFolder,
+  btnNewFile,
+  btnRefreshFiles,
+  btnRetryOpenFile,
+  btnSaveFile,
+  btnToggleFileTree,
+  btnToggleProjectsWorkspacesDrawer,
+  btnToggleProjectsWorkspacesLabel,
+  chatForm,
+  chatInput,
+  codeEditorTextarea,
+  createProjectForm,
+  editorSplitBody,
+  fetchBridgeJson,
+  fileTreeContainer,
+  formatPanelErrorMessage,
+  headerProjectSelect,
+  messagesList,
+  projNameInput,
+  projPathInput,
+  projectEditorState,
+  projectsListContainer,
+  projectsWorkspacesDrawer,
+  projectsWorkspacesDrawerBackdrop,
+  renderPanelErrorState,
+  savedProjectsCount,
+} from "../client/bridge.js";
+import { renderAccessibleIconButtonHtml, showToast } from "../client/lifecycle.js";
+import { syncChatOptionsUI } from "../models/hardware_fit.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { invalidateSkillsCache, openSkillDistillModal } from "../office/virtual_office.js";
+import {
+  TrustStateStore,
+  announceProjectEditorState,
+  confirmProjectEditorTransition,
+  deleteProject,
+  ensureActiveProjectFilesLoaded,
+  findMatchingWorkspaceFile,
+  loadProjectFiles,
+  normalizeWorkspaceRelPath,
+  openDeliverableProjectFile,
+  openProjectFile,
+  resetProjectEditorState,
+  saveCurrentProjectFile,
+  showPaiModal,
+  showPaiPrompt,
+  syncProjectEditorUI,
+  updateActiveProjectUI,
+} from "../security/trust_drawer.js";
+import {
+  copyToClipboard,
+  escapeHtml,
+  formatMarkdown,
+  regeneratePrompt,
+  renderRichVisualCard,
+} from "../settings/updater_controller.js";
+import { sanitizeImageDataUrl, sanitizeUrl, uiState } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+
 
 // -----------------------------------------------------------------------------
 // Message Rendering, Editing & Regeneration
@@ -73,7 +181,7 @@ export function bindUserMessageActions(msg, text, attachments = [], turnMeta = n
   if (btnSplit) {
     btnSplit.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
-      cloneOrSplitChatSession(activeSessionId, {
+      cloneOrSplitChatSession(uiState.activeSessionId, {
         upToTurnId: tid || null,
         messageEl: msg,
       });
@@ -156,7 +264,7 @@ export function appendUserMessage(text, attachments = [], turnMeta = null, optio
 }
 
 export function enterUserMessageEditMode(msg, attachments = []) {
-  if (isSessionGenerating(activeSessionId)) {
+  if (isSessionGenerating(uiState.activeSessionId)) {
     showToast("Please wait or stop current generation before editing", "info");
     return;
   }
@@ -229,7 +337,7 @@ export function enterUserMessageEditMode(msg, attachments = []) {
 }
 
 export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = []) {
-  if (isSessionGenerating(activeSessionId)) {
+  if (isSessionGenerating(uiState.activeSessionId)) {
     stopCurrentChatGeneration();
   }
 
@@ -239,10 +347,10 @@ export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = [])
 
   // Compute non-destructive ancestor history strictly prior to this user turn
   let ancestorHistory = [];
-  if (editedTurnId && Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0) {
-    const idx = activeDagState.activePath.findIndex((t) => t.turn_id === editedTurnId);
+  if (editedTurnId && Array.isArray(uiState.activeDagState.activePath) && uiState.activeDagState.activePath.length > 0) {
+    const idx = uiState.activeDagState.activePath.findIndex((t) => t.turn_id === editedTurnId);
     if (idx > 0) {
-      ancestorHistory = activeDagState.activePath
+      ancestorHistory = uiState.activeDagState.activePath
         .slice(0, idx)
         .map((t) => ({ role: t.role, content: t.content || "" }));
     }
@@ -291,7 +399,7 @@ export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = [])
     toRemove.remove();
   }
 
-  chatHistory = [...ancestorHistory];
+  uiState.chatHistory = [...ancestorHistory];
 
   // 3. Create new Assistant placeholder
   const isTeam = false;
@@ -307,11 +415,11 @@ export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = [])
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
-  lastSentPrompt = newPrompt;
+  uiState.lastSentPrompt = newPrompt;
   dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam, {
     parentTurnId,
     hasExplicitParent: true,
-    topicId: activeDagState.activeTopicId || "",
+    topicId: uiState.activeDagState.activeTopicId || "",
   });
 }
 
@@ -476,7 +584,7 @@ export function wireDevServerStopButtons(containerEl) {
       btn.disabled = true;
       btn.textContent = "Stopping...";
       try {
-        const res = await fetch(`${API_BASE}/api/desktop/stop_dev_server`, {
+        const res = await fetch(`${uiState.API_BASE}/api/desktop/stop_dev_server`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ server_id: sid }),
@@ -497,10 +605,10 @@ export function wireDevServerStopButtons(containerEl) {
     btn._wired = true;
     btn.addEventListener("click", async () => {
       const targetUrl = btn.getAttribute("data-url") || "";
-      const projDir = btn.getAttribute("data-cwd") || activeProjectPath || "";
+      const projDir = btn.getAttribute("data-cwd") || uiState.activeProjectPath || "";
       btn.disabled = true;
       try {
-        const res = await fetch(`${API_BASE}/api/desktop/open_preview`, {
+        const res = await fetch(`${uiState.API_BASE}/api/desktop/open_preview`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: targetUrl, project_dir: targetUrl ? "" : projDir, open_browser: true, inspect: true }),
@@ -528,7 +636,7 @@ export function wireDevServerStopButtons(containerEl) {
       btn.disabled = true;
       btn.textContent = "Checking...";
       try {
-        const res = await fetch(`${API_BASE}/api/desktop/dev_server_status?server_id=${encodeURIComponent(sid)}`);
+        const res = await fetch(`${uiState.API_BASE}/api/desktop/dev_server_status?server_id=${encodeURIComponent(sid)}`);
         const d = await res.json();
         const card = btn.closest(".hugur-visual-card");
         if (d.success && d.url && card) {
@@ -604,8 +712,8 @@ export function bindVersionSwitcherActions(body, botMsgId, sessionMsgRef) {
     if (next < 0 || next >= total) return;
     sessionMsgRef.activeVersionIndex = next;
     syncRecordTopLevelFromVersion(sessionMsgRef, sessionMsgRef.versions[next]);
-    saveChatSessions(activeSessionId);
-    const curSes = chatSessions.find(s => s.id === activeSessionId);
+    saveChatSessions(uiState.activeSessionId);
+    const curSes = uiState.chatSessions.find(s => s.id === uiState.activeSessionId);
     if (curSes) rebuildChatHistoryFromSession(curSes);
     renderAssistantSessionRecord(botMsgId, sessionMsgRef, { preserveScroll: true });
     const updatedMsgEl = typeof document !== "undefined" ? document.getElementById(botMsgId) : null;
@@ -710,7 +818,7 @@ export function setComposerContextPopoverOpen(open, opts) {
   }
   popover.classList.toggle("hidden", !shouldOpen);
   popover.setAttribute("aria-hidden", String(!shouldOpen));
-  try { popover.inert = !shouldOpen; } catch (_) {}
+  try { popover.inert = !shouldOpen; } catch { /* ignore */ }
   if (shouldOpen) {
     if (typeof popover.removeAttribute === "function") popover.removeAttribute("inert");
   } else {
@@ -847,7 +955,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
     return;
   }
 
-  const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
+  const sig = `${uiState.activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
   banner.dataset.overflowSig = sig;
   if (_dismissedOverflowBannerSig && _dismissedOverflowBannerSig === sig) {
     banner.classList.add("hidden");
@@ -1053,7 +1161,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   }
   body.classList.remove("loading-indicator");
 
-  let html = "";
+  let html;
   let wasAsyncWorkerMarkdown = false;
   const visualData = extra && extra.visual_data;
   const isStructuredOutput = Boolean(extra && (extra.structured_output || extra.response_format));
@@ -1080,7 +1188,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     const workerClient = typeof _getStreamingMarkdownClient === "function" ? _getStreamingMarkdownClient() : null;
     if (workerClient && typeof workerClient.requestChunkParse === "function") {
       const expectedGen = extra.historyRenderGen;
-      const expectedSessionId = (extra && extra.sessionId) || activeSessionId || "";
+      const expectedSessionId = (extra && extra.sessionId) || uiState.activeSessionId || "";
       let resolvedSync = false;
       let syncHtml = "";
       workerClient.requestChunkParse(`hist:${expectedSessionId || "default"}`, text, (parsedHtml) => {
@@ -1089,7 +1197,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
           syncHtml = typeof parsedHtml === "string" ? parsedHtml : "";
           return;
         }
-        if (expectedGen !== undefined && typeof _historyRenderGen === "number" && expectedGen !== _historyRenderGen) {
+        if (expectedGen !== undefined && typeof uiState._historyRenderGen === "number" && expectedGen !== uiState._historyRenderGen) {
           return;
         }
         if (messagesList && expectedSessionId && messagesList.getAttribute("data-session-id") !== String(expectedSessionId)) {
@@ -1380,7 +1488,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         <div class="grounding-badge-list">
           ${grounding.map(g => {
             const cleanTitle = _decodeCitTitle(g.title || g.url);
-            const host = (() => { try { return new URL(sanitizeUrl(g.url)).hostname.replace(/^www\./, ""); } catch (_) { return ""; } })();
+            const host = (() => { try { return new URL(sanitizeUrl(g.url)).hostname.replace(/^www\./, ""); } catch { return ""; } })();
             return `<a href="${escapeHtml(sanitizeUrl(g.url))}" target="_blank" rel="noopener noreferrer" class="grounding-pill" title="${escapeHtml(g.url || "")}">${escapeHtml(cleanTitle)}${host ? `<span class="grounding-host">${escapeHtml(host)}</span>` : ""}</a>`;
           }).join("")}
         </div>
@@ -1442,7 +1550,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     } else if (factcheck.report) {
       const cleanReport = factcheck.report
         .replace(/^─+/gm, "")
-        .replace(/(?:[\uD83D\uDEE1\uFE0F]\s*)?FACT-CHECK & WEB GROUNDING ENGINE \(Live Verification\):?/i, "")
+        .replace(/(?:(?:\u{1F6E1}\uFE0F?)\s*)?FACT-CHECK & WEB GROUNDING ENGINE \(Live Verification\):?/iu, "")
         .trim();
       detailsContent = `
         ${meterHtml}
@@ -1467,7 +1575,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     `;
   }
 
-  const promptForRetry = userPrompt || lastSentPrompt;
+  const promptForRetry = userPrompt || uiState.lastSentPrompt;
   const pending = extra && extra.pending_confirmation;
   if (pending && pending.action_id) {
     const isResolved = TrustStateStore.getResolved(pending.action_id);
@@ -1535,7 +1643,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     allAssistantMsgs[allAssistantMsgs.length - 1] === msg ||
     !msg.isConnected;
   const showContinueBtn = isLatestAssistant && !isContextLimitReached && Boolean(String(text || "").trim());
-  const sessionBusy = typeof isSessionGenerating === "function" && isSessionGenerating((extra && extra.sessionId) || activeSessionId);
+  const sessionBusy = typeof isSessionGenerating === "function" && isSessionGenerating((extra && extra.sessionId) || uiState.activeSessionId);
   const truncationNoticeHtml = isContextLimitReached
     ? `<span class="msg-truncation-notice" role="status">Stopped at context limit</span>`
     : (isTruncated
@@ -1646,7 +1754,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
               : {};
             cur[String(segIdx)] = nextState;
             extra.sessionMsgRef.openui_state = cur;
-            saveChatSessions((extra && extra.sessionId) || activeSessionId);
+            saveChatSessions((extra && extra.sessionId) || uiState.activeSessionId);
           }
         },
       });
@@ -1747,7 +1855,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
               confirm: true,
               allow_session: mode === "allow_session",
             };
-        const res = await fetch(`${API_BASE}/api/mcp/call_tool`, {
+        const res = await fetch(`${uiState.API_BASE}/api/mcp/call_tool`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
@@ -1818,7 +1926,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     btnEnablePc.addEventListener("click", async () => {
       btnEnablePc.disabled = true;
       try {
-        const res = await fetch(`${API_BASE}/api/desktop/control_toggle`, {
+        const res = await fetch(`${uiState.API_BASE}/api/desktop/control_toggle`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ enabled: true, confirm: true }),
@@ -1838,7 +1946,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         } else {
           btnEnablePc.disabled = false;
         }
-      } catch (_) {
+      } catch {
         btnEnablePc.disabled = false;
       }
     });
@@ -1891,7 +1999,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   if (btnSplit) {
     btnSplit.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
-      cloneOrSplitChatSession(activeSessionId, {
+      cloneOrSplitChatSession(uiState.activeSessionId, {
         upToTurnId: tid || null,
         messageEl: msg,
         sessionMsgRef: (extra && extra.sessionMsgRef) || null,
@@ -1919,8 +2027,8 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
       openSkillDistillModal({
         prompt: promptForRetry,
         response: text,
-        session_id: activeSessionId || "",
-        project_path: activeProjectPath || "",
+        session_id: uiState.activeSessionId || "",
+        project_path: uiState.activeProjectPath || "",
         sourceBtn: btnSaveSkill,
       });
     });
@@ -1935,8 +2043,8 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     readAloudSpeedSelect.addEventListener("change", () => {
       const nextSpeed = Number(readAloudSpeedSelect.value || 1);
       saveAudioSettings({ ttsSpeed: nextSpeed });
-      if (_activeReadAloud && _activeReadAloud.btnEl === btnReadAloud && _activeReadAloud.audio) {
-        _activeReadAloud.audio.playbackRate = nextSpeed;
+      if (uiState._activeReadAloud && uiState._activeReadAloud.btnEl === btnReadAloud && uiState._activeReadAloud.audio) {
+        uiState._activeReadAloud.audio.playbackRate = nextSpeed;
         const lbl = btnReadAloud?.querySelector(".read-aloud-label");
         if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
       }
@@ -1976,12 +2084,12 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""))) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(uiState.activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""))) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
 
-  const promptForRetry = userPrompt || lastSentPrompt;
+  const promptForRetry = userPrompt || uiState.lastSentPrompt;
   const showTeamSaveSkill = !!(promptForRetry && (data.workflow_worthy !== false));
   const versionSwitcherHtml = typeof renderDagVersionSwitcherHtml === "function" ? renderDagVersionSwitcherHtml(turnMeta) : "";
   body.innerHTML = `
@@ -2030,7 +2138,7 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   body.querySelectorAll(".team-file-pill").forEach((pillBtn) => {
     pillBtn.addEventListener("click", async (e) => {
       e.stopPropagation();
-      const projPath = pillBtn.getAttribute("data-project-path") || activeProjectPath;
+      const projPath = pillBtn.getAttribute("data-project-path") || uiState.activeProjectPath;
       const filePath = pillBtn.getAttribute("data-file-path");
       await openDeliverableProjectFile(projPath, filePath);
     });
@@ -2057,8 +2165,8 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
       openSkillDistillModal({
         prompt: promptForRetry,
         response: data.response || "",
-        session_id: activeSessionId || "",
-        project_path: activeProjectPath || "",
+        session_id: uiState.activeSessionId || "",
+        project_path: uiState.activeProjectPath || "",
         sourceBtn: btnSaveSkill,
       });
     });
@@ -2071,8 +2179,8 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
     teamSpeedSelect.addEventListener("change", () => {
       const nextSpeed = Number(teamSpeedSelect.value || 1);
       saveAudioSettings({ ttsSpeed: nextSpeed });
-      if (_activeReadAloud && _activeReadAloud.btnEl === btnTeamReadAloud && _activeReadAloud.audio) {
-        _activeReadAloud.audio.playbackRate = nextSpeed;
+      if (uiState._activeReadAloud && uiState._activeReadAloud.btnEl === btnTeamReadAloud && uiState._activeReadAloud.audio) {
+        uiState._activeReadAloud.audio.playbackRate = nextSpeed;
         const lbl = btnTeamReadAloud?.querySelector(".read-aloud-label");
         if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
       }
@@ -2101,7 +2209,7 @@ export async function saveGeneratedImageAs(dataUrl, filename, btnEl) {
     btnEl.textContent = "Choose Folder...";
   }
   try {
-    const res = await fetch(`${API_BASE}/api/image/save_as`, {
+    const res = await fetch(`${uiState.API_BASE}/api/image/save_as`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ data_url: dataUrl, filename: safeName }),
@@ -2255,7 +2363,7 @@ export function formatFriendlyChatError(rawErr) {
 export function dismissAssistantErrorCard(botMsgId, sessionMsgRef = null) {
   const msg = document.getElementById(botMsgId);
   const sessionMsgId = (sessionMsgRef && sessionMsgRef.id) || (msg && msg.dataset.sessionMsgId) || "";
-  const session = chatSessions.find(s => s.id === activeSessionId);
+  const session = uiState.chatSessions.find(s => s.id === uiState.activeSessionId);
 
   if (session && Array.isArray(session.messages)) {
     let idx = sessionMsgRef ? session.messages.indexOf(sessionMsgRef) : -1;
@@ -2311,7 +2419,7 @@ export function updateAssistantError(id, errText, promptForRetry = "", opts = {}
     window.HugurOpenUIHost.unmountContainer(body);
   }
   body.classList.remove("loading-indicator");
-  const p = promptForRetry || (opts?.sessionMsgRef?.userPrompt) || lastSentPrompt;
+  const p = promptForRetry || (opts?.sessionMsgRef?.userPrompt) || uiState.lastSentPrompt;
   const friendly = formatFriendlyChatError(errText);
   if (window.HugurA11y && typeof window.HugurA11y.announceAlert === "function") {
     window.HugurA11y.announceAlert(`Assistant error: ${friendly}`);
@@ -2352,7 +2460,7 @@ function updateProjectsWorkspaceToggleLabel(projects, activePath) {
   const count = list.length;
   const activeObj = activePath ? list.find((p) => pathsMatch(p.path, activePath)) : null;
   const activeLabel = activePath
-    ? (activeObj && activeObj.name) || activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace"
+    ? (activeObj && activeObj.name) || activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace"
     : "";
 
   if (btnToggleProjectsWorkspacesLabel) {
@@ -2367,7 +2475,7 @@ function updateProjectsWorkspaceToggleLabel(projects, activePath) {
   }
 }
 
-function setProjectsWorkspacesDrawerOpen(open, options = {}) {
+export function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   const shouldOpen = Boolean(open);
   const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
   const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
@@ -2396,7 +2504,7 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   } else {
     drawer.classList.toggle("collapsed", !shouldOpen);
     drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
-    try { drawer.inert = !shouldOpen; } catch (_) {}
+    try { drawer.inert = !shouldOpen; } catch { /* ignore */ }
     if (shouldOpen) {
       drawer.removeAttribute("inert");
     } else {
@@ -2426,7 +2534,7 @@ function setProjectFileTreeCollapsed(collapsed) {
   }
   if (pane) {
     pane.setAttribute("aria-hidden", isCollapsed ? "true" : "false");
-    try { pane.inert = isCollapsed; } catch (_) {}
+    try { pane.inert = isCollapsed; } catch { /* ignore */ }
     if (isCollapsed) {
       pane.setAttribute("inert", "");
     } else {
@@ -2502,7 +2610,7 @@ export function setupProjects() {
     if (!name || !folderPath) return;
 
     try {
-      const res = await fetch(`${API_BASE}/api/projects/save`, {
+      const res = await fetch(`${uiState.API_BASE}/api/projects/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, path: folderPath }),
@@ -2534,11 +2642,11 @@ export function setupProjects() {
       const picked = await openNativeFolderDialog("Select Project Workspace Folder", initPath, projPathInput);
       if (picked && picked.path) {
         const folderPath = picked.path;
-        const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+        const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
         projPathInput.value = folderPath;
         projNameInput.value = folderName;
         // Automatically save and activate the picked project folder immediately
-        await fetch(`${API_BASE}/api/projects/save`, {
+        await fetch(`${uiState.API_BASE}/api/projects/save`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name: folderName, path: folderPath }),
@@ -2563,8 +2671,8 @@ export function setupProjects() {
   });
 
   btnRefreshFiles.addEventListener("click", () => {
-    if (activeProjectPath) {
-      loadProjectFiles(activeProjectPath);
+    if (uiState.activeProjectPath) {
+      loadProjectFiles(uiState.activeProjectPath);
       showToast("Refreshed project file tree", "info");
     }
   });
@@ -2597,14 +2705,14 @@ export function setupProjects() {
   }
 
   btnNewFile.addEventListener("click", async () => {
-    if (!activeProjectPath) {
+    if (!uiState.activeProjectPath) {
       showToast("Please activate a project first", "warning");
       return;
     }
     const canProceed = await confirmProjectEditorTransition("creating a new file");
     if (!canProceed) return;
 
-    await ensureActiveProjectFilesLoaded(activeProjectPath);
+    await ensureActiveProjectFilesLoaded(uiState.activeProjectPath);
 
     let defaultName = "";
     while (true) {
@@ -2627,7 +2735,7 @@ export function setupProjects() {
         const collisionChoice = await showPaiModal({
           title: "File Already Exists",
           badge: "Workspace",
-          message: `"${existingMatch}" already exists in ${activeProjectName || "this workspace"}. Opening a blank buffer would overwrite it on save.`,
+          message: `"${existingMatch}" already exists in ${uiState.activeProjectName || "this workspace"}. Opening a blank buffer would overwrite it on save.`,
           cancelText: "Cancel",
           cancelResult: "cancel",
           secondaryText: "Choose Different Name",
@@ -2637,7 +2745,7 @@ export function setupProjects() {
           confirmResult: "open",
         });
         if (collisionChoice === "open") {
-          await openProjectFile(activeProjectPath, existingMatch, null, { skipUnsavedGuard: true });
+          await openProjectFile(uiState.activeProjectPath, existingMatch, null, { skipUnsavedGuard: true });
           return;
         }
         if (collisionChoice === "rename") {
@@ -2647,8 +2755,8 @@ export function setupProjects() {
         return;
       }
 
-      projectEditorLoadSeq += 1;
-      projectEditorState.projectPath = activeProjectPath;
+      uiState.projectEditorLoadSeq += 1;
+      projectEditorState.projectPath = uiState.activeProjectPath;
       projectEditorState.filePath = normalizedName;
       projectEditorState.savedContent = "";
       projectEditorState.isDirty = false;
@@ -2675,7 +2783,7 @@ export function setupProjects() {
 
 export async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Folder", initialPath = "", manualInputEl = null) {
   try {
-    const res = await fetch(`${API_BASE}/api/utils/select_folder`, {
+    const res = await fetch(`${uiState.API_BASE}/api/utils/select_folder`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: dialogTitle, initial_path: initialPath }),
@@ -2714,7 +2822,7 @@ export async function openNativeFolderDialog(dialogTitle = "Select Project Works
 
 export async function openNativeFileDialog(dialogTitle = "Select Local GGUF Model", initialPath = "") {
   try {
-    const res = await fetch(`${API_BASE}/api/utils/select_file`, {
+    const res = await fetch(`${uiState.API_BASE}/api/utils/select_file`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: dialogTitle, initial_path: initialPath }),
@@ -2747,11 +2855,11 @@ export function pathsMatch(p1, p2) {
 export async function browseAndActivateProjectFolder() {
   try {
     const manualInput = projPathInput || document.getElementById("proj-path-input");
-    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "", manualInput);
+    const picked = await openNativeFolderDialog("Select Project Workspace Folder", uiState.activeProjectPath || "", manualInput);
     if (picked && picked.path) {
       const folderPath = picked.path;
-      const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
-      const saveRes = await fetch(`${API_BASE}/api/projects/save`, {
+      const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
+      const saveRes = await fetch(`${uiState.API_BASE}/api/projects/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: folderName, path: folderPath }),
@@ -2771,22 +2879,22 @@ export async function loadProjects() {
   const res = await fetchBridgeJson("/api/projects");
   if (res.ok && res.data && (res.data.success || Array.isArray(res.data.projects))) {
     const data = res.data;
-    projectsData = data;
-    activeProjectPath = data.active_project || "";
-    const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
-    activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+    uiState.projectsData = data;
+    uiState.activeProjectPath = data.active_project || "";
+    const activeObj = (data.projects || []).find(p => pathsMatch(p.path, uiState.activeProjectPath));
+    uiState.activeProjectName = activeObj ? activeObj.name : (uiState.activeProjectPath ? uiState.activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
-    if (projectEditorState.projectPath && !pathsMatch(projectEditorState.projectPath, activeProjectPath)) {
+    if (projectEditorState.projectPath && !pathsMatch(projectEditorState.projectPath, uiState.activeProjectPath)) {
       resetProjectEditorState();
     }
 
     BridgeConnectionStore.clearFailedPanel("projects");
-    renderProjectsList(data.projects || [], activeProjectPath);
-    populateHeaderProjectDropdown(data.projects || [], activeProjectPath);
+    renderProjectsList(data.projects || [], uiState.activeProjectPath);
+    populateHeaderProjectDropdown(data.projects || [], uiState.activeProjectPath);
     updateActiveProjectUI();
 
-    if (activeProjectPath) {
-      loadProjectFiles(activeProjectPath);
+    if (uiState.activeProjectPath) {
+      loadProjectFiles(uiState.activeProjectPath);
     }
     if (typeof loadPromptTemplates === "function") {
       loadPromptTemplates();
@@ -2826,7 +2934,7 @@ export function populateHeaderProjectDropdown(projects, activePath) {
   if (activePath && matchedIndex < 0) {
     const opt = document.createElement("option");
     opt.value = activePath;
-    const folderName = activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+    const folderName = activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
     opt.textContent = folderName;
     opt.title = `${folderName} (${activePath})`;
     opt.selected = true;
@@ -2842,7 +2950,7 @@ export function populateHeaderProjectDropdown(projects, activePath) {
   if (activePath && matchedIndex > 0) {
     headerProjectSelect.selectedIndex = matchedIndex;
     const activeObj = projList.find(p => pathsMatch(p.path, activePath));
-    const displayName = activeObj ? activeObj.name : activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+    const displayName = activeObj ? activeObj.name : activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
     headerProjectSelect.title = `Active Project: ${displayName} (${activePath})`;
   } else {
     headerProjectSelect.selectedIndex = 0;
@@ -2901,11 +3009,11 @@ export function renderProjectsList(projects, activePath) {
 
 export async function activateProject(folderPath, options = {}) {
   const nextPath = folderPath || "";
-  const isSwitchingWorkspace = !pathsMatch(nextPath, activeProjectPath || "");
+  const isSwitchingWorkspace = !pathsMatch(nextPath, uiState.activeProjectPath || "");
   if (isSwitchingWorkspace && !options.skipUnsavedGuard) {
-    const targetObj = (projectsData.projects || []).find(p => pathsMatch(p.path, nextPath));
+    const targetObj = (uiState.projectsData.projects || []).find(p => pathsMatch(p.path, nextPath));
     const targetLabel = nextPath
-      ? (targetObj ? targetObj.name : (nextPath.split(/[\/\\]/).filter(Boolean).pop() || nextPath))
+      ? (targetObj ? targetObj.name : (nextPath.split(/[/\\]/).filter(Boolean).pop() || nextPath))
       : "Global mode";
     const actionDesc = nextPath ? `switching to ${targetLabel}` : "switching to Global mode";
     const canProceed = await confirmProjectEditorTransition(actionDesc);
@@ -2913,7 +3021,7 @@ export async function activateProject(folderPath, options = {}) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/api/projects/set_active`, {
+    const res = await fetch(`${uiState.API_BASE}/api/projects/set_active`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path: folderPath }),
@@ -2921,37 +3029,37 @@ export async function activateProject(folderPath, options = {}) {
     const data = await res.json();
     if (data && (data.success || data.active_project !== undefined)) {
       const resolvedPath = data.active_project !== undefined ? data.active_project : folderPath;
-      const didChangeProject = !pathsMatch(resolvedPath || "", activeProjectPath || "");
-      activeProjectPath = resolvedPath;
+      const didChangeProject = !pathsMatch(resolvedPath || "", uiState.activeProjectPath || "");
+      uiState.activeProjectPath = resolvedPath;
 
       // Refresh projects list to keep all components completely synchronized
       try {
-        const listRes = await fetch(`${API_BASE}/api/projects`);
+        const listRes = await fetch(`${uiState.API_BASE}/api/projects`);
         const listData = await listRes.json();
         if (listData && (listData.success || Array.isArray(listData.projects))) {
-          projectsData = listData;
+          uiState.projectsData = listData;
         }
-      } catch (_) {}
+      } catch { /* ignore */ }
 
-      const projObj = (projectsData.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
-      activeProjectName = projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+      const projObj = (uiState.projectsData.projects || []).find(p => pathsMatch(p.path, uiState.activeProjectPath));
+      uiState.activeProjectName = projObj ? projObj.name : (uiState.activeProjectPath ? uiState.activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
-      if (didChangeProject || !activeProjectPath) {
-        activeProjectFiles = [];
-        activeProjectFilesPath = "";
+      if (didChangeProject || !uiState.activeProjectPath) {
+        uiState.activeProjectFiles = [];
+        uiState.activeProjectFilesPath = "";
         resetProjectEditorState();
       }
 
       updateActiveProjectUI();
-      renderProjectsList(projectsData.projects || [], activeProjectPath);
-      populateHeaderProjectDropdown(projectsData.projects || [], activeProjectPath);
+      renderProjectsList(uiState.projectsData.projects || [], uiState.activeProjectPath);
+      populateHeaderProjectDropdown(uiState.projectsData.projects || [], uiState.activeProjectPath);
 
-      if (activeProjectPath) {
-        showToast(`Workspace set to: ${activeProjectName}`, "success", "Active Project");
-        loadProjectFiles(activeProjectPath);
+      if (uiState.activeProjectPath) {
+        showToast(`Workspace set to: ${uiState.activeProjectName}`, "success", "Active Project");
+        loadProjectFiles(uiState.activeProjectPath);
       }
       invalidateSkillsCache();
-      if (!activeProjectPath) {
+      if (!uiState.activeProjectPath) {
         showToast("Switched to Global mode (no active project)", "info");
         fileTreeContainer.innerHTML = `
           <div class="file-tree-empty">
@@ -2972,11 +3080,3 @@ export async function activateProject(folderPath, options = {}) {
     return false;
   }
 }
-
-
-registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, bindVersionSwitcherActions, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, formatFriendlyChatError, dismissAssistantErrorCard, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, normalizePath, pathsMatch, browseAndActivateProjectFolder, loadProjects, populateHeaderProjectDropdown, renderProjectsList, activateProject, updateProjectsWorkspaceToggleLabel, setProjectsWorkspacesDrawerOpen, setProjectFileTreeCollapsed }, "chat/renderer.js");
-defineGlobalState("_interactiveDockSubmitFn", () => _interactiveDockSubmitFn, (__v) => { _interactiveDockSubmitFn = __v; });
-defineGlobalState("composerContextBarEventsBound", () => composerContextBarEventsBound, (__v) => { composerContextBarEventsBound = __v; });
-defineGlobalState("_composerOverflowBannerEventsBound", () => _composerOverflowBannerEventsBound, (__v) => { _composerOverflowBannerEventsBound = __v; });
-defineGlobalState("_dismissedOverflowBannerSig", () => _dismissedOverflowBannerSig, (__v) => { _dismissedOverflowBannerSig = __v; });
-defineGlobalState("_activeOverflowBannerNextPolicy", () => _activeOverflowBannerNextPolicy, (__v) => { _activeOverflowBannerNextPolicy = __v; });

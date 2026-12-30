@@ -1,5 +1,46 @@
 // HUGUR Studio ES Module: chat/followups.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { isSessionGenerating, saveChatSessions } from "./bulk_select.js";
+import { invokePromptTemplate } from "./compare.js";
+import { getActiveAssistantVersion, isErrorAssistantRecord, isTemporarySession, loadSessionMessages } from "./dag_branches.js";
+import { setSendButtonState } from "./generation.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  _scrollMessagesListToBottom,
+  chatAttachmentsTray,
+  chatForm,
+  chatInput,
+  contextMentionsPopup,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  mentionAgentsList,
+  mentionAgentsPopup,
+  mentionDivisionPills,
+  mentionPopupTitle,
+  messagesList,
+  renderPanelErrorState,
+  slashCommandsList,
+  slashCommandsPopup,
+} from "../client/bridge.js";
+import {
+  SLASH_COMMANDS,
+  attachmentThumbCache,
+  getActiveContextWindowTokens,
+  hasVisionModelInstalled,
+  isInternetOnline,
+  openOnlineConsentModal,
+  renderAccessibleIconButtonHtml,
+  resizeChatInput,
+  setChatDraft,
+  showToast,
+} from "../client/lifecycle.js";
+import { syncChatOptionsUI, syncChatToolsBadge } from "../models/hardware_fit.js";
+import { renderAgencyDirectory, renderAgencyDivisionOptions } from "../office/virtual_office.js";
+import { fetchRagCollections, renderRagCollectionsList } from "../rag/documents_drawer.js";
+import { renderHireCatalogDivisionOptions, renderHireCatalogResults, showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { uiState } from "../state/store.js";
+
 
 // -----------------------------------------------------------------------------
 // Async Follow-Up Suggestions & Composer Tab Ghost Text
@@ -14,7 +55,7 @@ export const FOLLOWUP_PREF_KEYS = {
 
 let activeFollowupAbortController = null;
 let activeFollowupRequestSeq = 0;
-let activeFollowupGhostText = "";
+
 
 export function getFollowUpPrefs() {
   let autoGenerate = true;
@@ -27,7 +68,7 @@ export function getFollowUpPrefs() {
     keepInChat = localStorage.getItem(FOLLOWUP_PREF_KEYS.keepInChat) === "1";
     insertOnClick = localStorage.getItem(FOLLOWUP_PREF_KEYS.insertOnClick) === "1";
     model = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
-  } catch (_) {}
+  } catch { /* ignore */ }
   const chkAuto = document.getElementById("chk-auto-followups");
   const chkKeep = document.getElementById("chk-keep-followups");
   const chkInsert = document.getElementById("chk-insert-followup");
@@ -44,12 +85,11 @@ export function abortPendingFollowupRequest() {
   if (activeFollowupAbortController) {
     try {
       activeFollowupAbortController.abort();
-    } catch (_) {}
+    } catch { /* ignore */ }
     activeFollowupAbortController = null;
   }
 }
 
-let isChatInputComposing = false;
 
 export function syncComposerFollowupGhost() {
   const ghostEl = document.getElementById("chat-followup-ghost");
@@ -63,12 +103,12 @@ export function syncComposerFollowupGhost() {
   const mentionOpen = Boolean(mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden"));
   const contextOpen = Boolean(contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden"));
   const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
-  const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+  const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(uiState.activeSessionId);
   const canShow = Boolean(
     prefs.autoGenerate &&
-    activeFollowupGhostText &&
+    uiState.activeFollowupGhostText &&
     chatInput.value === "" &&
-    !isChatInputComposing &&
+    !uiState.isChatInputComposing &&
     !slashOpen &&
     !mentionOpen &&
     !contextOpen &&
@@ -77,11 +117,11 @@ export function syncComposerFollowupGhost() {
   );
 
   if (canShow) {
-    ghostTextEl.textContent = activeFollowupGhostText;
+    ghostTextEl.textContent = uiState.activeFollowupGhostText;
     ghostEl.classList.remove("hidden");
     chatInput.classList.add("has-followup-ghost");
     if (ghostHintEl) {
-      ghostHintEl.textContent = `Suggested follow-up: ${activeFollowupGhostText}. Press Right Arrow to insert or Escape to dismiss.`;
+      ghostHintEl.textContent = `Suggested follow-up: ${uiState.activeFollowupGhostText}. Press Right Arrow to insert or Escape to dismiss.`;
       const describedByTokens = String(chatInput.getAttribute("aria-describedby") || "")
         .split(/\s+/)
         .filter(Boolean);
@@ -109,12 +149,12 @@ export function syncComposerFollowupGhost() {
 }
 
 export function setComposerFollowupGhostText(text) {
-  activeFollowupGhostText = String(text || "").trim();
+  uiState.activeFollowupGhostText = String(text || "").trim();
   syncComposerFollowupGhost();
 }
 
 export function clearFollowupGhostText() {
-  activeFollowupGhostText = "";
+  uiState.activeFollowupGhostText = "";
   syncComposerFollowupGhost();
 }
 
@@ -155,14 +195,14 @@ export function handleFollowupChipClick(promptText) {
   if (prefs.insertOnClick) {
     chatInput.value = clean;
     resizeChatInput();
-    setChatDraft(activeSessionId, clean);
+    setChatDraft(uiState.activeSessionId, clean);
     chatInput.focus();
     chatInput.setSelectionRange(clean.length, clean.length);
     syncComposerFollowupGhost();
     return;
   }
 
-  if (typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId)) {
+  if (typeof isSessionGenerating === "function" && isSessionGenerating(uiState.activeSessionId)) {
     return;
   }
   chatInput.value = clean;
@@ -199,7 +239,7 @@ export function renderFollowupChipsForMessageEl(msgEl, followUps) {
   }
   const row = body.querySelector(".msg-followups-row");
   attachFollowupChipHandlers(row);
-  if (typeof isMessagesListSticky !== "undefined" && isMessagesListSticky) {
+  if (typeof uiState.isMessagesListSticky !== "undefined" && uiState.isMessagesListSticky) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else if (messagesList) {
@@ -214,7 +254,7 @@ export function populateFollowUpModelSelector(models) {
   let savedVal = "";
   try {
     savedVal = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
-  } catch (_) {}
+  } catch { /* ignore */ }
   const prevVal = savedVal || sel.value || "";
   sel.innerHTML = "";
   const optAuto = document.createElement("option");
@@ -249,16 +289,16 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
   const assistantText = String(storedRecord.text || "").trim();
   const cleanUserPrompt = String(userPrompt || storedRecord.userPrompt || "").trim();
   if (!assistantText || !cleanUserPrompt) return;
-  if (activeSessionId !== targetSessionId) return;
+  if (uiState.activeSessionId !== targetSessionId) return;
 
   abortPendingFollowupRequest();
   const seq = activeFollowupRequestSeq;
   const controller = new AbortController();
   activeFollowupAbortController = controller;
 
-  const modelToUse = prefs.model || storedRecord.model || activeModel || "";
+  const modelToUse = prefs.model || storedRecord.model || uiState.activeModel || "";
   try {
-    const resp = await fetch(`${API_BASE}/api/chat/followups`, {
+    const resp = await fetch(`${uiState.API_BASE}/api/chat/followups`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -281,7 +321,7 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
     // Abort if superseded, user switched sessions, disabled feature, or started generating
     if (seq !== activeFollowupRequestSeq) return;
     if (!getFollowUpPrefs().autoGenerate) return;
-    if (activeSessionId !== targetSessionId) return;
+    if (uiState.activeSessionId !== targetSessionId) return;
     if (typeof isSessionGenerating === "function" && isSessionGenerating(targetSessionId)) return;
 
     storedRecord.follow_ups = followUps;
@@ -299,7 +339,7 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
       renderFollowupChipsForMessageEl(msgEl, followUps);
     }
     setComposerFollowupGhostText(followUps[0]);
-  } catch (_) {
+  } catch {
     // Fail silently on network errors, aborts, timeouts, or malformed JSON
   } finally {
     if (activeFollowupAbortController === controller) {
@@ -321,7 +361,7 @@ export function setupPcControlBar() {
         clearFollowupGhostText();
         clearRenderedFollowupChips({ force: true });
       } else {
-        const curSes = chatSessions.find((s) => s.id === activeSessionId);
+        const curSes = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId);
         if (curSes) loadSessionMessages(curSes);
       }
     });
@@ -347,7 +387,7 @@ export function setupPcControlBar() {
   if (selFollowupModel) {
     const savedModel = localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "";
     if (savedModel) {
-      populateFollowUpModelSelector(availableModels || []);
+      populateFollowUpModelSelector(uiState.availableModels || []);
       selFollowupModel.value = savedModel;
     }
     selFollowupModel.addEventListener("change", () => {
@@ -392,7 +432,7 @@ export function setupPcControlBar() {
   if (!chkPc) return;
 
   // Sync initial status from bridge
-  fetch(`${API_BASE}/api/desktop/capabilities`)
+  fetch(`${uiState.API_BASE}/api/desktop/capabilities`)
     .then((r) => r.json())
     .then((d) => {
       if (d && d.success) {
@@ -424,7 +464,7 @@ export function setupPcControlBar() {
       }
     }
     try {
-      const res = await fetch(`${API_BASE}/api/desktop/control_toggle`, {
+      const res = await fetch(`${uiState.API_BASE}/api/desktop/control_toggle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: wantOn, confirm: wantOn }),
@@ -453,9 +493,9 @@ export function setupPcControlBar() {
   if (btnAbort) {
     btnAbort.addEventListener("click", async () => {
       try {
-        await fetch(`${API_BASE}/api/desktop/abort`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        await fetch(`${uiState.API_BASE}/api/desktop/abort`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         showToast("Emergency Stop signal sent to PC Automation.", "warning");
-      } catch (_) {}
+      } catch { /* ignore */ }
     });
   }
 }
@@ -683,7 +723,10 @@ export class ChatAutocompleteController {
   }
 }
 
-export const chatAutocompleteController = new ChatAutocompleteController(chatInput, chatAutocompleteStatus);
+export const chatAutocompleteController = new ChatAutocompleteController(
+  document.getElementById("chat-input"),
+  document.getElementById("chat-autocomplete-status")
+);
 
 export function setupSlashCommands() {
   if (!slashCommandsPopup || !slashCommandsList || !chatInput) return;
@@ -713,7 +756,7 @@ export function setupSlashCommands() {
     if (filtered.length === 0) {
       slashCommandsList.innerHTML = `<div class="slash-item empty">No matching slash commands</div>`;
       chatAutocompleteController.setActiveIndex("slash", 0, { sync: true, scroll: false });
-      activeSlashIndex = 0;
+      uiState.activeSlashIndex = 0;
       return { hasMatches: false, count: 0 };
     }
 
@@ -721,7 +764,7 @@ export function setupSlashCommands() {
     let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("slash"), shown.length - 1);
     if (nextIdx < 0) nextIdx = 0;
     chatAutocompleteController.setActiveIndex("slash", nextIdx, { sync: false });
-    activeSlashIndex = nextIdx;
+    uiState.activeSlashIndex = nextIdx;
 
     shown.forEach((item, idx) => {
       const el = document.createElement("div");
@@ -742,7 +785,7 @@ export function setupSlashCommands() {
       });
       el.addEventListener("mouseenter", () => {
         chatAutocompleteController.setActiveIndex("slash", idx, { scroll: false });
-        activeSlashIndex = idx;
+        uiState.activeSlashIndex = idx;
       });
       slashCommandsList.appendChild(el);
     });
@@ -766,19 +809,19 @@ export function setupSlashCommands() {
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
     chatAutocompleteController.close("slash", { restoreFocus: true });
     resizeChatInput();
-    setChatDraft(activeSessionId, chatInput.value);
+    setChatDraft(uiState.activeSessionId, chatInput.value);
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
   }
 
   chatInput.addEventListener("input", () => {
     resizeChatInput();
-    setChatDraft(activeSessionId, chatInput.value);
+    setChatDraft(uiState.activeSessionId, chatInput.value);
     syncComposerFollowupGhost();
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
       chatAutocompleteController.setActiveIndex("slash", 0, { sync: false });
-      activeSlashIndex = 0;
+      uiState.activeSlashIndex = 0;
       const { hasMatches, count } = renderSlashList(val);
       // Hide popup automatically once arguments begin (e.g. "/youtube open music") so Enter submits normally
       if (/\s/.test(val) && !hasMatches) {
@@ -813,11 +856,11 @@ export function setupSlashCommands() {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       chatAutocompleteController.moveActive("slash", 1);
-      activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
+      uiState.activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       chatAutocompleteController.moveActive("slash", -1);
-      activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
+      uiState.activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
     } else if (e.key === "Tab") {
       const activeOption = chatAutocompleteController.getActiveOption("slash");
       const activeEl = activeOption ? activeOption.querySelector(".slash-cmd-pill") : null;
@@ -850,23 +893,21 @@ export function setupSlashCommands() {
 }
 
 // 2b. @Agent Mentions Autocomplete & Agency Directory (283 Specialist Roles)
-let agencyCatalog = [];
-let agencyDivisions = [];
-let agencyCatalogLoaded = false;
+
+
 let agencyCatalogInFlight = null;
-let _agencyDirectoryRendered = false;
-let activeMentionIndex = 0;
+
 let activeMentionDivision = "all";
 let currentMentionRange = null; // { start, end, query }
 
 export function isSkillsViewActive() {
   const view = document.getElementById("view-skills");
   if (view) return view.classList.contains("active");
-  return currentTab === "skills";
+  return uiState.currentTab === "skills";
 }
 
 export async function loadAgencyCatalog(forceRefresh = false) {
-  if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
+  if (uiState.agencyCatalogLoaded && !forceRefresh && uiState.agencyCatalog.length > 0) return uiState.agencyCatalog;
   if (agencyCatalogInFlight && !forceRefresh) return agencyCatalogInFlight;
   const requestPromise = (async () => {
     const grid = document.getElementById("agency-catalog-grid");
@@ -875,7 +916,7 @@ export async function loadAgencyCatalog(forceRefresh = false) {
       res = await fetchBridgeJson("/api/agents/catalog?limit=600");
     } else {
       try {
-        const raw = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
+        const raw = await fetch(`${uiState.API_BASE}/api/agents/catalog?limit=600`);
         const data = await raw.json();
         res = { ok: true, data };
       } catch (err) {
@@ -883,9 +924,9 @@ export async function loadAgencyCatalog(forceRefresh = false) {
       }
     }
     if (res.ok && res.data && res.data.success && Array.isArray(res.data.agents)) {
-      agencyCatalog = res.data.agents;
-      agencyDivisions = Array.isArray(res.data.divisions) ? res.data.divisions : [];
-      agencyCatalogLoaded = true;
+      uiState.agencyCatalog = res.data.agents;
+      uiState.agencyDivisions = Array.isArray(res.data.divisions) ? res.data.divisions : [];
+      uiState.agencyCatalogLoaded = true;
       if (
         typeof BridgeConnectionStore !== "undefined" &&
         BridgeConnectionStore &&
@@ -896,13 +937,13 @@ export async function loadAgencyCatalog(forceRefresh = false) {
       if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
         renderAgencyDivisionOptions();
         renderAgencyDirectory();
-        _agencyDirectoryRendered = true;
+        uiState._agencyDirectoryRendered = true;
       } else {
-        _agencyDirectoryRendered = false;
+        uiState._agencyDirectoryRendered = false;
       }
       if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
       if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
-      return agencyCatalog;
+      return uiState.agencyCatalog;
     }
     console.warn("Agency catalog load skipped/failed:", res.message || res.status);
     if (grid && typeof renderPanelErrorState === "function") {
@@ -915,7 +956,7 @@ export async function loadAgencyCatalog(forceRefresh = false) {
         panelKey: "agency-catalog",
       });
     }
-    return agencyCatalog;
+    return uiState.agencyCatalog;
   })();
   agencyCatalogInFlight = requestPromise;
   try {
@@ -931,7 +972,7 @@ export function getFilteredAgencyAgentsWithTotal(query = "", division = "all", l
   const q = String(query || "").trim().replace(/^@/, "").toLowerCase();
   const divFilter = String(division || "all").toLowerCase();
   const scored = [];
-  for (const ag of agencyCatalog) {
+  for (const ag of uiState.agencyCatalog) {
     const agDiv = String(ag.division || "").toLowerCase();
     if (divFilter !== "all" && agDiv !== divFilter) continue;
     const aid = String(ag.id || "").toLowerCase();
@@ -981,7 +1022,7 @@ export function setupMentionAutocomplete() {
 
   function getDivisionDefinitions() {
     return [
-      { id: "all", label: `All (${agencyCatalog.length})`, announceLabel: "All divisions" },
+      { id: "all", label: `All (${uiState.agencyCatalog.length})`, announceLabel: "All divisions" },
       { id: "engineering", label: "Engineering", announceLabel: "Engineering" },
       { id: "design", label: "Design & UI", announceLabel: "Design and UI" },
       { id: "security", label: "Security", announceLabel: "Security" },
@@ -995,7 +1036,7 @@ export function setupMentionAutocomplete() {
   function detectMentionAtCursor() {
     const pos = typeof chatInput.selectionStart === "number" ? chatInput.selectionStart : chatInput.value.length;
     const before = chatInput.value.slice(0, pos);
-    const m = before.match(/(?:^|[\s(\["'])@([a-zA-Z0-9_-]*)$/);
+    const m = before.match(/(?:^|[\s(["'])@([a-zA-Z0-9_-]*)$/);
     if (!m) return null;
     const atPos = pos - m[1].length - 1;
     return { start: atPos, end: pos, query: m[1] || "" };
@@ -1038,7 +1079,6 @@ export function setupMentionAutocomplete() {
       btn.addEventListener("click", () => {
         activeMentionDivision = d.id;
         chatAutocompleteController.setActiveIndex("mention", 0, { sync: false });
-        activeMentionIndex = 0;
         renderDivisionChips({ preserveFocusDivision: d.id });
         renderMentionList(currentMentionRange ? currentMentionRange.query : "", { announceImmediate: true });
       });
@@ -1071,10 +1111,8 @@ export function setupMentionAutocomplete() {
         const options = chatAutocompleteController.getOptions("mention");
         if (options.length > 1) {
           chatAutocompleteController.moveActive("mention", e.key === "ArrowDown" ? 1 : -1);
-          activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
         } else {
           chatAutocompleteController.syncActiveItem("mention");
-          activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
         }
         chatInput.focus();
       } else if (e.key === "Tab") {
@@ -1105,7 +1143,7 @@ export function setupMentionAutocomplete() {
   }
 
   function renderMentionList(queryText = "", { announceImmediate = false } = {}) {
-    if (!agencyCatalogLoaded) {
+    if (!uiState.agencyCatalogLoaded) {
       mentionAgentsList.innerHTML = `<div class="slash-item empty">Loading Agency Specialist catalog...</div>`;
       chatAutocompleteController.syncActiveItem("mention", { scroll: false });
       loadAgencyCatalog().then(() => {
@@ -1119,7 +1157,7 @@ export function setupMentionAutocomplete() {
 
     const filtered = getFilteredAgencyAgents(queryText, activeMentionDivision, 40);
     if (mentionPopupTitle) {
-      mentionPopupTitle.textContent = `Specialist Agency Agents (${filtered.length} matching / ${agencyCatalog.length} total)`;
+      mentionPopupTitle.textContent = `Specialist Agency Agents (${filtered.length} matching / ${uiState.agencyCatalog.length} total)`;
     }
 
     const divDef = getDivisionDefinitions().find((d) => d.id === activeMentionDivision);
@@ -1129,7 +1167,6 @@ export function setupMentionAutocomplete() {
     if (filtered.length === 0) {
       mentionAgentsList.innerHTML = `<div class="slash-item empty">No matching @agent found</div>`;
       chatAutocompleteController.setActiveIndex("mention", 0, { sync: true, scroll: false });
-      activeMentionIndex = 0;
       chatAutocompleteController.announce(
         `No matching specialist agents found${divSuffix}.`,
         { delayMs: announceImmediate ? 0 : 150 }
@@ -1140,7 +1177,6 @@ export function setupMentionAutocomplete() {
     let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("mention"), filtered.length - 1);
     if (nextIdx < 0) nextIdx = 0;
     chatAutocompleteController.setActiveIndex("mention", nextIdx, { sync: false });
-    activeMentionIndex = nextIdx;
 
     filtered.forEach((ag, idx) => {
       const handle = ag.short_alias || ag.id;
@@ -1169,7 +1205,6 @@ export function setupMentionAutocomplete() {
       });
       el.addEventListener("mouseenter", () => {
         chatAutocompleteController.setActiveIndex("mention", idx, { scroll: false });
-        activeMentionIndex = idx;
       });
       mentionAgentsList.appendChild(el);
     });
@@ -1186,7 +1221,6 @@ export function setupMentionAutocomplete() {
     if (det) {
       currentMentionRange = det;
       chatAutocompleteController.setActiveIndex("mention", 0, { sync: false });
-      activeMentionIndex = 0;
       chatAutocompleteController.open("mention");
       renderDivisionChips();
       renderMentionList(det.query);
@@ -1228,12 +1262,10 @@ export function setupMentionAutocomplete() {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("mention", 1);
-      activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("mention", -1);
-      activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
     } else if (e.key === "Enter" && !e.shiftKey) {
       const activeEl = chatAutocompleteController.getActiveOption("mention");
       const h = activeEl ? activeEl.dataset.handle : "";
@@ -1247,7 +1279,6 @@ export function setupMentionAutocomplete() {
 }
 
 // 2c. #Context Mentions Autocomplete (Saved RAG Collections & Webpage URLs)
-let activeContextIndex = 0;
 let currentContextRange = null; // { start, end, query }
 
 export function detectContextAtCursor(value, cursorPos) {
@@ -1256,7 +1287,7 @@ export function detectContextAtCursor(value, cursorPos) {
     ? cursorPos
     : (chatInput && typeof chatInput.selectionStart === "number" ? chatInput.selectionStart : text.length);
   const before = text.slice(0, pos);
-  const m = before.match(/(?:^|[\s(\["'])#([^\s]*)$/);
+  const m = before.match(/(?:^|[\s(["'])#([^\s]*)$/);
   if (!m) return null;
   const hashPos = pos - m[1].length - 1;
   return { start: hashPos, end: pos, query: m[1] || "" };
@@ -1277,13 +1308,13 @@ export function normalizeContextUrl(query) {
 export function toggleRagCollectionById(collectionId) {
   const cid = String(collectionId || "").trim();
   if (!cid) return false;
-  if (!Array.isArray(activeRagCollectionIds)) activeRagCollectionIds = [];
-  let isNowActive = false;
-  if (activeRagCollectionIds.includes(cid)) {
-    activeRagCollectionIds = activeRagCollectionIds.filter((id) => id !== cid);
+  if (!Array.isArray(uiState.activeRagCollectionIds)) uiState.activeRagCollectionIds = [];
+  let isNowActive;
+  if (uiState.activeRagCollectionIds.includes(cid)) {
+    uiState.activeRagCollectionIds = uiState.activeRagCollectionIds.filter((id) => id !== cid);
     isNowActive = false;
   } else {
-    activeRagCollectionIds.push(cid);
+    uiState.activeRagCollectionIds.push(cid);
     isNowActive = true;
   }
   if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
@@ -1295,10 +1326,10 @@ export function toggleRagCollectionById(collectionId) {
 export async function attachUrlToChat(rawUrl) {
   const normalizedUrl = normalizeContextUrl(rawUrl);
   if (!normalizedUrl) return false;
-  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
-    ? pendingAttachmentParses
+  const pendingList = (typeof uiState.pendingAttachmentParses !== "undefined" && Array.isArray(uiState.pendingAttachmentParses))
+    ? uiState.pendingAttachmentParses
     : null;
-  const totalCount = (Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0)
+  const totalCount = (Array.isArray(uiState.currentChatAttachments) ? uiState.currentChatAttachments.length : 0)
     + (pendingList ? pendingList.length : 0);
   if (totalCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
     if (typeof showToast === "function") {
@@ -1337,16 +1368,16 @@ export async function attachUrlToChat(rawUrl) {
   };
 
   if (pendingList) pendingList.push(pendingEntry);
-  if (typeof attachmentInspectorCollapsed !== "undefined") {
-    attachmentInspectorCollapsed = false;
+  if (typeof uiState.attachmentInspectorCollapsed !== "undefined") {
+    uiState.attachmentInspectorCollapsed = false;
   }
   if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
   if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
 
   try {
-    const targetSid = (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session";
+    const targetSid = (typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session";
     const isEphemeralUrl = typeof isTemporarySession === "function" ? isTemporarySession(targetSid) : false;
-    const res = await fetch(`${API_BASE}/api/chat/attach_url`, {
+    const res = await fetch(`${uiState.API_BASE}/api/chat/attach_url`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: abortController ? abortController.signal : undefined,
@@ -1354,13 +1385,13 @@ export async function attachUrlToChat(rawUrl) {
         url: normalizedUrl,
         session_id: targetSid,
         ephemeral: isEphemeralUrl,
-        model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
+        model: (typeof uiState.activeModel !== "undefined" && uiState.activeModel) ? uiState.activeModel : "",
       }),
     });
     let data = {};
     try {
       data = await res.json();
-    } catch (_) {
+    } catch {
       data = { success: false, error: `HTTP ${res.status}` };
     }
     if (pendingEntry.canceled) {
@@ -1369,7 +1400,7 @@ export async function attachUrlToChat(rawUrl) {
     }
     if (res.ok && data && data.success) {
       if (typeof data.context_window === "number" && data.context_window >= 2048) {
-        serverContextWindow = data.context_window;
+        uiState.serverContextWindow = data.context_window;
       }
       const isAutoRag = !!(data.auto_rag && data.rag_doc_id);
       const estTokens = typeof data.token_estimate === "number"
@@ -1379,7 +1410,7 @@ export async function attachUrlToChat(rawUrl) {
           : Math.max(1, Math.ceil((data.char_count || 0) / 4)));
       const attObj = {
         attachment_id: data.attachment_id || "",
-        session_id: data.session_id || ((typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session"),
+        session_id: data.session_id || ((typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session"),
         name: data.display_name || data.filename || displayLabel,
         url: data.url || normalizedUrl,
         type: data.type || "txt",
@@ -1412,9 +1443,9 @@ export async function attachUrlToChat(rawUrl) {
         source: "url",
         preview: data.preview || "",
       };
-      currentChatAttachments.push(attObj);
+      uiState.currentChatAttachments.push(attObj);
       if (typeof savePinnedChatAttachments === "function") savePinnedChatAttachments();
-      attachmentInspectorCollapsed = false;
+      uiState.attachmentInspectorCollapsed = false;
       cleanupPendingEntry();
       if (typeof showToast === "function") {
         const modeNote = isAutoRag
@@ -1481,8 +1512,8 @@ export function setupContextAutocomplete() {
       chatInput.setSelectionRange(nextCursor, nextCursor);
     }
     if (typeof resizeChatInput === "function") resizeChatInput();
-    if (typeof setChatDraft === "function" && typeof activeSessionId !== "undefined") {
-      setChatDraft(activeSessionId, chatInput.value);
+    if (typeof setChatDraft === "function" && typeof uiState.activeSessionId !== "undefined") {
+      setChatDraft(uiState.activeSessionId, chatInput.value);
     }
   }
 
@@ -1530,10 +1561,10 @@ export function setupContextAutocomplete() {
     const online = typeof isInternetOnline === "function" ? isInternetOnline() : false;
 
     if (
-      typeof ragCollectionsLoadedOnce !== "undefined" &&
-      !ragCollectionsLoadedOnce &&
-      typeof ragCollectionsLoading !== "undefined" &&
-      !ragCollectionsLoading &&
+      typeof uiState.ragCollectionsLoadedOnce !== "undefined" &&
+      !uiState.ragCollectionsLoadedOnce &&
+      typeof uiState.ragCollectionsLoading !== "undefined" &&
+      !uiState.ragCollectionsLoading &&
       typeof fetchRagCollections === "function"
     ) {
       fetchRagCollections().then(() => {
@@ -1543,9 +1574,9 @@ export function setupContextAutocomplete() {
       });
     }
 
-    const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
-    const activeIds = typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)
-      ? activeRagCollectionIds
+    const cols = typeof uiState.ragCollections !== "undefined" && Array.isArray(uiState.ragCollections) ? uiState.ragCollections : [];
+    const activeIds = typeof uiState.activeRagCollectionIds !== "undefined" && Array.isArray(uiState.activeRagCollectionIds)
+      ? uiState.activeRagCollectionIds
       : [];
     const qLower = rawQuery.toLowerCase();
     const matchedCols = (isUrl || !qLower)
@@ -1667,7 +1698,6 @@ export function setupContextAutocomplete() {
       });
       optEl.addEventListener("mouseenter", () => {
         chatAutocompleteController.setActiveIndex("context", idx, { scroll: false });
-        activeContextIndex = idx;
       });
     });
 
@@ -1675,11 +1705,9 @@ export function setupContextAutocomplete() {
       let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("context"), optionEntries.length - 1);
       if (nextIdx < 0) nextIdx = 0;
       chatAutocompleteController.setActiveIndex("context", nextIdx, { sync: false });
-      activeContextIndex = nextIdx;
       chatAutocompleteController.syncActiveItem("context", { scroll: false });
     } else {
       chatAutocompleteController.setActiveIndex("context", 0, { sync: true, scroll: false });
-      activeContextIndex = 0;
     }
 
     const totalMatches = optionEntries.length;
@@ -1703,7 +1731,6 @@ export function setupContextAutocomplete() {
     if (det) {
       currentContextRange = det;
       chatAutocompleteController.setActiveIndex("context", 0, { sync: false });
-      activeContextIndex = 0;
       chatAutocompleteController.open("context");
       renderContextList(det.query);
     } else {
@@ -1736,12 +1763,10 @@ export function setupContextAutocomplete() {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("context", 1);
-      activeContextIndex = chatAutocompleteController.getActiveIndex("context");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("context", -1);
-      activeContextIndex = chatAutocompleteController.getActiveIndex("context");
     } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
       const activeEl = chatAutocompleteController.getActiveOption("context");
       if (activeEl) {
@@ -1776,20 +1801,6 @@ export function formatTokenCount(tokens) {
 export const PINNED_ATTACHMENTS_STORAGE_KEY = "hugur_pinned_chat_attachments";
 export const ACTIVE_RAG_COLLECTIONS_STORAGE_KEY = "hugur_active_rag_collections";
 
-let ragCollections = [];
-let activeRagCollectionIds = [];
-let ragEmbeddingStatus = {
-  available: false,
-  model: "",
-  mode: "fts5_bm25",
-  recommended_model: "nomic-embed-text",
-};
-let ragTargetUploadCollectionId = "";
-let ragCollectionsLoading = false;
-let ragCollectionsLoadedOnce = false;
-let ragCollectionsError = "";
-let ragPendingUploads = [];
-let ragPendingUploadSeq = 0;
 
 export const DEFAULT_RAG_EMBEDDING_MODEL_META = {
   name: "nomic-embed-text",
@@ -1806,48 +1817,48 @@ export function loadPersistedRagState() {
     if (rawCols) {
       const parsedCols = JSON.parse(rawCols);
       if (Array.isArray(parsedCols)) {
-        activeRagCollectionIds = parsedCols.filter(id => typeof id === "string" && id.trim());
+        uiState.activeRagCollectionIds = parsedCols.filter(id => typeof id === "string" && id.trim());
       }
     }
-  } catch (_) {
-    activeRagCollectionIds = [];
+  } catch {
+    uiState.activeRagCollectionIds = [];
   }
   try {
     const rawAtts = localStorage.getItem(PINNED_ATTACHMENTS_STORAGE_KEY);
     if (rawAtts) {
       const parsedAtts = JSON.parse(rawAtts);
       if (Array.isArray(parsedAtts)) {
-        currentChatAttachments = parsedAtts.filter(a => a && typeof a === "object" && a.name);
+        uiState.currentChatAttachments = parsedAtts.filter(a => a && typeof a === "object" && a.name);
       }
     }
-  } catch (_) {
-    currentChatAttachments = [];
+  } catch {
+    uiState.currentChatAttachments = [];
   }
 }
 
 export function savePinnedChatAttachments() {
   try {
-    const toPersist = (currentChatAttachments || [])
+    const toPersist = (uiState.currentChatAttachments || [])
       .filter(att => att && !att.image_base64 && att.type !== "image")
       .map(att => ({
         ...stripAttachmentForStorage(att),
         content: att.auto_rag && att.rag_doc_id ? "" : String(att.content || "").slice(0, 15000),
       }));
     localStorage.setItem(PINNED_ATTACHMENTS_STORAGE_KEY, JSON.stringify(toPersist));
-  } catch (_) {}
+  } catch { /* ignore */ }
 }
 
 export function saveActiveRagCollections() {
   try {
-    localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(activeRagCollectionIds || []));
-  } catch (_) {}
+    localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(uiState.activeRagCollectionIds || []));
+  } catch { /* ignore */ }
 }
 
 export function updateDocumentsActiveBadge() {
   const badge = document.getElementById("documents-active-count-badge");
   if (!badge) return;
-  const attCount = Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0;
-  const colCount = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds.length : 0;
+  const attCount = Array.isArray(uiState.currentChatAttachments) ? uiState.currentChatAttachments.length : 0;
+  const colCount = Array.isArray(uiState.activeRagCollectionIds) ? uiState.activeRagCollectionIds.length : 0;
   badge.textContent = String(attCount + colCount);
   if (typeof syncChatToolsBadge === "function") {
     syncChatToolsBadge();
@@ -1864,10 +1875,10 @@ export function formatTokensCompact(tokens) {
 }
 
 export function getActiveModelContextWindow() {
-  if (typeof serverContextWindow === "number" && serverContextWindow >= 2048) {
-    return serverContextWindow;
+  if (typeof uiState.serverContextWindow === "number" && uiState.serverContextWindow >= 2048) {
+    return uiState.serverContextWindow;
   }
-  const m = String(typeof activeModel !== "undefined" ? activeModel : "").toLowerCase();
+  const m = String(typeof uiState.activeModel !== "undefined" ? uiState.activeModel : "").toLowerCase();
   if (m.includes("gemini")) return 128000;
   if (m.includes("claude")) return 128000;
   if (m.includes("gpt-4")) return 128000;
@@ -1952,13 +1963,13 @@ export function createCompressedThumbnailDataUrl(dataUrl, maxDim = 160, quality 
             thumb = canvas.toDataURL("image/jpeg", 0.5);
           }
           resolve(thumb.length <= MAX_STORED_THUMBNAIL_CHARS && isSafeImageDataUrl(thumb) ? thumb : "");
-        } catch (_) {
+        } catch {
           resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
         }
       };
       img.onerror = () => resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
       img.src = dataUrl;
-    } catch (_) {
+    } catch {
       resolve(dataUrl.length <= MAX_STORED_THUMBNAIL_CHARS ? dataUrl : "");
     }
   });
@@ -1975,7 +1986,7 @@ export function stripAttachmentForStorage(att) {
     : "";
   return {
     attachment_id: att.attachment_id || "",
-    session_id: att.session_id || ((typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session"),
+    session_id: att.session_id || ((typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session"),
     name: att.name || att.filename || "document",
     type: att.type || "file",
     mime_type: att.mime_type || "",
@@ -2015,7 +2026,7 @@ export async function loadAttachmentThumbnailIntoElement(att, imgEl) {
     return;
   }
   try {
-    const url = att.thumbnail_url.startsWith("http") ? att.thumbnail_url : `${API_BASE}${att.thumbnail_url}`;
+    const url = att.thumbnail_url.startsWith("http") ? att.thumbnail_url : `${uiState.API_BASE}${att.thumbnail_url}`;
     const res = await fetch(url);
     if (!res.ok) return;
     const blob = await res.blob();
@@ -2029,7 +2040,7 @@ export async function loadAttachmentThumbnailIntoElement(att, imgEl) {
       attachmentThumbCache.set(cacheKey, dataUrl);
       imgEl.src = dataUrl;
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
 }
 
 export function hydrateAttachmentThumbnailsInContainer(container, attachments) {
@@ -2045,7 +2056,7 @@ export function hydrateAttachmentThumbnailsInContainer(container, attachments) {
   });
 }
 
-let pendingAttachmentParses = [];
+
 let pendingAttachmentSeq = 0;
 export const renderedAttachmentPreviewRegistry = new Map();
 let renderedAttachmentPreviewSeq = 0;
@@ -2054,11 +2065,11 @@ let attachmentPreviewRequestSeq = 0;
 let attachmentPreviewModalWired = false;
 
 export function hasPendingAttachmentParses() {
-  return Array.isArray(pendingAttachmentParses) && pendingAttachmentParses.length > 0;
+  return Array.isArray(uiState.pendingAttachmentParses) && uiState.pendingAttachmentParses.length > 0;
 }
 
 export function getPendingAttachmentCount() {
-  return Array.isArray(pendingAttachmentParses) ? pendingAttachmentParses.length : 0;
+  return Array.isArray(uiState.pendingAttachmentParses) ? uiState.pendingAttachmentParses.length : 0;
 }
 
 export function getPendingAttachmentWaitLabel() {
@@ -2083,7 +2094,7 @@ export function syncAttachmentSendGuardState(options = {}) {
     }
   }
   if (typeof setSendButtonState === "function") {
-    const generating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
+    const generating = typeof isSessionGenerating === "function" && isSessionGenerating(uiState.activeSessionId);
     setSendButtonState(generating ? "generating" : "idle");
   }
   if (options && options.announce && count > 0 && window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
@@ -2093,21 +2104,21 @@ export function syncAttachmentSendGuardState(options = {}) {
 
 export function cancelPendingAttachment(pendingId) {
   if (!pendingId) return;
-  const idx = pendingAttachmentParses.findIndex((p) => p && p.id === pendingId);
+  const idx = uiState.pendingAttachmentParses.findIndex((p) => p && p.id === pendingId);
   if (idx === -1) return;
-  const entry = pendingAttachmentParses[idx];
+  const entry = uiState.pendingAttachmentParses[idx];
   entry.canceled = true;
-  pendingAttachmentParses.splice(idx, 1);
+  uiState.pendingAttachmentParses.splice(idx, 1);
   try {
     if (entry.reader && entry.reader.readyState === 1) {
       entry.reader.abort();
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   try {
     if (entry.abortController) {
       entry.abortController.abort();
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   renderChatAttachmentsTray();
   syncAttachmentSendGuardState();
   if (window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
@@ -2151,7 +2162,7 @@ export function closeAttachmentPreviewModal() {
   if (attachmentPreviewAbortController) {
     try {
       attachmentPreviewAbortController.abort();
-    } catch (_) {}
+    } catch { /* ignore */ }
     attachmentPreviewAbortController = null;
   }
   const modal = document.getElementById("attachment-preview-modal");
@@ -2195,7 +2206,7 @@ export async function openAttachmentPreviewModal(att) {
   if (attachmentPreviewAbortController) {
     try {
       attachmentPreviewAbortController.abort();
-    } catch (_) {}
+    } catch { /* ignore */ }
     attachmentPreviewAbortController = null;
   }
   const reqSeq = ++attachmentPreviewRequestSeq;
@@ -2254,7 +2265,7 @@ export async function openAttachmentPreviewModal(att) {
           textEl.textContent = "Loading preview...";
           const controller = new AbortController();
           attachmentPreviewAbortController = controller;
-          const fetchUrl = previewPath.startsWith("http") ? previewPath : `${API_BASE}${previewPath}`;
+          const fetchUrl = previewPath.startsWith("http") ? previewPath : `${uiState.API_BASE}${previewPath}`;
           fetch(fetchUrl, { signal: controller.signal })
             .then((res) => (res.ok ? res.json() : null))
             .then((data) => {
@@ -2305,13 +2316,13 @@ export async function openAttachmentPreviewModal(att) {
 export function renderChatAttachmentsTray() {
   if (typeof updateDocumentsActiveBadge === "function") updateDocumentsActiveBadge();
   if (!chatAttachmentsTray) return;
-  const atts = Array.isArray(currentChatAttachments) ? currentChatAttachments : [];
-  const pending = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
-    ? pendingAttachmentParses
+  const atts = Array.isArray(uiState.currentChatAttachments) ? uiState.currentChatAttachments : [];
+  const pending = (typeof uiState.pendingAttachmentParses !== "undefined" && Array.isArray(uiState.pendingAttachmentParses))
+    ? uiState.pendingAttachmentParses
     : [];
-  const activeCols = (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
+  const activeCols = (typeof uiState.activeRagCollectionIds !== "undefined" && Array.isArray(uiState.activeRagCollectionIds) ? uiState.activeRagCollectionIds : [])
     .map(cid => {
-      const found = (typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
+      const found = (typeof uiState.ragCollections !== "undefined" && Array.isArray(uiState.ragCollections) ? uiState.ragCollections : []).find(c => c.id === cid);
       return found ? { id: found.id, name: found.name, file_count: found.file_count || 0 } : null;
     })
     .filter(Boolean);
@@ -2327,7 +2338,7 @@ export function renderChatAttachmentsTray() {
     : getActiveModelContextWindow();
   const visionReady = typeof hasVisionModelInstalled === "function" ? hasVisionModelInstalled() : false;
   const fmtTokens = typeof formatTokensCompact === "function" ? formatTokensCompact : formatTokenCount;
-  const isCollapsed = typeof attachmentInspectorCollapsed !== "undefined" && Boolean(attachmentInspectorCollapsed);
+  const isCollapsed = typeof uiState.attachmentInspectorCollapsed !== "undefined" && Boolean(uiState.attachmentInspectorCollapsed);
 
   const colHtml = activeCols.map((col) => `
     <div class="chat-attachment-chip is-collection-chip" title="Active Local Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
@@ -2396,7 +2407,7 @@ export function renderChatAttachmentsTray() {
       const truncLabel = getTruncationShortLabel(att);
       const thumbUrl = getAttachmentThumbnailUrl(att);
 
-      let subMetaHtml = "";
+      let subMetaHtml;
       if (isImg) {
         subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; ${tokStr}`;
       } else {
@@ -2508,13 +2519,13 @@ export function renderChatAttachmentsTray() {
 }
 
 export function toggleAttachmentInspectorDock() {
-  attachmentInspectorCollapsed = !attachmentInspectorCollapsed;
+  uiState.attachmentInspectorCollapsed = !uiState.attachmentInspectorCollapsed;
   renderChatAttachmentsTray();
 }
 
 export function setChatAttachmentFitMode(idx, mode) {
-  if (idx >= 0 && idx < currentChatAttachments.length && (mode === "auto_chunk" || mode === "inline")) {
-    currentChatAttachments[idx].fit_mode = mode;
+  if (idx >= 0 && idx < uiState.currentChatAttachments.length && (mode === "auto_chunk" || mode === "inline")) {
+    uiState.currentChatAttachments[idx].fit_mode = mode;
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
   }
@@ -2522,23 +2533,23 @@ export function setChatAttachmentFitMode(idx, mode) {
 
 export function deactivateRagCollection(colId) {
   if (!colId) return;
-  activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== colId);
+  uiState.activeRagCollectionIds = uiState.activeRagCollectionIds.filter(id => id !== colId);
   saveActiveRagCollections();
   renderRagCollectionsList();
   renderChatAttachmentsTray();
 }
 
 export function removeChatAttachment(idx) {
-  if (idx >= 0 && idx < currentChatAttachments.length) {
-    const removed = currentChatAttachments.splice(idx, 1)[0];
+  if (idx >= 0 && idx < uiState.currentChatAttachments.length) {
+    const removed = uiState.currentChatAttachments.splice(idx, 1)[0];
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
     if (removed && removed.attachment_id) {
-      fetch(`${API_BASE}/api/chat/attachments/delete`, {
+      fetch(`${uiState.API_BASE}/api/chat/attachments/delete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          session_id: removed.session_id || activeSessionId || "default_session",
+          session_id: removed.session_id || uiState.activeSessionId || "default_session",
           attachment_id: removed.attachment_id,
         }),
       }).catch(() => {});
@@ -2561,11 +2572,11 @@ export async function parseAndAddAttachment(file, options = {}) {
     );
     return;
   }
-  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
-    ? pendingAttachmentParses
+  const pendingList = (typeof uiState.pendingAttachmentParses !== "undefined" && Array.isArray(uiState.pendingAttachmentParses))
+    ? uiState.pendingAttachmentParses
     : null;
   const pendingCount = pendingList ? pendingList.length : 0;
-  if (currentChatAttachments.length + pendingCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
+  if (uiState.currentChatAttachments.length + pendingCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
     showToast(`Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message reached.`, "warning", "Attachment Limit");
     return;
   }
@@ -2574,7 +2585,7 @@ export async function parseAndAddAttachment(file, options = {}) {
     return;
   }
   const currentTotalBytes =
-    currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0) +
+    uiState.currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0) +
     (pendingList ? pendingList.reduce((sum, p) => sum + (Number(p.size) || 0), 0) : 0);
   if (currentTotalBytes + (Number(file.size) || 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
     showToast(`Total attachment payload exceeds 100 MB limit for a single message.`, "warning", "Payload Limit");
@@ -2612,8 +2623,8 @@ export async function parseAndAddAttachment(file, options = {}) {
   if (pendingList) {
     pendingList.push(pendingEntry);
   }
-  if (typeof attachmentInspectorCollapsed !== "undefined") {
-    attachmentInspectorCollapsed = false;
+  if (typeof uiState.attachmentInspectorCollapsed !== "undefined") {
+    uiState.attachmentInspectorCollapsed = false;
   }
   if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
   if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
@@ -2631,9 +2642,9 @@ export async function parseAndAddAttachment(file, options = {}) {
         const resultStr = reader.result;
         const commaIdx = resultStr.indexOf(",");
         const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
-        const targetSid = (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session";
+        const targetSid = (typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session";
         const isEphemeralUpload = typeof isTemporarySession === "function" ? isTemporarySession(targetSid) : false;
-        const res = await fetch(`${API_BASE}/api/chat/parse_file`, {
+        const res = await fetch(`${uiState.API_BASE}/api/chat/parse_file`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: abortController.signal,
@@ -2643,7 +2654,7 @@ export async function parseAndAddAttachment(file, options = {}) {
             mime_type: file.type || "",
             session_id: targetSid,
             ephemeral: isEphemeralUpload,
-            model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
+            model: (typeof uiState.activeModel !== "undefined" && uiState.activeModel) ? uiState.activeModel : "",
             source: sourceVal,
             base64: base64Data
           })
@@ -2656,9 +2667,9 @@ export async function parseAndAddAttachment(file, options = {}) {
         }
         if (data.success) {
           if (typeof data.context_window === "number" && data.context_window >= 2048) {
-            serverContextWindow = data.context_window;
+            uiState.serverContextWindow = data.context_window;
           } else if (data.context_window) {
-            serverContextWindow = Number(data.context_window) || serverContextWindow;
+            uiState.serverContextWindow = Number(data.context_window) || uiState.serverContextWindow;
           }
           const mimeType = data.mime_type || file.type || (isImageFile ? `image/${ext === "jpg" ? "jpeg" : (ext || "png")}` : "text/plain");
           const isImg = data.type === "image" || isImageFile;
@@ -2687,7 +2698,7 @@ export async function parseAndAddAttachment(file, options = {}) {
             : (typeof data.sheet_count === "number" && data.sheet_count > 0 ? data.sheet_count : null);
           const attObj = {
             attachment_id: data.attachment_id || "",
-            session_id: data.session_id || ((typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session"),
+            session_id: data.session_id || ((typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session"),
             name: data.filename || rawName,
             type: data.type || (isImg ? "image" : "file"),
             mime_type: mimeType,
@@ -2719,9 +2730,9 @@ export async function parseAndAddAttachment(file, options = {}) {
             source: data.source || sourceVal,
             preview: data.preview || ""
           };
-          currentChatAttachments.push(attObj);
+          uiState.currentChatAttachments.push(attObj);
           savePinnedChatAttachments();
-          attachmentInspectorCollapsed = false;
+          uiState.attachmentInspectorCollapsed = false;
           cleanupPendingEntry();
           if (data.truncated && data.truncation_reason) {
             showToast(`Attached ${attObj.name} (${data.truncation_reason})`, "warning");
@@ -2757,35 +2768,3 @@ export async function parseAndAddAttachment(file, options = {}) {
     reader.readAsDataURL(file);
   });
 }
-
-
-registerCompatGlobals({ getFollowUpPrefs, abortPendingFollowupRequest, syncComposerFollowupGhost, setComposerFollowupGhostText, clearFollowupGhostText, clearRenderedFollowupChips, buildFollowupChipsHtml, handleFollowupChipClick, attachFollowupChipHandlers, renderFollowupChipsForMessageEl, populateFollowUpModelSelector, requestAndRenderFollowups, setupPcControlBar, setupSlashCommands, isSkillsViewActive, loadAgencyCatalog, getFilteredAgencyAgentsWithTotal, getFilteredAgencyAgents, setupMentionAutocomplete, detectContextAtCursor, isContextUrlQuery, normalizeContextUrl, toggleRagCollectionById, attachUrlToChat, setupContextAutocomplete, formatBytes, formatTokenCount, loadPersistedRagState, savePinnedChatAttachments, saveActiveRagCollections, updateDocumentsActiveBadge, formatTokensCompact, getActiveModelContextWindow, getAttachmentTokenEstimate, isSafeImageDataUrl, getAttachmentThumbnailUrl, getAttachmentTypeIconSvg, getTruncationShortLabel, createCompressedThumbnailDataUrl, stripAttachmentForStorage, loadAttachmentThumbnailIntoElement, hydrateAttachmentThumbnailsInContainer, hasPendingAttachmentParses, getPendingAttachmentCount, getPendingAttachmentWaitLabel, syncAttachmentSendGuardState, cancelPendingAttachment, registerRenderedAttachmentForPreview, buildAttachmentPreviewMetaText, closeAttachmentPreviewModal, ensureAttachmentPreviewModalWired, openAttachmentPreviewModal, renderChatAttachmentsTray, toggleAttachmentInspectorDock, setChatAttachmentFitMode, deactivateRagCollection, removeChatAttachment, parseAndAddAttachment, ChatAutocompleteController, FOLLOWUP_PREF_KEYS, ZERO_ARG_SLASH_COMMANDS, chatAutocompleteController, MAX_SINGLE_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, MAX_STORED_THUMBNAIL_CHARS, PINNED_ATTACHMENTS_STORAGE_KEY, ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, DEFAULT_RAG_EMBEDDING_MODEL_META, renderedAttachmentPreviewRegistry }, "chat/followups.js");
-defineGlobalState("activeFollowupAbortController", () => activeFollowupAbortController, (__v) => { activeFollowupAbortController = __v; });
-defineGlobalState("activeFollowupRequestSeq", () => activeFollowupRequestSeq, (__v) => { activeFollowupRequestSeq = __v; });
-defineGlobalState("activeFollowupGhostText", () => activeFollowupGhostText, (__v) => { activeFollowupGhostText = __v; });
-defineGlobalState("agencyCatalog", () => agencyCatalog, (__v) => { agencyCatalog = __v; });
-defineGlobalState("agencyDivisions", () => agencyDivisions, (__v) => { agencyDivisions = __v; });
-defineGlobalState("agencyCatalogLoaded", () => agencyCatalogLoaded, (__v) => { agencyCatalogLoaded = __v; });
-defineGlobalState("agencyCatalogInFlight", () => agencyCatalogInFlight, (__v) => { agencyCatalogInFlight = __v; });
-defineGlobalState("_agencyDirectoryRendered", () => _agencyDirectoryRendered, (__v) => { _agencyDirectoryRendered = __v; });
-defineGlobalState("activeMentionIndex", () => activeMentionIndex, (__v) => { activeMentionIndex = __v; });
-defineGlobalState("activeMentionDivision", () => activeMentionDivision, (__v) => { activeMentionDivision = __v; });
-defineGlobalState("currentMentionRange", () => currentMentionRange, (__v) => { currentMentionRange = __v; });
-defineGlobalState("activeContextIndex", () => activeContextIndex, (__v) => { activeContextIndex = __v; });
-defineGlobalState("currentContextRange", () => currentContextRange, (__v) => { currentContextRange = __v; });
-defineGlobalState("ragCollections", () => ragCollections, (__v) => { ragCollections = __v; });
-defineGlobalState("activeRagCollectionIds", () => activeRagCollectionIds, (__v) => { activeRagCollectionIds = __v; });
-defineGlobalState("ragEmbeddingStatus", () => ragEmbeddingStatus, (__v) => { ragEmbeddingStatus = __v; });
-defineGlobalState("ragTargetUploadCollectionId", () => ragTargetUploadCollectionId, (__v) => { ragTargetUploadCollectionId = __v; });
-defineGlobalState("ragCollectionsLoading", () => ragCollectionsLoading, (__v) => { ragCollectionsLoading = __v; });
-defineGlobalState("ragCollectionsLoadedOnce", () => ragCollectionsLoadedOnce, (__v) => { ragCollectionsLoadedOnce = __v; });
-defineGlobalState("ragCollectionsError", () => ragCollectionsError, (__v) => { ragCollectionsError = __v; });
-defineGlobalState("ragPendingUploads", () => ragPendingUploads, (__v) => { ragPendingUploads = __v; });
-defineGlobalState("ragPendingUploadSeq", () => ragPendingUploadSeq, (__v) => { ragPendingUploadSeq = __v; });
-defineGlobalState("pendingAttachmentParses", () => pendingAttachmentParses, (__v) => { pendingAttachmentParses = __v; });
-defineGlobalState("pendingAttachmentSeq", () => pendingAttachmentSeq, (__v) => { pendingAttachmentSeq = __v; });
-defineGlobalState("renderedAttachmentPreviewSeq", () => renderedAttachmentPreviewSeq, (__v) => { renderedAttachmentPreviewSeq = __v; });
-defineGlobalState("attachmentPreviewAbortController", () => attachmentPreviewAbortController, (__v) => { attachmentPreviewAbortController = __v; });
-defineGlobalState("attachmentPreviewRequestSeq", () => attachmentPreviewRequestSeq, (__v) => { attachmentPreviewRequestSeq = __v; });
-defineGlobalState("attachmentPreviewModalWired", () => attachmentPreviewModalWired, (__v) => { attachmentPreviewModalWired = __v; });
-defineGlobalState("isChatInputComposing", () => isChatInputComposing, (__v) => { isChatInputComposing = __v; });

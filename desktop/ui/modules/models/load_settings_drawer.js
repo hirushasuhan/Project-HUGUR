@@ -1,5 +1,12 @@
 // HUGUR Studio ES Module: models/load_settings_drawer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { fetchBridgeJson } from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { loadInstalledModels, refreshHardwareFitCache } from "./hardware_fit.js";
+import { formatLoadSettingsFitMode } from "./header_memory.js";
+import { _hubState } from "./model_hub.js";
+import { uiState } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+
 
 // ============================================================================
 // Per-Model Load Settings Slide-Over Drawer (Live VRAM Fit & Runtime Wiring)
@@ -26,13 +33,13 @@ export function _isLocalGgufModelEntry(m) {
 }
 
 export function _findActiveLocalGgufModel() {
-  const models = Array.isArray(availableModels) ? availableModels : [];
+  const models = Array.isArray(uiState.availableModels) ? uiState.availableModels : [];
   const activeInstalled = models.find((m) => m && m.is_active && _isLocalGgufModelEntry(m));
   if (activeInstalled) return activeInstalled.name;
   const indexed = (typeof _hubState !== "undefined" && Array.isArray(_hubState.indexedModels))
     ? _hubState.indexedModels
     : [];
-  const curName = (typeof activeModel === "string" && activeModel) ? activeModel.toLowerCase() : "";
+  const curName = (typeof uiState.activeModel === "string" && uiState.activeModel) ? uiState.activeModel.toLowerCase() : "";
   if (curName) {
     const matchInst = models.find((m) => _isLocalGgufModelEntry(m) && String(m.name || "").toLowerCase() === curName);
     if (matchInst) return matchInst.name;
@@ -414,7 +421,7 @@ export function _scheduleLoadSettingsFitPreview(immediate = false) {
       flash_attention: payload.flash_attention ? "1" : "0",
       offload_kv_cache_to_gpu: payload.offload_kv_cache_to_gpu ? "1" : "0",
     });
-    let res = null;
+    let res;
     try {
       res = await fetchBridgeJson(`/api/models/load_config?${qs.toString()}`);
     } catch (err) {
@@ -668,7 +675,7 @@ export async function openModelLoadSettingsDrawer(modelName) {
   const closeBtn = document.getElementById("btn-close-load-settings-drawer");
   if (closeBtn) closeBtn.focus();
 
-  let res = null;
+  let res;
   try {
     res = await fetchBridgeJson(
       `/api/models/load_config?model=${encodeURIComponent(targetModel)}`
@@ -708,5 +715,3 @@ export function closeModelLoadSettingsDrawer(opts = {}) {
     _modelLoadDrawerState.lastTriggerEl.focus();
   }
 }
-
-registerCompatGlobals({ _isLocalGgufModelEntry, _findActiveLocalGgufModel, _getLoadSettingsSwitchState, _setLoadSettingsSwitchState, _readLoadSettingsIdleTtlMinutes, _applyLoadSettingsIdleTtlMinutes, _collectLoadSettingsPayload, _setLoadSettingsReloadNotice, _setLoadSettingsControlsDisabled, _resetLoadSettingsDrawerInputs, _setLoadSettingsDrawerState, _renderLoadSettingsPreviewUnavailable, _renderLoadSettingsFitBar, _applyLoadConfigResponseToDrawer, _scheduleLoadSettingsFitPreview, _initModelLoadSettingsDrawer, openModelLoadSettingsDrawer, closeModelLoadSettingsDrawer, _modelLoadDrawerState }, "models/load_settings_drawer.js");

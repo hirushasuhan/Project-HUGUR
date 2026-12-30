@@ -1,5 +1,39 @@
 // HUGUR Studio ES Module: chat/archiving.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import {
+  exportChatSession,
+  formatAllSessionsAsJson,
+  getChatSearchSnippet,
+  invalidateSavedChatTagsCache,
+  isSessionGenerating,
+  matchesChatSearch,
+  sanitizeExportFilename,
+  saveChatSessions,
+  triggerBlobDownload,
+} from "./bulk_select.js";
+import {
+  activateFallbackChatSession,
+  createNewChatSession,
+  deleteChatSession,
+  switchChatSession,
+  syncArchivedChatUi,
+} from "./dag_branches.js";
+import { closeAllChatExportMenus, renderChatHistorySidebar } from "./folders.js";
+import { stopChatGenerationForSession } from "./generation.js";
+import { chatHistoryStore, ensureChatHistoryReady, ensureSessionMessagesLoaded } from "./history_db.js";
+import {
+  BridgeConnectionStore,
+  chatInput,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  renderPanelErrorState,
+} from "../client/bridge.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
+import { loadCoworkMemory } from "../cowork/cowork_controller.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { uiState } from "../state/store.js";
+import { closeCommandPalette } from "../ui/command_palette.js";
+
 
 // =========================================================================
 // Non-Destructive Chat Archiving & Archived Chats Modal
@@ -9,8 +43,8 @@ let archivedChatsSortMode = "archivedAt_desc";
 let archivedChatsModalBound = false;
 
 export function getArchivedChatSessions() {
-  if (!Array.isArray(chatSessions)) return [];
-  return chatSessions.filter((s) => s && !s.ephemeral && Boolean(s.archived));
+  if (!Array.isArray(uiState.chatSessions)) return [];
+  return uiState.chatSessions.filter((s) => s && !s.ephemeral && Boolean(s.archived));
 }
 
 export function updateArchivedChatsCountBadge() {
@@ -52,7 +86,7 @@ export function formatRelativeArchiveTime(isoString) {
 export async function archiveChatSession(id, e) {
   e?.stopPropagation();
   await ensureChatHistoryReady();
-  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
+  const session = Array.isArray(uiState.chatSessions) ? uiState.chatSessions.find((s) => s && s.id === id) : null;
   if (!session) return;
   if (session.ephemeral) {
     showToast("Temporary chats cannot be archived.", "info");
@@ -65,10 +99,10 @@ export async function archiveChatSession(id, e) {
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus();
   }
-  if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
-    editingSessionId = null;
-    if (typeof editingSessionReturnSelector !== "undefined") {
-      editingSessionReturnSelector = null;
+  if (typeof uiState.editingSessionId !== "undefined" && uiState.editingSessionId === id) {
+    uiState.editingSessionId = null;
+    if (typeof uiState.editingSessionReturnSelector !== "undefined") {
+      uiState.editingSessionReturnSelector = null;
     }
   }
   if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(id)) {
@@ -82,13 +116,13 @@ export async function archiveChatSession(id, e) {
   }
   await saveChatSessions(id, { immediate: true });
 
-  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+  fetch(`${uiState.API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ archived: true }),
   }).catch(() => {});
 
-  if (activeSessionId === id) {
+  if (uiState.activeSessionId === id) {
     await activateFallbackChatSession();
   }
 
@@ -110,7 +144,7 @@ export async function archiveChatSession(id, e) {
 export async function unarchiveChatSession(id, e, options = {}) {
   e?.stopPropagation();
   await ensureChatHistoryReady();
-  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
+  const session = Array.isArray(uiState.chatSessions) ? uiState.chatSessions.find((s) => s && s.id === id) : null;
   if (!session || !session.archived) return;
   session.archived = false;
   session.archivedAt = null;
@@ -119,13 +153,13 @@ export async function unarchiveChatSession(id, e, options = {}) {
   }
   await saveChatSessions(id, { immediate: true });
 
-  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+  fetch(`${uiState.API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ archived: false }),
   }).catch(() => {});
 
-  if (activeSessionId === id && typeof syncArchivedChatUi === "function") {
+  if (uiState.activeSessionId === id && typeof syncArchivedChatUi === "function") {
     syncArchivedChatUi(session);
   }
   renderChatHistorySidebar();
@@ -140,8 +174,8 @@ export async function unarchiveChatSession(id, e, options = {}) {
 
 export async function archiveAllChatSessions() {
   await ensureChatHistoryReady();
-  const targets = Array.isArray(chatSessions)
-    ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
+  const targets = Array.isArray(uiState.chatSessions)
+    ? uiState.chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
     : [];
   if (targets.length === 0) {
     showToast("No active conversations to archive.", "info");
@@ -150,10 +184,10 @@ export async function archiveAllChatSessions() {
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus();
   }
-  if (typeof editingSessionId !== "undefined") {
-    editingSessionId = null;
-    if (typeof editingSessionReturnSelector !== "undefined") {
-      editingSessionReturnSelector = null;
+  if (typeof uiState.editingSessionId !== "undefined") {
+    uiState.editingSessionId = null;
+    if (typeof uiState.editingSessionReturnSelector !== "undefined") {
+      uiState.editingSessionReturnSelector = null;
     }
   }
   const nowIso = new Date().toISOString();
@@ -172,13 +206,13 @@ export async function archiveAllChatSessions() {
     invalidateSavedChatTagsCache();
   }
 
-  fetch(`${API_BASE}/api/sessions/archive-all`, {
+  fetch(`${uiState.API_BASE}/api/sessions/archive-all`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
   }).catch(() => {});
 
-  activeSessionId = null;
+  uiState.activeSessionId = null;
   createNewChatSession(false);
   renderChatHistorySidebar();
   const archModal = document.getElementById("archived-chats-modal");
@@ -194,7 +228,7 @@ export async function archiveAllChatSessions() {
       actionLabel: "Undo",
       onAction: async () => {
         for (const sid of archivedIds) {
-          const item = chatSessions.find((s) => s && s.id === sid);
+          const item = uiState.chatSessions.find((s) => s && s.id === sid);
           if (item && item.archived) {
             item.archived = false;
             item.archivedAt = null;
@@ -205,7 +239,7 @@ export async function archiveAllChatSessions() {
         if (typeof invalidateSavedChatTagsCache === "function") {
           invalidateSavedChatTagsCache();
         }
-        fetch(`${API_BASE}/api/sessions/unarchive-all`, {
+        fetch(`${uiState.API_BASE}/api/sessions/unarchive-all`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
@@ -241,7 +275,7 @@ export async function unarchiveAllChatSessions() {
     invalidateSavedChatTagsCache();
   }
 
-  fetch(`${API_BASE}/api/sessions/unarchive-all`, {
+  fetch(`${uiState.API_BASE}/api/sessions/unarchive-all`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
@@ -271,7 +305,7 @@ export async function exportArchivedChatSessions() {
   await Promise.all(archivedSessions.map((s) => ensureSessionMessagesLoaded(s)));
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-archived-chats-${dateTag}`, "hugur-archived-chats") + ".json";
-  const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const foldersArg = typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : [];
   const jsonText = formatAllSessionsAsJson(archivedSessions, foldersArg);
   triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
   showToast(
@@ -571,8 +605,8 @@ export function closeArchivedChatsModal(options = {}) {
   const modal = document.getElementById("archived-chats-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
-  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
-    return _modalA11yController.closeModal(modal, opts);
+  if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
+    return uiState._modalA11yController.closeModal(modal, opts);
   }
   modal.classList.add("hidden");
   return { closed: true, previousFocus: null };
@@ -622,8 +656,6 @@ export function initArchivedChatsModal() {
 }
 
 
-
-
 // =========================================================================
 // Personalization Memory Manager Modal & Global Memory Toggle
 // =========================================================================
@@ -645,12 +677,12 @@ const memoryManagerState = {
   busy: false,
 };
 
-function formatMemoryEntryCount(count) {
+export function formatMemoryEntryCount(count) {
   const n = Number(count) || 0;
   return `${n} ${n === 1 ? "entry" : "entries"}`;
 }
 
-function syncMemoryCountBadges(count) {
+export function syncMemoryCountBadges(count) {
   const label = formatMemoryEntryCount(count);
   ["settings-memory-count", "memory-manager-count", "cowork-memory-count"].forEach((id) => {
     const el = document.getElementById(id);
@@ -658,7 +690,7 @@ function syncMemoryCountBadges(count) {
   });
 }
 
-function syncMemoryToggleUI(enabled) {
+export function syncMemoryToggleUI(enabled) {
   const isOn = Boolean(enabled);
   memoryEnabledState = isOn;
   ["btn-settings-memory-toggle", "btn-modal-memory-toggle"].forEach((id) => {
@@ -729,7 +761,7 @@ function flattenMemoryResponse(memoryMap) {
   return flat;
 }
 
-async function refreshMemorySummaryCount() {
+export async function refreshMemorySummaryCount() {
   const res = await fetchBridgeJson("/api/cowork/memory");
   if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
     return;
@@ -1188,7 +1220,7 @@ function renderMemoryManagerList() {
   });
 }
 
-async function openMemoryManagerModal() {
+export async function openMemoryManagerModal() {
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return;
   if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-options-popover")) {
@@ -1222,14 +1254,14 @@ function closeMemoryManagerModal(options = {}) {
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
-  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
-    return _modalA11yController.closeModal(modal, opts);
+  if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
+    return uiState._modalA11yController.closeModal(modal, opts);
   }
   modal.classList.add("hidden");
   return { closed: true, previousFocus: null };
 }
 
-function initMemoryManagerModal() {
+export function initMemoryManagerModal() {
   if (memoryManagerModalBound) return;
   memoryManagerModalBound = true;
 
@@ -1314,13 +1346,3 @@ function initMemoryManagerModal() {
     }
   });
 }
-
-
-
-
-registerCompatGlobals({ getArchivedChatSessions, updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, unarchiveAllChatSessions, exportArchivedChatSessions, renderArchivedChatsModal, openArchivedChatsModal, closeArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, applyMemoryEnabledState, flattenMemoryResponse, refreshMemorySummaryCount, fetchMemoryManagerEntries, buildMemoryInlineFormElement, submitMemoryManagerForm, deleteMemoryManagerEntry, clearAllMemoryManagerEntries, renderMemoryManagerList, openMemoryManagerModal, closeMemoryManagerModal, initMemoryManagerModal, MEMORY_MANAGER_CATEGORIES, memoryManagerState }, "chat/archiving.js");
-defineGlobalState("archivedChatsSearchQuery", () => archivedChatsSearchQuery, (__v) => { archivedChatsSearchQuery = __v; });
-defineGlobalState("archivedChatsSortMode", () => archivedChatsSortMode, (__v) => { archivedChatsSortMode = __v; });
-defineGlobalState("archivedChatsModalBound", () => archivedChatsModalBound, (__v) => { archivedChatsModalBound = __v; });
-defineGlobalState("memoryEnabledState", () => memoryEnabledState, (__v) => { memoryEnabledState = __v; });
-defineGlobalState("memoryManagerModalBound", () => memoryManagerModalBound, (__v) => { memoryManagerModalBound = __v; });

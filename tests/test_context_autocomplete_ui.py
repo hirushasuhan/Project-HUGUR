@@ -247,6 +247,7 @@ const sandbox = {
   },
 };
 
+sandbox.uiState = sandbox;
 vm.createContext(sandbox);
 sandbox.window = sandbox;
 vm.runInContext(

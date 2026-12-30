@@ -53,5 +53,5 @@
     if (unlistenPromise && typeof unlistenPromise.catch === "function") {
       unlistenPromise.catch(() => {});
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
 })();

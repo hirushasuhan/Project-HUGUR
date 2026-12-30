@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const UI_DIR = path.join(REPO_ROOT, "desktop", "ui");
@@ -26,14 +27,16 @@ function listUiModuleFiles() {
   return results.sort();
 }
 
+function importUiModule(relPath) {
+  const fullPath = path.join(MODULES_DIR, relPath);
+  return import(pathToFileURL(fullPath).href);
+}
+
 function readAllUiModulesSource() {
   return listUiModuleFiles()
     .map((file) =>
       fs
         .readFileSync(file, "utf8")
-        .replace(/^import\s+.*from\s+["']\.\.\/compat\/globals\.js["'];\s*$/gm, "")
-        .replace(/^registerCompatGlobals\(.*\);\s*$/gm, "")
-        .replace(/^defineGlobalState\(.*\);\s*$/gm, "")
         .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, "")
     )
     .join("\n");
@@ -44,5 +47,6 @@ module.exports = {
   UI_DIR,
   MODULES_DIR,
   listUiModuleFiles,
+  importUiModule,
   readAllUiModulesSource,
 };

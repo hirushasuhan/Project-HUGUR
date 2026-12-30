@@ -79,12 +79,15 @@ const compareMod = await import("../desktop/ui/modules/chat/compare.js");
 const compatMod = await import("../desktop/ui/modules/compat/globals.js");
 
 describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js)", () => {
-  it("loads all 32 domain ES modules and registers them in moduleRegistry", () => {
+  it("loads all 32 domain ES modules and exposes only allowlisted legacy-script globals", () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.ok(mainMod.LOADED_UI_MODULES.length >= 28);
-    assert.ok(compatMod.moduleRegistry.size >= 28);
-    assert.equal(typeof globalThis.normalizeReasoningEffort, "function");
-    assert.equal(typeof globalThis.detectAndParseChatImportData, "function");
+    assert.equal(mainMod.LOADED_UI_MODULES.length, 32);
+    assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
+    assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
+    assert.equal(typeof globalThis.showToast, "function");
+    assert.equal(typeof globalThis.sanitizeUrl, "function");
+    assert.equal(typeof globalThis.normalizeReasoningEffort, "undefined");
+    assert.equal(typeof globalThis.detectAndParseChatImportData, "undefined");
   });
 });
 
@@ -228,9 +231,9 @@ describe("9. Per-model load settings helpers (modules/models/load_settings_drawe
 
 describe("10. Command palette & keyboard target detection (modules/ui/command_palette.js)", () => {
   it("identifies editable vs non-editable keyboard event targets", () => {
-    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new Element("INPUT")), true);
-    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new Element("TEXTAREA")), true);
-    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new Element("DIV", false)), false);
+    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new globalThis.Element("INPUT")), true);
+    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new globalThis.Element("TEXTAREA")), true);
+    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new globalThis.Element("DIV", false)), false);
   });
 });
 

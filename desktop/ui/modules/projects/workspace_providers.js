@@ -1,5 +1,62 @@
 // HUGUR Studio ES Module: projects/workspace_providers.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { onDomReady } from "../compat/globals.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  antigravityLog,
+  btnRunTeam,
+  chatInput,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  headerModelSelect,
+  messagesList,
+  preflightModal,
+  renderPanelErrorState,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  _coworkFallbackPoller,
+  _supervisorPoller,
+  createVisibilityDomTimer,
+  invokeTauri,
+  isAppWindowHidden,
+  isInternetOnline,
+  openOnlineConsentModal,
+  registerVisibilityListener,
+  renderAccessibleIconButtonHtml,
+  showToast,
+  switchTab,
+  updateAttachmentCapabilities,
+  updateChatPlaceholderForActiveModel,
+} from "../client/lifecycle.js";
+import { _coworkTasksById, loadCoworkTasks } from "../cowork/cowork_controller.js";
+import { refreshRuntimeDiagnosticsSummary } from "../diagnostics/health_logs.js";
+import {
+  cancelActiveDownload,
+  getModelCategoryBadge,
+  hwFitCache,
+  normalizeFitModelKey,
+  openApiKeyModal,
+  openRemoveKeyModal,
+  populateModelSelectors,
+  pullModel,
+  refreshHardwareFitCache,
+  renderHardwareReadinessSummary,
+  renderInstalledModels,
+  setupHardwareReadinessControls,
+  startModelDownload,
+  switchModel,
+  updateTriggerLabel,
+  updateVirtualModelsBarActive,
+} from "../models/hardware_fit.js";
+import { applyFitMatrixRows, syncHardwareProfileSelects } from "../models/header_memory.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { ensureOfficePolling, renderTeamRoster } from "../office/virtual_office.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { showPreflightModal, switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { sanitizeUrl, uiState } from "../state/store.js";
+
 
 export async function loadCloudModels() {
   const res = await fetchBridgeJson("/api/cloud/config");
@@ -25,12 +82,12 @@ export async function loadCloudModels() {
       : [11434, 3001, 1234, 1337, 8000, 8080, 10000];
     renderConfiguredCloudModels(customList, data.active_model, providersArr);
 
-    populateModelSelectors(availableModels);
+    populateModelSelectors(uiState.availableModels);
     updateAttachmentCapabilities();
     if (window.__lastTeamRosterState) {
       renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
     }
-    updateVirtualModelsBarActive(data.active_model || activeModel);
+    updateVirtualModelsBarActive(data.active_model || uiState.activeModel);
     return;
   }
   console.error("Cloud config error:", res.message || res.status);
@@ -52,7 +109,7 @@ export async function loadCloudModels() {
   }
 }
 
-export function renderCloudProvidersHub(providers, activeModel, healthData) {
+export function renderCloudProvidersHub(providers, activeModel) {
   const container = document.getElementById("cloud-providers-hub");
   if (!container) return;
   container.innerHTML = "";
@@ -108,7 +165,7 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
-    let keysSectionHtml = "";
+    let keysSectionHtml;
     if (maskedKeys.length > 0) {
       keysSectionHtml = `
         <div class="phub-keys-section">
@@ -209,7 +266,7 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
         const keyIdx = btn.getAttribute("data-key-index");
         btn.disabled = true;
         try {
-          const res = await fetch(`${API_BASE}/api/cloud/remove_key`, {
+          const res = await fetch(`${uiState.API_BASE}/api/cloud/remove_key`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ provider: pId, key_index: parseInt(keyIdx, 10) }),
@@ -265,7 +322,7 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
           latSpan.style.color = "var(--text-muted)";
         }
         try {
-          const res = await fetch(`${API_BASE}/api/cloud/test_connection`, {
+          const res = await fetch(`${uiState.API_BASE}/api/cloud/test_connection`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ provider: pId }),
@@ -409,7 +466,7 @@ export function renderConfiguredCloudModels(customModels, activeModel, cloudProv
         });
         if (!ok) return;
         try {
-          const res = await fetch(`${API_BASE}/api/cloud/delete_model`, {
+          const res = await fetch(`${uiState.API_BASE}/api/cloud/delete_model`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ model_name: m.model_name }),
@@ -430,7 +487,7 @@ export function renderConfiguredCloudModels(customModels, activeModel, cloudProv
 }
 
 // 8. Continuous Supervisor (Antigravity) & Active Runs Monitor
-const _soloTaskDispatchErrors = new Map();
+export const _soloTaskDispatchErrors = new Map();
 let _supervisorRuns = [];
 const _supervisorLogsExpanded = new Map();
 
@@ -444,7 +501,7 @@ function _isSoloTaskActiveStatus(status) {
   return upper === "RUNNING" || upper === "PAUSED" || upper === "STALLED_RECOVERING" || upper === "PENDING";
 }
 
-function updateActiveRunsSummary() {
+export function updateActiveRunsSummary() {
   const countEl = document.getElementById("cowork-active-runs-count");
   const emptyEl = document.getElementById("cowork-active-runs-empty");
   const tasksTable = document.getElementById("cowork-tasks-table");
@@ -472,11 +529,11 @@ function updateActiveRunsSummary() {
   }
 }
 
-async function triggerSoloTaskAutoRun(taskId, title = "") {
+export async function triggerSoloTaskAutoRun(taskId) {
   const tid = String(taskId || "").trim();
   if (!tid) return false;
   try {
-    const res = await fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
+    const res = await fetch(`${uiState.API_BASE}/api/cowork/tasks/run_auto`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: tid, mode: "solo" }),
@@ -495,7 +552,7 @@ async function triggerSoloTaskAutoRun(taskId, title = "") {
     }
     _soloTaskDispatchErrors.delete(tid);
     ensureOfficePolling("", tid);
-    if (!_sseConnected) {
+    if (!uiState._sseConnected) {
       _coworkFallbackPoller.start(false);
     }
     await loadCoworkTasks();
@@ -606,7 +663,7 @@ function renderSupervisorRuns() {
   updateActiveRunsSummary();
 }
 
-async function loadSupervisorRuns({ fromPoller = false } = {}) {
+export async function loadSupervisorRuns({ fromPoller = false } = {}) {
   const container = document.getElementById("cowork-supervisor-runs");
   if (!container) {
     if (fromPoller) _supervisorPoller.stop();
@@ -641,7 +698,7 @@ async function stopSupervisorRun(runId, triggerBtn = null) {
     triggerBtn.textContent = "Stopping...";
   }
   try {
-    const res = await fetch(`${API_BASE}/api/cowork/supervisor/stop`, {
+    const res = await fetch(`${uiState.API_BASE}/api/cowork/supervisor/stop`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ run_id: rid }),
@@ -679,7 +736,7 @@ async function stopSupervisorRun(runId, triggerBtn = null) {
 
 export async function runContinuousSupervisor({ task, project_path = "", use_team = true }) {
   if (!task) return;
-  const targetPath = project_path || activeProjectPath || "";
+  const targetPath = project_path || uiState.activeProjectPath || "";
   const ok = await showPaiConfirm({
     title: "Start Autonomous Antigravity Supervisor",
     badge: "Antigravity",
@@ -694,7 +751,7 @@ export async function runContinuousSupervisor({ task, project_path = "", use_tea
 
   if (btnRunTeam) btnRunTeam.disabled = true;
   try {
-    const res = await fetch(`${API_BASE}/api/antigravity/run`, {
+    const res = await fetch(`${uiState.API_BASE}/api/antigravity/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -770,7 +827,7 @@ export function setupHumanizerTool() {
   const refreshHumanizerStatus = async () => {
     if (!statusPillEl) return;
     try {
-      const res = await fetch(`${API_BASE}/api/tools/status`);
+      const res = await fetch(`${uiState.API_BASE}/api/tools/status`);
       const st = await res.json();
       statusPillEl.classList.remove("ready", "offline");
       if (st.recommended_mode === "hybrid") {
@@ -781,7 +838,7 @@ export function setupHumanizerTool() {
         statusPillEl.classList.add("offline");
         statusPillEl.textContent = "Offline Deterministic Mode";
       }
-    } catch (_e) {
+    } catch {
       statusPillEl.classList.remove("ready");
       statusPillEl.classList.add("offline");
       statusPillEl.textContent = "Offline Deterministic Mode";
@@ -1032,10 +1089,10 @@ export function setupHumanizerTool() {
 
   const parseToolJson = async (res) => {
     const raw = await res.text();
-    let parsed = null;
+    let parsed;
     try {
       parsed = raw ? JSON.parse(raw) : null;
-    } catch (_e) {
+    } catch {
       parsed = null;
     }
     if (!res.ok) {
@@ -1188,7 +1245,7 @@ export function setupHumanizerTool() {
         reader.onerror = () => reject(new Error("Failed to read selected file."));
         reader.readAsDataURL(file);
       });
-      const res = await fetch(`${API_BASE}/api/tools/extract_file`, {
+      const res = await fetch(`${uiState.API_BASE}/api/tools/extract_file`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: file.name, base64 }),
@@ -1262,7 +1319,7 @@ export function setupHumanizerTool() {
       statusEl.textContent = "Checking grammar...";
     }
     try {
-      const res = await fetch(`${API_BASE}/api/tools/grammar`, {
+      const res = await fetch(`${uiState.API_BASE}/api/tools/grammar`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: txt, tone, use_llm: true }),
@@ -1300,7 +1357,7 @@ export function setupHumanizerTool() {
       statusEl.textContent = "Scanning originality & web matches...";
     }
     try {
-      const res = await fetch(`${API_BASE}/api/tools/plagiarism`, {
+      const res = await fetch(`${uiState.API_BASE}/api/tools/plagiarism`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1348,7 +1405,7 @@ export function setupHumanizerTool() {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
     try {
-      const res = await fetch(`${API_BASE}/api/tools/detect`, {
+      const res = await fetch(`${uiState.API_BASE}/api/tools/detect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: txt }),
@@ -1428,7 +1485,7 @@ export function setupHumanizerTool() {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 180000);
     try {
-      const res = await fetch(`${API_BASE}/api/tools/humanize`, {
+      const res = await fetch(`${uiState.API_BASE}/api/tools/humanize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1545,7 +1602,7 @@ export function setupHumanizerTool() {
     try {
       await navigator.clipboard.writeText(out);
       showToast("Humanized text copied to clipboard.", "success", "Copied");
-    } catch (_e) {
+    } catch {
       showToast("Could not copy humanized text to clipboard.", "error");
     }
   });
@@ -1583,7 +1640,6 @@ export function setupHumanizerTool() {
   });
 }
 
-let _detectedPlatformOs = "unknown";
 
 export function updateGithubTokenStorageCopy(isWin) {
   const storageEl = document.getElementById("github-token-storage-copy");
@@ -1595,8 +1651,8 @@ export function updateGithubTokenStorageCopy(isWin) {
 
 export function applyPlatformOsCopy(platformOs) {
   const norm = String(platformOs || "").trim().toLowerCase();
-  if (norm) _detectedPlatformOs = norm;
-  const isWin = _detectedPlatformOs === "windows";
+  if (norm) uiState._detectedPlatformOs = norm;
+  const isWin = uiState._detectedPlatformOs === "windows";
   const vramLabel = document.getElementById("doc-vram-label");
   if (vramLabel) {
     vramLabel.textContent = isWin ? "GPU VRAM & WDDM Headroom:" : "GPU VRAM Headroom:";
@@ -1606,7 +1662,7 @@ export function applyPlatformOsCopy(platformOs) {
 
 export async function loadSystemCapabilities() {
   try {
-    const res = await fetch(`${API_BASE}/api/system/capabilities`);
+    const res = await fetch(`${uiState.API_BASE}/api/system/capabilities`);
     if (!res.ok) return null;
     const caps = await res.json();
     window.__HUGUR_CAPABILITIES__ = caps;
@@ -1776,7 +1832,7 @@ export function applyDoctorHardwareTelemetry(data, options) {
   if (data.platform_os && typeof applyPlatformOsCopy === "function") {
     applyPlatformOsCopy(data.platform_os);
   }
-  const detectedOs = typeof _detectedPlatformOs !== "undefined" ? _detectedPlatformOs : "";
+  const detectedOs = typeof uiState._detectedPlatformOs !== "undefined" ? uiState._detectedPlatformOs : "";
   const isWinPlatform =
     detectedOs === "windows" ||
     String(data.platform_os || "").toLowerCase() === "windows" ||
@@ -1846,9 +1902,9 @@ export function applyDoctorHardwareTelemetry(data, options) {
   const inlineProfSel = document.getElementById("setting-hw-profile");
   if (inlineProfSel && !opts.keepProfile && data.profile) {
     inlineProfSel.value = data.profile;
-    if (typeof _activeHwProfile !== "undefined") {
-      _activeHwProfile = data.profile;
-      _hwProfileInitialized = true;
+    if (typeof uiState._activeHwProfile !== "undefined") {
+      uiState._activeHwProfile = data.profile;
+      uiState._hwProfileInitialized = true;
     }
     if (typeof syncHardwareProfileSelects === "function") {
       syncHardwareProfileSelects(data.profile);
@@ -1874,7 +1930,7 @@ export function applyDoctorHardwareTelemetry(data, options) {
 
   const elModel = document.getElementById("doc-model");
   if (elModel && (data.active_model || data.hardware)) {
-    elModel.textContent = data.active_model || (typeof activeModel !== "undefined" ? activeModel : "");
+    elModel.textContent = data.active_model || (typeof uiState.activeModel !== "undefined" ? uiState.activeModel : "");
   }
 
   const elPython = document.getElementById("doc-python");
@@ -1890,7 +1946,7 @@ if (typeof window !== "undefined") {
 export async function loadDoctorTelemetry(opts) {
   try {
     const freshParam = opts && opts.fresh ? "&fresh=1" : "";
-    const res = await fetch(`${API_BASE}/api/doctor?include_fit_matrix=1${freshParam}`);
+    const res = await fetch(`${uiState.API_BASE}/api/doctor?include_fit_matrix=1${freshParam}`);
     const data = await res.json();
     const deep = data.deep_hardware || {};
     applyDoctorHardwareTelemetry(data);
@@ -1919,9 +1975,9 @@ export async function loadDoctorTelemetry(opts) {
     }
     if (!Array.isArray(data.fit_matrix)) {
       refreshHardwareFitCache({ force: Boolean(opts && opts.fresh) });
-    } else if (Array.isArray(availableModels) && availableModels.length > 0) {
-      renderInstalledModels(availableModels);
-      populateModelSelectors(availableModels);
+    } else if (Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0) {
+      renderInstalledModels(uiState.availableModels);
+      populateModelSelectors(uiState.availableModels);
     }
   } catch (err) {
     console.error("Telemetry error:", err);
@@ -1979,11 +2035,10 @@ export const WEATHER_SVGS = {
 // Weather telemetry is strictly on-demand via /weather [city] in Chat (no startup polling).
 
 let preflightPollTimer = null;
-let preflightDismissed = false;
-let latestPreflightData = null;
+
+
 let zeroKeyAutoRegistered = false;
-let pendingZeroKeyPreset = null;
-let openOnlineConsentModalFn = null;
+
 
 export function isZeroKeyOnlineConsented(pf) {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -2102,14 +2157,14 @@ export function getOllamaOsGuidance(pf) {
 
 export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
   if (!preset || !preset.model_name || !preset.provider_url) return false;
-  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
-    if (!silent && typeof openOnlineConsentModalFn === "function") {
-      openOnlineConsentModalFn("zero_key_cloud", preset);
+  if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
+    if (!silent && typeof uiState.openOnlineConsentModalFn === "function") {
+      uiState.openOnlineConsentModalFn("zero_key_cloud", preset);
     }
     return false;
   }
   try {
-    const saveRes = await fetch(`${API_BASE}/api/cloud/save_model`, {
+    const saveRes = await fetch(`${uiState.API_BASE}/api/cloud/save_model`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2129,24 +2184,24 @@ export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
       return false;
     }
 
-    const switchRes = await fetch(`${API_BASE}/api/models/switch`, {
+    const switchRes = await fetch(`${uiState.API_BASE}/api/models/switch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: preset.model_name }),
     });
     const switchData = await switchRes.json().catch(() => ({}));
     if (switchRes.ok && switchData.success) {
-      activeModel = preset.model_name;
+      uiState.activeModel = preset.model_name;
     }
 
     await loadCloudModels();
     if (headerModelSelect) {
       headerModelSelect.value = preset.model_name;
     }
-    populateModelSelectors(availableModels);
+    populateModelSelectors(uiState.availableModels);
     updateTriggerLabel(preset.shortLabel || `${preset.name} (Zero-Key)`);
     updateChatPlaceholderForActiveModel();
-    updateVirtualModelsBarActive(activeModel);
+    updateVirtualModelsBarActive(uiState.activeModel);
     updateZeroKeySetupBanner();
     if (!silent) {
       showToast(`Switched to ${preset.shortLabel || preset.name}`, "success", "Zero-Key Cloud");
@@ -2165,7 +2220,7 @@ export async function ensureZeroKeyFallbackOnStartup(pf) {
   if (zeroKeyAutoRegistered) return;
   const localModels = (pf && pf.models && Array.isArray(pf.models.installed))
     ? pf.models.installed
-    : (availableModels || []);
+    : (uiState.availableModels || []);
   if (localModels.length > 0) {
     // Returning user with local Ollama models: select local model and keep banner hidden.
     return;
@@ -2183,11 +2238,11 @@ export async function ensureZeroKeyFallbackOnStartup(pf) {
 
   if (hasSavedCloudChat || hasUserApiKeys) {
     // Respect user's already-configured cloud model; ensure a valid model is selected if activeModel is still "auto".
-    if ((!activeModel || activeModel === "auto") && configuredCloud.length > 0) {
+    if ((!uiState.activeModel || uiState.activeModel === "auto") && configuredCloud.length > 0) {
       const firstChat = configuredCloud.find((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
       if (firstChat && firstChat.model_name) {
-        activeModel = firstChat.model_name;
-        populateModelSelectors(availableModels);
+        uiState.activeModel = firstChat.model_name;
+        populateModelSelectors(uiState.availableModels);
       }
     }
     return;
@@ -2204,7 +2259,7 @@ export function renderZeroKeyProviderPopover() {
   const popover = document.getElementById("zero-key-provider-popover");
   if (!popover) return;
   popover.innerHTML = "";
-  const activePreset = findZeroKeyPresetForModel(activeModel);
+  const activePreset = findZeroKeyPresetForModel(uiState.activeModel);
 
   ZERO_KEY_CLOUD_PRESETS.forEach((preset) => {
     const btn = document.createElement("button");
@@ -2265,7 +2320,7 @@ export function openZeroKeyProviderPopover(options = {}) {
   } else {
     popover.classList.remove("hidden");
     popover.setAttribute("aria-hidden", "false");
-    try { popover.inert = false; } catch (_) {}
+    try { popover.inert = false; } catch { /* ignore */ }
     popover.removeAttribute("inert");
     trigger.setAttribute("aria-expanded", "true");
   }
@@ -2294,7 +2349,7 @@ export function closeZeroKeyProviderPopover(options = {}) {
   if (popover) {
     popover.classList.add("hidden");
     popover.setAttribute("aria-hidden", "true");
-    try { popover.inert = true; } catch (_) {}
+    try { popover.inert = true; } catch { /* ignore */ }
     popover.setAttribute("inert", "");
   }
   if (trigger) trigger.setAttribute("aria-expanded", "false");
@@ -2327,7 +2382,7 @@ export function resolveZeroKeySetupPreset(presetOrBtn) {
   if (presetOrBtn && typeof presetOrBtn === "object" && presetOrBtn.model_name && presetOrBtn.provider_url) {
     return presetOrBtn;
   }
-  const cloudCfg = latestPreflightData && latestPreflightData.zero_key_cloud;
+  const cloudCfg = uiState.latestPreflightData && uiState.latestPreflightData.zero_key_cloud;
   if (cloudCfg && cloudCfg.provider) {
     const matched = ZERO_KEY_CLOUD_PRESETS.find((p) => p.id === cloudCfg.provider);
     if (matched) return matched;
@@ -2337,9 +2392,9 @@ export function resolveZeroKeySetupPreset(presetOrBtn) {
 
 export async function activateZeroKeyCloudSetup(presetOrBtn) {
   const preset = resolveZeroKeySetupPreset(presetOrBtn);
-  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
-    if (typeof openOnlineConsentModalFn === "function") {
-      openOnlineConsentModalFn("zero_key_cloud", preset);
+  if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
+    if (typeof uiState.openOnlineConsentModalFn === "function") {
+      uiState.openOnlineConsentModalFn("zero_key_cloud", preset);
     } else if (typeof openOnlineConsentModal === "function") {
       openOnlineConsentModal("zero_key_cloud", preset);
     }
@@ -2361,7 +2416,7 @@ export function updateZeroKeySetupBanner() {
   const recModelEl = document.getElementById("zero-key-banner-rec-model");
   const fitBadgeEl = document.getElementById("zero-key-banner-fit-badge");
 
-  const hasLocalModels = Array.isArray(availableModels) && availableModels.length > 0;
+  const hasLocalModels = Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0;
   if (hasLocalModels) {
     banner.classList.add("hidden");
     banner.classList.remove("is-offline");
@@ -2369,21 +2424,21 @@ export function updateZeroKeySetupBanner() {
     return;
   }
 
-  const sessionDismissed = typeof preflightDismissed !== "undefined" && Boolean(preflightDismissed);
-  const downloadingNow = (typeof isModelDownloading !== "undefined" && Boolean(isModelDownloading))
-    || (typeof isDownloadPaused !== "undefined" && Boolean(isDownloadPaused));
+  const sessionDismissed = typeof uiState.preflightDismissed !== "undefined" && Boolean(uiState.preflightDismissed);
+  const downloadingNow = (typeof uiState.isModelDownloading !== "undefined" && Boolean(uiState.isModelDownloading))
+    || (typeof uiState.isDownloadPaused !== "undefined" && Boolean(uiState.isDownloadPaused));
   if (sessionDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
     return;
   }
 
-  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
-  const osGuidance = getOllamaOsGuidance(latestPreflightData);
-  const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
-  const olInstalled = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.installed);
-  const rec = (latestPreflightData && latestPreflightData.recommended_first_model) || null;
-  const hwSummary = formatInlineHardwareSummary(latestPreflightData);
+  const isOffline = !isZeroKeyOnlineConsented(uiState.latestPreflightData);
+  const osGuidance = getOllamaOsGuidance(uiState.latestPreflightData);
+  const olRunning = Boolean(uiState.latestPreflightData && uiState.latestPreflightData.ollama && uiState.latestPreflightData.ollama.running);
+  const olInstalled = Boolean(uiState.latestPreflightData && uiState.latestPreflightData.ollama && uiState.latestPreflightData.ollama.installed);
+  const rec = (uiState.latestPreflightData && uiState.latestPreflightData.recommended_first_model) || null;
+  const hwSummary = formatInlineHardwareSummary(uiState.latestPreflightData);
 
   if (hwRowEl) {
     const showHw = Boolean(hwSummary || rec);
@@ -2462,7 +2517,7 @@ export function updateZeroKeySetupBanner() {
     }
     closeZeroKeyProviderPopover();
     if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
-      syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
+      syncInlineSetupDownloadUI(Boolean(typeof uiState.isDownloadPaused !== "undefined" && uiState.isDownloadPaused));
     }
     return;
   }
@@ -2470,20 +2525,20 @@ export function updateZeroKeySetupBanner() {
   let isDismissed = false;
   try {
     isDismissed = localStorage.getItem(ZERO_KEY_BANNER_DISMISSED_KEY) === "1";
-  } catch (_) {}
+  } catch { /* ignore */ }
   if (isDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
     return;
   }
 
-  const activePreset = findZeroKeyPresetForModel(activeModel);
+  const activePreset = findZeroKeyPresetForModel(uiState.activeModel);
   const configuredCloud = window.__configuredCloudModels || [];
   const hasCustomPaidKey = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
   const usingCustomNonZeroModel = !activePreset
-    && activeModel
-    && activeModel !== "auto"
-    && (configuredCloud.some((cm) => cm.model_name === activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
+    && uiState.activeModel
+    && uiState.activeModel !== "auto"
+    && (configuredCloud.some((cm) => cm.model_name === uiState.activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
 
   if (usingCustomNonZeroModel && !downloadingNow) {
     banner.classList.add("hidden");
@@ -2511,7 +2566,7 @@ export function updateZeroKeySetupBanner() {
     switchBtn.classList.remove("hidden");
   }
   if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
-    syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
+    syncInlineSetupDownloadUI(Boolean(typeof uiState.isDownloadPaused !== "undefined" && uiState.isDownloadPaused));
   }
 }
 
@@ -2525,15 +2580,15 @@ export function setupZeroKeySetupBanner() {
   if (setupBtn) {
     setupBtn.addEventListener("click", async () => {
       closeZeroKeyProviderPopover();
-      let pf = latestPreflightData;
+      let pf = uiState.latestPreflightData;
       try {
-        const res = await fetch(`${API_BASE}/api/system/preflight`);
+        const res = await fetch(`${uiState.API_BASE}/api/system/preflight`);
         const fresh = await res.json();
         if (fresh && fresh.success) {
-          latestPreflightData = fresh;
+          uiState.latestPreflightData = fresh;
           pf = fresh;
         }
-      } catch (_) {}
+      } catch { /* ignore */ }
 
       if (pf && pf.ollama && pf.ollama.running && ((pf.models && pf.models.count) || 0) === 0) {
         const rec = pf.recommended_first_model || {
@@ -2607,7 +2662,7 @@ export function setupZeroKeySetupBanner() {
         isOpen: () => !popover.classList.contains("hidden"),
         closeOnTab: true,
         onOpenMenu: ({ focusMode } = {}) => {
-          if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+          if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
             closeZeroKeyProviderPopover({ restoreFocus: false });
             activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
             return;
@@ -2622,7 +2677,7 @@ export function setupZeroKeySetupBanner() {
 
     switchBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+      if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
         closeZeroKeyProviderPopover({ restoreFocus: false });
         activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
         return;
@@ -2646,13 +2701,13 @@ export function setupZeroKeySetupBanner() {
 
   if (dismissBtn) {
     dismissBtn.addEventListener("click", () => {
-      if (typeof preflightDismissed !== "undefined") {
-        preflightDismissed = true;
+      if (typeof uiState.preflightDismissed !== "undefined") {
+        uiState.preflightDismissed = true;
       }
-      if (isZeroKeyOnlineConsented(latestPreflightData)) {
+      if (isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
         try {
           localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
       const banner = document.getElementById("zero-key-setup-banner");
       if (banner) banner.classList.add("hidden");
@@ -2668,7 +2723,7 @@ let preflightRequestInFlight = null;
 
 export function fetchSystemPreflight() {
   if (!preflightRequestInFlight) {
-    preflightRequestInFlight = fetch(`${API_BASE}/api/system/preflight`)
+    preflightRequestInFlight = fetch(`${uiState.API_BASE}/api/system/preflight`)
       .then((res) => res.json())
       .finally(() => {
         preflightRequestInFlight = null;
@@ -2685,7 +2740,7 @@ export function stopPreflightPolling() {
 }
 
 export function dismissPreflightModal() {
-  preflightDismissed = true;
+  uiState.preflightDismissed = true;
   stopPreflightPolling();
   if (preflightModal) {
     preflightModal.classList.add("hidden");
@@ -2693,19 +2748,19 @@ export function dismissPreflightModal() {
 }
 
 export function startPreflightPolling() {
-  if (preflightPollTimer || preflightDismissed || isAppWindowHidden()) return;
+  if (preflightPollTimer || uiState.preflightDismissed || isAppWindowHidden()) return;
   preflightPollTimer = createManagedPoller({
     name: "preflightStatus",
     intervalMs: 1500,
     hiddenIntervalMs: null,
     run: async () => {
-      if (preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
+      if (uiState.preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
         stopPreflightPolling();
         return;
       }
       try {
         const data = await fetchSystemPreflight();
-        if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
+        if (uiState.preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
           stopPreflightPolling();
           return;
         }
@@ -2715,7 +2770,7 @@ export function startPreflightPolling() {
             stopPreflightPolling();
           }
         }
-      } catch (_) {}
+      } catch { /* ignore */ }
     },
   });
 }
@@ -2723,7 +2778,7 @@ export function startPreflightPolling() {
 registerVisibilityListener((hidden) => {
   if (hidden) {
     stopPreflightPolling();
-  } else if (!preflightDismissed && preflightModal && !preflightModal.classList.contains("hidden")) {
+  } else if (!uiState.preflightDismissed && preflightModal && !preflightModal.classList.contains("hidden")) {
     startPreflightPolling();
   }
 });
@@ -2762,21 +2817,23 @@ export function buildStarterCardsHtml() {
   return `<div class="starter-prompts-grid" id="starter-prompts-grid" role="group" aria-label="Starter prompt suggestions">${cards}</div>`;
 }
 
-if (messagesList) {
-  messagesList.addEventListener("click", (e) => {
-    const card = e.target.closest(".starter-prompt-card");
-    if (!card || !chatInput) return;
-    const promptText = card.getAttribute("data-prompt") || "";
-    if (!promptText) return;
-    chatInput.value = promptText;
-    chatInput.dispatchEvent(new Event("input", { bubbles: true }));
-    chatInput.focus();
-    chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-  });
-}
+onDomReady(() => {
+  if (messagesList) {
+    messagesList.addEventListener("click", (e) => {
+      const card = e.target.closest(".starter-prompt-card");
+      if (!card || !chatInput) return;
+      const promptText = card.getAttribute("data-prompt") || "";
+      if (!promptText) return;
+      chatInput.value = promptText;
+      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    });
+  }
+});
 
 export function dismissInlineSetupCard() {
-  preflightDismissed = true;
+  uiState.preflightDismissed = true;
   stopPreflightPolling();
   resetInlineSetupDownloadUI("");
   const banner = document.getElementById("zero-key-setup-banner");
@@ -2792,7 +2849,7 @@ export function syncInlineSetupDownloadUI(isPaused = false) {
   const errorEl = banner.querySelector("#inline-setup-error");
   if (!progressEl) return;
 
-  if (isModelDownloading || isDownloadPaused) {
+  if (uiState.isModelDownloading || uiState.isDownloadPaused) {
     banner.classList.remove("hidden");
     if (actionsEl) actionsEl.classList.add("hidden");
     if (errorEl) errorEl.classList.add("hidden");
@@ -2803,16 +2860,16 @@ export function syncInlineSetupDownloadUI(isPaused = false) {
     const barEl = banner.querySelector("#inline-setup-dl-bar");
     const metaEl = banner.querySelector("#inline-setup-dl-meta");
 
-    const tag = activeDownloadingModelTag || "model";
+    const tag = uiState.activeDownloadingModelTag || "model";
     if (statusEl) {
-      statusEl.textContent = activeDownloadStatus || (isPaused ? `Paused ${tag}` : `Downloading ${tag}...`);
+      statusEl.textContent = uiState.activeDownloadStatus || (isPaused ? `Paused ${tag}` : `Downloading ${tag}...`);
     }
-    if (pctEl) pctEl.textContent = `${activeDownloadPct}%`;
-    if (barEl) barEl.style.width = `${activeDownloadPct}%`;
+    if (pctEl) pctEl.textContent = `${uiState.activeDownloadPct}%`;
+    if (barEl) barEl.style.width = `${uiState.activeDownloadPct}%`;
     if (metaEl) {
       const metaParts = [];
-      if (activeDownloadBytes) metaParts.push(activeDownloadBytes);
-      if (activeDownloadSpeed) metaParts.push(activeDownloadSpeed);
+      if (uiState.activeDownloadBytes) metaParts.push(uiState.activeDownloadBytes);
+      if (uiState.activeDownloadSpeed) metaParts.push(uiState.activeDownloadSpeed);
       metaEl.textContent = metaParts.join(" · ") || "Preparing...";
     }
   }
@@ -2836,16 +2893,3 @@ export function resetInlineSetupDownloadUI(errorMsg = "") {
     }
   }
 }
-
-
-registerCompatGlobals({ loadCloudModels, renderCloudProvidersHub, renderConfiguredCloudModels, runContinuousSupervisor, appendLog, setupHumanizerTool, updateGithubTokenStorageCopy, applyPlatformOsCopy, loadSystemCapabilities, applySystemCapabilitiesToUI, renderInlineFitMatrix, applyDoctorHardwareTelemetry, loadDoctorTelemetry, isZeroKeyOnlineConsented, findZeroKeyPresetForModel, getOllamaOsGuidance, activateZeroKeyPreset, ensureZeroKeyFallbackOnStartup, renderZeroKeyProviderPopover, openZeroKeyProviderPopover, closeZeroKeyProviderPopover, formatInlineHardwareSummary, resolveZeroKeySetupPreset, activateZeroKeyCloudSetup, updateZeroKeySetupBanner, setupZeroKeySetupBanner, fetchSystemPreflight, stopPreflightPolling, dismissPreflightModal, startPreflightPolling, buildStarterCardsHtml, dismissInlineSetupCard, syncInlineSetupDownloadUI, resetInlineSetupDownloadUI, WEATHER_SVGS, ZERO_KEY_BANNER_DISMISSED_KEY, ZERO_KEY_CLOUD_PRESETS, STARTER_PROMPTS, _isSupervisorActiveStatus, _isSoloTaskActiveStatus, updateActiveRunsSummary, triggerSoloTaskAutoRun, renderSupervisorRuns, loadSupervisorRuns, stopSupervisorRun, _soloTaskDispatchErrors, _supervisorLogsExpanded }, "projects/workspace_providers.js");
-defineGlobalState("_detectedPlatformOs", () => _detectedPlatformOs, (__v) => { _detectedPlatformOs = __v; });
-defineGlobalState("preflightPollTimer", () => preflightPollTimer, (__v) => { preflightPollTimer = __v; });
-defineGlobalState("preflightDismissed", () => preflightDismissed, (__v) => { preflightDismissed = __v; });
-defineGlobalState("latestPreflightData", () => latestPreflightData, (__v) => { latestPreflightData = __v; });
-defineGlobalState("zeroKeyAutoRegistered", () => zeroKeyAutoRegistered, (__v) => { zeroKeyAutoRegistered = __v; });
-defineGlobalState("pendingZeroKeyPreset", () => pendingZeroKeyPreset, (__v) => { pendingZeroKeyPreset = __v; });
-defineGlobalState("openOnlineConsentModalFn", () => openOnlineConsentModalFn, (__v) => { openOnlineConsentModalFn = __v; });
-defineGlobalState("zeroKeyProviderMenuController", () => zeroKeyProviderMenuController, (__v) => { zeroKeyProviderMenuController = __v; });
-defineGlobalState("preflightRequestInFlight", () => preflightRequestInFlight, (__v) => { preflightRequestInFlight = __v; });
-defineGlobalState("_supervisorRuns", () => _supervisorRuns, (__v) => { _supervisorRuns = __v; });

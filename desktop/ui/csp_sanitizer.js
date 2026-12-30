@@ -17,7 +17,7 @@
   function normalizeCspHeader(cspHeader, defaultPolicy) {
     const fallback = typeof defaultPolicy === "string" ? defaultPolicy : "";
     if (typeof cspHeader !== "string") return fallback;
-    if (/[\x00-\x1f\x7f]/.test(cspHeader)) return fallback;
+    if (Array.from(cspHeader).some((ch) => { const c = ch.charCodeAt(0); return c <= 0x1f || c === 0x7f; })) return fallback;
     const trimmed = cspHeader.trim();
     if (!trimmed) return fallback;
     return trimmed;
@@ -315,7 +315,7 @@
             doc.doctype && doc.doctype.name ? "<!DOCTYPE " + doc.doctype.name + ">\n" : "";
           return doctypePrefix + doc.documentElement.outerHTML;
         }
-      } catch (_) {
+      } catch {
         // Fall through to tokenizer
       }
     }

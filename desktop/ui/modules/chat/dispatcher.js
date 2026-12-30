@@ -1,5 +1,41 @@
 // HUGUR Studio ES Module: chat/dispatcher.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { isSessionGenerating, saveTurnToSessionById, showSystemNotification, syncSendButtonForActiveSession } from "./bulk_select.js";
+import { buildChatSubmitPayload } from "./compare.js";
+import {
+  applyDagTreeToUi,
+  buildCleanHistoryFromMessages,
+  createErrorAssistantRecord,
+  extractTurnMetaFromDagPath,
+  generateChatMessageId,
+  loadSessionMessages,
+  patchMessageNodeTurnMeta,
+  rebuildChatHistoryFromSession,
+  renderAssistantSessionRecord,
+  renderBranchesDrawer,
+} from "./dag_branches.js";
+import { maybeAutoReadAssistantMessage, patchSidebarGeneratingState, renderChatHistorySidebar } from "./folders.js";
+import { requestAndRenderFollowups } from "./followups.js";
+import { finalizeAbortedChatJob, setSendButtonState } from "./generation.js";
+import { DEFAULT_CHAT_INFERENCE_PARAMS, ensureStructuredOutputValidBeforeSend, getActiveSessionInferenceParams, normalizeReasoningEffort } from "./inference_params.js";
+import { updateAssistantError } from "./renderer.js";
+import { _scrollMessagesListToBottom, chatForm, chatInput, messagesList } from "../client/bridge.js";
+import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
+import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
+import { getActivePresetObject } from "../presets/presets_controller.js";
+import { loadProjectFiles, showPaiConfirm } from "../security/trust_drawer.js";
+import {
+  _applyInlineMd,
+  _buildCodeBlockHeaderInnerHtml,
+  _buildMdTableHeaderMeta,
+  _isMdTableRow,
+  _isMdTableSep,
+  _renderMdTableRowCellsHtml,
+  _splitTableCells,
+  escapeHtml,
+  formatMarkdown,
+} from "../settings/updater_controller.js";
+import { uiState } from "../state/store.js";
+
 
 // -----------------------------------------------------------------------------
 // Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
@@ -11,14 +47,14 @@ export function hasPersistedBackendDagContext(targetSessionId, dagOptions = {}) 
   if (dagOptions && (dagOptions.hasExplicitParent || dagOptions.topicId)) {
     return true;
   }
-  if (!targetSessionId || typeof activeDagState !== "object" || !activeDagState) {
+  if (!targetSessionId || typeof uiState.activeDagState !== "object" || !uiState.activeDagState) {
     return false;
   }
-  if (activeDagState.sessionId !== targetSessionId) {
+  if (uiState.activeDagState.sessionId !== targetSessionId) {
     return false;
   }
-  const hasActivePath = Array.isArray(activeDagState.activePath) && activeDagState.activePath.length > 0;
-  const hasBranches = Array.isArray(activeDagState.branches) && activeDagState.branches.length > 0;
+  const hasActivePath = Array.isArray(uiState.activeDagState.activePath) && uiState.activeDagState.activePath.length > 0;
+  const hasBranches = Array.isArray(uiState.activeDagState.branches) && uiState.activeDagState.branches.length > 0;
   return hasActivePath || hasBranches;
 }
 
@@ -27,7 +63,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
   const regenContext = opts.isRegenerate ? opts : null;
   const continueContext = opts.isContinue ? opts : null;
   const dagOptions = opts;
-  const targetSessionId = (continueContext && continueContext.targetSessionId) || (regenContext && regenContext.targetSessionId) || activeSessionId;
+  const targetSessionId = (continueContext && continueContext.targetSessionId) || (regenContext && regenContext.targetSessionId) || uiState.activeSessionId;
   const isRegenerate = !!(regenContext && regenContext.isRegenerate);
   const isContinue = !!(continueContext && continueContext.isContinue && continueContext.continueTurnId);
   const saveOpts = isContinue ? {
@@ -92,17 +128,17 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
       effectiveHistory = [...dagOptions.historyOverride];
     } else {
       try {
-        const activeSesObj = chatSessions.find(s => s.id === targetSessionId);
+        const activeSesObj = uiState.chatSessions.find(s => s.id === targetSessionId);
         if (activeSesObj && Array.isArray(activeSesObj.messages) && activeSesObj.messages.length > 0) {
           const userIdx = userMsgRecord ? activeSesObj.messages.lastIndexOf(userMsgRecord) : -1;
           effectiveHistory = buildCleanHistoryFromMessages(
             activeSesObj.messages,
             userIdx >= 0 ? userIdx : activeSesObj.messages.length
           );
-        } else if (Array.isArray(chatHistory)) {
-          effectiveHistory = chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
+        } else if (Array.isArray(uiState.chatHistory)) {
+          effectiveHistory = uiState.chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
         }
-      } catch (_) {
+      } catch {
         effectiveHistory = [];
       }
     }
@@ -134,15 +170,15 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     }
     pendingJobInfo.structuredOutputActive = Boolean(activeInfParams.response_format);
     pendingJobInfo.responseFormat = activeInfParams.response_format || null;
-    const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
+    const targetSessionObj = Array.isArray(uiState.chatSessions) ? uiState.chatSessions.find((s) => s && s.id === targetSessionId) : null;
     const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
     const payload =
       typeof buildChatSubmitPayload === "function"
         ? buildChatSubmitPayload({
             prompt: promptToSend,
-            model: activeModel,
+            model: uiState.activeModel,
             sessionId: targetSessionId,
-            projectPath: activeProjectPath,
+            projectPath: uiState.activeProjectPath,
             isTeam,
             compareMode: false,
             isDeepThink,
@@ -151,8 +187,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             uiMode: uiModeVal,
             attachments: sentAttachments,
             inferenceParams: activeInfParams,
-            collectionIds: [...activeRagCollectionIds],
-            presetId: activePresetId,
+            collectionIds: [...uiState.activeRagCollectionIds],
+            presetId: uiState.activePresetId,
             presetObj: typeof getActivePresetObject === "function" ? getActivePresetObject() : null,
             includeHistory: !omitClientHistory,
             history: effectiveHistory,
@@ -164,9 +200,9 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
           })
         : {
             prompt: promptToSend,
-            model: activeModel,
+            model: uiState.activeModel,
             session_id: targetSessionId,
-            project_path: activeProjectPath,
+            project_path: uiState.activeProjectPath,
             is_team_mode: isTeam || trimmedLower.startsWith("/swarm"),
             is_deep_think: isDeepThink,
             is_council_mode: isCouncil,
@@ -181,7 +217,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             context_overflow_policy: activeInfParams.context_overflow_policy,
             custom_system_prompt: activeInfParams.custom_system_prompt,
             response_format: activeInfParams.response_format,
-            collection_ids: [...activeRagCollectionIds],
+            collection_ids: [...uiState.activeRagCollectionIds],
           };
     // Preserve advanced sampling parameters (#500), reasoning_effort (#508), regenerate (#428), ephemeral (#480), and continue_turn_id (#473)
     if (activeInfParams.repeat_penalty !== undefined) payload.repeat_penalty = activeInfParams.repeat_penalty;
@@ -191,7 +227,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (activeInfParams.stop !== undefined) payload.stop = activeInfParams.stop;
     if (activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
-      if (activePresetId) {
+      if (uiState.activePresetId) {
         const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
         if (
           presetObj &&
@@ -229,7 +265,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     let taskId = null;
     let submitRejectedError = null;
     try {
-      const submitRes = await fetch(`${API_BASE}/api/chat/submit`, {
+      const submitRes = await fetch(`${uiState.API_BASE}/api/chat/submit`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: jobAbortController.signal,
@@ -264,7 +300,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
                 } else {
                   errText = rawText.trim();
                 }
-              } catch (_) {
+              } catch {
                 if (rawText.trim()) errText = rawText.trim();
               }
             } else if (typeof submitRes.json === "function") {
@@ -275,7 +311,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
                 errText = errData.message.trim();
               }
             }
-          } catch (_) {
+          } catch {
             // Keep default HTTP status message
           }
           submitRejectedError = errText;
@@ -294,11 +330,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
       activeChatJobs.delete(pendingKey);
       const errorRecord = createErrorAssistantRecord(submitRejectedError, promptToSend, regenContext?.targetMsgId || "");
       const storedErr = saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord, saveOpts);
-      const activeSes = chatSessions.find(s => s.id === targetSessionId);
-      if (activeSes && activeSessionId === targetSessionId) {
+      const activeSes = uiState.chatSessions.find(s => s.id === targetSessionId);
+      if (activeSes && uiState.activeSessionId === targetSessionId) {
         rebuildChatHistoryFromSession(activeSes);
       }
-      if (activeSessionId === targetSessionId) {
+      if (uiState.activeSessionId === targetSessionId) {
         updateAssistantError(botMsgId, submitRejectedError, promptToSend, { sessionMsgRef: storedErr, preserveScroll: isRegenerate });
       }
       return;
@@ -306,7 +342,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
 
     if (isAsync && taskId) {
       if (jobAbortController.signal.aborted || pendingJobInfo._finalized) {
-        fetch(`${API_BASE}/api/chat/stop`, {
+        fetch(`${uiState.API_BASE}/api/chat/stop`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ task_id: taskId }),
@@ -331,7 +367,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     // Fallback: Synchronous fetch (isolated in activeChatJobs under pendingKey)
     pendingJobInfo.isPendingSubmit = false;
     pendingJobInfo.isSyncFallback = true;
-    const res = await fetch(`${API_BASE}/api/chat`, {
+    const res = await fetch(`${uiState.API_BASE}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: jobAbortController.signal,
@@ -356,7 +392,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
         rag_meta: data.rag_meta || null,
         is_image: !!data.is_image,
         image_url: data.image_url,
-        model: data.model || activeModel,
+        model: data.model || uiState.activeModel,
         filename: data.filename,
         is_team: !!data.is_team,
         teamData: data.is_team ? data : null,
@@ -389,16 +425,16 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
       if (data.user_turn_id && userMsgRecord) {
         userMsgRecord.turn_id = data.user_turn_id;
       }
-      const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
+      const willSyncDag = Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0 && uiState.activeSessionId === targetSessionId && !isSessionGenerating(targetSessionId);
       const storedRecord = saveTurnToSessionById(targetSessionId, userMsgRecord, assistantMsgRecord, {
         ...saveOpts,
         skipSave: willSyncDag,
       });
-      const activeSes = chatSessions.find(s => s.id === targetSessionId);
-      if (activeSes && activeSessionId === targetSessionId) {
+      const activeSes = uiState.chatSessions.find(s => s.id === targetSessionId);
+      if (activeSes && uiState.activeSessionId === targetSessionId) {
         rebuildChatHistoryFromSession(activeSes);
       }
-      if (activeSessionId === targetSessionId) {
+      if (uiState.activeSessionId === targetSessionId) {
         renderAssistantSessionRecord(botMsgId, storedRecord, {
           preserveScroll: isRegenerate,
           turnMeta: assistantTurnMeta,
@@ -406,8 +442,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
         if (!data.is_image && typeof maybeAutoReadAssistantMessage === "function") {
           maybeAutoReadAssistantMessage(botMsgId, storedRecord?.content || data.response || "");
         }
-        if (data.is_team && activeProjectPath) {
-          loadProjectFiles(activeProjectPath);
+        if (data.is_team && uiState.activeProjectPath) {
+          loadProjectFiles(uiState.activeProjectPath);
         }
         if (messagesList && typeof messagesList.setAttribute === "function") {
           messagesList.setAttribute("aria-busy", "false");
@@ -423,8 +459,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
         }
         if (Array.isArray(data.dag_active_path) && data.dag_active_path.length > 0) {
           applyDagTreeToUi(targetSessionId, {
-            active_topic_id: data.topic_routing?.topic_id || activeDagState.activeTopicId,
-            branches: data.topic_routing?.branches || activeDagState.branches,
+            active_topic_id: data.topic_routing?.topic_id || uiState.activeDagState.activeTopicId,
+            branches: data.topic_routing?.branches || uiState.activeDagState.branches,
             active_path: data.dag_active_path,
           }, { forceSave: willSyncDag, completedBotMsgId: botMsgId });
         } else {
@@ -443,8 +479,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             }
           }
           if (data.topic_routing?.branches) {
-            activeDagState.branches = data.topic_routing.branches;
-            activeDagState.activeTopicId = data.topic_routing.topic_id || activeDagState.activeTopicId;
+            uiState.activeDagState.branches = data.topic_routing.branches;
+            uiState.activeDagState.activeTopicId = data.topic_routing.topic_id || uiState.activeDagState.activeTopicId;
             renderBranchesDrawer();
           }
         }
@@ -458,11 +494,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
       const errText = data.error || "Execution error";
       const errorRecord = createErrorAssistantRecord(errText, promptToSend, regenContext?.targetMsgId || "");
       const storedErr = saveTurnToSessionById(targetSessionId, userMsgRecord, errorRecord, saveOpts);
-      const activeSes = chatSessions.find(s => s.id === targetSessionId);
-      if (activeSes && activeSessionId === targetSessionId) {
+      const activeSes = uiState.chatSessions.find(s => s.id === targetSessionId);
+      if (activeSes && uiState.activeSessionId === targetSessionId) {
         rebuildChatHistoryFromSession(activeSes);
       }
-      if (activeSessionId === targetSessionId) {
+      if (uiState.activeSessionId === targetSessionId) {
         updateAssistantError(botMsgId, errText, promptToSend, { sessionMsgRef: storedErr, preserveScroll: isRegenerate });
       }
     }
@@ -475,11 +511,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     const errText = `Server connection error: ${err.message}`;
     const connErrRecord = createErrorAssistantRecord(errText, promptToSend, regenContext?.targetMsgId || "");
     const storedErr = saveTurnToSessionById(targetSessionId, userMsgRecord, connErrRecord, saveOpts);
-    const activeSes = chatSessions.find(s => s.id === targetSessionId);
-    if (activeSes && activeSessionId === targetSessionId) {
+    const activeSes = uiState.chatSessions.find(s => s.id === targetSessionId);
+    if (activeSes && uiState.activeSessionId === targetSessionId) {
       rebuildChatHistoryFromSession(activeSes);
     }
-    if (activeSessionId === targetSessionId) {
+    if (uiState.activeSessionId === targetSessionId) {
       updateAssistantError(botMsgId, errText, promptToSend, { sessionMsgRef: storedErr, preserveScroll: isRegenerate });
     }
   } finally {
@@ -488,7 +524,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     }
     syncSendButtonForActiveSession();
     renderChatHistorySidebar();
-    if (activeSessionId === targetSessionId) {
+    if (uiState.activeSessionId === targetSessionId) {
       chatInput?.focus();
     }
     refreshMemoryOptimizerPill(false);
@@ -568,13 +604,13 @@ export function _advanceMarkdownStreamBoundary(text, state) {
       if (closeIdx !== -1) {
         state.inFence = false;
         const afterClose = line.slice(closeIdx + 3);
-        if (/```[a-zA-Z0-9_\-]*$/.test(afterClose)) {
+        if (/```[a-zA-Z0-9_-]*$/.test(afterClose)) {
           state.inFence = true;
         } else if (!afterClose.trim()) {
           state.committedEnd = lineEnd;
         }
       }
-    } else if (/```[a-zA-Z0-9_\-]*$/.test(line)) {
+    } else if (/```[a-zA-Z0-9_-]*$/.test(line)) {
       state.inFence = true;
     } else if (!line.trim()) {
       state.committedEnd = lineEnd;
@@ -679,7 +715,7 @@ export function _createActiveMarkdownBlock(tailText) {
   const firstTrim = firstLine.trim();
 
   // 1. Fenced code block: opening ```lang\n
-  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_\-]*)$/);
+  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_-]*)$/);
   if (fenceMatch) {
     const rawLang = (fenceMatch[1] || "").trim();
     const language = escapeHtml(rawLang || "code");
@@ -1166,7 +1202,7 @@ export function _renderIncrementalMarkdown(containerEl, raw, opts = {}) {
 export function _getOpenUIActionCallbacks() {
   return {
     onContinueChat: (msgText) => {
-      if (!msgText || isSessionGenerating(activeSessionId)) return;
+      if (!msgText || isSessionGenerating(uiState.activeSessionId)) return;
       if (chatInput) {
         chatInput.value = msgText;
         chatForm?.requestSubmit();
@@ -1283,7 +1319,7 @@ export function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
       ? _getOpenUIActionCallbacks()
       : {
           onContinueChat: (msgText) => {
-            if (!msgText || isSessionGenerating(activeSessionId)) return;
+            if (!msgText || isSessionGenerating(uiState.activeSessionId)) return;
             if (chatInput) {
               chatInput.value = msgText;
               chatForm?.requestSubmit();
@@ -1436,7 +1472,8 @@ export function _updateStreamThinkPre(pre, text) {
 
 export function _scrollMessagesListIfSticky() {
   // Write-only auto-scroll guarded by passive scroll listener stickiness state (zero forced layout reads)
-  if (messagesList && isMessagesListSticky) {
+  const _st = typeof uiState !== "undefined" ? uiState : globalThis;
+  if (messagesList && _st.isMessagesListSticky) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else {
@@ -1452,7 +1489,7 @@ export function getAdaptiveStreamRenderIntervalMs(textLength) {
   return 50;
 }
 
-function createAdaptiveStreamRenderScheduler(options) {
+export function createAdaptiveStreamRenderScheduler(options) {
   const impl =
     typeof HugurSseStream !== "undefined" &&
     HugurSseStream &&
@@ -1472,7 +1509,8 @@ function createAdaptiveStreamRenderScheduler(options) {
 }
 
 export function renderStreamingJobPreview(jobInfo) {
-  if (!jobInfo || activeSessionId !== jobInfo.targetSessionId) return;
+  const _st = typeof uiState !== "undefined" ? uiState : globalThis;
+  if (!jobInfo || _st.activeSessionId !== jobInfo.targetSessionId) return;
   const botMsgEl = document.getElementById(jobInfo.botMsgId);
   if (!botMsgEl) return;
   const body = botMsgEl.querySelector(".msg-body");
@@ -1480,8 +1518,8 @@ export function renderStreamingJobPreview(jobInfo) {
 
   // Use passive scroll stickiness when available (zero layout reads); otherwise read scroll proximity strictly before any DOM writes
   const shouldAutoScroll =
-    typeof isMessagesListSticky === "boolean"
-      ? isMessagesListSticky
+    typeof _st.isMessagesListSticky === "boolean"
+      ? _st.isMessagesListSticky
       : !!(jobInfo.streamText && messagesList) &&
         (messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight) < 220;
 
@@ -1554,7 +1592,7 @@ export function renderStreamingJobPreview(jobInfo) {
     const client = typeof _getStreamingMarkdownClient === "function" ? _getStreamingMarkdownClient() : null;
     const taskKey = jobInfo.taskId || jobInfo.botMsgId;
     const isStillValid = () =>
-      activeSessionId === jobInfo.targetSessionId &&
+      _st.activeSessionId === jobInfo.targetSessionId &&
       (!jobInfo.taskId || typeof activeChatJobs === "undefined" || activeChatJobs.get(jobInfo.taskId) === jobInfo);
     const hasOpenUI =
       typeof window !== "undefined" &&
@@ -1619,7 +1657,7 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
     grounding: res.grounding,
     is_image: !!res.is_image,
     image_url: res.image_url,
-    model: res.model || activeModel,
+    model: res.model || uiState.activeModel,
     filename: res.filename,
     is_team: !!res.is_team,
     teamData: res.is_team ? res : null,
@@ -1661,7 +1699,7 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
   }
 
   const willSyncDag =
-    activeSessionId === jobInfo.targetSessionId &&
+    uiState.activeSessionId === jobInfo.targetSessionId &&
     Array.isArray(res.dag_active_path) &&
     res.dag_active_path.length > 0 &&
     !isSessionGenerating(jobInfo.targetSessionId);
@@ -1679,8 +1717,8 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
   } : { skipSave: willSyncDag });
   const storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, assistantMsgRecord, saveOpts);
 
-  if (activeSessionId === jobInfo.targetSessionId) {
-    const curSes = chatSessions.find((s) => s.id === activeSessionId);
+  if (uiState.activeSessionId === jobInfo.targetSessionId) {
+    const curSes = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId);
     if (curSes) rebuildChatHistoryFromSession(curSes);
     const assistantTurnMeta = extractTurnMetaFromDagPath(
       res.dag_active_path,
@@ -1698,8 +1736,8 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
         preserveScroll: !!(jobInfo.isRegenerate || jobInfo.isContinue),
         turnMeta: assistantTurnMeta,
       });
-      if (res.is_team && activeProjectPath) {
-        loadProjectFiles(activeProjectPath);
+      if (res.is_team && uiState.activeProjectPath) {
+        loadProjectFiles(uiState.activeProjectPath);
       }
     }
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.registerAssistantMessage === "function") {
@@ -1727,8 +1765,8 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
     }
     if (Array.isArray(res.dag_active_path) && res.dag_active_path.length > 0) {
       applyDagTreeToUi(jobInfo.targetSessionId, {
-        active_topic_id: res.topic_routing?.topic_id || activeDagState.activeTopicId,
-        branches: res.topic_routing?.branches || activeDagState.branches,
+        active_topic_id: res.topic_routing?.topic_id || uiState.activeDagState.activeTopicId,
+        branches: res.topic_routing?.branches || uiState.activeDagState.branches,
         active_path: res.dag_active_path,
       }, { forceSave: willSyncDag, completedBotMsgId: jobInfo.botMsgId });
     } else {
@@ -1746,8 +1784,8 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
         }
       }
       if (res.topic_routing?.branches) {
-        activeDagState.branches = res.topic_routing.branches;
-        activeDagState.activeTopicId = res.topic_routing.topic_id || activeDagState.activeTopicId;
+        uiState.activeDagState.branches = res.topic_routing.branches;
+        uiState.activeDagState.activeTopicId = res.topic_routing.topic_id || uiState.activeDagState.activeTopicId;
         renderBranchesDrawer();
       }
     }
@@ -1761,7 +1799,7 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
     }
   }
 
-  if (isAppWindowHidden() || activeSessionId !== jobInfo.targetSessionId) {
+  if (isAppWindowHidden() || uiState.activeSessionId !== jobInfo.targetSessionId) {
     const shortQ = jobInfo.promptToSend.length > 40 ? jobInfo.promptToSend.substring(0, 40) + "..." : jobInfo.promptToSend;
     showSystemNotification("HUGUR Studio: Answer Ready", `Completed response for: "${shortQ}"`);
   }
@@ -1784,8 +1822,8 @@ export function finalizeFailedChatJob(taskId, jobInfo, errText) {
   const errorRecord = createErrorAssistantRecord(errText, jobInfo.promptToSend, jobInfo.targetMsgId || "");
   const storedErr = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord, saveOpts);
 
-  if (activeSessionId === jobInfo.targetSessionId) {
-    const curSes = chatSessions.find((s) => s.id === activeSessionId);
+  if (uiState.activeSessionId === jobInfo.targetSessionId) {
+    const curSes = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId);
     if (curSes) rebuildChatHistoryFromSession(curSes);
     const botMsgEl = document.getElementById(jobInfo.botMsgId);
     if (!botMsgEl) {
@@ -1813,7 +1851,7 @@ export async function streamChatJobUntilComplete(taskId) {
   try {
     const offset = Number(jobInfo.streamOffset || 0);
     const sig = jobInfo.abortController ? jobInfo.abortController.signal : undefined;
-    const res = await fetch(`${API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${offset}`, {
+    const res = await fetch(`${uiState.API_BASE}/api/chat/stream?task_id=${encodeURIComponent(taskId)}&offset=${offset}`, {
       signal: sig,
     });
     if (!res.ok || !res.body) {
@@ -1823,10 +1861,10 @@ export async function streamChatJobUntilComplete(taskId) {
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
-      let payload = {};
+      let payload;
       try {
         payload = JSON.parse(rawData);
-      } catch (_) {
+      } catch {
         return;
       }
       jobInfo.streamOffset = (jobInfo.streamOffset || 0) + 1;
@@ -1905,7 +1943,7 @@ export async function streamChatJobUntilComplete(taskId) {
           if (typeof saveTurnToSessionById === "function") {
             saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
           }
-          if (activeSessionId === jobInfo.targetSessionId && typeof updateAssistantError === "function") {
+          if (uiState.activeSessionId === jobInfo.targetSessionId && typeof updateAssistantError === "function") {
             updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
           }
           if (typeof syncSendButtonForActiveSession === "function") {
@@ -2026,9 +2064,9 @@ export function pollChatJobUntilComplete(taskId) {
           return;
         }
 
-        let failedThisTick = false;
+        let failedThisTick;
         try {
-          const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`, {
+          const res = await fetch(`${uiState.API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`, {
             signal: abortSig,
           });
 
@@ -2193,7 +2231,3 @@ export function pollChatJobUntilComplete(taskId) {
     }
   });
 }
-
-
-registerCompatGlobals({ hasPersistedBackendDagContext, dispatchChatRequest, _getStreamingMarkdownClient, _invalidateStreamingMarkdownJob, _cancelStreamingMarkdownJob, _invalidateStreamingMarkdownAll, resetStreamingContainerState, _advanceMarkdownStreamBoundary, _appendHtmlBefore, _trimCodeElementWhitespace, _appendInlineHtmlNodes, _createActiveMarkdownBlock, _updateActiveMarkdownBlock, _renderIncrementalMarkdown, _getOpenUIActionCallbacks, renderHybridContentIntoContainer, _updateStreamThinkPre, _scrollMessagesListIfSticky, getAdaptiveStreamRenderIntervalMs, renderStreamingJobPreview, finalizeCompletedChatJob, finalizeFailedChatJob, streamChatJobUntilComplete, sleepAbortable, pollChatJobUntilComplete, activeChatJobs, MAX_FALLBACK_CHAT_HISTORY_MESSAGES, _streamContainerStates, _hybridSlotStates, _streamThinkStates, createAdaptiveStreamRenderScheduler }, "chat/dispatcher.js");
-defineGlobalState("_streamingMarkdownClient", () => _streamingMarkdownClient, (__v) => { _streamingMarkdownClient = __v; });

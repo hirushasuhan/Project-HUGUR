@@ -441,8 +441,15 @@ function buildSandbox(indexedDB) {
     announcements,
     docRef,
     showPaiConfirm: async () => true,
+    chatFolders: [],
+    chatSessions: [],
+    activeFolderMenu: null,
+    activeFolderMenuAnchor: null,
+    activeFolderMenuRow: null,
+    activeSessionId: null,
   };
   sandbox.globalThis = sandbox;
+  sandbox.uiState = sandbox;
   vm.createContext(sandbox);
   const combined = [
     inferenceBlock,
@@ -461,11 +468,11 @@ function buildSandbox(indexedDB) {
       openMoveFolderToParentMenu,
       closeAllFolderMenus,
       getState: () => ({
-        chatFolders,
+        chatFolders: uiState.chatFolders,
         toasts,
         announcements,
         document: docRef,
-        activeFolderMenu,
+        activeFolderMenu: uiState.activeFolderMenu,
       }),
     };`,
   ].join("\n\n");
@@ -647,7 +654,7 @@ class TestChatFolderMoveMenu(unittest.TestCase):
             'setAttribute("role", "menuitemradio")',
             "aria-checked",
             "Top Level (No Parent)",
-            "buildFlattenedFolderOptions(chatFolders)",
+            "buildFlattenedFolderOptions(uiState.chatFolders)",
             "canMoveFolderToParent(folderId, entry.folder.id)",
             "positionFloatingFolderMenu(menu, triggerBtn)",
             "bindFloatingFolderMenuKeys(menu, triggerBtn)",

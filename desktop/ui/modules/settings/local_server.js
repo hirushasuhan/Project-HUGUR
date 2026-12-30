@@ -1,5 +1,9 @@
 // HUGUR Studio ES Module: settings/local_server.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { createSingleFlightPoller, isAppWindowHidden, registerVisibilityListener, showToast } from "../client/lifecycle.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { uiState } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+
 
 // ============================================================================
 // Developer Tab · Local OpenAI-Compatible Loopback Server Controller
@@ -34,8 +38,8 @@ export const _devServerState = {
 };
 
 export function _devDefaultModelName() {
-  if (Array.isArray(availableModels) && availableModels.length > 0) {
-    const first = availableModels.find((m) => m && m.name && m.model_type !== "image");
+  if (Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0) {
+    const first = uiState.availableModels.find((m) => m && m.name && m.model_type !== "image");
     if (first && first.name) return first.name;
   }
   return "qwen2.5-coder:7b";
@@ -450,7 +454,7 @@ export function _devFormatPayloadText(value, emptyLabel) {
   }
   try {
     return _devScrubSecretsText(JSON.stringify(value, null, 2));
-  } catch (_) {
+  } catch {
     return _devScrubSecretsText(String(value));
   }
 }
@@ -476,7 +480,7 @@ export function _devBuildReplayCurl(detail) {
     lines.push(`  -H "Authorization: Bearer <YOUR_HUGUR_API_KEY>"`);
   }
   if (method !== "GET" && method !== "HEAD" && detail.request_payload !== null && detail.request_payload !== undefined) {
-    let bodyStr = "";
+    let bodyStr;
     if (typeof detail.request_payload === "string") {
       bodyStr = _devScrubSecretsText(detail.request_payload);
     } else {
@@ -639,18 +643,18 @@ export async function openDeveloperLogInspector(logId, triggerEl = null) {
   } else {
     drawer.classList.remove("hidden");
     drawer.setAttribute("aria-hidden", "false");
-    try { drawer.inert = false; } catch (_) {}
+    try { drawer.inert = false; } catch { /* ignore */ }
     drawer.removeAttribute("inert");
     const closeBtn = document.getElementById("dev-inspector-close-btn");
     if (closeBtn && typeof closeBtn.focus === "function") {
-      try { closeBtn.focus(); } catch (_) {}
+      try { closeBtn.focus(); } catch { /* ignore */ }
     }
   }
   _devRenderInspectorDetail(null);
 
   const reqSeq = ++_devServerState.inspectorRequestSeq;
   try {
-    const resp = await fetch(`${API_BASE}/api/local-server/logs/${encodeURIComponent(logId)}`);
+    const resp = await fetch(`${uiState.API_BASE}/api/local-server/logs/${encodeURIComponent(logId)}`);
     if (reqSeq !== _devServerState.inspectorRequestSeq) return;
     if (!resp.ok) {
       const codeEl = document.getElementById("dev-inspector-code");
@@ -686,7 +690,7 @@ export function closeDeveloperLogInspector(options = {}) {
   _devServerState.inspectorDetail = null;
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
-  try { drawer.inert = true; } catch (_) {}
+  try { drawer.inert = true; } catch { /* ignore */ }
   drawer.setAttribute("inert", "");
   _devSyncSelectedLogRowHighlight();
   if (options.restoreFocus !== false) {
@@ -694,13 +698,13 @@ export function closeDeveloperLogInspector(options = {}) {
     if (trig && trig.isConnected && typeof trig.focus === "function") {
       try {
         trig.focus();
-      } catch (_) {}
+      } catch { /* ignore */ }
     } else {
       const fallback = document.querySelector(".dev-logs-table-wrap");
       if (fallback && typeof fallback.focus === "function") {
         try {
           fallback.focus();
-        } catch (_) {}
+        } catch { /* ignore */ }
       }
     }
   }
@@ -774,7 +778,7 @@ export function _devRenderLogs(payload, options = {}) {
 
 export async function fetchDeveloperServerStatus() {
   try {
-    const resp = await fetch(`${API_BASE}/api/local-server/status`);
+    const resp = await fetch(`${uiState.API_BASE}/api/local-server/status`);
     if (!resp.ok) {
       _devServerState.statusError = `HTTP ${resp.status}`;
       _devRenderBridgeErrorBanner();
@@ -805,7 +809,7 @@ export async function fetchDeveloperServerLogs(options = {}) {
     _devServerState.lastRenderedFilter === reqFilter;
   try {
     const q = encodeURIComponent(reqFilter);
-    let url = `${API_BASE}/api/local-server/logs?status=${q}&limit=200&include_headers=false`;
+    let url = `${uiState.API_BASE}/api/local-server/logs?status=${q}&limit=200&include_headers=false`;
     if (useCursor) {
       url += `&after_id=${encodeURIComponent(_devServerState.lastLogId)}`;
     }
@@ -855,7 +859,7 @@ export async function fetchDeveloperServerLogs(options = {}) {
 
 export async function updateDeveloperServerConfig(updates) {
   try {
-    const resp = await fetch(`${API_BASE}/api/local-server/config`, {
+    const resp = await fetch(`${uiState.API_BASE}/api/local-server/config`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updates),
@@ -884,7 +888,7 @@ export async function updateDeveloperServerConfig(updates) {
 }
 
 export const _devServerLogsPoller = createSingleFlightPoller(async () => {
-  if (currentTab !== "developer" || isAppWindowHidden()) {
+  if (uiState.currentTab !== "developer" || isAppWindowHidden()) {
     _devServerLogsPoller.stop();
     return;
   }
@@ -894,7 +898,7 @@ export const _devServerLogsPoller = createSingleFlightPoller(async () => {
 registerVisibilityListener((hidden) => {
   if (hidden) {
     _devServerLogsPoller.stop();
-  } else if (currentTab === "developer") {
+  } else if (uiState.currentTab === "developer") {
     fetchDeveloperServerStatus();
     _devServerLogsPoller.start(true);
   }
@@ -952,7 +956,7 @@ export function setupDeveloperLocalServer() {
       toggleBtn.disabled = true;
       try {
         if (_devServerState.running) {
-          const resp = await fetch(`${API_BASE}/api/local-server/stop`, {
+          const resp = await fetch(`${uiState.API_BASE}/api/local-server/stop`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({}),
@@ -962,7 +966,7 @@ export function setupDeveloperLocalServer() {
           showToast("Local OpenAI server stopped.", "info", "Developer Server");
         } else {
           const reqPort = portInput ? Number(portInput.value || _devServerState.port) : _devServerState.port;
-          const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+          const resp = await fetch(`${uiState.API_BASE}/api/local-server/start`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ port: reqPort }),
@@ -994,7 +998,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyUrlBtn.textContent;
         copyUrlBtn.textContent = "Copied!";
         setTimeout(() => { copyUrlBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy URL to clipboard.", "warning");
       }
     });
@@ -1029,7 +1033,7 @@ export function setupDeveloperLocalServer() {
       const alt = Number(altPortBtn.dataset.altPort || 0);
       if (!alt) return;
       if (portInput) portInput.value = String(alt);
-      const resp = await fetch(`${API_BASE}/api/local-server/start`, {
+      const resp = await fetch(`${uiState.API_BASE}/api/local-server/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ port: alt }),
@@ -1066,7 +1070,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyKeyBtn.textContent;
         copyKeyBtn.textContent = "Copied";
         setTimeout(() => { copyKeyBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy API key to clipboard.", "warning");
       }
     });
@@ -1193,7 +1197,7 @@ export function setupDeveloperLocalServer() {
         } else {
           showToast("Copied Quick Connect snippet to clipboard.", "info", "Snippet Copied");
         }
-      } catch (_) {
+      } catch {
         showToast("Unable to copy snippet.", "warning");
       }
     });
@@ -1225,7 +1229,7 @@ export function setupDeveloperLocalServer() {
         _devServerState.logRequestSeq += 1;
         _devServerState.lastLogId = null;
         _devServerState.lastRenderedFilter = null;
-        await fetch(`${API_BASE}/api/local-server/logs/clear`, {
+        await fetch(`${uiState.API_BASE}/api/local-server/logs/clear`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
@@ -1234,7 +1238,7 @@ export function setupDeveloperLocalServer() {
           { total: 0, logs: [], reset: true },
           { incremental: false, filter: _devServerState.logFilter || "all" }
         );
-      } catch (_) {}
+      } catch { /* ignore */ }
     });
   }
 
@@ -1296,7 +1300,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyJsonBtn.textContent;
         copyJsonBtn.textContent = "Copied!";
         setTimeout(() => { copyJsonBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy JSON.", "warning");
       }
     });
@@ -1312,7 +1316,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyCurlBtn.textContent;
         copyCurlBtn.textContent = "Copied!";
         setTimeout(() => { copyCurlBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy cURL command.", "warning");
       }
     });
@@ -1320,6 +1324,3 @@ export function setupDeveloperLocalServer() {
 
   _devRenderQuickConnectSnippet();
 }
-
-
-registerCompatGlobals({ _devDefaultModelName, _devBuildQuickConnectSnippet, _devRenderQuickConnectSnippet, _devRenderBridgeErrorBanner, _devSetRotateConfirmVisible, _devRenderPortConflict, _devApplyStatusToUI, _devFormatLatency, _devFormatTokens, _devScrubSecretsText, _devCreateEmptyLogRow, _devCreateOfflineLogRow, _devRenderOfflineLogsState, _devCreateLogRow, _devSyncSelectedLogRowHighlight, _devExtractToolsView, _devFormatPayloadText, _devBuildReplayCurl, _devRenderInspectorTabContent, _devRenderInspectorDetail, openDeveloperLogInspector, closeDeveloperLogInspector, _devRenderLogs, fetchDeveloperServerStatus, fetchDeveloperServerLogs, updateDeveloperServerConfig, onEnterDeveloperTab, onLeaveDeveloperTab, setupDeveloperLocalServer, _devServerState, _devServerLogsPoller }, "settings/local_server.js");

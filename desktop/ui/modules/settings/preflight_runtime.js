@@ -1,17 +1,77 @@
 // HUGUR Studio ES Module: settings/preflight_runtime.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { onDomReady } from "../compat/globals.js";
+import { syncMemoryToggleUI } from "../chat/archiving.js";
+import {
+  getTitleGenerationModel,
+  isAutoTitleEnabled,
+  populateTitleGenerationModelSelectors,
+  setAutoTitleEnabled,
+  setTitleGenerationModel,
+} from "../chat/bulk_select.js";
+import { TEMP_CHAT_DEFAULT_KEY } from "../chat/dag_branches.js";
+import { AUDIO_SETTINGS_STORAGE_KEY, DEFAULT_AUDIO_SETTINGS, syncAudioSettingsControls } from "../chat/folders.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  SVG_ICONS,
+  btnClosePreflight,
+  btnDismissPreflight,
+  btnResetSettings,
+  codeEditorTextarea,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  preflightActionBox,
+  preflightActionButtons,
+  preflightActionText,
+  preflightModal,
+  preflightStatusItems,
+  renderPanelErrorState,
+  settingFontFamily,
+  settingFontSize,
+  toggleFactcheck,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  invokeTauri,
+  isLabEnabled,
+  showToast,
+  switchTab,
+  updateAttachmentCapabilities,
+  updateComposerPrivacyBar,
+  updateInternetUIState,
+} from "../client/lifecycle.js";
+import {
+  copyDiagnosticsSummary,
+  exportDiagnosticsBundle,
+  openDeveloperLogDrawer,
+  openReportIssuePage,
+  updateActiveVersionDisplay,
+} from "../diagnostics/health_logs.js";
+import { populateModelSelectors, renderInstalledModels, renderRecommendedModels, startModelDownload } from "../models/hardware_fit.js";
+import {
+  dismissPreflightModal,
+  fetchSystemPreflight,
+  getOllamaOsGuidance,
+  loadDoctorTelemetry,
+  startPreflightPolling,
+  stopPreflightPolling,
+  updateZeroKeySetupBanner,
+} from "../projects/workspace_providers.js";
+import { escapeHtml } from "./updater_controller.js";
+import { sanitizeUrl, uiState } from "../state/store.js";
+
 
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
-export async function checkStartupPreflight(deferModal = true) {
+export async function checkStartupPreflight() {
   try {
     const data = await fetchSystemPreflight();
     if (data && data.success) {
-      latestPreflightData = data;
+      uiState.latestPreflightData = data;
     }
     if (data.success && data.models) {
-      availableModels = data.models.installed || [];
-      renderInstalledModels(availableModels);
-      populateModelSelectors(availableModels);
+      uiState.availableModels = data.models.installed || [];
+      renderInstalledModels(uiState.availableModels);
+      populateModelSelectors(uiState.availableModels);
       renderRecommendedModels(data.models.recommended || []);
       updateAttachmentCapabilities();
       if (data.models.storage) {
@@ -31,11 +91,11 @@ export async function checkStartupPreflight(deferModal = true) {
 
 export function showPreflightModal(data, forceOpen = false) {
   if (forceOpen) {
-    preflightDismissed = false;
+    uiState.preflightDismissed = false;
   }
-  if (preflightDismissed) return;
+  if (uiState.preflightDismissed) return;
   if (data && data.success) {
-    latestPreflightData = data;
+    uiState.latestPreflightData = data;
   }
   preflightStatusItems.innerHTML = "";
 
@@ -137,7 +197,7 @@ export function showPreflightModal(data, forceOpen = false) {
       try {
         await navigator.clipboard.writeText(osGuidance.installCommand);
         showToast(`Copied ${osGuidance.label} Ollama install command.`, "success");
-      } catch (_) {
+      } catch {
         showToast(osGuidance.installCommand, "info", "Install Command");
       }
     });
@@ -158,10 +218,10 @@ export function showPreflightModal(data, forceOpen = false) {
         btn.innerHTML = `<span class="spinner-inline"></span> Starting Ollama...`;
       }
       try {
-        const res = await fetch(`${API_BASE}/api/system/preflight`);
+        const res = await fetch(`${uiState.API_BASE}/api/system/preflight`);
         const updated = await res.json();
         if (updated.success) showPreflightModal(updated, true);
-      } catch (_) {}
+      } catch { /* ignore */ }
     });
     startPreflightPolling();
   } else if (mdCount === 0) {
@@ -198,18 +258,20 @@ export function showPreflightModal(data, forceOpen = false) {
     }
   }
 
-  if (forceOpen || !preflightDismissed) {
+  if (forceOpen || !uiState.preflightDismissed) {
     preflightModal.classList.remove("hidden");
   }
 }
 
-btnClosePreflight?.addEventListener("click", dismissPreflightModal);
-btnDismissPreflight?.addEventListener("click", dismissPreflightModal);
+onDomReady(() => {
+  btnClosePreflight?.addEventListener("click", dismissPreflightModal);
+  btnDismissPreflight?.addEventListener("click", dismissPreflightModal);
+});
 
-let currentColorMode = "dark"; // "dark" | "light" | "auto"
+ // "dark" | "light" | "auto"
 
 export function setColorMode(mode, save = true) {
-  currentColorMode = mode;
+  uiState.currentColorMode = mode;
   let effectiveMode = mode;
   if (mode === "auto") {
     effectiveMode = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
@@ -303,12 +365,12 @@ export function setupSettings() {
   });
 
   try {
-    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
-      if (currentColorMode === "auto") {
+    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+      if (uiState.currentColorMode === "auto") {
         setColorMode("auto", false);
       }
     });
-  } catch (_) {}
+  } catch { /* ignore */ }
 
   try {
     window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
@@ -316,7 +378,7 @@ export function setupSettings() {
         setMotionMode("auto", false);
       }
     });
-  } catch (_) {}
+  } catch { /* ignore */ }
 
   function persistTypographySettings(toastMessage) {
     const font = settingFontFamily ? settingFontFamily.value : "jetbrains";
@@ -324,7 +386,7 @@ export function setupSettings() {
     applySettings({ font, size });
     try {
       localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
-    } catch (_) {}
+    } catch { /* ignore */ }
     if (toastMessage) {
       showToast(toastMessage, "info", "Appearance");
     }
@@ -343,7 +405,7 @@ export function setupSettings() {
     const enabled = Boolean(e.target && e.target.checked);
     try {
       localStorage.setItem("pai_notify_complete", enabled ? "true" : "false");
-    } catch (_) {}
+    } catch { /* ignore */ }
     showToast(
       enabled
         ? "Desktop notifications enabled for completed background tasks"
@@ -386,8 +448,8 @@ export function setupSettings() {
 
   function closeSettingsResetModal() {
     if (!resetModal) return;
-    if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
-      _modalA11yController.closeModal(resetModal);
+    if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
+      uiState._modalA11yController.closeModal(resetModal);
       return;
     }
     resetModal.classList.add("hidden");
@@ -424,7 +486,7 @@ export function setupSettings() {
         localStorage.removeItem("pai_settings");
         localStorage.removeItem("pai_color_mode");
         localStorage.removeItem("pai_reduced_motion");
-      } catch (_) {}
+      } catch { /* ignore */ }
       resetGroups.push("Appearance & Developer Fonts");
     }
 
@@ -437,7 +499,7 @@ export function setupSettings() {
     if (resetAudio) {
       try {
         localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
-      } catch (_) {}
+      } catch { /* ignore */ }
       syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
       resetGroups.push("Audio & Voice");
     }
@@ -447,7 +509,7 @@ export function setupSettings() {
         localStorage.setItem("pai_close_behavior", "tray");
         localStorage.setItem("pai_notify_complete", "true");
         localStorage.removeItem(TEMP_CHAT_DEFAULT_KEY);
-      } catch (_) {}
+      } catch { /* ignore */ }
       const trayRadio = document.querySelector('input[name="setting-close-behavior"][value="tray"]');
       if (trayRadio) trayRadio.checked = true;
       invokeTauri("set_close_behavior", { toTray: true });
@@ -480,7 +542,7 @@ export function setupSettings() {
     const enabled = Boolean(e.target && e.target.checked);
     try {
       localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, enabled ? "true" : "false");
-    } catch (_) {}
+    } catch { /* ignore */ }
     showToast(
       enabled
         ? "New sessions will open in Temporary Chat mode by default"
@@ -568,7 +630,7 @@ export function setupSettings() {
 
   document.getElementById("btn-open-preflight-modal")?.addEventListener("click", async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/system/preflight`);
+      const res = await fetch(`${uiState.API_BASE}/api/system/preflight`);
       const data = await res.json();
       if (data && data.success) {
         showPreflightModal(data, true);
@@ -642,7 +704,7 @@ export function applyStoredSettings() {
     if (chkTempDefault) chkTempDefault.checked = savedTempDefault;
 
     setAutoTitleEnabled(isAutoTitleEnabled());
-    populateTitleGenerationModelSelectors(typeof availableModels !== "undefined" ? availableModels : []);
+    populateTitleGenerationModelSelectors(typeof uiState.availableModels !== "undefined" ? uiState.availableModels : []);
     setTitleGenerationModel(getTitleGenerationModel());
   } catch (e) {
     console.warn("Could not read stored settings:", e);
@@ -784,14 +846,14 @@ export function renderRecentTracesTable(spans) {
 }
 
 export async function fetchRuntimeSidecars() {
-  const res = await fetch(`${API_BASE}/api/system/sidecars`);
+  const res = await fetch(`${uiState.API_BASE}/api/system/sidecars`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   renderSidecarsTable(data);
 }
 
 export async function fetchRuntimeTraces() {
-  const res = await fetch(`${API_BASE}/api/traces/recent`);
+  const res = await fetch(`${uiState.API_BASE}/api/traces/recent`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   renderRecentTracesTable(data.spans || []);
@@ -1052,7 +1114,7 @@ export function initRuntimeDiagnosticsConsole() {
     btnExportJson.addEventListener("click", async () => {
       btnExportJson.disabled = true;
       try {
-        const res = await fetch(`${API_BASE}/api/diagnostics/bundle?format=json`);
+        const res = await fetch(`${uiState.API_BASE}/api/diagnostics/bundle?format=json`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const payload = await res.json();
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -1093,12 +1155,12 @@ const SETTINGS_VALID_TABS = ["general", "voice", "integrations", "updates"];
 let _settingsTabsController = null;
 let _settingsActiveCategory = "general";
 
-function switchSettingsCategoryTab(categoryKey, opts = {}) {
+export function switchSettingsCategoryTab(categoryKey, opts = {}) {
   const normalized = SETTINGS_VALID_TABS.includes(categoryKey) ? categoryKey : "general";
   _settingsActiveCategory = normalized;
   try {
     sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, normalized);
-  } catch (_) {}
+  } catch { /* ignore */ }
 
   const searchInput = document.getElementById("settings-search-input");
   if (searchInput && searchInput.value) {
@@ -1193,7 +1255,7 @@ function setupSettingsCategoryNavigation() {
     if (stored && SETTINGS_VALID_TABS.includes(stored)) {
       savedTab = stored;
     }
-  } catch (_) {}
+  } catch { /* ignore */ }
   _settingsActiveCategory = savedTab;
 
   if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
@@ -1209,7 +1271,7 @@ function setupSettingsCategoryNavigation() {
         _settingsActiveCategory = SETTINGS_VALID_TABS.includes(key) ? key : "general";
         try {
           sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, _settingsActiveCategory);
-        } catch (_) {}
+        } catch { /* ignore */ }
         const searchInput = document.getElementById("settings-search-input");
         if (searchInput && searchInput.value) {
           searchInput.value = "";
@@ -1313,15 +1375,3 @@ export async function checkServerHealth({ manual = false } = {}) {
 
   return applyHealthStatusPayload(res.data);
 }
-
-
-registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setColorMode, setMotionMode, setupSettings, applySettings, applyStoredSettings, _diagCreateCell, renderDiagnosticsTableError, renderSidecarsTable, renderRecentTracesTable, fetchRuntimeSidecars, fetchRuntimeTraces, retryRuntimeDiagnosticsPanel, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, setupSettingsHealthMenus, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, applyHealthStatusPayload, checkServerHealth, HUGUR_REPORT_ISSUE_URL, switchSettingsCategoryTab, applySettingsSearchFilter, setupSettingsCategoryNavigation, SETTINGS_ACTIVE_TAB_STORAGE_KEY, SETTINGS_VALID_TABS }, "settings/preflight_runtime.js");
-defineGlobalState("currentColorMode", () => currentColorMode, (__v) => { currentColorMode = __v; });
-defineGlobalState("currentMotionMode", () => currentMotionMode, (__v) => { currentMotionMode = __v; });
-defineGlobalState("_diagConsoleInitialized", () => _diagConsoleInitialized, (__v) => { _diagConsoleInitialized = __v; });
-defineGlobalState("_diagActiveSubTab", () => _diagActiveSubTab, (__v) => { _diagActiveSubTab = __v; });
-defineGlobalState("_diagTabsController", () => _diagTabsController, (__v) => { _diagTabsController = __v; });
-defineGlobalState("_diagRequestInFlight", () => _diagRequestInFlight, (__v) => { _diagRequestInFlight = __v; });
-defineGlobalState("_settingsHealthMenusInitialized", () => _settingsHealthMenusInitialized, (__v) => { _settingsHealthMenusInitialized = __v; });
-defineGlobalState("_settingsTabsController", () => _settingsTabsController, (__v) => { _settingsTabsController = __v; });
-defineGlobalState("_settingsActiveCategory", () => _settingsActiveCategory, (__v) => { _settingsActiveCategory = __v; });

@@ -1,11 +1,89 @@
 // HUGUR Studio ES Module: settings/updater_controller.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { isSessionGenerating } from "../chat/bulk_select.js";
+import {
+  buildCleanHistoryFromMessages,
+  confirmLeaveTemporaryChatIfNeeded,
+  createNewChatSession,
+  discardTemporarySession,
+  ensureMessageId,
+  toggleTemporaryChatMode,
+} from "../chat/dag_branches.js";
+import { dispatchChatRequest } from "../chat/dispatcher.js";
+import { createChatFolder } from "../chat/folders.js";
+import {
+  abortPendingFollowupRequest,
+  cancelPendingAttachment,
+  clearFollowupGhostText,
+  clearRenderedFollowupChips,
+  deactivateRagCollection,
+  openAttachmentPreviewModal,
+  removeChatAttachment,
+  renderedAttachmentPreviewRegistry,
+  setChatAttachmentFitMode,
+  toggleAttachmentInspectorDock,
+} from "../chat/followups.js";
+import { stopCurrentChatGeneration } from "../chat/generation.js";
+import { appendAssistantPlaceholder, openNativeFolderDialog, pathsMatch, resetAssistantBubbleToLoading } from "../chat/renderer.js";
+import {
+  AriaTabController,
+  SVG_ICONS,
+  btnNewFile,
+  btnSaveFile,
+  chatInput,
+  fetchBridgeJson,
+  messagesList,
+  runBridgeAction,
+  teamTargetProjNote,
+  toggleAgTeamMode,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  _updateFallbackPoller,
+  invokeTauri,
+  isAppWindowHidden,
+  showToast,
+  switchTab,
+  toggleSidebarCollapse,
+} from "../client/lifecycle.js";
+import { loadCoworkData, loadCoworkFolders, loadCoworkVoiceProfile } from "../cowork/cowork_controller.js";
+import { updateActiveVersionDisplay } from "../diagnostics/health_logs.js";
+import { shouldBlockGlobalShortcutForModal } from "../models/model_hub.js";
+import {
+  buildGroupedModelOptionsHtml,
+  fetchOfficeStatusOnce,
+  flushVirtualOfficeRender,
+  isVirtualOfficeVisible,
+  loadTeamRoster,
+  renderOfficeWires,
+} from "../office/virtual_office.js";
+import {
+  TrustStateStore,
+  openDeliverableProjectFile,
+  renderUpdateVerificationUI,
+  saveCurrentProjectFile,
+  showPaiAlert,
+} from "../security/trust_drawer.js";
+import { setColorMode } from "./preflight_runtime.js";
+import { sanitizeImageDataUrl, sanitizeUrl, uiState } from "../state/store.js";
+import {
+  CHAT_CONTENT_SURFACE_SELECTOR,
+  closeChatFindBar,
+  closeCommandPalette,
+  closeShortcutsHelpModal,
+  closeTopmostGenericModal,
+  focusSidebarChatSearch,
+  hasOpenOverlayForEscape,
+  isElementVisibleOverlay,
+  openChatFindBar,
+  toggleCommandPalette,
+  toggleShortcutsHelpModal,
+} from "../ui/command_palette.js";
+
 
 // ==========================================================================
 // Software Update System Controller (ADR-005 & GitHub Releases)
 // ==========================================================================
 let currentCachedUpdate = null;
-let updatePollingTimer = null;
 
 export function setupUpdateSystem() {
   const btnCheckUpdate = document.getElementById("btn-check-update");
@@ -33,7 +111,7 @@ export function setupUpdateSystem() {
     let devSimEnabled = false;
     try {
       devSimEnabled = localStorage.getItem("pai_dev_update_sim") === "true";
-    } catch (_) {}
+    } catch { /* ignore */ }
     if (devSimEnabled) {
       btnSimulateUpdateDev.classList.remove("hidden");
     } else {
@@ -86,7 +164,7 @@ export function setupUpdateSystem() {
     startSoftwareUpdateDownload();
   });
   btnModalDownload?.addEventListener("click", () => {
-    if (_isSoftwareUpdateActive) {
+    if (uiState._isSoftwareUpdateActive) {
       minimizeSoftwareUpdateModal();
     } else {
       startSoftwareUpdateDownload();
@@ -167,7 +245,7 @@ export function setupUpdateSystem() {
   }
 
   // Immediately query status to synchronize version badge & beta channel default on startup
-  fetch(`${API_BASE}/api/status`)
+  fetch(`${uiState.API_BASE}/api/status`)
     .then(r => r.json())
     .then(data => {
       if (data && data.version) {
@@ -182,7 +260,6 @@ export function setupUpdateSystem() {
 }
 
 export async function checkSoftwareUpdates(interactive = false) {
-  const btnCheckUpdate = document.getElementById("btn-check-update");
   const textCheckUpdate = document.getElementById("text-check-update");
   const iconCheck = document.getElementById("icon-check-update");
   const statusTitle = document.getElementById("update-status-title");
@@ -212,7 +289,7 @@ export async function checkSoftwareUpdates(interactive = false) {
   if (statusTitle) statusTitle.textContent = "Checking GitHub Releases...";
 
   try {
-    const res = await fetch(`${API_BASE}/api/update/check?channel=${encodeURIComponent(channel)}`);
+    const res = await fetch(`${uiState.API_BASE}/api/update/check?channel=${encodeURIComponent(channel)}`);
     const data = await res.json();
 
     if (lastCheckedLabel) {
@@ -421,7 +498,7 @@ export function openSoftwareUpdateModal() {
   if (btnModalDownload) {
     btnModalDownload.classList.remove("hidden");
     btnModalDownload.disabled = false;
-    if (_isSoftwareUpdateActive) {
+    if (uiState._isSoftwareUpdateActive) {
       btnModalDownload.title = "Click to minimize to background and continue working";
       btnModalDownload.innerHTML = `
         <svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -447,11 +524,11 @@ export function openSoftwareUpdateModal() {
 export async function simulateSoftwareUpdateFlow() {
   showToast("Simulating update discovery...", "info");
   try {
-    const res = await fetch(`${API_BASE}/api/update/simulate_test`, { method: "POST" });
+    const res = await fetch(`${uiState.API_BASE}/api/update/simulate_test`, { method: "POST" });
     let data = null;
     try {
       data = await res.json();
-    } catch (_parseErr) {
+    } catch {
       data = null;
     }
     if (!res.ok || !data || data.success === false) {
@@ -497,7 +574,7 @@ export function minimizeSoftwareUpdateModal() {
   if (headerPill) headerPill.classList.remove("hidden");
   showToast("HUGUR update is downloading in the background. You can continue working.", "info", "Background Update", 4000);
 
-  if (!_isSoftwareUpdateActive) {
+  if (!uiState._isSoftwareUpdateActive) {
     startSoftwareUpdateDownload({ minimize: true });
   }
 }
@@ -512,7 +589,7 @@ export async function toggleSoftwareUpdatePause() {
 
 export async function pauseSoftwareUpdateDownload() {
   try {
-    const res = await fetch(`${API_BASE}/api/update/pause`, { method: "POST" });
+    const res = await fetch(`${uiState.API_BASE}/api/update/pause`, { method: "POST" });
     const data = await res.json();
     if (data.success) {
       isSoftwareUpdatePaused = true;
@@ -528,7 +605,7 @@ export async function pauseSoftwareUpdateDownload() {
 
 export async function resumeSoftwareUpdateDownload() {
   try {
-    const res = await fetch(`${API_BASE}/api/update/resume`, { method: "POST" });
+    const res = await fetch(`${uiState.API_BASE}/api/update/resume`, { method: "POST" });
     const data = await res.json();
     if (data.success) {
       isSoftwareUpdatePaused = false;
@@ -570,9 +647,9 @@ export function updatePauseUI(isPaused) {
 
 export async function cancelSoftwareUpdateDownload() {
   try {
-    _isSoftwareUpdateActive = false;
+    uiState._isSoftwareUpdateActive = false;
     _updateFallbackPoller.stop();
-    await fetch(`${API_BASE}/api/update/cancel`, { method: "POST" });
+    await fetch(`${uiState.API_BASE}/api/update/cancel`, { method: "POST" });
     isSoftwareUpdatePaused = false;
     updatePauseUI(false);
 
@@ -716,8 +793,8 @@ export async function startSoftwareUpdateDownload(options = {}) {
   }
 
   // Track active update download via SSE push (single-flight fallback only if SSE is unavailable)
-  _isSoftwareUpdateActive = true;
-  if (!_sseConnected && !isAppWindowHidden()) {
+  uiState._isSoftwareUpdateActive = true;
+  if (!uiState._sseConnected && !isAppWindowHidden()) {
     _updateFallbackPoller.start(false);
   } else {
     _updateFallbackPoller.stop();
@@ -725,7 +802,7 @@ export async function startSoftwareUpdateDownload(options = {}) {
 
   try {
     const payload = currentCachedUpdate || { is_simulated: true, target_version: "1.4.0-beta.1" };
-    fetch(`${API_BASE}/api/update/download`, {
+    fetch(`${uiState.API_BASE}/api/update/download`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -838,7 +915,7 @@ export function applySoftwareUpdateState(state, currentVersion) {
   }
 
   if (state.status === "paused") {
-    _isSoftwareUpdateActive = true;
+    uiState._isSoftwareUpdateActive = true;
     isSoftwareUpdatePaused = true;
     if (!isHidden) {
       updatePauseUI(true);
@@ -852,7 +929,7 @@ export function applySoftwareUpdateState(state, currentVersion) {
     });
     return;
   } else if (state.status === "downloading") {
-    _isSoftwareUpdateActive = true;
+    uiState._isSoftwareUpdateActive = true;
     isSoftwareUpdatePaused = false;
     if (!isHidden) {
       updatePauseUI(false);
@@ -878,7 +955,7 @@ export function applySoftwareUpdateState(state, currentVersion) {
   }
 
   if (state.status === "verifying") {
-    _isSoftwareUpdateActive = true;
+    uiState._isSoftwareUpdateActive = true;
     if (!isHidden) {
       if (progressLabel) progressLabel.textContent = "Verifying package signatures and SHA-256 digest...";
       if (modalProgressLabel) modalProgressLabel.textContent = "Verifying signatures and digest...";
@@ -904,7 +981,7 @@ export function applySoftwareUpdateState(state, currentVersion) {
   }
 
   if (state.status === "ready") {
-    _isSoftwareUpdateActive = false;
+    uiState._isSoftwareUpdateActive = false;
     _updateFallbackPoller.stop();
     isSoftwareUpdatePaused = false;
 
@@ -968,7 +1045,7 @@ export function applySoftwareUpdateState(state, currentVersion) {
     });
     showToast(`HUGUR Studio update v${targetVer} ready (${verifMeta.label}). Restart to apply.`, "success", "Update Ready", 8000);
   } else if (state.status === "error") {
-    _isSoftwareUpdateActive = false;
+    uiState._isSoftwareUpdateActive = false;
     _updateFallbackPoller.stop();
     isSoftwareUpdatePaused = false;
     window.HugurA11y?.announceProgressMilestone?.(`software-update:${targetVer}`, {
@@ -991,14 +1068,14 @@ export function applySoftwareUpdateState(state, currentVersion) {
     if (floatingWidget) floatingWidget.classList.add("hidden");
     if (headerPill) headerPill.classList.add("hidden");
   } else if (state.status === "idle") {
-    _isSoftwareUpdateActive = false;
+    uiState._isSoftwareUpdateActive = false;
     _updateFallbackPoller.stop();
   }
 }
 
 export async function pollSoftwareUpdateProgress() {
   try {
-    const res = await fetch(`${API_BASE}/api/update/status`);
+    const res = await fetch(`${uiState.API_BASE}/api/update/status`);
     const data = await res.json();
     if (data && data.download_state) {
       applySoftwareUpdateState(data.download_state, data.current_version);
@@ -1011,7 +1088,7 @@ export async function pollSoftwareUpdateProgress() {
 export async function applySoftwareUpdateAndRestart() {
   showToast("Staging update and restarting HUGUR Studio...", "info", "Restarting");
   try {
-    await fetch(`${API_BASE}/api/update/apply`, { method: "POST" });
+    await fetch(`${uiState.API_BASE}/api/update/apply`, { method: "POST" });
     setTimeout(() => {
       if (window.__TAURI__ && window.__TAURI__.core) {
         invokeTauri("app_window_exit");
@@ -1053,7 +1130,7 @@ export function renderRichVisualCard(v) {
     const conn = ifaces.find((i) => String(i.state || "").toLowerCase() === "connected");
     const heroSig = conn ? parseInt(String(conn.signal || "0").replace(/[^0-9]/g, ""), 10) || 0 : 0;
 
-    let heroHtml = "";
+    let heroHtml;
     if (conn) {
       heroHtml = `
         <div class="hugur-visual-card">
@@ -1367,8 +1444,8 @@ document.addEventListener("click", (e) => {
   const previewChatAttBtn = e.target.closest("[data-action='preview-chat-attachment']");
   if (previewChatAttBtn) {
     const idx = Number(previewChatAttBtn.dataset.attIdx);
-    if (!Number.isNaN(idx) && idx >= 0 && idx < currentChatAttachments.length) {
-      openAttachmentPreviewModal(currentChatAttachments[idx]);
+    if (!Number.isNaN(idx) && idx >= 0 && idx < uiState.currentChatAttachments.length) {
+      openAttachmentPreviewModal(uiState.currentChatAttachments[idx]);
     }
     return;
   }
@@ -1468,7 +1545,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
-  if (isSessionGenerating(activeSessionId)) {
+  if (isSessionGenerating(uiState.activeSessionId)) {
     showToast("Please wait or stop current generation before regenerating", "info");
     return;
   }
@@ -1476,7 +1553,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
   clearFollowupGhostText();
   clearRenderedFollowupChips();
 
-  let promptHint = "";
+  let promptHint;
   let opts = targetOpts || {};
   if (promptOrTarget && typeof promptOrTarget === "object") {
     opts = promptOrTarget;
@@ -1485,7 +1562,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     promptHint = String(promptOrTarget || "");
   }
 
-  const session = chatSessions.find(s => s.id === activeSessionId);
+  const session = uiState.chatSessions.find(s => s.id === uiState.activeSessionId);
   const messages = (session && Array.isArray(session.messages)) ? session.messages : [];
 
   let targetIdx = -1;
@@ -1527,7 +1604,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     }
   }
   const userRecord = userIdx >= 0 ? messages[userIdx] : null;
-  const promptToSend = promptHint || (targetRecord && targetRecord.userPrompt) || (userRecord && userRecord.text) || lastSentPrompt;
+  const promptToSend = promptHint || (targetRecord && targetRecord.userPrompt) || (userRecord && userRecord.text) || uiState.lastSentPrompt;
 
   if (!promptToSend) {
     showToast("No previous instruction to regenerate", "info");
@@ -1561,12 +1638,12 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
 
   const normalizeDagId = (val) => (typeof val === "string" ? val.trim() : "");
   const hasMatchingDagState =
-    typeof activeDagState === "object" &&
-    activeDagState !== null &&
-    Boolean(activeSessionId) &&
-    activeDagState.sessionId === activeSessionId;
-  const activeDagPath = hasMatchingDagState && Array.isArray(activeDagState.activePath)
-    ? activeDagState.activePath
+    typeof uiState.activeDagState === "object" &&
+    uiState.activeDagState !== null &&
+    Boolean(uiState.activeSessionId) &&
+    uiState.activeDagState.sessionId === uiState.activeSessionId;
+  const activeDagPath = hasMatchingDagState && Array.isArray(uiState.activeDagState.activePath)
+    ? uiState.activeDagState.activePath
     : [];
 
   let parentTurnId =
@@ -1620,7 +1697,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     normalizeDagId(targetRecord?.topic_id) ||
     normalizeDagId(userRecord?.topic_id) ||
     normalizeDagId(matchedDagNode?.topic_id) ||
-    (hasMatchingDagState ? normalizeDagId(activeDagState.activeTopicId) : "");
+    (hasMatchingDagState ? normalizeDagId(uiState.activeDagState.activeTopicId) : "");
 
   if (botMsgEl) {
     resetAssistantBubbleToLoading(botMsgId, isTeam);
@@ -1632,7 +1709,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
   const dispatchOptions = {
     isRegenerate: true,
     regenerate: true,
-    targetSessionId: activeSessionId,
+    targetSessionId: uiState.activeSessionId,
     targetMsgRef: targetRecord,
     targetMsgId: targetMsgId,
     effectiveHistory,
@@ -1645,13 +1722,12 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     dispatchOptions.topicId = topicId;
   }
 
-  lastSentPrompt = promptToSend;
+  uiState.lastSentPrompt = promptToSend;
   dispatchChatRequest(promptToSend, botMsgId, attachments, userRecord, isTeam, dispatchOptions);
 }
 
 
 // 12. Native Desktop Context Menu & Browser Action Interception
-let executeWebSearch = null; // Bound by setupWebSearch
 
 export function formatSelectionAsBlockquote(rawText) {
   const normalized = String(rawText || "").replace(/\r\n?/g, "\n").trim();
@@ -1673,7 +1749,7 @@ export function insertQuoteIntoChatInput(selectedText, mode = "ask") {
 
   const existingDraft = String(inputEl.value || "");
   const trimmedDraft = existingDraft.trim();
-  let nextValue = "";
+  let nextValue;
   if (mode === "explain") {
     nextValue = trimmedDraft
       ? `${quoteBlock}\n\nExplain this:\n${existingDraft}`
@@ -2035,7 +2111,7 @@ export function setupDesktopContextMenu() {
           activeTarget.setRangeText(text, start, end, "end");
           activeTarget.dispatchEvent(new Event("input", { bubbles: true }));
         }
-      } catch (err) {
+      } catch {
         showToast("Please press Ctrl+V to paste into field", "info");
       }
     }
@@ -2122,7 +2198,7 @@ export function setupDesktopContextMenu() {
     // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
     if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
       e.preventDefault();
-      const next = (currentColorMode === "light") ? "dark" : "light";
+      const next = (uiState.currentColorMode === "light") ? "dark" : "light";
       setColorMode(next);
       showToast(`Switched to ${next.toUpperCase()} mode theme!`, "info", "Theme Changed");
       return;
@@ -2144,7 +2220,7 @@ export function setupDesktopContextMenu() {
 
     // 2a. In-Chat Find Bar: Ctrl + F / Cmd + F (only on Chat tab; let Projects editor handle its own find)
     if (modKey && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
-      if (currentTab === "chat" && typeof openChatFindBar === "function") {
+      if (uiState.currentTab === "chat" && typeof openChatFindBar === "function") {
         e.preventDefault();
         openChatFindBar();
         return;
@@ -2168,7 +2244,7 @@ export function setupDesktopContextMenu() {
       switchTab("chat");
       (async () => {
         if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
-        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+        const prevTemp = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId && s.ephemeral);
         if (prevTemp) discardTemporarySession(prevTemp.id);
         createNewChatSession();
       })();
@@ -2210,7 +2286,7 @@ export function setupDesktopContextMenu() {
         }
         return;
       }
-      if (!e.defaultPrevented && isSessionGenerating(activeSessionId)) {
+      if (!e.defaultPrevented && isSessionGenerating(uiState.activeSessionId)) {
         e.preventDefault();
         stopCurrentChatGeneration();
       }
@@ -2237,7 +2313,7 @@ export function setupDesktopContextMenu() {
       (e.ctrlKey && ["u", "U", "s", "S", "p", "P"].includes(e.key))
     ) {
       // Allow Ctrl+S specifically inside code editor to save file
-      if ((e.key === "s" || e.key === "S") && currentTab === "projects") {
+      if ((e.key === "s" || e.key === "S") && uiState.currentTab === "projects") {
         e.preventDefault();
         if (!btnSaveFile?.disabled) {
           saveCurrentProjectFile();
@@ -2254,12 +2330,12 @@ export function setupDesktopContextMenu() {
     if (subview === "team") {
       loadTeamRoster();
     } else if (subview === "sessions") {
-      if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
+      if (uiState._officeRenderDirty && uiState._lastOfficeState && isVirtualOfficeVisible()) {
         flushVirtualOfficeRender({ forceWires: true });
-      } else if (_lastOfficeState) {
-        requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null, { force: true }));
+      } else if (uiState._lastOfficeState) {
+        requestAnimationFrame(() => renderOfficeWires(uiState._lastOfficeState.current_handoff || null, { force: true }));
       } else {
-        fetchOfficeStatusOnce(_activeOfficeRunId, "");
+        fetchOfficeStatusOnce(uiState._activeOfficeRunId, "");
       }
     }
   }
@@ -2309,7 +2385,7 @@ export function setupDesktopContextMenu() {
       }
       return;
     }
-    const folderName = picked.name || picked.path.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+    const folderName = picked.name || picked.path.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
     const connectRes = await runBridgeAction("/api/cowork/folders/connect", {
       body: { path: picked.path, name: folderName },
       button: mountBtn,
@@ -2332,24 +2408,24 @@ export function setupDesktopContextMenu() {
     if (coworkFolderSelect) {
       const prevVal = coworkFolderSelect.value;
       coworkFolderSelect.innerHTML = `<option value="">Use Active Project Directory</option>`;
-      if (activeProjectPath) {
+      if (uiState.activeProjectPath) {
         const opt = document.createElement("option");
-        opt.value = activeProjectPath;
-        opt.textContent = `Active Project: ${activeProjectName || activeProjectPath}`;
-        opt.selected = !prevVal || pathsMatch(prevVal, activeProjectPath);
+        opt.value = uiState.activeProjectPath;
+        opt.textContent = `Active Project: ${uiState.activeProjectName || uiState.activeProjectPath}`;
+        opt.selected = !prevVal || pathsMatch(prevVal, uiState.activeProjectPath);
         coworkFolderSelect.appendChild(opt);
         if (coworkFolderHint) {
-          coworkFolderHint.textContent = `Active target: ${activeProjectPath}`;
+          coworkFolderHint.textContent = `Active target: ${uiState.activeProjectPath}`;
         }
       } else if (coworkFolderHint) {
         coworkFolderHint.textContent = "Defaults to the active project directory in the top bar.";
       }
-      fetch(`${API_BASE}/api/cowork/folders`)
+      fetch(`${uiState.API_BASE}/api/cowork/folders`)
         .then((r) => r.json())
         .then((d) => {
           if (d.success && Array.isArray(d.folders)) {
             d.folders.forEach((f) => {
-              if (f.host_path && f.host_path !== activeProjectPath) {
+              if (f.host_path && f.host_path !== uiState.activeProjectPath) {
                 const opt = document.createElement("option");
                 opt.value = f.host_path;
                 opt.textContent = `Mounted: ${f.name} (${f.host_path})`;
@@ -2365,7 +2441,7 @@ export function setupDesktopContextMenu() {
     const modelSel = document.getElementById("cowork-run-model");
     if (modelSel) {
       const prevModel = modelSel.value || "";
-      modelSel.innerHTML = buildGroupedModelOptionsHtml(prevModel, true, availableModels);
+      modelSel.innerHTML = buildGroupedModelOptionsHtml(prevModel, true, uiState.availableModels);
     }
   };
 
@@ -2379,8 +2455,8 @@ export function setupDesktopContextMenu() {
     if (teamTargetProjNote) {
       if (val) {
         teamTargetProjNote.textContent = `Target: ${val}`;
-      } else if (activeProjectPath && activeProjectName) {
-        teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
+      } else if (uiState.activeProjectPath && uiState.activeProjectName) {
+        teamTargetProjNote.textContent = `Target: ${uiState.activeProjectName} (${uiState.activeProjectPath})`;
       } else {
         teamTargetProjNote.textContent = "Target: Active project directory";
       }
@@ -2392,13 +2468,13 @@ export function setupDesktopContextMenu() {
       const origHtml = btnCoworkBrowseFolder.innerHTML;
       btnCoworkBrowseFolder.disabled = true;
       btnCoworkBrowseFolder.innerHTML = "<span>Browsing...</span>";
-      const picked = await openNativeFolderDialog("Select Cowork Workspace Folder", activeProjectPath || "");
+      const picked = await openNativeFolderDialog("Select Cowork Workspace Folder", uiState.activeProjectPath || "");
       btnCoworkBrowseFolder.disabled = false;
       btnCoworkBrowseFolder.innerHTML = origHtml;
 
       if (picked && picked.path) {
         const folderPath = picked.path;
-        const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+        const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
 
         let found = false;
         if (coworkFolderSelect) {
@@ -2425,7 +2501,7 @@ export function setupDesktopContextMenu() {
         }
         showToast(`Workspace folder selected: ${folderName}`, "success", "Folder Selected");
 
-        fetch(`${API_BASE}/api/cowork/folders/connect`, {
+        fetch(`${uiState.API_BASE}/api/cowork/folders/connect`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ path: folderPath, name: folderName }),
@@ -2619,11 +2695,3 @@ export function setupDesktopContextMenu() {
     }
   });
 }
-
-
-registerCompatGlobals({ setupUpdateSystem, checkSoftwareUpdates, getUpdateVerificationMeta, applyUpdateVerificationUI, openSoftwareUpdateModal, simulateSoftwareUpdateFlow, minimizeSoftwareUpdateModal, toggleSoftwareUpdatePause, pauseSoftwareUpdateDownload, resumeSoftwareUpdateDownload, updatePauseUI, cancelSoftwareUpdateDownload, startSoftwareUpdateDownload, getUpdateProgressDom, applySoftwareUpdateState, pollSoftwareUpdateProgress, applySoftwareUpdateAndRestart, escapeHtml, renderScrollableCodeRegion, renderAccessibleTable, _visPctClass, renderRichVisualCard, _renderColorProgressBar, _applyInlineMd, _isMdTableRow, _isMdTableSep, _splitTableCells, _buildCodeBlockHeaderInnerHtml, _buildCodeBlockHtml, _buildMdTableHeaderMeta, _renderMdTableRowCellsHtml, formatMarkdown, copyToClipboard, onCopySuccess, copyCodeBlock, regeneratePrompt, formatSelectionAsBlockquote, insertQuoteIntoChatInput, setupMessageSelectionPopover, setupDesktopContextMenu }, "settings/updater_controller.js");
-defineGlobalState("currentCachedUpdate", () => currentCachedUpdate, (__v) => { currentCachedUpdate = __v; });
-defineGlobalState("updatePollingTimer", () => updatePollingTimer, (__v) => { updatePollingTimer = __v; });
-defineGlobalState("isSoftwareUpdatePaused", () => isSoftwareUpdatePaused, (__v) => { isSoftwareUpdatePaused = __v; });
-defineGlobalState("_updateProgressDomCache", () => _updateProgressDomCache, (__v) => { _updateProgressDomCache = __v; });
-defineGlobalState("executeWebSearch", () => executeWebSearch, (__v) => { executeWebSearch = __v; });

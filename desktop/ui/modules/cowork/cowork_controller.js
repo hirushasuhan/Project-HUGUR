@@ -1,5 +1,19 @@
 // HUGUR Studio ES Module: cowork/cowork_controller.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI } from "../chat/archiving.js";
+import {
+  BridgeConnectionStore,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  renderPanelErrorState,
+  runBridgeAction,
+} from "../client/bridge.js";
+import { renderAccessibleIconButtonHtml, showToast } from "../client/lifecycle.js";
+import { fetchOfficeStatusOnce, openSkillDistillModal } from "../office/virtual_office.js";
+import { _soloTaskDispatchErrors, loadSupervisorRuns, triggerSoloTaskAutoRun, updateActiveRunsSummary } from "../projects/workspace_providers.js";
+import { showPaiAlert, showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { uiState } from "../state/store.js";
+
 
 // ============================================================================
 // PAI Cowork Workstation UI Controller
@@ -316,7 +330,7 @@ export async function loadCoworkTasks() {
       btn.addEventListener("click", (e) => {
         const btnEl = e.currentTarget || e.target?.closest?.("button");
         const tid = btnEl?.getAttribute("data-id");
-        const ws = btnEl?.getAttribute("data-ws") || activeProjectPath || "";
+        const ws = btnEl?.getAttribute("data-ws") || uiState.activeProjectPath || "";
         openSkillDistillModal({ task_id: tid, project_path: ws, scope: ws ? "project" : "global", sourceBtn: btnEl });
       });
     });
@@ -445,8 +459,5 @@ export async function loadCoworkData() {
   ]);
 
   // 5. Refresh live Virtual Software Office floor state
-  fetchOfficeStatusOnce(_activeOfficeRunId, "");
+  fetchOfficeStatusOnce(uiState._activeOfficeRunId, "");
 }
-
-
-registerCompatGlobals({ loadCoworkFolders, loadCoworkMemory, loadCoworkVoiceProfile, loadCoworkTasks, loadCoworkData, _coworkTasksById }, "cowork/cowork_controller.js");
