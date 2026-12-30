@@ -106,13 +106,23 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify Unsafe Isolation (ADR-009 allowlist)
+        run: |
+          python tools/check_unsafe_isolation.py
+          python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
+
       - name: Rust Format Check (desktop/src-tauri)
         working-directory: desktop/src-tauri
         run: cargo fmt --all --check
 
       - name: Rust Clippy (desktop/src-tauri)
         working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Rust Unit Tests (desktop/src-tauri)
         working-directory: desktop/src-tauri
@@ -165,7 +175,7 @@ jobs:
 
       - name: Rust Clippy (desktop/src-tauri)
         working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Rust Unit Tests (desktop/src-tauri)
         working-directory: desktop/src-tauri

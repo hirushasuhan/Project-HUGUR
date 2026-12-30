@@ -48,7 +48,7 @@
         global.crypto.getRandomValues(buf);
         return `rt-${_renderTokenSeq}-${buf[0].toString(16)}${buf[1].toString(16)}`;
       }
-    } catch (_) {}
+    } catch {}
     return `rt-${_renderTokenSeq}-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
   }
 
@@ -582,7 +582,7 @@ html, body {
         const stored = global.localStorage && global.localStorage.getItem(AUTO_OPEN_STORAGE_KEY);
         if (stored === null || stored === undefined) return true;
         return stored === "1" || stored === "true";
-      } catch (_) {
+      } catch {
         return true;
       }
     },
@@ -593,7 +593,7 @@ html, body {
         if (global.localStorage) {
           global.localStorage.setItem(AUTO_OPEN_STORAGE_KEY, val ? "1" : "0");
         }
-      } catch (_) {}
+      } catch {}
       const chk = document.getElementById("chk-auto-open-preview");
       if (chk && chk.checked !== val) {
         chk.checked = val;
@@ -845,8 +845,8 @@ html, body {
       );
 
       global.addEventListener("message", (ev) => {
-        const frame = document.getElementById("artifact-preview-iframe");
-        if (!frame || !frame.contentWindow || ev.source !== frame.contentWindow) return;
+        const previewFrame = document.getElementById("artifact-preview-iframe");
+        if (!previewFrame || !previewFrame.contentWindow || ev.source !== previewFrame.contentWindow) return;
         const msg = ev.data;
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "hugur-svg-zoom-state" && typeof msg.scale === "number") {
@@ -922,7 +922,7 @@ html, body {
           { type: "hugur-preview-theme", theme, token: this._renderToken },
           "*"
         );
-      } catch (_) {}
+      } catch {}
     },
 
     _resetDiagnostics() {
@@ -1078,7 +1078,7 @@ html, body {
       if (!frame || !frame.contentWindow) return;
       try {
         frame.contentWindow.postMessage({ type: "hugur-svg-zoom", action, scale }, "*");
-      } catch (_) {}
+      } catch {}
     },
 
     _sendSvgPan(dx, dy) {
@@ -1086,7 +1086,7 @@ html, body {
       if (!frame || !frame.contentWindow) return;
       try {
         frame.contentWindow.postMessage({ type: "hugur-svg-zoom", action: "pan", dx, dy }, "*");
-      } catch (_) {}
+      } catch {}
     },
 
     _hasOtherOpenModal(drawer) {
@@ -1157,7 +1157,7 @@ html, body {
         if (!desiredInert.has(el)) {
           try {
             el.inert = false;
-          } catch (_) {}
+          } catch {}
           el.removeAttribute("inert");
           this._fullscreenInertedElements.delete(el);
         }
@@ -1167,7 +1167,7 @@ html, body {
         if (!this._fullscreenInertedElements.has(el) && !el.inert && !el.hasAttribute("inert")) {
           try {
             el.inert = true;
-          } catch (_) {}
+          } catch {}
           el.setAttribute("inert", "");
           this._fullscreenInertedElements.add(el);
         }
@@ -1548,12 +1548,12 @@ html, body {
         ta.focus();
         ta.select();
         ok = typeof document.execCommand === "function" && document.execCommand("copy");
-      } catch (_) {
+      } catch {
         ok = false;
       } finally {
         try {
           document.body.removeChild(ta);
-        } catch (_) {}
+        } catch {}
       }
       return ok;
     },
@@ -1637,12 +1637,12 @@ html, body {
         setTimeout(() => {
           try {
             URL.revokeObjectURL(url);
-          } catch (_) {}
+          } catch {}
         }, 1000);
         if (typeof global.showToast === "function") {
           global.showToast(`Downloaded ${filename}`, "success");
         }
-      } catch (_) {
+      } catch {
         if (typeof global.showToast === "function") {
           global.showToast("Could not download preview file", "error");
         }
