@@ -90,24 +90,137 @@ except ImportError:
     pass
 
 
+def _ensure_package_in_sys_modules(pkg_name: str, pkg_dir: Path) -> bool:
+    """Register ``pkg_name`` in ``sys.modules`` from ``pkg_dir`` without mutating ``sys.path``."""
+    import importlib.machinery
+    import importlib.util
+
+    if pkg_name in sys.modules:
+        return True
+    if not pkg_dir.is_dir():
+        return False
+
+    init_py = pkg_dir / "__init__.py"
+    if init_py.is_file():
+        spec = importlib.util.spec_from_file_location(
+            pkg_name,
+            init_py,
+            submodule_search_locations=[str(pkg_dir)],
+        )
+        if spec is None or spec.loader is None:
+            return False
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[pkg_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(pkg_name, None)
+            raise
+        return True
+
+    spec = importlib.machinery.ModuleSpec(pkg_name, None, is_package=True)
+    spec.submodule_search_locations = [str(pkg_dir)]
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[pkg_name] = mod
+    return True
+
+
+def _load_module_from_file_candidates(
+    module_name: str,
+    candidate_dirs: tuple[Path, ...],
+) -> Any:
+    """Load a module from candidate directories via importlib.util and register in sys.modules."""
+    import importlib.util
+
+    existing = sys.modules.get(module_name)
+    if existing is not None:
+        return existing
+
+    parts = module_name.split(".")
+    for base_dir in candidate_dirs:
+        py_candidate = base_dir.joinpath(*parts).with_suffix(".py")
+        pkg_candidate = base_dir.joinpath(*parts, "__init__.py")
+        if py_candidate.is_file():
+            target = py_candidate
+            sub_locs = None
+        elif pkg_candidate.is_file():
+            target = pkg_candidate
+            sub_locs = [str(pkg_candidate.parent)]
+        else:
+            continue
+
+        spec = importlib.util.spec_from_file_location(
+            module_name,
+            target,
+            submodule_search_locations=sub_locs,
+        )
+        if spec is None or spec.loader is None:
+            continue
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[module_name] = mod
+        try:
+            spec.loader.exec_module(mod)
+        except Exception:
+            sys.modules.pop(module_name, None)
+            raise
+        return mod
+
+    searched = ", ".join(str(d) for d in candidate_dirs)
+    raise ImportError(
+        f"No module named {module_name!r} (searched file locations: {searched})"
+    )
+
+
 def _import_research_module(module_name: str) -> Any:
-    """Import ``research.<module_name>``, falling back to bare ``<module_name>``."""
+    """Import ``research.<module_name>``, falling back to bare name and file-location loading."""
     import importlib
 
     try:
         return importlib.import_module(f"research.{module_name}")
     except ImportError:
-        return importlib.import_module(module_name)
+        try:
+            return importlib.import_module(module_name)
+        except ImportError:
+            # In a release slot where CURR_DIR/research or CURR_DIR/agent_core.py exists,
+            # RESEARCH_DIR already points inside the active slot. In a repository layout,
+            # RESEARCH_DIR is REPO_ROOT so also check RESEARCH_DIR / "research".
+            if (CURR_DIR / "agent_core.py").is_file() or (
+                CURR_DIR / "research"
+            ).is_dir():
+                research_pkg_dir = RESEARCH_DIR
+                candidate_dirs: tuple[Path, ...] = (RESEARCH_DIR,)
+            else:
+                research_pkg_dir = (
+                    RESEARCH_DIR / "research"
+                    if (RESEARCH_DIR / "research").is_dir()
+                    else RESEARCH_DIR
+                )
+                candidate_dirs = (RESEARCH_DIR / "research", RESEARCH_DIR)
+
+            if _ensure_package_in_sys_modules("research", research_pkg_dir):
+                try:
+                    return importlib.import_module(f"research.{module_name}")
+                except ImportError:
+                    pass
+            return _load_module_from_file_candidates(module_name, candidate_dirs)
 
 
 def _import_desktop_module(module_name: str) -> Any:
-    """Import ``desktop.<module_name>``, falling back to bare ``<module_name>``."""
+    """Import ``desktop.<module_name>``, falling back to bare name and file-location loading."""
     import importlib
 
     try:
         return importlib.import_module(f"desktop.{module_name}")
     except ImportError:
-        return importlib.import_module(module_name)
+        try:
+            return importlib.import_module(module_name)
+        except ImportError:
+            if _ensure_package_in_sys_modules("desktop", CURR_DIR):
+                try:
+                    return importlib.import_module(f"desktop.{module_name}")
+                except ImportError:
+                    pass
+            return _load_module_from_file_candidates(module_name, (CURR_DIR,))
 
 
 _UNRESOLVED = object()

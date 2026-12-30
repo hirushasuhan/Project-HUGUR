@@ -1061,6 +1061,44 @@ def _resolve_relaunch_command(
     return None
 
 
+def _build_relaunch_env(
+    pai_dir: Path,
+    cmd: list[str],
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Build subprocess environment with explicit PYTHONPATH for relaunching HUGUR Studio."""
+    env = dict(os.environ if base_env is None else base_env)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    entries: list[str] = []
+
+    def _add_path(p: Path | str) -> None:
+        s = str(p).strip()
+        if s and s not in entries:
+            entries.append(s)
+
+    active_rel = resolve_active_release_dir(pai_dir)
+    if active_rel is not None:
+        _add_path(active_rel)
+
+    if len(cmd) >= 2 and cmd[1].lower().endswith(".py"):
+        script_dir = Path(cmd[1]).resolve().parent
+        _add_path(script_dir)
+        if script_dir.name.lower() == "desktop":
+            _add_path(script_dir.parent)
+
+    _add_path(pai_dir)
+
+    existing_pp = env.get("PYTHONPATH", "")
+    if existing_pp:
+        for part in existing_pp.split(os.pathsep):
+            _add_path(part)
+
+    if entries:
+        env["PYTHONPATH"] = os.pathsep.join(entries)
+    return env
+
+
 def apply_and_restart(grace_seconds: float = 1.8) -> bool:
     """Waits for previous app/bridge processes to exit, applies update atomically, and relaunches HUGUR Studio."""
     pai_dir = get_pai_install_dir()
@@ -1113,7 +1151,10 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
 
     cmd = _resolve_relaunch_command(pai_dir, launch_exe=launch_exe)
     if cmd:
-        popen_kwargs: dict[str, Any] = {"cwd": str(pai_dir)}
+        popen_kwargs: dict[str, Any] = {
+            "cwd": str(pai_dir),
+            "env": _build_relaunch_env(pai_dir, cmd),
+        }
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = (
                 _WIN32_CREATE_BREAKAWAY_FROM_JOB | _WIN32_CREATE_NEW_PROCESS_GROUP

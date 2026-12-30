@@ -674,5 +674,243 @@ class TestLaunchDesktopApp(unittest.TestCase):
         fake_server.server_close.assert_called_once()
 
 
+class TestDirectLaunchWithoutPythonpath(unittest.TestCase):
+    """Verify direct CLI launches succeed with PYTHONPATH unset from repo root and desktop/."""
+
+    REPO_ROOT = Path(__file__).resolve().parent.parent
+    DESKTOP_DIR = REPO_ROOT / "desktop"
+
+    def _clean_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PAI_WATCH_PARENT"] = "0"
+        return env
+
+    def test_desktop_launcher_help_exits_cleanly_without_pythonpath(self) -> None:
+        import subprocess
+        import sys
+
+        cases = (
+            ("repo_root", self.REPO_ROOT, "desktop/desktop_launcher.py"),
+            ("desktop_dir", self.DESKTOP_DIR, "desktop_launcher.py"),
+        )
+        for label, cwd, script_rel in cases:
+            with self.subTest(cwd=label):
+                proc = subprocess.run(
+                    [sys.executable, script_rel, "--help"],
+                    cwd=str(cwd),
+                    env=self._clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Failed from {label}: stdout={proc.stdout!r}, stderr={proc.stderr!r}",
+                )
+                self.assertNotIn("ModuleNotFoundError", proc.stderr)
+                self.assertIn(
+                    "HUGUR Studio Desktop Application Native Launcher", proc.stdout
+                )
+
+    def test_bridge_server_port_zero_starts_cleanly_without_pythonpath(self) -> None:
+        import subprocess
+        import sys
+        import time
+
+        cases = (
+            ("repo_root", self.REPO_ROOT, "desktop/bridge_server.py"),
+            ("desktop_dir", self.DESKTOP_DIR, "bridge_server.py"),
+        )
+        for label, cwd, script_rel in cases:
+            with self.subTest(cwd=label):
+                proc = subprocess.Popen(
+                    [sys.executable, script_rel, "--port", "0"],
+                    cwd=str(cwd),
+                    env=self._clean_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                try:
+                    ready_line = ""
+                    deadline = time.monotonic() + 30.0
+                    while time.monotonic() < deadline and proc.stdout is not None:
+                        line = proc.stdout.readline()
+                        if not line:
+                            if proc.poll() is not None:
+                                break
+                            continue
+                        if line.startswith("PAI_BRIDGE_READY "):
+                            ready_line = line.strip()
+                            break
+                    if not ready_line:
+                        stderr_text = (
+                            proc.stderr.read()[:1000]
+                            if proc.stderr is not None and proc.poll() is not None
+                            else ""
+                        )
+                        self.fail(
+                            f"bridge_server failed from {label}: rc={proc.poll()}, stderr={stderr_text!r}"
+                        )
+                    payload = json.loads(ready_line[len("PAI_BRIDGE_READY ") :])
+                    self.assertGreater(int(payload["port"]), 0)
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                    if proc.stderr is not None:
+                        proc.stderr.close()
+
+    def test_subprocess_win32_fallback_prefers_curr_dir_release_slot_over_install_root(
+        self,
+    ) -> None:
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            curr = root / "slot"
+            (curr / "research").mkdir(parents=True)
+            (root / "research").mkdir(parents=True)
+            (curr / "research" / "subprocess_win32.py").write_text(
+                "def no_window_kwargs(k=None):\n    return {'source': 'slot'}\n",
+                encoding="utf-8",
+            )
+            (root / "research" / "subprocess_win32.py").write_text(
+                "def no_window_kwargs(k=None):\n    return {'source': 'root'}\n",
+                encoding="utf-8",
+            )
+
+            saved_mod = sys.modules.pop("subprocess_win32", None)
+            try:
+                with (
+                    mock.patch.object(desktop_launcher, "_CURR_DIR", curr),
+                    mock.patch.object(desktop_launcher, "_INSTALL_ROOT", root),
+                ):
+                    fn1 = desktop_launcher._load_subprocess_win32_no_window_kwargs()
+                    self.assertEqual(fn1(), {"source": "slot"})
+                    self.assertIn("subprocess_win32", sys.modules)
+                    mod1 = sys.modules["subprocess_win32"]
+                    fn2 = desktop_launcher._load_subprocess_win32_no_window_kwargs()
+                    self.assertIs(fn1, fn2)
+                    self.assertIs(sys.modules["subprocess_win32"], mod1)
+            finally:
+                sys.modules.pop("subprocess_win32", None)
+                if saved_mod is not None:
+                    sys.modules["subprocess_win32"] = saved_mod
+
+    def test_launch_desktop_bat_derives_root_and_sets_pythonpath(self) -> None:
+        bat_path = self.DESKTOP_DIR / "launch_desktop.bat"
+        content = bat_path.read_text(encoding="utf-8")
+        self.assertIn('set "APP_ROOT=', content)
+        self.assertIn('set "PYTHONPATH=%APP_ROOT%;%PYTHONPATH%"', content)
+        self.assertIn('set "PYTHONPATH=%APP_ROOT%"', content)
+        self.assertIn('set "PYTHONDONTWRITEBYTECODE=1"', content)
+
+    def test_import_research_and_desktop_module_file_location_fallbacks(self) -> None:
+        import importlib
+        import sys
+
+        from desktop.bridge import lazy as bridge_lazy
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            slot_dir = root / "slot"
+            (slot_dir / "research").mkdir(parents=True)
+            (slot_dir / "research" / "fake_res_mod.py").write_text(
+                "MARKER = 'research-slot-fallback'\n", encoding="utf-8"
+            )
+            (slot_dir / "fake_desk_mod.py").write_text(
+                "MARKER = 'desktop-slot-fallback'\n", encoding="utf-8"
+            )
+
+            real_import = importlib.import_module
+
+            def _force_fallback(name: str, package: str | None = None):
+                if name in (
+                    "research.fake_res_mod",
+                    "fake_res_mod",
+                    "desktop.fake_desk_mod",
+                    "fake_desk_mod",
+                ):
+                    if name in sys.modules:
+                        return sys.modules[name]
+                    raise ImportError(f"forced miss for {name}")
+                return real_import(name, package)
+
+            try:
+                with (
+                    mock.patch.object(bridge_lazy, "CURR_DIR", slot_dir),
+                    mock.patch.object(
+                        bridge_lazy, "RESEARCH_DIR", slot_dir / "research"
+                    ),
+                    mock.patch.object(
+                        importlib, "import_module", side_effect=_force_fallback
+                    ),
+                ):
+                    rmod1 = bridge_lazy._import_research_module("fake_res_mod")
+                    rmod2 = bridge_lazy._import_research_module("fake_res_mod")
+                    self.assertEqual(rmod1.MARKER, "research-slot-fallback")
+                    self.assertIs(rmod1, rmod2)
+                    self.assertIs(sys.modules.get("fake_res_mod"), rmod1)
+
+                    dmod1 = bridge_lazy._import_desktop_module("fake_desk_mod")
+                    dmod2 = bridge_lazy._import_desktop_module("fake_desk_mod")
+                    self.assertEqual(dmod1.MARKER, "desktop-slot-fallback")
+                    self.assertIs(dmod1, dmod2)
+                    self.assertIs(sys.modules.get("fake_desk_mod"), dmod1)
+            finally:
+                sys.modules.pop("fake_res_mod", None)
+                sys.modules.pop("fake_desk_mod", None)
+
+    def test_apply_and_restart_injects_pythonpath_with_active_release_slot_first(
+        self,
+    ) -> None:
+        from desktop import apply_pending_update as apu
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            slot_dir = pai_dir / "releases" / "1.5.4"
+            slot_dir.mkdir(parents=True)
+            launcher = slot_dir / "desktop_launcher.py"
+            launcher.write_text("print('launcher')\n", encoding="utf-8")
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.4", "previous": None}),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"HUGUR_INSTALL_DIR": str(pai_dir), "PYTHONPATH": "/custom/extra"},
+                ),
+                mock.patch.object(apu.time, "sleep"),
+                mock.patch.object(apu, "check_and_apply_pending", return_value=True),
+                mock.patch.object(apu.subprocess, "Popen") as mock_popen,
+            ):
+                apu.apply_and_restart(grace_seconds=0)
+
+            self.assertTrue(mock_popen.called)
+            relaunch_env = mock_popen.call_args.kwargs.get("env")
+            self.assertIsInstance(relaunch_env, dict)
+            self.assertEqual(relaunch_env.get("PYTHONDONTWRITEBYTECODE"), "1")
+            pp_parts = relaunch_env.get("PYTHONPATH", "").split(os.pathsep)
+            self.assertEqual(pp_parts[0], str(slot_dir))
+            self.assertIn(str(pai_dir), pp_parts)
+            self.assertLess(pp_parts.index(str(slot_dir)), pp_parts.index(str(pai_dir)))
+            self.assertIn("/custom/extra", pp_parts)
+
+
 if __name__ == "__main__":
     unittest.main()
