@@ -44,6 +44,56 @@ function createFakeDom(options = {}) {
       this._textContent = "";
       this.textWrites = [];
       this.focusCalls = 0;
+      this._disabled = false;
+      this.hidden = false;
+      this.inert = false;
+      this.style = {};
+      const self = this;
+      const classes = new Set();
+      this.classList = {
+        add(...names) {
+          for (const n of names) classes.add(String(n));
+          if (classes.has("hidden") && self.contains(doc.activeElement)) {
+            doc.activeElement = body;
+          }
+        },
+        remove(...names) {
+          for (const n of names) classes.delete(String(n));
+        },
+        contains(name) {
+          return classes.has(String(name));
+        },
+        toggle(name, force) {
+          const key = String(name);
+          const shouldAdd = force === undefined ? !classes.has(key) : Boolean(force);
+          if (shouldAdd) {
+            this.add(key);
+          } else {
+            this.remove(key);
+          }
+          return shouldAdd;
+        },
+      };
+    }
+
+    get disabled() {
+      return this._disabled;
+    }
+
+    set disabled(val) {
+      this._disabled = Boolean(val);
+      if (this._disabled && doc.activeElement === this) {
+        doc.activeElement = body;
+      }
+    }
+
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
     }
 
     get id() {
@@ -140,6 +190,7 @@ function createFakeDom(options = {}) {
     }
 
     focus() {
+      if (this._disabled || this.hidden || this.classList.contains("hidden")) return;
       this.focusCalls += 1;
       doc.activeElement = this;
     }
@@ -670,6 +721,116 @@ const TEST_CASES = {
       parsingEnv.getStats().scriptExecutionAttempts > 0,
       "Permissive parser negative control should record inline handler/script attempts"
     );
+  },
+
+  banner_focus_recovery_and_hide_helpers() {
+    const env = loadA11yModule();
+    const politeEl = env.document.getElementById(env.a11y.POLITE_ID);
+    const assertiveEl = env.document.getElementById(env.a11y.ASSERTIVE_ID);
+
+    const banner = env.document.createElement("div");
+    banner.id = "test-chat-banner";
+    const dismissBtn = env.document.createElement("button");
+    dismissBtn.id = "btn-test-dismiss";
+    banner.appendChild(dismissBtn);
+    env.document.body.appendChild(banner);
+
+    const summaryBtn = env.document.createElement("button");
+    summaryBtn.id = "btn-composer-context-summary";
+    env.document.body.appendChild(summaryBtn);
+
+    const messagesList = env.document.createElement("div");
+    messagesList.id = "messages-list";
+    env.document.body.appendChild(messagesList);
+
+    // 1. Focus inside banner recovers to default #chat-input BEFORE hide & disable
+    dismissBtn.focus();
+    assert.equal(env.document.activeElement, dismissBtn);
+    const res1 = env.a11y.hideBanner(banner, {
+      fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+      disableControls: [dismissBtn],
+      announce: "Banner dismissed.",
+    });
+    assert.equal(res1.hidden, true);
+    assert.equal(res1.focusTarget, env.focusedInput);
+    assert.equal(env.document.activeElement, env.focusedInput);
+    assert.equal(banner.classList.contains("hidden"), true);
+    assert.equal(dismissBtn.disabled, true);
+    env.advance(35);
+    assert.equal(politeEl.textContent, "Banner dismissed.");
+
+    // 2. syncBannerVisibility(true) shows banner, re-enables control, announces without stealing focus
+    const otherBtn = env.document.createElement("button");
+    otherBtn.id = "btn-other";
+    env.document.body.appendChild(otherBtn);
+    otherBtn.focus();
+    env.advance(500);
+    const resShow = env.a11y.syncBannerVisibility(banner, true, {
+      disableControls: [dismissBtn],
+      announce: "Danger context stop.",
+      severity: "danger",
+    });
+    assert.equal(resShow.hidden, false);
+    assert.equal(resShow.announced, true);
+    assert.equal(banner.classList.contains("hidden"), false);
+    assert.equal(dismissBtn.disabled, false);
+    assert.equal(env.document.activeElement, otherBtn, "Showing banner must not steal focus");
+    env.advance(35);
+    assert.equal(assertiveEl.textContent, "Danger context stop.");
+
+    // 3. Hiding banner when focus is outside must NOT steal focus
+    const resOutside = env.a11y.hideBanner(banner, {
+      fallbacks: ["#btn-composer-context-summary"],
+    });
+    assert.equal(resOutside.focusTarget, null);
+    assert.equal(env.document.activeElement, otherBtn, "Hiding unfocused banner must not steal focus");
+
+    // 4. Fallback chain skips disabled #chat-input -> moves to #btn-composer-context-summary
+    env.a11y.syncBannerVisibility(banner, true, { disableControls: [dismissBtn] });
+    env.focusedInput.disabled = true;
+    dismissBtn.focus();
+    const resFallback1 = env.a11y.hideBanner(banner, {
+      fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+    });
+    assert.equal(resFallback1.focusTarget, summaryBtn);
+    assert.equal(env.document.activeElement, summaryBtn);
+
+    // 5. Fallback chain skips hidden summaryBtn -> moves to #messages-list and sets tabindex=-1
+    env.a11y.syncBannerVisibility(banner, true, { disableControls: [dismissBtn] });
+    summaryBtn.classList.add("hidden");
+    dismissBtn.focus();
+    const resFallback2 = env.a11y.hideBanner(banner, {
+      fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+    });
+    assert.equal(resFallback2.focusTarget, messagesList);
+    assert.equal(env.document.activeElement, messagesList);
+    assert.equal(messagesList.getAttribute("tabindex"), "-1");
+  },
+
+  negative_control_banner_focus_order() {
+    // Mutate hideBanner so recoverBannerFocus runs AFTER banner.classList.add(hiddenClass).
+    // Because hiding drops focus to document.body, recoverBannerFocus sees activeElement === body
+    // and fails to restore focus to #chat-input.
+    const brokenOrderSrc = A11Y_JS_SRC.replace(
+      'const focusTarget = recoverBannerFocus(banner, options);\n\n    if (banner.classList && typeof banner.classList.add === "function") {\n      banner.classList.add(hiddenClass);\n    }',
+      'if (banner.classList && typeof banner.classList.add === "function") {\n      banner.classList.add(hiddenClass);\n    }\n\n    const focusTarget = recoverBannerFocus(banner, options);'
+    );
+    assert.notEqual(brokenOrderSrc, A11Y_JS_SRC, "Mutation must reorder hideBanner focus recovery");
+    const brokenEnv = loadA11yModule({ source: brokenOrderSrc });
+    const banner = brokenEnv.document.createElement("div");
+    banner.id = "broken-banner";
+    const btn = brokenEnv.document.createElement("button");
+    btn.id = "btn-broken";
+    banner.appendChild(btn);
+    brokenEnv.document.body.appendChild(banner);
+    btn.focus();
+    brokenEnv.a11y.hideBanner(banner);
+    assert.equal(
+      brokenEnv.document.activeElement,
+      brokenEnv.document.body,
+      "Negative control: hiding before focus recovery must drop activeElement to body"
+    );
+    assert.notEqual(brokenEnv.document.activeElement, brokenEnv.focusedInput);
   },
 };
 
