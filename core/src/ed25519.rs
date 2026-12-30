@@ -829,15 +829,6 @@ pub(crate) mod test_signing {
         }
         sig
     }
-
-    pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-        let mut out = String::with_capacity(bytes.len() * 2);
-        for b in bytes {
-            use std::fmt::Write as _;
-            let _ = write!(&mut out, "{:02x}", b);
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -850,17 +841,14 @@ mod tests {
         let expected_pk_hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
         let expected_sig_hex = "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b";
 
-        let mut seed = [0u8; 32];
-        for (i, byte) in seed.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&seed_hex[i * 2..i * 2 + 2], 16).unwrap();
-        }
+        let seed = crate::sha256::decode_hex_array::<32>(seed_hex).unwrap();
 
         let pk = test_signing::public_key_from_seed(&seed);
-        assert_eq!(test_signing::hex_encode(&pk), expected_pk_hex);
+        assert_eq!(crate::sha256::hex_encode(&pk), expected_pk_hex);
         assert!(validate_trust_public_key(&pk));
 
         let sig = test_signing::sign(&seed, b"");
-        assert_eq!(test_signing::hex_encode(&sig), expected_sig_hex);
+        assert_eq!(crate::sha256::hex_encode(&sig), expected_sig_hex);
         assert!(verify(&pk, b"", &sig));
 
         // Negative control: signing a non-empty message must verify for that message and fail if altered
@@ -876,14 +864,14 @@ mod tests {
     #[test]
     fn test_sha512_empty_and_abc() {
         let empty = sha512(b"");
-        let empty_hex: String = empty.iter().map(|b| format!("{:02x}", b)).collect();
+        let empty_hex = crate::sha256::hex_encode(&empty);
         assert_eq!(
             empty_hex,
             "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
         );
 
         let abc = sha512(b"abc");
-        let abc_hex: String = abc.iter().map(|b| format!("{:02x}", b)).collect();
+        let abc_hex = crate::sha256::hex_encode(&abc);
         assert_eq!(
             abc_hex,
             "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
