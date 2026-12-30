@@ -16,25 +16,72 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import os
 import re
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DEFAULT_MAIN_RS = REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs"
-DEFAULT_APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
-DEFAULT_SPLASH_JS = REPO_ROOT / "desktop" / "ui" / "splash.js"
+DEFAULT_UI_DIR = REPO_ROOT / "desktop" / "ui"
+DEFAULT_APP_JS = DEFAULT_UI_DIR / "app.js"
+DEFAULT_SPLASH_JS = DEFAULT_UI_DIR / "splash.js"
+
+EXCLUDED_UI_SUBDIRS: tuple[tuple[str, ...], ...] = (
+    ("assets", "vendor"),
+    ("assets", "openui"),
+)
+
+
+def _is_excluded_ui_js(path: Path, ui_dir: Path) -> bool:
+    try:
+        rel_parts = path.relative_to(ui_dir).parts
+    except ValueError:
+        return False
+    return any(rel_parts[: len(prefix)] == prefix for prefix in EXCLUDED_UI_SUBDIRS)
 
 
 def _default_js_paths(
     app_js: Path = DEFAULT_APP_JS,
     splash_js: Path = DEFAULT_SPLASH_JS,
 ) -> tuple[Path, ...]:
-    paths: list[Path] = [app_js, splash_js]
-    modules_dir = app_js.parent / "modules"
-    if modules_dir.is_dir():
-        paths.extend(sorted(modules_dir.rglob("*.js")))
-    return tuple(paths)
+    ui_dir = app_js.parent
+    discovered: list[Path] = []
+    seen: set[Path] = set()
+    if ui_dir.is_dir():
+        for js_file in sorted(ui_dir.rglob("*.js")):
+            if _is_excluded_ui_js(js_file, ui_dir):
+                continue
+            if js_file not in seen:
+                seen.add(js_file)
+                discovered.append(js_file)
+    for explicit in (app_js, splash_js):
+        if explicit not in seen:
+            seen.add(explicit)
+            discovered.append(explicit)
+    return tuple(discovered)
+
+
+def _resolve_display_root(js_paths: tuple[Path, ...]) -> Path:
+    resolved_default = DEFAULT_UI_DIR.resolve()
+    resolved_paths = [p.resolve() for p in js_paths]
+    if resolved_paths and all(
+        p == resolved_default or resolved_default in p.parents for p in resolved_paths
+    ):
+        return resolved_default
+    if resolved_paths:
+        try:
+            return Path(os.path.commonpath([str(p.parent) for p in resolved_paths]))
+        except ValueError:
+            pass
+    return resolved_default
+
+
+def _format_js_display_name(js_path: Path, ui_root: Path) -> str:
+    try:
+        return js_path.resolve().relative_to(ui_root).as_posix()
+    except ValueError:
+        return js_path.name
 
 
 # Tauri-injected command parameters that are supplied by the runtime rather than
@@ -670,14 +717,16 @@ def validate_tauri_ipc(
 
     all_invocations: list[JsInvokeCall] = []
     all_listeners: list[JsEventListener] = []
+    display_root = _resolve_display_root(js_paths)
 
     for js_path in js_paths:
         if not js_path.is_file():
             errors.append(f"Missing frontend JS file: {js_path}")
             continue
         js_text = js_path.read_text(encoding="utf-8")
-        all_invocations.extend(extract_js_invocations(js_text, js_path.name))
-        all_listeners.extend(extract_js_listeners(js_text, js_path.name))
+        display_name = _format_js_display_name(js_path, display_root)
+        all_invocations.extend(extract_js_invocations(js_text, display_name))
+        all_listeners.extend(extract_js_listeners(js_text, display_name))
 
     called_commands: set[str] = set()
     for call in all_invocations:
