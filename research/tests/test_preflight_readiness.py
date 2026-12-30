@@ -607,7 +607,7 @@ vm.runInContext(
         self.assertFalse(result["toggleInternetChecked"])
         self.assertEqual(result["activeModel"], "auto")
         self.assertFalse(result["bannerHidden"])
-        self.assertIn("Offline Mode", result["bannerTitle"])
+        self.assertIn("Local-Only", result["bannerTitle"])
         self.assertIn("16 GB RAM", result["hwText"])
         self.assertIn("qwen2.5-coder:7b", result["recModelText"])
         self.assertEqual(result["fitBadgeText"], "Full GPU Fit")

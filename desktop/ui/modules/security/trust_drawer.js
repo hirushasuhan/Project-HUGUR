@@ -1162,15 +1162,50 @@ export async function deleteProject(folderPath) {
 }
 
 export function updateActiveProjectUI() {
+  const headerProjControl = document.getElementById("header-project-control");
+  const headerProjSelect = document.getElementById("header-project-select");
+  const clearProjBtn = document.getElementById("btn-header-clear-project");
+
   if (activeProjectPath && activeProjectName) {
-    chatProjectBanner.classList.remove("hidden");
-    chatProjectName.textContent = activeProjectName;
-    chatProjectPath.textContent = activeProjectPath;
+    const fullTooltip = `Active Project: ${activeProjectName} (${activeProjectPath})`;
+    if (chatProjectBanner) {
+      chatProjectBanner.classList.remove("hidden");
+    }
+    if (chatProjectName) {
+      chatProjectName.textContent = activeProjectName;
+    }
+    if (chatProjectPath) {
+      chatProjectPath.textContent = activeProjectPath;
+    }
+    if (headerProjControl) {
+      headerProjControl.title = fullTooltip;
+    }
+    if (headerProjSelect) {
+      headerProjSelect.title = fullTooltip;
+    }
+    if (clearProjBtn) {
+      clearProjBtn.classList.remove("hidden");
+      clearProjBtn.title = `Detach ${activeProjectName} (${activeProjectPath})`;
+      clearProjBtn.setAttribute("aria-label", `Detach active project ${activeProjectName}`);
+    }
     if (teamTargetProjNote) {
       teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
     }
   } else {
-    chatProjectBanner.classList.add("hidden");
+    if (chatProjectBanner) {
+      chatProjectBanner.classList.add("hidden");
+    }
+    if (headerProjControl) {
+      headerProjControl.title = "No Active Project (Global)";
+    }
+    if (headerProjSelect) {
+      headerProjSelect.title = "No Active Project (Global)";
+    }
+    if (clearProjBtn) {
+      clearProjBtn.classList.add("hidden");
+      clearProjBtn.title = "Detach active project";
+      clearProjBtn.setAttribute("aria-label", "Detach active project");
+    }
     if (teamTargetProjNote) {
       teamTargetProjNote.textContent = "Target: Active project directory";
     }

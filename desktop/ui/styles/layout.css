@@ -597,6 +597,30 @@
     margin: 0 2px;
   }
 
+  .btn-nav-clear-project {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--bg-input);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-xs);
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    flex-shrink: 0;
+  }
+  .btn-nav-clear-project:hover {
+    background: var(--bg-card-hover);
+    border-color: var(--accent-red);
+    color: var(--accent-red);
+  }
+  .btn-nav-clear-project.hidden {
+    display: none;
+  }
+
   .btn-nav-browse {
     display: inline-flex;
     align-items: center;
@@ -791,6 +815,14 @@
     gap: 6px;
     flex-shrink: 0;
   }
+  .header-inspector-btn {
+    height: 26px;
+    padding: 0 9px;
+    background: var(--bg-surface);
+    border-color: var(--border-strong);
+    color: var(--text-main);
+    font-weight: 600;
+  }
   .theme-toggle-btn {
     position: relative;
     z-index: 2;
@@ -933,7 +965,7 @@
      ========================================================================== */
   .runtime-telemetry-bar {
     height: 36px;
-    min-height: 36px;
+    min-height: 0;
     max-height: 36px;
     padding: 0 14px;
     background: var(--bg-surface);
@@ -948,6 +980,23 @@
     color: var(--text-secondary);
     user-select: none;
     overflow: hidden;
+    opacity: 1;
+    transition: height 0.18s ease, max-height 0.18s ease, opacity 0.15s ease, border-bottom-width 0.18s ease;
+  }
+
+  .runtime-telemetry-bar.state-idle {
+    height: 0;
+    max-height: 0;
+    border-bottom-width: 0;
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .runtime-telemetry-bar {
+      transition: none;
+    }
   }
 
   .rt-bar-left {

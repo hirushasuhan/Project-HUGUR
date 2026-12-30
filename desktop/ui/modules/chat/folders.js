@@ -4147,9 +4147,11 @@ export function setupChat() {
     }
   });
 
-  btnClearChatProj.addEventListener("click", () => {
-    activateProject("");
-  });
+  if (btnClearChatProj) {
+    btnClearChatProj.addEventListener("click", () => {
+      activateProject("");
+    });
+  }
 }
 
 

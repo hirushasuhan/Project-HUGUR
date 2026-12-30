@@ -33,13 +33,17 @@
   }
 
   @media (max-width: 1024px) {
-    .top-nav { padding: 6px 10px; gap: 8px; }
-    .view-crumb { max-width: 130px; }
-    .custom-model-trigger { max-width: 250px; min-width: 96px; }
+    .top-nav { padding: 6px 10px; gap: 6px; }
+    .view-crumb { max-width: 120px; }
+    .custom-model-trigger { max-width: 250px; min-width: 140px; }
     .custom-model-trigger .cmd-trigger-summary { gap: 3px; }
     .custom-model-trigger .cmd-trigger-text { min-width: 24px; }
     .custom-model-trigger .cmd-trigger-warn-detail { display: none; }
-    .nav-control-select { max-width: 165px; min-width: 84px; }
+    .nav-control-select { max-width: 130px; min-width: 80px; }
+    .header-inspector-btn { padding: 0 6px; min-width: 26px; justify-content: center; }
+    .header-inspector-btn span { display: none; }
+    .theme-toggle-btn { padding: 0 6px; min-width: 26px; justify-content: center; }
+    .theme-toggle-btn .theme-mode-text { display: none; }
   }
 
   @media (max-width: 992px) {
