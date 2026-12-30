@@ -205,13 +205,9 @@ export function renderRuntimeTelemetry(data) {
   if (bar) {
     bar.classList.remove("state-idle", "state-loading", "state-resident", "state-evicting", "state-error");
     bar.classList.add(isActiveTelemetryState ? `state-${state.toLowerCase()}` : "state-idle");
-    bar.setAttribute("aria-hidden", isActiveTelemetryState ? "false" : "true");
-    try { bar.inert = !isActiveTelemetryState; } catch (_) {}
-    if (isActiveTelemetryState) {
-      bar.removeAttribute("inert");
-    } else {
-      bar.setAttribute("inert", "");
-    }
+    bar.removeAttribute("aria-hidden");
+    try { bar.inert = false; } catch (_) {}
+    bar.removeAttribute("inert");
   }
   if (badge && statusText) {
     badge.classList.remove("rt-badge-idle", "rt-badge-loading", "rt-badge-resident", "rt-badge-evicting", "rt-badge-error");
