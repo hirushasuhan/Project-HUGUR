@@ -230,9 +230,7 @@ def _post_route_225(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_rag_rename_collection(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
+    body = ctx.body or {}
     col_id = str(body.get("collection_id") or body.get("id") or "").strip()
     col_name = str(body.get("name") or "")
     if not col_id:
