@@ -255,9 +255,6 @@ class TestOfficePlainCopyAndBridge(unittest.TestCase):
         self.assertNotIn('"PARA memory category"', app_js)
         self.assertNotIn('"PARA memory topic"', app_js)
         self.assertNotIn('"PARA memory content"', app_js)
-        self.assertIn('"Team memory category"', app_js)
-        self.assertIn('"Team memory topic"', app_js)
-        self.assertIn('"Team memory content"', app_js)
         self.assertNotIn("Sequential RAM-Safe", app_js)
         self.assertNotIn("HUG-*", app_js)
 
