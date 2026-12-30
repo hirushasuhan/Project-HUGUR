@@ -2441,7 +2441,7 @@ export function updateZeroKeySetupBanner() {
     let detailTooltip = "";
     if (olRunning) {
       if (titleEl) {
-        titleEl.textContent = "Local-Only · Download a local model";
+        titleEl.textContent = "Offline Mode · Download a local model";
       }
       detailTooltip = "Local-only default is active. Download your hardware-matched model in 1 click for private offline chat, or opt in to Online Mode to use zero-key cloud providers.";
       if (subtitleEl) {
@@ -2452,7 +2452,7 @@ export function updateZeroKeySetupBanner() {
       }
     } else if (olInstalled) {
       if (titleEl) {
-        titleEl.textContent = `Local-Only · Ollama stopped (${osGuidance.label})`;
+        titleEl.textContent = `Offline Mode · Ollama stopped (${osGuidance.label})`;
       }
       detailTooltip = `Local-only default is active. Ollama is installed on ${osGuidance.label} but not running — start Ollama for private offline chat, or opt in to Online Mode to use zero-key cloud providers.`;
       if (subtitleEl) {
@@ -2463,7 +2463,7 @@ export function updateZeroKeySetupBanner() {
       }
     } else {
       if (titleEl) {
-        titleEl.textContent = "Local-Only · Ollama required";
+        titleEl.textContent = "Offline Mode · Ollama required";
       }
       detailTooltip = `Local-only default is active. Install Ollama for ${osGuidance.label} to chat privately offline, or opt in to Online Mode to use zero-key cloud providers.`;
       if (subtitleEl) {
@@ -2478,7 +2478,7 @@ export function updateZeroKeySetupBanner() {
       titleEl.setAttribute("title", fullTitle);
     }
     if (switchBtn) {
-      switchBtn.textContent = "Enable Online...";
+      switchBtn.textContent = "Enable Online Cloud...";
       switchBtn.classList.remove("hidden");
     }
     closeZeroKeyProviderPopover();

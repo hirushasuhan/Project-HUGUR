@@ -550,8 +550,8 @@ vm.runInContext(
         self.assertTrue(result["modalClosedAfterCancel"])
         self.assertTrue(result["modalOpenedOnManual"])
         self.assertTrue(result["modalClosedAfterClose"])
-        self.assertIn("Local-Only", result["bannerTitle"])
-        self.assertEqual(result["switchBtnText"], "Enable Online...")
+        self.assertIn("Offline Mode", result["bannerTitle"])
+        self.assertEqual(result["switchBtnText"], "Enable Online Cloud...")
 
 
 if __name__ == "__main__":

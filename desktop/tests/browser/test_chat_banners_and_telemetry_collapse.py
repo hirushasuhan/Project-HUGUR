@@ -387,7 +387,7 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
                         return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
                     };
                     const buttons = Array.from(document.querySelectorAll('button')).filter(
-                        (b) => isVisible(b) && b.textContent.trim() === 'Enable Online...'
+                        (b) => isVisible(b) && b.textContent.trim().startsWith('Enable Online')
                     );
                     const banner = document.getElementById('zero-key-setup-banner');
                     const privacy = document.getElementById('composer-privacy-bar');
@@ -403,7 +403,7 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
             self.assertEqual(initial["enableOnlineVisibleCount"], 1)
             self.assertTrue(initial["bannerVisible"])
             self.assertFalse(initial["privacyVisible"])
-            self.assertIn("Local-Only", initial["bannerTitle"])
+            self.assertIn("Offline Mode", initial["bannerTitle"])
             self.assertEqual(initial["setupBtnText"], "Install Ollama (Linux)")
 
             # Inline download progress and error states do not overlap #chat-form
@@ -457,7 +457,7 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
                         return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
                     };
                     const buttons = Array.from(document.querySelectorAll('button')).filter(
-                        (b) => isVisible(b) && b.textContent.trim() === 'Enable Online...'
+                        (b) => isVisible(b) && b.textContent.trim().startsWith('Enable Online')
                     );
                     return {
                         bannerHidden: document.getElementById('zero-key-setup-banner').classList.contains('hidden'),
