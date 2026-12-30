@@ -22,6 +22,9 @@ use std::os::windows::process::CommandExt;
 struct BridgeJobObject(*mut std::ffi::c_void);
 
 #[cfg(windows)]
+// SAFETY: A Win32 Job Object `HANDLE` is a process-wide kernel handle with no thread affinity;
+// `BridgeJobObject` exclusively owns the handle and closes it once in `Drop`, so transferring
+// ownership across threads is sound.
 unsafe impl Send for BridgeJobObject {}
 
 #[cfg(windows)]
