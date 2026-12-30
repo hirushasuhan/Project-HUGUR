@@ -67,6 +67,8 @@ mod imp {
     /// Reads system memory stats via `GlobalMemoryStatusEx`.
     /// Returns `(total_bytes, avail_bytes, load_pct)` if successful, or `None` if failed.
     pub fn read_memory() -> Option<(u64, u64, u32)> {
+        // SAFETY: `MEMORYSTATUSEX` is a plain-old-data Win32 C struct for which an all-zero
+        // bit pattern is valid prior to setting `dwLength` and calling `GlobalMemoryStatusEx`.
         let mut stat: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         stat.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
 
@@ -83,8 +85,14 @@ mod imp {
     /// Reads system cumulative CPU times via `GetSystemTimes`.
     /// Returns `(idle_time, total_time)` in 100-ns FILETIME ticks.
     pub fn read_cpu_times() -> Option<(u64, u64)> {
+        // SAFETY: `FILETIME` is a plain-old-data Win32 C struct of two `u32` fields where an
+        // all-zero bit pattern is valid.
         let mut idle: FILETIME = unsafe { std::mem::zeroed() };
+        // SAFETY: `FILETIME` is a plain-old-data Win32 C struct of two `u32` fields where an
+        // all-zero bit pattern is valid.
         let mut kernel: FILETIME = unsafe { std::mem::zeroed() };
+        // SAFETY: `FILETIME` is a plain-old-data Win32 C struct of two `u32` fields where an
+        // all-zero bit pattern is valid.
         let mut user: FILETIME = unsafe { std::mem::zeroed() };
 
         // SAFETY: Pointers passed to `GetSystemTimes` point to valid, aligned, zero-initialized
@@ -125,6 +133,8 @@ mod imp {
     /// Reads battery status via `GetSystemPowerStatus`.
     /// Returns `None` if battery is not present (desktop) or if API fails.
     pub fn read_battery() -> Option<BatteryInfo> {
+        // SAFETY: `SYSTEM_POWER_STATUS` is a plain-old-data Win32 C struct of integer fields
+        // where an all-zero bit pattern is valid.
         let mut status: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
 
         // SAFETY: `status` is a valid, aligned, zeroed `SYSTEM_POWER_STATUS` structure on the stack.

@@ -805,7 +805,7 @@ export function stopChatFindObserver() {
   if (chatFindState.observer) {
     try {
       chatFindState.observer.disconnect();
-    } catch (_) {}
+    } catch {}
     chatFindState.observer = null;
   }
 }
@@ -1276,7 +1276,7 @@ export function executeCommandPaletteItem(item) {
     if (_modalA11yController && typeof _modalA11yController.restoreFocus === "function") {
       _modalA11yController.restoreFocus(closeResult.previousFocus);
     } else if (typeof closeResult.previousFocus.focus === "function") {
-      try { closeResult.previousFocus.focus(); } catch (_) {}
+      try { closeResult.previousFocus.focus(); } catch {}
     }
   }
 }
