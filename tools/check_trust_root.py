@@ -196,6 +196,7 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "desktop/scripts/validate_tauri_ipc.py",
     "pyproject.toml",
     ".stylelintrc.json",
+    "tools/check_dead_css.py",
 )
 
 # Threat-model docs (docs/TRUST_BOUNDARY_DIAGRAM.md, docs/STRIDE_THREAT_MODEL.md,
@@ -231,6 +232,7 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "desktop/scripts/validate_tauri_ipc.py",
     "pyproject.toml",
     ".stylelintrc.json",
+    "tools/check_dead_css.py",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 VERIFY_SUBPROCESS_TIMEOUT_SECONDS = 60.0

@@ -923,13 +923,6 @@
     flex-shrink: 0;
   }
 
-  .chat-import-empty {
-    padding: 20px 14px;
-    text-align: center;
-    color: var(--text-dim);
-    font-size: var(--text-xs);
-  }
-
   .chat-import-modal-footer {
     display: flex;
     align-items: center;
@@ -2039,7 +2032,6 @@
     flex-wrap: wrap;
   }
 
-
   .settings-panel-header-copy {
     min-width: 0;
     flex: 1 1 320px;
@@ -2085,7 +2077,6 @@
     color: var(--text-dim);
     pointer-events: none;
   }
-
 
   .settings-search-input {
     width: 100%;

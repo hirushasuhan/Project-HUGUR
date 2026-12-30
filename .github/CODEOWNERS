@@ -30,6 +30,7 @@
 /tools/windows_parity_run.py @hirushasuhan
 /pyproject.toml @hirushasuhan
 /.stylelintrc.json @hirushasuhan
+/tools/check_dead_css.py @hirushasuhan
 
 # --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
 /research/sandbox.py @hirushasuhan
