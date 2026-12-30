@@ -3118,16 +3118,6 @@
     outline: 2px solid var(--text-main);
     outline-offset: 2px;
   }
-  .btn-clear-proj {
-    background: transparent;
-    border: none;
-    color: var(--text-dim);
-    font-size: var(--text-md);
-    cursor: pointer;
-    padding: 0 4px;
-    line-height: 1;
-  }
-  .btn-clear-proj:hover { color: var(--accent-red); }
 
   /* Messages Scroll & Editorial Cards */
   .messages-scroll {
@@ -3590,9 +3580,6 @@
     color: var(--text-main);
     font-weight: 500;
     min-width: 0;
-  }
-  .code-exec-status.is-ok .btn-icon-sm {
-    color: var(--status-success-fg);
   }
   .code-exec-status.is-warn .btn-icon-sm {
     color: var(--status-warn-fg);

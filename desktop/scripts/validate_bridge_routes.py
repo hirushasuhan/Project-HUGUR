@@ -295,8 +295,8 @@ def _extract_method_from_options(
         return "GET"
 
     body = stripped[1:-1]
-    for entry in _split_top_level(body, ","):
-        entry = entry.strip()
+    for raw_entry in _split_top_level(body, ","):
+        entry = raw_entry.strip()
         if not entry:
             continue
         # Explicit `method: "POST"` or `method: 'DELETE'`

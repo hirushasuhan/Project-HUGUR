@@ -115,7 +115,7 @@ class TestMemoryProbe(unittest.TestCase):
 
         calls: list[int] = []
         fake_k32 = types.SimpleNamespace(GetCurrentProcess=lambda: 77)
-        fake_psapi = types.SimpleNamespace(EmptyWorkingSet=lambda h: calls.append(h))
+        fake_psapi = types.SimpleNamespace(EmptyWorkingSet=calls.append)
         fake_windll = types.SimpleNamespace(kernel32=fake_k32, psapi=fake_psapi)
         with (
             mock.patch.object(sys, "platform", "win32"),

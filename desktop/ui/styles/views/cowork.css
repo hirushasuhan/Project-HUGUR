@@ -49,7 +49,6 @@
   .cowork-subview { display: block; }
   .cowork-subview.hidden { display: none; }
 
-  .cowork-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(310px, 100%), 1fr)); gap: 16px; }
   .cowork-items-list { display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; }
   .cowork-card-item, .cowork-task-row {
     background: var(--bg-base);
