@@ -325,7 +325,7 @@ P1b and P7 follow the same rules as the other milestones (one report each, trust
   1. **Prepare `catalog_input.json`:** Define supported models (`qwen2.5:0.5b`, `qwen2.5-coder:7b`, etc.), exact manifest digests, licences, and measured memory profiles.
   2. **Sign with Offline Private Key:** Run `tools/sign_catalog.py`:
      ```powershell
-     python tools/sign_catalog.py --catalog <path_to_catalog_input.json> --private-key-file <offline_key_path> --out research/catalog.json
+     python -m tools.sign_catalog --catalog <path_to_catalog_input.json> --private-key-file <offline_key_path> --out research/catalog.json
      ```
      Verify that the console output prints `Trust root: ...\research\trust.json` (and no WARNING about non-default trust root).
   3. **Commit `research/catalog.json`:** Add and commit `research/catalog.json` to git.
@@ -358,7 +358,7 @@ P1b and P7 follow the same rules as the other milestones (one report each, trust
 - **Purpose:** Standalone offline utility for signing model catalog JSON payloads using an Ed25519 private key.
 - **CLI Interface:**
   ```powershell
-  python tools/sign_catalog.py --catalog <input_path> --private-key-file <key_path> --out <output_path>
+  python -m tools.sign_catalog --catalog <input_path> --private-key-file <key_path> --out <output_path>
   ```
 - **Security Guardrails:**
   1. **Strict File Path Input:** The private key MUST only be read from a file path passed via `--private-key-file`. Command-line strings, environment variables, and stdin are rejected.

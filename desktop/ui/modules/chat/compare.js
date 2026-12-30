@@ -216,9 +216,25 @@ export function buildChatSubmitPayload(options = {}) {
           top_p: 0.9,
           max_tokens: null,
           num_ctx: null,
+          reasoning_effort: "auto",
           custom_system_prompt: "",
           response_format: null,
         });
+
+  const normalizeEffort = (raw) => {
+    if (typeof normalizeReasoningEffort === "function") {
+      return normalizeReasoningEffort(raw);
+    }
+    if (typeof raw !== "string") return "auto";
+    const cleaned = raw.trim().toLowerCase();
+    return cleaned === "auto" ||
+      cleaned === "off" ||
+      cleaned === "low" ||
+      cleaned === "medium" ||
+      cleaned === "high"
+      ? cleaned
+      : "auto";
+  };
 
   const resolvedSessionId = opts.sessionId ?? (typeof activeSessionId !== "undefined" ? activeSessionId : "");
   const resolvedProjectPath = opts.projectPath ?? (typeof activeProjectPath !== "undefined" ? activeProjectPath : "");
@@ -262,6 +278,7 @@ export function buildChatSubmitPayload(options = {}) {
     top_k: activeInfParams.top_k,
     seed: activeInfParams.seed,
     stop: activeInfParams.stop,
+    reasoning_effort: normalizeEffort(activeInfParams.reasoning_effort),
     custom_system_prompt: activeInfParams.custom_system_prompt,
     response_format: activeInfParams.response_format ?? null,
     collection_ids: resolvedCollectionIds,
@@ -291,7 +308,8 @@ export function buildChatSubmitPayload(options = {}) {
       const defaultParams =
         typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object" && DEFAULT_CHAT_INFERENCE_PARAMS
           ? DEFAULT_CHAT_INFERENCE_PARAMS
-          : { temperature: 0.3, top_p: 0.9, max_tokens: null };
+          : { temperature: 0.3, top_p: 0.9, max_tokens: null, reasoning_effort: "auto" };
+      const defaultReasoningEffort = normalizeEffort(defaultParams.reasoning_effort);
       if (
         payload.temperature === defaultParams.temperature &&
         presetObj.temperature !== undefined &&
@@ -312,6 +330,15 @@ export function buildChatSubmitPayload(options = {}) {
         presetObj.max_tokens !== null
       ) {
         payload.max_tokens = presetObj.max_tokens;
+      }
+      if (
+        payload.reasoning_effort === defaultReasoningEffort &&
+        typeof presetObj.reasoning_effort === "string"
+      ) {
+        const presetEffort = normalizeEffort(presetObj.reasoning_effort);
+        if (presetEffort !== "auto") {
+          payload.reasoning_effort = presetEffort;
+        }
       }
     }
   }
