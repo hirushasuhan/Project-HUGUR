@@ -37,11 +37,13 @@ try:
         ToolRequest,
     )
 except ModuleNotFoundError:
-    import ast_guard
-    import ingest
-    import net_guard
-    from atomic_io import atomic_write_text as _shared_atomic_write_text
-    from capabilities import (
+    import ast_guard  # type: ignore[no-redef]
+    import ingest  # type: ignore[no-redef]
+    import net_guard  # type: ignore[no-redef]
+    from atomic_io import (  # type: ignore[no-redef]
+        atomic_write_text as _shared_atomic_write_text,
+    )
+    from capabilities import (  # type: ignore[no-redef]
         Grant,
         PermissionDenied,
         Risk,

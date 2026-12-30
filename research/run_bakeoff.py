@@ -29,7 +29,10 @@ else:
     from reasoner import LocalLLMReasoner  # type: ignore[no-redef]
 
 
-from safe_code_runner import run_isolated_task_eval
+if __package__:
+    from .safe_code_runner import run_isolated_task_eval
+else:
+    from safe_code_runner import run_isolated_task_eval  # type: ignore[no-redef]
 
 
 def evaluate_coding_task(
