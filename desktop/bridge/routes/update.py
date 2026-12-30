@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F821
 """Bridge HTTP route handlers for the `update` domain namespace."""
 
 from __future__ import annotations
@@ -12,9 +12,7 @@ from ..router import RouteContext, RouteRegistry
 
 
 def _get_route_78(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     channel = query_params.get("channel", ["stable"])[0]
     force = query_params.get("force", ["false"])[0].lower() == "true"
     res = _update_manager.check_for_updates(channel=channel, force=force)
@@ -22,15 +20,10 @@ def _get_route_78(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_79(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(_update_manager.get_status())
 
 
 def _post_route_201(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     channel = body.get("channel", "stable") if body else "stable"
     force = bool(body.get("force", False)) if body else False
@@ -39,8 +32,6 @@ def _post_route_201(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_202(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     target_v = (
         (body.get("target_version") or body.get("latest_version")) if body else None
@@ -66,9 +57,6 @@ def _post_route_202(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_203(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     res = _update_manager.apply_update()
     http_status = (
         403
@@ -81,9 +69,6 @@ def _post_route_203(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_204(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     res = _update_manager.simulate_test_update()
     http_status = (
         403
@@ -96,25 +81,16 @@ def _post_route_204(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_205(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     res = _update_manager.pause_download()
     self._send_json(res)
 
 
 def _post_route_206(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     res = _update_manager.resume_download()
     self._send_json(res)
 
 
 def _post_route_207(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     res = _update_manager.cancel_download()
     self._send_json(res)
 

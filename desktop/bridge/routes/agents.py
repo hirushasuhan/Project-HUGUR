@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F821
 """Bridge HTTP route handlers for the `agents` domain namespace."""
 
 from __future__ import annotations
@@ -16,38 +16,27 @@ from ..router import RouteContext, RouteRegistry
 
 
 def _get_route_11(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_team_roster()
 
 
 def _get_route_12(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_team_status(query_params)
 
 
 def _get_route_13(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_team_office_control(query_params)
 
 
 def _get_route_17(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     _ensure_agency_presets_seeded_once()
     self._handle_skills_list(query_params)
 
 
 def _get_route_18(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     _ensure_agency_presets_seeded_once()
     sid = query_params.get("id", [""])[0].strip()
     proj_q = query_params.get("project_path", [""])[0].strip()
@@ -67,17 +56,12 @@ def _get_route_18(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_33(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     plugins = load_plugins_list()
     self._send_json({"success": True, "plugins": plugins})
 
 
 def _get_route_34(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     _ensure_agency_presets_seeded_once()
     proj_q = query_params.get("project_path", [""])[0]
     self._send_json(
@@ -92,9 +76,7 @@ def _get_route_34(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_35(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     agent_id = query_params.get("id", [""])[0].strip()
     if agent_id:
         ag = get_agency_agent(agent_id)
@@ -144,100 +126,72 @@ def _get_route_35(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_129(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_assign(body)
 
 
 def _post_route_130(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_run(body)
 
 
 def _post_route_131(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_cancel(body)
 
 
 def _post_route_132(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_explore(body)
 
 
 def _post_route_133(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_plan(body)
 
 
 def _post_route_134(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_debug(body)
 
 
 def _post_route_135(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_ticket(body)
 
 
 def _post_route_136(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_hire(body)
 
 
 def _post_route_137(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_budget(body)
 
 
 def _post_route_138(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_routine(body)
 
 
 def _post_route_139(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_team_para_memory(body)
 
 
 def _post_route_143(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     self._handle_skill_toggle(body)
 
 
 def _post_route_146(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_antigravity_run(body)
 
 
 def _post_route_176(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     skill_id = str(body.get("skill_id") or "").strip()
@@ -278,8 +232,6 @@ def _post_route_176(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_177(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     p_name = body.get("name", "").strip()
     p_desc = body.get("description", "").strip()
@@ -332,8 +284,6 @@ def _post_route_177(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_178(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     p_id = body.get("id", "").strip()
     proj_p = str(body.get("project_path") or "").strip()
@@ -375,8 +325,6 @@ def _post_route_178(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_179(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
@@ -445,8 +393,6 @@ def _post_route_179(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_180(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     proj_p = str(body.get("project_path") or "").strip()
@@ -474,8 +420,6 @@ def _post_route_180(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_181(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     sid = str(body.get("id") or "").strip()
@@ -539,8 +483,6 @@ def _post_route_181(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_182(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
@@ -592,8 +534,6 @@ def _post_route_182(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_183(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     agent_id = body.get("id", "").strip()
     enabled_flag = bool(body.get("enabled", True))

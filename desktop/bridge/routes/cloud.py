@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F821
 """Bridge HTTP route handlers for the `cloud` domain namespace."""
 
 from __future__ import annotations
@@ -15,62 +15,43 @@ from ..router import RouteContext, RouteRegistry
 
 
 def _get_route_2(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(_detect_local_audio_capabilities())
 
 
 def _get_route_7(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_get_cloud_config()
 
 
 def _get_route_29(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     rid = query_params.get("recipe", ["gemma3-270m"])[0] or "gemma3-270m"
     self._send_json(finetune_studio.assess_finetune_readiness(recipe_id=rid))
 
 
 def _get_route_38(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, **github_tools.get_github_token_status()})
 
 
 def _get_route_39(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     proj = query_params.get("project_path", [""])[0].strip()
     self._send_json(github_tools.get_git_status_report(proj))
 
 
 def _get_route_40(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     proj = query_params.get("project_path", [""])[0].strip()
     self._send_json(github_tools.get_github_ci_report(proj))
 
 
 def _get_route_41(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     proj = query_params.get("project_path", [""])[0].strip()
     self._send_json(github_tools.get_github_prs_report(proj))
 
 
 def _get_route_49(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     job_q = query_params.get("job_dir", [""])[0].strip()
     if not job_q:
         self._send_json(
@@ -94,8 +75,6 @@ def _get_route_49(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_100(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
 
     b64_audio = body.get("audio_base64") or body.get("audio") or ""
@@ -129,8 +108,6 @@ def _post_route_100(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_101(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     text_val = body.get("text")
     if not isinstance(text_val, str) or not text_val.strip():
@@ -152,8 +129,6 @@ def _post_route_101(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_117(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     m_name = body.get("model_name", "").strip()
     p_url = body.get("provider_url", "").strip()
@@ -230,8 +205,6 @@ def _post_route_117(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_118(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     m_name = body.get("model_name", "").strip()
     ok_del = remove_configured_model(m_name)
@@ -239,8 +212,6 @@ def _post_route_118(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_119(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     prov = body.get("provider", "").strip().lower()
     key = (body.get("key") or body.get("api_key") or "").strip()
@@ -283,8 +254,6 @@ def _post_route_119(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_120(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     prov = body.get("provider", "").strip().lower()
     key = (body.get("key") or body.get("api_key") or "").strip()
@@ -341,8 +310,6 @@ def _post_route_120(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_121(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     prov = (body.get("provider") or "").strip().lower()
     key = (body.get("key") or body.get("api_key") or "").strip() or None
@@ -370,8 +337,6 @@ def _post_route_121(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_122(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     provider_url = (body.get("provider_url") or "").strip()
     key = (body.get("api_key") or body.get("key") or "").strip() or None
@@ -388,8 +353,6 @@ def _post_route_122(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_123(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     prompt = body.get("prompt", "").strip()
     model = body.get("model", "")
@@ -451,15 +414,11 @@ def _post_route_123(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_124(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_image_save_as(body)
 
 
 def _post_route_170(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     max_ex = max(5, min(int(body.get("max_examples") or 200), 1000))
     extra_pairs = (
@@ -473,8 +432,6 @@ def _post_route_170(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_171(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     max_ex = max(5, min(int(body.get("max_examples") or 400), 2000))
     extra_pairs = (
@@ -488,8 +445,6 @@ def _post_route_171(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_172(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     rid = str(body.get("recipe_id") or "gemma3-270m").strip()
     ds_path = "" if body.get("dataset_path") is None else str(body.get("dataset_path"))
@@ -509,8 +464,6 @@ def _post_route_172(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_173(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     sp = str(body.get("script_path") or "").strip()
     confirmed = bool(body.get("confirm") or body.get("confirmed"))
@@ -524,8 +477,6 @@ def _post_route_173(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_175(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     base_rows = (
         body.get("baseline_rows") if isinstance(body.get("baseline_rows"), dict) else {}
@@ -544,8 +495,6 @@ def _post_route_175(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_196(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tok = str(body.get("token") or "")
     ok_tok, msg_tok = github_tools.save_github_token(tok)

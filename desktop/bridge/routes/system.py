@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F821
 """Bridge HTTP route handlers for the `system` domain namespace."""
 
 from __future__ import annotations
@@ -17,23 +17,14 @@ from ..router import RouteContext, RouteRegistry
 
 
 def _get_route_1(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"ok": True, "status": "ready"})
 
 
 def _get_route_3(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_status()
 
 
 def _get_route_30(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     ui_bin = find_ui_agent_binary()
     _, _, v_mode, v_model = _build_desktop_model_callbacks(get_current_model())
     self._send_json(
@@ -48,25 +39,18 @@ def _get_route_30(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_31(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     sid = (query_params.get("server_id", [""])[0] or "").strip()
     st = terminal_executor.get_dev_server_status(sid)
     self._send_json(st, status=200 if st.get("success") else 404)
 
 
 def _get_route_32(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_tools_status()
 
 
 def _get_route_36(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     diag_kind = (query_params.get("kind", ["wifi"])[0] or "wifi").strip().lower()
     diag_payload = self._run_pc_diagnostic_action(
         {"kind": diag_kind, "command": query_params.get("cmd", [""])[0]}
@@ -75,23 +59,15 @@ def _get_route_36(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_37(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "servers": terminal_executor.list_dev_servers()})
 
 
 def _get_route_44(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(get_system_capabilities())
 
 
 def _get_route_45(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     fresh = _is_truthy_query_flag(query_params, "fresh")
     include_fit = _is_truthy_query_flag(query_params, "include_fit_matrix")
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
@@ -113,9 +89,7 @@ def _get_route_45(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_46(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     fresh = _is_truthy_query_flag(query_params, "fresh")
     prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
@@ -140,9 +114,6 @@ def _get_route_46(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_50(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(
         {
             "success": True,
@@ -152,37 +123,24 @@ def _get_route_50(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_55(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     inc_apps = query_params.get("apps", ["0"])[0] == "1"
     self._send_json(_build_memory_status_payload_dict(include_apps=inc_apps))
 
 
 def _get_route_56(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_runtime_stream()
 
 
 def _get_route_67(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_system_preflight()
 
 
 def _get_route_68(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_select_folder("Select Project Workspace Folder")
 
 
 def _post_route_144(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     feature = body.get("feature", "")
     val = bool(body.get("value", False))
@@ -258,8 +216,6 @@ def _post_route_144(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_147(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     dlg_title = (
         body.get("title")
@@ -275,8 +231,6 @@ def _post_route_147(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_148(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     dlg_title = (
         body.get("title")
@@ -299,8 +253,6 @@ def _post_route_148(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_149(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     global _desktop_control_enabled
     target_enabled = bool(body.get("enabled", False))
@@ -322,8 +274,6 @@ def _post_route_149(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_150(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     if not _desktop_control_enabled and not body.get("confirm"):
         self._send_json(
@@ -342,8 +292,6 @@ def _post_route_150(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_151(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     action_id = str(body.get("action_id", "")).strip()
     approved = bool(body.get("approved", False))
@@ -568,8 +516,6 @@ def _post_route_151(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_152(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     sid = str(body.get("server_id") or "").strip()
     res_stop = terminal_executor.stop_dev_server(sid)
@@ -577,8 +523,6 @@ def _post_route_152(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_153(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     req_url = str(body.get("url") or "").strip()
     proj_dir = str(body.get("project_dir") or "").strip()
@@ -696,8 +640,6 @@ def _post_route_153(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_154(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     raw_url = str(body.get("url") or "").strip()
     if not raw_url or len(raw_url) > 2048:
@@ -748,9 +690,6 @@ def _post_route_154(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_155(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     _desktop_abort_event.set()
     with _pending_hitl_lock:
         _pending_hitl_actions.clear()
@@ -758,8 +697,6 @@ def _post_route_155(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_156(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     target_url = str(body.get("url") or "").strip()
     srv_addr = getattr(getattr(self, "server", None), "server_address", None)
@@ -802,8 +739,6 @@ def _post_route_156(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_174(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     prof = str(body.get("profile") or "auto_balanced").strip().lower()
     if prof not in _ALLOWED_HW_RESOURCE_PROFILES:
@@ -823,8 +758,6 @@ def _post_route_174(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_184(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     stop_all = bool(body.get("stop_all_engines", True))
     _runtime_lifecycle_mgr.begin_evict(
@@ -852,36 +785,26 @@ def _post_route_184(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_208(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_tools_detect(body)
 
 
 def _post_route_209(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_tools_humanize(body)
 
 
 def _post_route_210(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_tools_grammar(body)
 
 
 def _post_route_211(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_tools_plagiarism(body)
 
 
 def _post_route_212(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_tools_extract_file(body)
 

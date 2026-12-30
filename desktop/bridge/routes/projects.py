@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F821
 """Bridge HTTP route handlers for the `projects` domain namespace."""
 
 from __future__ import annotations
@@ -14,30 +14,21 @@ from ..router import RouteContext, RouteRegistry
 
 
 def _get_route_8(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_projects_list()
 
 
 def _get_route_9(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_project_files(query_params)
 
 
 def _get_route_10(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_project_file_content(query_params)
 
 
 def _get_route_28(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     m_name = query_params.get("model", [get_current_model()])[0] or get_current_model()
     b = _get_adaptive_budget(
         is_cloud=is_cloud_model(m_name), deep_mode=False, has_project=False
@@ -46,8 +37,6 @@ def _get_route_28(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_110(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     resolved = Path(str(body.get("path") or "").strip())
     want_create = body.get("create") is True
@@ -106,29 +95,21 @@ def _post_route_110(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_125(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_project_save(body)
 
 
 def _post_route_126(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_project_set_active(body)
 
 
 def _post_route_127(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_project_delete(body)
 
 
 def _post_route_128(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_project_file_save(body)
 
