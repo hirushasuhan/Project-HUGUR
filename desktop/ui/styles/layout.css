@@ -993,12 +993,6 @@
     visibility: hidden;
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .runtime-telemetry-bar {
-      transition: none;
-    }
-  }
-
   .rt-bar-left {
     display: flex;
     align-items: center;
@@ -1763,7 +1757,8 @@
       transform: none;
     }
     .progress-fill,
-    .splash-progress-fill {
+    .splash-progress-fill,
+    .runtime-telemetry-bar {
       transition: none;
     }
   }
