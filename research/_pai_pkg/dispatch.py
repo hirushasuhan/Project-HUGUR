@@ -26,6 +26,10 @@ from research._pai_pkg.doctor import (
 )
 from research._pai_pkg.parser import build_parser
 from research._shell_pkg.terminal import is_interactive_terminal
+from research.cli_server import (
+    LIFECYCLE_SUBCOMMANDS,
+    dispatch_lifecycle_command,
+)
 
 
 def dispatch_cli_main(
@@ -140,6 +144,9 @@ def dispatch_cli_main(
                 return cmd_models_list(args)
             parser.print_help()
             return 1
+        elif args.subcommand in LIFECYCLE_SUBCOMMANDS:
+            cli_prog = prog or os.environ.get("HUGUR_CLI_PROG") or "hugur"
+            return dispatch_lifecycle_command(args, prog=cli_prog)
         elif args.subcommand == "route":
             return cmd_route(args)
         elif args.subcommand == "setup":

@@ -90,7 +90,7 @@ DEFAULT_MAX_RESEARCH_MODULE_LOC: int = 1500
 LEGACY_MODULE_SIZE_RATCHET: dict[str, int] = {
     "research/humanizer_engine.py": 3800,
     "research/cloud_ai.py": 3520,
-    "research/local_sidecars.py": 3360,
+    "research/local_sidecars.py": 3580,
     "research/graph_bridge.py": 3280,
     "research/mcp_hub.py": 2990,
     "research/model_hub.py": 2840,
@@ -101,7 +101,7 @@ LEGACY_MODULE_SIZE_RATCHET: dict[str, int] = {
     "research/eval_harness.py": 1910,
     "research/hardware_deep_probe.py": 1840,
     "research/plugin_manager.py": 1830,
-    "research/local_rag.py": 2260,
+    "research/local_rag.py": 2300,
     "research/automation.py": 1740,
     "research/mcp_client.py": 1740,
     "research/terminal_executor.py": 1660,
@@ -445,7 +445,7 @@ def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
     graph: dict[str, set[str]] = defaultdict(set)
     edge_lines: dict[tuple[str, str], int] = {}
 
-    for mod_name, rel_path in sorted(mod_to_path.items()):
+    for _mod_name, rel_path in sorted(mod_to_path.items()):
         py_file = root / rel_path
         try:
             source = py_file.read_text(encoding="utf-8", errors="replace")

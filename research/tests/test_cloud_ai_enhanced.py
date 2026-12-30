@@ -720,7 +720,7 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
 
         sent_payloads = []
         fake_handler = MagicMock()
-        fake_handler._send_json = lambda payload: sent_payloads.append(payload)
+        fake_handler._send_json = sent_payloads.append
 
         with (
             patch.object(Path, "read_text", _counting_read_text),

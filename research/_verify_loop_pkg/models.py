@@ -349,7 +349,7 @@ def _stage_single_file_atomic(
         except FileExistsError:
             raise FileExistsError(
                 f"Refusing to overwrite existing file '{dest_path}'. Use --overwrite to replace."
-            )
+            ) from None
     else:
         # Atomic replace via temporary file in target directory
         atomic_write_text(

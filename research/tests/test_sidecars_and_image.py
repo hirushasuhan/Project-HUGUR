@@ -1274,7 +1274,12 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
 
         def _make_urlopen(url_substring: str, payload: dict):
             def _fake(
-                req_or_url, timeout=30.0, allow_private=False, allow_redirects=True
+                req_or_url,
+                timeout=30.0,
+                allow_private=False,
+                allow_redirects=True,
+                allow_loopback=False,
+                allowed_loopback_ports=None,
             ):
                 u = (
                     req_or_url.full_url

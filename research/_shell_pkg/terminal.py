@@ -255,7 +255,6 @@ _active_model_override: str | None = None
 
 def get_resident_model_name() -> str:
     """Retrieves active resident model name or returns 'no model loaded yet'."""
-    global _active_model_override
     if _active_model_override:
         return _active_model_override
     env_override = os.environ.get("PAI_ACTIVE_MODEL")
@@ -775,8 +774,8 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
 
     networks: list[dict] = []
     current: dict = {}
-    for line in out.splitlines():
-        line = line.strip()
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
         if line.startswith("SSID"):
             if current and "ssid" in current:
                 networks.append(current)

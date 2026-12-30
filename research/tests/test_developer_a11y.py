@@ -132,6 +132,7 @@ class TestDeveloperAccessibility(unittest.TestCase):
                 "dev-tab-continue",
                 "dev-tab-curl",
                 "dev-tab-claude-code",
+                "dev-tab-codex",
             ],
         )
         for idx, tab in enumerate(tabs):

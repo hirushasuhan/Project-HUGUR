@@ -1330,7 +1330,7 @@ def is_cloud_model(model_name: str) -> bool:
         return False
 
     # 4. Exact match against registered cloud provider models (e.g. deepseek-chat, deepseek-reasoner, gemini-2.5-flash)
-    for prov, meta in CLOUD_PROVIDERS.items():
+    for _prov, meta in CLOUD_PROVIDERS.items():
         prov_models = [m.lower() for m in meta.get("models", [])]
         if m_lower in prov_models:
             return True
@@ -1415,7 +1415,7 @@ def resolve_local_virtual_model(virtual_model: str, installed_models: list[str])
         chosen = _find_first(fast_patterns)
         if chosen:
             return chosen
-        return sorted(installed_models, key=lambda x: len(x))[0]
+        return sorted(installed_models, key=len)[0]
 
     elif vm == "auto:smart" or any(
         k in vm
@@ -1552,45 +1552,11 @@ def generate_image_cloud(
     api_key: str | None = None,
 ) -> tuple[bool, str, str | None, str | None]:
     """Generate image using Gemini Imagen, OpenAI DALL-E, or local high-res fallback."""
-    if not is_internet_enabled():
-        return (
-            False,
-            "Internet access is disabled in settings (Offline Mode active).",
-            None,
-            None,
-        )
-
     prompt_clean = prompt.strip()
     if not prompt_clean:
         return False, "Prompt cannot be empty for image generation.", None, None
 
-    cfg = load_cloud_config()
-    target_model = model or "imagen-3.0-generate-002"
-    key = api_key
-    endpoint = provider_url
-
-    for cm in cfg.get("configured_models", []):
-        if cm.get("model_name") == target_model:
-            key = key or cm.get("api_key")
-            endpoint = endpoint or cm.get("provider_url")
-            break
-
-    if not key:
-        if "imagen" in target_model.lower() or "gemini" in target_model.lower():
-            if not endpoint or _endpoint_matches_canonical_provider(endpoint, "gemini"):
-                key = get_provider_key("gemini")
-                endpoint = (
-                    endpoint or "https://generativelanguage.googleapis.com/v1beta"
-                )
-        elif "dall-e" in target_model.lower() or "openai" in target_model.lower():
-            if not endpoint or _endpoint_matches_canonical_provider(endpoint, "openai"):
-                key = get_provider_key("openai")
-                endpoint = endpoint or "https://api.openai.com/v1/images/generations"
-
-    # Never send a text/chat Gemini model name (e.g. gemini-3.8-flash) to :predict
-    imagen_model = (
-        target_model if "imagen" in target_model.lower() else "imagen-3.0-generate-002"
-    )
+    online = is_internet_enabled()
 
     images_dir = Path.home() / ".pai" / "generated_images"
     images_dir.mkdir(parents=True, exist_ok=True)
@@ -1631,373 +1597,434 @@ def generate_image_cloud(
         canonical_b64 = base64.b64encode(img_bytes).decode("ascii")
         return img_bytes, f"data:{mime};base64,{canonical_b64}"
 
-    # 1. Try Gemini Imagen
-    if key and endpoint and _is_gemini_endpoint(endpoint):
-        try:
-            safe_model = urllib.parse.quote(imagen_model, safe="")
-            target_url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:predict"
-            payload = {
-                "instances": [{"prompt": prompt_clean}],
-                "parameters": {
-                    "sampleCount": 1,
-                    "aspectRatio": "1:1",
-                    "outputMimeType": "image/png",
-                },
-            }
-            req = urllib.request.Request(
-                target_url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "User-Agent": USER_AGENT,
-                    "x-goog-api-key": key,
-                },
-                method="POST",
-            )
-            with _guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
-                raw_resp, truncated = _read_bounded(resp, 16 * 1024 * 1024)
-                if not truncated:
-                    data = json.loads(raw_resp.decode("utf-8"))
-                    preds = data.get("predictions", [])
-                    if preds and "bytesBase64Encoded" in preds[0]:
-                        img_bytes, data_uri = _decode_and_reencode_image_b64(
-                            preds[0]["bytesBase64Encoded"]
-                        )
-                        out_file.write_bytes(img_bytes)
-                        return True, data_uri, str(out_file), filename
-        except Exception as exc:
-            backend_errors.append(f"Gemini Imagen: {_sanitize_err_msg(exc)}")
+    if online:
+        cfg = load_cloud_config()
+        target_model = model or "imagen-3.0-generate-002"
+        key = api_key
+        endpoint = provider_url
 
-    # 2. Try OpenAI DALL-E
-    if key and endpoint and _is_openai_image_endpoint(endpoint):
-        try:
-            target_url = (
-                endpoint
-                if endpoint.endswith("/images/generations")
-                else f"{endpoint.rstrip('/')}/images/generations"
-            )
-            target_url = _validate_cloud_endpoint_url(target_url, allow_private=False)
-            payload = {
-                "model": target_model if "dall-e" in target_model else "dall-e-3",
-                "prompt": prompt_clean,
-                "n": 1,
-                "size": "1024x1024",
-                "response_format": "b64_json",
-            }
-            req = urllib.request.Request(
-                target_url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {key}",
-                    "User-Agent": USER_AGENT,
-                },
-                method="POST",
-            )
-            with _guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
-                raw_resp, truncated = _read_bounded(resp, 16 * 1024 * 1024)
-                if truncated:
-                    raise ValueError("Image API response exceeded size limit")
-                data = json.loads(raw_resp.decode("utf-8"))
-                items = data.get("data", [])
-                if items:
-                    first = items[0]
-                    if "b64_json" in first:
-                        img_bytes, data_uri = _decode_and_reencode_image_b64(
-                            first["b64_json"]
-                        )
-                        out_file.write_bytes(img_bytes)
-                        return True, data_uri, str(out_file), filename
-                    elif "url" in first:
-                        img_url = str(first["url"]).strip()
-                        with _guarded_urlopen(
-                            img_url, timeout=30.0, allow_private=False
-                        ) as img_resp:
-                            img_bytes, img_truncated = _read_bounded(
-                                img_resp, 16 * 1024 * 1024
-                            )
-                            if img_truncated:
-                                raise ValueError("Downloaded image exceeded size limit")
-                            out_file.write_bytes(img_bytes)
-                            b64_data = base64.b64encode(img_bytes).decode("ascii")
-                            data_uri = f"data:image/png;base64,{b64_data}"
-                            return True, data_uri, str(out_file), filename
-        except Exception as exc:
-            backend_errors.append(f"OpenAI DALL-E: {_sanitize_err_msg(exc)}")
+        for cm in cfg.get("configured_models", []):
+            if cm.get("model_name") == target_model:
+                key = key or cm.get("api_key")
+                endpoint = endpoint or cm.get("provider_url")
+                break
 
-    # 3. Free Hugging Face Inference API (if huggingface key configured)
-    hf_key = get_provider_key("huggingface")
-    if hf_key and (target_model in ("hf-flux-schnell", "flux-schnell") or not key):
-        try:
-            hf_url = _validate_cloud_endpoint_url(
-                "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
-                allow_private=False,
-            )
-            hf_req = urllib.request.Request(
-                hf_url,
-                data=json.dumps({"inputs": prompt_clean}).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {hf_key}",
-                    "User-Agent": USER_AGENT,
-                },
-                method="POST",
-            )
-            with _guarded_urlopen(hf_req, timeout=60.0, allow_private=False) as hf_resp:
-                img_bytes, truncated = _read_bounded(hf_resp, 16 * 1024 * 1024)
-                if not truncated and (
-                    img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-                    or img_bytes.startswith(b"\xff\xd8\xff")
+        if not key:
+            if "imagen" in target_model.lower() or "gemini" in target_model.lower():
+                if not endpoint or _endpoint_matches_canonical_provider(
+                    endpoint, "gemini"
                 ):
-                    out_file.write_bytes(img_bytes)
-                    b64_data = base64.b64encode(img_bytes).decode("ascii")
-                    mime = (
-                        "image/png"
-                        if img_bytes.startswith(b"\x89PNG")
-                        else "image/jpeg"
+                    key = get_provider_key("gemini")
+                    endpoint = (
+                        endpoint or "https://generativelanguage.googleapis.com/v1beta"
                     )
-                    return (
-                        True,
-                        f"data:{mime};base64,{b64_data}",
-                        str(out_file),
-                        filename,
-                    )
-        except Exception as exc:
-            backend_errors.append(f"HuggingFace: {_sanitize_err_msg(exc)}")
-
-    # 4. Cloudflare Workers AI Free Tier (@cf/black-forest-labs/flux-1-schnell)
-    cf_key = get_provider_key("cloudflare")
-    cf_img_ep, cf_img_err = _resolve_provider_endpoint(
-        "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell",
-        provider="cloudflare",
-    )
-    if cf_key and not cf_img_err:
-        try:
-            cf_url = _validate_cloud_endpoint_url(
-                cf_img_ep,
-                allow_private=False,
-            )
-            cf_req = urllib.request.Request(
-                cf_url,
-                data=json.dumps({"prompt": prompt_clean, "steps": 4}).encode("utf-8"),
-                headers={
-                    "Content-Type": "application/json",
-                    "Authorization": f"Bearer {cf_key}",
-                    "User-Agent": USER_AGENT,
-                },
-                method="POST",
-            )
-            with _guarded_urlopen(cf_req, timeout=60.0, allow_private=False) as cf_resp:
-                raw_cf, cf_trunc = _read_bounded(cf_resp, 16 * 1024 * 1024)
-                if not cf_trunc:
-                    if raw_cf.startswith(b"\x89PNG\r\n\x1a\n") or raw_cf.startswith(
-                        b"\xff\xd8\xff"
-                    ):
-                        out_file.write_bytes(raw_cf)
-                        b64_data = base64.b64encode(raw_cf).decode("ascii")
-                        return (
-                            True,
-                            f"data:image/png;base64,{b64_data}",
-                            str(out_file),
-                            filename,
-                        )
-                    cf_json = json.loads(raw_cf.decode("utf-8", errors="replace"))
-                    b64_cf = (cf_json.get("result") or {}).get("image")
-                    if b64_cf:
-                        img_bytes, data_uri = _decode_and_reencode_image_b64(b64_cf)
-                        out_file.write_bytes(img_bytes)
-                        return True, data_uri, str(out_file), filename
-        except Exception as exc:
-            backend_errors.append(f"Cloudflare: {_sanitize_err_msg(exc)}")
-
-    # 5. Free Keyless Pollinations FLUX + AI Horde fallback (Online Only, net_guard SSRF validated)
-    keyless_allowed = is_internet_enabled()
-    if keyless_allowed:
-        try:
-            encoded_prompt = urllib.parse.quote(prompt_clean[:500], safe="")
-            pol_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=768&height=768&nologo=true"
-            pol_req = urllib.request.Request(
-                pol_url,
-                headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PAI-Desktop/1.5"
-                },
-                method="GET",
-            )
-            with _guarded_urlopen(
-                pol_req, timeout=50.0, allow_private=False
-            ) as pol_resp:
-                img_bytes, pol_trunc = _read_bounded(pol_resp, 16 * 1024 * 1024)
-                if not pol_trunc and (
-                    img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-                    or img_bytes.startswith(b"\xff\xd8\xff")
-                    or (img_bytes.startswith(b"RIFF") and img_bytes[8:12] == b"WEBP")
+            elif "dall-e" in target_model.lower() or "openai" in target_model.lower():
+                if not endpoint or _endpoint_matches_canonical_provider(
+                    endpoint, "openai"
                 ):
-                    out_file.write_bytes(img_bytes)
-                    b64_data = base64.b64encode(img_bytes).decode("ascii")
-                    mime = (
-                        "image/png"
-                        if img_bytes.startswith(b"\x89PNG")
-                        else (
-                            "image/webp"
-                            if img_bytes.startswith(b"RIFF")
-                            else "image/jpeg"
-                        )
+                    key = get_provider_key("openai")
+                    endpoint = (
+                        endpoint or "https://api.openai.com/v1/images/generations"
                     )
-                    return (
-                        True,
-                        f"data:{mime};base64,{b64_data}",
-                        str(out_file),
-                        filename,
-                    )
-                backend_errors.append("Pollinations returned a non-image payload")
-        except urllib.error.HTTPError as he:
-            retry_after = ""
-            try:
-                retry_after = (
-                    str(he.headers.get("Retry-After") or "").strip()
-                    if he.headers
-                    else ""
-                )
-            except Exception:
-                pass
-            if he.code in (402, 429):
-                wait_hint = (
-                    f" (wait ~{retry_after}s)"
-                    if retry_after
-                    else " (1 free image per ~45s cooldown)"
-                )
-                backend_errors.append(f"Pollinations free tier cooldown{wait_hint}")
-            else:
-                backend_errors.append(f"Pollinations HTTP {he.code}")
-        except Exception as exc:
-            backend_errors.append(f"Pollinations: {_sanitize_err_msg(exc)}")
 
-        # 5b. Secondary Free Keyless Cluster Fallback: AI Horde Anonymous API (no card or signup needed)
-        if is_internet_enabled():
+        # Never send a text/chat Gemini model name (e.g. gemini-3.8-flash) to :predict
+        imagen_model = (
+            target_model
+            if "imagen" in target_model.lower()
+            else "imagen-3.0-generate-002"
+        )
+
+        # 1. Try Gemini Imagen
+        if key and endpoint and _is_gemini_endpoint(endpoint):
             try:
-                horde_submit_url = _validate_cloud_endpoint_url(
-                    "https://stablehorde.net/api/v2/generate/async", allow_private=False
-                )
-                horde_payload = json.dumps(
-                    {
-                        "prompt": prompt_clean[:500],
-                        "params": {"width": 512, "height": 512, "steps": 16, "n": 1},
-                        "nsfw": False,
-                        "models": [
-                            "FLUX.1-schnell",
-                            "Deliberate",
-                            "AlbedoBase XL (SDXL)",
-                        ],
-                    }
-                ).encode("utf-8")
-                horde_req = urllib.request.Request(
-                    horde_submit_url,
-                    data=horde_payload,
+                safe_model = urllib.parse.quote(imagen_model, safe="")
+                target_url = f"https://generativelanguage.googleapis.com/v1beta/models/{safe_model}:predict"
+                payload = {
+                    "instances": [{"prompt": prompt_clean}],
+                    "parameters": {
+                        "sampleCount": 1,
+                        "aspectRatio": "1:1",
+                        "outputMimeType": "image/png",
+                    },
+                }
+                req = urllib.request.Request(
+                    target_url,
+                    data=json.dumps(payload).encode("utf-8"),
                     headers={
                         "Content-Type": "application/json",
-                        "apikey": "0000000000",
-                        "Client-Agent": "PAI-Desktop:1.5:github",
+                        "User-Agent": USER_AGENT,
+                        "x-goog-api-key": key,
+                    },
+                    method="POST",
+                )
+                with _guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
+                    raw_resp, truncated = _read_bounded(resp, 16 * 1024 * 1024)
+                    if not truncated:
+                        data = json.loads(raw_resp.decode("utf-8"))
+                        preds = data.get("predictions", [])
+                        if preds and "bytesBase64Encoded" in preds[0]:
+                            img_bytes, data_uri = _decode_and_reencode_image_b64(
+                                preds[0]["bytesBase64Encoded"]
+                            )
+                            out_file.write_bytes(img_bytes)
+                            return True, data_uri, str(out_file), filename
+            except Exception as exc:
+                backend_errors.append(f"Gemini Imagen: {_sanitize_err_msg(exc)}")
+
+        # 2. Try OpenAI DALL-E
+        if key and endpoint and _is_openai_image_endpoint(endpoint):
+            try:
+                target_url = (
+                    endpoint
+                    if endpoint.endswith("/images/generations")
+                    else f"{endpoint.rstrip('/')}/images/generations"
+                )
+                target_url = _validate_cloud_endpoint_url(
+                    target_url, allow_private=False
+                )
+                payload = {
+                    "model": target_model if "dall-e" in target_model else "dall-e-3",
+                    "prompt": prompt_clean,
+                    "n": 1,
+                    "size": "1024x1024",
+                    "response_format": "b64_json",
+                }
+                req = urllib.request.Request(
+                    target_url,
+                    data=json.dumps(payload).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {key}",
+                        "User-Agent": USER_AGENT,
+                    },
+                    method="POST",
+                )
+                with _guarded_urlopen(req, timeout=60.0, allow_private=False) as resp:
+                    raw_resp, truncated = _read_bounded(resp, 16 * 1024 * 1024)
+                    if truncated:
+                        raise ValueError("Image API response exceeded size limit")
+                    data = json.loads(raw_resp.decode("utf-8"))
+                    items = data.get("data", [])
+                    if items:
+                        first = items[0]
+                        if "b64_json" in first:
+                            img_bytes, data_uri = _decode_and_reencode_image_b64(
+                                first["b64_json"]
+                            )
+                            out_file.write_bytes(img_bytes)
+                            return True, data_uri, str(out_file), filename
+                        elif "url" in first:
+                            img_url = str(first["url"]).strip()
+                            with _guarded_urlopen(
+                                img_url, timeout=30.0, allow_private=False
+                            ) as img_resp:
+                                img_bytes, img_truncated = _read_bounded(
+                                    img_resp, 16 * 1024 * 1024
+                                )
+                                if img_truncated:
+                                    raise ValueError(
+                                        "Downloaded image exceeded size limit"
+                                    )
+                                out_file.write_bytes(img_bytes)
+                                b64_data = base64.b64encode(img_bytes).decode("ascii")
+                                data_uri = f"data:image/png;base64,{b64_data}"
+                                return True, data_uri, str(out_file), filename
+            except Exception as exc:
+                backend_errors.append(f"OpenAI DALL-E: {_sanitize_err_msg(exc)}")
+
+        # 3. Free Hugging Face Inference API (if huggingface key configured)
+        hf_key = get_provider_key("huggingface")
+        if hf_key and (target_model in ("hf-flux-schnell", "flux-schnell") or not key):
+            try:
+                hf_url = _validate_cloud_endpoint_url(
+                    "https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+                    allow_private=False,
+                )
+                hf_req = urllib.request.Request(
+                    hf_url,
+                    data=json.dumps({"inputs": prompt_clean}).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {hf_key}",
+                        "User-Agent": USER_AGENT,
                     },
                     method="POST",
                 )
                 with _guarded_urlopen(
-                    horde_req, timeout=15.0, allow_private=False
-                ) as h_resp:
-                    raw_h, _ = _read_bounded(h_resp, 256 * 1024)
-                    h_data = json.loads(raw_h.decode("utf-8", errors="replace"))
-                    job_id = str(h_data.get("id") or "").strip()
-                if job_id and re.fullmatch(r"[a-zA-Z0-9-]{8,64}", job_id):
-                    check_url = _validate_cloud_endpoint_url(
-                        f"https://stablehorde.net/api/v2/generate/check/{job_id}",
-                        allow_private=False,
-                    )
-                    status_url = _validate_cloud_endpoint_url(
-                        f"https://stablehorde.net/api/v2/generate/status/{job_id}",
-                        allow_private=False,
-                    )
-                    poll_deadline = time.time() + 45.0
-                    is_done = False
-                    while time.time() < poll_deadline and is_internet_enabled():
-                        time.sleep(3.0)
-                        chk_req = urllib.request.Request(
-                            check_url,
-                            headers={"Client-Agent": "PAI-Desktop:1.5:github"},
-                            method="GET",
+                    hf_req, timeout=60.0, allow_private=False
+                ) as hf_resp:
+                    img_bytes, truncated = _read_bounded(hf_resp, 16 * 1024 * 1024)
+                    if not truncated and (
+                        img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+                        or img_bytes.startswith(b"\xff\xd8\xff")
+                    ):
+                        out_file.write_bytes(img_bytes)
+                        b64_data = base64.b64encode(img_bytes).decode("ascii")
+                        mime = (
+                            "image/png"
+                            if img_bytes.startswith(b"\x89PNG")
+                            else "image/jpeg"
                         )
-                        with _guarded_urlopen(
-                            chk_req, timeout=10.0, allow_private=False
-                        ) as c_resp:
-                            raw_c, _ = _read_bounded(c_resp, 128 * 1024)
-                            c_data = json.loads(raw_c.decode("utf-8", errors="replace"))
-                            if c_data.get("done") or not c_data.get(
-                                "is_possible", True
-                            ):
-                                is_done = bool(c_data.get("done"))
-                                break
-                    if is_done and is_internet_enabled():
-                        st_req = urllib.request.Request(
-                            status_url,
-                            headers={"Client-Agent": "PAI-Desktop:1.5:github"},
-                            method="GET",
+                        return (
+                            True,
+                            f"data:{mime};base64,{b64_data}",
+                            str(out_file),
+                            filename,
                         )
-                        with _guarded_urlopen(
-                            st_req, timeout=15.0, allow_private=False
-                        ) as s_resp:
-                            raw_s, _ = _read_bounded(s_resp, 1024 * 1024)
-                            s_data = json.loads(raw_s.decode("utf-8", errors="replace"))
-                            gens = s_data.get("generations") or []
-                            if gens and gens[0].get("img"):
-                                img_ref = str(gens[0]["img"]).strip()
-                                if img_ref.startswith(("https://", "http://")):
-                                    img_dl_req = urllib.request.Request(
-                                        img_ref,
-                                        headers={"User-Agent": USER_AGENT},
-                                        method="GET",
-                                    )
-                                    with _guarded_urlopen(
-                                        img_dl_req, timeout=25.0, allow_private=False
-                                    ) as img_r:
-                                        img_bytes, img_trunc = _read_bounded(
-                                            img_r, 16 * 1024 * 1024
-                                        )
-                                else:
-                                    img_bytes, data_uri = (
-                                        _decode_and_reencode_image_b64(img_ref)
-                                    )
-                                    out_file.write_bytes(img_bytes)
-                                    return True, data_uri, str(out_file), filename
-                                if not img_trunc and (
-                                    img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
-                                    or img_bytes.startswith(b"\xff\xd8\xff")
-                                    or (
-                                        img_bytes.startswith(b"RIFF")
-                                        and img_bytes[8:12] == b"WEBP"
-                                    )
-                                ):
-                                    out_file.write_bytes(img_bytes)
-                                    b64_data = base64.b64encode(img_bytes).decode(
-                                        "ascii"
-                                    )
-                                    mime = (
-                                        "image/png"
-                                        if img_bytes.startswith(b"\x89PNG")
-                                        else (
-                                            "image/webp"
-                                            if img_bytes.startswith(b"RIFF")
-                                            else "image/jpeg"
-                                        )
-                                    )
-                                    return (
-                                        True,
-                                        f"data:{mime};base64,{b64_data}",
-                                        str(out_file),
-                                        filename,
-                                    )
-                    backend_errors.append(
-                        "AI Horde free cluster timed out waiting for worker"
-                    )
             except Exception as exc:
-                backend_errors.append(f"AI Horde: {_sanitize_err_msg(exc)}")
+                backend_errors.append(f"HuggingFace: {_sanitize_err_msg(exc)}")
+
+        # 4. Cloudflare Workers AI Free Tier (@cf/black-forest-labs/flux-1-schnell)
+        cf_key = get_provider_key("cloudflare")
+        cf_img_ep, cf_img_err = _resolve_provider_endpoint(
+            "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/@cf/black-forest-labs/flux-1-schnell",
+            provider="cloudflare",
+        )
+        if cf_key and not cf_img_err:
+            try:
+                cf_url = _validate_cloud_endpoint_url(
+                    cf_img_ep,
+                    allow_private=False,
+                )
+                cf_req = urllib.request.Request(
+                    cf_url,
+                    data=json.dumps({"prompt": prompt_clean, "steps": 4}).encode(
+                        "utf-8"
+                    ),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {cf_key}",
+                        "User-Agent": USER_AGENT,
+                    },
+                    method="POST",
+                )
+                with _guarded_urlopen(
+                    cf_req, timeout=60.0, allow_private=False
+                ) as cf_resp:
+                    raw_cf, cf_trunc = _read_bounded(cf_resp, 16 * 1024 * 1024)
+                    if not cf_trunc:
+                        if raw_cf.startswith(b"\x89PNG\r\n\x1a\n") or raw_cf.startswith(
+                            b"\xff\xd8\xff"
+                        ):
+                            out_file.write_bytes(raw_cf)
+                            b64_data = base64.b64encode(raw_cf).decode("ascii")
+                            return (
+                                True,
+                                f"data:image/png;base64,{b64_data}",
+                                str(out_file),
+                                filename,
+                            )
+                        cf_json = json.loads(raw_cf.decode("utf-8", errors="replace"))
+                        b64_cf = (cf_json.get("result") or {}).get("image")
+                        if b64_cf:
+                            img_bytes, data_uri = _decode_and_reencode_image_b64(b64_cf)
+                            out_file.write_bytes(img_bytes)
+                            return True, data_uri, str(out_file), filename
+            except Exception as exc:
+                backend_errors.append(f"Cloudflare: {_sanitize_err_msg(exc)}")
+
+        # 5. Free Keyless Pollinations FLUX + AI Horde fallback (Online Only, net_guard SSRF validated)
+        keyless_allowed = is_internet_enabled()
+        if keyless_allowed:
+            try:
+                encoded_prompt = urllib.parse.quote(prompt_clean[:500], safe="")
+                pol_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?model=flux&width=768&height=768&nologo=true"
+                pol_req = urllib.request.Request(
+                    pol_url,
+                    headers={
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) PAI-Desktop/1.5"
+                    },
+                    method="GET",
+                )
+                with _guarded_urlopen(
+                    pol_req, timeout=50.0, allow_private=False
+                ) as pol_resp:
+                    img_bytes, pol_trunc = _read_bounded(pol_resp, 16 * 1024 * 1024)
+                    if not pol_trunc and (
+                        img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+                        or img_bytes.startswith(b"\xff\xd8\xff")
+                        or (
+                            img_bytes.startswith(b"RIFF") and img_bytes[8:12] == b"WEBP"
+                        )
+                    ):
+                        out_file.write_bytes(img_bytes)
+                        b64_data = base64.b64encode(img_bytes).decode("ascii")
+                        mime = (
+                            "image/png"
+                            if img_bytes.startswith(b"\x89PNG")
+                            else (
+                                "image/webp"
+                                if img_bytes.startswith(b"RIFF")
+                                else "image/jpeg"
+                            )
+                        )
+                        return (
+                            True,
+                            f"data:{mime};base64,{b64_data}",
+                            str(out_file),
+                            filename,
+                        )
+                    backend_errors.append("Pollinations returned a non-image payload")
+            except urllib.error.HTTPError as he:
+                retry_after = ""
+                try:
+                    retry_after = (
+                        str(he.headers.get("Retry-After") or "").strip()
+                        if he.headers
+                        else ""
+                    )
+                except Exception:
+                    pass
+                if he.code in (402, 429):
+                    wait_hint = (
+                        f" (wait ~{retry_after}s)"
+                        if retry_after
+                        else " (1 free image per ~45s cooldown)"
+                    )
+                    backend_errors.append(f"Pollinations free tier cooldown{wait_hint}")
+                else:
+                    backend_errors.append(f"Pollinations HTTP {he.code}")
+            except Exception as exc:
+                backend_errors.append(f"Pollinations: {_sanitize_err_msg(exc)}")
+
+            # 5b. Secondary Free Keyless Cluster Fallback: AI Horde Anonymous API (no card or signup needed)
+            if is_internet_enabled():
+                try:
+                    horde_submit_url = _validate_cloud_endpoint_url(
+                        "https://stablehorde.net/api/v2/generate/async",
+                        allow_private=False,
+                    )
+                    horde_payload = json.dumps(
+                        {
+                            "prompt": prompt_clean[:500],
+                            "params": {
+                                "width": 512,
+                                "height": 512,
+                                "steps": 16,
+                                "n": 1,
+                            },
+                            "nsfw": False,
+                            "models": [
+                                "FLUX.1-schnell",
+                                "Deliberate",
+                                "AlbedoBase XL (SDXL)",
+                            ],
+                        }
+                    ).encode("utf-8")
+                    horde_req = urllib.request.Request(
+                        horde_submit_url,
+                        data=horde_payload,
+                        headers={
+                            "Content-Type": "application/json",
+                            "apikey": "0000000000",
+                            "Client-Agent": "PAI-Desktop:1.5:github",
+                        },
+                        method="POST",
+                    )
+                    with _guarded_urlopen(
+                        horde_req, timeout=15.0, allow_private=False
+                    ) as h_resp:
+                        raw_h, _ = _read_bounded(h_resp, 256 * 1024)
+                        h_data = json.loads(raw_h.decode("utf-8", errors="replace"))
+                        job_id = str(h_data.get("id") or "").strip()
+                    if job_id and re.fullmatch(r"[a-zA-Z0-9-]{8,64}", job_id):
+                        check_url = _validate_cloud_endpoint_url(
+                            f"https://stablehorde.net/api/v2/generate/check/{job_id}",
+                            allow_private=False,
+                        )
+                        status_url = _validate_cloud_endpoint_url(
+                            f"https://stablehorde.net/api/v2/generate/status/{job_id}",
+                            allow_private=False,
+                        )
+                        poll_deadline = time.time() + 45.0
+                        is_done = False
+                        while time.time() < poll_deadline and is_internet_enabled():
+                            time.sleep(3.0)
+                            chk_req = urllib.request.Request(
+                                check_url,
+                                headers={"Client-Agent": "PAI-Desktop:1.5:github"},
+                                method="GET",
+                            )
+                            with _guarded_urlopen(
+                                chk_req, timeout=10.0, allow_private=False
+                            ) as c_resp:
+                                raw_c, _ = _read_bounded(c_resp, 128 * 1024)
+                                c_data = json.loads(
+                                    raw_c.decode("utf-8", errors="replace")
+                                )
+                                if c_data.get("done") or not c_data.get(
+                                    "is_possible", True
+                                ):
+                                    is_done = bool(c_data.get("done"))
+                                    break
+                        if is_done and is_internet_enabled():
+                            st_req = urllib.request.Request(
+                                status_url,
+                                headers={"Client-Agent": "PAI-Desktop:1.5:github"},
+                                method="GET",
+                            )
+                            with _guarded_urlopen(
+                                st_req, timeout=15.0, allow_private=False
+                            ) as s_resp:
+                                raw_s, _ = _read_bounded(s_resp, 1024 * 1024)
+                                s_data = json.loads(
+                                    raw_s.decode("utf-8", errors="replace")
+                                )
+                                gens = s_data.get("generations") or []
+                                if gens and gens[0].get("img"):
+                                    img_ref = str(gens[0]["img"]).strip()
+                                    if img_ref.startswith(("https://", "http://")):
+                                        img_dl_req = urllib.request.Request(
+                                            img_ref,
+                                            headers={"User-Agent": USER_AGENT},
+                                            method="GET",
+                                        )
+                                        with _guarded_urlopen(
+                                            img_dl_req,
+                                            timeout=25.0,
+                                            allow_private=False,
+                                        ) as img_r:
+                                            img_bytes, img_trunc = _read_bounded(
+                                                img_r, 16 * 1024 * 1024
+                                            )
+                                    else:
+                                        img_bytes, data_uri = (
+                                            _decode_and_reencode_image_b64(img_ref)
+                                        )
+                                        out_file.write_bytes(img_bytes)
+                                        return True, data_uri, str(out_file), filename
+                                    if not img_trunc and (
+                                        img_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+                                        or img_bytes.startswith(b"\xff\xd8\xff")
+                                        or (
+                                            img_bytes.startswith(b"RIFF")
+                                            and img_bytes[8:12] == b"WEBP"
+                                        )
+                                    ):
+                                        out_file.write_bytes(img_bytes)
+                                        b64_data = base64.b64encode(img_bytes).decode(
+                                            "ascii"
+                                        )
+                                        mime = (
+                                            "image/png"
+                                            if img_bytes.startswith(b"\x89PNG")
+                                            else (
+                                                "image/webp"
+                                                if img_bytes.startswith(b"RIFF")
+                                                else "image/jpeg"
+                                            )
+                                        )
+                                        return (
+                                            True,
+                                            f"data:{mime};base64,{b64_data}",
+                                            str(out_file),
+                                            filename,
+                                        )
+                        backend_errors.append(
+                            "AI Horde free cluster timed out waiting for worker"
+                        )
+                except Exception as exc:
+                    backend_errors.append(f"AI Horde: {_sanitize_err_msg(exc)}")
 
     # 6. Local diffusion loopback fallback (stable-diffusion.cpp server / A1111 / Forge on :7860)
     for local_ep in (
@@ -2015,7 +2042,12 @@ def generate_image_cloud(
                 method="POST",
             )
             with _guarded_urlopen(
-                sd_req, timeout=8.0, allow_private=True, allow_redirects=False
+                sd_req,
+                timeout=8.0,
+                allow_private=True,
+                allow_redirects=False,
+                allow_loopback=True,
+                allowed_loopback_ports=(7860,),
             ) as sd_resp:
                 raw_sd, sd_truncated = _read_bounded(sd_resp, 16 * 1024 * 1024)
                 if sd_truncated:
@@ -2029,6 +2061,9 @@ def generate_image_cloud(
                     return True, data_uri, str(out_file), filename
         except Exception:
             pass
+
+    if not online:
+        return False, _OFFLINE_MODE_ERROR, None, None
 
     detail_summary = (
         "; ".join(backend_errors[:2])
@@ -2272,9 +2307,11 @@ def _filter_candidates_for_offline(
         except UrlRejected:
             continue
         if validated_ep != raw_ep:
-            cand = dict(cand)
-            cand["endpoint"] = validated_ep
-        filtered.append(cand)
+            updated_cand = dict(cand)
+            updated_cand["endpoint"] = validated_ep
+            filtered.append(updated_cand)
+        else:
+            filtered.append(cand)
     return filtered
 
 
@@ -2812,7 +2849,7 @@ def query_cloud_ai(
     ledger = QuotaLedger.get_instance()
     attempt_errors: list[str] = []
 
-    for attempt_idx, candidate in enumerate(candidates):
+    for _attempt_idx, candidate in enumerate(candidates):
         if callable(abort_fn) and abort_fn():
             return False, "Generation cancelled by user"
         prov = candidate["provider"]

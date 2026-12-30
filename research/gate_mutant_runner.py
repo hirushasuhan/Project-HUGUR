@@ -23,8 +23,8 @@ _DIR = os.path.dirname(os.path.abspath(__file__))
 def load_diag_jsonl(path: str) -> dict[str, dict[str, Any]]:
     records = {}
     with open(path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
+        for raw_line in f:
+            line = raw_line.strip()
             if line:
                 rec = json.loads(line)
                 if rec.get("repeat_idx", 1) == 1:

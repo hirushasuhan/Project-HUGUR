@@ -227,7 +227,7 @@ def read_sandbox_results(output_dir: str) -> dict:
                 parse_constant=_reject_json_constant,
             )
         except (ValueError, UnicodeDecodeError):
-            raise ValueError("results.json is not valid UTF-8 JSON")
+            raise ValueError("results.json is not valid UTF-8 JSON") from None
     if not isinstance(data, dict) or set(data) != set(_RESULT_SCHEMA):
         raise ValueError("results.json keys do not match the schema")
     for k, t in _RESULT_SCHEMA.items():

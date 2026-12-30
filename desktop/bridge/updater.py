@@ -1374,7 +1374,7 @@ def _is_simulated_update_allowed() -> bool:
     )
 
 
-_update_manager = _LazySingletonProxy(lambda: PAIUpdateManager())
+_update_manager = _LazySingletonProxy(PAIUpdateManager)
 
 
 def _resolve_ui_dir(desktop_dir: Path | None = None) -> Path:

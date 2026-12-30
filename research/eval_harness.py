@@ -1359,8 +1359,8 @@ def compute_eval_metrics_from_jsonl(jsonl_path: str) -> dict[str, Any]:
     """Reads raw JSONL run records and computes aggregated metrics grouped by (arm, model)."""
     records = []
     with open(jsonl_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
+        for raw_line in f:
+            line = raw_line.strip()
             if not line:
                 continue
             data = json.loads(line)

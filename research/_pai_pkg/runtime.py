@@ -326,10 +326,10 @@ def call_model_generate(
 
             from research.service_manager import SERVICE_OFFLINE_GUIDANCE
 
-            raise RuntimeError(SERVICE_OFFLINE_GUIDANCE)
+            raise RuntimeError(SERVICE_OFFLINE_GUIDANCE) from e
         raise RuntimeError(
             f"Failed to generate from model '{model_name}' at {url}: {e}"
-        )
+        ) from e
 
 
 def _resolve_route_or_exit(

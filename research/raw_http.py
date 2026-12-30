@@ -123,7 +123,7 @@ class RawHttpClient:
                 _, status_s, *reason = lines[0].split(" ", 2)
                 status = int(status_s)
             except ValueError:
-                raise RawHttpError(f"bad status line: {lines[0][:80]!r}")
+                raise RawHttpError(f"bad status line: {lines[0][:80]!r}") from None
             headers: dict[str, str] = {}
             for ln in lines[1:]:
                 k, sep, v = ln.partition(":")
@@ -138,7 +138,7 @@ class RawHttpClient:
                     try:
                         size = int(size_line, 16)
                     except ValueError:
-                        raise RawHttpError("bad chunk size")
+                        raise RawHttpError("bad chunk size") from None
                     if size == 0:
                         break
                     want = min(
@@ -157,7 +157,7 @@ class RawHttpClient:
                 try:
                     clen = int(headers["content-length"])
                 except ValueError:
-                    raise RawHttpError("bad Content-Length")
+                    raise RawHttpError("bad Content-Length") from None
                 data = rd.read(min(clen, limit + 1))
                 truncated = clen > limit or len(data) > limit
                 data = data[:limit]
@@ -169,7 +169,7 @@ class RawHttpClient:
                 status, " ".join(reason), headers, data, truncated, ips[0]
             )
         except TimeoutError:
-            raise RawHttpError("socket timeout")
+            raise RawHttpError("socket timeout") from None
         finally:
             try:
                 sock.close()

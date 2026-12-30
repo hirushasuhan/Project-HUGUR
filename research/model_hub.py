@@ -614,9 +614,9 @@ class _GuardedHubRedirectHandler(urllib.request.HTTPRedirectHandler):
         if not self._allow_private and parts.scheme.lower() != "https":
             raise net_guard.UrlRejected("Redirect to non-HTTPS URL blocked")
         new_req = super().redirect_request(req, fp, code, msg, headers, resolved)
-        setattr(req, "_hub_redirect_count", count)
+        req._hub_redirect_count = count  # type: ignore[attr-defined]
         if new_req is not None:
-            setattr(new_req, "_hub_redirect_count", count)
+            new_req._hub_redirect_count = count  # type: ignore[attr-defined]
             if "Range" in req.headers:
                 new_req.add_header("Range", req.headers["Range"])
         return new_req

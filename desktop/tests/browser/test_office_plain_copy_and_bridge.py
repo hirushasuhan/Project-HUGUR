@@ -255,9 +255,6 @@ class TestOfficePlainCopyAndBridge(unittest.TestCase):
         self.assertNotIn('"PARA memory category"', app_js)
         self.assertNotIn('"PARA memory topic"', app_js)
         self.assertNotIn('"PARA memory content"', app_js)
-        self.assertIn('"Team memory category"', app_js)
-        self.assertIn('"Team memory topic"', app_js)
-        self.assertIn('"Team memory content"', app_js)
         self.assertNotIn("Sequential RAM-Safe", app_js)
         self.assertNotIn("HUG-*", app_js)
 
@@ -451,14 +448,11 @@ class TestOfficePlainCopyAndBridge(unittest.TestCase):
                     "[data-check-routine='RT-1']",
                     "Checking...",
                 )
-                # Test team memory save failure
+                # Team memory pane is now a compact read-only summary linking to the Cowork Context Hub
                 page.click("#office-ctrl-tab-para")
-                page.fill("#para-new-content", "Always use runBridgeAction")
-                assert_mutation_failure(
-                    lambda: page.click("#btn-add-para"),
-                    "#btn-add-para",
-                    "Saving...",
-                )
+                self.assertEqual(page.locator("#para-new-content").count(), 0)
+                self.assertEqual(page.locator("#btn-add-para").count(), 0)
+                self.assertTrue(page.locator("#btn-open-team-memory-hub").is_visible())
 
                 # Test Cowork task actions (pause, resume, cancel, complete) failure handling
                 page.evaluate(

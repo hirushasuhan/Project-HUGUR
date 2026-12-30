@@ -135,4 +135,4 @@ def verify_authenticode_publisher(
             raise
         raise OllamaVerificationError(
             f"Failed to execute Authenticode verification: {e}"
-        )
+        ) from e

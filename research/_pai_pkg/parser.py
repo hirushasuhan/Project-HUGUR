@@ -6,6 +6,7 @@ import argparse
 import os
 
 from research._pai_pkg.runtime import get_cli_version
+from research.cli_server import register_lifecycle_subparsers
 
 
 def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
@@ -84,6 +85,9 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     p_models_list.add_argument(
         "--json", action="store_true", help="Output in JSON format"
     )
+
+    # Bridge-backed server & model lifecycle commands (server, load, unload, ps, ls, get, log)
+    register_lifecycle_subparsers(subparsers)
 
     # route
     p_route = subparsers.add_parser("route", help="Adaptive Model Router CLI")

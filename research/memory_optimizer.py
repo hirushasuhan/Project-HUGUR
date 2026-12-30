@@ -1293,7 +1293,7 @@ def evict_engine(
                         sd_proc.kill()
                     except Exception:
                         pass
-                setattr(mgr, "_sd_proc", None)
+                mgr._sd_proc = None  # type: ignore[attr-defined]
                 evicted.append("sd.cpp")
                 actions.append("Stopped sd.cpp sidecar process")
 

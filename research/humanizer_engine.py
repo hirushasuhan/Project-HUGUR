@@ -1826,7 +1826,9 @@ class PyODStylometricScorer:
             d_ai = float(_np.linalg.norm(vo - va))
         else:
             d_human = math.sqrt(sum(x * x for x in obs_vec))
-            d_ai = math.sqrt(sum((x - y) ** 2 for x, y in zip(obs_vec, ai_vec)))
+            d_ai = math.sqrt(
+                sum((x - y) ** 2 for x, y in zip(obs_vec, ai_vec, strict=True))
+            )
 
         knn_margin = (d_human - d_ai) / max(d_human + d_ai, 1e-6)
 
@@ -3116,7 +3118,7 @@ class TextHumanizer:
                 new_sents = split_sentences(candidate_text)
                 all_changes = [
                     {"original": o, "rewritten": n}
-                    for o, n in zip(orig_sents, new_sents)
+                    for o, n in zip(orig_sents, new_sents, strict=False)
                     if o.strip() != n.strip()
                 ] or [{"original": scrubbed[:140], "rewritten": candidate_text[:140]}]
 

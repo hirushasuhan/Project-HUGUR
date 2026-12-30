@@ -194,7 +194,6 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
 
 def _verify_pinned_binary_hash(bin_path: str) -> None:
     """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (cached by path/mtime/pin)."""
-    global _PINNED_BIN_VERIFIED_CACHE
     pinned = _env_first("HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
     if pinned:
         pinned = pinned.strip().lower()

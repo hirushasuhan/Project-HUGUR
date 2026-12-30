@@ -456,6 +456,9 @@ def check_runtime_admission(
     gguf_path: Path | None = None,
     profile: str | None = None,
     load_overrides: dict[str, Any] | None = None,
+    draft_model_name: str | None = None,
+    draft_size_gb: float | None = None,
+    draft_gguf_path: Path | None = None,
 ) -> dict[str, Any]:
     """Gate 3: Live pre-load RAM/VRAM admission check using Overmind KV-cache & Commit physics."""
     est_gb = _estimate_model_size_gb(
@@ -527,6 +530,9 @@ def check_runtime_admission(
                 gguf_path=gguf_path,
                 profile=resolved_profile,
                 overrides=resolved_overrides or None,
+                draft_model_name=draft_model_name,
+                draft_weight_gb=draft_size_gb,
+                draft_gguf_path=draft_gguf_path,
             )
             vram_free_mb = solved.get("vram_free_mb")
             vram_mb = (
@@ -546,6 +552,20 @@ def check_runtime_admission(
                 "flash_attention": bool(solved.get("flash_attention", True)),
                 "kv_cache_gb": solved["kv_cache_gb"],
                 "kv_on_gpu": bool(solved["kv_on_gpu"]),
+                "draft_model": solved.get("draft_model"),
+                "draft_vram_est_gb": solved.get("draft_vram_est_gb", 0.0),
+                "draft_max_tokens": int(
+                    solved.get(
+                        "draft_max_tokens",
+                        model_resource_manager.DEFAULT_DRAFT_MAX_TOKENS,
+                    )
+                ),
+                "draft_p_min": float(
+                    solved.get(
+                        "draft_p_min",
+                        model_resource_manager.DEFAULT_DRAFT_P_MIN,
+                    )
+                ),
                 "cache_ram_mb": solved["cache_ram_mb"],
                 "fit_target_mb": solved["fit_target_mb"],
                 "n_threads": solved["n_threads"],
@@ -1317,6 +1337,8 @@ class SidecarRuntimeManager:
         self._llama_proc: subprocess.Popen | None = None
         self._loaded_model_path: Path | None = None
         self._loaded_mmproj_path: Path | None = None
+        self._loaded_draft_model_path: Path | None = None
+        self._loaded_draft_params: tuple[int | None, float | None] = (None, None)
         self._active_requests: int = 0
         self._starting_count: int = 0
         self._last_llama_used_ts: float = 0.0
@@ -1377,6 +1399,8 @@ class SidecarRuntimeManager:
                 self._loaded_model_path = None
                 self._loaded_model_name = None
                 self._loaded_mmproj_path = None
+                self._loaded_draft_model_path = None
+                self._loaded_draft_params = (None, None)
             else:
                 return False
         self._terminate_llama_proc(proc_to_stop)
@@ -1591,6 +1615,8 @@ class SidecarRuntimeManager:
             self._loaded_model_path = None
             self._loaded_model_name = None
             self._loaded_mmproj_path = None
+            self._loaded_draft_model_path = None
+            self._loaded_draft_params = (None, None)
         self._terminate_llama_proc(proc)
 
     def _gguf_search_dirs(self) -> list[Path]:
@@ -1834,12 +1860,128 @@ class SidecarRuntimeManager:
                 )
         return out
 
+    def _resolve_configured_draft_model(
+        self,
+        target_gguf: Path | None,
+        explicit_draft_path: Path | None = None,
+    ) -> tuple[bool, str, Path | None, float | None, int | None, float | None]:
+        """Resolves speculative decoding draft GGUF path and tuning params for target_gguf."""
+        if target_gguf is None and explicit_draft_path is None:
+            return True, "", None, None, None, None
+
+        saved_ovr: dict[str, Any] = {}
+        if target_gguf is not None:
+            try:
+                import importlib
+
+                try:
+                    _cfg_mod: Any = importlib.import_module("research.config")
+                except ModuleNotFoundError:
+                    _cfg_mod = importlib.import_module("config")
+                saved_ovr = _cfg_mod.get_model_load_config(target_gguf.name) or {}
+                if not saved_ovr:
+                    saved_ovr = _cfg_mod.get_model_load_config(target_gguf.stem) or {}
+            except Exception:
+                saved_ovr = {}
+
+        draft_path: Path | None = explicit_draft_path
+        draft_name_raw = str(saved_ovr.get("draft_model") or "").strip()
+        if draft_path is None and not draft_name_raw:
+            return True, "", None, None, None, None
+
+        if draft_path is None:
+            if (
+                ".." in draft_name_raw
+                or "/" in draft_name_raw
+                or "\\" in draft_name_raw
+                or any(ord(ch) < 32 for ch in draft_name_raw)
+            ):
+                return (
+                    False,
+                    "Invalid draft model name: path traversal rejected.",
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            draft_low = draft_name_raw.lower()
+            draft_stem = draft_low[:-5] if draft_low.endswith(".gguf") else draft_low
+            for entry in self.list_installed_gguf_models():
+                e_name = str(entry.get("name") or "").strip().lower()
+                e_stem = e_name[:-5] if e_name.endswith(".gguf") else e_name
+                if e_name == draft_low or e_stem == draft_stem:
+                    cand = Path(str(entry.get("path") or ""))
+                    if cand.exists() or cand.is_symlink():
+                        draft_path = cand
+                        break
+            if draft_path is None and target_gguf is not None:
+                sibling = target_gguf.parent / draft_name_raw
+                if sibling.exists() or sibling.is_symlink():
+                    draft_path = sibling
+            if draft_path is None:
+                return (
+                    False,
+                    f"Configured draft model '{draft_name_raw}' was not found locally.",
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+
+        if draft_path.is_symlink() or ingest._is_symlink_or_reparse(str(draft_path)):
+            return (
+                False,
+                "Symlinked draft model path rejected (T52).",
+                None,
+                None,
+                None,
+                None,
+            )
+        if not draft_path.is_file():
+            return (
+                False,
+                f"Configured draft model '{draft_path.name}' is not a regular GGUF file.",
+                None,
+                None,
+                None,
+                None,
+            )
+
+        if target_gguf is not None and target_gguf.is_file():
+            ok_compat, compat_msg = (
+                model_resource_manager.check_draft_gguf_compatibility(
+                    target_gguf, draft_path
+                )
+            )
+            if not ok_compat:
+                return False, compat_msg, None, None, None, None
+
+        try:
+            draft_size_gb = max(0.05, draft_path.stat().st_size / (1024**3))
+        except OSError:
+            draft_size_gb = 0.5
+
+        raw_dmax = saved_ovr.get("draft_max_tokens")
+        draft_max_tokens = (
+            max(1, min(64, int(raw_dmax)))
+            if isinstance(raw_dmax, int) and not isinstance(raw_dmax, bool)
+            else model_resource_manager.DEFAULT_DRAFT_MAX_TOKENS
+        )
+        raw_pmin = saved_ovr.get("draft_p_min")
+        draft_p_min = (
+            round(max(0.0, min(1.0, float(raw_pmin))), 4)
+            if isinstance(raw_pmin, (int, float)) and not isinstance(raw_pmin, bool)
+            else model_resource_manager.DEFAULT_DRAFT_P_MIN
+        )
+        return True, "", draft_path, draft_size_gb, draft_max_tokens, draft_p_min
+
     def ensure_llama_server(
         self,
         model_path: Path | None = None,
         timeout: float = 45.0,
         mmproj_path: Path | None = None,
         force_restart: bool = False,
+        draft_model_path: Path | None = None,
     ) -> tuple[bool, str]:
         """Ensures local llama-server is running on loopback after Gate 3 admission check."""
         parsed = urllib.parse.urlsplit(self.llama_endpoint)
@@ -1849,6 +1991,31 @@ class SidecarRuntimeManager:
         )
         canonical_mmproj = (
             self._canonical_model_path(mmproj_path) if mmproj_path is not None else None
+        )
+        (
+            ok_draft_pre,
+            draft_err_pre,
+            resolved_draft_pre,
+            resolved_draft_size_pre,
+            resolved_draft_max_pre,
+            resolved_draft_pmin_pre,
+        ) = self._resolve_configured_draft_model(
+            Path(model_path) if model_path is not None else None,
+            explicit_draft_path=Path(draft_model_path)
+            if draft_model_path is not None
+            else None,
+        )
+        if not ok_draft_pre:
+            return False, draft_err_pre
+        canonical_draft = (
+            self._canonical_model_path(resolved_draft_pre)
+            if resolved_draft_pre is not None
+            else None
+        )
+        desired_draft_params: tuple[int | None, float | None] = (
+            (resolved_draft_max_pre, resolved_draft_pmin_pre)
+            if resolved_draft_pre is not None
+            else (None, None)
         )
 
         need_force_stop = False
@@ -1871,6 +2038,8 @@ class SidecarRuntimeManager:
                         self._loaded_model_path = None
                         self._loaded_model_name = None
                         self._loaded_mmproj_path = None
+                        self._loaded_draft_model_path = None
+                        self._loaded_draft_params = (None, None)
                     if canonical_target is None:
                         self._last_llama_used_ts = time.time()
                         return (
@@ -1880,6 +2049,8 @@ class SidecarRuntimeManager:
                     if (
                         self._loaded_model_path == canonical_target
                         and self._loaded_mmproj_path == canonical_mmproj
+                        and self._loaded_draft_model_path == canonical_draft
+                        and self._loaded_draft_params == desired_draft_params
                     ):
                         self._last_llama_used_ts = time.time()
                         return (
@@ -1912,6 +2083,8 @@ class SidecarRuntimeManager:
                         and (
                             self._loaded_model_path != canonical_target
                             or self._loaded_mmproj_path != canonical_mmproj
+                            or self._loaded_draft_model_path != canonical_draft
+                            or self._loaded_draft_params != desired_draft_params
                         )
                     ):
                         need_warming_stop = True
@@ -1922,6 +2095,8 @@ class SidecarRuntimeManager:
                     self._loaded_model_path = None
                     self._loaded_model_name = None
                     self._loaded_mmproj_path = None
+                    self._loaded_draft_model_path = None
+                    self._loaded_draft_params = (None, None)
             if need_warming_stop:
                 self.stop_llama_server()
 
@@ -1942,6 +2117,8 @@ class SidecarRuntimeManager:
                             self._loaded_model_path = None
                             self._loaded_model_name = None
                             self._loaded_mmproj_path = None
+                            self._loaded_draft_model_path = None
+                            self._loaded_draft_params = (None, None)
                             break
                     time.sleep(0.5)
                 else:
@@ -1964,6 +2141,8 @@ class SidecarRuntimeManager:
                         if canonical_target is None or (
                             self._loaded_model_path == canonical_target
                             and self._loaded_mmproj_path == canonical_mmproj
+                            and self._loaded_draft_model_path == canonical_draft
+                            and self._loaded_draft_params == desired_draft_params
                         ):
                             existing_proc = self._llama_proc
                         else:
@@ -1973,11 +2152,15 @@ class SidecarRuntimeManager:
                             self._loaded_model_path = None
                             self._loaded_model_name = None
                             self._loaded_mmproj_path = None
+                            self._loaded_draft_model_path = None
+                            self._loaded_draft_params = (None, None)
                     elif self._llama_proc is not None:
                         self._llama_proc = None
                         self._loaded_model_path = None
                         self._loaded_model_name = None
                         self._loaded_mmproj_path = None
+                        self._loaded_draft_model_path = None
+                        self._loaded_draft_params = (None, None)
                     start_gen = self._stop_generation
 
                 if mismatch_proc is not None:
@@ -1999,6 +2182,36 @@ class SidecarRuntimeManager:
                         if target_mmproj is not None
                         else None
                     )
+                    target_draft = resolved_draft_pre
+                    draft_size_gb = resolved_draft_size_pre
+                    draft_max_tokens = resolved_draft_max_pre
+                    draft_p_min = resolved_draft_pmin_pre
+                    if model_path is None:
+                        (
+                            ok_draft_post,
+                            draft_err_post,
+                            target_draft,
+                            draft_size_gb,
+                            draft_max_tokens,
+                            draft_p_min,
+                        ) = self._resolve_configured_draft_model(
+                            target_gguf,
+                            explicit_draft_path=Path(draft_model_path)
+                            if draft_model_path is not None
+                            else None,
+                        )
+                        if not ok_draft_post:
+                            return False, draft_err_post
+                        canonical_draft = (
+                            self._canonical_model_path(target_draft)
+                            if target_draft is not None
+                            else None
+                        )
+                        desired_draft_params = (
+                            (draft_max_tokens, draft_p_min)
+                            if target_draft is not None
+                            else (None, None)
+                        )
 
                     is_ternary = "ptq1" in target_gguf.name.lower()
                     bin_path = find_llama_server_binary(ternary_fork=is_ternary)
@@ -2030,7 +2243,14 @@ class SidecarRuntimeManager:
                         pass
 
                     adm = check_runtime_admission(
-                        target_gguf.name, size_gb, gguf_path=target_gguf
+                        target_gguf.name,
+                        size_gb,
+                        gguf_path=target_gguf,
+                        draft_model_name=target_draft.name
+                        if target_draft is not None
+                        else None,
+                        draft_size_gb=draft_size_gb,
+                        draft_gguf_path=target_draft,
                     )
                     if not adm["allowed"]:
                         return False, adm["reason"]
@@ -2045,6 +2265,8 @@ class SidecarRuntimeManager:
                             if (
                                 self._loaded_model_path == canonical_target
                                 and self._loaded_mmproj_path == canonical_mmproj
+                                and self._loaded_draft_model_path == canonical_draft
+                                and self._loaded_draft_params == desired_draft_params
                             ):
                                 existing_proc = self._llama_proc
                         elif self._llama_proc is not None:
@@ -2052,6 +2274,8 @@ class SidecarRuntimeManager:
                             self._loaded_model_path = None
                             self._loaded_model_name = None
                             self._loaded_mmproj_path = None
+                            self._loaded_draft_model_path = None
+                            self._loaded_draft_params = (None, None)
 
                 if existing_proc is None:
                     kv_dtype = str(adm.get("kv_dtype") or "q8_0")
@@ -2097,6 +2321,37 @@ class SidecarRuntimeManager:
                         cmd.extend(["--cache-ram", str(int(adm["cache_ram_mb"]))])
                     if adm.get("fit_target_mb"):
                         cmd.extend(["--fit-target", str(int(adm["fit_target_mb"]))])
+                    if target_draft is not None:
+                        eff_draft_max = (
+                            draft_max_tokens
+                            if draft_max_tokens is not None
+                            else int(
+                                adm.get(
+                                    "draft_max_tokens",
+                                    model_resource_manager.DEFAULT_DRAFT_MAX_TOKENS,
+                                )
+                            )
+                        )
+                        eff_draft_pmin = (
+                            draft_p_min
+                            if draft_p_min is not None
+                            else float(
+                                adm.get(
+                                    "draft_p_min",
+                                    model_resource_manager.DEFAULT_DRAFT_P_MIN,
+                                )
+                            )
+                        )
+                        cmd.extend(
+                            [
+                                "--model-draft",
+                                str(target_draft),
+                                "--draft-max",
+                                str(eff_draft_max),
+                                "--draft-p-min",
+                                f"{eff_draft_pmin:g}",
+                            ]
+                        )
                     try:
                         proc = subprocess.Popen(
                             cmd,
@@ -2115,6 +2370,8 @@ class SidecarRuntimeManager:
                                 self._loaded_model_path = None
                                 self._loaded_model_name = None
                                 self._loaded_mmproj_path = None
+                                self._loaded_draft_model_path = None
+                                self._loaded_draft_params = (None, None)
                         return False, f"Failed to launch llama-server: {exc}"
 
                     stopped_during_popen = False
@@ -2126,6 +2383,8 @@ class SidecarRuntimeManager:
                             self._loaded_model_path = canonical_target
                             self._loaded_model_name = target_gguf.name
                             self._loaded_mmproj_path = canonical_mmproj
+                            self._loaded_draft_model_path = canonical_draft
+                            self._loaded_draft_params = desired_draft_params
                             self._last_llama_used_ts = time.time()
                     if stopped_during_popen:
                         self._terminate_llama_proc(proc)
@@ -2156,6 +2415,8 @@ class SidecarRuntimeManager:
                         self._loaded_model_path = None
                         self._loaded_model_name = None
                         self._loaded_mmproj_path = None
+                        self._loaded_draft_model_path = None
+                        self._loaded_draft_params = (None, None)
                         return (
                             False,
                             "llama-server exited during startup (check model compatibility / RAM).",
@@ -2483,8 +2744,8 @@ class SidecarRuntimeManager:
                                 .strip()
                             )
                             if raw_txt.startswith("data:"):
-                                for line in raw_txt.splitlines():
-                                    line = line.strip()
+                                for raw_line in raw_txt.splitlines():
+                                    line = raw_line.strip()
                                     if not line.startswith("data:"):
                                         continue
                                     data_str = line[5:].strip()

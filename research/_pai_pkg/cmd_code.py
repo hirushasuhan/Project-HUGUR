@@ -701,8 +701,8 @@ def cmd_analyze(args) -> int:
     py_imports = set()
     for it in report.items:
         if it.path.endswith(".py"):
-            for line in it.text.splitlines():
-                line = line.strip()
+            for raw_line in it.text.splitlines():
+                line = raw_line.strip()
                 if line.startswith("import ") or line.startswith("from "):
                     parts = line.split()
                     if len(parts) >= 2:

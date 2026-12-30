@@ -946,7 +946,8 @@ def analyze_and_fix_bugs(
             if prev_pair is None or len(blk_body) > len(prev_pair[0]):
                 best_by_dest[dest_p] = (blk_body, existing_t)
 
-        for dest_p, (fixed_code, existing_t) in best_by_dest.items():
+        for dest_p, (raw_fixed_code, existing_t) in best_by_dest.items():
+            fixed_code = raw_fixed_code
             if existing_t and _has_truncation_stub_marker(existing_t, fixed_code):
                 cand_path = dest_p.with_name(dest_p.name + ".candidate")
                 try:

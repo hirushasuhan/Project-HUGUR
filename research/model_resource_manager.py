@@ -268,6 +268,7 @@ def _skip_or_read_gguf_value(
     keep: bool,
     depth: int = 0,
     file_size: int | None = None,
+    array_len_out: list[int] | None = None,
 ) -> Any:
     if vtype in _GGUF_TYPE_SIZES:
         sz = _GGUF_TYPE_SIZES[vtype]
@@ -311,6 +312,8 @@ def _skip_or_read_gguf_value(
         elem_type, arr_len = struct.unpack(
             "<IQ", _read_exact(stream, 12, budget_remaining)
         )
+        if array_len_out is not None and depth == 0:
+            array_len_out.append(int(arr_len))
         if arr_len > MAX_GGUF_SKIP_ARRAY_LEN:
             raise ValueError(f"GGUF array length exceeds safety cap ({arr_len})")
         if elem_type in _GGUF_TYPE_SIZES and not (keep and arr_len <= 128):
@@ -383,11 +386,23 @@ def _clone_gguf_value(val: Any) -> Any:
     return val
 
 
+def _extract_gguf_nonneg_int(kv: dict[str, Any], key: str) -> int | None:
+    """Extracts a non-negative int (including 0) from GGUF metadata, or None if absent."""
+    val = kv.get(key)
+    if val is None or isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    iv = int(val)
+    return iv if iv >= 0 else None
+
+
 def _clone_gguf_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     out = dict(meta)
     raw_keys = meta.get("raw_keys")
     if isinstance(raw_keys, dict):
         out["raw_keys"] = {k: _clone_gguf_value(v) for k, v in raw_keys.items()}
+    tok_fp = meta.get("tokenizer_fingerprint")
+    if isinstance(tok_fp, dict):
+        out["tokenizer_fingerprint"] = dict(tok_fp)
     return out
 
 
@@ -422,6 +437,12 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         "general.name",
         "general.file_type",
         "general.quantization_version",
+        "tokenizer.ggml.model",
+        "tokenizer.ggml.pre",
+        "tokenizer.ggml.bos_token_id",
+        "tokenizer.ggml.eos_token_id",
+        "tokenizer.ggml.vocab_size",
+        ".vocab_size",
         ".block_count",
         ".context_length",
         ".embedding_length",
@@ -433,6 +454,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         ".full_attention_interval",
         ".ssm.conv_kernel",
     )
+    tokens_array_len: int | None = None
 
     try:
         with p.open("rb") as f:
@@ -453,10 +475,21 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
             for _ in range(kv_count):
                 key = _read_gguf_string(f, budget)
                 vtype = struct.unpack("<I", _read_exact(f, 4, budget))[0]
-                keep = any(key == s or key.endswith(s) for s in wanted_suffixes)
-                val = _skip_or_read_gguf_value(
-                    f, vtype, budget, keep=keep, file_size=file_size
+                is_tokens_arr = key == "tokenizer.ggml.tokens" and vtype == 9
+                keep = (not is_tokens_arr) and any(
+                    key == s or key.endswith(s) for s in wanted_suffixes
                 )
+                arr_len_capture: list[int] | None = [] if is_tokens_arr else None
+                val = _skip_or_read_gguf_value(
+                    f,
+                    vtype,
+                    budget,
+                    keep=keep,
+                    file_size=file_size,
+                    array_len_out=arr_len_capture,
+                )
+                if arr_len_capture:
+                    tokens_array_len = arr_len_capture[0]
                 if keep and val is not None:
                     kv[key] = val
 
@@ -485,10 +518,40 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
                 full_layers = max(1, layers // full_interval)
         elif kv_positive_layers is not None and kv_positive_layers > 0:
             full_layers = kv_positive_layers
+
+        raw_tok_model = kv.get("tokenizer.ggml.model")
+        tokenizer_model = (
+            str(raw_tok_model).strip().lower()
+            if isinstance(raw_tok_model, str) and raw_tok_model.strip()
+            else None
+        )
+        raw_tok_pre = kv.get("tokenizer.ggml.pre")
+        tokenizer_pre = (
+            str(raw_tok_pre).strip().lower()
+            if isinstance(raw_tok_pre, str) and raw_tok_pre.strip()
+            else None
+        )
+        bos_token_id = _extract_gguf_nonneg_int(kv, "tokenizer.ggml.bos_token_id")
+        eos_token_id = _extract_gguf_nonneg_int(kv, "tokenizer.ggml.eos_token_id")
+        vocab_size = _extract_gguf_nonneg_int(kv, "tokenizer.ggml.vocab_size")
+        if vocab_size is None or vocab_size <= 0:
+            vocab_size = _extract_gguf_nonneg_int(kv, f"{arch}.vocab_size")
+        if (vocab_size is None or vocab_size <= 0) and tokens_array_len is not None:
+            vocab_size = tokens_array_len if tokens_array_len > 0 else None
+        if vocab_size is not None and vocab_size <= 0:
+            vocab_size = None
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         return {"valid": False, "error": str(exc)}
     except OSError as exc:
         return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
+
+    tokenizer_fingerprint = {
+        "model": tokenizer_model,
+        "pre": tokenizer_pre,
+        "vocab_size": vocab_size,
+        "bos_token_id": bos_token_id,
+        "eos_token_id": eos_token_id,
+    }
 
     result: dict[str, Any] = {
         "valid": True,
@@ -504,6 +567,12 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         "num_kv_heads": kv_heads,
         "head_dim": head_dim,
         "native_ctx": native_ctx,
+        "tokenizer_model": tokenizer_model,
+        "tokenizer_pre": tokenizer_pre,
+        "vocab_size": vocab_size,
+        "bos_token_id": bos_token_id,
+        "eos_token_id": eos_token_id,
+        "tokenizer_fingerprint": tokenizer_fingerprint,
         "raw_keys": kv,
     }
     with _GGUF_METADATA_CACHE_LOCK:
@@ -512,6 +581,123 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         while len(_GGUF_METADATA_CACHE) > GGUF_METADATA_CACHE_MAX:
             _GGUF_METADATA_CACHE.popitem(last=False)
     return result
+
+
+def _format_tokenizer_family_label(meta: dict[str, Any]) -> str:
+    """Formats a short human-readable tokenizer family label for UI display."""
+    raw = str(
+        meta.get("tokenizer_pre")
+        or meta.get("arch")
+        or meta.get("tokenizer_model")
+        or "GGUF"
+    ).strip()
+    if not raw:
+        return "GGUF"
+    low = raw.lower()
+    if "qwen2" in low or "qwen" in low:
+        return "Qwen2" if "qwen2" in low else "Qwen"
+    if "llama" in low:
+        return "Llama"
+    if "gemma" in low:
+        return "Gemma"
+    if "mistral" in low:
+        return "Mistral"
+    if "deepseek" in low:
+        return "DeepSeek"
+    if "phi" in low:
+        return "Phi"
+    return raw.upper() if len(raw) <= 4 else raw.capitalize()
+
+
+def check_draft_model_compatibility(
+    target_meta: dict[str, Any],
+    draft_meta: dict[str, Any],
+) -> tuple[bool, str]:
+    """Compares target and candidate draft GGUF tokenizer fingerprints and size constraints.
+
+    Rejects invalid headers, self-pairing, equal/larger draft models, missing tokenizer
+    fingerprints, or mismatched tokenizer model/vocab_size/BOS/EOS token IDs.
+    """
+    if not isinstance(target_meta, dict) or not target_meta.get("valid"):
+        return False, "Target model GGUF metadata is invalid or unavailable."
+    if not isinstance(draft_meta, dict) or not draft_meta.get("valid"):
+        return False, "Draft model GGUF metadata is invalid or unavailable."
+
+    target_path_str = str(target_meta.get("path") or "").strip()
+    draft_path_str = str(draft_meta.get("path") or "").strip()
+    if target_path_str and draft_path_str:
+        try:
+            if Path(target_path_str).resolve() == Path(draft_path_str).resolve():
+                return False, "Draft model cannot be the same file as the target model."
+        except OSError:
+            if target_path_str.lower() == draft_path_str.lower():
+                return False, "Draft model cannot be the same file as the target model."
+        if Path(target_path_str).name.lower() == Path(draft_path_str).name.lower():
+            return False, "Draft model cannot be the same model as the target model."
+
+    target_bytes = int(target_meta.get("file_size_bytes") or 0)
+    draft_bytes = int(draft_meta.get("file_size_bytes") or 0)
+    if target_bytes > 0 and draft_bytes > 0 and draft_bytes >= target_bytes:
+        return False, "Draft model must be smaller than the target model."
+
+    t_tok_model = target_meta.get("tokenizer_model")
+    d_tok_model = draft_meta.get("tokenizer_model")
+    if not t_tok_model or not d_tok_model:
+        return (
+            False,
+            "Tokenizer model metadata is missing; cannot verify compatibility.",
+        )
+    if str(t_tok_model).strip().lower() != str(d_tok_model).strip().lower():
+        return (
+            False,
+            f"Tokenizer model mismatch ({t_tok_model} vs {d_tok_model}).",
+        )
+
+    t_vocab = target_meta.get("vocab_size")
+    d_vocab = draft_meta.get("vocab_size")
+    if (
+        not isinstance(t_vocab, int)
+        or t_vocab <= 0
+        or not isinstance(d_vocab, int)
+        or d_vocab <= 0
+    ):
+        return (
+            False,
+            "Vocabulary size metadata is missing; cannot verify compatibility.",
+        )
+    if t_vocab != d_vocab:
+        return (
+            False,
+            f"Vocabulary size mismatch ({t_vocab} vs {d_vocab} tokens).",
+        )
+
+    t_bos = target_meta.get("bos_token_id")
+    d_bos = draft_meta.get("bos_token_id")
+    if t_bos != d_bos:
+        return False, f"BOS token ID mismatch ({t_bos} vs {d_bos})."
+
+    t_eos = target_meta.get("eos_token_id")
+    d_eos = draft_meta.get("eos_token_id")
+    if t_eos != d_eos:
+        return False, f"EOS token ID mismatch ({t_eos} vs {d_eos})."
+
+    t_pre = target_meta.get("tokenizer_pre")
+    d_pre = draft_meta.get("tokenizer_pre")
+    if t_pre and d_pre and str(t_pre).strip().lower() != str(d_pre).strip().lower():
+        return False, f"Pre-tokenizer mismatch ({t_pre} vs {d_pre})."
+
+    family_label = _format_tokenizer_family_label(target_meta)
+    return True, f"Shared {family_label} vocabulary"
+
+
+def check_draft_gguf_compatibility(
+    target_path: str | Path,
+    draft_path: str | Path,
+) -> tuple[bool, str]:
+    """Inspects two GGUF files and verifies speculative decoding compatibility."""
+    target_meta = inspect_gguf_metadata(target_path)
+    draft_meta = inspect_gguf_metadata(draft_path)
+    return check_draft_model_compatibility(target_meta, draft_meta)
 
 
 def resolve_model_arch(
@@ -608,6 +794,10 @@ def kv_cache_gb(
     return round((per_tok * max(256, int(n_ctx)) * max(1, int(n_parallel))) / GiB, 3)
 
 
+DEFAULT_DRAFT_MAX_TOKENS = 16
+DEFAULT_DRAFT_P_MIN = 0.25
+
+
 def solve_optimal_runtime_profile(
     model_name: str,
     weight_gb: float,
@@ -617,6 +807,9 @@ def solve_optimal_runtime_profile(
     requested_ctx: int | None = None,
     n_parallel: int = 1,
     overrides: dict[str, Any] | None = None,
+    draft_model_name: str | None = None,
+    draft_weight_gb: float | None = None,
+    draft_gguf_path: Path | None = None,
 ) -> dict[str, Any]:
     """Solves Pareto-optimal runtime configuration (`ngl`, `n_ctx`, `kv_dtype`, `cache_ram_mb`, `fit_mode`)."""
     ovr = dict(overrides) if isinstance(overrides, dict) else {}
@@ -680,6 +873,56 @@ def solve_optimal_runtime_profile(
         ):
             raise ValueError("'n_gpu_layers' override must be an integer")
         ovr_ngl = max(0, int(ovr["n_gpu_layers"]))
+
+    draft_max_tokens = DEFAULT_DRAFT_MAX_TOKENS
+    if "draft_max_tokens" in ovr and ovr["draft_max_tokens"] is not None:
+        if isinstance(ovr["draft_max_tokens"], bool) or not isinstance(
+            ovr["draft_max_tokens"], int
+        ):
+            raise ValueError("'draft_max_tokens' override must be an integer")
+        draft_max_tokens = max(1, min(64, int(ovr["draft_max_tokens"])))
+
+    draft_p_min = DEFAULT_DRAFT_P_MIN
+    if "draft_p_min" in ovr and ovr["draft_p_min"] is not None:
+        if isinstance(ovr["draft_p_min"], bool) or not isinstance(
+            ovr["draft_p_min"], (int, float)
+        ):
+            raise ValueError("'draft_p_min' override must be a number")
+        draft_p_min = round(max(0.0, min(1.0, float(ovr["draft_p_min"]))), 4)
+
+    resolved_draft_name: str | None = (
+        str(draft_model_name).strip()
+        if draft_model_name and str(draft_model_name).strip()
+        else (Path(draft_gguf_path).name if draft_gguf_path is not None else None)
+    )
+    has_draft = bool(
+        draft_gguf_path is not None
+        or (resolved_draft_name is not None and draft_weight_gb is not None)
+    )
+    draft_arch: ModelArchSpec | None = None
+    draft_weight_mb = 0.0
+    if has_draft:
+        eff_draft_weight_gb = (
+            float(draft_weight_gb)
+            if draft_weight_gb is not None and float(draft_weight_gb) > 0.0
+            else None
+        )
+        if eff_draft_weight_gb is None and draft_gguf_path is not None:
+            try:
+                eff_draft_weight_gb = max(
+                    0.05, Path(draft_gguf_path).stat().st_size / GiB
+                )
+            except OSError:
+                eff_draft_weight_gb = 0.5
+        if eff_draft_weight_gb is None:
+            eff_draft_weight_gb = 0.5
+        draft_arch = resolve_model_arch(
+            resolved_draft_name or "draft.gguf",
+            gguf_path=draft_gguf_path,
+            weight_gb=eff_draft_weight_gb,
+            strict_gguf=bool(draft_gguf_path is not None),
+        )
+        draft_weight_mb = max(64.0, eff_draft_weight_gb * 1024.0)
 
     dwm_reserve_mb = 640.0 if sys_is_windows() else 256.0
     try:
@@ -814,32 +1057,58 @@ def solve_optimal_runtime_profile(
             )
             * 1024.0
         )
+        draft_kv_mb = (
+            (
+                kv_cache_gb(
+                    draft_arch,
+                    n_ctx,
+                    kv_dtype=kv_cache_k,
+                    n_parallel=n_parallel,
+                    kv_dtype_k=kv_cache_k,
+                    kv_dtype_v=kv_cache_v,
+                )
+                * 1024.0
+            )
+            if draft_arch is not None
+            else 0.0
+        )
         if ovr_ngl is not None:
             ngl = max(0, min(arch.num_layers, ovr_ngl))
             full_gpu = ngl >= arch.num_layers
             if ovr_kv_offload is not None:
                 kv_on_gpu = ovr_kv_offload
             else:
-                kv_on_gpu = bool(ngl > 0 and usable_vram_mb >= kv_mb)
+                kv_on_gpu = bool(ngl > 0 and usable_vram_mb >= (kv_mb + draft_kv_mb))
+            draft_on_gpu = bool(has_draft and (ngl > 0 or kv_on_gpu))
         elif ovr_kv_offload is False:
             kv_on_gpu = False
-            if usable_vram_mb >= weight_mb:
+            draft_on_gpu = bool(
+                has_draft and usable_vram_mb >= (draft_weight_mb + 512.0)
+            )
+            vram_after_draft = (
+                max(0.0, usable_vram_mb - draft_weight_mb)
+                if draft_on_gpu
+                else usable_vram_mb
+            )
+            if vram_after_draft >= weight_mb:
                 full_gpu = True
                 ngl = arch.num_layers
-            elif usable_vram_mb >= 512.0:
+            elif vram_after_draft >= 512.0:
                 full_gpu = False
                 ngl = min(
                     max(0, arch.num_layers - 1),
-                    max(0, int(usable_vram_mb // per_layer_mb)),
+                    max(0, int(vram_after_draft // per_layer_mb)),
                 )
             else:
                 full_gpu = False
                 ngl = 0
         else:
-            # Keep KV cache VRAM-resident first if GPU has room beyond KV + 2 layers
-            if usable_vram_mb >= (kv_mb + per_layer_mb * 2):
-                vram_for_weights = usable_vram_mb - kv_mb
+            draft_reserve_mb = (draft_weight_mb + draft_kv_mb) if has_draft else 0.0
+            # Keep KV cache VRAM-resident first if GPU has room beyond KV + draft + 2 layers
+            if usable_vram_mb >= (kv_mb + draft_reserve_mb + per_layer_mb * 2):
+                vram_for_weights = usable_vram_mb - kv_mb - draft_reserve_mb
                 kv_on_gpu = True
+                draft_on_gpu = has_draft
                 if vram_for_weights >= weight_mb:
                     full_gpu = True
                     ngl = arch.num_layers
@@ -850,7 +1119,14 @@ def solve_optimal_runtime_profile(
                         max(0, int(vram_for_weights // per_layer_mb)),
                     )
             elif usable_vram_mb >= 512.0:
-                vram_for_weights = usable_vram_mb
+                draft_on_gpu = bool(
+                    has_draft and usable_vram_mb >= (draft_weight_mb + 512.0)
+                )
+                vram_for_weights = (
+                    max(0.0, usable_vram_mb - draft_weight_mb)
+                    if draft_on_gpu
+                    else usable_vram_mb
+                )
                 kv_on_gpu = (
                     bool(ovr_kv_offload) if ovr_kv_offload is not None else False
                 )
@@ -866,15 +1142,28 @@ def solve_optimal_runtime_profile(
                 kv_on_gpu = (
                     bool(ovr_kv_offload) if ovr_kv_offload is not None else False
                 )
+                draft_on_gpu = False
                 full_gpu = False
+
+        draft_gpu_weight_mb = draft_weight_mb if draft_on_gpu else 0.0
+        draft_gpu_kv_mb = draft_kv_mb if (draft_on_gpu and kv_on_gpu) else 0.0
+        draft_vram_mb = draft_gpu_weight_mb + draft_gpu_kv_mb
+        draft_ram_mb = (
+            (0.0 if draft_on_gpu else draft_weight_mb)
+            + (0.0 if (draft_on_gpu and kv_on_gpu) else draft_kv_mb)
+            if has_draft
+            else 0.0
+        )
 
         if full_gpu:
             gpu_weight_mb = weight_mb
-            cpu_weight_mb = 0.0 if kv_on_gpu else kv_mb
+            cpu_weight_mb = (0.0 if kv_on_gpu else kv_mb) + draft_ram_mb
         else:
             gpu_weight_mb = min(weight_mb, ngl * per_layer_mb)
-            cpu_weight_mb = max(0.0, weight_mb - gpu_weight_mb) + (
-                0.0 if kv_on_gpu else kv_mb
+            cpu_weight_mb = (
+                max(0.0, weight_mb - gpu_weight_mb)
+                + (0.0 if kv_on_gpu else kv_mb)
+                + draft_ram_mb
             )
         os_ram_reserve_mb = 1280.0
 
@@ -889,16 +1178,26 @@ def solve_optimal_runtime_profile(
         ):
             continue
         if ram_fits or n_ctx == candidate_ctxs[-1]:
-            vram_needed_mb = (
+            main_vram_mb = (
                 gpu_weight_mb
                 + (kv_mb if kv_on_gpu else 0.0)
-                + (compute_scratch_mb if (ngl > 0 or kv_on_gpu) else 0.0)
+                + (
+                    compute_scratch_mb
+                    if (ngl > 0 or kv_on_gpu or draft_on_gpu)
+                    else 0.0
+                )
             )
+            vram_needed_mb = main_vram_mb + draft_vram_mb
             vram_spill_risk = bool(
-                (ngl > 0 or kv_on_gpu)
+                (ngl > 0 or kv_on_gpu or draft_on_gpu)
                 and (
                     vram_free_mb <= 0
-                    or (gpu_weight_mb + (kv_mb if kv_on_gpu else 0.0) + dwm_reserve_mb)
+                    or (
+                        gpu_weight_mb
+                        + (kv_mb if kv_on_gpu else 0.0)
+                        + draft_vram_mb
+                        + dwm_reserve_mb
+                    )
                     > vram_free_mb
                 )
             )
@@ -967,11 +1266,30 @@ def solve_optimal_runtime_profile(
                 "kv_cache_k": kv_cache_k,
                 "kv_cache_v": kv_cache_v,
                 "flash_attention": flash_attention,
-                "kv_cache_gb": round(kv_mb / 1024.0, 3),
+                "kv_cache_gb": round((kv_mb + draft_kv_mb) / 1024.0, 3),
                 "kv_on_gpu": kv_on_gpu,
-                "gpu_weights_gb": round(gpu_weight_mb / 1024.0, 2),
+                "gpu_weights_gb": round(
+                    (gpu_weight_mb + draft_gpu_weight_mb) / 1024.0, 2
+                ),
                 "ram_weights_gb": round(cpu_weight_mb / 1024.0, 2),
                 "vram_used_est_gb": round(vram_needed_mb / 1024.0, 2),
+                "main_vram_est_gb": round(main_vram_mb / 1024.0, 2),
+                "draft_model": resolved_draft_name if has_draft else None,
+                "draft_weights_gb": round(draft_weight_mb / 1024.0, 2)
+                if has_draft
+                else 0.0,
+                "draft_kv_cache_gb": round(draft_kv_mb / 1024.0, 3)
+                if has_draft
+                else 0.0,
+                "draft_vram_est_gb": round(draft_vram_mb / 1024.0, 2)
+                if has_draft
+                else 0.0,
+                "draft_ram_est_gb": round(draft_ram_mb / 1024.0, 2)
+                if has_draft
+                else 0.0,
+                "draft_on_gpu": bool(draft_on_gpu),
+                "draft_max_tokens": draft_max_tokens,
+                "draft_p_min": draft_p_min,
                 "cache_ram_mb": cache_ram_mb,
                 "fit_target_mb": int(dwm_reserve_mb + 256),
                 "n_threads": n_threads,

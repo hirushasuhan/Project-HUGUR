@@ -188,7 +188,7 @@ def _is_safe_literal(
             k is not None
             and _is_safe_literal(k, allowed_vars, allow_inexact_floats, depth + 1)
             and _is_safe_literal(v, allowed_vars, allow_inexact_floats, depth + 1)
-            for k, v in zip(node.keys, node.values)
+            for k, v in zip(node.keys, node.values, strict=True)
         )
 
     if (

@@ -215,7 +215,7 @@ class LocalLLMReasoner:
                 parts.hostname, parts.port or 80, type=socket.SOCK_STREAM
             )
         except socket.gaierror as e:
-            raise ValueError(f"cannot resolve model host: {e}")
+            raise ValueError(f"cannot resolve model host: {e}") from e
         for info in infos:
             ip = ipaddress.ip_address(info[4][0].split("%")[0])
             if not ip.is_loopback:
@@ -354,9 +354,9 @@ class LocalLLMReasoner:
                 with self._opener.open(req, timeout=self.timeout) as resp:
                     raw = resp.read(2 * 1024 * 1024 + 1)
             except urllib.error.HTTPError as e:
-                raise ReasonerError(f"model server returned HTTP {e.code}")
+                raise ReasonerError(f"model server returned HTTP {e.code}") from e
             except (urllib.error.URLError, OSError) as e:
-                raise ReasonerError(f"model server unreachable: {e}")
+                raise ReasonerError(f"model server unreachable: {e}") from e
             if len(raw) > 2 * 1024 * 1024:
                 raise ReasonerError("model response too large")
             try:
@@ -366,7 +366,7 @@ class LocalLLMReasoner:
                 thinking_text = str(msg.get("thinking", ""))
                 done_reason = res_json.get("done_reason")
             except (ValueError, KeyError, IndexError, TypeError):
-                raise ReasonerError("malformed model response")
+                raise ReasonerError("malformed model response") from None
 
             if thinking_text or "<think>" in text:
                 self.last_thinking_detected = True
@@ -397,9 +397,9 @@ class LocalLLMReasoner:
                 with self._opener.open(req, timeout=self.timeout) as resp:
                     raw = resp.read(2 * 1024 * 1024 + 1)
             except urllib.error.HTTPError as e:
-                raise ReasonerError(f"model server returned HTTP {e.code}")
+                raise ReasonerError(f"model server returned HTTP {e.code}") from e
             except (urllib.error.URLError, OSError) as e:
-                raise ReasonerError(f"model server unreachable: {e}")
+                raise ReasonerError(f"model server unreachable: {e}") from e
             if len(raw) > 2 * 1024 * 1024:
                 raise ReasonerError("model response too large")
             try:
@@ -411,7 +411,7 @@ class LocalLLMReasoner:
                     self.last_thinking_detected = True
                 finish_reason = choice.get("finish_reason")
             except (ValueError, KeyError, IndexError, TypeError):
-                raise ReasonerError("malformed model response")
+                raise ReasonerError("malformed model response") from None
 
             if finish_reason == "length":
                 self.last_truncated = True

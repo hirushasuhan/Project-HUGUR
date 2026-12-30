@@ -200,6 +200,15 @@ from research._pai_pkg.runtime import (
 from research._pai_pkg.runtime import (
     probe_ollama_server as probe_ollama_server,
 )
+from research.cli_server import (
+    LIFECYCLE_SUBCOMMANDS as LIFECYCLE_SUBCOMMANDS,
+)
+from research.cli_server import (
+    dispatch_lifecycle_command as dispatch_lifecycle_command,
+)
+from research.cli_server import (
+    register_lifecycle_subparsers as register_lifecycle_subparsers,
+)
 from research.config import (
     get_machine_profile_path as get_machine_profile_path,
 )
