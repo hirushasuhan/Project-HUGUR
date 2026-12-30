@@ -2124,7 +2124,7 @@
     min-height: 24px;
     height: 24px;
     padding: 0;
-    border: 1px solid var(--border-frost);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-full);
     background: var(--bg-elevated);
     cursor: pointer;
@@ -2148,7 +2148,7 @@
   }
 
   .model-load-switch[aria-checked="true"] .model-load-switch-knob {
-    background: var(--text-primary);
+    background: var(--btn-success-fg);
     transform: translateX(19px);
   }
 
