@@ -52,6 +52,9 @@ class _ModelHubMockState:
             self.detail_delays_by_id = {}
             self.detail_models_by_id = {}
             self.watch_folders_get_mode = "ok"  # ok | http_500_html | api_error
+            self.watch_folders_get_count = 0
+            self.preflight_get_count = 0
+            self.switched_models = []
             self.queue_get_mode = "ok"  # ok | http_500_html | api_error
             self.queue_get_count = 0
             self.queue_post_mode = "ok"  # ok | http_500 | api_error
@@ -159,6 +162,8 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                     }
                 )
             if path == "/api/system/preflight":
+                with st.lock:
+                    st.preflight_get_count += 1
                 return self._send_json(
                     {
                         "ready": True,
@@ -304,6 +309,7 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                 )
             if path == "/api/hub/watch_folders":
                 with st.lock:
+                    st.watch_folders_get_count += 1
                     mode = st.watch_folders_get_mode
                     indexed = list(st.indexed_models)
                 if mode == "http_500_html":
@@ -416,6 +422,7 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
         if path == "/api/models/switch":
             with st.lock:
                 mode = st.switch_mode
+                st.switched_models.append(body.get("model", ""))
             if mode == "http_500":
                 return self._send_html(
                     "<!DOCTYPE html><html><body>Switch crashed</body></html>",
@@ -940,6 +947,171 @@ class TestModelHubHardening(unittest.TestCase):
             self.page.locator(".toast-error").first.inner_text(),
         )
         self.assertFalse(unlink_btn.is_disabled())
+
+    def test_queue_completion_refreshes_libraries_mutes_badge_and_opens_chat(self):
+        self._open_model_manager()
+        self.page.click("#hub-tab-queue")
+        self.page.wait_for_selector("#hub-queue-list .hub-queue-card", timeout=10000)
+
+        # Active job is downloading -> badge shows 1 and is not muted
+        badge = self.page.locator("#hub-queue-count-badge")
+        self.assertEqual(badge.inner_text().strip(), "1")
+        self.assertFalse(
+            badge.evaluate("el => el.classList.contains('hub-tab-count-muted')")
+        )
+
+        self._clear_toasts()
+        with self.mock_state.lock:
+            wf_before = self.mock_state.watch_folders_get_count
+            pf_before = self.mock_state.preflight_get_count
+            self.mock_state.queue_jobs = [
+                {
+                    "job_id": "job-1",
+                    "model_id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+                    "quantization": "Q4_K_M",
+                    "runtime": "llama.cpp",
+                    "status": "completed",
+                    "progress_pct": 100.0,
+                    "files": [
+                        {
+                            "filename": "qwen2.5-coder-7b-q4_k_m.gguf",
+                            "downloaded_bytes": 4700000000,
+                            "size_bytes": 4700000000,
+                            "status": "completed",
+                            "sha256_verified": True,
+                        }
+                    ],
+                },
+                {
+                    "job_id": "job-2",
+                    "model_id": "meta-llama/Llama-3.2-3B-GGUF",
+                    "quantization": "Q4_K_M",
+                    "runtime": "llama.cpp",
+                    "status": "error",
+                    "progress_pct": 12.0,
+                    "error": "Connection reset",
+                    "files": [],
+                },
+            ]
+
+        # Wait for poller or trigger next poll -> transitions job-1 to completed
+        self.page.evaluate("() => loadHubQueue()")
+        self.page.wait_for_selector(".hub-queue-card .btn-q-use-chat", timeout=10000)
+        self.page.wait_for_selector(".toast-success", timeout=10000)
+
+        # Badge strictly shows 0 (active-only) with muted styling even though 2 historical cards remain
+        self.assertEqual(badge.inner_text().strip(), "0")
+        self.assertTrue(
+            badge.evaluate("el => el.classList.contains('hub-tab-count-muted')")
+        )
+
+        # Watch folders and installed models refreshed automatically without dismissing card
+        with self.mock_state.lock:
+            wf_after = self.mock_state.watch_folders_get_count
+            pf_after = self.mock_state.preflight_get_count
+        self.assertEqual(wf_after, wf_before + 1)
+        self.assertEqual(pf_after, pf_before + 1)
+
+        # Completed card shows inline ready copy, Use in Chat, and Dismiss
+        completed_card = self.page.locator(".hub-queue-card-completed").first
+        card_text = completed_card.inner_text()
+        self.assertIn("Added to Local Libraries and ready in Chat", card_text)
+        self.assertIn("Use in Chat", card_text)
+        self.assertIn("Dismiss", card_text)
+
+        # Model Ready toast appears with Open Chat action
+        toast_text = self.page.locator(".toast-success").first.inner_text()
+        self.assertIn("Model Ready", toast_text)
+        self.assertIn("Open Chat", toast_text)
+
+        # Polling again does NOT trigger redundant disk scans for the already-completed job
+        self.page.evaluate("() => loadHubQueue()")
+        self.page.wait_for_timeout(150)
+        with self.mock_state.lock:
+            self.assertEqual(self.mock_state.watch_folders_get_count, wf_after)
+            self.assertEqual(self.mock_state.preflight_get_count, pf_after)
+
+        # Clicking Use in Chat switches to the downloaded model and navigates to Chat
+        completed_card.locator(".btn-q-use-chat").click()
+        self.page.wait_for_function(
+            "() => document.querySelector('.nav-item[data-tab=\"chat\"]')?.classList.contains('active')",
+            timeout=10000,
+        )
+        with self.mock_state.lock:
+            self.assertIn(
+                "qwen2.5-coder-7b-q4_k_m.gguf", self.mock_state.switched_models
+            )
+
+    def test_enqueue_button_double_click_lock_and_already_in_queue_state(self):
+        self._open_model_manager()
+        self.page.wait_for_selector(
+            '.hub-model-card[data-model-id="Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"]',
+            timeout=10000,
+        )
+        self.page.click(
+            '.hub-model-card[data-model-id="Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"]'
+        )
+        self.page.wait_for_selector("#btn-hub-queue-download", timeout=10000)
+
+        # Slow failing POST -> rapid double-click sends only 1 enqueue request and re-enables in finally
+        self._clear_toasts()
+        self.mock_state.queue_post_mode = "http_500"
+        self.mock_state.queue_post_delay = 0.35
+        with self.mock_state.lock:
+            self.mock_state.queue_actions.clear()
+
+        self.page.evaluate(
+            """() => {
+                const btn = document.getElementById('btn-hub-queue-download');
+                btn.click();
+                btn.click();
+            }"""
+        )
+        btn = self.page.locator("#btn-hub-queue-download")
+        self.assertTrue(btn.is_disabled())
+        self.assertEqual(btn.inner_text().strip(), "Queueing download...")
+
+        self.page.wait_for_selector(".toast-error", timeout=10000)
+        self.page.wait_for_function(
+            """() => {
+                const b = document.getElementById('btn-hub-queue-download');
+                return Boolean(b) && !b.disabled;
+            }""",
+            timeout=10000,
+        )
+        self.assertEqual(btn.inner_text().strip(), "Queue Download (llama.cpp)")
+        with self.mock_state.lock:
+            enqueue_reqs = [
+                a for a in self.mock_state.queue_actions if a.get("action") == "enqueue"
+            ]
+        self.assertEqual(len(enqueue_reqs), 1)
+
+        # Active job matching (model_id, quantization, runtime) disables button with Already in Queue
+        with self.mock_state.lock:
+            self.mock_state.queue_jobs = [
+                {
+                    "job_id": "job-active-1",
+                    "model_id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+                    "quantization": "Q4_K_M",
+                    "runtime": "llama.cpp",
+                    "status": "downloading",
+                    "progress_pct": 20.0,
+                    "files": [],
+                }
+            ]
+        self.page.evaluate("() => loadHubQueue()")
+        self.page.wait_for_function(
+            """() => {
+                const b = document.getElementById('btn-hub-queue-download');
+                return Boolean(b) && b.disabled && b.textContent.trim() === 'Already in Queue';
+            }""",
+            timeout=10000,
+        )
+
+        # Switching runtime to ollama re-enables the button for that distinct runtime
+        self.page.select_option("#hub-runtime-select", "ollama")
+        self.assertFalse(btn.is_disabled())
+        self.assertEqual(btn.inner_text().strip(), "Queue Download (Ollama)")
 
 
 if __name__ == "__main__":
