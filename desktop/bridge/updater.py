@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Cryptographically verified desktop update manager (ADR-005)."""
 
 from __future__ import annotations
@@ -21,8 +21,33 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .chat_pipeline import GITHUB_REPO_NAME, GITHUB_REPO_OWNER, PAI_CURRENT_VERSION
-from .lazy import _LazySingletonProxy
+from .chat_pipeline import (
+    _MAX_UPDATE_ZIP_BYTES,
+    _TRUSTED_UPDATE_RELEASE_HOSTS,
+    GITHUB_REPO_NAME,
+    GITHUB_REPO_OWNER,
+    PAI_CURRENT_VERSION,
+    _apu_find_trust_root,
+    _apu_validate_zip_safety,
+    _defang_release_text,
+    _extract_update_zip_bounded,
+    _is_version_newer,
+    _parse_semver_tuple,
+    _resolve_active_release_dir_from_pointer,
+    _resolve_install_root_for_releases,
+    _semver_sort_key,
+    _strip_v_prefix,
+    _validate_strict_semver,
+    get_pai_version,
+)
+from .events import _bridge_event_bus
+from .lazy import _LazySingletonProxy, append_log, is_internet_enabled, no_window_kwargs
+from .logging_store import _log
+from .state import runtime_state
+from .system_service import (
+    _build_update_verification_snapshot,
+    _default_update_verification,
+)
 
 
 class _PinnedReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -92,7 +117,12 @@ class PAIUpdateManager:
         self.current_version = get_pai_version()
         with self.lock:
             state = dict(self.download_state)
-            verif = dict(state.get("verification") or _default_update_verification())
+            raw_verif = state.get("verification")
+            verif = (
+                dict(raw_verif)
+                if isinstance(raw_verif, dict)
+                else _default_update_verification()
+            )
             state["verification"] = verif
             cached = dict(self.cached_update_info) if self.cached_update_info else None
             return {
@@ -1265,7 +1295,10 @@ class PAIUpdateManager:
                 or ""
             ).strip() or None
             swap_file = pai_dir / "pending_update.json"
-            bridge_port = int(PORT) if isinstance(PORT, int) and PORT > 0 else None
+            live_port = runtime_state.port
+            bridge_port = (
+                int(live_port) if isinstance(live_port, int) and live_port > 0 else None
+            )
 
             swap_file.write_text(
                 json.dumps(

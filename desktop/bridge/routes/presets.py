@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `presets` domain namespace."""
 
 from __future__ import annotations
@@ -8,13 +8,14 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..lazy import _parse_preset_id_from_path
+from ..presets import _assistant_preset_store
+from ..prompts import _get_local_prompt_user_name, _prompt_template_store
 from ..router import RouteContext, RouteRegistry
 
 
 def _get_route_88(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     proj_q = query_params.get("project_path", [""])[0].strip()
     templates, err = _prompt_template_store.list_templates(project_path=proj_q)
     if err:
@@ -31,9 +32,6 @@ def _get_route_88(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_89(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(
         {
             "success": True,
@@ -43,9 +41,7 @@ def _get_route_89(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_90(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     preset_id_q = (query_params.get("id", [""])[0] or "").strip()
     try:
         exported = _assistant_preset_store.export_presets(preset_id=preset_id_q or None)
@@ -63,8 +59,6 @@ def _get_route_90(self: Any, ctx: RouteContext) -> None:
 
 def _get_route_91(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     preset_id = _parse_preset_id_from_path(path)
     if not preset_id:
         self._send_json({"success": False, "error": "Invalid preset id."}, status=400)
@@ -80,8 +74,6 @@ def _get_route_91(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_223(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     try:
         created = _assistant_preset_store.create_preset(body)
@@ -91,8 +83,6 @@ def _post_route_223(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_224(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     if not isinstance(body, dict):
         self._send_json(
@@ -125,12 +115,10 @@ def _post_route_224(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_226(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     proj_path = str(body.get("project_path") or "").strip()
     saved, err, code = _prompt_template_store.save_template(
-        body, project_path=proj_path
+        body or {}, project_path=proj_path
     )
     if err or saved is None:
         self._send_json(
@@ -142,8 +130,6 @@ def _post_route_226(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_227(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     proj_path = str(body.get("project_path") or "").strip()
     ok_del, err, code = _prompt_template_store.delete_template(
@@ -162,8 +148,6 @@ def _post_route_227(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_228(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     proj_path = str(body.get("project_path") or "").strip()
     raw_prompts = (
@@ -189,7 +173,6 @@ def _post_route_228(self: Any, ctx: RouteContext) -> None:
 
 def _put_route_232(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     preset_id = _parse_preset_id_from_path(path)
     if not preset_id:
@@ -211,8 +194,6 @@ def _put_route_232(self: Any, ctx: RouteContext) -> None:
 
 def _delete_route_239(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     preset_id = _parse_preset_id_from_path(path)
     if not preset_id:
         self._send_json({"success": False, "error": "Invalid preset id."}, status=400)
