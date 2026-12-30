@@ -9,6 +9,9 @@ description = "HUGUR AI (PAI) local-first privacy-first agentic workstation"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.scripts]
+hugur = "research.hugur:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["research*", "desktop*", "packaging*"]
@@ -52,9 +55,8 @@ select = [
 ignore = [
     "E501",
     # Stylistic debt deferred to a separate refactor wave:
-    # - PLW0108 (unnecessary-lambda): 37 findings
     # - PLW0603 (global-statement): 204 findings
-    "PLW0108",
+    # All other B/PLW rules, S314, and all PLE rules remain strictly enforced.
     "PLW0603",
 ]
 

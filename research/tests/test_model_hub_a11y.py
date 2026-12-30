@@ -114,7 +114,7 @@ class TestModelHubAccessibility(unittest.TestCase):
         ]
         self.assertEqual(len(tabs), len(expected))
         for tab, (tab_id, panel_id, selected, tabindex) in zip(
-            tabs, expected, strict=False
+            tabs, expected, strict=True
         ):
             self.assertEqual(tab.get("id"), tab_id)
             self.assertEqual(tab.get("role"), "tab")

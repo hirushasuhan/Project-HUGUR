@@ -1457,7 +1457,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             gb.ensure_index(incremental=False)
 
             read_calls = [
-                ("all_symbol_names", lambda: gb.all_symbol_names()),
+                ("all_symbol_names", gb.all_symbol_names),
                 ("has_any_symbol", lambda: gb.has_any_symbol(["compute_alpha"])),
                 ("god_nodes", lambda: gb.god_nodes(limit=4)),
                 ("surprising_connections", lambda: gb.surprising_connections(limit=4)),

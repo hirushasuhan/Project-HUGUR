@@ -2720,7 +2720,7 @@ class ChatJobManager:
             return []
 
 
-_chat_job_manager = _LazySingletonProxy(lambda: ChatJobManager())
+_chat_job_manager = _LazySingletonProxy(ChatJobManager)
 _agent_executor = _LazySingletonProxy(
     lambda: _create_thread_pool(max_workers=4, thread_name_prefix="pai_agent_worker")
 )

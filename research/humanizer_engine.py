@@ -1829,7 +1829,7 @@ class PyODStylometricScorer:
         else:
             d_human = math.sqrt(sum(x * x for x in obs_vec))
             d_ai = math.sqrt(
-                sum((x - y) ** 2 for x, y in zip(obs_vec, ai_vec, strict=False))
+                sum((x - y) ** 2 for x, y in zip(obs_vec, ai_vec, strict=True))
             )
 
         knn_margin = (d_human - d_ai) / max(d_human + d_ai, 1e-6)

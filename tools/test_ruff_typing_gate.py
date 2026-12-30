@@ -30,6 +30,19 @@ if str(REPO_ROOT) not in sys.path:
 
 TYPING_RULES = ("UP006", "UP007", "UP035", "UP045")
 FULL_UP_CONTROL_RULES = ("UP032", "UP034", "UP037")
+ENFORCED_B_PLW_RULES = (
+    "B007",
+    "B009",
+    "B010",
+    "B904",
+    "B905",
+    "PLW0108",
+    "PLW0602",
+    "PLW1641",
+    "PLW2901",
+    "PLW3301",
+)
+DEFERRED_HIGH_VOLUME_B_PLW_RULES = ("PLW0603",)
 
 
 class TestRuffTypingGate(unittest.TestCase):
@@ -310,6 +323,175 @@ class TestRuffTypingGate(unittest.TestCase):
         to_path_hints = typing.get_type_hints(atomic_io._to_path)
         self.assertEqual(to_path_hints["path"], str | Path)
         self.assertEqual(to_path_hints["return"], Path)
+
+    def test_pyproject_enables_ten_b_plw_rules_and_keeps_deferred_high_volume(
+        self,
+    ) -> None:
+        pyproject_path = REPO_ROOT / "pyproject.toml"
+        config = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+        lint_cfg = config["tool"]["ruff"]["lint"]
+        selected = set(lint_cfg["select"])
+        ignored = set(lint_cfg["ignore"])
+        per_file = lint_cfg["per-file-ignores"]
+
+        self.assertIn("B", selected)
+        self.assertIn("PLW", selected)
+        for rule in ENFORCED_B_PLW_RULES:
+            self.assertNotIn(
+                rule,
+                ignored,
+                f"Rule {rule} must not remain in [tool.ruff.lint] ignore",
+            )
+        for rule in DEFERRED_HIGH_VOLUME_B_PLW_RULES:
+            self.assertIn(
+                rule,
+                ignored,
+                f"High-volume deferred rule {rule} should remain in [tool.ruff.lint] ignore",
+            )
+        self.assertIn("B", per_file["research/eval_sets/**"])
+        self.assertIn("PLW", per_file["research/eval_sets/**"])
+
+    @staticmethod
+    def _violating_ten_b_plw_snippet() -> str:
+        return (
+            "_FLAG = 1\n\n\n"
+            "class BadEq:\n"
+            "    def __eq__(self, other: object) -> bool:\n"
+            "        return other is self\n\n\n"
+            "def f(obj: object, items: list[str], nums: list[int]) -> int:\n"
+            "    global _FLAG\n"
+            "    _ = _FLAG\n"
+            "    for idx in range(len(items)):\n"
+            "        pass\n"
+            '    _ = getattr(obj, "attr")\n'
+            '    setattr(obj, "attr", 1)\n'
+            "    try:\n"
+            "        int('bad')\n"
+            "    except ValueError:\n"
+            "        raise RuntimeError('failed')\n"
+            "    pairs = list(zip(items, nums))\n"
+            "    ordered = sorted(items, key=lambda x: len(x))\n"
+            "    for item in items:\n"
+            "        item = item.strip()\n"
+            "        _ = item\n"
+            "    return min(min(1, 2), len(pairs) + len(ordered))\n"
+        )
+
+    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    def test_negative_control_rejects_ten_b_plw_rules_in_enforced_paths(self) -> None:
+        snippet = self._violating_ten_b_plw_snippet()
+        for probe_path in (
+            "tools/_synthetic_b_plw_probe.py",
+            "desktop/_synthetic_b_plw_probe.py",
+            "research/_synthetic_b_plw_probe.py",
+            "packaging/_synthetic_b_plw_probe.py",
+        ):
+            with self.subTest(probe_path=probe_path):
+                proc = subprocess.run(
+                    [
+                        "ruff",
+                        "check",
+                        "--stdin-filename",
+                        probe_path,
+                        "-",
+                    ],
+                    input=snippet,
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected ruff check to fail for {probe_path}",
+                )
+                combined = proc.stdout + proc.stderr
+                for rule in ENFORCED_B_PLW_RULES:
+                    self.assertIn(
+                        rule,
+                        combined,
+                        f"Expected {rule} in ruff output for {probe_path}:\n{combined}",
+                    )
+
+    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    def test_positive_control_accepts_clean_b_plw_idioms_in_enforced_paths(
+        self,
+    ) -> None:
+        clean_snippet = (
+            "_FLAG = 1\n\n\n"
+            "class GoodEq:\n"
+            "    __hash__ = None\n\n"
+            "    def __eq__(self, other: object) -> bool:\n"
+            "        return other is self\n\n\n"
+            "class Box:\n"
+            "    attr: int = 0\n\n\n"
+            "def f(obj: Box, items: list[str], nums: list[int]) -> int:\n"
+            "    _ = _FLAG\n"
+            "    for _idx in range(len(items)):\n"
+            "        pass\n"
+            "    _ = obj.attr\n"
+            "    obj.attr = 1\n"
+            "    try:\n"
+            "        int('bad')\n"
+            "    except ValueError as err:\n"
+            "        raise RuntimeError('failed') from err\n"
+            "    pairs = list(zip(items, nums, strict=False))\n"
+            "    fn = len\n"
+            "    for raw_item in items:\n"
+            "        item = raw_item.strip()\n"
+            "        _ = item\n"
+            "    return min(1, 2, len(pairs) + fn(items))\n"
+        )
+        for probe_path in (
+            "tools/_synthetic_b_plw_probe.py",
+            "desktop/_synthetic_b_plw_probe.py",
+            "research/_synthetic_b_plw_probe.py",
+            "packaging/_synthetic_b_plw_probe.py",
+        ):
+            with self.subTest(probe_path=probe_path):
+                proc = subprocess.run(
+                    [
+                        "ruff",
+                        "check",
+                        "--stdin-filename",
+                        probe_path,
+                        "-",
+                    ],
+                    input=clean_snippet,
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Expected ruff check to pass for {probe_path}:\n{proc.stdout}\n{proc.stderr}",
+                )
+
+    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    def test_frozen_eval_sets_remain_exempt_from_ten_b_plw_rules(self) -> None:
+        snippet = self._violating_ten_b_plw_snippet()
+        proc = subprocess.run(
+            [
+                "ruff",
+                "check",
+                "--stdin-filename",
+                "research/eval_sets/_synthetic_b_plw_probe.py",
+                "-",
+            ],
+            input=snippet,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Expected frozen eval_sets path to remain exempt from B/PLW rules:\n{proc.stdout}\n{proc.stderr}",
+        )
 
 
 if __name__ == "__main__":

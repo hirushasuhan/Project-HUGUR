@@ -1603,7 +1603,7 @@ class WorkspaceGraphBridge:
         self._ordered_files = ordered_rels
         self._ordered_file_keys = [_walk_order_key(r) for r in ordered_rels]
 
-        for rel, wk in zip(ordered_rels, self._ordered_file_keys, strict=False):
+        for rel, wk in zip(ordered_rels, self._ordered_file_keys, strict=True):
             entry = cache[rel]
             file_node_map: dict[str, dict[str, Any]] = {}
             for nd in entry.get("nodes") or ():
@@ -2177,7 +2177,7 @@ class WorkspaceGraphBridge:
                     is_clean,
                     f_nodes,
                     f_edges,
-                ) in zip(pending_py_tasks, py_results, strict=False):
+                ) in zip(pending_py_tasks, py_results, strict=True):
                     if not is_clean:
                         if rel in file_cache:
                             deletes.add(rel)
@@ -2289,7 +2289,7 @@ class WorkspaceGraphBridge:
                     is_clean,
                     f_nodes,
                     f_edges,
-                ) in zip(pending_py_tasks, py_results, strict=False):
+                ) in zip(pending_py_tasks, py_results, strict=True):
                     if not is_clean:
                         new_cache.pop(rel, None)
                         skipped_cnt += 1

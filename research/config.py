@@ -13,6 +13,7 @@ Security Properties (Threats T22, T26):
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -64,7 +65,31 @@ ALLOWED_USER_CONFIG_KEYS = {
     "model_load_configs",
     "default_idle_ttl_minutes",
     "default_auto_evict",
+    "web_search",
 }
+
+ALLOWED_SEARCH_PROVIDERS = (
+    "duckduckgo",
+    "searxng",
+    "brave",
+    "tavily",
+    "exa",
+    "kagi",
+    "custom_http",
+)
+
+ALLOWED_WEB_SEARCH_KEYS = {
+    "provider",
+    "endpoint_url",
+    "result_count",
+    "domain_allowlist",
+    "domain_blocklist",
+    "allow_private_endpoint",
+    "fallback_to_builtin",
+}
+
+MAX_WEB_SEARCH_RESULTS = 20
+MAX_WEB_SEARCH_DOMAINS = 100
 
 ALLOWED_HW_RESOURCE_PROFILES = (
     "auto_balanced",
@@ -84,7 +109,15 @@ ALLOWED_MODEL_LOAD_CONFIG_KEYS = {
     "offload_kv_cache_to_gpu",
     "idle_ttl_minutes",
     "auto_evict",
+    "draft_model",
+    "draft_max_tokens",
+    "draft_p_min",
 }
+
+MIN_DRAFT_MAX_TOKENS = 1
+MAX_DRAFT_MAX_TOKENS = 64
+DEFAULT_DRAFT_MAX_TOKENS = 16
+DEFAULT_DRAFT_P_MIN = 0.25
 
 MAX_IDLE_TTL_MINUTES = 10080  # 7 days
 DEFAULT_IDLE_TTL_SECONDS = 300.0
@@ -127,7 +160,11 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
     def scan_for_secrets(obj: Any, prefix: str = "") -> str | None:
         if isinstance(obj, dict):
             for k, v in obj.items():
-                if prefix != "model_load_configs.":
+                is_allowed_load_cfg_key = (
+                    prefix.startswith("model_load_configs.")
+                    and str(k) in ALLOWED_MODEL_LOAD_CONFIG_KEYS
+                )
+                if prefix != "model_load_configs." and not is_allowed_load_cfg_key:
                     k_lower = str(k).lower()
                     for forbidden in FORBIDDEN_SECRET_SUBSTRINGS:
                         if forbidden in k_lower:
@@ -260,6 +297,78 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
             if not ok_entry:
                 return False, f"model_load_configs[{m_name!r}]: {err_entry}"
 
+    # Validate web_search (non-secret search provider settings only; API keys stay in credential_store)
+    if "web_search" in data:
+        ok_ws, err_ws = validate_web_search_config(data["web_search"])
+        if not ok_ws:
+            return False, f"web_search: {err_ws}"
+
+    return True, "Valid"
+
+
+def validate_web_search_config(entry: dict[str, Any]) -> tuple[bool, str]:
+    """Validates non-secret web_search configuration dictionary (T22/T26/T220)."""
+    if not isinstance(entry, dict):
+        return False, "'web_search' must be a JSON object"
+    unknown = set(entry.keys()) - ALLOWED_WEB_SEARCH_KEYS
+    if unknown:
+        return (
+            False,
+            f"Unknown web_search config keys rejected (T26): {sorted(list(unknown))}",
+        )
+    if "provider" in entry:
+        prov = entry["provider"]
+        if (
+            not isinstance(prov, str)
+            or prov.strip().lower() not in ALLOWED_SEARCH_PROVIDERS
+        ):
+            return (
+                False,
+                f"'provider' must be one of {ALLOWED_SEARCH_PROVIDERS} (got {prov!r})",
+            )
+    if "endpoint_url" in entry and entry["endpoint_url"] is not None:
+        ep = entry["endpoint_url"]
+        if not isinstance(ep, str) or len(ep) > 512:
+            return False, "'endpoint_url' must be a string up to 512 characters"
+        ep_clean = ep.strip()
+        if ep_clean:
+            if not ep_clean.lower().startswith(("http://", "https://")):
+                return False, "'endpoint_url' must start with http:// or https://"
+            authority = ep_clean.split("://", 1)[1].split("/", 1)[0].split("?", 1)[0]
+            if "@" in authority:
+                return (
+                    False,
+                    "'endpoint_url' must not contain embedded credentials (T22)",
+                )
+    if "result_count" in entry and entry["result_count"] is not None:
+        rc = entry["result_count"]
+        if (
+            isinstance(rc, bool)
+            or not isinstance(rc, int)
+            or rc < 1
+            or rc > MAX_WEB_SEARCH_RESULTS
+        ):
+            return (
+                False,
+                f"'result_count' must be an integer between 1 and {MAX_WEB_SEARCH_RESULTS}",
+            )
+    for list_field in ("domain_allowlist", "domain_blocklist"):
+        if list_field in entry and entry[list_field] is not None:
+            vals = entry[list_field]
+            if not isinstance(vals, list) or len(vals) > MAX_WEB_SEARCH_DOMAINS:
+                return (
+                    False,
+                    f"'{list_field}' must be a list of up to {MAX_WEB_SEARCH_DOMAINS} domain strings",
+                )
+            if not all(isinstance(d, str) and len(d) <= 253 for d in vals):
+                return (
+                    False,
+                    f"All entries in '{list_field}' must be valid domain strings",
+                )
+    for bool_field in ("allow_private_endpoint", "fallback_to_builtin"):
+        if bool_field in entry and entry[bool_field] is not None:
+            if not isinstance(entry[bool_field], bool):
+                return False, f"'{bool_field}' must be a boolean"
     return True, "Valid"
 
 
@@ -308,6 +417,45 @@ def validate_model_load_config_entry(entry: dict[str, Any]) -> tuple[bool, str]:
                 False,
                 f"'idle_ttl_minutes' must be an integer between 0 and {MAX_IDLE_TTL_MINUTES}",
             )
+    if "draft_model" in entry and entry["draft_model"] is not None:
+        v = entry["draft_model"]
+        if not isinstance(v, str):
+            return False, "'draft_model' must be a string"
+        clean_draft = v.strip()
+        if (
+            not clean_draft
+            or len(clean_draft) > 200
+            or ".." in clean_draft
+            or "/" in clean_draft
+            or "\\" in clean_draft
+            or any(ord(ch) < 32 for ch in clean_draft)
+        ):
+            return (
+                False,
+                "'draft_model' must be a valid local model name without path traversal",
+            )
+    if "draft_max_tokens" in entry and entry["draft_max_tokens"] is not None:
+        v = entry["draft_max_tokens"]
+        if (
+            isinstance(v, bool)
+            or not isinstance(v, int)
+            or v < MIN_DRAFT_MAX_TOKENS
+            or v > MAX_DRAFT_MAX_TOKENS
+        ):
+            return (
+                False,
+                f"'draft_max_tokens' must be an integer between {MIN_DRAFT_MAX_TOKENS} and {MAX_DRAFT_MAX_TOKENS}",
+            )
+    if "draft_p_min" in entry and entry["draft_p_min"] is not None:
+        v = entry["draft_p_min"]
+        if (
+            isinstance(v, bool)
+            or not isinstance(v, (int, float))
+            or not math.isfinite(float(v))
+            or float(v) < 0.0
+            or float(v) > 1.0
+        ):
+            return False, "'draft_p_min' must be a number between 0.0 and 1.0"
     return True, "Valid"
 
 

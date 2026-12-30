@@ -121,7 +121,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                 model_name="llama3.2:3b",
                 executor=fake_exec,
                 output_fn=lambda _: None,
-                event_callback=lambda snap: snapshots.append(snap),
+                event_callback=snapshots.append,
             )
             res = team.run_collaborative_workflow(
                 task_prompt="Build a compact landing dashboard",
@@ -692,7 +692,7 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
                         patch.object(
                             bridge_server.os,
                             "startfile",
-                            side_effect=lambda u: started_urls.append(u),
+                            side_effect=started_urls.append,
                             create=True,
                         ),
                     ):

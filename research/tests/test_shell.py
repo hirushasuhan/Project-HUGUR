@@ -677,9 +677,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
         outputs: list[str] = []
         inputs = iter(["/time", "/exit"])
 
+        real_dt = datetime.datetime
         with patch("datetime.datetime") as mock_dt, patch("pai.main") as mock_pai_main:
             mock_dt.now.return_value.astimezone.return_value = fake_time
-            mock_dt.side_effect = lambda *args, **kw: datetime.datetime(*args, **kw)
+            mock_dt.side_effect = real_dt
 
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -727,12 +728,13 @@ class TestInteractiveShellADR014(unittest.TestCase):
             seed=42,
         )
 
+        real_dt = datetime.datetime
         with (
             patch("datetime.datetime") as mock_dt,
             patch("pai.call_model_generate", side_effect=mock_call_generate),
         ):
             mock_dt.now.return_value.astimezone.return_value = fake_now
-            mock_dt.side_effect = lambda *args, **kw: datetime.datetime(*args, **kw)
+            mock_dt.side_effect = real_dt
 
             with patch("sys.stdout", new_callable=io.StringIO):
                 rc = cmd_chat(args)

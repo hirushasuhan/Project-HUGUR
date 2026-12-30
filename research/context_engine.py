@@ -984,7 +984,7 @@ def iterative_retrieve_workspace_context(
                 break
             target_tokens.update(new_refs)
             delta_pairs = tuple((t, t[:3] if len(t) >= 3 else "") for t in new_refs)
-        for cand, score_int in zip(candidates, raw_scores, strict=False):
+        for cand, score_int in zip(candidates, raw_scores, strict=True):
             cand["score"] = score_int / 100.0
 
     candidates.sort(key=lambda c: (-float(c["score"]), c["text_len"], c["rel"]))

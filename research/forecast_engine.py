@@ -306,7 +306,7 @@ def parse_csv_series(
                 "Timestamps were unsorted; series has been chronologically sorted."
             )
             paired = sorted(
-                zip(non_null_dts, dates, values, strict=False), key=lambda x: x[0]
+                zip(non_null_dts, dates, values, strict=True), key=lambda x: x[0]
             )
             non_null_dts = [p[0] for p in paired]
             parsed_dts = list(non_null_dts)
@@ -612,7 +612,7 @@ def run_forecast_pipeline(
     # 6. Residual Variance Across Rolling Origins & Holdout (Finding 5)
     residuals: list[float] = []
     # Holdout residuals
-    for a, pred in zip(test_actuals, best_preds, strict=False):
+    for a, pred in zip(test_actuals, best_preds, strict=True):
         residuals.append(a - pred)
     # Rolling origin residuals for selected method
     for orig_idx in range(num_origins):
@@ -701,7 +701,7 @@ def run_forecast_pipeline(
     # 9. Compute Prediction Intervals
     forecast_points: list[ForecastPoint] = []
     for step, (f_date, pt) in enumerate(
-        zip(future_dates, full_preds, strict=False), start=1
+        zip(future_dates, full_preds, strict=True), start=1
     ):
         step_sigma = res_std * math.sqrt(step)
         pt_round = round(pt, 2)

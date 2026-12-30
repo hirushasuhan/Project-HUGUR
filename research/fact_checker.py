@@ -920,7 +920,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> list[FactualClaim]:
         executor.shutdown(wait=False, cancel_futures=True)
 
     results: list[FactualClaim] = []
-    for prepared, fut in zip(prepared_claims, futures, strict=False):
+    for prepared, fut in zip(prepared_claims, futures, strict=True):
         if fut.done() and not fut.cancelled():
             try:
                 results.append(fut.result())

@@ -39,6 +39,7 @@ class TestMypyRatchetGate(unittest.TestCase):
             "B033",
             "B904",
             "B905",
+            "PLW0108",
             "PLW0602",
             "PLW1510",
             "PLW1641",
@@ -50,7 +51,6 @@ class TestMypyRatchetGate(unittest.TestCase):
                 enforced, ignored, f"{enforced} must not be globally ignored"
             )
         self.assertIn("PLW0603", ignored)
-        self.assertIn("PLW0108", ignored)
 
         mypy_cfg = config["tool"]["mypy"]
         self.assertEqual(mypy_cfg["python_version"], "3.12")
