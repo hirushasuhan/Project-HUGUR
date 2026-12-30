@@ -24,8 +24,12 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from typing import Any
 
+if __package__ == "research":
+    from research import search_providers as _search_providers
+else:
+    import search_providers as _search_providers  # type: ignore[no-redef]
+
 try:
-    import search_providers as _search_providers
     from data_verifier import DataVerifier
     from ingest import (
         generate_envelope_nonce,
@@ -51,7 +55,6 @@ try:
         read_bounded as _read_bounded,
     )
 except ModuleNotFoundError:
-    from research import search_providers as _search_providers
     from research.data_verifier import DataVerifier
     from research.ingest import (
         generate_envelope_nonce,

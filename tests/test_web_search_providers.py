@@ -361,6 +361,7 @@ class TestSearchProvidersDispatchAndFilters(unittest.TestCase):
             mock_urlopen.assert_not_called()
 
     def test_fallback_to_builtin_on_http_429_vs_error_when_disabled(self) -> None:
+        self.assertIs(internet_service._search_providers, search_providers)
         secret_val = _make_dummy_secret("brave_429")
         search_providers.save_web_search_config(
             {"provider": "brave", "result_count": 3, "fallback_to_builtin": True},
