@@ -2104,14 +2104,15 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             self.assertEqual(len(gb_cold._node_search_meta), len(gb_cold.nodes))
             _assert_ngrams_empty(gb_cold)
 
-            # 4. First unseeded query_context() populates all four n-gram dicts
+            # 4. First unseeded query_context() serves via direct scan and warms all four n-gram dicts off-lock
             pack = gb_cold.query_context("compute_alpha beta")
+            self.assertIn("alpha.py::compute_alpha", pack.seed_node_ids)
+            self.assertTrue(gb_cold.wait_for_ngram_warmup(timeout=5.0))
             self.assertTrue(gb_cold._ngram_indexes_built)
             self.assertTrue(gb_cold._label_bigrams)
             self.assertTrue(gb_cold._label_trigrams)
             self.assertTrue(gb_cold._path_bigrams)
             self.assertTrue(gb_cold._path_trigrams)
-            self.assertIn("alpha.py::compute_alpha", pack.seed_node_ids)
 
     def test_path_ngram_indexes_store_file_paths_and_scale_with_unique_files(
         self,
@@ -2138,10 +2139,11 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             gb.ensure_index(incremental=False)
             self.assertGreaterEqual(len(gb.nodes), 62)
 
-            # Trigger lazy n-gram build via unseeded query_context
+            # Trigger lazy off-lock n-gram warmup via unseeded query_context
             pack = gb.query_context("alpha_module beta_fn_1")
-            self.assertTrue(gb._ngram_indexes_built)
             self.assertTrue(pack.seed_node_ids)
+            self.assertTrue(gb.wait_for_ngram_warmup(timeout=5.0))
+            self.assertTrue(gb._ngram_indexes_built)
 
             unique_files = set(gb._nodes_by_source_file.keys())
             self.assertEqual(
@@ -2260,13 +2262,14 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
             gb.ensure_index(incremental=True, changed_paths=["delta_path.py"])
             self.assertFalse(gb._ngram_indexes_built)
 
-            # First unseeded query builds n-grams and must match reference scan
+            # First unseeded query serves via direct scan, warms n-grams off-lock, and matches reference scan
             for q in queries:
                 self.assertEqual(
                     gb.query_context(q).seed_node_ids,
                     _reference_seed_ids(gb, q),
                     msg=f"Phase A parity mismatch for query={q!r}",
                 )
+            self.assertTrue(gb.wait_for_ngram_warmup(timeout=5.0))
             self.assertTrue(gb._ngram_indexes_built)
 
             # Phase B: Mutations after n-gram indexes are already built
@@ -2314,6 +2317,7 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                     _reference_seed_ids(gb, q),
                     msg=f"Phase B direct add parity mismatch for query={q!r}",
                 )
+            self.assertTrue(gb.wait_for_ngram_warmup(timeout=5.0))
             self.assertTrue(gb._ngram_indexes_built)
 
             # 4. Direct self.nodes deletion caught directly by query_context()
@@ -2325,7 +2329,184 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                     msg=f"Phase B direct delete parity mismatch for query={q!r}",
                 )
             self.assertNotIn("virtual/direct_only.py", gb._nodes_by_source_file)
+            gb.wait_for_ngram_warmup(timeout=5.0)
             gb.flush_compaction()
+
+    def test_cold_direct_scan_and_warm_ngram_query_context_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            pkg = ws / "services"
+            pkg.mkdir()
+            (pkg / "io_handler.py").write_text(
+                "def io():\n    return 'io'\n\n"
+                "def db_sync(cfg):\n    return io()\n\n"
+                "def compute_pipeline(x):\n    return db_sync(x)\n",
+                encoding="utf-8",
+            )
+            (pkg / "api_router.py").write_text(
+                "from io_handler import compute_pipeline\n\n"
+                "def api():\n    return compute_pipeline(1)\n\n"
+                "def cfg_loader():\n    return api()\n",
+                encoding="utf-8",
+            )
+            (ws / "README.md").write_text(
+                "# Architecture\n\n## io and api_router\n\nDetails about compute_pipeline.\n",
+                encoding="utf-8",
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            gb.flush_compaction(timeout=5.0)
+
+            gb_cold = graph_bridge.WorkspaceGraphBridge(ws)
+            self.assertFalse(gb_cold._ngram_indexes_built)
+
+            release_warmup = threading.Event()
+            orig_builder = gb_cold._build_ngram_dicts_from_snapshot
+
+            def _blocked_builder(exact_snap, sf_snap):
+                release_warmup.wait(timeout=5.0)
+                return orig_builder(exact_snap, sf_snap)
+
+            queries = [
+                "io",  # 2-char exact + substring + path
+                "db",  # 2-char substring
+                "api",  # 3-char exact + substring + path
+                "cfg",  # 3-char substring
+                "compute_pipeline api_router",  # multi-term
+                "compute_pipeline compute_pipeline io",  # repeated term weighting
+                "services/io_handler.py",  # path query
+                "Architecture",  # doc_section query
+                "nonexistent_xyz_token",  # zero-match query
+            ]
+
+            cold_results: dict[str, tuple[list[str], list[str], list[int], str]] = {}
+            try:
+                with mock.patch.object(
+                    gb_cold,
+                    "_build_ngram_dicts_from_snapshot",
+                    side_effect=_blocked_builder,
+                ):
+                    for q in queries:
+                        self.assertFalse(
+                            gb_cold._ngram_indexes_built,
+                            msg=f"Expected cold direct scan for query={q!r}",
+                        )
+                        pack = gb_cold.query_context(q)
+                        cold_results[q] = (
+                            pack.seed_node_ids,
+                            pack.files_touched,
+                            pack.cluster_ids,
+                            pack.text,
+                        )
+                release_warmup.set()
+                self.assertTrue(gb_cold.wait_for_ngram_warmup(timeout=5.0))
+                self.assertTrue(gb_cold._ngram_indexes_built)
+
+                for q in queries:
+                    warm_pack = gb_cold.query_context(q)
+                    warm_res = (
+                        warm_pack.seed_node_ids,
+                        warm_pack.files_touched,
+                        warm_pack.cluster_ids,
+                        warm_pack.text,
+                    )
+                    self.assertEqual(
+                        cold_results[q],
+                        warm_res,
+                        msg=f"Cold vs warm query_context parity mismatch for query={q!r}",
+                    )
+            finally:
+                release_warmup.set()
+                gb_cold.wait_for_ngram_warmup(timeout=5.0)
+                gb_cold.flush_compaction(timeout=5.0)
+
+    def test_concurrent_mutation_during_offlock_ngram_warmup_invalidates_stale_snapshot(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "keep_mod.py").write_text(
+                "def stable_symbol():\n    return 1\n", encoding="utf-8"
+            )
+            (ws / "stale_mod.py").write_text(
+                "def doomed_symbol():\n    return 2\n", encoding="utf-8"
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.ensure_index(incremental=False)
+            self.assertFalse(gb._ngram_indexes_built)
+
+            entered_build = threading.Event()
+            release_build = threading.Event()
+            build_calls = 0
+            orig_builder = gb._build_ngram_dicts_from_snapshot
+
+            def _gated_builder(exact_snap, sf_snap):
+                nonlocal build_calls
+                build_calls += 1
+                entered_build.set()
+                release_build.wait(timeout=5.0)
+                return orig_builder(exact_snap, sf_snap)
+
+            try:
+                with mock.patch.object(
+                    gb, "_build_ngram_dicts_from_snapshot", side_effect=_gated_builder
+                ):
+                    # First cold query schedules single-flight background warmup
+                    pack1 = gb.query_context("doomed_symbol")
+                    self.assertIn("stale_mod.py::doomed_symbol", pack1.seed_node_ids)
+                    self.assertTrue(
+                        entered_build.wait(timeout=5.0),
+                        "Background n-gram warmup worker did not start off-lock build",
+                    )
+                    first_thread = gb._ngram_warmup_thread
+                    self.assertIsNotNone(first_thread)
+                    self.assertTrue(gb._ngram_warmup_in_flight)
+
+                    # Second cold query while warmup is in flight reuses single-flight guard
+                    pack2 = gb.query_context("stable_symbol")
+                    self.assertIn("keep_mod.py::stable_symbol", pack2.seed_node_ids)
+                    self.assertIs(gb._ngram_warmup_thread, first_thread)
+                    self.assertEqual(build_calls, 1)
+
+                    # Mutate the graph while warmup is paused off-lock: must NOT deadlock on self._lock
+                    gen_before = gb._search_index_gen
+                    (ws / "stale_mod.py").unlink()
+                    (ws / "fresh_mod.py").write_text(
+                        "def brand_new_symbol():\n    return 3\n", encoding="utf-8"
+                    )
+                    gb.ensure_index(
+                        incremental=True,
+                        changed_paths=["stale_mod.py", "fresh_mod.py"],
+                    )
+                    self.assertGreater(gb._search_index_gen, gen_before)
+
+                    # Release stale worker: generation mismatch must discard stale n-grams
+                    release_build.set()
+                    self.assertFalse(gb.wait_for_ngram_warmup(timeout=5.0))
+                    self.assertFalse(gb._ngram_indexes_built)
+                    self.assertEqual(gb._label_trigrams, {})
+                    self.assertEqual(gb._path_trigrams, {})
+
+                # Next query serves latest graph state via direct scan and triggers fresh warmup
+                pack_new = gb.query_context("brand_new_symbol")
+                self.assertIn("fresh_mod.py::brand_new_symbol", pack_new.seed_node_ids)
+                self.assertTrue(gb.wait_for_ngram_warmup(timeout=5.0))
+                self.assertTrue(gb._ngram_indexes_built)
+
+                # Warm queries after fresh warmup must include new node and never resurrect deleted node
+                pack_new_warm = gb.query_context("brand_new_symbol")
+                self.assertIn(
+                    "fresh_mod.py::brand_new_symbol", pack_new_warm.seed_node_ids
+                )
+                pack_deleted_warm = gb.query_context("doomed_symbol")
+                self.assertEqual(pack_deleted_warm.seed_node_ids, [])
+                self.assertNotIn("stale_mod.py", gb._nodes_by_source_file)
+            finally:
+                release_build.set()
+                gb.wait_for_ngram_warmup(timeout=5.0)
+                gb.flush_compaction(timeout=5.0)
 
 
 if __name__ == "__main__":
