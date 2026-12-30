@@ -1010,15 +1010,23 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         self.assertGreater(spawn_idx, setup_idx)
         self.assertNotIn("spawn_bridge_daemon()", main_body[:single_inst_idx])
 
-        # Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and JOB_OBJECT_LIMIT_BREAKAWAY_OK must be configured
-        self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", main_rs)
-        self.assertIn("JOB_OBJECT_LIMIT_BREAKAWAY_OK", main_rs)
+        platform_win32_rs = (
+            REPO_ROOT / "desktop" / "src-tauri" / "src" / "platform_win32.rs"
+        ).read_text(encoding="utf-8")
+
+        # main.rs must wire platform_win32 and attach the spawned bridge child to the kill-on-close Job Object
+        self.assertIn("mod platform_win32;", main_rs)
+        self.assertIn("attach_child_to_kill_on_close_job(&child)", main_rs)
+        self.assertIn("mod release_slots;", main_rs)
+
+        # Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and JOB_OBJECT_LIMIT_BREAKAWAY_OK must be configured in platform_win32.rs (ADR-009)
+        self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", platform_win32_rs)
+        self.assertIn("JOB_OBJECT_LIMIT_BREAKAWAY_OK", platform_win32_rs)
         self.assertIn(
             "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK",
-            main_rs,
+            platform_win32_rs,
         )
-        self.assertIn("AssignProcessToJobObject", main_rs)
-        self.assertIn("mod release_slots;", main_rs)
+        self.assertIn("AssignProcessToJobObject", platform_win32_rs)
 
     def test_signed_release_slot_immutability_and_prerelease_upgrade(self):
         """A signed release activated by check_and_apply_pending remains immutable and passes Updater.verify_release re-verification."""
