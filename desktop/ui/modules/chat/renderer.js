@@ -789,7 +789,27 @@ export function initComposerOverflowBannerEvents() {
         );
       }
       const banner = document.getElementById("composer-overflow-banner");
-      if (banner) banner.classList.add("hidden");
+      if (banner) {
+        if (banner.dataset) banner.dataset.lastAnnouncedOverflow = "";
+        if (
+          typeof window !== "undefined" &&
+          window.HugurA11y &&
+          typeof window.HugurA11y.hideBanner === "function"
+        ) {
+          window.HugurA11y.hideBanner(banner, {
+            fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+          });
+        } else {
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+            const input = document.getElementById("chat-input");
+            if (input && !input.disabled && typeof input.focus === "function") {
+              input.focus();
+            }
+          }
+          banner.classList.add("hidden");
+        }
+      }
     });
   }
 
@@ -808,7 +828,26 @@ export function initComposerOverflowBannerEvents() {
       const banner = document.getElementById("composer-overflow-banner");
       if (banner) {
         _dismissedOverflowBannerSig = banner.dataset.overflowSig || "__dismissed__";
-        banner.classList.add("hidden");
+        if (banner.dataset) banner.dataset.lastAnnouncedOverflow = "";
+        if (
+          typeof window !== "undefined" &&
+          window.HugurA11y &&
+          typeof window.HugurA11y.hideBanner === "function"
+        ) {
+          window.HugurA11y.hideBanner(banner, {
+            fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+            announce: "Context overflow warning dismissed.",
+          });
+        } else {
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+            const input = document.getElementById("chat-input");
+            if (input && !input.disabled && typeof input.focus === "function") {
+              input.focus();
+            }
+          }
+          banner.classList.add("hidden");
+        }
       }
     });
   }
@@ -821,11 +860,33 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const switchBtn = document.getElementById("btn-composer-overflow-switch-policy");
   if (!banner || !textEl) return;
 
+  const hideOverflowBanner = () => {
+    if (banner.dataset) banner.dataset.lastAnnouncedOverflow = "";
+    if (
+      typeof window !== "undefined" &&
+      window.HugurA11y &&
+      typeof window.HugurA11y.hideBanner === "function"
+    ) {
+      window.HugurA11y.hideBanner(banner, {
+        fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+      });
+    } else {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+        const input = document.getElementById("chat-input");
+        if (input && !input.disabled && typeof input.focus === "function") {
+          input.focus();
+        }
+      }
+      banner.classList.add("hidden");
+    }
+  };
+
   const opts = options && typeof options === "object" ? options : {};
   const finishReason = String(opts.finishReason || "").trim().toLowerCase();
 
   if (!ctxTelemetry || typeof ctxTelemetry !== "object") {
-    banner.classList.add("hidden");
+    hideOverflowBanner();
     banner.dataset.overflowSig = "";
     return;
   }
@@ -842,7 +903,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const totalTokStr = Number.isFinite(totalTokRaw) && totalTokRaw > 0 ? Math.round(totalTokRaw).toLocaleString() : "";
 
   if (!exceeded && compacted <= 0 && dropped <= 0) {
-    banner.classList.add("hidden");
+    hideOverflowBanner();
     banner.dataset.overflowSig = "";
     return;
   }
@@ -850,7 +911,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
   banner.dataset.overflowSig = sig;
   if (_dismissedOverflowBannerSig && _dismissedOverflowBannerSig === sig) {
-    banner.classList.add("hidden");
+    hideOverflowBanner();
     return;
   }
 
@@ -891,13 +952,26 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
 
   _activeOverflowBannerNextPolicy = nextPolicy;
   banner.setAttribute("data-severity", severity);
-  banner.setAttribute("role", severity === "danger" ? "alert" : "status");
-  banner.setAttribute("aria-live", severity === "danger" ? "assertive" : "polite");
   textEl.textContent = message;
   if (switchBtn) {
     switchBtn.textContent = nextPolicyLabel;
   }
+  const wasHidden = banner.classList.contains("hidden");
+  const announceKey = `${severity}:${message}`;
+  const shouldAnnounce =
+    Boolean(message) &&
+    (wasHidden || !banner.dataset || banner.dataset.lastAnnouncedOverflow !== announceKey);
   banner.classList.remove("hidden");
+  if (shouldAnnounce) {
+    if (banner.dataset) banner.dataset.lastAnnouncedOverflow = announceKey;
+    if (typeof window !== "undefined" && window.HugurA11y) {
+      if (severity === "danger" && typeof window.HugurA11y.announceAlert === "function") {
+        window.HugurA11y.announceAlert(message);
+      } else if (typeof window.HugurA11y.announceStatus === "function") {
+        window.HugurA11y.announceStatus(message);
+      }
+    }
+  }
 }
 
 export function updateComposerContextBar(ctxTelemetry, options) {

@@ -1493,11 +1493,63 @@ function syncArchivedChatUi(sessionOverride = null) {
   const banner = document.getElementById("archived-chat-banner");
   const restoreBtn = document.getElementById("btn-restore-archived-chat");
 
-  if (banner) {
-    banner.classList.toggle("hidden", !isArchived);
+  if (!banner) {
+    if (restoreBtn) {
+      restoreBtn.disabled = !isArchived;
+    }
+    return;
   }
-  if (restoreBtn) {
-    restoreBtn.disabled = !isArchived;
+
+  const a11y = typeof window !== "undefined" && window.HugurA11y ? window.HugurA11y : null;
+
+  if (!isArchived) {
+    if (banner.dataset) banner.dataset.announcedArchivedSessionId = "";
+    if (a11y && typeof a11y.hideBanner === "function") {
+      a11y.hideBanner(banner, {
+        fallbacks: ["#messages-list"],
+        disableControls: restoreBtn ? [restoreBtn] : [],
+      });
+    } else {
+      const active = typeof document !== "undefined" ? document.activeElement : null;
+      if (active && (active === banner || (typeof banner.contains === "function" && banner.contains(active)))) {
+        const input = document.getElementById("chat-input");
+        if (input && !input.disabled && typeof input.focus === "function") {
+          input.focus();
+        }
+      }
+      banner.classList.add("hidden");
+      if (restoreBtn) {
+        restoreBtn.disabled = true;
+      }
+    }
+    return;
+  }
+
+  const sessionKey = String(ses && ses.id ? ses.id : "__archived__");
+  const wasHidden = banner.classList.contains("hidden");
+  const isNewArchivedSession = !banner.dataset || banner.dataset.announcedArchivedSessionId !== sessionKey;
+  const copyEl = typeof banner.querySelector === "function" ? banner.querySelector(".archived-chat-banner-copy") : null;
+  const noticeText =
+    (copyEl && copyEl.textContent && copyEl.textContent.replace(/\s+/g, " ").trim()) ||
+    "Archived Chat. Hidden from Saved Chats. Sending a reply restores this chat.";
+
+  if (a11y && typeof a11y.syncBannerVisibility === "function") {
+    a11y.syncBannerVisibility(banner, true, {
+      disableControls: restoreBtn ? [restoreBtn] : [],
+      announce: wasHidden || isNewArchivedSession ? noticeText : "",
+      announceWhenVisible: isNewArchivedSession,
+    });
+  } else {
+    banner.classList.remove("hidden");
+    if (restoreBtn) {
+      restoreBtn.disabled = false;
+    }
+    if ((wasHidden || isNewArchivedSession) && a11y && typeof a11y.announceStatus === "function") {
+      a11y.announceStatus(noticeText);
+    }
+  }
+  if (banner.dataset) {
+    banner.dataset.announcedArchivedSessionId = sessionKey;
   }
 }
 
