@@ -27,7 +27,7 @@ Purpose: reduce review round trips without lowering quality. A milestone report 
 - Report repeat runs, per-task flips and the false-accept rate; no significance claims at N=20.
 
 ## 6. Quality gates before submitting
-- `python -m unittest discover -s tests` passes, the claims lint passes, Rust `cargo test` and `cargo clippy -- -D warnings` pass when `core/` changed.
+- `python -m unittest discover -s tests` (fast root unit suites and `tests/e2e_security/` smoke checks; Playwright browser suites live under `desktop/tests/browser/` and `research/tests/` and run via `python tools/ci_gate_runner.py browser-suite`), `python tools/ci_gate_runner.py tools-suite` (auto-discovering `tools/test_*.py`), the claims lint passes, and Rust `cargo test` and `cargo clippy -- -D warnings` pass when `core/` changed.
 - Pull requests targeting `master` or `build-stage` must pass both enforced status checks—`ci-gate` (covering `python-research`, `rust-core`, `linux-portability`, `packaging-ci`, `python-lint`, `trust-root-guard`, and `threat-model-sync`) and `Desktop CI Gate` (covering `changes`, `desktop-build`, `desktop-checks`, and `desktop-frontend-and-config`)—on a branch that is up to date with the base branch head under the repository ruleset (`.github/rulesets/master-ci-gate.json`), with CODEOWNERS review and stale-review dismissal enforced for `.github/CODEOWNERS` paths.
 - Public text makes no absolute security claims that a test cannot falsify; state what was tested and against which cases (see the claims lint).
 - New code has tests for failure paths: malformed input, timeout, oversize, path escape, injection text, low RAM.

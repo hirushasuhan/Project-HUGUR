@@ -196,7 +196,7 @@ jobs:
         run: ./tools/eslint/node_modules/.bin/eslint desktop/ui
 
       - name: Run UI ESLint Gate Unit Tests
-        run: python -m unittest tools/test_ui_eslint_gate.py -v
+        run: python tools/ci_gate_runner.py tools-suite --profile ui-eslint
 
       - name: Validate Tauri Config, Capabilities Schema, and IPC Parity
         run: |
@@ -216,7 +216,7 @@ jobs:
       - name: Install Locked axe-core for Target-Size Browser Tests
         run: npm ci --prefix tools/axe
 
-      - name: Run Desktop UI Playwright Browser Test Suite (Zero Skips)
+      - name: Run Desktop UI Playwright Browser Test Suite (desktop/tests/browser & research/tests, Zero Skips)
         env:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"
         run: |

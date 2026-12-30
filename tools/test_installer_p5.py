@@ -53,6 +53,35 @@ if str(RESEARCH_DIR) not in sys.path:
 import ed25519_ref  # noqa: E402
 
 
+def _require_packaging_tests() -> bool:
+    return os.environ.get("HUGUR_REQUIRE_PACKAGING_TESTS", "").strip() == "1"
+
+
+def _has_windows_inno_setup() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        find_iscc_compiler()
+    except CompilerNotFoundError:
+        return False
+    return True
+
+
+def _has_release_binary() -> bool:
+    binary_name = "pai-core.exe" if sys.platform == "win32" else "pai-core"
+    return (REPO_ROOT / "core" / "target" / "release" / binary_name).is_file()
+
+
+_WIN_INNO_SKIP_REASON = (
+    "Windows-only Inno Setup/PowerShell installer test "
+    "(set HUGUR_REQUIRE_PACKAGING_TESTS=1 to fail closed)"
+)
+_RELEASE_BIN_SKIP_REASON = (
+    "Release binary core/target/release/pai-core not built "
+    "(set HUGUR_REQUIRE_PACKAGING_TESTS=1 to fail closed)"
+)
+
+
 class TestInstallerP5(unittest.TestCase):
     """Milestone P5 Test Suite covering Inno Setup script, builder, installer, and uninstaller."""
 
@@ -230,6 +259,10 @@ class TestInstallerP5(unittest.TestCase):
         expected_hash = sha256_file(self.agreement_file)
         self.assertEqual(len(expected_hash), 64)
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_02_update_path_script_appendix_d_compliance(self) -> None:
         """
         Validates Specification §7 & Appendix D:
@@ -356,6 +389,10 @@ class TestInstallerP5(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0, "Unsafe RegSubKey must fail closed")
         self.assertIn("Rejected non-test PAI_REG_SUBKEY", res.stderr)
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_03_inno_setup_compiler_discovery_and_build(self) -> None:
         """
         Validates Inno Setup compiler discovery and build_inno_installer():
@@ -399,6 +436,10 @@ class TestInstallerP5(unittest.TestCase):
         self.assertIn(res["sha256"], sha_content)
         self.assertIn(installer_path.name, sha_content)
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_04_silent_installation_spaces_and_sinhala(self) -> None:
         """
         Validates Specification §2, §3, §4, §7 & §9.4:
@@ -511,6 +552,10 @@ class TestInstallerP5(unittest.TestCase):
         )
         self.assertEqual(ver_proc.stdout.strip(), f"pai {DEFAULT_TAG}")
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_05_uninstallation_cleanliness_and_path_removal(self) -> None:
         """
         Validates Specification §4, §7 & §9.5:
@@ -574,6 +619,10 @@ class TestInstallerP5(unittest.TestCase):
         self.assertFalse((install_target / "bin" / "pai.exe").exists())
         self.assertFalse((install_target / "bin" / "pai-core.exe").exists())
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_06_upgrade_and_repair_idempotence(self) -> None:
         """
         Validates Specification §4 & §9.5:
@@ -646,6 +695,10 @@ class TestInstallerP5(unittest.TestCase):
             )
         self.assertIn("tree id mismatch", str(cm.exception).lower())
 
+    @unittest.skipUnless(
+        _has_release_binary() or _require_packaging_tests(),
+        _RELEASE_BIN_SKIP_REASON,
+    )
     def test_08_hostile_tampered_binary_hash_rejected(self) -> None:
         """
         Hostile negative control:
@@ -739,6 +792,10 @@ class TestInstallerP5(unittest.TestCase):
             )
         self.assertIn("missing 'tools/update_path.ps1'", str(cm.exception).lower())
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_12_silent_postinstall_failure_exits_nonzero(self) -> None:
         """
         Validates Findings DC and DI:
@@ -801,6 +858,10 @@ class TestInstallerP5(unittest.TestCase):
             "Inno uninstall registry key must be deleted after rollback",
         )
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_13_portable_install_and_uninstall_calls_update_path(self) -> None:
         """
         Validates Finding DD:
@@ -824,6 +885,10 @@ class TestInstallerP5(unittest.TestCase):
         self.assertIn("update_path.ps1", install_text)
         self.assertIn("update_path.ps1", uninstall_text)
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_14_rollback_preserves_unrelated_files_and_cleans_registry(self) -> None:
         """
         Validates Finding DK:
@@ -918,6 +983,10 @@ class TestInstallerP5(unittest.TestCase):
             "Inno uninstall registry key must be removed after rollback",
         )
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_15_uninstall_preserves_unrelated_files(self) -> None:
         """
         Validates Finding DK:
@@ -1006,6 +1075,10 @@ class TestInstallerP5(unittest.TestCase):
             "Inno uninstall registry key must be removed after uninstall",
         )
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_16_non_empty_non_pai_directory_rejected(self) -> None:
         """
         Validates Finding DK:
@@ -1064,6 +1137,10 @@ class TestInstallerP5(unittest.TestCase):
             "No agreement file should be installed",
         )
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_17_foreign_manifest_without_marker_rejected(self) -> None:
         """
         Validates Finding DL:
@@ -1128,6 +1205,10 @@ class TestInstallerP5(unittest.TestCase):
         )
         self.assertFalse((foreign_dir / "agreement_acceptance.json").exists())
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_18_hostile_manifest_files_traversal_survives(self) -> None:
         """
         Validates Finding DM:
@@ -1227,6 +1308,10 @@ class TestInstallerP5(unittest.TestCase):
             "Safe relative file must be deleted by rollback",
         )
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_19_failed_upgrade_removes_prior_version_per_spec(self) -> None:
         """
         Validates Finding DN:
@@ -1300,6 +1385,10 @@ class TestInstallerP5(unittest.TestCase):
             install_target.exists(), "Target directory left empty must be removed"
         )
 
+    @unittest.skipUnless(
+        _has_windows_inno_setup() or _require_packaging_tests(),
+        _WIN_INNO_SKIP_REASON,
+    )
     def test_20_installer_and_launcher_icon_resource(self) -> None:
         """
         Validates Installer and Launcher Branding Assets:

@@ -321,7 +321,11 @@ def collect_desktop_ast_research_dependencies(
     if not desktop_dir.is_dir():
         raise DependencyDiscoveryError(f"Missing desktop directory: {desktop_dir}")
 
-    desktop_py_files = sorted(desktop_dir.rglob("*.py"))
+    desktop_py_files = [
+        p
+        for p in sorted(desktop_dir.rglob("*.py"))
+        if "tests" not in p.relative_to(desktop_dir).parts
+    ]
     if not desktop_py_files:
         raise DependencyDiscoveryError(f"No Python files found under {desktop_dir}")
 
@@ -522,13 +526,13 @@ def match_path(path: str, rules: DesktopDependencyRules) -> str | None:
     if not norm:
         return None
 
-    for prefix, reason in rules.prefixes.items():
-        if norm.startswith(prefix):
-            return reason
-
     exact_reason = rules.exact_paths.get(norm)
     if exact_reason is not None:
         return exact_reason
+
+    for prefix, reason in rules.prefixes.items():
+        if norm.startswith(prefix):
+            return reason
 
     for pattern, reason in rules.globs.items():
         if fnmatch.fnmatch(norm, pattern):
@@ -538,9 +542,12 @@ def match_path(path: str, rules: DesktopDependencyRules) -> str | None:
 
 
 def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
-    """Return True if `path` is a deleted `test_*.py` or `test_*.mjs` under
-    `tests/` or `research/tests/`, or a deleted `test_*_js.js` under `tools/`."""
-    if not path.startswith(("tests/", "research/tests/", "tools/")):
+    """Return True if `path` is a deleted `test_*.py` under `desktop/tests/browser/`,
+    `tests/`, or `research/tests/`, a deleted `test_*.mjs` under `tests/` or
+    `research/tests/`, or a deleted `test_*_js.js` under `tools/`."""
+    if not path.startswith(
+        ("desktop/tests/browser/", "tests/", "research/tests/", "tools/")
+    ):
         return False
     rel_path = Path(path)
     if (
@@ -551,7 +558,7 @@ def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
         return False
     filename = rel_path.name
     is_py_test = (
-        path.startswith(("tests/", "research/tests/"))
+        path.startswith(("desktop/tests/browser/", "tests/", "research/tests/"))
         and filename.startswith("test_")
         and filename.endswith(".py")
     )

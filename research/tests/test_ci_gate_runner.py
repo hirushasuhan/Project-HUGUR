@@ -562,8 +562,8 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             "research/tests/test_desktop_command_palette.py",
             "research/tests/test_desktop_dag_reconciliation.py",
             "research/tests/test_modular_css_browser_regression.py",
-            "tests/test_desktop_context_menu_a11y.py",
-            "tests/test_desktop_modal_a11y.py",
+            "desktop/tests/browser/test_desktop_context_menu_a11y.py",
+            "desktop/tests/browser/test_desktop_modal_a11y.py",
         }
         self.assertTrue(
             expected.issubset(rel_paths),
@@ -583,15 +583,17 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "research" / "tests").mkdir(parents=True)
-            (root / "tests").mkdir(parents=True)
-            pw_file = root / "research" / "tests" / "test_dummy_browser.py"
+            (root / "desktop" / "tests" / "browser").mkdir(parents=True)
+            pw_file = root / "research" / "tests" / "test_desktop_accessibility.py"
             pw_file.write_text(
-                "from playwright.sync_api import sync_playwright\n",
+                "import unittest\n",
                 encoding="utf-8",
             )
-            helper_file = root / "tests" / "test_dummy_helper_browser.py"
-            helper_file.write_text(
-                "from tools.playwright_test_helper import start_playwright_chromium\n",
+            desktop_browser_file = (
+                root / "desktop" / "tests" / "browser" / "test_dummy_helper_browser.py"
+            )
+            desktop_browser_file.write_text(
+                "import unittest\n",
                 encoding="utf-8",
             )
             plain_file = root / "research" / "tests" / "test_plain_unit.py"
@@ -600,7 +602,7 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
                 encoding="utf-8",
             )
             discovered = ci_gate_runner.discover_browser_test_files(repo_root=root)
-            self.assertEqual(discovered, [pw_file, helper_file])
+            self.assertEqual(discovered, [pw_file, desktop_browser_file])
 
     def test_browser_suite_sets_require_env_and_enforces_zero_skips_and_floor(self):
         browser_floor = ci_gate_runner.DEFAULT_MIN_TESTS["browser-suite"]["linux"]
@@ -810,11 +812,11 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
                 count = loader.loadTestsFromModule(mod).countTestCases()
                 if ci_gate_runner.TESTS_DIR in test_file.parents:
                     research_browser_count += count
-                elif ci_gate_runner.ROOT_TESTS_DIR in test_file.parents:
+                elif ci_gate_runner.DESKTOP_BROWSER_TESTS_DIR in test_file.parents:
                     root_browser_count += count
                 else:
                     self.fail(
-                        f"Unexpected browser test location outside research/tests/ and tests/: {test_file}"
+                        f"Unexpected browser test location outside research/tests/ and desktop/tests/browser/: {test_file}"
                     )
             browser_total = research_browser_count + root_browser_count
             root_unit_files = ci_gate_runner.discover_root_unit_test_files()
@@ -964,7 +966,9 @@ class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
         )
         # e2e_security and Playwright suites must be excluded from root unit discovery.
         self.assertNotIn("tests/e2e_security/test_harness_smoke.py", root_py_rel)
-        self.assertNotIn("tests/test_desktop_modal_a11y.py", root_py_rel)
+        self.assertNotIn(
+            "desktop/tests/browser/test_desktop_modal_a11y.py", root_py_rel
+        )
 
         root_js = ci_gate_runner.discover_root_js_test_files()
         root_js_rel = {

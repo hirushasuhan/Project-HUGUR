@@ -473,9 +473,71 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertFalse(any("valid-job" in v for v in violations))
 
     def test_windows_ci_runs_ci_gate_and_drift_unit_tests(self) -> None:
-        self.assertIn("tools/test_ci_gate_workflow.py", self.workflow_text)
-        self.assertIn("tools/test_check_ruleset_drift.py", self.workflow_text)
-        self.assertIn("tools/test_ci_gate_runner_timeout.py", self.workflow_text)
+        import ci_gate_runner
+
+        self.assertIn(
+            "tools/ci_gate_runner.py tools-suite --profile trust-root-guard",
+            self.workflow_text,
+        )
+        trust_root_tests = ci_gate_runner.TOOLS_SUITE_PROFILES["trust-root-guard"]
+        self.assertIn("test_ci_gate_workflow.py", trust_root_tests)
+        self.assertIn("test_check_ruleset_drift.py", trust_root_tests)
+        self.assertIn("test_ci_gate_runner_timeout.py", trust_root_tests)
+
+    def test_windows_ci_tools_suite_covers_all_tools_tests_and_fails_closed(
+        self,
+    ) -> None:
+        import ci_gate_runner
+
+        discovered = ci_gate_runner.discover_tools_test_files(REPO_ROOT)
+        self.assertGreaterEqual(len(discovered), 24)
+        unassigned, missing = ci_gate_runner.validate_tools_suite_mapping(REPO_ROOT)
+        self.assertEqual(unassigned, [], f"Unassigned tools tests: {unassigned}")
+        self.assertEqual(missing, [], f"Missing mapped tools tests: {missing}")
+
+        # Verify all 6 previously omitted suites are mapped and every profile is invoked in windows-ci.yml.
+        all_mapped = {
+            name
+            for files in ci_gate_runner.TOOLS_SUITE_PROFILES.values()
+            for name in files
+        }
+        for previously_omitted in (
+            "test_check_subprocess_win32.py",
+            "test_ci_gate_runner_timeout.py",
+            "test_release_gates.py",
+            "test_release_packaging.py",
+            "test_ruff_typing_gate.py",
+            "test_stitch_sync.py",
+        ):
+            self.assertIn(previously_omitted, all_mapped)
+
+        combined_workflows = self.workflow_text + (
+            REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
+        ).read_text(encoding="utf-8")
+        for profile in ci_gate_runner.TOOLS_SUITE_PROFILES:
+            with self.subTest(profile=profile):
+                self.assertIn(
+                    f"tools/ci_gate_runner.py tools-suite --profile {profile}",
+                    combined_workflows,
+                )
+
+        # Negative control: an unassigned tools/test_*.py file must fail closed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tools_dir = root / "tools"
+            tools_dir.mkdir(parents=True)
+            for name in all_mapped:
+                (tools_dir / name).write_text("import unittest\n", encoding="utf-8")
+            (tools_dir / "test_unassigned_probe.py").write_text(
+                "import unittest\n", encoding="utf-8"
+            )
+            rc = ci_gate_runner.run_tools_suite(
+                platform_name="linux",
+                profile="core-tools",
+                verbosity=0,
+                repo_root=root,
+            )
+            self.assertEqual(rc, 1)
 
     def test_pull_request_trigger_includes_label_events(self) -> None:
         m = re.search(
@@ -2066,8 +2128,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "tools/detect_desktop_ci_changes.py",
             # Desktop CI browser/UI test harnesses
             "research/tests/test_desktop_dag_reconciliation.py",
-            "tests/test_desktop_modal_a11y.py",
-            "tests/test_desktop_context_menu_a11y.py",
+            "desktop/tests/browser/test_desktop_modal_a11y.py",
+            "desktop/tests/browser/test_desktop_context_menu_a11y.py",
             "tools/test_header_model_memory_popover_js.js",
             "tools/test_chat_find_bar_js.js",
         )
@@ -2392,16 +2454,21 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             root = Path(tmp)
             self._create_synthetic_repo(root)
             (root / "tests").mkdir(parents=True, exist_ok=True)
+            (root / "desktop" / "tests" / "browser").mkdir(parents=True, exist_ok=True)
             (root / "research" / "tests").mkdir(parents=True, exist_ok=True)
 
-            (root / "tests" / "test_synthetic_browser_suite.py").write_text(
-                "from playwright.sync_api import sync_playwright\n",
+            (
+                root
+                / "desktop"
+                / "tests"
+                / "browser"
+                / "test_synthetic_browser_suite.py"
+            ).write_text(
+                "import unittest\n",
                 encoding="utf-8",
             )
-            (
-                root / "research" / "tests" / "test_synthetic_research_browser.py"
-            ).write_text(
-                "import playwright_test_helper\n",
+            (root / "research" / "tests" / "test_desktop_accessibility.py").write_text(
+                "import unittest\n",
                 encoding="utf-8",
             )
             (root / "tests" / "test_synthetic_unit_only.py").write_text(
@@ -2429,8 +2496,8 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             )
 
             for browser_path in (
-                "tests/test_synthetic_browser_suite.py",
-                "research/tests/test_synthetic_research_browser.py",
+                "desktop/tests/browser/test_synthetic_browser_suite.py",
+                "research/tests/test_desktop_accessibility.py",
             ):
                 with self.subTest(browser_path=browser_path):
                     res = self.helper.evaluate_changed_files(
@@ -2661,9 +2728,9 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             for path in ci_gate_runner.discover_browser_test_files(REPO_ROOT)
         }
         for required_a11y_test in (
-            "tests/test_desktop_target_size_a11y.py",
-            "tests/test_desktop_runtime_diagnostics_a11y.py",
-            "tests/test_office_catalog_picker_a11y.py",
+            "desktop/tests/browser/test_desktop_target_size_a11y.py",
+            "desktop/tests/browser/test_desktop_runtime_diagnostics_a11y.py",
+            "desktop/tests/browser/test_office_catalog_picker_a11y.py",
         ):
             self.assertIn(
                 required_a11y_test,

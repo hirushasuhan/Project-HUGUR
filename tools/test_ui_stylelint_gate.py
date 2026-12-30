@@ -21,6 +21,16 @@ def _resolve_stylelint_bin() -> Path:
     return STYLELINT_DIR / "node_modules" / ".bin" / bin_name
 
 
+def _require_stylelint_tests() -> bool:
+    return os.environ.get("HUGUR_REQUIRE_STYLELINT_TESTS", "").strip() == "1"
+
+
+_STYLELINT_SKIP_REASON = (
+    "Locked Stylelint binary not installed; run `npm ci --prefix tools/stylelint` "
+    "(set HUGUR_REQUIRE_STYLELINT_TESTS=1 to fail closed)"
+)
+
+
 class TestUIStylelintGate(unittest.TestCase):
     """Verify Stylelint pinning, lockfile integrity, and rule negative controls."""
 
@@ -106,6 +116,10 @@ class TestUIStylelintGate(unittest.TestCase):
             check=False,
         )
 
+    @unittest.skipUnless(
+        _resolve_stylelint_bin().is_file() or _require_stylelint_tests(),
+        _STYLELINT_SKIP_REASON,
+    )
     def test_negative_controls_fail_on_disallowed_raw_colors_px_and_important(
         self,
     ) -> None:
@@ -160,6 +174,10 @@ class TestUIStylelintGate(unittest.TestCase):
                     f"Expected one of {expected_rules} for {name}, got {reported_rules}",
                 )
 
+    @unittest.skipUnless(
+        _resolve_stylelint_bin().is_file() or _require_stylelint_tests(),
+        _STYLELINT_SKIP_REASON,
+    )
     def test_positive_control_allows_semantic_tokens_and_tokens_css_definitions(
         self,
     ) -> None:

@@ -222,6 +222,34 @@ def build_inno_installer(
             f"Inno Setup only supports 'win-x64', requested: {platform}"
         )
 
+    def _validate_payload_manifest(payload_root: Path) -> None:
+        manifest_file = payload_root / "manifest.json"
+        if not manifest_file.is_file():
+            raise InstallerBuildError(f"Payload manifest missing at: {manifest_file}")
+        try:
+            with open(manifest_file, encoding="utf-8") as f:
+                manifest_data = json.load(f)
+        except Exception as e:
+            raise InstallerBuildError(
+                f"Failed to read payload manifest at {manifest_file}: {e}"
+            )
+
+        manifest_files = manifest_data.get("files", {})
+        if "tools/update_path.ps1" not in manifest_files:
+            raise InstallerBuildError(
+                "Payload manifest is missing 'tools/update_path.ps1'. "
+                "Build defect: PATH helper script must be in payload."
+            )
+        disk_script = payload_root / "tools" / "update_path.ps1"
+        if not disk_script.is_file():
+            raise InstallerBuildError(f"Payload is missing disk file: {disk_script}")
+
+    # Validate pre-staged payload manifest before checking for the Windows-only ISCC compiler
+    # so manifest negative controls fail closed consistently on both Linux and Windows.
+    if payload_dir:
+        resolved_payload_preview = Path(payload_dir).resolve()
+        _validate_payload_manifest(resolved_payload_preview)
+
     # 1. Locate ISCC compiler
     iscc_exe = find_iscc_compiler(iscc_path)
     logger.info("Found ISCC compiler: %s", iscc_exe)
@@ -315,26 +343,7 @@ def build_inno_installer(
             (resolved_payload / "manifest.sig").write_bytes(sig_bytes)
 
     # Verify tools/update_path.ps1 is recorded in payload manifest (Finding DD)
-    manifest_file = resolved_payload / "manifest.json"
-    if not manifest_file.is_file():
-        raise InstallerBuildError(f"Payload manifest missing at: {manifest_file}")
-    try:
-        with open(manifest_file, encoding="utf-8") as f:
-            manifest_data = json.load(f)
-    except Exception as e:
-        raise InstallerBuildError(
-            f"Failed to read payload manifest at {manifest_file}: {e}"
-        )
-
-    manifest_files = manifest_data.get("files", {})
-    if "tools/update_path.ps1" not in manifest_files:
-        raise InstallerBuildError(
-            "Payload manifest is missing 'tools/update_path.ps1'. "
-            "Build defect: PATH helper script must be in payload."
-        )
-    disk_script = resolved_payload / "tools" / "update_path.ps1"
-    if not disk_script.is_file():
-        raise InstallerBuildError(f"Payload is missing disk file: {disk_script}")
+    _validate_payload_manifest(resolved_payload)
 
     iss_file = repo_root / "packaging" / "pai.iss"
     if not iss_file.is_file():

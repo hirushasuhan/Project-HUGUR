@@ -41,6 +41,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["js-suite"], 300)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["browser-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["root-unit-suite"], 600)
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-suite"], 600)
 
     def test_sandbox_suite_uses_default_timeout_and_cancels(self) -> None:
         fake_res = _make_result(
@@ -234,6 +235,12 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             self.assertEqual(
                 ci_gate_runner.run_root_unit_suite(
                     platform_name="linux", timeout_seconds=-4
+                ),
+                1,
+            )
+            self.assertEqual(
+                ci_gate_runner.run_tools_suite(
+                    platform_name="linux", profile="core-tools", timeout_seconds=-2
                 ),
                 1,
             )

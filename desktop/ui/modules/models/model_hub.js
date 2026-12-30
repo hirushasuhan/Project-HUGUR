@@ -2239,6 +2239,7 @@ export function setupModalAccessibilityController() {
     hasOpenModal,
     getTopModal,
     closeModal,
+    closeModalSync,
     restoreFocus,
   };
   return _modalA11yController;
