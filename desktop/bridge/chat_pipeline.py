@@ -2281,22 +2281,29 @@ GITHUB_REPO_NAME = "Project-HUGUR"
 
 # Release slots ship the updater helper flat. Prefer that exact slot module over
 # an older desktop package in the legacy install root.
-if (CURR_DIR / "research").is_dir():
-    import apply_pending_update as _apu
-else:
-    from desktop import apply_pending_update as _apu
+from .lazy import _LazyModuleProxy, _LazySymbolProxy  # noqa: E402
 
-_MAX_UPDATE_ZIP_BYTES = _apu._MAX_UNCOMPRESSED_ZIP_BYTES
-_STRICT_SEMVER_RE = _apu._STRICT_SEMVER_RE
-_extract_update_zip_bounded = _apu._extract_zip_bounded
-_apu_find_trust_root = _apu._find_trust_root
-_apu_is_valid_semver = _apu._is_valid_semver
-_parse_semver_tuple = _apu._parse_semver
-_apu_read_legacy_version = _apu._read_legacy_version
-_semver_sort_key = _apu._semver_sort_key
-_apu_validate_zip_safety = _apu._validate_zip_safety
-_apu_get_pai_install_dir = _apu.get_pai_install_dir
-_apu_resolve_active_release_dir = _apu.resolve_active_release_dir
+
+def _import_apply_pending_update(_module_name: str = "apply_pending_update") -> Any:
+    import importlib
+
+    if (CURR_DIR / "research").is_dir():
+        return importlib.import_module("apply_pending_update")
+    return importlib.import_module("desktop.apply_pending_update")
+
+
+_apu = _LazyModuleProxy("apply_pending_update", loader=_import_apply_pending_update)
+_MAX_UPDATE_ZIP_BYTES = _LazySymbolProxy(_apu, "_MAX_UNCOMPRESSED_ZIP_BYTES")
+_STRICT_SEMVER_RE = _LazySymbolProxy(_apu, "_STRICT_SEMVER_RE")
+_extract_update_zip_bounded = _LazySymbolProxy(_apu, "_extract_zip_bounded")
+_apu_find_trust_root = _LazySymbolProxy(_apu, "_find_trust_root")
+_apu_is_valid_semver = _LazySymbolProxy(_apu, "_is_valid_semver")
+_parse_semver_tuple = _LazySymbolProxy(_apu, "_parse_semver")
+_apu_read_legacy_version = _LazySymbolProxy(_apu, "_read_legacy_version")
+_semver_sort_key = _LazySymbolProxy(_apu, "_semver_sort_key")
+_apu_validate_zip_safety = _LazySymbolProxy(_apu, "_validate_zip_safety")
+_apu_get_pai_install_dir = _LazySymbolProxy(_apu, "get_pai_install_dir")
+_apu_resolve_active_release_dir = _LazySymbolProxy(_apu, "resolve_active_release_dir")
 
 
 def _strip_v_prefix(tag: str) -> str:

@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import sys
 import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import sqlite3
 
 sys.dont_write_bytecode = True
 
@@ -62,6 +64,8 @@ class AssistantPresetStore:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
+        import sqlite3
+
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")

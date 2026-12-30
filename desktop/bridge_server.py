@@ -9,8 +9,10 @@ This module is a thin backward-compatible facade over the modularized
   - All public and test-imported symbols (``HOST``, ``PORT``, ``PAI_BRIDGE_TOKEN``,
     ``PAIBridgeHandler``, ``ChatJobManager``, ``PAIUpdateManager``,
     ``AssistantPresetStore``, ``PromptTemplateStore``, ``OpenAILocalHandler``,
-    ``OpenAILocalServer``, ``run_bridge_server``, etc.).
-  - Transparent attribute patch propagation so existing unit tests that monkeypatch
+    ``OpenAILocalServer``, ``run_bridge_server``, etc.), resolving non-boot
+    symbols lazily via PEP 562 ``__getattr__``.
+  - Transparent attribute patch propagation (including deferred replay onto
+    unloaded lazy modules) so existing unit tests that monkeypatch
     ``desktop.bridge_server.<symbol>`` continue to work seamlessly.
 """
 
@@ -33,9 +35,8 @@ except ImportError:
 
 from http.server import ThreadingHTTPServer  # noqa: E402, F401
 
-# Re-export all bridge package symbols into this compatibility facade.
-for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
-    if _name not in (
+_SKIP_FACADE_NAMES = frozenset(
+    {
         "__name__",
         "__doc__",
         "__package__",
@@ -44,24 +45,21 @@ for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
         "__file__",
         "__cached__",
         "__builtins__",
-    ):
+    }
+)
+
+# Re-export boot-loaded bridge package symbols into this compatibility facade.
+for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
+    if _name not in _SKIP_FACADE_NAMES:
         globals()[_name] = _value
 
-# Explicit re-exports for static analyzers and launcher callers.
+# Explicit boot-critical re-exports for static analyzers and launcher callers.
 HOST = _bridge_pkg.HOST
 PORT = _bridge_pkg.PORT
 PAI_BRIDGE_TOKEN = _bridge_pkg.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = _bridge_pkg.PAIBridgeHandler
 BRIDGE_ROUTER = _bridge_pkg.BRIDGE_ROUTER
 RouteRegistry = _bridge_pkg.RouteRegistry
-ChatJobManager = _bridge_pkg.ChatJobManager
-PAIUpdateManager = _bridge_pkg.PAIUpdateManager
-AssistantPresetStore = _bridge_pkg.AssistantPresetStore
-PromptTemplateStore = _bridge_pkg.PromptTemplateStore
-OpenAILocalHandler = _bridge_pkg.OpenAILocalHandler
-OpenAILocalServer = _bridge_pkg.OpenAILocalServer
-RuntimeTelemetryBroadcaster = _bridge_pkg.RuntimeTelemetryBroadcaster
-BridgeEventBus = _bridge_pkg.BridgeEventBus
 run_bridge_server = _bridge_pkg.run_bridge_server
 
 
@@ -71,15 +69,29 @@ _LIVE_COUNTER_MODULES = {
 }
 
 
+def __getattr__(name: str) -> Any:
+    val = getattr(_bridge_pkg, name)
+    if name not in _LIVE_COUNTER_MODULES:
+        globals()[name] = val
+    return val
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals().keys()) | set(dir(_bridge_pkg)))
+
+
 class _BridgeFacadeModule(types.ModuleType):
     """Module subclass that forwards attribute patches into ``desktop.bridge``."""
 
     def __getattribute__(self, name: str) -> Any:
         mod_name = _LIVE_COUNTER_MODULES.get(name)
         if mod_name is not None:
-            target = getattr(_bridge_pkg, mod_name, None)
+            target = _bridge_pkg.get_loaded_module(mod_name)
             if target is not None and name in target.__dict__:
                 return target.__dict__[name]
+            if name in _bridge_pkg._PENDING_PATCHES:
+                return _bridge_pkg._PENDING_PATCHES[name]
+            return 0
         return super().__getattribute__(name)
 
     def __setattr__(self, name: str, value: Any) -> None:
