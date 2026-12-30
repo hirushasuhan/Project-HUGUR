@@ -73,7 +73,10 @@ DESKTOP_SCRIPTS_MIN_TESTS = 25
 # tools-suite fails closed if any tools/test_*.py file on disk is unassigned
 # or if any mapped file is missing.
 TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
-    "ui-stylelint": ("test_ui_stylelint_gate.py",),
+    "ui-stylelint": (
+        "test_check_dead_css.py",
+        "test_ui_stylelint_gate.py",
+    ),
     "ui-eslint": ("test_ui_eslint_gate.py",),
     "python-lint": (
         "test_check_import_boundaries.py",
