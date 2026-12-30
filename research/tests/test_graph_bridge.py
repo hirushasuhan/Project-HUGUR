@@ -2630,7 +2630,6 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 self.assertIsNone(pending)
                 self.assertEqual(partition, gb.communities)
 
-
     def test_cold_direct_scan_and_warm_ngram_query_context_parity(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             ws = Path(td)

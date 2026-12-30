@@ -457,7 +457,6 @@ class TestValidateTauriIpc(unittest.TestCase):
                 any("unknown payload key(s) progressPct" in e for e in errors), errors
             )
 
-<<<<<<< HEAD
     @staticmethod
     def _extract_validate_tauri_ipc_hook_block() -> str:
         pre_commit_path = REPO_ROOT / ".pre-commit-config.yaml"
