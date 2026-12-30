@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `update` domain namespace."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..router import RouteContext, RouteRegistry
+from ..updater import _is_simulated_update_allowed, _update_manager
 
 
 def _get_route_78(self: Any, ctx: RouteContext) -> None:
