@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -271,6 +273,86 @@ class TestImportBoundariesVerifier(unittest.TestCase):
             )
             self.assertTrue(passed_ok, violations_ok)
             self.assertEqual(violations_ok, [])
+
+    def _run_clean_subprocess(
+        self, args: list[str], extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, *args],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_clean_syspath_imports_and_direct_script_entrypoints(self) -> None:
+        with self.subTest("bridge_server_and_research_updater"):
+            proc = self._run_clean_subprocess(
+                [
+                    "-c",
+                    "import desktop.bridge_server; from research.updater import Updater",
+                ]
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Failed to import desktop.bridge_server + research.updater:\n{proc.stderr}",
+            )
+
+        with self.subTest("service_manager_ollama_consent_roundtrip"):
+            with tempfile.TemporaryDirectory(prefix="hugur-consent-test-") as td:
+                code = (
+                    "from research import service_manager; "
+                    f"assert service_manager.get_ollama_consent_mode({td!r}) == 'ask'; "
+                    f"service_manager.set_ollama_consent_mode('always', {td!r}); "
+                    f"assert service_manager.get_ollama_consent_mode({td!r}) == 'always'"
+                )
+                proc = self._run_clean_subprocess(["-c", code])
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Failed service_manager consent roundtrip:\n{proc.stderr}",
+                )
+
+        with self.subTest("research_pai_main_and_module_help"):
+            proc = self._run_clean_subprocess(
+                ["-c", "from research import pai; assert pai.main([]) == 0"]
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Failed research.pai.main([]):\n{proc.stderr}",
+            )
+            proc_mod = self._run_clean_subprocess(["-m", "research.pai", "--help"])
+            self.assertEqual(
+                proc_mod.returncode,
+                0,
+                f"Failed python -m research.pai --help:\n{proc_mod.stderr}",
+            )
+
+        with self.subTest("research_shell_and_verify_loop_with_rust_flag"):
+            proc = self._run_clean_subprocess(
+                ["-c", "from research import shell, verify_loop"],
+                extra_env={"PAI_USE_RUST_CORE": "1"},
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Failed importing research.shell and research.verify_loop:\n{proc.stderr}",
+            )
+
+        with self.subTest("direct_script_entrypoints"):
+            for script in ("research/pai.py", "research/hugur.py"):
+                proc = self._run_clean_subprocess([script, "--help"])
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Failed direct script {script} --help:\n{proc.stderr}",
+                )
 
 
 if __name__ == "__main__":

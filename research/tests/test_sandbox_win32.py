@@ -948,6 +948,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
             "deleted_attr_list": 0,
             "freed_sd": 0,
             "terminated_proc": 0,
+            "cmd_lines": [],
         }
 
         class TrackingAdv:
@@ -991,6 +992,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
                 return 1
 
             def CreateProcessW(self, *args):
+                events["cmd_lines"].append(args[1] if len(args) > 1 else None)
                 if fail_at == "CreateProcessW":
                     return 0
                 return 1
@@ -1197,6 +1199,246 @@ class TestWin32SandboxHardening(unittest.TestCase):
             self.assertEqual(res.status, "ok")
             self.assertNotIn("WIN32_HOST_SECRET", res.stdout)
             self.assertNotIn("WIN32_HOST_SECRET", res.stderr)
+
+    @staticmethod
+    def _parse_win32_cmdline(cmdline: str) -> list[str]:
+        """Minimal Microsoft CommandLineToArgvW parser for round-trip verification."""
+        args: list[str] = []
+        i = 0
+        n = len(cmdline)
+        while i < n:
+            while i < n and cmdline[i] in (" ", "\t"):
+                i += 1
+            if i >= n:
+                break
+            buf: list[str] = []
+            in_quotes = False
+            while i < n:
+                c = cmdline[i]
+                if c == "\\":
+                    bs_count = 0
+                    while i < n and cmdline[i] == "\\":
+                        bs_count += 1
+                        i += 1
+                    if i < n and cmdline[i] == '"':
+                        buf.append("\\" * (bs_count // 2))
+                        if bs_count % 2 == 1:
+                            buf.append('"')
+                        else:
+                            in_quotes = not in_quotes
+                        i += 1
+                    else:
+                        buf.append("\\" * bs_count)
+                elif c == '"':
+                    if in_quotes and i + 1 < n and cmdline[i + 1] == '"':
+                        buf.append('"')
+                        i += 2
+                    else:
+                        in_quotes = not in_quotes
+                        i += 1
+                elif c in (" ", "\t") and not in_quotes:
+                    break
+                else:
+                    buf.append(c)
+                    i += 1
+            args.append("".join(buf))
+        return args
+
+    def test_execute_stages_outside_sibling_prefix_traversal_symlink_and_cross_drive_paths(
+        self,
+    ):
+        """Sibling-prefix, '..' traversal, escaping symlinks, and cross-drive paths must copy into run_target.py."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_stage_") as root_dir:
+            scratch_dir = os.path.join(root_dir, "pai_scratch")
+            sibling_dir = os.path.join(root_dir, "pai_scratch_outside")
+            nested_dir = os.path.join(scratch_dir, "nested")
+            os.makedirs(nested_dir, exist_ok=True)
+            os.makedirs(sibling_dir, exist_ok=True)
+
+            outside_script = os.path.join(sibling_dir, "evil.py")
+            with open(outside_script, "w", encoding="utf-8") as f:
+                f.write("print('outside')\n")
+
+            traversal_path = os.path.join(
+                scratch_dir, "..", "pai_scratch_outside", "evil.py"
+            )
+            in_scratch_script = os.path.join(scratch_dir, "inside.py")
+            with open(in_scratch_script, "w", encoding="utf-8") as f:
+                f.write("print('inside')\n")
+            nested_script = os.path.join(nested_dir, "nested.py")
+            with open(nested_script, "w", encoding="utf-8") as f:
+                f.write("print('nested')\n")
+
+            run_target = os.path.join(scratch_dir, "run_target.py")
+
+            # 1. Sibling-prefix path and '..' traversal path must stage to run_target.py
+            for label, candidate in (
+                ("sibling_prefix", outside_script),
+                ("dotdot_traversal", traversal_path),
+            ):
+                with self.subTest(case=label):
+                    if os.path.exists(run_target):
+                        os.remove(run_target)
+                    k32, adv, events = self._make_tracking_harness()
+                    sb = self._build_sandbox(scratch_dir, k32, adv)
+                    with mock.patch(
+                        "sandbox_win32.ensure_sandbox_runtime",
+                        return_value="python.exe",
+                    ):
+                        res = sb.execute(candidate)
+                    self.assertEqual(res.status, "ok")
+                    self.assertTrue(os.path.exists(run_target))
+                    parsed = self._parse_win32_cmdline(events["cmd_lines"][0])
+                    self.assertEqual(parsed[5], run_target)
+
+            # 2. Symlink inside scratch_dir pointing outside must stage to run_target.py
+            with self.subTest(case="escaping_symlink"):
+                if os.path.exists(run_target):
+                    os.remove(run_target)
+                symlink_script = os.path.join(scratch_dir, "escape_link.py")
+                real_realpath = os.path.realpath
+                mocked_realpath = False
+                try:
+                    os.symlink(outside_script, symlink_script)
+                except OSError:
+                    # Fallback for unprivileged Windows environments where os.symlink is denied
+                    mocked_realpath = True
+                    with open(symlink_script, "w", encoding="utf-8") as f:
+                        f.write("print('outside')\n")
+
+                def _fake_realpath(p):
+                    if os.path.abspath(p) == os.path.abspath(symlink_script):
+                        return real_realpath(outside_script)
+                    return real_realpath(p)
+
+                k32, adv, events = self._make_tracking_harness()
+                sb = self._build_sandbox(scratch_dir, k32, adv)
+                realpath_ctx = (
+                    mock.patch(
+                        "sandbox_win32.os.path.realpath", side_effect=_fake_realpath
+                    )
+                    if mocked_realpath
+                    else mock.patch(
+                        "sandbox_win32.os.path.realpath", wraps=real_realpath
+                    )
+                )
+                with (
+                    mock.patch(
+                        "sandbox_win32.ensure_sandbox_runtime",
+                        return_value="python.exe",
+                    ),
+                    realpath_ctx,
+                ):
+                    res = sb.execute(symlink_script)
+                self.assertEqual(res.status, "ok")
+                self.assertTrue(os.path.exists(run_target))
+                parsed = self._parse_win32_cmdline(events["cmd_lines"][0])
+                self.assertEqual(parsed[5], run_target)
+
+            # 3. Cross-drive ValueError from os.path.commonpath must stage to run_target.py
+            with self.subTest(case="cross_drive_value_error"):
+                if os.path.exists(run_target):
+                    os.remove(run_target)
+                k32, adv, events = self._make_tracking_harness()
+                sb = self._build_sandbox(scratch_dir, k32, adv)
+                with (
+                    mock.patch(
+                        "sandbox_win32.ensure_sandbox_runtime",
+                        return_value="python.exe",
+                    ),
+                    mock.patch(
+                        "sandbox_win32.os.path.commonpath",
+                        side_effect=ValueError("Paths don't have the same drive"),
+                    ),
+                ):
+                    res = sb.execute(outside_script)
+                self.assertEqual(res.status, "ok")
+                self.assertTrue(os.path.exists(run_target))
+                parsed = self._parse_win32_cmdline(events["cmd_lines"][0])
+                self.assertEqual(parsed[5], run_target)
+
+            # 4. Positive controls: valid scripts inside scratch_dir run in place without copying
+            for label, valid_script in (
+                ("in_scratch_root", in_scratch_script),
+                ("in_scratch_nested", nested_script),
+            ):
+                with self.subTest(case=label):
+                    if os.path.exists(run_target):
+                        os.remove(run_target)
+                    k32, adv, events = self._make_tracking_harness()
+                    sb = self._build_sandbox(scratch_dir, k32, adv)
+                    with mock.patch(
+                        "sandbox_win32.ensure_sandbox_runtime",
+                        return_value="python.exe",
+                    ):
+                        res = sb.execute(valid_script)
+                    self.assertEqual(res.status, "ok")
+                    self.assertFalse(os.path.exists(run_target))
+                    parsed = self._parse_win32_cmdline(events["cmd_lines"][0])
+                    self.assertEqual(parsed[5], valid_script)
+
+    def test_execute_escapes_cmdline_quotes_backslashes_and_empty_args(self):
+        """execute() must escape embedded quotes, trailing backslashes, and empty args via subprocess.list2cmdline."""
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_cmdline_") as td:
+            script = os.path.join(td, "echo.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            tricky_args = [
+                'foo" --evil "bar',
+                "C:\\dir with space\\",
+                "trail\\",
+                'nested\\\\"quote',
+                "",
+                "plain",
+            ]
+            runtime_py = "C:\\Program Files\\HUGUR Runtime\\python.exe"
+            expected_argv = [runtime_py, "-I", "-B", "-s", "-S", script, *tricky_args]
+
+            k32, adv, events = self._make_tracking_harness()
+            sb = self._build_sandbox(td, k32, adv)
+            with mock.patch(
+                "sandbox_win32.ensure_sandbox_runtime", return_value=runtime_py
+            ):
+                res = sb.execute(script, args=tricky_args)
+
+            self.assertEqual(res.status, "ok")
+            self.assertEqual(len(events["cmd_lines"]), 1)
+            cmd_line = events["cmd_lines"][0]
+            self.assertEqual(cmd_line, subprocess.list2cmdline(expected_argv))
+            self.assertEqual(self._parse_win32_cmdline(cmd_line), expected_argv)
+
+    def test_execute_rejects_nul_byte_in_cmdline_args_before_create_process(self):
+        """Negative control: NUL bytes in command-line arguments must raise ValueError before CreateProcessW."""
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory(prefix="pai_win32_nul_") as td:
+            script = os.path.join(td, "ok.py")
+            with open(script, "w", encoding="utf-8") as f:
+                f.write("print('ok')\n")
+
+            cases = [
+                ("arg_with_nul", "python.exe", ["ok", "bad\x00arg"]),
+                ("runtime_with_nul", "python\x00.exe", ["ok"]),
+            ]
+            for label, runtime_py, args in cases:
+                with self.subTest(case=label):
+                    k32, adv, events = self._make_tracking_harness()
+                    sb = self._build_sandbox(td, k32, adv)
+                    with mock.patch(
+                        "sandbox_win32.ensure_sandbox_runtime",
+                        return_value=runtime_py,
+                    ):
+                        with self.assertRaises(ValueError):
+                            sb.execute(script, args=args)
+                    self.assertEqual(events["cmd_lines"], [])
+                    self.assertEqual(events["closed_handles"], 0)
+                    self.assertEqual(events["freed_sd"], 0)
 
 
 class TestWin32UnicodeEnvBlock(unittest.TestCase):

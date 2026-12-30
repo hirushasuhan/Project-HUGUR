@@ -14,6 +14,10 @@ import urllib.request
 from typing import Any
 
 from research.net_guard import (
+    SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+)
+from research.net_guard import (
+    OfflineModeRejected,  # noqa: F401
     UrlRejected,
     guarded_urlopen,
     validate_url,

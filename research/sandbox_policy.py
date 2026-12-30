@@ -17,6 +17,8 @@ needs a Windows host and is Phase 4 work (it must be smoke-tested on the target 
 from __future__ import annotations
 
 import json
+import math
+import ntpath
 import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -64,6 +66,12 @@ def _esc(s: str) -> str:
 
 
 def make_wsb(spec: SandboxSpec) -> str:
+    if (
+        isinstance(spec.memory_mb, bool)
+        or not isinstance(spec.memory_mb, int)
+        or spec.memory_mb < 1
+    ):
+        raise ValueError("memory_mb must be a positive integer")
     if spec.memory_mb > MAX_MEMORY_MB:
         raise ValueError(f"memory_mb exceeds the {MAX_MEMORY_MB} MB ceiling")
     settings = "\n".join(f"  <{k}>{v}</{k}>" for k, v in REQUIRED_SETTINGS.items())
@@ -89,18 +97,32 @@ def make_wsb(spec: SandboxSpec) -> str:
 """
 
 
+_FORBIDDEN_ROOT_FOLDERS = frozenset(
+    {
+        "users",
+        "windows",
+        "program files",
+        "program files (x86)",
+    }
+)
+
+
 def _is_drive_or_profile_root(path: str) -> bool:
-    p = path.replace("/", "\\").rstrip("\\").lower()
-    if len(p) <= 2 and (len(p) == 0 or p[-1:] == ":"):
+    raw = path.strip().replace("/", "\\")
+    if not raw or raw.startswith("\\\\"):
         return True
-    parts = [x for x in p.split("\\") if x]
-    return p in (
-        "c:\\users",
-        "c:\\windows",
-        "c:\\program files",
-        "c:\\program files (x86)",
-        "c:",
-    ) or (len(parts) == 3 and parts[1] == "users")  # C:\Users\<name> itself
+    norm = ntpath.normpath(raw)
+    drive, tail = ntpath.splitdrive(norm)
+    if not tail.startswith("\\"):
+        return True
+    parts = [x.lower() for x in tail.split("\\") if x]
+    if not parts:
+        return True
+    if len(parts) == 1 and parts[0] in _FORBIDDEN_ROOT_FOLDERS:
+        return True
+    if len(parts) == 2 and parts[0] == "users":
+        return True
+    return False
 
 
 def validate_wsb(xml_text: str) -> list[str]:
@@ -131,10 +153,15 @@ def validate_wsb(xml_text: str) -> list[str]:
             v.append(f"<{name}> must be {required}")
 
     mem = root.findall("MemoryInMB")
-    if len(mem) != 1 or not (mem[0].text or "").strip().isdigit():
-        v.append("<MemoryInMB> must be set once to an integer")
-    elif int(mem[0].text.strip()) > MAX_MEMORY_MB:
-        v.append(f"<MemoryInMB> exceeds {MAX_MEMORY_MB}")
+    mem_raw = (mem[0].text or "").strip() if len(mem) == 1 else ""
+    if len(mem) != 1 or not (mem_raw.isascii() and mem_raw.isdigit()):
+        v.append("<MemoryInMB> must be set once to a positive integer")
+    else:
+        mem_mb = int(mem_raw)
+        if mem_mb < 1:
+            v.append("<MemoryInMB> must be at least 1 MB")
+        elif mem_mb > MAX_MEMORY_MB:
+            v.append(f"<MemoryInMB> exceeds {MAX_MEMORY_MB}")
 
     folders = root.findall("MappedFolders/MappedFolder")
     if not folders:
@@ -174,6 +201,10 @@ _RESULT_SCHEMA = {
 }
 
 
+def _reject_json_constant(token: str) -> None:
+    raise ValueError(f"non-standard JSON constant not allowed: {token}")
+
+
 def read_sandbox_results(output_dir: str) -> dict:
     """The output folder is attacker-controlled: accept ONE small, schema-valid results.json and nothing else."""
     if os.path.islink(output_dir) or not os.path.isdir(output_dir):
@@ -191,7 +222,10 @@ def read_sandbox_results(output_dir: str) -> dict:
     with open(path, "rb") as f:
         try:
             # utf-8-sig: Windows PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; tolerate it.
-            data = json.loads(f.read().decode("utf-8-sig"))
+            data = json.loads(
+                f.read().decode("utf-8-sig"),
+                parse_constant=_reject_json_constant,
+            )
         except (ValueError, UnicodeDecodeError):
             raise ValueError("results.json is not valid UTF-8 JSON")
     if not isinstance(data, dict) or set(data) != set(_RESULT_SCHEMA):
@@ -199,6 +233,8 @@ def read_sandbox_results(output_dir: str) -> dict:
     for k, t in _RESULT_SCHEMA.items():
         if isinstance(data[k], bool) or not isinstance(data[k], t):
             raise ValueError(f"results.json field {k} has the wrong type")
+    if not math.isfinite(data["benchmark_ms"]):
+        raise ValueError("results.json field benchmark_ms must be finite")
     if data["tests_passed"] < 0 or data["tests_failed"] < 0 or data["benchmark_ms"] < 0:
         raise ValueError("negative counters")
     data["stdout_tail"] = data["stdout_tail"][-4096:]

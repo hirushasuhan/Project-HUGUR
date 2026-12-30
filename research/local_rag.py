@@ -27,7 +27,8 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -148,6 +149,93 @@ _IS_BIG_ENDIAN = sys.byteorder == "big"
 _FLOAT32_ARRAY_OK = array.array("f").itemsize == 4
 _VECTOR_BATCH_SIZE = 256
 _RRF_K = 60
+DEFAULT_VECTOR_CACHE_MAX_BYTES = 128 * 1024 * 1024
+_DOC_ID_BATCH_SIZE = 500
+
+
+@dataclass(frozen=True)
+class _CachedDocVectors:
+    """Pre-normalized float32 vectors for one (doc_id, embedding_dim, embedding_model)."""
+
+    chunk_ids: tuple[int, ...]
+    chunk_indices: tuple[int, ...]
+    unit_arrays: tuple[Sequence[float], ...]
+    np_matrix: Any
+    has_invalid_blobs: bool
+    byte_size: int
+
+
+def _is_vectorized_numpy(np_mod: Any) -> bool:
+    """Return True when np_mod supports vectorized 2D float32 matrix multiplication."""
+    return (
+        np_mod is not None
+        and callable(getattr(np_mod, "empty", None))
+        and callable(getattr(np_mod, "matmul", None))
+        and callable(getattr(np_mod, "isfinite", None))
+        and hasattr(np_mod, "ndarray")
+    )
+
+
+def _build_unit_vector_array(
+    blob: Any, expected_bytes: int, stored_norm: Any
+) -> Sequence[float] | None:
+    """Unpack a float32 BLOB and return a unit-normalized array('f') (or tuple fallback)."""
+    vec = _unpack_vector_array(blob, expected_bytes)
+    if vec is None:
+        return None
+    try:
+        norm = float(stored_norm or 0.0)
+    except (TypeError, ValueError):
+        norm = 0.0
+    if norm <= 0.0 or not math.isfinite(norm):
+        norm = _vector_norm(vec)
+        if norm <= 0.0:
+            return None
+    if abs(norm - 1.0) <= 1e-6:
+        return vec
+    inv_norm = 1.0 / norm
+    if _FLOAT32_ARRAY_OK:
+        return array.array("f", map(inv_norm.__mul__, vec))
+    return tuple(map(inv_norm.__mul__, vec))
+
+
+def _build_unit_numpy_row(
+    blob: Any,
+    expected_bytes: int,
+    stored_norm: Any,
+    np_mod: Any,
+    np_dtype: Any,
+) -> Any | None:
+    """Unpack a float32 BLOB into a unit-normalized 1D float32 NumPy vector."""
+    if (
+        expected_bytes <= 0
+        or not isinstance(blob, (bytes, bytearray, memoryview))
+        or len(blob) != expected_bytes
+    ):
+        return None
+    try:
+        norm = float(stored_norm or 0.0)
+    except (TypeError, ValueError):
+        norm = 0.0
+    vec_np = np_mod.frombuffer(blob, dtype=np_dtype)
+    if norm <= 0.0 or not math.isfinite(norm):
+        norm = float(np_mod.linalg.norm(vec_np))
+        if norm <= 0.0 or not math.isfinite(norm):
+            return None
+    unit = (vec_np / norm).astype(np_mod.float32, copy=False)
+    if not bool(np_mod.all(np_mod.isfinite(unit))):
+        return None
+    return unit
+
+
+def _build_numpy_matrix_from_arrays(
+    unit_arrays: Sequence[Sequence[float]], dim: int, np_mod: Any
+) -> Any:
+    """Pack cached stdlib float32 unit arrays into a contiguous (N, dim) float32 matrix."""
+    mat = np_mod.empty((len(unit_arrays), dim), dtype=np_mod.float32)
+    for idx, vec in enumerate(unit_arrays):
+        mat[idx] = vec
+    return mat
 
 
 def _resolve_active_embed_model(embed_fn: EmbedFn | None) -> str | None:
@@ -571,17 +659,134 @@ def sanitize_and_envelope_passages(
 class LocalRAGStore:
     """Thread-safe SQLite + FTS5 + float32 vector store for local documents."""
 
-    def __init__(self, db_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        db_path: Path | None = None,
+        *,
+        vector_cache_max_bytes: int = DEFAULT_VECTOR_CACHE_MAX_BYTES,
+    ) -> None:
         self.db_path: Path = Path(db_path) if db_path is not None else get_rag_db_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._cache_lock = threading.Lock()
+        self._vector_cache_max_bytes = max(0, int(vector_cache_max_bytes))
+        self._vector_cache: OrderedDict[tuple[str, int, str], _CachedDocVectors] = (
+            OrderedDict()
+        )
+        self._vector_cache_bytes: int = 0
+        self._vector_cache_data_version: int | None = None
+        self._vector_cache_db_fp: tuple[Any, ...] | None = None
+        self._cache_generation: int = 0
         self._init_schema()
+        self._vector_cache_db_fp = self._db_write_fingerprint()
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
+
+    def _db_write_fingerprint(self) -> tuple[Any, ...]:
+        """Compute a lightweight, handle-free fingerprint of DB and WAL state."""
+
+        def _stat_sig(p: Path) -> tuple[int, int, int] | None:
+            try:
+                st = os.stat(p)
+                return (st.st_mtime_ns, st.st_size, st.st_ino)
+            except OSError:
+                return None
+
+        db_sig = _stat_sig(self.db_path)
+        wal_path = Path(f"{self.db_path}-wal")
+        wal_sig = _stat_sig(wal_path)
+        if wal_sig is not None and wal_sig[1] == 0:
+            wal_sig = None
+        db_hdr = b""
+        if db_sig is not None and db_sig[1] >= 32:
+            try:
+                with open(self.db_path, "rb") as f:
+                    f.seek(24)
+                    db_hdr = f.read(8)
+            except OSError:
+                db_hdr = b""
+        wal_hdr = b""
+        if wal_sig is not None and wal_sig[1] >= 24:
+            try:
+                with open(wal_path, "rb") as f:
+                    f.seek(16)
+                    wal_hdr = f.read(8)
+            except OSError:
+                wal_hdr = b""
+        return (db_sig, wal_sig, db_hdr, wal_hdr)
+
+    def _clear_vector_cache_locked(self) -> None:
+        self._vector_cache.clear()
+        self._vector_cache_bytes = 0
+        self._cache_generation += 1
+
+    def _invalidate_doc_cache_locked(self, doc_ids: Iterable[str]) -> None:
+        target_ids = {str(d) for d in doc_ids if d}
+        if not target_ids:
+            self._cache_generation += 1
+            return
+        stale_keys = [k for k in self._vector_cache if k[0] in target_ids]
+        for k in stale_keys:
+            evicted = self._vector_cache.pop(k)
+            self._vector_cache_bytes -= evicted.byte_size
+        self._cache_generation += 1
+
+    def _before_internal_write_locked(self) -> None:
+        db_fp = self._db_write_fingerprint()
+        with self._cache_lock:
+            if (
+                self._vector_cache_db_fp is not None
+                and db_fp != self._vector_cache_db_fp
+            ):
+                self._clear_vector_cache_locked()
+
+    def _after_internal_write_locked(self, doc_ids: Iterable[str]) -> None:
+        db_fp = self._db_write_fingerprint()
+        with self._cache_lock:
+            self._invalidate_doc_cache_locked(doc_ids)
+            self._vector_cache_db_fp = db_fp
+
+    def _sync_external_writes_locked(
+        self, data_version: int | None, db_fp: tuple[Any, ...]
+    ) -> None:
+        version_changed = (
+            data_version is not None
+            and self._vector_cache_data_version is not None
+            and data_version != self._vector_cache_data_version
+        )
+        fp_changed = (
+            self._vector_cache_db_fp is not None and db_fp != self._vector_cache_db_fp
+        )
+        if version_changed or fp_changed:
+            self._clear_vector_cache_locked()
+        if data_version is not None:
+            self._vector_cache_data_version = data_version
+        self._vector_cache_db_fp = db_fp
+
+    def _cache_put_locked(
+        self, key: tuple[str, int, str], entry: _CachedDocVectors
+    ) -> None:
+        existing = self._vector_cache.pop(key, None)
+        if existing is not None:
+            self._vector_cache_bytes -= existing.byte_size
+        if (
+            self._vector_cache_max_bytes <= 0
+            or entry.byte_size > self._vector_cache_max_bytes
+        ):
+            return
+        while (
+            self._vector_cache
+            and self._vector_cache_bytes + entry.byte_size
+            > self._vector_cache_max_bytes
+        ):
+            _, evicted = self._vector_cache.popitem(last=False)
+            self._vector_cache_bytes -= evicted.byte_size
+        self._vector_cache[key] = entry
+        self._vector_cache_bytes += entry.byte_size
 
     def _init_schema(self) -> None:
         with self._lock:
@@ -634,6 +839,8 @@ class LocalRAGStore:
 
                     CREATE INDEX IF NOT EXISTS idx_chunks_doc_id
                         ON chunks(doc_id, chunk_index);
+                    CREATE INDEX IF NOT EXISTS idx_chunks_doc_embed
+                        ON chunks(doc_id, embedding_dim, embedding_model);
 
                     CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
                         text,
@@ -693,6 +900,22 @@ class LocalRAGStore:
                     except Exception:
                         conn.rollback()
                         raise
+                conn.execute(
+                    """
+                    UPDATE chunks
+                    SET embedding_model = TRIM(COALESCE(embedding_model, ''))
+                    WHERE embedding_model IS NULL
+                       OR embedding_model != TRIM(embedding_model)
+                    """
+                )
+                conn.execute(
+                    """
+                    UPDATE documents
+                    SET embedding_model = TRIM(COALESCE(embedding_model, ''))
+                    WHERE embedding_model IS NULL
+                       OR embedding_model != TRIM(embedding_model)
+                    """
+                )
                 conn.commit()
             finally:
                 conn.close()
@@ -851,13 +1074,22 @@ class LocalRAGStore:
         if not collection_id:
             return False
         with self._lock:
+            self._before_internal_write_locked()
             conn = self._connect()
             try:
+                doc_rows = conn.execute(
+                    "SELECT id FROM documents WHERE collection_id = ?",
+                    (collection_id,),
+                ).fetchall()
+                deleted_doc_ids = [str(r["id"]) for r in doc_rows]
                 cur = conn.execute(
                     "DELETE FROM collections WHERE id = ?", (collection_id,)
                 )
                 conn.commit()
-                return cur.rowcount > 0
+                deleted = cur.rowcount > 0
+                if deleted or deleted_doc_ids:
+                    self._after_internal_write_locked(deleted_doc_ids)
+                return deleted
             finally:
                 conn.close()
 
@@ -1040,6 +1272,7 @@ class LocalRAGStore:
                 )
                 return existing_meta
 
+            backfill_model = str(backfill_model or "").strip()
             if (
                 backfill_vectors is None
                 or len(backfill_vectors) != len(backfill_chunks)
@@ -1060,6 +1293,7 @@ class LocalRAGStore:
 
             now = time.time()
             with self._lock:
+                self._before_internal_write_locked()
                 conn = self._connect()
                 try:
                     cur = conn.execute(
@@ -1082,6 +1316,7 @@ class LocalRAGStore:
                             (now, norm_col_id),
                         )
                     conn.commit()
+                    self._after_internal_write_locked([existing_meta["id"]])
                 finally:
                     conn.close()
 
@@ -1122,10 +1357,12 @@ class LocalRAGStore:
                 vectors = None
                 embed_model_used = ""
 
+        embed_model_used = str(embed_model_used or "").strip()
         doc_id = f"doc_{uuid.uuid4().hex[:12]}"
         now = time.time()
 
         with self._lock:
+            self._before_internal_write_locked()
             conn = self._connect()
             try:
                 conn.execute(
@@ -1192,6 +1429,7 @@ class LocalRAGStore:
                         (now, norm_col_id),
                     )
                 conn.commit()
+                self._after_internal_write_locked([doc_id])
             finally:
                 conn.close()
 
@@ -1233,6 +1471,7 @@ class LocalRAGStore:
         if not doc_id:
             return False
         with self._lock:
+            self._before_internal_write_locked()
             conn = self._connect()
             try:
                 row = conn.execute(
@@ -1245,7 +1484,10 @@ class LocalRAGStore:
                         (time.time(), row["collection_id"]),
                     )
                 conn.commit()
-                return cur.rowcount > 0
+                deleted = cur.rowcount > 0
+                if deleted:
+                    self._after_internal_write_locked([doc_id])
+                return deleted
             finally:
                 conn.close()
 
@@ -1311,9 +1553,8 @@ class LocalRAGStore:
                         FROM chunks c
                         JOIN documents d ON d.id = c.doc_id
                         WHERE ({scope_sql})
-                          AND c.embedding IS NOT NULL
                           AND c.embedding_dim > 0
-                          AND TRIM(COALESCE(c.embedding_model, '')) = ?
+                          AND c.embedding_model = ?
                         LIMIT 1
                         """,
                         scope_params + [active_model],
@@ -1324,7 +1565,8 @@ class LocalRAGStore:
                         SELECT 1
                         FROM chunks c
                         JOIN documents d ON d.id = c.doc_id
-                        WHERE ({scope_sql}) AND c.embedding IS NOT NULL AND c.embedding_dim > 0
+                        WHERE ({scope_sql})
+                          AND c.embedding_dim > 0
                         LIMIT 1
                         """,
                         scope_params,
@@ -1371,9 +1613,8 @@ class LocalRAGStore:
                     JOIN documents d ON d.id = c.doc_id
                     WHERE ({scope_sql})
                       AND (
-                          c.embedding IS NULL
-                          OR c.embedding_dim != ?
-                          OR TRIM(COALESCE(c.embedding_model, '')) != ?
+                          c.embedding_dim != ?
+                          OR c.embedding_model != ?
                       )
                     LIMIT 1
                     """,
@@ -1409,68 +1650,284 @@ class LocalRAGStore:
                             exc_info=True,
                         )
 
-                # Stream minimal vector rows and keep top candidates in a bounded min-heap
+                # Verify external SQLite writes via PRAGMA data_version and DB/WAL fingerprint
+                dv_row = conn.execute("PRAGMA data_version").fetchone()
+                data_version = int(dv_row[0]) if dv_row is not None else None
+                db_fp = self._db_write_fingerprint()
+                scoped_doc_ids = [
+                    str(r[0])
+                    for r in conn.execute(
+                        f"SELECT DISTINCT d.id FROM documents d WHERE ({scope_sql}) ORDER BY d.id ASC",
+                        scope_params,
+                    ).fetchall()
+                ]
+
+                use_vec_np = _is_vectorized_numpy(np_mod)
+                cached_hits: dict[str, _CachedDocVectors] = {}
+                missing_doc_ids: list[str] = []
+                with self._cache_lock:
+                    self._sync_external_writes_locked(data_version, db_fp)
+                    cache_gen = self._cache_generation
+                    for did in scoped_doc_ids:
+                        cache_key = (did, q_dim, query_embed_model)
+                        entry = self._vector_cache.get(cache_key)
+                        if entry is not None:
+                            if (
+                                not use_vec_np
+                                and entry.chunk_ids
+                                and not entry.unit_arrays
+                            ):
+                                missing_doc_ids.append(did)
+                                continue
+                            self._vector_cache.move_to_end(cache_key)
+                            cached_hits[did] = entry
+                        else:
+                            missing_doc_ids.append(did)
+
+                if any(entry.has_invalid_blobs for entry in cached_hits.values()):
+                    has_uncovered_chunks = True
+
+                # Stream minimal vector rows on cache misses and keep top candidates in a bounded min-heap
                 heap_limit = rrf_pool_k if has_uncovered_chunks else top_k
                 top_heap: list[tuple[float, int, int, int]] = []
                 first_chunk_embed_model = ""
                 seq = 0
-                cur = conn.cursor()
-                cur.row_factory = None
-                try:
-                    cur.execute(
-                        f"""
-                        SELECT c.id, c.chunk_index, c.embedding, c.embedding_norm, c.embedding_model
-                        FROM chunks c
-                        JOIN documents d ON d.id = c.doc_id
-                        WHERE ({scope_sql})
-                          AND c.embedding IS NOT NULL
-                          AND c.embedding_dim = ?
-                          AND TRIM(COALESCE(c.embedding_model, '')) = ?
-                        """,
-                        scope_params + [q_dim, query_embed_model],
-                    )
-                    while True:
-                        batch = cur.fetchmany(_VECTOR_BATCH_SIZE)
-                        if not batch:
-                            break
-                        for (
-                            chunk_id,
-                            chunk_index,
-                            blob,
-                            stored_norm,
-                            emb_model,
-                        ) in batch:
-                            if not first_chunk_embed_model and emb_model:
-                                first_chunk_embed_model = str(emb_model)
-                            cos = _score_vector_blob(
-                                blob,
-                                expected_bytes,
-                                stored_norm,
-                                q_unit,
-                                np_mod=np_mod,
-                                np_dtype=np_dtype,
+                fts_get = fts_boost.get
+                heappush = heapq.heappush
+                heapreplace = heapq.heapreplace
+                isfinite = math.isfinite
+                dot_fn = _dot_product
+
+                # Load and score cache-miss documents in batched queries using idx_chunks_doc_embed
+                newly_built: dict[tuple[str, int, str], _CachedDocVectors] = {}
+                if missing_doc_ids:
+                    doc_cids: dict[str, list[int]] = {d: [] for d in missing_doc_ids}
+                    doc_cidxs: dict[str, list[int]] = {d: [] for d in missing_doc_ids}
+                    doc_units: dict[str, list[Any]] = {d: [] for d in missing_doc_ids}
+                    doc_invalid: dict[str, bool] = {d: False for d in missing_doc_ids}
+
+                    cur = conn.cursor()
+                    cur.row_factory = None
+                    try:
+                        for batch_start in range(
+                            0, len(missing_doc_ids), _DOC_ID_BATCH_SIZE
+                        ):
+                            batch_dids = missing_doc_ids[
+                                batch_start : batch_start + _DOC_ID_BATCH_SIZE
+                            ]
+                            d_ph = ",".join("?" for _ in batch_dids)
+                            cur.execute(
+                                f"""
+                                SELECT c.doc_id, c.id, c.chunk_index, c.embedding, c.embedding_norm
+                                FROM chunks c
+                                WHERE c.doc_id IN ({d_ph})
+                                  AND c.embedding_dim = ?
+                                  AND c.embedding_model = ?
+                                ORDER BY c.doc_id ASC, c.id ASC
+                                """,
+                                batch_dids + [q_dim, query_embed_model],
                             )
-                            if cos is None:
+                            while True:
+                                batch = cur.fetchmany(_VECTOR_BATCH_SIZE)
+                                if not batch:
+                                    break
+                                for (
+                                    row_doc_id,
+                                    chunk_id,
+                                    chunk_index,
+                                    blob,
+                                    stored_norm,
+                                ) in batch:
+                                    if not first_chunk_embed_model:
+                                        first_chunk_embed_model = query_embed_model
+                                    cos = _score_vector_blob(
+                                        blob,
+                                        expected_bytes,
+                                        stored_norm,
+                                        q_unit,
+                                        np_mod=np_mod,
+                                        np_dtype=np_dtype,
+                                    )
+                                    if cos is None:
+                                        has_uncovered_chunks = True
+                                        doc_invalid[str(row_doc_id)] = True
+                                        continue
+                                    cid = int(chunk_id)
+                                    cidx = int(chunk_index)
+                                    did_str = str(row_doc_id)
+                                    if use_vec_np:
+                                        unit_row = _build_unit_numpy_row(
+                                            blob,
+                                            expected_bytes,
+                                            stored_norm,
+                                            np_mod,
+                                            np_dtype,
+                                        )
+                                        if unit_row is not None:
+                                            doc_cids[did_str].append(cid)
+                                            doc_cidxs[did_str].append(cidx)
+                                            doc_units[did_str].append(unit_row)
+                                        else:
+                                            has_uncovered_chunks = True
+                                            doc_invalid[did_str] = True
+                                            continue
+                                    else:
+                                        unit_arr = _build_unit_vector_array(
+                                            blob, expected_bytes, stored_norm
+                                        )
+                                        if unit_arr is not None:
+                                            doc_cids[did_str].append(cid)
+                                            doc_cidxs[did_str].append(cidx)
+                                            doc_units[did_str].append(unit_arr)
+                                        else:
+                                            has_uncovered_chunks = True
+                                            doc_invalid[did_str] = True
+                                            continue
+                                    # Map cosine [-1, 1] -> [0, 1] and add modest lexical boost
+                                    norm_score = max(
+                                        0.0,
+                                        min(
+                                            1.0,
+                                            (cos + 1.0) / 2.0 + fts_get(cid, 0.0),
+                                        ),
+                                    )
+                                    entry_item = (norm_score, -cidx, -seq, cid)
+                                    seq += 1
+                                    if len(top_heap) < heap_limit:
+                                        heappush(top_heap, entry_item)
+                                    elif entry_item > top_heap[0]:
+                                        heapreplace(top_heap, entry_item)
+                    finally:
+                        cur.close()
+
+                    for did in missing_doc_ids:
+                        cids_t = tuple(doc_cids[did])
+                        cidxs_t = tuple(doc_cidxs[did])
+                        units_list = doc_units[did]
+                        n_vecs = len(cids_t)
+                        byte_sz = n_vecs * expected_bytes
+                        if use_vec_np and n_vecs > 0:
+                            mat = np_mod.empty((n_vecs, q_dim), dtype=np_mod.float32)
+                            for i_row, u_row in enumerate(units_list):
+                                mat[i_row] = u_row
+                            built = _CachedDocVectors(
+                                chunk_ids=cids_t,
+                                chunk_indices=cidxs_t,
+                                unit_arrays=(),
+                                np_matrix=mat,
+                                has_invalid_blobs=doc_invalid[did],
+                                byte_size=byte_sz,
+                            )
+                        else:
+                            built = _CachedDocVectors(
+                                chunk_ids=cids_t,
+                                chunk_indices=cidxs_t,
+                                unit_arrays=tuple(units_list),
+                                np_matrix=None,
+                                has_invalid_blobs=doc_invalid[did],
+                                byte_size=byte_sz,
+                            )
+                        newly_built[(did, q_dim, query_embed_model)] = built
+
+                    if newly_built:
+                        with self._cache_lock:
+                            if self._cache_generation == cache_gen:
+                                for c_key, c_entry in newly_built.items():
+                                    self._cache_put_locked(c_key, c_entry)
+
+                # Score warm cache hits without touching SQLite BLOBs
+                upgraded_entries: dict[tuple[str, int, str], _CachedDocVectors] = {}
+                for did in scoped_doc_ids:
+                    entry = cached_hits.get(did)
+                    if entry is None or not entry.chunk_ids:
+                        continue
+                    if not first_chunk_embed_model:
+                        first_chunk_embed_model = query_embed_model
+                    cids_t = entry.chunk_ids
+                    cidxs_t = entry.chunk_indices
+                    if use_vec_np:
+                        mat = entry.np_matrix
+                        if mat is None:
+                            mat = _build_numpy_matrix_from_arrays(
+                                entry.unit_arrays, q_dim, np_mod
+                            )
+                            upgraded_entries[(did, q_dim, query_embed_model)] = (
+                                _CachedDocVectors(
+                                    chunk_ids=cids_t,
+                                    chunk_indices=cidxs_t,
+                                    unit_arrays=entry.unit_arrays,
+                                    np_matrix=mat,
+                                    has_invalid_blobs=entry.has_invalid_blobs,
+                                    byte_size=entry.byte_size,
+                                )
+                            )
+                        scores_np = np_mod.matmul(mat, q_unit)
+                        scores_list = (
+                            scores_np.tolist()
+                            if hasattr(scores_np, "tolist")
+                            else list(scores_np)
+                        )
+                        for cid, cidx, raw_cos in zip(cids_t, cidxs_t, scores_list):
+                            cos = float(raw_cos)
+                            if not isfinite(cos):
                                 has_uncovered_chunks = True
                                 continue
-                            cid = int(chunk_id)
-                            cidx = int(chunk_index)
-                            # Map cosine [-1, 1] -> [0, 1] and add modest lexical boost
-                            norm_score = max(
-                                0.0,
-                                min(
-                                    1.0,
-                                    (cos + 1.0) / 2.0 + fts_boost.get(cid, 0.0),
-                                ),
-                            )
-                            entry = (norm_score, -cidx, -seq, cid)
+                            norm_score = (cos + 1.0) * 0.5 + fts_get(cid, 0.0)
+                            if norm_score < 0.0:
+                                norm_score = 0.0
+                            elif norm_score > 1.0:
+                                norm_score = 1.0
+                            entry_item = (norm_score, -cidx, -seq, cid)
                             seq += 1
                             if len(top_heap) < heap_limit:
-                                heapq.heappush(top_heap, entry)
-                            elif entry > top_heap[0]:
-                                heapq.heapreplace(top_heap, entry)
-                finally:
-                    cur.close()
+                                heappush(top_heap, entry_item)
+                            elif entry_item > top_heap[0]:
+                                heapreplace(top_heap, entry_item)
+                    elif np_mod is not None:
+                        np_dot = np_mod.dot
+                        for cid, cidx, unit_vec in zip(
+                            cids_t, cidxs_t, entry.unit_arrays
+                        ):
+                            cos = float(np_dot(q_unit, unit_vec))
+                            if not isfinite(cos):
+                                has_uncovered_chunks = True
+                                continue
+                            norm_score = (cos + 1.0) * 0.5 + fts_get(cid, 0.0)
+                            if norm_score < 0.0:
+                                norm_score = 0.0
+                            elif norm_score > 1.0:
+                                norm_score = 1.0
+                            entry_item = (norm_score, -cidx, -seq, cid)
+                            seq += 1
+                            if len(top_heap) < heap_limit:
+                                heappush(top_heap, entry_item)
+                            elif entry_item > top_heap[0]:
+                                heapreplace(top_heap, entry_item)
+                    else:
+                        for cid, cidx, unit_vec in zip(
+                            cids_t, cidxs_t, entry.unit_arrays
+                        ):
+                            cos = float(dot_fn(q_unit, unit_vec))
+                            if not isfinite(cos):
+                                has_uncovered_chunks = True
+                                continue
+                            norm_score = (cos + 1.0) * 0.5 + fts_get(cid, 0.0)
+                            if norm_score < 0.0:
+                                norm_score = 0.0
+                            elif norm_score > 1.0:
+                                norm_score = 1.0
+                            entry_item = (norm_score, -cidx, -seq, cid)
+                            seq += 1
+                            if len(top_heap) < heap_limit:
+                                heappush(top_heap, entry_item)
+                            elif entry_item > top_heap[0]:
+                                heapreplace(top_heap, entry_item)
+
+                if upgraded_entries:
+                    with self._cache_lock:
+                        if self._cache_generation == cache_gen:
+                            for c_key, c_entry in upgraded_entries.items():
+                                self._cache_put_locked(c_key, c_entry)
 
                 if top_heap:
                     top_candidates = sorted(
@@ -1533,7 +1990,7 @@ class LocalRAGStore:
                                            (
                                                c.embedding IS NULL
                                                OR c.embedding_dim != ?
-                                               OR TRIM(COALESCE(c.embedding_model, '')) != ?
+                                               OR c.embedding_model != ?
                                            ) AS is_uncovered
                                     FROM chunks_fts
                                     JOIN chunks c ON c.id = chunks_fts.rowid
@@ -1570,7 +2027,7 @@ class LocalRAGStore:
                                   AND (
                                       c.embedding IS NULL
                                       OR c.embedding_dim != ?
-                                      OR TRIM(COALESCE(c.embedding_model, '')) != ?
+                                      OR c.embedding_model != ?
                                   )
                                 ORDER BY c.chunk_index ASC
                                 LIMIT 250

@@ -31,10 +31,15 @@ from research.ingest import (
     wrap_untrusted_envelope,
 )
 from research.net_guard import (
+    SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+)
+from research.net_guard import (
     GuardedRedirect,
+    OfflineModeRejected,  # noqa: F401
     PinnedHTTPHandler,
     PinnedHTTPSHandler,
     UrlRejected,
+    build_safe_opener,  # noqa: F401
     guarded_urlopen,
     is_internet_enabled,
     validate_url,

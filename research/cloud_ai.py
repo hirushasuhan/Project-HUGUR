@@ -70,19 +70,20 @@ from research.net_guard import (
     read_bounded as _read_bounded,
 )
 from research.quota_engine import QuotaLedger
+from research.reasoning_effort import (
+    is_unsupported_reasoning_param_error,
+    normalize_openai_reasoning_effort,
+)
 
 _log = logging.getLogger(__name__)
 
 try:
     from research.internet_service import is_internet_enabled
 except ImportError:
-    try:
-        from research.internet_service import is_internet_enabled
-    except ImportError:
 
-        def is_internet_enabled() -> bool:
-            flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
-            return flag not in ("0", "false", "no", "off")
+    def is_internet_enabled() -> bool:
+        flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
+        return flag not in ("0", "false", "no", "off")
 
 
 USER_AGENT = "PersonalAgenticAI/1.2 (Universal Cloud LLM Pool; Windows x64)"
@@ -2389,41 +2390,6 @@ def _map_response_format_to_gemini_config(
     return cfg
 
 
-def _normalize_cloud_reasoning_effort(raw: Any) -> str | None:
-    """Normalize reasoning_effort for OpenAI-compatible cloud endpoints; return None on 'auto'."""
-    if not isinstance(raw, str):
-        return None
-    val = raw.strip().lower()
-    if val in ("", "auto"):
-        return None
-    if val in ("off", "none"):
-        return "none"
-    if val in ("low", "medium", "high"):
-        return val
-    return None
-
-
-def _is_unsupported_reasoning_param_error(status_code: int, err_body: str) -> bool:
-    if status_code != 400:
-        return False
-    low = (err_body or "").lower()
-    if not low:
-        return False
-    return any(
-        tok in low
-        for tok in (
-            "reasoning_effort",
-            "reasoning",
-            "unknown field",
-            "unrecognized",
-            "unsupported",
-            "unexpected",
-            "additional properties",
-            "invalid param",
-        )
-    )
-
-
 def _execute_single_cloud_request(
     candidate: dict[str, Any],
     prompt: str,
@@ -2523,7 +2489,7 @@ def _execute_single_cloud_request(
         "max_tokens": effective_max_tokens,
     }
     safe_response_format = sanitize_response_format(response_format)
-    safe_reasoning_effort = _normalize_cloud_reasoning_effort(reasoning_effort)
+    safe_reasoning_effort = normalize_openai_reasoning_effort(reasoning_effort)
     if safe_top_p is not None:
         payload["top_p"] = safe_top_p
     if safe_reasoning_effort is not None and not (
@@ -2675,7 +2641,7 @@ def _execute_single_cloud_request(
             if (
                 _reasoning_attempt == 0
                 and "reasoning_effort" in payload
-                and _is_unsupported_reasoning_param_error(exc.code, err_body)
+                and is_unsupported_reasoning_param_error(exc.code, err_body)
             ):
                 dropped_val = payload.pop("reasoning_effort", None)
                 _log.warning(
