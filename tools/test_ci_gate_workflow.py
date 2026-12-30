@@ -4542,6 +4542,36 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
                 "Missing BASE_REF on pull_request must fail closed",
             )
 
+            # A protected-branch push must evaluate its committed checker, including
+            # newly registered gates absent from the preceding commit.
+            head_checker = repo / "tools" / "check_codeowners_parity.py"
+            head_checker.write_text("print('HEAD_PARITY_PASS')\n", encoding="utf-8")
+            env_push = dict(os.environ)
+            env_push.update(
+                {"EVENT_NAME": "push", "PUSH_BEFORE_SHA": c0, "PUSH_HEAD_SHA": "HEAD"}
+            )
+            proc_push = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_push,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_push.returncode, 0, proc_push.stderr)
+            self.assertIn("HEAD_PARITY_PASS", proc_push.stdout)
+
+            head_checker.write_text("raise SystemExit(1)\n", encoding="utf-8")
+            proc_push_bad = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_push,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc_push_bad.returncode, 0)
+
     def test_packaging_ci_pins_inno_setup_with_sha256_verification(self) -> None:
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertNotIn(
