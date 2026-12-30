@@ -1022,6 +1022,47 @@ class TestSafeIngestModule(unittest.TestCase):
             f"scan_secret_content on ~1 MB clean JSON regressed to {median_ms:.2f} ms",
         )
 
+    def test_scan_secret_content_native_rust_large_clean_json_performance_regression(
+        self,
+    ):
+        """Guards against regressions in the native Rust secret scanner on large clean JSON payloads."""
+        import json
+        import statistics
+        import time
+
+        import pai_core_bridge
+
+        if not pai_core_bridge.is_rust_core_enabled():
+            return
+
+        record = {
+            "id": "node-000001",
+            "role": "assistant",
+            "timestamp": "2026-12-13T12:00:00Z",
+            "metadata": {"tokens": 128, "latency_ms": 42, "status": "ok"},
+            "content": "The quick brown fox jumps over the lazy dog while analyzing repository architecture.",
+        }
+        payload = json.dumps({"nodes": [record] * 3600}, indent=2)
+        self.assertGreaterEqual(len(payload), 900_000)
+
+        # Warmup
+        self.assertIsNone(pai_core_bridge.scan_secret_content(payload, file_path=None))
+
+        samples_ms = []
+        for _ in range(3):
+            t0 = time.perf_counter()
+            res = pai_core_bridge.scan_secret_content(payload, file_path=None)
+            samples_ms.append((time.perf_counter() - t0) * 1000.0)
+            self.assertIsNone(res)
+
+        median_ms = statistics.median(samples_ms)
+        # Unprefiltered Rust Vec<char> scanner took ~352 ms; prefiltered native scan takes <20 ms.
+        self.assertLess(
+            median_ms,
+            100.0,
+            f"native Rust scan_secret_content on ~1 MB clean JSON regressed to {median_ms:.2f} ms",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

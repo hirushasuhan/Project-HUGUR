@@ -649,123 +649,185 @@ const BENIGN_CREDENTIAL_PREFIXES: &[&str] = &[
     "input_",
 ];
 
-/// Matches ASCII word characters (`[A-Za-z0-9_]`), identical to Python `\w` / `\b` with `re.ASCII`.
-fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+/// Matches ASCII word bytes (`[A-Za-z0-9_]`), identical to Python `\w` / `\b` with `re.ASCII`.
+#[inline]
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Returns `true` if the byte immediately before UTF-8 boundary `pos` is an ASCII word byte.
+/// Because all multi-byte UTF-8 sequences consist exclusively of bytes `>= 0x80`, inspecting
+/// `bytes[pos - 1]` is exact for ASCII `\b` boundaries.
+#[inline]
+fn is_word_before(bytes: &[u8], pos: usize) -> bool {
+    pos > 0 && is_word_byte(bytes[pos - 1])
+}
+
+/// Returns `true` if the byte at UTF-8 boundary `pos` is an ASCII word byte.
+#[inline]
+fn is_word_at(bytes: &[u8], pos: usize) -> bool {
+    pos < bytes.len() && is_word_byte(bytes[pos])
+}
+
+/// Fast ASCII subset of `is_python_space` (Unicode `White_Space` + C0 separators `\x1c`..=`\x1f`).
+#[inline]
+fn is_ascii_python_space(b: u8) -> bool {
+    matches!(
+        b,
+        b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r' | 0x1c..=0x1f
+    )
+}
+
+/// Returns `true` if the character immediately before UTF-8 boundary `pos` satisfies `is_python_space`.
+#[inline]
+fn prev_char_is_python_space(text: &str, pos: usize) -> bool {
+    if pos == 0 {
+        return false;
+    }
+    let b = text.as_bytes()[pos - 1];
+    if b < 0x80 {
+        is_ascii_python_space(b)
+    } else {
+        text[..pos].chars().next_back().is_some_and(is_python_space)
+    }
+}
+
+/// If the character at UTF-8 boundary `pos` satisfies `is_python_space`, returns its UTF-8 byte length.
+#[inline]
+fn next_python_space_len(text: &str, pos: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    if pos >= bytes.len() {
+        return None;
+    }
+    let b = bytes[pos];
+    if b < 0x80 {
+        if is_ascii_python_space(b) {
+            Some(1)
+        } else {
+            None
+        }
+    } else {
+        let c = text[pos..].chars().next()?;
+        if is_python_space(c) {
+            Some(c.len_utf8())
+        } else {
+            None
+        }
+    }
 }
 
 fn has_pem_private_key(text: &str) -> bool {
+    const SUFFIX: &str = "PRIVATE KEY-----";
+    const PREFIX: &str = "-----BEGIN ";
     const KINDS: &[&str] = &["", "RSA ", "DSA ", "EC ", "OPENSSH ", "PGP ", "ENCRYPTED "];
-    for kind in KINDS {
-        let marker = format!("-----BEGIN {}PRIVATE KEY-----", kind);
-        if text.contains(&marker) {
-            return true;
+    let mut search_start = 0usize;
+    while let Some(rel) = text[search_start..].find(SUFFIX) {
+        let pos = search_start + rel;
+        search_start = pos + SUFFIX.len();
+        let before = &text[..pos];
+        for &kind in KINDS {
+            if let Some(rest) = before.strip_suffix(kind) {
+                if rest.ends_with(PREFIX) {
+                    return true;
+                }
+            }
         }
     }
     false
 }
 
 fn has_aws_access_key(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() < 20 {
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 {
         return false;
     }
-    for i in 0..=chars.len() - 20 {
-        if i > 0 && is_word_char(chars[i - 1]) {
-            continue;
-        }
-        let is_akia = chars[i] == 'A'
-            && (chars[i + 1] == 'K' || chars[i + 1] == 'S')
-            && chars[i + 2] == 'I'
-            && chars[i + 3] == 'A';
-        if !is_akia {
-            continue;
-        }
-        let tail_ok = chars[i + 4..i + 20]
-            .iter()
-            .all(|&c| c.is_ascii_digit() || c.is_ascii_uppercase());
-        let after_ok = i + 20 == chars.len() || !is_word_char(chars[i + 20]);
-        if tail_ok && after_ok {
-            return true;
+    for needle in ["AKIA", "ASIA"] {
+        let mut search_start = 0usize;
+        while let Some(rel) = text[search_start..].find(needle) {
+            let pos = search_start + rel;
+            search_start = pos + needle.len();
+            if pos + 20 > bytes.len() || is_word_before(bytes, pos) {
+                continue;
+            }
+            let tail_ok = bytes[pos + 4..pos + 20]
+                .iter()
+                .all(|&b| b.is_ascii_digit() || b.is_ascii_uppercase());
+            if tail_ok && !is_word_at(bytes, pos + 20) {
+                return true;
+            }
         }
     }
     false
 }
 
 fn has_github_token(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    for i in 0..chars.len() {
-        if i > 0 && is_word_char(chars[i - 1]) {
+    let bytes = text.as_bytes();
+    // Check (ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b via a single "gh" literal scan
+    let mut search_start = 0usize;
+    while let Some(rel) = text[search_start..].find("gh") {
+        let pos = search_start + rel;
+        search_start = pos + 2;
+        if pos + 40 <= bytes.len()
+            && !is_word_before(bytes, pos)
+            && matches!(bytes[pos + 2], b'p' | b'o' | b'u' | b's' | b'r')
+            && bytes[pos + 3] == b'_'
+        {
+            let tail_ok = bytes[pos + 4..pos + 40]
+                .iter()
+                .all(|&b| b.is_ascii_alphanumeric());
+            if tail_ok && !is_word_at(bytes, pos + 40) {
+                return true;
+            }
+        }
+    }
+    // Check github_pat_[A-Za-z0-9_]{22,}\b
+    const PAT_PREFIX: &str = "github_pat_";
+    let mut search_start = 0usize;
+    while let Some(rel) = text[search_start..].find(PAT_PREFIX) {
+        let pos = search_start + rel;
+        search_start = pos + PAT_PREFIX.len();
+        if is_word_before(bytes, pos) {
             continue;
         }
-        // Check (ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b
-        if i + 40 <= chars.len()
-            && chars[i] == 'g'
-            && chars[i + 1] == 'h'
-            && matches!(chars[i + 2], 'p' | 'o' | 'u' | 's' | 'r')
-            && chars[i + 3] == '_'
-        {
-            let tail_ok = chars[i + 4..i + 40]
-                .iter()
-                .all(|&c| c.is_ascii_alphanumeric());
-            let after_ok = i + 40 == chars.len() || !is_word_char(chars[i + 40]);
-            if tail_ok && after_ok {
-                return true;
-            }
+        let mut j = pos + PAT_PREFIX.len();
+        while j < bytes.len() && is_word_byte(bytes[j]) {
+            j += 1;
         }
-        // Check github_pat_[A-Za-z0-9_]{22,}\b
-        let pat_prefix: &[char] = &['g', 'i', 't', 'h', 'u', 'b', '_', 'p', 'a', 't', '_'];
-        if i + pat_prefix.len() + 22 <= chars.len() && &chars[i..i + pat_prefix.len()] == pat_prefix
-        {
-            let mut j = i + pat_prefix.len();
-            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
-                j += 1;
-            }
-            let run_len = j - (i + pat_prefix.len());
-            let after_ok = j == chars.len() || !is_word_char(chars[j]);
-            if run_len >= 22 && after_ok {
-                return true;
-            }
+        if j - (pos + PAT_PREFIX.len()) >= 22 {
+            return true;
         }
     }
     false
 }
 
 fn has_api_secret_key(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    let prefixes: &[&[char]] = &[
-        &['p', 'r', 'o', 'j', '-'],
-        &['a', 'n', 't', '-', 'a', 'p', 'i', '0', '3', '-'],
-        &[],
-    ];
-    for i in 0..chars.len() {
-        if i > 0 && is_word_char(chars[i - 1]) {
+    let bytes = text.as_bytes();
+    const PREFIXES: &[&[u8]] = &[b"proj-", b"ant-api03-", b""];
+    let mut search_start = 0usize;
+    while let Some(rel) = text[search_start..].find("sk-") {
+        let pos = search_start + rel;
+        search_start = pos + 3;
+        if is_word_before(bytes, pos) {
             continue;
         }
-        if i + 3 <= chars.len() && chars[i] == 's' && chars[i + 1] == 'k' && chars[i + 2] == '-' {
-            let after_sk = &chars[i + 3..];
-            for prefix in prefixes {
-                if after_sk.len() < prefix.len() || &after_sk[..prefix.len()] != *prefix {
-                    continue;
+        let after_sk = &bytes[pos + 3..];
+        for prefix in PREFIXES {
+            if !after_sk.starts_with(prefix) {
+                continue;
+            }
+            let r = &after_sk[prefix.len()..];
+            let mut j = 0usize;
+            while j < r.len() && (r[j].is_ascii_alphanumeric() || r[j] == b'_' || r[j] == b'-') {
+                j += 1;
+            }
+            // Backtrack over trailing '-' if needed so the match ends at an ASCII word boundary `\b`
+            while j >= 20 {
+                let end_is_word = is_word_byte(r[j - 1]);
+                let next_is_word = j < r.len() && is_word_byte(r[j]);
+                if end_is_word != next_is_word {
+                    return true;
                 }
-                let r_chars = &after_sk[prefix.len()..];
-                let mut j = 0usize;
-                while j < r_chars.len()
-                    && (r_chars[j].is_ascii_alphanumeric()
-                        || r_chars[j] == '_'
-                        || r_chars[j] == '-')
-                {
-                    j += 1;
-                }
-                // Backtrack over trailing '-' if needed so the match ends at an ASCII word boundary `\b`
-                while j >= 20 {
-                    let end_is_word = is_word_char(r_chars[j - 1]);
-                    let next_is_word = j < r_chars.len() && is_word_char(r_chars[j]);
-                    if end_is_word != next_is_word {
-                        return true;
-                    }
-                    j -= 1;
-                }
+                j -= 1;
             }
         }
     }
@@ -773,25 +835,25 @@ fn has_api_secret_key(text: &str) -> bool {
 }
 
 fn has_slack_token(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    for i in 0..chars.len() {
-        if i > 0 && is_word_char(chars[i - 1]) {
+    let bytes = text.as_bytes();
+    let mut search_start = 0usize;
+    while let Some(rel) = text[search_start..].find("xox") {
+        let pos = search_start + rel;
+        search_start = pos + 1;
+        if is_word_before(bytes, pos) {
             continue;
         }
-        if i + 5 <= chars.len()
-            && chars[i] == 'x'
-            && chars[i + 1] == 'o'
-            && chars[i + 2] == 'x'
-            && matches!(chars[i + 3], 'b' | 'a' | 'p' | 'r' | 's')
-            && chars[i + 4] == '-'
+        if pos + 5 <= bytes.len()
+            && matches!(bytes[pos + 3], b'b' | b'a' | b'p' | b'r' | b's')
+            && bytes[pos + 4] == b'-'
         {
-            let mut j = i + 5;
-            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '-') {
+            let mut j = pos + 5;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-') {
                 j += 1;
             }
-            while j - (i + 5) >= 10 {
-                let end_is_word = is_word_char(chars[j - 1]);
-                let next_is_word = j < chars.len() && is_word_char(chars[j]);
+            while j - (pos + 5) >= 10 {
+                let end_is_word = is_word_byte(bytes[j - 1]);
+                let next_is_word = j < bytes.len() && is_word_byte(bytes[j]);
                 if end_is_word != next_is_word {
                     return true;
                 }
@@ -803,24 +865,25 @@ fn has_slack_token(text: &str) -> bool {
 }
 
 fn has_google_api_key(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() < 39 {
+    let bytes = text.as_bytes();
+    if bytes.len() < 39 {
         return false;
     }
-    for i in 0..=chars.len() - 39 {
-        if i > 0 && is_word_char(chars[i - 1]) {
+    let mut search_start = 0usize;
+    while let Some(rel) = text[search_start..].find("AIza") {
+        let pos = search_start + rel;
+        search_start = pos + 4;
+        if pos + 39 > bytes.len() || is_word_before(bytes, pos) {
             continue;
         }
-        if chars[i] == 'A' && chars[i + 1] == 'I' && chars[i + 2] == 'z' && chars[i + 3] == 'a' {
-            let tail_ok = chars[i + 4..i + 39]
-                .iter()
-                .all(|&c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-            if tail_ok {
-                let end_is_word = is_word_char(chars[i + 38]);
-                let next_is_word = i + 39 < chars.len() && is_word_char(chars[i + 39]);
-                if end_is_word != next_is_word {
-                    return true;
-                }
+        let tail_ok = bytes[pos + 4..pos + 39]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        if tail_ok {
+            let end_is_word = is_word_byte(bytes[pos + 38]);
+            let next_is_word = is_word_at(bytes, pos + 39);
+            if end_is_word != next_is_word {
+                return true;
             }
         }
     }
@@ -898,59 +961,24 @@ fn is_literal_like_unquoted_rhs(raw_val: &str) -> bool {
 }
 
 fn is_cred_key_part(key: &str) -> bool {
-    let k_chars: Vec<char> = key.chars().map(|c| c.to_ascii_lowercase()).collect();
-    if k_chars.is_empty()
-        || !k_chars
-            .iter()
-            .all(|&c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    let bytes = key.as_bytes();
+    if bytes.is_empty() || !bytes.iter().all(|&b| is_word_byte(b)) {
         return false;
     }
     for &core in CRED_CORE_KEYS {
-        let core_chars: Vec<char> = core.chars().collect();
-        if k_chars.len() < core_chars.len() {
+        let core_bytes = core.as_bytes();
+        if bytes.len() < core_bytes.len() {
             continue;
         }
-        for idx in 0..=k_chars.len() - core_chars.len() {
-            if k_chars[idx..idx + core_chars.len()] == core_chars[..] {
-                let end_idx = idx + core_chars.len();
-                let left_ok = idx == 0 || k_chars[idx - 1] == '_';
-                let right_ok = end_idx == k_chars.len()
-                    || (k_chars[end_idx] == '_' && end_idx + 1 < k_chars.len());
-                if left_ok && right_ok {
-                    return true;
-                }
+        for idx in 0..=bytes.len() - core_bytes.len() {
+            let left_ok = idx == 0 || bytes[idx - 1] == b'_';
+            if !left_ok {
+                continue;
             }
-        }
-    }
-    false
-}
-
-fn is_valid_db_scheme(scheme: &str) -> bool {
-    let s = scheme.to_lowercase();
-    if matches!(
-        s.as_str(),
-        "postgres"
-            | "postgresql"
-            | "mysql"
-            | "mariadb"
-            | "mongodb"
-            | "mongodb+srv"
-            | "redis"
-            | "rediss"
-            | "amqp"
-            | "amqps"
-            | "mssql"
-    ) {
-        return true;
-    }
-    for prefix in ["postgres+", "postgresql+", "mysql+", "mariadb+", "mssql+"] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            if !rest.is_empty()
-                && rest
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            {
+            let end_idx = idx + core_bytes.len();
+            let right_ok =
+                end_idx == bytes.len() || (bytes[end_idx] == b'_' && end_idx + 1 < bytes.len());
+            if right_ok && bytes[idx..end_idx].eq_ignore_ascii_case(core_bytes) {
                 return true;
             }
         }
@@ -958,77 +986,140 @@ fn is_valid_db_scheme(scheme: &str) -> bool {
     false
 }
 
+fn is_valid_db_scheme(scheme: &str) -> bool {
+    const EXACT_SCHEMES: &[&str] = &[
+        "postgres",
+        "postgresql",
+        "mysql",
+        "mariadb",
+        "mongodb",
+        "mongodb+srv",
+        "redis",
+        "rediss",
+        "amqp",
+        "amqps",
+        "mssql",
+    ];
+    if EXACT_SCHEMES.iter().any(|s| scheme.eq_ignore_ascii_case(s)) {
+        return true;
+    }
+    const PLUS_PREFIXES: &[&str] = &["postgres+", "postgresql+", "mysql+", "mariadb+", "mssql+"];
+    let bytes = scheme.as_bytes();
+    for prefix in PLUS_PREFIXES {
+        let p_bytes = prefix.as_bytes();
+        if bytes.len() > p_bytes.len()
+            && bytes[..p_bytes.len()].eq_ignore_ascii_case(p_bytes)
+            && bytes[p_bytes.len()..].iter().all(|&b| is_word_byte(b))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn has_database_url_password(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    if chars.len() < 10 {
+    let bytes = text.as_bytes();
+    if bytes.len() < 10 || !bytes.contains(&b'@') {
         return false;
     }
-    for sep_idx in 0..=chars.len().saturating_sub(3) {
-        if !(chars[sep_idx] == ':' && chars[sep_idx + 1] == '/' && chars[sep_idx + 2] == '/') {
+    let mut search_start = 0usize;
+    while let Some(rel) = text[search_start..].find("://") {
+        let sep_idx = search_start + rel;
+        search_start = sep_idx + 3;
+
+        // Fast line-scoped '@' check: a DB URL match cannot cross '\n'.
+        let nl_pos = text[sep_idx + 3..].find('\n').map(|r| sep_idx + 3 + r);
+        let line_end = nl_pos.unwrap_or(bytes.len());
+        if !bytes[sep_idx + 3..line_end].contains(&b'@') {
+            search_start = nl_pos.map_or(bytes.len(), |n| n + 1);
             continue;
         }
-        // Walk backwards from `sep_idx` over `[A-Za-z0-9_]` to find candidate scheme starts
+
+        // Walk backwards from `sep_idx` over `[A-Za-z0-9_]` to find candidate scheme starts.
         let mut s1 = sep_idx;
-        while s1 > 0 && (chars[s1 - 1].is_ascii_alphanumeric() || chars[s1 - 1] == '_') {
+        while s1 > 0 && is_word_byte(bytes[s1 - 1]) {
             s1 -= 1;
         }
-        let mut candidates = Vec::with_capacity(2);
-        if s1 > 0 && chars[s1 - 1] == '+' {
+        let mut scheme_matched = false;
+        if s1 > 0 && bytes[s1 - 1] == b'+' {
             let mut s2 = s1 - 1;
-            while s2 > 0 && (chars[s2 - 1].is_ascii_alphanumeric() || chars[s2 - 1] == '_') {
+            while s2 > 0 && is_word_byte(bytes[s2 - 1]) {
                 s2 -= 1;
             }
-            if s2 < s1 - 1 {
-                candidates.push(s2);
+            if s2 < s1 - 1 && !is_word_before(bytes, s2) && is_valid_db_scheme(&text[s2..sep_idx]) {
+                scheme_matched = true;
             }
         }
-        if s1 < sep_idx {
-            candidates.push(s1);
+        if !scheme_matched
+            && s1 < sep_idx
+            && !is_word_before(bytes, s1)
+            && is_valid_db_scheme(&text[s1..sep_idx])
+        {
+            scheme_matched = true;
         }
-
-        let scheme_matched = candidates.into_iter().any(|start| {
-            let word_boundary_ok = start == 0 || !is_word_char(chars[start - 1]);
-            let scheme: String = chars[start..sep_idx].iter().collect();
-            word_boundary_ok && is_valid_db_scheme(&scheme)
-        });
-
         if !scheme_matched {
             continue;
         }
 
         // Parse user: `[^/\s:@\"']*:`
         let mut u = sep_idx + 3;
-        while u < chars.len()
-            && !matches!(chars[u], '/' | ':' | '@' | '"' | '\'')
-            && !is_python_space(chars[u])
-        {
-            u += 1;
+        while u < bytes.len() {
+            let b = bytes[u];
+            if b < 0x80 {
+                if matches!(b, b'/' | b':' | b'@' | b'"' | b'\'') || is_ascii_python_space(b) {
+                    break;
+                }
+                u += 1;
+            } else {
+                let c = text[u..].chars().next().unwrap();
+                if is_python_space(c) {
+                    break;
+                }
+                u += c.len_utf8();
+            }
         }
-        if u >= chars.len() || chars[u] != ':' {
+        if u >= bytes.len() || bytes[u] != b':' {
             continue;
         }
 
         // Parse pw: `[^/\s@\"']{4,}@`
         let pw_start = u + 1;
         let mut p = pw_start;
-        while p < chars.len()
-            && !matches!(chars[p], '/' | '@' | '"' | '\'')
-            && !is_python_space(chars[p])
-        {
-            p += 1;
+        let mut pw_chars = 0usize;
+        while p < bytes.len() {
+            let b = bytes[p];
+            if b < 0x80 {
+                if matches!(b, b'/' | b'@' | b'"' | b'\'') || is_ascii_python_space(b) {
+                    break;
+                }
+                p += 1;
+                pw_chars += 1;
+            } else {
+                let c = text[p..].chars().next().unwrap();
+                if is_python_space(c) {
+                    break;
+                }
+                p += c.len_utf8();
+                pw_chars += 1;
+            }
         }
-        if p >= chars.len() || chars[p] != '@' || p - pw_start < 4 {
+        if p >= bytes.len() || bytes[p] != b'@' || pw_chars < 4 {
             continue;
         }
 
         // Parse host: `[^/\s\"']+`
         let host_start = p + 1;
-        if host_start < chars.len()
-            && !matches!(chars[host_start], '/' | '"' | '\'')
-            && !is_python_space(chars[host_start])
-        {
-            let pw: String = chars[pw_start..p].iter().collect();
-            if !is_benign_credential_rhs(&pw, 4) {
+        if host_start < bytes.len() {
+            let b = bytes[host_start];
+            let host_ok = if b < 0x80 {
+                !matches!(b, b'/' | b'"' | b'\'') && !is_ascii_python_space(b)
+            } else {
+                text[host_start..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !is_python_space(c))
+            };
+            if host_ok && !is_benign_credential_rhs(&text[pw_start..p], 4) {
                 return true;
             }
         }
@@ -1037,136 +1128,248 @@ fn has_database_url_password(text: &str) -> bool {
 }
 
 fn has_quoted_inline_credential(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
+    let bytes = text.as_bytes();
     let mut i = 0usize;
-    while i < chars.len() {
-        let boundary_ok =
-            i == 0 || matches!(chars[i - 1], ',' | '{') || is_python_space(chars[i - 1]);
-        if !boundary_ok {
-            i += 1;
-            continue;
-        }
-        let mut j = i;
-        // Optional `export\s+`
-        if j + 7 <= chars.len() {
-            let maybe_export: String = chars[j..j + 6].iter().collect();
-            if maybe_export.eq_ignore_ascii_case("export") && is_python_space(chars[j + 6]) {
-                j += 6;
-                while j < chars.len() && is_python_space(chars[j]) {
-                    j += 1;
+    while i < bytes.len() {
+        let boundary_ok = if i == 0 {
+            true
+        } else {
+            let prev = bytes[i - 1];
+            if prev < 0x80 {
+                matches!(prev, b',' | b'{') || is_ascii_python_space(prev)
+            } else {
+                prev_char_is_python_space(text, i)
+            }
+        };
+        if boundary_ok {
+            let mut j = i;
+            // Optional `export\s+`
+            if j + 7 <= bytes.len() && bytes[j..j + 6].eq_ignore_ascii_case(b"export") {
+                if let Some(sp_len) = next_python_space_len(text, j + 6) {
+                    j += 6 + sp_len;
+                    while let Some(len) = next_python_space_len(text, j) {
+                        j += len;
+                    }
                 }
             }
-        }
-        // Optional opening quote around key
-        if j < chars.len() && (chars[j] == '"' || chars[j] == '\'') {
-            j += 1;
-        }
-        let key_start = j;
-        while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
-            j += 1;
-        }
-        let key: String = chars[key_start..j].iter().collect();
-        if is_cred_key_part(&key) {
-            if j < chars.len() && (chars[j] == '"' || chars[j] == '\'') {
+            // Optional opening quote around key
+            if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
                 j += 1;
             }
-            while j < chars.len() && (chars[j] == ' ' || chars[j] == '\t') {
+            let key_start = j;
+            while j < bytes.len() && is_word_byte(bytes[j]) {
                 j += 1;
             }
-            if j < chars.len() && (chars[j] == '=' || chars[j] == ':') {
-                j += 1;
-                while j < chars.len() && (chars[j] == ' ' || chars[j] == '\t') {
+            let key = &text[key_start..j];
+            if is_cred_key_part(key) {
+                if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
                     j += 1;
                 }
-                if j < chars.len() && (chars[j] == '"' || chars[j] == '\'') {
+                while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
                     j += 1;
-                    let val_start = j;
-                    while j < chars.len() && !matches!(chars[j], '"' | '\'' | '\r' | '\n') {
+                }
+                if j < bytes.len() && matches!(bytes[j], b'=' | b':') {
+                    j += 1;
+                    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
                         j += 1;
                     }
-                    let val_len = j - val_start;
-                    if j < chars.len() && (chars[j] == '"' || chars[j] == '\'') && val_len >= 6 {
-                        let val: String = chars[val_start..j].iter().collect();
-                        if !is_non_secret_key_name(&key) && !is_benign_credential_rhs(&val, 6) {
-                            return true;
+                    if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') {
+                        j += 1;
+                        let val_start = j;
+                        let mut val_chars = 0usize;
+                        while j < bytes.len() {
+                            let b = bytes[j];
+                            if b < 0x80 {
+                                if matches!(b, b'"' | b'\'' | b'\r' | b'\n') {
+                                    break;
+                                }
+                                j += 1;
+                                val_chars += 1;
+                            } else {
+                                let c = text[j..].chars().next().unwrap();
+                                j += c.len_utf8();
+                                val_chars += 1;
+                            }
+                        }
+                        if j < bytes.len() && matches!(bytes[j], b'"' | b'\'') && val_chars >= 6 {
+                            let val = &text[val_start..j];
+                            if !is_non_secret_key_name(key) && !is_benign_credential_rhs(val, 6) {
+                                return true;
+                            }
                         }
                     }
                 }
             }
         }
-        i += 1;
+        let b = bytes[i];
+        if b < 0x80 {
+            i += 1;
+        } else {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+        }
     }
     false
 }
 
 fn has_unquoted_inline_credential(text: &str) -> bool {
-    let lines: Vec<&str> = text.split('\n').collect();
-    for (line_idx, &raw_line) in lines.iter().enumerate() {
-        let line = if line_idx + 1 < lines.len() {
+    let mut lines = text.split('\n').peekable();
+    while let Some(raw_line) = lines.next() {
+        let line = if lines.peek().is_some() {
             raw_line.strip_suffix('\r').unwrap_or(raw_line)
         } else {
             raw_line
         };
-        let chars: Vec<char> = line.chars().collect();
+        let bytes = line.as_bytes();
         let mut idx = 0usize;
-        while idx < chars.len() && matches!(chars[idx], ' ' | '\t') {
+        while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
             idx += 1;
         }
-        if idx + 7 <= chars.len() {
-            let maybe_export: String = chars[idx..idx + 6].iter().collect();
-            if maybe_export.eq_ignore_ascii_case("export") && matches!(chars[idx + 6], ' ' | '\t') {
-                idx += 6;
-                while idx < chars.len() && matches!(chars[idx], ' ' | '\t') {
-                    idx += 1;
-                }
+        if idx + 7 <= bytes.len()
+            && bytes[idx..idx + 6].eq_ignore_ascii_case(b"export")
+            && matches!(bytes[idx + 6], b' ' | b'\t')
+        {
+            idx += 6;
+            while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
+                idx += 1;
             }
         }
         let key_start = idx;
-        while idx < chars.len() && (chars[idx].is_ascii_alphanumeric() || chars[idx] == '_') {
+        while idx < bytes.len() && is_word_byte(bytes[idx]) {
             idx += 1;
         }
         if idx == key_start {
             continue;
         }
-        let key: String = chars[key_start..idx].iter().collect();
-        if !is_cred_key_part(&key) {
+        let key = &line[key_start..idx];
+        if !is_cred_key_part(key) {
             continue;
         }
-        while idx < chars.len() && matches!(chars[idx], ' ' | '\t') {
+        while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
             idx += 1;
         }
-        if idx >= chars.len() || !matches!(chars[idx], '=' | ':') {
+        if idx >= bytes.len() || !matches!(bytes[idx], b'=' | b':') {
             continue;
         }
         idx += 1;
-        while idx < chars.len() && matches!(chars[idx], ' ' | '\t') {
+        while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
             idx += 1;
         }
         let val_start = idx;
-        while idx < chars.len()
-            && !is_python_space(chars[idx])
-            && !matches!(
-                chars[idx],
-                '#' | '"' | '\'' | '\r' | '\n' | '(' | ')' | ';' | ',' | '[' | ']' | '{' | '}'
-            )
-        {
-            idx += 1;
+        let mut val_chars = 0usize;
+        while idx < bytes.len() {
+            let b = bytes[idx];
+            if b < 0x80 {
+                if is_ascii_python_space(b)
+                    || matches!(
+                        b,
+                        b'#' | b'"'
+                            | b'\''
+                            | b'\r'
+                            | b'\n'
+                            | b'('
+                            | b')'
+                            | b';'
+                            | b','
+                            | b'['
+                            | b']'
+                            | b'{'
+                            | b'}'
+                    )
+                {
+                    break;
+                }
+                idx += 1;
+                val_chars += 1;
+            } else {
+                let c = line[idx..].chars().next().unwrap();
+                if is_python_space(c) {
+                    break;
+                }
+                idx += c.len_utf8();
+                val_chars += 1;
+            }
         }
-        if idx - val_start < 6 {
+        if val_chars < 6 {
             continue;
         }
-        let val: String = chars[val_start..idx].iter().collect();
-        while idx < chars.len() && matches!(chars[idx], ' ' | '\t') {
+        let val = &line[val_start..idx];
+        while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t') {
             idx += 1;
         }
-        if idx < chars.len() && (chars[idx] != '#' || chars[idx..].contains(&'\r')) {
+        if idx < bytes.len() && (bytes[idx] != b'#' || bytes[idx..].contains(&b'\r')) {
             continue;
         }
-        if !is_non_secret_key_name(&key) && is_literal_like_unquoted_rhs(&val) {
+        if !is_non_secret_key_name(key) && is_literal_like_unquoted_rhs(val) {
             return true;
         }
     }
     false
+}
+
+type ByteRangeList = Vec<(usize, usize)>;
+
+/// Sorts and merges overlapping or adjacent `(start, end)` byte-slice line ranges.
+fn merge_line_ranges(mut ranges: ByteRangeList) -> ByteRangeList {
+    if ranges.len() <= 1 {
+        return ranges;
+    }
+    ranges.sort_unstable();
+    let mut merged = Vec::with_capacity(ranges.len());
+    merged.push(ranges[0]);
+    for (start, end) in ranges.into_iter().skip(1) {
+        let last = merged.last_mut().unwrap();
+        if start <= last.1 {
+            if end > last.1 {
+                last.1 = end;
+            }
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+/// Locates occurrences of core credential keywords in `text_lower` (which is ASCII-lowercased and
+/// therefore 1:1 byte-aligned with `text`) and returns merged bounded line slices for quoted
+/// (current line plus one preceding line for `export\n`) and unquoted (current line only) scanning.
+fn find_credential_line_ranges(
+    text: &str,
+    text_lower: &str,
+    matched_keywords: &[&str],
+    include_unquoted: bool,
+) -> (ByteRangeList, ByteRangeList) {
+    let mut quoted_ranges = Vec::new();
+    let mut unquoted_ranges = Vec::new();
+    let text_len = text.len();
+
+    for &kw in matched_keywords {
+        let kw_len = kw.len();
+        let mut search_start = 0usize;
+        while let Some(rel) = text_lower[search_start..].find(kw) {
+            let pos = search_start + rel;
+            let cur_line_start = text[..pos].rfind('\n').map_or(0, |idx| idx + 1);
+            let prev_line_start = if cur_line_start > 0 {
+                text[..cur_line_start - 1]
+                    .rfind('\n')
+                    .map_or(0, |idx| idx + 1)
+            } else {
+                0
+            };
+            let line_end = text[pos + kw_len..]
+                .find('\n')
+                .map_or(text_len, |rel_nl| pos + kw_len + rel_nl + 1);
+            quoted_ranges.push((prev_line_start, line_end));
+            if include_unquoted {
+                unquoted_ranges.push((cur_line_start, line_end));
+            }
+            search_start = pos + kw_len;
+        }
+    }
+
+    (
+        merge_line_ranges(quoted_ranges),
+        merge_line_ranges(unquoted_ranges),
+    )
 }
 
 /// Scans text content for embedded high-confidence credential/private-key patterns.
@@ -1196,11 +1399,61 @@ pub fn scan_secret_content(text: &str, file_path: Option<&str>) -> Option<&'stat
     if has_database_url_password(text) {
         return Some("database_url_password");
     }
-    if has_quoted_inline_credential(text) {
-        return Some("inline_secret_assignment");
+    // ASCII lowercasing preserves 1:1 byte offsets even when multi-byte Unicode
+    // characters (e.g. U+0130 'İ' or U+017F 'ſ') precede a credential.
+    // Group the 15 core keywords by shared substrings so clean files only run 6 fast scans.
+    const KEYWORD_GROUPS: &[(&str, &[&str])] = &[
+        (
+            "secret",
+            &[
+                "secret_key",
+                "secret_access_key",
+                "aws_secret",
+                "client_secret",
+                "app_secret",
+                "jwt_secret",
+            ],
+        ),
+        ("_token", &["access_token", "auth_token", "refresh_token"]),
+        ("api", &["api_key", "apikey"]),
+        ("pass", &["password", "passwd"]),
+        ("pwd", &["pwd"]),
+        ("private_key", &["private_key"]),
+    ];
+    let text_lower = text.to_ascii_lowercase();
+    let mut matched_keywords: [&str; 15] = [""; 15];
+    let mut matched_count = 0usize;
+    for &(gate, group) in KEYWORD_GROUPS {
+        if text_lower.contains(gate) {
+            for &kw in group {
+                if kw == gate || text_lower.contains(kw) {
+                    matched_keywords[matched_count] = kw;
+                    matched_count += 1;
+                }
+            }
+        }
     }
-    if is_config_file_for_unquoted_secrets(file_path) && has_unquoted_inline_credential(text) {
-        return Some("inline_secret_assignment");
+    if matched_count == 0 {
+        return None;
+    }
+    let check_unquoted = is_config_file_for_unquoted_secrets(file_path);
+    let (quoted_ranges, unquoted_ranges) = find_credential_line_ranges(
+        text,
+        &text_lower,
+        &matched_keywords[..matched_count],
+        check_unquoted,
+    );
+    for (start, end) in quoted_ranges {
+        if has_quoted_inline_credential(&text[start..end]) {
+            return Some("inline_secret_assignment");
+        }
+    }
+    if check_unquoted {
+        for (start, end) in unquoted_ranges {
+            if has_unquoted_inline_credential(&text[start..end]) {
+                return Some("inline_secret_assignment");
+            }
+        }
     }
     None
 }
@@ -2737,5 +2990,114 @@ mod tests {
         assert_eq!(report.items.len(), 1);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_scan_secret_content_prefilters_unicode_and_edge_cases() {
+        let secret_val = format!("{}prod", "SuperSecret99!_");
+        let cred_key = format!("{}{}", "pass", "word");
+
+        // Long-s negative control (U+017F must not match ASCII 's')
+        let long_s_line = format!("pas\u{017f}word = \"{}\"\n", secret_val);
+        assert_eq!(scan_secret_content(&long_s_line, Some("src/auth.py")), None);
+        assert_eq!(scan_secret_content(&long_s_line, None), None);
+
+        // U+0130 ('İ') length-expanding Unicode before a credential must keep byte slices aligned
+        let mixed = format!(
+            "{}{} = \"{}\"\n",
+            "\u{0130}stanbul header\n".repeat(10),
+            cred_key,
+            secret_val
+        );
+        assert_eq!(
+            scan_secret_content(&mixed, Some("src/auth.py")),
+            Some("inline_secret_assignment")
+        );
+
+        // Unicode whitespace boundary (NBSP \u{00A0}) before credential and after `export`
+        let nbsp_quoted = format!("\u{00a0}export\u{00a0}{} = \"{}\"\n", cred_key, secret_val);
+        assert_eq!(
+            scan_secret_content(&nbsp_quoted, Some("src/auth.py")),
+            Some("inline_secret_assignment")
+        );
+
+        // Multiline `export\n` followed by credential on next line
+        let multiline_export = format!("header\nexport\n{} = \"{}\"\n", cred_key, secret_val);
+        assert_eq!(
+            scan_secret_content(&multiline_export, Some("src/auth.py")),
+            Some("inline_secret_assignment")
+        );
+
+        // Overlapping Slack prefix negative & positive controls
+        let slack_pos = format!("token={}b-1234567890ab", "xox");
+        assert_eq!(scan_secret_content(&slack_pos, None), Some("slack_token"));
+        let slack_overlap = format!("{}oxoxb-1234567890ab", "x");
+        assert_eq!(scan_secret_content(&slack_overlap, None), None);
+
+        // Database URL on same line after benign http:// URL
+        let db_line = format!(
+            "http://example.com {}://admin:{}@db.internal:5432/app\n",
+            "postgresql", "s3cr3tP4ss"
+        );
+        assert_eq!(
+            scan_secret_content(&db_line, None),
+            Some("database_url_password")
+        );
+
+        // Multi-byte password length check in DB URL (3 Sinhala chars < 4 chars -> None, 4 -> match)
+        let db_short_mb = format!("{}://admin:\u{0dc3}\u{0dd2}\u{0d82}@db/app", "postgres");
+        assert_eq!(scan_secret_content(&db_short_mb, None), None);
+        let db_ok_mb = format!(
+            "{}://admin:\u{0dc3}\u{0dd2}\u{0d82}\u{0dc4}@db/app",
+            "postgres"
+        );
+        assert_eq!(
+            scan_secret_content(&db_ok_mb, None),
+            Some("database_url_password")
+        );
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn test_scan_secret_content_release_large_clean_json_benchmark() {
+        let record = concat!(
+            "    {\n",
+            "      \"id\": \"node-000001\",\n",
+            "      \"role\": \"assistant\",\n",
+            "      \"timestamp\": \"2026-12-13T12:00:00Z\",\n",
+            "      \"metadata\": {\n",
+            "        \"tokens\": 128,\n",
+            "        \"latency_ms\": 42,\n",
+            "        \"status\": \"ok\"\n",
+            "      },\n",
+            "      \"content\": \"The quick brown fox jumps over the lazy dog while analyzing repository architecture.\"\n",
+            "    }"
+        );
+        let mut payload = String::with_capacity(1_200_000);
+        payload.push_str("{\n  \"nodes\": [\n");
+        for idx in 0..3600 {
+            if idx > 0 {
+                payload.push_str(",\n");
+            }
+            payload.push_str(record);
+        }
+        payload.push_str("\n  ]\n}\n");
+        assert!(payload.len() >= 900_000);
+
+        // Warmup
+        assert_eq!(scan_secret_content(&payload, None), None);
+
+        let mut samples_ms = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let t0 = std::time::Instant::now();
+            assert_eq!(scan_secret_content(&payload, None), None);
+            samples_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let median_ms = samples_ms[samples_ms.len() / 2];
+        assert!(
+            median_ms < 20.0,
+            "Release scan_secret_content on ~1.13 MB clean JSON regressed to {median_ms:.2} ms (expected < 20 ms)"
+        );
     }
 }
