@@ -2128,10 +2128,12 @@ class SidecarRuntimeManager:
         saved_ovr: dict[str, Any] = {}
         if target_gguf is not None:
             try:
+                import importlib
+
                 try:
-                    from research import config as _cfg_mod
+                    _cfg_mod: Any = importlib.import_module("research.config")
                 except ModuleNotFoundError:
-                    import config as _cfg_mod
+                    _cfg_mod = importlib.import_module("config")
                 saved_ovr = _cfg_mod.get_model_load_config(target_gguf.name) or {}
                 if not saved_ovr:
                     saved_ovr = _cfg_mod.get_model_load_config(target_gguf.stem) or {}

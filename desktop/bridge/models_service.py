@@ -386,15 +386,15 @@ def _build_effective_load_config_response(
     eff_kv_k = str(solved.get("kv_cache_k") or solved.get("kv_dtype") or "q8_0")
     eff_kv_v = str(solved.get("kv_cache_v") or solved.get("kv_dtype") or "q8_0")
     eff_draft_model = solved.get("draft_model") or None
-    eff_draft_max_tokens = int(
-        solved.get("draft_max_tokens")
-        if solved.get("draft_max_tokens") is not None
+    raw_draft_max_tokens = solved.get("draft_max_tokens")
+    eff_draft_max_tokens = (
+        int(raw_draft_max_tokens)
+        if raw_draft_max_tokens is not None
         else _DEFAULT_DRAFT_MAX_TOKENS
     )
-    eff_draft_p_min = float(
-        solved.get("draft_p_min")
-        if solved.get("draft_p_min") is not None
-        else _DEFAULT_DRAFT_P_MIN
+    raw_draft_p_min = solved.get("draft_p_min")
+    eff_draft_p_min = (
+        float(raw_draft_p_min) if raw_draft_p_min is not None else _DEFAULT_DRAFT_P_MIN
     )
     return {
         "success": True,
