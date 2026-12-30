@@ -689,6 +689,20 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn(r"files: ^(research|desktop|tools)/.*\.py$", hook_body)
         self.assertIn("pass_filenames: false", hook_body)
 
+        import_hook_body = extract_pre_commit_hook_block(
+            pre_commit_text, "check-import-boundaries"
+        )
+        self.assertIsNotNone(
+            import_hook_body,
+            "check-import-boundaries hook missing from .pre-commit-config.yaml",
+        )
+        assert import_hook_body is not None
+        self.assertIn(
+            "entry: python tools/check_import_boundaries.py", import_hook_body
+        )
+        self.assertIn("language: system", import_hook_body)
+        self.assertIn("pass_filenames: false", import_hook_body)
+
     def test_pre_commit_and_agents_md_enforce_ci_static_guards(self) -> None:
         for job_id in ("ui-stylelint", "trust-root-guard", "codeowners-parity"):
             self.assertIn(job_id, self.ci_gate_block)
@@ -1036,9 +1050,9 @@ class TestCiGateWorkflow(unittest.TestCase):
 
         self.assertIn("Run Secret Leak Scanner", steps)
         secret_step = steps["Run Secret Leak Scanner"]
-        self.assertIn(
-            "if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}",
-            secret_step,
+        self.assertIsNone(
+            re.search(r"^\s+if:\s*", secret_step, flags=re.MULTILINE),
+            "Run Secret Leak Scanner must run unconditionally on PRs, pushes, and workflow_call",
         )
         self.assertIn("python tools/check_secrets.py", secret_step)
 

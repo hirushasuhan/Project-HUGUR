@@ -111,7 +111,6 @@ jobs:
           python-version: '3.12'
 
       - name: Run Secret Leak Scanner
-        if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
         run: python tools/check_secrets.py
 
       - name: Verify Release Version Alignment
