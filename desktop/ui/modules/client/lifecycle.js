@@ -808,6 +808,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
     toastOpts && typeof toastOpts.actionLabel === "string" ? toastOpts.actionLabel.trim() : "";
   const onAction =
     toastOpts && typeof toastOpts.onAction === "function" ? toastOpts.onAction : null;
+  const skipLiveAnnounce = Boolean(toastOpts && toastOpts.announce === false);
   const defaultTitle = type === "success" ? "Success" :
                        type === "error" ? "Error" :
                        type === "warning" ? "Notice" : "Information";
@@ -817,7 +818,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
     ? `${resolvedTitle}: ${resolvedMessage}`
     : (resolvedMessage || resolvedTitle);
 
-  if (typeof window !== "undefined" && window.HugurA11y) {
+  if (!skipLiveAnnounce && typeof window !== "undefined" && window.HugurA11y) {
     if (isAlert && typeof window.HugurA11y.announceAlert === "function") {
       window.HugurA11y.announceAlert(announceText);
     } else if (!isAlert && typeof window.HugurA11y.announceStatus === "function") {
@@ -888,7 +889,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
 
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
-  if (typeof toast.setAttribute === "function") {
+  if (!skipLiveAnnounce && typeof toast.setAttribute === "function") {
     toast.setAttribute("role", isAlert ? "alert" : "status");
     toast.setAttribute("aria-atomic", "true");
   }

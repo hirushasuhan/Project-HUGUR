@@ -3891,6 +3891,11 @@
     display: none;
   }
 
+  /* Keep focus ring inset inside overflow: hidden MCP approval arguments panel (WCAG 2.2 SC 2.1.1 / SC 2.4.7). */
+  .hitl-args-panel .hitl-args-body:focus-visible {
+    outline-offset: -2px;
+  }
+
   /* ==========================================================================
      Reduced Motion Overrides (WCAG 2.2 SC 2.2.2, SC 2.3.3, C39, G4, G186)
      Placed in @layer utilities so overrides beat all lower layers without !important.
