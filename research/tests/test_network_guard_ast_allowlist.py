@@ -80,6 +80,7 @@ APPROVED_UNGUARDED_OPENER_MODULES: dict[str, str] = {
 APPROVED_HTTP_CLIENT_MODULES: dict[str, str] = {}
 
 APPROVED_SOCKET_MODULES: dict[str, str] = {
+    "research/cli_server.py": "Loopback 127.0.0.1 TCP readiness probe for local desktop bridge lifecycle CLI.",
     "research/raw_http.py": "IP-pinned raw HTTP/HTTPS transport executed strictly after net_guard.validate_url.",
     "research/reasoner.py": "Local LLM reasoner host address check for loopback/private model endpoints.",
     "research/run_m2a_matrix.py": "Adversarial M2a sandbox containment matrix loopback listener/probe.",

@@ -1914,6 +1914,7 @@
   }
 
   .model-load-fit-track {
+    display: flex;
     width: 100%;
     height: 6px;
     border-radius: var(--radius-full);
@@ -1923,7 +1924,6 @@
 
   .model-load-fit-fill {
     height: 100%;
-    border-radius: var(--radius-full);
     background: var(--accent-green);
     transition: width var(--trans-fast), background var(--trans-fast);
   }
@@ -1934,6 +1934,20 @@
 
   .model-load-fit-fill.fit-danger {
     background: var(--accent-red);
+  }
+
+  .model-load-fit-fill-draft {
+    height: 100%;
+    background: var(--status-success-fg);
+    transition: width var(--trans-fast), background var(--trans-fast);
+  }
+
+  .model-load-fit-fill-draft.fit-warn {
+    background: var(--status-warn-fg);
+  }
+
+  .model-load-fit-fill-draft.fit-danger {
+    background: var(--status-danger-fg);
   }
 
   .model-load-fit-subtext {
@@ -2025,6 +2039,62 @@
     border: 1px solid var(--border-frost);
     color: var(--text-primary);
     font-size: var(--text-xs);
+  }
+
+  .model-load-speculative-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .model-load-draft-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: var(--text-2xs);
+    color: var(--status-success-fg);
+  }
+
+  .model-load-draft-status.hidden {
+    display: none;
+  }
+
+  .model-load-draft-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: var(--status-success-fg);
+    flex-shrink: 0;
+  }
+
+  .model-load-draft-advanced {
+    border-radius: var(--radius-md);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-frost);
+    padding: 10px 12px;
+  }
+
+  .model-load-draft-advanced.hidden {
+    display: none;
+  }
+
+  .model-load-draft-advanced-summary {
+    cursor: pointer;
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+    user-select: none;
+  }
+
+  .model-load-draft-advanced-grid {
+    margin-top: 10px;
+  }
+
+  .model-load-draft-input {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: none;
+    text-align: left;
   }
 
   .model-load-toggles {

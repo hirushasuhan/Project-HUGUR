@@ -120,7 +120,7 @@ class TestEphemeralPolicyRegistry(unittest.TestCase):
     def test_ttl_expiration_invokes_callbacks_and_unregisters(self):
         reg = ephemeral_policy.EphemeralSessionRegistry(ttl_seconds=10.0)
         expired_seen = []
-        reg.on_expire(lambda sid: expired_seen.append(sid), weak=False)
+        reg.on_expire(expired_seen.append, weak=False)
         reg.register("eph_ttl_1", now=100.0)
         self.assertTrue(reg.is_registered("eph_ttl_1", now=105.0))
         self.assertFalse(reg.is_registered("eph_ttl_1", now=111.0))

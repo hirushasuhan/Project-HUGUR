@@ -41,6 +41,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["js-suite"], 300)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["browser-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["root-unit-suite"], 600)
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["desktop-scripts"], 300)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-suite"], 600)
 
     def test_sandbox_suite_uses_default_timeout_and_cancels(self) -> None:
@@ -235,6 +236,12 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             self.assertEqual(
                 ci_gate_runner.run_root_unit_suite(
                     platform_name="linux", timeout_seconds=-4
+                ),
+                1,
+            )
+            self.assertEqual(
+                ci_gate_runner.run_desktop_scripts_suite(
+                    platform_name="linux", timeout_seconds=-2
                 ),
                 1,
             )
@@ -486,6 +493,69 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             "FATAL: Helper drift test detected bridge flag state drift",
             stderr_buf.getvalue(),
         )
+
+    def test_desktop_scripts_suite_uses_default_timeout_floor_and_zero_skips(
+        self,
+    ) -> None:
+        fake_res = _make_result(tests_run=ci_gate_runner.DESKTOP_SCRIPTS_MIN_TESTS)
+        orig_cwd = os.getcwd()
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_desktop_scripts_test_module",
+                return_value=types.ModuleType("dummy_desktop_script"),
+            ) as mock_loader,
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
+        ):
+            rc = ci_gate_runner.main(
+                ["desktop-scripts", "--platform", "linux", "--verbosity", "0"]
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertGreater(mock_loader.call_count, 0)
+        mock_arm.assert_called_once_with(300, exit=True)
+        mock_cancel.assert_called_once_with()
+        self.assertEqual(os.getcwd(), orig_cwd)
+
+        # Negative control: skipped test must fail closed.
+        skipped_res = _make_result(tests_run=ci_gate_runner.DESKTOP_SCRIPTS_MIN_TESTS)
+        skipped_res.skipped.append((unittest.TestCase(), "unexpected skip"))
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_desktop_scripts_test_module",
+                return_value=types.ModuleType("dummy_desktop_script"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=skipped_res),
+            redirect_stderr(stderr_buf),
+        ):
+            rc_skip = ci_gate_runner.run_desktop_scripts_suite(
+                platform_name="linux", verbosity=0, timeout_seconds=0
+            )
+        self.assertEqual(rc_skip, 1)
+        self.assertIn("below required minimum floor", stderr_buf.getvalue())
+
+    def test_bridge_key_constants_declared_once(self) -> None:
+        source = (TOOLS_DIR / "ci_gate_runner.py").read_text(encoding="utf-8")
+        self.assertEqual(source.count("BRIDGE_ENV_KEYS: tuple[str, ...] ="), 1)
+        self.assertEqual(source.count("BRIDGE_ATTR_KEYS: tuple[str, ...] ="), 1)
 
 
 if __name__ == "__main__":

@@ -18,9 +18,11 @@ Enforces defense in depth:
 
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
+import time
 from typing import Any
 
 try:
@@ -511,3 +513,545 @@ def run_isolated_task_eval(
                 return False, "Hidden test assertion returned False"
         except Exception as e:
             return False, f"Test failure: {e}"
+
+
+# ---------------------------------------------------------------------------
+# Interactive Chat Studio Snippet Runner (Fail-Closed OS Sandbox)
+# ---------------------------------------------------------------------------
+
+INTERACTIVE_DEFAULT_TIMEOUT_SEC = 60.0
+INTERACTIVE_MAX_TIMEOUT_SEC = 60.0
+INTERACTIVE_DEFAULT_MEMORY_MB = 1024.0
+INTERACTIVE_DEFAULT_MAX_OUTPUT_BYTES = 65_536
+_INTERACTIVE_RESULT_FILENAME = "_hugur_result.json"
+_INTERACTIVE_RESULT_MAX_BYTES = 950_000
+
+INTERACTIVE_WORKER_SCRIPT = r'''
+import ast
+import base64
+import io
+import json
+import os
+import socket
+import sys
+import traceback
+
+try:
+    import _socket
+except Exception:
+    _socket = None
+
+# 1. Scrub inherited host environment variables (defense in depth)
+_work_dir_init = os.path.dirname(os.path.abspath(__file__))
+_safe_env_keys = {
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "PATH",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "PYTHONIOENCODING",
+    "LANG",
+}
+for _env_key in list(os.environ.keys()):
+    if _env_key.upper() not in _safe_env_keys:
+        os.environ.pop(_env_key, None)
+
+os.environ["PATH"] = os.path.dirname(sys.executable)
+os.environ["TEMP"] = _work_dir_init
+os.environ["TMP"] = _work_dir_init
+os.environ["TMPDIR"] = _work_dir_init
+os.environ["HOME"] = _work_dir_init
+os.environ["PYTHONIOENCODING"] = "utf-8"
+os.environ["MPLBACKEND"] = "Agg"
+os.environ["MPLCONFIGDIR"] = _work_dir_init
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["NUMEXPR_NUM_THREADS"] = "1"
+os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
+
+# 2. Defense-in-depth socket interception inside the OS-sandboxed worker
+def _blocked_socket(*args, **kwargs):
+    raise PermissionError("Network access is blocked in sandbox")
+
+
+socket.socket = _blocked_socket
+if _socket is not None:
+    try:
+        _socket.socket = _blocked_socket
+    except Exception:
+        pass
+
+
+class _BoundedTeeStream:
+    """Captures up to max_bytes while also flushing bounded output to real stream
+    so partial STDOUT/STDERR is preserved if the OS sandbox kills the process
+    on timeout or user Stop."""
+
+    def __init__(self, real_stream, max_bytes):
+        self._real = real_stream
+        self._max_bytes = max(1024, int(max_bytes))
+        self._buf = []
+        self._written_bytes = 0
+        self.truncated = False
+
+    def write(self, data):
+        if not isinstance(data, str):
+            data = str(data)
+        if not data:
+            return 0
+        if self._written_bytes >= self._max_bytes:
+            self.truncated = True
+            return len(data)
+        raw = data.encode("utf-8", errors="replace")
+        remaining = self._max_bytes - self._written_bytes
+        if len(raw) > remaining:
+            piece = raw[:remaining].decode("utf-8", errors="replace")
+            self._buf.append(piece)
+            self._written_bytes = self._max_bytes
+            self.truncated = True
+            try:
+                self._real.write(piece)
+                self._real.flush()
+            except Exception:
+                pass
+            return len(data)
+        self._buf.append(data)
+        self._written_bytes += len(raw)
+        try:
+            self._real.write(data)
+            self._real.flush()
+        except Exception:
+            pass
+        return len(data)
+
+    def flush(self):
+        try:
+            self._real.flush()
+        except Exception:
+            pass
+
+    def getvalue(self):
+        return "".join(self._buf)
+
+
+def _capture_matplotlib_figures(max_figures=6, max_total_b64_bytes=700_000):
+    images = []
+    plt = sys.modules.get("matplotlib.pyplot")
+    if plt is None:
+        return images
+    total_b64 = 0
+    try:
+        fignums = list(plt.get_fignums())[:max_figures]
+        for num in fignums:
+            fig = plt.figure(num)
+            buf = io.BytesIO()
+            fig.savefig(buf, format="png", dpi=120, bbox_inches="tight")
+            png_bytes = buf.getvalue()
+            if not png_bytes:
+                continue
+            b64 = base64.b64encode(png_bytes).decode("ascii")
+            if total_b64 + len(b64) > max_total_b64_bytes:
+                break
+            total_b64 += len(b64)
+            images.append({"mime": "image/png", "data_b64": b64})
+        plt.close("all")
+    except Exception:
+        pass
+    return images
+
+
+def _format_result(val, max_chars=16384):
+    if val is None:
+        return None
+    try:
+        text = repr(val)
+    except Exception as e:
+        text = f"<unrepr-able {type(val).__name__}: {e}>"
+    if len(text) > max_chars:
+        text = text[:max_chars] + "\n... [result truncated]"
+    return text
+
+
+def _write_result_file(work_dir, payload):
+    result_path = os.path.join(work_dir, "_hugur_result.json")
+    with open(result_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+
+
+def main():
+    work_dir = os.path.dirname(os.path.abspath(__file__))
+    req_path = os.path.join(work_dir, "request.json")
+    snippet_path = os.path.join(work_dir, "snippet.py")
+
+    max_output_bytes = 65536
+    try:
+        with open(req_path, "r", encoding="utf-8") as f:
+            req = json.loads(f.read() or "{}")
+        if isinstance(req, dict) and isinstance(req.get("max_output_bytes"), int):
+            max_output_bytes = max(1024, min(req["max_output_bytes"], 262144))
+    except Exception:
+        pass
+
+    try:
+        with open(snippet_path, "r", encoding="utf-8") as f:
+            code = f.read()
+    except Exception as e:
+        _write_result_file(
+            work_dir,
+            {
+                "status": "error",
+                "stdout": "",
+                "stderr": "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "result": None,
+                "images": [],
+                "error": f"Failed to read snippet: {type(e).__name__}: {e}",
+            },
+        )
+        return
+
+    real_stdout = sys.stdout
+    real_stderr = sys.stderr
+    cap_stdout = _BoundedTeeStream(real_stdout, max_output_bytes)
+    cap_stderr = _BoundedTeeStream(real_stderr, max_output_bytes)
+
+    status = "ok"
+    result_text = None
+    error_text = ""
+    images = []
+
+    sys.stdout = cap_stdout
+    sys.stderr = cap_stderr
+    try:
+        tree = ast.parse(code, filename="<snippet>", mode="exec")
+        trailing_expr = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            trailing_expr = tree.body.pop()
+
+        scope = {"__name__": "__main__"}
+        if tree.body:
+            exec_code = compile(tree, "<snippet>", "exec")
+            exec(exec_code, scope)
+        if trailing_expr is not None:
+            eval_node = ast.Expression(body=trailing_expr.value)
+            ast.fix_missing_locations(eval_node)
+            eval_code = compile(eval_node, "<snippet>", "eval")
+            val = eval(eval_code, scope)
+            result_text = _format_result(val)
+    except SyntaxError as e:
+        status = "syntax_error"
+        error_text = f"SyntaxError: {e.msg} (line {e.lineno or 0})"
+        cap_stderr.write(traceback.format_exc())
+    except BaseException as e:
+        status = "error"
+        error_text = f"{type(e).__name__}: {e}"
+        cap_stderr.write(traceback.format_exc())
+    finally:
+        images = _capture_matplotlib_figures()
+        sys.stdout = real_stdout
+        sys.stderr = real_stderr
+
+    _write_result_file(
+        work_dir,
+        {
+            "status": status,
+            "stdout": cap_stdout.getvalue(),
+            "stderr": cap_stderr.getvalue(),
+            "stdout_truncated": cap_stdout.truncated,
+            "stderr_truncated": cap_stderr.truncated,
+            "result": result_text,
+            "images": images,
+            "error": error_text,
+        },
+    )
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def _read_regular_result_json(
+    tmp_dir: str, filename: str = _INTERACTIVE_RESULT_FILENAME
+) -> dict[str, Any] | None:
+    """Safely reads the worker JSON output file without following symlinks."""
+    path = os.path.join(tmp_dir, filename)
+    flags = os.O_RDONLY
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    if hasattr(os, "O_NONBLOCK"):
+        flags |= os.O_NONBLOCK
+    if hasattr(os, "O_CLOEXEC"):
+        flags |= os.O_CLOEXEC
+    try:
+        if os.path.islink(path):
+            return None
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        chunks: list[bytes] = []
+        remaining = _INTERACTIVE_RESULT_MAX_BYTES
+        while remaining > 0:
+            data = os.read(fd, min(65536, remaining))
+            if not data:
+                break
+            chunks.append(data)
+            remaining -= len(data)
+        raw = b"".join(chunks).decode("utf-8", errors="replace")
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _sandbox_engine_name() -> str:
+    if sys.platform == "win32":
+        return "appcontainer"
+    if sys.platform.startswith("linux"):
+        return "bubblewrap"
+    return "unavailable"
+
+
+def run_interactive_python(
+    code_str: str,
+    *,
+    timeout_sec: float = INTERACTIVE_DEFAULT_TIMEOUT_SEC,
+    memory_mb: float = INTERACTIVE_DEFAULT_MEMORY_MB,
+    max_output_bytes: int = INTERACTIVE_DEFAULT_MAX_OUTPUT_BYTES,
+    cancel_event: threading.Event | None = None,
+    profile: str = "chat_execution",
+) -> dict[str, Any]:
+    """
+    Executes an interactive Chat Studio Python snippet inside the fail-closed OS sandbox.
+
+    Enforces:
+    1. Fail-closed OS sandbox readiness via ``_ensure_os_sandbox_ready()`` (no host fallback).
+    2. Tier-1 AST pre-check via ``ast_guard.check_source(code_str, profile=profile)``.
+    3. Tier-2 OS isolation (Linux bwrap ``--unshare-net`` / Windows AppContainer + Job Objects)
+       with timeout, memory ceiling, ``max_processes=1``, bounded STDOUT/STDERR, and scratch cleanup.
+    4. Captures STDOUT, STDERR, trailing AST expression RESULT, and matplotlib Agg PNG figures.
+    """
+    started = time.monotonic()
+    engine = _sandbox_engine_name()
+    bounded_timeout = max(1.0, min(float(timeout_sec), INTERACTIVE_MAX_TIMEOUT_SEC))
+    bounded_output = max(1024, min(int(max_output_bytes), 262_144))
+
+    def _elapsed_ms() -> int:
+        return max(0, int(round((time.monotonic() - started) * 1000)))
+
+    sandbox_ok, sandbox_msg = _ensure_os_sandbox_ready()
+    if not sandbox_ok:
+        return {
+            "ok": False,
+            "status": "sandbox_unavailable",
+            "stdout": "",
+            "stderr": "",
+            "stdout_truncated": False,
+            "stderr_truncated": False,
+            "result": None,
+            "images": [],
+            "elapsed_ms": _elapsed_ms(),
+            "sandbox_engine": "unavailable",
+            "error": sandbox_msg,
+            "violations": [],
+        }
+
+    guard_report = check_source(code_str, profile=profile)
+    if not guard_report.ok:
+        violation_lines = [str(v) for v in guard_report.violations]
+        details = "; ".join(violation_lines)
+        is_syntax = any(v.rule == "syntax" for v in guard_report.violations)
+        return {
+            "ok": False,
+            "status": "syntax_error" if is_syntax else "blocked",
+            "stdout": "",
+            "stderr": "",
+            "stdout_truncated": False,
+            "stderr_truncated": False,
+            "result": None,
+            "images": [],
+            "elapsed_ms": _elapsed_ms(),
+            "sandbox_engine": engine,
+            "error": (
+                f"SyntaxError: {details}"
+                if is_syntax
+                else f"AST guard blocked snippet: {details}"
+            ),
+            "violations": violation_lines,
+        }
+
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
+        snippet_path = os.path.join(tmp_dir, "snippet.py")
+        worker_path = os.path.join(tmp_dir, "interactive_worker.py")
+        request_path = os.path.join(tmp_dir, "request.json")
+
+        try:
+            with open(snippet_path, "w", encoding="utf-8") as f:
+                f.write(code_str)
+            with open(worker_path, "w", encoding="utf-8") as f:
+                f.write(INTERACTIVE_WORKER_SCRIPT)
+            with open(request_path, "w", encoding="utf-8") as f:
+                json.dump({"max_output_bytes": bounded_output}, f)
+        except Exception as e:
+            return {
+                "ok": False,
+                "status": "error",
+                "stdout": "",
+                "stderr": "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "result": None,
+                "images": [],
+                "elapsed_ms": _elapsed_ms(),
+                "sandbox_engine": engine,
+                "error": f"Failed to stage sandbox files: {type(e).__name__}: {e}",
+                "violations": [],
+            }
+
+        sandbox = None
+        try:
+            sandbox = get_sandbox(
+                memory_mb=memory_mb,
+                timeout_sec=bounded_timeout,
+                scratch_dir=tmp_dir,
+                max_output_bytes=bounded_output,
+                max_processes=1,
+            )
+            sandbox.setup()
+            sb_result = sandbox.execute(worker_path, cancel_event=cancel_event)
+        except Exception as e:
+            return {
+                "ok": False,
+                "status": "error",
+                "stdout": "",
+                "stderr": "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "result": None,
+                "images": [],
+                "elapsed_ms": _elapsed_ms(),
+                "sandbox_engine": engine,
+                "error": f"OS sandbox execution error: {type(e).__name__}: {e}",
+                "violations": [],
+            }
+        finally:
+            if sandbox is not None:
+                try:
+                    sandbox.cleanup()
+                except Exception:
+                    pass
+
+        if sb_result.status == "terminated":
+            return {
+                "ok": False,
+                "status": "terminated",
+                "stdout": sb_result.stdout or "",
+                "stderr": sb_result.stderr or "",
+                "stdout_truncated": len((sb_result.stdout or "").encode("utf-8"))
+                >= bounded_output,
+                "stderr_truncated": len((sb_result.stderr or "").encode("utf-8"))
+                >= bounded_output,
+                "result": None,
+                "images": [],
+                "elapsed_ms": _elapsed_ms(),
+                "sandbox_engine": engine,
+                "error": "Execution stopped by user.",
+                "violations": [],
+            }
+
+        if sb_result.status == "timeout":
+            return {
+                "ok": False,
+                "status": "timeout",
+                "stdout": sb_result.stdout or "",
+                "stderr": sb_result.stderr or "",
+                "stdout_truncated": len((sb_result.stdout or "").encode("utf-8"))
+                >= bounded_output,
+                "stderr_truncated": len((sb_result.stderr or "").encode("utf-8"))
+                >= bounded_output,
+                "result": None,
+                "images": [],
+                "elapsed_ms": _elapsed_ms(),
+                "sandbox_engine": engine,
+                "error": f"Execution timed out ({bounded_timeout:g}s limit exceeded; sandboxed process terminated).",
+                "violations": [],
+            }
+
+        if sb_result.status == "memory_limit":
+            return {
+                "ok": False,
+                "status": "memory_limit",
+                "stdout": sb_result.stdout or "",
+                "stderr": sb_result.stderr or "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "result": None,
+                "images": [],
+                "elapsed_ms": _elapsed_ms(),
+                "sandbox_engine": engine,
+                "error": "Execution exceeded sandbox memory limit.",
+                "violations": [],
+            }
+
+        payload = _read_regular_result_json(tmp_dir)
+        if payload is None:
+            raw_err = (sb_result.stderr or sb_result.stdout or "").strip()
+            return {
+                "ok": False,
+                "status": "error",
+                "stdout": sb_result.stdout or "",
+                "stderr": sb_result.stderr or "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "result": None,
+                "images": [],
+                "elapsed_ms": _elapsed_ms(),
+                "sandbox_engine": engine,
+                "error": (
+                    f"Sandboxed worker exited unexpectedly: {raw_err[:300]}"
+                    if raw_err
+                    else "Sandboxed worker exited without producing output."
+                ),
+                "violations": [],
+            }
+
+        raw_images = payload.get("images")
+        safe_images: list[dict[str, str]] = []
+        if isinstance(raw_images, list):
+            for item in raw_images[:6]:
+                if (
+                    isinstance(item, dict)
+                    and item.get("mime") == "image/png"
+                    and isinstance(item.get("data_b64"), str)
+                    and item["data_b64"]
+                ):
+                    safe_images.append(
+                        {"mime": "image/png", "data_b64": item["data_b64"]}
+                    )
+
+        worker_status = str(payload.get("status") or "error")
+        return {
+            "ok": worker_status == "ok",
+            "status": worker_status,
+            "stdout": str(payload.get("stdout") or ""),
+            "stderr": str(payload.get("stderr") or ""),
+            "stdout_truncated": bool(payload.get("stdout_truncated")),
+            "stderr_truncated": bool(payload.get("stderr_truncated")),
+            "result": payload.get("result")
+            if isinstance(payload.get("result"), str)
+            else None,
+            "images": safe_images,
+            "elapsed_ms": _elapsed_ms(),
+            "sandbox_engine": engine,
+            "error": str(payload.get("error") or ""),
+            "violations": [],
+        }

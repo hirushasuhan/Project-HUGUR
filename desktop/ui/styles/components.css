@@ -2453,12 +2453,28 @@
     flex-direction: column;
     gap: 10px;
   }
+  .hitl-action-card.is-resolved {
+    padding: 12px 14px;
+    gap: 8px;
+  }
   .hitl-action-card.is-approved,
   .hitl-action-card.is-session-approved {
     border-color: var(--status-success-border);
+    background: var(--status-success-bg);
   }
-  .hitl-action-card.is-denied {
+  .hitl-action-card.is-denied,
+  .hitl-action-card.is-blocked {
     border-color: var(--status-danger-border);
+    background: var(--status-danger-bg);
+  }
+  .hitl-action-card.is-approved .hitl-shield-icon,
+  .hitl-action-card.is-session-approved .hitl-shield-icon {
+    color: var(--status-success-fg);
+  }
+  .hitl-action-card.is-denied .hitl-shield-icon,
+  .hitl-action-card.is-blocked .hitl-shield-icon,
+  .hitl-action-card.is-error .hitl-shield-icon {
+    color: var(--status-danger-fg);
   }
   .hitl-header-row {
     display: flex;
@@ -2494,12 +2510,29 @@
   }
   .hitl-action-card.is-approved .hitl-status-badge,
   .hitl-action-card.is-session-approved .hitl-status-badge {
-    color: var(--accent-green);
+    color: var(--status-success-fg);
     border-color: var(--status-success-border);
+    background: var(--status-success-bg);
   }
-  .hitl-action-card.is-denied .hitl-status-badge {
-    color: var(--accent-red);
+  .hitl-action-card.is-denied .hitl-status-badge,
+  .hitl-action-card.is-blocked .hitl-status-badge,
+  .hitl-action-card.is-error .hitl-status-badge {
+    color: var(--status-danger-fg);
     border-color: var(--status-danger-border);
+    background: var(--status-danger-bg);
+  }
+  .hitl-error-notice {
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+    font-size: var(--text-xs);
+    line-height: 1.45;
+    word-break: break-word;
+  }
+  .hitl-action-card.is-resolved .hitl-actions {
+    display: none;
   }
   .hitl-detail {
     font-size: var(--text-xs);

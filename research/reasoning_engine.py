@@ -20,19 +20,29 @@ from dataclasses import dataclass, field
 from typing import Any
 
 try:
-    from hardware_telemetry import HardwareTelemetry
+    if __package__:
+        from .hardware_telemetry import HardwareTelemetry
+    else:
+        from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
 except ImportError:  # pragma: no cover
     HardwareTelemetry = None  # type: ignore
 
-try:
-    from thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
-    from thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
-except ImportError:  # pragma: no cover
-    from research.thinking_engine import (
+if __package__:
+    from .thinking_engine import (
         extract_structured_verdict,
         format_role_cognitive_prompt,
     )
-    from research.thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
+    from .thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
+else:
+    from thinking_engine import (  # type: ignore[no-redef]
+        extract_structured_verdict,
+        format_role_cognitive_prompt,
+    )
+    from thought_graph import (  # type: ignore[no-redef]
+        ThoughtGraph,
+        ThoughtNode,
+        sanitize_thought_text,
+    )
 
 
 # Signature: (system_prompt, user_prompt) -> (ok, reply_text)
@@ -757,7 +767,12 @@ class RadialExplorer:
             if HardwareTelemetry is not None:
                 try:
                     budget = HardwareTelemetry(cpu_sample_ms=10).get_system_snapshot()
-                    workers = max(1, min(4, int(budget.thread_pool_limit)))
+                    limit = (
+                        budget.get("thread_pool_limit", 2)
+                        if isinstance(budget, dict)
+                        else getattr(budget, "thread_pool_limit", 2)
+                    )
+                    workers = max(1, min(4, int(limit)))
                 except Exception:
                     workers = 2
 

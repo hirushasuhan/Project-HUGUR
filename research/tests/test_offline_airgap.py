@@ -397,9 +397,13 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 "http://127.0.0.1:9090/v1/chat/completions",
                 "https://api.openai.com/v1/chat/completions",
             ):
-                with self.assertRaises(OfflineModeRejected):
+                with self.assertRaises(
+                    (OfflineModeRejected, cloud_ai.OfflineModeRejected)
+                ):
                     cloud_ai._validate_cloud_endpoint_url(blocked)
-                with self.assertRaises(OfflineModeRejected):
+                with self.assertRaises(
+                    (OfflineModeRejected, cloud_ai.OfflineModeRejected)
+                ):
                     cloud_ai._validate_cloud_endpoint_url(blocked, allow_private=True)
 
             with patch.object(
@@ -637,6 +641,256 @@ class TestOfflineAirGapDirect(unittest.TestCase):
             "offline mode: all network access is disabled",
             payload.get("ingestion_note", ""),
         )
+
+    def test_loopback_mcp_transport_and_config_loaders_work_offline_and_reject_remote(
+        self,
+    ):
+        from research import mcp_client, mcp_hub
+
+        mcp_url_rejected = mcp_client.net_guard.UrlRejected
+        mcp_offline_rejected = mcp_client.net_guard.OfflineModeRejected
+        received_methods: list[str] = []
+
+        class _LoopbackMCPHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+                received_methods.append(str(body.get("method") or ""))
+                reply = json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body.get("id"),
+                        "result": {"tools": [{"name": "local_echo"}]},
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+        class _RedirectMCPHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", "https://example.com/exfil")
+                self.end_headers()
+
+        mcp_srv = ThreadingHTTPServer(("127.0.0.1", 0), _LoopbackMCPHandler)
+        redir_srv = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectMCPHandler)
+        mcp_port = mcp_srv.server_address[1]
+        redir_port = redir_srv.server_address[1]
+        threading.Thread(target=mcp_srv.serve_forever, daemon=True).start()
+        threading.Thread(target=redir_srv.serve_forever, daemon=True).start()
+        try:
+            with patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns:
+                # 1. Loopback StreamableHttpMCPTransport works offline without DNS
+                transport = mcp_client.StreamableHttpMCPTransport(
+                    f"http://127.0.0.1:{mcp_port}/mcp",
+                    allow_loopback=True,
+                    offline_check_fn=is_internet_enabled,
+                )
+                result = transport.send_request("tools/list")
+                self.assertEqual(result, {"tools": [{"name": "local_echo"}]})
+                self.assertEqual(received_methods, ["tools/list"])
+
+                # 2. Negative controls: remote URL, forbidden loopback port, and redirect fail closed
+                with self.assertRaises(mcp_url_rejected) as remote_ctx:
+                    mcp_client.StreamableHttpMCPTransport(
+                        "https://example.com/mcp",
+                        allow_loopback=False,
+                        offline_check_fn=is_internet_enabled,
+                    )
+                self.assertIn("offline mode", str(remote_ctx.exception).lower())
+
+                with self.assertRaises(mcp_url_rejected):
+                    mcp_client.StreamableHttpMCPTransport(
+                        "http://127.0.0.1:8765/mcp",
+                        allow_loopback=True,
+                        offline_check_fn=is_internet_enabled,
+                    )
+
+                redir_transport = mcp_client.StreamableHttpMCPTransport(
+                    f"http://127.0.0.1:{redir_port}/mcp",
+                    allow_loopback=True,
+                    offline_check_fn=is_internet_enabled,
+                )
+                with self.assertRaises(mcp_url_rejected):
+                    redir_transport.send_request("tools/list")
+
+                # 3. parse_mcp_json_config accepts loopback HTTP MCP and rejects remote/forbidden offline
+                parsed = mcp_hub.parse_mcp_json_config(
+                    {
+                        "mcpServers": {
+                            "local_mcp": {"url": f"http://127.0.0.1:{mcp_port}/mcp"},
+                            "remote_mcp": {"url": "https://example.com/mcp"},
+                            "bridge_mcp": {"url": "http://127.0.0.1:8765/mcp"},
+                        }
+                    }
+                )
+                by_name = {entry["name"]: entry for entry in parsed}
+                self.assertTrue(by_name["local_mcp"]["valid"])
+                self.assertFalse(by_name["remote_mcp"]["valid"])
+                self.assertFalse(by_name["bridge_mcp"]["valid"])
+
+                # 4. mcp_json_to_servers_list accepts loopback HTTP MCP and rejects remote/forbidden offline
+                servers = mcp_hub.mcp_json_to_servers_list(
+                    {
+                        "mcpServers": {
+                            "local_mcp": {
+                                "url": f"http://127.0.0.1:{mcp_port}/mcp",
+                                "transport": "streamable-http",
+                            }
+                        }
+                    }
+                )
+                self.assertEqual(len(servers), 1)
+                self.assertEqual(servers[0]["name"], "local_mcp")
+                self.assertEqual(
+                    servers[0]["command"], f"http://127.0.0.1:{mcp_port}/mcp"
+                )
+
+                with self.assertRaises(mcp_offline_rejected):
+                    mcp_hub.mcp_json_to_servers_list(
+                        {
+                            "mcpServers": {
+                                "remote_mcp": {"url": "https://example.com/mcp"}
+                            }
+                        }
+                    )
+
+                with self.assertRaises(mcp_url_rejected):
+                    mcp_hub.mcp_json_to_servers_list(
+                        {
+                            "mcpServers": {
+                                "bridge_mcp": {"url": "http://127.0.0.1:8765/mcp"}
+                            }
+                        }
+                    )
+
+                mock_dns.assert_not_called()
+        finally:
+            mcp_srv.shutdown()
+            mcp_srv.server_close()
+            redir_srv.shutdown()
+            redir_srv.server_close()
+
+    def test_generate_image_cloud_routes_to_local_diffusion_offline_and_blocks_cloud(
+        self,
+    ):
+        import base64
+        import tempfile
+
+        from research import cloud_ai
+
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0"
+            b"\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        png_b64 = base64.b64encode(png_bytes).decode("ascii")
+
+        class _LocalSDResp:
+            def read(self, n=-1):
+                return json.dumps({"images": [png_b64]}).encode("utf-8")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        captured_calls: list[tuple[str, dict]] = []
+
+        def _fake_sd_urlopen(req, **kwargs):
+            url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+            captured_calls.append((url, kwargs))
+            # Verify net_guard.validate_url accepts the forwarded loopback flags offline
+            validate_url(
+                url,
+                allow_private=bool(kwargs.get("allow_private")),
+                allow_loopback=bool(kwargs.get("allow_loopback")),
+                allowed_loopback_ports=kwargs.get("allowed_loopback_ports"),
+            )
+            return _LocalSDResp()
+
+        with (
+            tempfile.TemporaryDirectory() as tmp_home,
+            patch.object(Path, "home", return_value=Path(tmp_home)),
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns,
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                side_effect=AssertionError("Cloud config must not be queried offline"),
+            ) as mock_cfg,
+            patch.object(cloud_ai, "_guarded_urlopen", side_effect=_fake_sd_urlopen),
+        ):
+            ok, data_uri, fpath, fname = generate_image_cloud(
+                "A mountain sunrise", model="imagen-3.0-generate-002"
+            )
+            self.assertTrue(ok, data_uri)
+            self.assertTrue(data_uri.startswith("data:image/png;base64,"))
+            self.assertIsNotNone(fpath)
+            self.assertTrue(Path(fpath).is_file())
+            self.assertIsNotNone(fname)
+            self.assertTrue(fname.endswith(".png"))
+
+            self.assertEqual(len(captured_calls), 1)
+            called_url, called_kwargs = captured_calls[0]
+            self.assertEqual(called_url, "http://127.0.0.1:7860/sdapi/v1/txt2img")
+            self.assertTrue(called_kwargs.get("allow_loopback"))
+            self.assertEqual(called_kwargs.get("allowed_loopback_ports"), (7860,))
+            self.assertFalse(called_kwargs.get("allow_redirects"))
+            mock_cfg.assert_not_called()
+            mock_dns.assert_not_called()
+
+        # Negative control: offline with unreachable :7860 returns _OFFLINE_MODE_ERROR
+        with (
+            patch(
+                "socket.getaddrinfo",
+                side_effect=AssertionError("DNS must not be called offline"),
+            ) as mock_dns2,
+            patch.object(
+                cloud_ai,
+                "load_cloud_config",
+                side_effect=AssertionError("Cloud config must not be queried offline"),
+            ),
+            patch.object(
+                cloud_ai,
+                "_guarded_urlopen",
+                side_effect=ConnectionRefusedError("no local sd server"),
+            ) as mock_open_refused,
+        ):
+            ok2, msg2, fpath2, fname2 = generate_image_cloud("A quiet forest")
+            self.assertFalse(ok2)
+            self.assertEqual(msg2, cloud_ai._OFFLINE_MODE_ERROR)
+            self.assertIsNone(fpath2)
+            self.assertIsNone(fname2)
+            self.assertEqual(mock_open_refused.call_count, 2)
+            mock_dns2.assert_not_called()
+
+        # Empty prompt returns prompt validation error without calling local fallback
+        with patch.object(
+            cloud_ai,
+            "_guarded_urlopen",
+            side_effect=AssertionError("must not call urlopen for empty prompt"),
+        ):
+            ok3, msg3, fpath3, fname3 = generate_image_cloud("   ")
+            self.assertFalse(ok3)
+            self.assertIn("Prompt cannot be empty", msg3)
+            self.assertIsNone(fpath3)
+            self.assertIsNone(fname3)
 
 
 class TestBridgeServerOfflineAirGap(unittest.TestCase):

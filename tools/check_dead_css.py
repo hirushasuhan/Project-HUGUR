@@ -41,6 +41,7 @@ ALLOWED_CLASS_PREFIXES: tuple[str, ...] = (
 ALLOWED_EXACT_CLASSES: frozenset[str] = frozenset(
     {
         "in_progress",  # dynamic ticket status from research/office_control_plane.py
+        "is-ok",  # dynamic `is-${statusKind}` class in desktop/ui/modules/chat/python_runner.js
         "assistant-text",  # asserted by desktop/tests/browser/test_desktop_inline_code_contrast_a11y.py
         "chat-input-wrapper",  # asserted by research/tests/test_focus_and_target_size_ui.py
         "interactive-target-min",  # WCAG 2.2 SC 2.5.8 utility asserted by test_desktop_target_size_a11y.py
