@@ -35,9 +35,9 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from research.subprocess_win32 import no_window_kwargs
+    from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
 except ImportError:
-    from subprocess_win32 import no_window_kwargs
+    from subprocess_win32 import no_window_kwargs as _no_window_kwargs
 
 logger = logging.getLogger("pai.service_manager")
 
@@ -231,13 +231,23 @@ def get_ollama_consent_mode(config_dir: str | Path | None = None) -> str:
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
     if __package__:
-        from .config import get_user_config_path, load_user_config
+        from .config import (
+            get_user_config_path as _get_user_config_path,
+        )
+        from .config import (
+            load_user_config as _load_user_config,
+        )
     else:
-        from config import get_user_config_path, load_user_config
+        from config import (
+            get_user_config_path as _get_user_config_path,
+        )
+        from config import (
+            load_user_config as _load_user_config,
+        )
 
     try:
-        cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
-        cfg = load_user_config(cfg_path)
+        cfg_path = _get_user_config_path(str(config_dir) if config_dir else None)
+        cfg = _load_user_config(cfg_path)
         mode = cfg.get("ollama_start_consent", DEFAULT_CONSENT_MODE)
         if mode in ALLOWED_CONSENT_MODES:
             return mode
@@ -255,14 +265,30 @@ def set_ollama_consent_mode(mode: str, config_dir: str | Path | None = None) -> 
             f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}"
         )
     if __package__:
-        from .config import get_user_config_path, load_user_config, save_user_config
+        from .config import (
+            get_user_config_path as _get_user_config_path,
+        )
+        from .config import (
+            load_user_config as _load_user_config,
+        )
+        from .config import (
+            save_user_config as _save_user_config,
+        )
     else:
-        from config import get_user_config_path, load_user_config, save_user_config
+        from config import (
+            get_user_config_path as _get_user_config_path,
+        )
+        from config import (
+            load_user_config as _load_user_config,
+        )
+        from config import (
+            save_user_config as _save_user_config,
+        )
 
-    cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
-    cfg = load_user_config(cfg_path)
+    cfg_path = _get_user_config_path(str(config_dir) if config_dir else None)
+    cfg = _load_user_config(cfg_path)
     cfg["ollama_start_consent"] = mode
-    save_user_config(cfg, cfg_path)
+    _save_user_config(cfg, cfg_path)
 
 
 def validate_ollama_loopback_endpoint(endpoint: str) -> str:
@@ -330,7 +356,7 @@ def ollama_loopback_request(
         status = getattr(resp, "status", None)
         if isinstance(status, int) and status != 200:
             raise urllib.error.HTTPError(
-                url, status, f"Unexpected HTTP status {status}", {}, None
+                url, status, f"Unexpected HTTP status {status}", None, None
             )
         raw = _read_bounded_response(resp, max_bytes=max_bytes)
 
@@ -885,11 +911,15 @@ class OllamaServiceManager:
                 sys.platform == "win32" or target_exe.suffix.lower() == ".exe"
             ):
                 if __package__:
-                    from .pai_setup import verify_authenticode_publisher
+                    from .pai_setup import (
+                        verify_authenticode_publisher as _verify_authenticode_publisher,
+                    )
                 else:
-                    from pai_setup import verify_authenticode_publisher
+                    from pai_setup import (
+                        verify_authenticode_publisher as _verify_authenticode_publisher,
+                    )
 
-                verify_authenticode_publisher(target_exe)
+                _verify_authenticode_publisher(target_exe)
 
             # Step 4: Launch 'ollama serve' as child process (own POSIX process group on Linux)
             cmd = [str(target_exe), "serve"]
@@ -902,7 +932,7 @@ class OllamaServiceManager:
                 popen_kwargs["start_new_session"] = True
 
             try:
-                proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
+                proc = subprocess.Popen(cmd, **_no_window_kwargs(popen_kwargs))
                 self.child_process = proc
                 self.child_pid = proc.pid
 
@@ -960,7 +990,7 @@ class OllamaServiceManager:
                 if taskkill.is_file():
                     subprocess.run(
                         [str(taskkill), "/F", "/T", "/PID", str(target_pid)],
-                        **no_window_kwargs(
+                        **_no_window_kwargs(
                             {
                                 "stdout": subprocess.DEVNULL,
                                 "stderr": subprocess.DEVNULL,
