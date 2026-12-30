@@ -1947,38 +1947,72 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except (ValueError, TypeError):
             since_seq = 0
 
+        src_q = source.lower()
+        text_q = q_text.lower()
+        compact = (query_params.get("compact", [""])[0] or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+        has_text_filter = bool(src_q or text_q)
+
         entries, total = _bridge_log_store.query(
             level=level,
-            limit=_LOG_RING_BUFFER_MAX,
+            limit=_LOG_RING_BUFFER_MAX if has_text_filter else capped_limit,
             after_id=after_id,
             since_seq=since_seq,
         )
         extra_secrets = _collect_known_runtime_secrets()
-        src_q = source.lower()
-        text_q = q_text.lower()
-        capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+        current_sig = _redaction_secrets_signature(extra_secrets)
+        redaction_sigs = _bridge_log_store.snapshot_redaction_signatures()
+
         safe_entries: list[dict[str, Any]] = []
-        for entry in entries:
-            safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
-            if src_q and src_q not in str(safe_entry.get("source", "")).lower():
-                continue
-            if text_q:
-                hay = f"{safe_entry.get('level', '')} {safe_entry.get('source', '')} {safe_entry.get('message', '')}".lower()
-                if text_q not in hay:
+        if has_text_filter:
+            for entry in reversed(entries):
+                entry_id = entry.get("id")
+                if (
+                    isinstance(entry_id, int)
+                    and redaction_sigs.get(entry_id) == current_sig
+                ):
+                    safe_entry = entry
+                else:
+                    safe_entry = self._redact_log_entry(
+                        entry, extra_secrets=extra_secrets
+                    )
+                if src_q and src_q not in str(safe_entry.get("source", "")).lower():
                     continue
-            safe_entries.append(safe_entry)
-        if len(safe_entries) > capped_limit:
-            safe_entries = safe_entries[-capped_limit:]
-        self._send_json(
-            {
-                "success": True,
-                "entries": safe_entries,
-                "logs": safe_entries,
-                "latest_seq": _bridge_log_store.latest_seq,
-                "total_buffered": total,
-                "log_file": "~/.pai/logs/bridge.log",
-            }
-        )
+                if text_q:
+                    hay = f"{safe_entry.get('level', '')} {safe_entry.get('source', '')} {safe_entry.get('message', '')}".lower()
+                    if text_q not in hay:
+                        continue
+                safe_entries.append(safe_entry)
+                if len(safe_entries) >= capped_limit:
+                    break
+            safe_entries.reverse()
+        else:
+            for entry in entries:
+                entry_id = entry.get("id")
+                if (
+                    isinstance(entry_id, int)
+                    and redaction_sigs.get(entry_id) == current_sig
+                ):
+                    safe_entries.append(entry)
+                else:
+                    safe_entries.append(
+                        self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                    )
+
+        payload: dict[str, Any] = {
+            "success": True,
+            "entries": safe_entries,
+            "latest_seq": _bridge_log_store.latest_seq,
+            "total_buffered": total,
+            "log_file": "~/.pai/logs/bridge.log",
+        }
+        if not compact:
+            payload["logs"] = safe_entries
+        self._send_json(payload)
 
     def _handle_diagnostics_export(self) -> None:
         doctor_data = self._collect_doctor_payload()
