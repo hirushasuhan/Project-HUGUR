@@ -1026,6 +1026,9 @@ class WorkspaceGraphBridge:
         self._path_trigrams: dict[str, set[str]] = {}
         self._node_search_meta: dict[str, tuple[str, str, bool]] = {}
         self._ngram_indexes_built: bool = False
+        self._search_index_gen: int = 0
+        self._ngram_warmup_in_flight: bool = False
+        self._ngram_warmup_thread: threading.Thread | None = None
 
         # Per-file incremental resolution & reverse dependency state
         self._file_nodes: dict[str, list[str]] = {}
@@ -1110,6 +1113,7 @@ class WorkspaceGraphBridge:
         self._path_trigrams.clear()
         self._node_search_meta.clear()
         self._ngram_indexes_built = False
+        self._search_index_gen += 1
 
     def _add_label_ngrams(self, nid: str, lbl_low: str) -> None:
         lbl_bi = self._label_bigrams
@@ -1190,6 +1194,7 @@ class WorkspaceGraphBridge:
             return
         if prev is not None:
             self._unindex_node_search(nid)
+        self._search_index_gen += 1
         self._node_search_meta[nid] = meta
         if sym_key:
             self._node_symbol_key[nid] = sym_key
@@ -1228,7 +1233,10 @@ class WorkspaceGraphBridge:
                 if not sym_bucket:
                     self._symbol_index.pop(sym_key, None)
         if prev is None:
+            if sym_key:
+                self._search_index_gen += 1
             return
+        self._search_index_gen += 1
         lbl_low, sf_low, _is_doc = prev
         if lbl_low:
             bucket = self._exact_label.get(lbl_low)
@@ -1255,20 +1263,140 @@ class WorkspaceGraphBridge:
         for nid, nd in self.nodes.items():
             self._index_node_search(nid, nd)
 
+    @staticmethod
+    def _build_ngram_dicts_from_snapshot(
+        exact_label_snap: list[tuple[str, tuple[str, ...]]],
+        source_files_snap: list[str],
+    ) -> tuple[
+        dict[str, set[str]],
+        dict[str, set[str]],
+        dict[str, set[str]],
+        dict[str, set[str]],
+    ]:
+        lbl_bi: dict[str, set[str]] = {}
+        lbl_tri: dict[str, set[str]] = {}
+        path_bi: dict[str, set[str]] = {}
+        path_tri: dict[str, set[str]] = {}
+
+        for lbl_low, nids in exact_label_snap:
+            if not nids:
+                continue
+            for tg in _unique_ngrams(lbl_low, 3):
+                b = lbl_tri.get(tg)
+                if b is None:
+                    lbl_tri[tg] = set(nids)
+                else:
+                    b.update(nids)
+            for bg in _unique_ngrams(lbl_low, 2):
+                b = lbl_bi.get(bg)
+                if b is None:
+                    lbl_bi[bg] = set(nids)
+                else:
+                    b.update(nids)
+
+        for sf_low in source_files_snap:
+            for tg in _unique_ngrams(sf_low, 3):
+                b = path_tri.get(tg)
+                if b is None:
+                    path_tri[tg] = {sf_low}
+                else:
+                    b.add(sf_low)
+            for bg in _unique_ngrams(sf_low, 2):
+                b = path_bi.get(bg)
+                if b is None:
+                    path_bi[bg] = {sf_low}
+                else:
+                    b.add(sf_low)
+
+        return lbl_bi, lbl_tri, path_bi, path_tri
+
+    def _schedule_ngram_warmup(self) -> None:
+        """Starts a single-flight daemon thread to warm n-gram indexes off-lock."""
+        with self._lock:
+            if (
+                self._ngram_indexes_built
+                or self._ngram_warmup_in_flight
+                or not self.nodes
+            ):
+                return
+            self._ngram_warmup_in_flight = True
+            t = threading.Thread(
+                target=self._warm_ngram_indexes_worker,
+                daemon=True,
+                name="hugur_graph_ngram_warmup",
+            )
+            self._ngram_warmup_thread = t
+            try:
+                t.start()
+            except Exception:
+                self._ngram_warmup_in_flight = False
+                if self._ngram_warmup_thread is t:
+                    self._ngram_warmup_thread = None
+
+    def _warm_ngram_indexes_worker(self) -> None:
+        current = threading.current_thread()
+        try:
+            with self._lock:
+                if self._ngram_indexes_built or not self.nodes:
+                    return
+                if len(self._node_search_meta) != len(self.nodes):
+                    self._rebuild_search_indexes()
+                gen = self._search_index_gen
+                exact_label_snap = [
+                    (lbl_low, tuple(nids))
+                    for lbl_low, nids in self._exact_label.items()
+                ]
+                source_files_snap = list(self._nodes_by_source_file.keys())
+
+            lbl_bi, lbl_tri, path_bi, path_tri = self._build_ngram_dicts_from_snapshot(
+                exact_label_snap, source_files_snap
+            )
+
+            with self._lock:
+                if self._search_index_gen == gen and not self._ngram_indexes_built:
+                    self._label_bigrams = lbl_bi
+                    self._label_trigrams = lbl_tri
+                    self._path_bigrams = path_bi
+                    self._path_trigrams = path_tri
+                    self._ngram_indexes_built = True
+        finally:
+            with self._lock:
+                self._ngram_warmup_in_flight = False
+                if self._ngram_warmup_thread is current:
+                    self._ngram_warmup_thread = None
+
+    def wait_for_ngram_warmup(self, timeout: float = 5.0) -> bool:
+        """Waits for any in-flight background n-gram warmup thread to finish."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        cur_thread = threading.current_thread()
+        while True:
+            with self._lock:
+                t = self._ngram_warmup_thread
+            if t is None or t is cur_thread or not t.is_alive():
+                with self._lock:
+                    return self._ngram_indexes_built
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                with self._lock:
+                    return self._ngram_indexes_built
+            t.join(timeout=remaining)
+
     def _ensure_ngram_indexes(self) -> None:
         if len(self._node_search_meta) != len(self.nodes):
             self._rebuild_search_indexes()
         if self._ngram_indexes_built:
             return
-        self._label_bigrams.clear()
-        self._label_trigrams.clear()
-        self._path_bigrams.clear()
-        self._path_trigrams.clear()
-        for nid, (lbl_low, _sf_low, _is_doc) in self._node_search_meta.items():
-            if lbl_low:
-                self._add_label_ngrams(nid, lbl_low)
-        for sf_low in self._nodes_by_source_file:
-            self._add_path_ngrams(sf_low)
+        exact_label_snap = [
+            (lbl_low, tuple(nids)) for lbl_low, nids in self._exact_label.items()
+        ]
+        source_files_snap = list(self._nodes_by_source_file.keys())
+        lbl_bi, lbl_tri, path_bi, path_tri = self._build_ngram_dicts_from_snapshot(
+            exact_label_snap, source_files_snap
+        )
+        self._label_bigrams = lbl_bi
+        self._label_trigrams = lbl_tri
+        self._path_bigrams = path_bi
+        self._path_trigrams = path_tri
         self._ngram_indexes_built = True
 
     @staticmethod
@@ -2824,156 +2952,192 @@ class WorkspaceGraphBridge:
     ) -> GraphQueryPack:
         """Token-budgeted, seed-first + file-first subgraph retrieval with Reflect overlay."""
         t0 = time.perf_counter()
-        with self._lock:
-            if not self.nodes:
-                return GraphQueryPack(text="", query_ms=0.0)
+        schedule_warmup = False
+        try:
+            with self._lock:
+                if not self.nodes:
+                    return GraphQueryPack(text="", query_ms=0.0)
 
-            terms = [
-                t.lower()
-                for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
-                if t.lower() not in _RELATIONAL_INTENT_VERBS
-            ]
-            scores: dict[str, float] = {}
-            if seeds:
-                seed_ids = [s for s in seeds if s in self.nodes]
-            else:
-                self._ensure_ngram_indexes()
-                term_counts = Counter(terms)
-                meta = self._node_search_meta
-                exact_idx = self._exact_label
-                lbl_bi = self._label_bigrams
-                lbl_tri = self._label_trigrams
-                path_bi = self._path_bigrams
-                path_tri = self._path_trigrams
-                nodes_by_sf = self._nodes_by_source_file
+                terms = [
+                    t.lower()
+                    for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
+                    if t.lower() not in _RELATIONAL_INTENT_VERBS
+                ]
+                scores: dict[str, float] = {}
+                if seeds:
+                    seed_ids = [s for s in seeds if s in self.nodes]
+                else:
+                    if len(self._node_search_meta) != len(self.nodes):
+                        self._rebuild_search_indexes()
+                    term_counts = Counter(terms)
+                    meta = self._node_search_meta
+                    exact_idx = self._exact_label
+                    nodes_by_sf = self._nodes_by_source_file
 
-                for term, cnt in term_counts.items():
-                    tlen = len(term)
-                    exact_hits = exact_idx.get(term)
-                    if exact_hits:
-                        add_exact = 5.0 * cnt
-                        for nid in exact_hits:
-                            scores[nid] = scores.get(nid, 0.0) + add_exact
+                    if self._ngram_indexes_built:
+                        lbl_bi = self._label_bigrams
+                        lbl_tri = self._label_trigrams
+                        path_bi = self._path_bigrams
+                        path_tri = self._path_trigrams
 
-                    lbl_cands = self._ngram_candidates(lbl_bi, lbl_tri, term)
-                    if lbl_cands:
-                        add_lbl = 2.5 * cnt
-                        if tlen <= 3:
+                        for term, cnt in term_counts.items():
+                            tlen = len(term)
+                            exact_hits = exact_idx.get(term)
                             if exact_hits:
-                                for nid in lbl_cands:
-                                    if nid not in exact_hits:
-                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
-                            else:
-                                for nid in lbl_cands:
-                                    scores[nid] = scores.get(nid, 0.0) + add_lbl
-                        else:
-                            if exact_hits:
-                                for nid in lbl_cands:
-                                    if nid not in exact_hits and term in meta[nid][0]:
-                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
-                            else:
-                                for nid in lbl_cands:
-                                    if term in meta[nid][0]:
-                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
+                                add_exact = 5.0 * cnt
+                                for nid in exact_hits:
+                                    scores[nid] = scores.get(nid, 0.0) + add_exact
 
-                    path_cands = self._ngram_candidates(path_bi, path_tri, term)
-                    if path_cands:
-                        add_path = 1.5 * cnt
-                        if tlen <= 3:
-                            for sf_low in path_cands:
-                                for nid in nodes_by_sf.get(sf_low, ()):
-                                    scores[nid] = scores.get(nid, 0.0) + add_path
-                        else:
-                            for sf_low in path_cands:
+                            lbl_cands = self._ngram_candidates(lbl_bi, lbl_tri, term)
+                            if lbl_cands:
+                                add_lbl = 2.5 * cnt
+                                if tlen <= 3:
+                                    if exact_hits:
+                                        for nid in lbl_cands:
+                                            if nid not in exact_hits:
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_lbl
+                                                )
+                                    else:
+                                        for nid in lbl_cands:
+                                            scores[nid] = scores.get(nid, 0.0) + add_lbl
+                                else:
+                                    if exact_hits:
+                                        for nid in lbl_cands:
+                                            if (
+                                                nid not in exact_hits
+                                                and term in meta[nid][0]
+                                            ):
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_lbl
+                                                )
+                                    else:
+                                        for nid in lbl_cands:
+                                            if term in meta[nid][0]:
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_lbl
+                                                )
+
+                            path_cands = self._ngram_candidates(path_bi, path_tri, term)
+                            if path_cands:
+                                add_path = 1.5 * cnt
+                                if tlen <= 3:
+                                    for sf_low in path_cands:
+                                        for nid in nodes_by_sf.get(sf_low, ()):
+                                            scores[nid] = (
+                                                scores.get(nid, 0.0) + add_path
+                                            )
+                                else:
+                                    for sf_low in path_cands:
+                                        if term in sf_low:
+                                            for nid in nodes_by_sf.get(sf_low, ()):
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_path
+                                                )
+                    else:
+                        schedule_warmup = True
+                        for term, cnt in term_counts.items():
+                            add_exact = 5.0 * cnt
+                            add_lbl = 2.5 * cnt
+                            add_path = 1.5 * cnt
+                            for lbl_low, nids in exact_idx.items():
+                                if term in lbl_low:
+                                    add = add_exact if lbl_low == term else add_lbl
+                                    for nid in nids:
+                                        scores[nid] = scores.get(nid, 0.0) + add
+                            for sf_low, nids in nodes_by_sf.items():
                                 if term in sf_low:
-                                    for nid in nodes_by_sf.get(sf_low, ()):
+                                    for nid in nids:
                                         scores[nid] = scores.get(nid, 0.0) + add_path
 
-                for nid in scores:
-                    if meta[nid][2]:
-                        scores[nid] *= 0.8
+                    for nid in scores:
+                        if meta[nid][2]:
+                            scores[nid] *= 0.8
 
-                top6 = heapq.nsmallest(
-                    6, scores.items(), key=lambda kv: (-kv[1], kv[0])
+                    top6 = heapq.nsmallest(
+                        6, scores.items(), key=lambda kv: (-kv[1], kv[0])
+                    )
+                    seed_ids = [nid for nid, _ in top6]
+
+                if not seed_ids:
+                    return GraphQueryPack(
+                        text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
+                    )
+
+                visited: dict[str, int] = {s: 0 for s in seed_ids}
+                frontier: deque[str] = deque(seed_ids)
+                while frontier:
+                    cur = frontier.popleft() if mode == "bfs" else frontier.pop()
+                    d = visited[cur]
+                    if d >= depth:
+                        continue
+                    for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(
+                        self.adj_in.get(cur) or ()
+                    ):
+                        if nxt not in visited:
+                            visited[nxt] = d + 1
+                            frontier.append(nxt)
+                        if len(visited) >= 80:
+                            break
+
+                overlay = self.reflector.build_node_overlay(
+                    known_node_ids=set(visited.keys())
                 )
-                seed_ids = [nid for nid, _ in top6]
-
-            if not seed_ids:
-                return GraphQueryPack(
-                    text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
+                char_budget = max(450, int(token_budget) * 3)
+                ordered = sorted(
+                    visited.keys(),
+                    key=lambda n: (
+                        visited[n],
+                        -scores.get(n, 0.0),
+                        -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))),
+                        n,
+                    ),
                 )
 
-            visited: dict[str, int] = {s: 0 for s in seed_ids}
-            frontier: deque[str] = deque(seed_ids)
-            while frontier:
-                cur = frontier.popleft() if mode == "bfs" else frontier.pop()
-                d = visited[cur]
-                if d >= depth:
-                    continue
-                for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(
-                    self.adj_in.get(cur) or ()
-                ):
-                    if nxt not in visited:
-                        visited[nxt] = d + 1
-                        frontier.append(nxt)
-                    if len(visited) >= 80:
+                lines: list[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
+                used_chars = len(lines[0])
+                files_touched: set[str] = set()
+                cluster_ids: set[int] = set()
+                warnings: list[str] = []
+
+                for nid in ordered:
+                    nd = self.nodes.get(nid)
+                    if not nd:
+                        continue
+                    sf = str(nd.get("source_file") or "")
+                    if sf:
+                        files_touched.add(sf)
+                    cid = self.communities.get(nid, 0)
+                    cluster_ids.add(cid)
+                    entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
+                    out_rels = [
+                        f"->{self.nodes[v].get('label')}({r})"
+                        for v, r in self.adj_out.get(nid, ())[:3]
+                        if v in self.nodes
+                    ]
+                    if out_rels:
+                        entry += " | " + ", ".join(out_rels)
+                    notes = overlay.get(nid)
+                    if notes:
+                        entry += " | NOTES: " + " ; ".join(notes)
+                        warnings.extend(notes)
+
+                    if used_chars + len(entry) + 1 > char_budget:
                         break
+                    lines.append(entry)
+                    used_chars += len(entry) + 1
 
-            overlay = self.reflector.build_node_overlay(
-                known_node_ids=set(visited.keys())
-            )
-            char_budget = max(450, int(token_budget) * 3)
-            ordered = sorted(
-                visited.keys(),
-                key=lambda n: (
-                    visited[n],
-                    -scores.get(n, 0.0),
-                    -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))),
-                    n,
-                ),
-            )
-
-            lines: list[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
-            used_chars = len(lines[0])
-            files_touched: set[str] = set()
-            cluster_ids: set[int] = set()
-            warnings: list[str] = []
-
-            for nid in ordered:
-                nd = self.nodes.get(nid)
-                if not nd:
-                    continue
-                sf = str(nd.get("source_file") or "")
-                if sf:
-                    files_touched.add(sf)
-                cid = self.communities.get(nid, 0)
-                cluster_ids.add(cid)
-                entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
-                out_rels = [
-                    f"->{self.nodes[v].get('label')}({r})"
-                    for v, r in self.adj_out.get(nid, ())[:3]
-                    if v in self.nodes
-                ]
-                if out_rels:
-                    entry += " | " + ", ".join(out_rels)
-                notes = overlay.get(nid)
-                if notes:
-                    entry += " | NOTES: " + " ; ".join(notes)
-                    warnings.extend(notes)
-
-                if used_chars + len(entry) + 1 > char_budget:
-                    break
-                lines.append(entry)
-                used_chars += len(entry) + 1
-
-            return GraphQueryPack(
-                text="\n".join(lines),
-                seed_node_ids=seed_ids,
-                cluster_ids=sorted(cluster_ids),
-                files_touched=sorted(files_touched),
-                overlay_warnings=list(dict.fromkeys(warnings))[:6],
-                query_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
+                return GraphQueryPack(
+                    text="\n".join(lines),
+                    seed_node_ids=seed_ids,
+                    cluster_ids=sorted(cluster_ids),
+                    files_touched=sorted(files_touched),
+                    overlay_warnings=list(dict.fromkeys(warnings))[:6],
+                    query_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                )
+        finally:
+            if schedule_warmup:
+                self._schedule_ngram_warmup()
 
     def architecture_overview(self, token_budget: int = 1200) -> str:
         """Compact workspace map (god nodes + bridges + cycles) for PM/Architect sprint start."""
