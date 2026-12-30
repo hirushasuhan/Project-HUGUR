@@ -1925,10 +1925,10 @@
 
           <!-- Collapsible Project Workspaces Slide-Over Drawer -->
           <div id="projects-workspaces-drawer-backdrop" class="projects-workspaces-drawer-backdrop hidden" aria-hidden="true"></div>
-          <aside id="projects-workspaces-drawer" class="projects-workspaces-drawer collapsed" aria-label="Project Workspaces" aria-hidden="true" inert>
+          <aside id="projects-workspaces-drawer" class="projects-workspaces-drawer collapsed" role="dialog" aria-modal="true" aria-labelledby="projects-workspaces-drawer-title" tabindex="-1" aria-hidden="true" inert>
             <div class="projects-workspaces-drawer-header">
               <div class="projects-workspaces-drawer-title-group">
-                <h2 class="projects-workspaces-drawer-title">Project Workspaces</h2>
+                <h2 id="projects-workspaces-drawer-title" class="projects-workspaces-drawer-title">Project Workspaces</h2>
                 <p class="projects-workspaces-drawer-subtitle">Add local folders or switch active project</p>
               </div>
               <button type="button" id="btn-close-projects-workspaces-drawer" class="projects-workspaces-drawer-close" title="Close workspaces drawer (Esc)" aria-label="Close workspaces drawer">
