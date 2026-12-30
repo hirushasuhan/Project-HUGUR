@@ -988,7 +988,6 @@ _CURRENT_ACTIVE_MODEL: str = os.environ.get("PAI_ACTIVE_MODEL", "llama3.2:3b")
 
 
 def get_current_model() -> str:
-    global _CURRENT_ACTIVE_MODEL
     return _CURRENT_ACTIVE_MODEL
 
 
@@ -3996,8 +3995,8 @@ def register_gguf_in_ollama(
         with _open_ollama_loopback(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace").strip()
             if raw:
-                for line in reversed(raw.splitlines()):
-                    line = line.strip()
+                for raw_line in reversed(raw.splitlines()):
+                    line = raw_line.strip()
                     if not line:
                         continue
                     try:

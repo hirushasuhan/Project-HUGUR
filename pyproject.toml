@@ -54,22 +54,11 @@ select = [
 ]
 ignore = [
     "E501",
-    # Deferred legacy B/PLW rules tracked for follow-up cleanup waves.
-    # High-signal bug & XML rules (B015, B023, B033, S314, all PLE, and
-    # zero-noise B/PLW rules) remain strictly enforced.
-    "B007",
-    "B009",
-    "B010",
+    # Deferred high-volume legacy B/PLW rules tracked for follow-up cleanup waves.
+    # All other B/PLW rules, S314, and all PLE rules remain strictly enforced.
     "B017",
-    "B904",
-    "B905",
-    "PLW0108",
-    "PLW0602",
     "PLW0603",
     "PLW1510",
-    "PLW1641",
-    "PLW2901",
-    "PLW3301",
 ]
 
 [tool.ruff.lint.per-file-ignores]

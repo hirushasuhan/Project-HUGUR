@@ -1045,10 +1045,10 @@ def _is_valid_host(host_header: str, bound_port: int) -> bool:
 
 
 # Cowork, Thinking & MCP/Plugin Global Managers (lazily constructed on first use)
-_cowork_orchestrator = _LazySingletonProxy(lambda: CoworkOrchestrator())
-_connected_folders_mgr = _LazySingletonProxy(lambda: ConnectedFoldersManager())
-_auto_memory_mgr = _LazySingletonProxy(lambda: AutoMemoryManager())
-_local_rag_store = _LazySingletonProxy(lambda: LocalRAGStore())
+_cowork_orchestrator = _LazySingletonProxy(CoworkOrchestrator)
+_connected_folders_mgr = _LazySingletonProxy(ConnectedFoldersManager)
+_auto_memory_mgr = _LazySingletonProxy(AutoMemoryManager)
+_local_rag_store = _LazySingletonProxy(LocalRAGStore)
 
 
 _PRESET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")

@@ -1408,7 +1408,7 @@ def group_gguf_bundles(
 
         for _bkey, sparts in shard_map.items():
             sparts.sort(key=lambda t: (t[0], t[3].name.lower()))
-            expected_total = max(1, max(t[1] for t in sparts))
+            expected_total = max([1, *(t[1] for t in sparts)])
             present_parts: set[int] = set()
             valid_shards: list[tuple[int, str, Path, int]] = []
             for part_idx, _total_idx, base_raw, sp in sparts:
@@ -3008,8 +3008,8 @@ class SidecarRuntimeManager:
                                 .strip()
                             )
                             if raw_txt.startswith("data:"):
-                                for line in raw_txt.splitlines():
-                                    line = line.strip()
+                                for raw_line in raw_txt.splitlines():
+                                    line = raw_line.strip()
                                     if not line.startswith("data:"):
                                         continue
                                     data_str = line[5:].strip()

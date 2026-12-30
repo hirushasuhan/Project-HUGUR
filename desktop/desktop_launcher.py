@@ -476,8 +476,8 @@ def _start_bridge_once(
         bridge_mod = _load_bridge_module_from_script(
             script_path, release_dir=active_rel
         )
-        host = getattr(bridge_mod, "HOST")
-        handler = getattr(bridge_mod, "PAIBridgeHandler")
+        host = bridge_mod.HOST
+        handler = bridge_mod.PAIBridgeHandler
         token = getattr(bridge_mod, "PAI_BRIDGE_TOKEN", "")
     else:
         os.environ.pop("PAI_ACTIVE_RELEASE_DIR", None)

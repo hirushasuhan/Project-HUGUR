@@ -104,8 +104,8 @@ def update_pai_installation():
                 ),
             )
             pids = set()
-            for line in out.splitlines():
-                line = line.strip()
+            for raw_line in out.splitlines():
+                line = raw_line.strip()
                 if line.isdigit():
                     pid = int(line)
                     if pid > 0 and pid != os.getpid():

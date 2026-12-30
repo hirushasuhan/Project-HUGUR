@@ -4963,4 +4963,4 @@ class OpenAILocalServer:
             return self._unlocked_status()
 
 
-_openai_local_server = _LazySingletonProxy(lambda: OpenAILocalServer())
+_openai_local_server = _LazySingletonProxy(OpenAILocalServer)

@@ -695,7 +695,7 @@ class StdioMCPTransport(MCPTransport):
         except Exception as e:
             raise ConnectionError(
                 f"Failed to start MCP server process '{validated_cmd}': {e}"
-            )
+            ) from e
 
         self._proc = proc
         if proc.stderr is not None:
@@ -1028,8 +1028,8 @@ class StreamableHttpMCPTransport(MCPTransport):
     @staticmethod
     def _parse_sse_jsonrpc(raw_body: str, target_id: int | None) -> dict[str, Any]:
         last_obj: dict[str, Any] | None = None
-        for line in raw_body.splitlines():
-            line = line.strip()
+        for raw_line in raw_body.splitlines():
+            line = raw_line.strip()
             if not line.startswith("data:"):
                 continue
             data_str = line[5:].strip()

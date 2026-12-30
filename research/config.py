@@ -455,7 +455,7 @@ def load_user_config(config_path: str | None = None) -> dict[str, Any]:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     except Exception as e:
-        raise ValueError(f"Failed to read user configuration file '{path}': {e}")
+        raise ValueError(f"Failed to read user configuration file '{path}': {e}") from e
 
     valid, err = validate_user_config(data)
     if not valid:

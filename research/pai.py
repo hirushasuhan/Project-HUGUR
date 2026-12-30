@@ -1545,10 +1545,10 @@ def call_model_generate(
             else:
                 from service_manager import SERVICE_OFFLINE_GUIDANCE  # type: ignore[no-redef]
 
-            raise RuntimeError(SERVICE_OFFLINE_GUIDANCE)
+            raise RuntimeError(SERVICE_OFFLINE_GUIDANCE) from e
         raise RuntimeError(
             f"Failed to generate from model '{model_name}' at {url}: {e}"
-        )
+        ) from e
 
 
 def _resolve_route_or_exit(
@@ -3013,8 +3013,8 @@ def cmd_analyze(args) -> int:
     py_imports = set()
     for it in report.items:
         if it.path.endswith(".py"):
-            for line in it.text.splitlines():
-                line = line.strip()
+            for raw_line in it.text.splitlines():
+                line = raw_line.strip()
                 if line.startswith("import ") or line.startswith("from "):
                     parts = line.split()
                     if len(parts) >= 2:
