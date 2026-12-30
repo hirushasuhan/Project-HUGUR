@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `diagnostics` domain namespace."""
 
 from __future__ import annotations
@@ -8,7 +8,17 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..auth import _trace_collector
+from ..chat_pipeline import PAI_CURRENT_VERSION
+from ..lazy import (
+    _pending_hitl_actions,
+    _pending_hitl_lock,
+    _resolved_hitl_actions,
+    trajectory_evals,
+)
 from ..router import RouteContext, RouteRegistry
+from ..system_service import _default_update_verification, _get_enriched_mcp_servers
+from ..updater import _update_manager
 
 
 def _get_route_4(self: Any, ctx: RouteContext) -> None:
