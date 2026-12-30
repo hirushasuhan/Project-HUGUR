@@ -170,6 +170,11 @@ class TestLiveRepositoryParity(unittest.TestCase):
             "research/ephemeral_policy.py",
             "desktop/ui/csp_sanitizer.js",
             "packaging/build_launcher.py",
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
+            "desktop/asset_manifest.py",
         ):
             with self.subTest(security_module=security_module):
                 self.assertIn(security_module, parity._DOMAINS_1_TO_6_FILES)
@@ -177,6 +182,16 @@ class TestLiveRepositoryParity(unittest.TestCase):
                     parity.resolve_owners(rules, security_module),
                     ("@hirushasuhan",),
                 )
+
+        for release_file in (
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
+            "desktop/asset_manifest.py",
+        ):
+            with self.subTest(release_file=release_file):
+                self.assertIn(release_file, parity.REQUIRED_GOVERNANCE_PATHS)
 
         for gate_script in (
             "tools/detect_desktop_ci_changes.py",
@@ -391,6 +406,68 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
                 )
                 self.assertIn(expected_domain, report.uncovered_core)
                 self.assertIn(module_path, report.uncovered_core[expected_domain])
+
+    def test_removing_any_protected_release_file_from_codeowners_fails_closed(
+        self,
+    ) -> None:
+        release_files = (
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
+            "desktop/asset_manifest.py",
+        )
+        for release_file in release_files:
+            with self.subTest(release_file=release_file):
+                mutated = "\n".join(
+                    line
+                    for line in self.codeowners_text.splitlines()
+                    if not line.strip().startswith(f"/{release_file} ")
+                )
+                self.assertNotEqual(mutated, self.codeowners_text)
+                report = parity.evaluate_parity(mutated, self.tracked_files)
+                self.assertFalse(
+                    report.passed,
+                    f"Removing {release_file} from CODEOWNERS must fail closed",
+                )
+                self.assertIn("Ed25519 verification and updater", report.uncovered_core)
+                self.assertIn(
+                    release_file,
+                    report.uncovered_core["Ed25519 verification and updater"],
+                )
+                self.assertIn(release_file, report.uncovered_trigger)
+                self.assertIn(release_file, report.uncovered_governance)
+
+    def test_dropping_protected_release_file_from_pre_commit_fails_closed(
+        self,
+    ) -> None:
+        pre_commit_text = (REPO_ROOT / ".pre-commit-config.yaml").read_text(
+            encoding="utf-8"
+        )
+        cases = (
+            ("tools/finalize_signed_release.py", "|finalize_signed_release"),
+            ("tools/sign_exact_manifest.py", "|sign_exact_manifest"),
+            ("tools/publish_release.py", "|publish_release"),
+            ("tools/make_catalog_input.py", "|make_catalog_input"),
+            ("desktop/asset_manifest.py", "asset_manifest|"),
+        )
+        for release_file, token in cases:
+            with self.subTest(release_file=release_file):
+                mutated_pre_commit = pre_commit_text.replace(token, "", 1)
+                self.assertNotEqual(mutated_pre_commit, pre_commit_text)
+                report = parity.evaluate_parity(
+                    self.codeowners_text,
+                    self.tracked_files,
+                    pre_commit_text=mutated_pre_commit,
+                )
+                self.assertFalse(
+                    report.passed,
+                    f"Dropping {release_file} from .pre-commit-config.yaml must fail closed",
+                )
+                self.assertEqual(
+                    report.unmatched_pre_commit_trust_root,
+                    [release_file],
+                )
 
     def test_pre_commit_trust_root_unmatched_entry_fails_closed(self) -> None:
         pre_commit_text = (REPO_ROOT / ".pre-commit-config.yaml").read_text(

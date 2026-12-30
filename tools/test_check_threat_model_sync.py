@@ -140,7 +140,12 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 "core/src/sha256.rs",
                 "core/build.rs",
                 "desktop/apply_pending_update.py",
+                "desktop/asset_manifest.py",
                 "packaging/build_payload.py",
+                "tools/finalize_signed_release.py",
+                "tools/sign_exact_manifest.py",
+                "tools/publish_release.py",
+                "tools/make_catalog_input.py",
             ],
         }
         for expected_category, paths in samples.items():
@@ -226,6 +231,45 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 )
                 for doc in ctms.REQUIRED_THREAT_DOCS:
                     self.assertIn(doc, out)
+
+    def test_negative_control_release_files_fail_gate_without_threat_docs(
+        self,
+    ) -> None:
+        release_files = (
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
+            "desktop/asset_manifest.py",
+        )
+        for path in release_files:
+            with self.subTest(path=path):
+                result = ctms.evaluate_gate([path])
+                self.assertFalse(
+                    result.passed,
+                    f"Expected evaluate_gate([{path!r}]) to fail without threat-model updates",
+                )
+                self.assertIn(path, result.triggered_files)
+                self.assertIn(
+                    "Local Storage, Secrets & Updates",
+                    result.triggered_files[path],
+                )
+                self.assertEqual(result.missing_docs, list(ctms.REQUIRED_THREAT_DOCS))
+
+                code, out, _ = _run_cli(["--changed-files", path])
+                self.assertEqual(
+                    code,
+                    1,
+                    f"Expected CLI gate to exit 1 for {path!r} without threat-model updates; stdout:\n{out}",
+                )
+                for doc in ctms.REQUIRED_THREAT_DOCS:
+                    self.assertIn(doc, out)
+
+                synced_result = ctms.evaluate_gate([path, *ctms.REQUIRED_THREAT_DOCS])
+                self.assertTrue(
+                    synced_result.passed,
+                    f"Expected evaluate_gate([{path!r}, ...]) with all threat docs to pass: {synced_result.errors}",
+                )
 
 
 class TestHistoricalCommitFileLists(unittest.TestCase):
