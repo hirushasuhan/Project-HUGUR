@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -48,47 +49,16 @@ pub fn is_safe_release_version(version: &str) -> bool {
     true
 }
 
-fn extract_json_string_field(content: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{}\"", key);
-    let mut search_from = 0usize;
-    while let Some(rel_idx) = content[search_from..].find(&needle) {
-        let key_end = search_from + rel_idx + needle.len();
-        let rest = content[key_end..].trim_start();
-        if let Some(after_colon) = rest.strip_prefix(':') {
-            let val = after_colon.trim_start();
-            if val.starts_with("null") {
-                return None;
-            }
-            if let Some(after_quote) = val.strip_prefix('"') {
-                let mut out = String::new();
-                let mut escaped = false;
-                for ch in after_quote.chars() {
-                    if escaped {
-                        out.push(ch);
-                        escaped = false;
-                    } else if ch == '\\' {
-                        escaped = true;
-                    } else if ch == '"' {
-                        return Some(out);
-                    } else {
-                        out.push(ch);
-                    }
-                }
-            }
-            return None;
-        }
-        search_from = key_end;
-    }
-    None
-}
-
 pub fn parse_current_release_json(content: &str) -> Option<CurrentRelease> {
-    let version = extract_json_string_field(content, "version")?;
-    let version = version.trim().to_string();
+    let value = serde_json::from_str::<serde_json::Value>(content).ok()?;
+    let obj = value.as_object()?;
+    let version = obj.get("version")?.as_str()?.trim().to_string();
     if !is_safe_release_version(&version) {
         return None;
     }
-    let previous = extract_json_string_field(content, "previous")
+    let previous = obj
+        .get("previous")
+        .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| is_safe_release_version(s));
     Some(CurrentRelease { version, previous })
@@ -195,6 +165,14 @@ fn atomic_write_file(target: &Path, content: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+struct RollbackReleasePayload<'a> {
+    version: &'a str,
+    previous: Option<&'a str>,
+    rolled_back_from: &'a str,
+    updated_at: u64,
+}
+
 /// Atomically reverts `releases/current.json` to `previous` without modifying `state.json`.
 pub fn rollback_current_release(pai_dir: &Path) -> Option<String> {
     let cur = read_current_release(pai_dir)?;
@@ -210,10 +188,14 @@ pub fn rollback_current_release(pai_dir: &Path) -> Option<String> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let payload = format!(
-        "{{\n  \"version\": \"{}\",\n  \"previous\": null,\n  \"rolled_back_from\": \"{}\",\n  \"updated_at\": {}\n}}\n",
-        prev, cur.version, now_secs
-    );
+    let rollback_payload = RollbackReleasePayload {
+        version: &prev,
+        previous: None,
+        rolled_back_from: &cur.version,
+        updated_at: now_secs,
+    };
+    let mut payload = serde_json::to_string_pretty(&rollback_payload).ok()?;
+    payload.push('\n');
     let curr_path = pai_dir.join("releases").join("current.json");
     atomic_write_file(&curr_path, &payload).ok()?;
     Some(prev)
@@ -423,5 +405,127 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn test_parse_current_release_json_unknown_fields_and_trimming() {
+        let json = r#"{
+            "version": " 1.5.4-beta.1 ",
+            "previous": " 1.5.3 ",
+            "rolled_back_from": "1.5.5",
+            "updated_at": 1700000000,
+            "extra": {"ignored": true}
+        }"#;
+        assert_eq!(
+            parse_current_release_json(json),
+            Some(CurrentRelease {
+                version: "1.5.4-beta.1".to_string(),
+                previous: Some("1.5.3".to_string()),
+            })
+        );
+    }
+
+    #[test]
+    fn test_parse_current_release_json_null_missing_non_string_and_unsafe_previous() {
+        for json in [
+            r#"{"version": "1.5.4"}"#,
+            r#"{"version": "1.5.4", "previous": null}"#,
+            r#"{"version": "1.5.4", "previous": 123}"#,
+            r#"{"version": "1.5.4", "previous": true}"#,
+            r#"{"version": "1.5.4", "previous": ["1.5.3"]}"#,
+            r#"{"version": "1.5.4", "previous": {"version": "1.5.3"}}"#,
+            r#"{"version": "1.5.4", "previous": "../evil"}"#,
+            r#"{"version": "1.5.4", "previous": "   "}"#,
+        ] {
+            assert_eq!(
+                parse_current_release_json(json),
+                Some(CurrentRelease {
+                    version: "1.5.4".to_string(),
+                    previous: None,
+                }),
+                "unexpected result for input: {}",
+                json
+            );
+        }
+    }
+
+    #[test]
+    fn test_parse_current_release_json_ignores_nested_keys() {
+        assert_eq!(
+            parse_current_release_json(r#"{"meta": {"version": "1.5.4", "previous": "1.5.3"}}"#),
+            None
+        );
+        assert_eq!(
+            parse_current_release_json(
+                r#"{"meta": {"version": "9.9.9", "previous": "1.5.0"}, "version": "1.5.4"}"#
+            ),
+            Some(CurrentRelease {
+                version: "1.5.4".to_string(),
+                previous: None,
+            })
+        );
+    }
+
+    #[test]
+    fn test_parse_current_release_json_rejects_malformed_and_invalid_version() {
+        for json in [
+            "",
+            "{",
+            r#"{"version": "1.5.4""#,
+            r#"{"version": "1.5.4"} trailing"#,
+            r#"["1.5.4"]"#,
+            r#""1.5.4""#,
+            "null",
+            "123",
+            r#"{"version": null}"#,
+            r#"{"version": 154}"#,
+            r#"{"version": "../evil"}"#,
+            r#"{"version": "1.5"}"#,
+        ] {
+            assert_eq!(
+                parse_current_release_json(json),
+                None,
+                "expected None for input: {}",
+                json
+            );
+        }
+    }
+
+    #[test]
+    fn test_rollback_current_release_writes_valid_json_payload() {
+        let root = make_temp_dir("rollback_json");
+        let releases = root.join("releases");
+        fs::create_dir_all(releases.join("1.5.2")).unwrap();
+        fs::create_dir_all(releases.join("1.5.3")).unwrap();
+        fs::write(
+            releases.join("current.json"),
+            r#"{"version": "1.5.3", "previous": "1.5.2"}"#,
+        )
+        .unwrap();
+
+        let restored = rollback_current_release(&root);
+        assert_eq!(restored.as_deref(), Some("1.5.2"));
+
+        let raw = fs::read_to_string(releases.join("current.json")).unwrap();
+        assert!(raw.ends_with('\n'), "rollback JSON should end with newline");
+
+        let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed["version"], serde_json::Value::String("1.5.2".into()));
+        assert_eq!(parsed["previous"], serde_json::Value::Null);
+        assert_eq!(
+            parsed["rolled_back_from"],
+            serde_json::Value::String("1.5.3".into())
+        );
+        assert!(parsed["updated_at"].is_u64());
+
+        assert_eq!(
+            parse_current_release_json(&raw),
+            Some(CurrentRelease {
+                version: "1.5.2".to_string(),
+                previous: None,
+            })
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
