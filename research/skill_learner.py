@@ -41,7 +41,7 @@ if __package__ == "research":
 else:
     import ephemeral_policy
     import ingest
-    import path_security
+    import path_security  # type: ignore[no-redef]
     from atomic_io import atomic_write_json
     from plugin_manager import (
         PluginBundleManager,

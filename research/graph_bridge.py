@@ -43,7 +43,7 @@ if __package__ == "research":
     from research.memory_reflector import ReflectionStore
 else:
     import ingest
-    import path_security
+    import path_security  # type: ignore[no-redef]
     from atomic_io import atomic_write_bytes
     from memory_reflector import ReflectionStore
 

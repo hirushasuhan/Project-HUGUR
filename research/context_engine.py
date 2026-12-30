@@ -40,7 +40,7 @@ else:
     import ingest
     import mcp_hub
     import model_resource_manager
-    import path_security
+    import path_security  # type: ignore[no-redef]
     import prompt_optimizer
     from capabilities import PermissionDenied, ToolRequest
     from thinking_engine import ContextBudget
