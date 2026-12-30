@@ -476,7 +476,7 @@ def _post_route_180(self: Any, ctx: RouteContext) -> None:
 def _post_route_181(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     sid = str(body.get("id") or "").strip()
     new_md = str(body.get("skill_md") or "").strip()
