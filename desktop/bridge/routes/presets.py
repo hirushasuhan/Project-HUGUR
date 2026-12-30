@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `presets` domain namespace."""
 
 from __future__ import annotations
@@ -8,6 +8,9 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..lazy import _parse_preset_id_from_path
+from ..presets import _assistant_preset_store
+from ..prompts import _get_local_prompt_user_name, _prompt_template_store
 from ..router import RouteContext, RouteRegistry
 
 
@@ -130,7 +133,7 @@ def _post_route_226(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     proj_path = str(body.get("project_path") or "").strip()
     saved, err, code = _prompt_template_store.save_template(
-        body, project_path=proj_path
+        body or {}, project_path=proj_path
     )
     if err or saved is None:
         self._send_json(
