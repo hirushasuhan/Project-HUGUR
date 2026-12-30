@@ -639,6 +639,46 @@ const TEST_CASES = {
     );
   },
 
+  accessible_description_helper_and_token_preservation() {
+    const env = loadA11yModule();
+    const btn = env.document.createElement("button");
+    btn.id = "custom-model-trigger";
+    btn.setAttribute("aria-describedby", "external-hint");
+    env.document.body.appendChild(btn);
+
+    const descEl = env.window.HugurA11y.setAccessibleDescription(
+      btn,
+      "  Model selector.   RAM: 8.0 GB free.  "
+    );
+    assert.ok(descEl, "setAccessibleDescription must return the created .sr-only element");
+    assert.equal(descEl.id, "custom-model-trigger-desc");
+    assert.ok(String(descEl.className).includes("sr-only"), "description node must have sr-only class");
+    assert.equal(descEl.textContent, "Model selector. RAM: 8.0 GB free.");
+    assert.equal(
+      btn.getAttribute("aria-describedby"),
+      "external-hint custom-model-trigger-desc",
+      "must preserve existing aria-describedby tokens"
+    );
+
+    // Updating reuses the same node and normalizes text without duplicating tokens
+    const updated = env.window.HugurA11y.setAccessibleDescription(
+      btn,
+      "<img src=x onerror=alert(1)> Warning: Low memory"
+    );
+    assert.equal(updated, descEl, "subsequent update must reuse existing description element");
+    assert.equal(descEl.textContent, "<img src=x onerror=alert(1)> Warning: Low memory");
+    assert.equal(env.getStats().innerHtmlWriteCount, 0, "must use textContent-only writes");
+    assert.equal(
+      btn.getAttribute("aria-describedby"),
+      "external-hint custom-model-trigger-desc"
+    );
+
+    // Clearing removes only the managed token and preserves external-hint
+    env.window.HugurA11y.setAccessibleDescription(btn, "   ");
+    assert.equal(descEl.textContent, "");
+    assert.equal(btn.getAttribute("aria-describedby"), "external-hint");
+  },
+
   negative_control_injection_failure() {
     // Mutate textContent write inside writeLiveText to an unsafe innerHTML sink.
     const unsafeHtmlSrc = A11Y_JS_SRC.replace(
