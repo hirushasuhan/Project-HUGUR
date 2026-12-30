@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import collections
+import hashlib
 import logging
 import logging.handlers
 import os
@@ -292,6 +293,25 @@ def _collect_known_runtime_secrets() -> list[str]:
     return found
 
 
+def _redaction_secrets_signature(extra_secrets: list[str] | None = None) -> bytes:
+    """Compute a lightweight digest of the active exact-match redaction secrets."""
+    tokens: set[str] = set()
+    for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
+        tok_val = globals().get(tok_name)
+        if isinstance(tok_val, str) and len(tok_val) >= 6:
+            tokens.add(tok_val)
+    if extra_secrets:
+        for secret_val in extra_secrets:
+            if isinstance(secret_val, str) and len(secret_val) >= 6:
+                tokens.add(secret_val)
+    digest = hashlib.blake2b(digest_size=16)
+    for token in sorted(tokens):
+        encoded = token.encode("utf-8", errors="surrogatepass")
+        digest.update(len(encoded).to_bytes(4, "big"))
+        digest.update(encoded)
+    return digest.digest()
+
+
 def _harden_log_file(path: Path) -> None:
     """Enforce owner-only 0o600 permissions on POSIX log files (no-op on Windows)."""
     if os.name == "nt":
@@ -357,6 +377,9 @@ class _BridgeLogStore:
         self._lock = threading.Lock()
         self._tls = threading.local()
         self._entries: collections.deque = collections.deque(maxlen=max_entries)
+        self._redaction_sigs: collections.OrderedDict[int, bytes] = (
+            collections.OrderedDict()
+        )
         self._next_id: int = 0
         self._subscribers: set[queue.Queue] = set()
         self._file_handler: logging.handlers.RotatingFileHandler | None = None
@@ -384,6 +407,11 @@ class _BridgeLogStore:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._redaction_sigs.clear()
+
+    def snapshot_redaction_signatures(self) -> dict[int, bytes]:
+        with self._lock:
+            return dict(self._redaction_sigs)
 
     def _is_safe_log_path(self, path: Path) -> bool:
         try:
@@ -450,6 +478,7 @@ class _BridgeLogStore:
 
         # Redact before acquiring self._lock so provider key lookups cannot deadlock
         # or block concurrent writers, and guard against re-entrant debug logging.
+        redaction_sig: bytes | None = None
         if getattr(self._tls, "in_redact", False):
             extra_secrets: list[str] | None = None
             clean_source = (
@@ -461,6 +490,7 @@ class _BridgeLogStore:
             self._tls.in_redact = True
             try:
                 extra_secrets = _collect_known_runtime_secrets()
+                redaction_sig = _redaction_secrets_signature(extra_secrets)
                 clean_source = (
                     redact_diagnostics_text(
                         raw_source, extra_secrets=extra_secrets
@@ -486,7 +516,19 @@ class _BridgeLogStore:
                 "source": clean_source,
                 "message": clean_msg,
             }
+            if (
+                self._entries.maxlen is not None
+                and len(self._entries) >= self._entries.maxlen
+            ):
+                evicted_id = self._entries[0].get("id")
+                if isinstance(evicted_id, int):
+                    self._redaction_sigs.pop(evicted_id, None)
             self._entries.append(entry)
+            if redaction_sig is not None:
+                self._redaction_sigs[self._next_id] = redaction_sig
+                if self._entries.maxlen is not None:
+                    while len(self._redaction_sigs) > self._entries.maxlen:
+                        self._redaction_sigs.popitem(last=False)
             if self._file_handler is not None and self._is_safe_log_path(
                 self._log_file
             ):
