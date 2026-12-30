@@ -1925,10 +1925,10 @@
 
           <!-- Collapsible Project Workspaces Slide-Over Drawer -->
           <div id="projects-workspaces-drawer-backdrop" class="projects-workspaces-drawer-backdrop hidden" aria-hidden="true"></div>
-          <aside id="projects-workspaces-drawer" class="projects-workspaces-drawer collapsed" aria-label="Project Workspaces" aria-hidden="true" inert>
+          <aside id="projects-workspaces-drawer" class="projects-workspaces-drawer collapsed" role="dialog" aria-modal="true" aria-labelledby="projects-workspaces-drawer-title" tabindex="-1" aria-hidden="true" inert>
             <div class="projects-workspaces-drawer-header">
               <div class="projects-workspaces-drawer-title-group">
-                <h2 class="projects-workspaces-drawer-title">Project Workspaces</h2>
+                <h2 id="projects-workspaces-drawer-title" class="projects-workspaces-drawer-title">Project Workspaces</h2>
                 <p class="projects-workspaces-drawer-subtitle">Add local folders or switch active project</p>
               </div>
               <button type="button" id="btn-close-projects-workspaces-drawer" class="projects-workspaces-drawer-close" title="Close workspaces drawer (Esc)" aria-label="Close workspaces drawer">
@@ -2226,9 +2226,18 @@
             <div class="agency-browser-controls mb-3">
               <label class="hidden-accessible" for="ecc-skills-search-input">Search ECC skills</label>
               <input type="text" id="ecc-skills-search-input" class="form-input" placeholder="Search 320+ ECC skills (e.g. security, python, react, tdd, docker, database)..." />
+              <label class="hidden-accessible" for="ecc-skills-category-filter">Filter ECC skills by category</label>
+              <select id="ecc-skills-category-filter" class="select-field catalog-category-select">
+                <option value="all">All Categories</option>
+              </select>
+              <span class="catalog-shown-count" id="ecc-skills-shown-count" aria-live="polite"></span>
             </div>
             <div class="skills-grid agency-catalog-grid" id="ecc-skills-grid">
               <div class="loading-spinner">Loading ECC skills library...</div>
+            </div>
+            <div class="catalog-pagination-footer hidden" id="ecc-skills-pagination">
+              <span class="catalog-pagination-meta" id="ecc-skills-pagination-meta"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-ecc-skills-load-more">Load more</button>
             </div>
           </div>
 
@@ -2249,15 +2258,59 @@
               <label class="hidden-accessible" for="agency-search-input">Search Agency and ECC roles</label>
               <input type="text" id="agency-search-input" class="form-input" placeholder="Search curated Agency & ECC roles (e.g. tdd-guide, security-reviewer, frontend, devops, python)..." />
               <label class="hidden-accessible" for="agency-division-filter">Filter roles by division</label>
-              <select id="agency-division-filter" class="select-field" style="max-width: 240px;">
+              <select id="agency-division-filter" class="select-field catalog-category-select">
                 <option value="all">All Divisions</option>
               </select>
+              <span class="catalog-shown-count" id="agency-shown-count" aria-live="polite"></span>
             </div>
 
             <div class="skills-grid agency-catalog-grid" id="agency-catalog-grid">
               <div class="loading-spinner">Loading Agency-Agents directory...</div>
             </div>
+            <div class="catalog-pagination-footer hidden" id="agency-pagination">
+              <span class="catalog-pagination-meta" id="agency-pagination-meta"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-agency-load-more">Load more</button>
+            </div>
           </div>
+
+          <!-- Right-Side Slide-Over Drawer: ECC Skill Detail -->
+          <aside id="ecc-skill-detail-drawer" class="ecc-skill-drawer collapsed" role="dialog" aria-modal="false" aria-labelledby="ecc-drawer-title" aria-hidden="true" inert>
+            <div class="ecc-drawer-header">
+              <div class="ecc-drawer-header-info">
+                <h2 class="ecc-drawer-title" id="ecc-drawer-title">ECC Skill</h2>
+                <div class="ecc-drawer-category" id="ecc-drawer-category">ECC Skill</div>
+                <div class="ecc-drawer-trust-row">
+                  <span class="mcp-policy-pill live" id="ecc-drawer-trust-badge">VERIFIED (100)</span>
+                </div>
+              </div>
+              <button type="button" id="btn-close-ecc-drawer" class="ecc-drawer-close-btn" title="Close skill detail drawer (Esc)" aria-label="Close skill detail drawer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="ecc-drawer-body">
+              <div class="ecc-drawer-jit-row">
+                <div class="ecc-drawer-jit-copy">
+                  <div class="ecc-drawer-jit-label" id="ecc-drawer-jit-label">Auto-activate JIT</div>
+                  <div class="ecc-drawer-jit-sub">Inject skill context on demand</div>
+                </div>
+                <button type="button" id="ecc-drawer-jit-toggle" class="ecc-jit-switch" role="switch" aria-checked="true" aria-label="Auto-activate JIT" aria-labelledby="ecc-drawer-jit-label">
+                  <span class="ecc-jit-switch-knob" aria-hidden="true"></span>
+                </button>
+              </div>
+              <div class="ecc-drawer-tags" id="ecc-drawer-tags"></div>
+              <div class="ecc-drawer-section">
+                <h3 class="ecc-drawer-section-title">Description</h3>
+                <p class="ecc-drawer-description" id="ecc-drawer-description"></p>
+              </div>
+              <div class="ecc-drawer-section">
+                <div class="ecc-drawer-section-head">
+                  <h3 class="ecc-drawer-section-title">SKILL.md Instructions</h3>
+                  <span class="ecc-drawer-format-label">Markdown</span>
+                </div>
+                <pre class="ecc-drawer-prompt" id="ecc-drawer-prompt"></pre>
+              </div>
+            </div>
+          </aside>
         </section>
 
         <!-- 5. MODEL MANAGER VIEW (Unified Multi-Registry Model Hub) -->
@@ -3016,7 +3069,7 @@
           <div class="panel-header settings-panel-header">
             <div class="settings-panel-header-copy">
               <h1>Settings &amp; System Diagnostics</h1>
-              <p>Configure typography, high-contrast monochrome color mode (Dark / Light), and inspect local hardware diagnostics.</p>
+              <p>Configure appearance, voice and privacy, integrations, and software updates.</p>
             </div>
             <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-settings" title="Choose preference groups to restore to defaults">
               <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path></svg>
@@ -3067,6 +3120,7 @@
                 >
                   <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
                   <span>General &amp; Appearance</span>
+                  <span class="settings-tab-match-count hidden" data-settings-match-count="general" aria-hidden="true"></span>
                 </button>
                 <button
                   type="button"
@@ -3080,6 +3134,7 @@
                 >
                   <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line></svg>
                   <span>Voice &amp; Privacy</span>
+                  <span class="settings-tab-match-count hidden" data-settings-match-count="voice" aria-hidden="true"></span>
                 </button>
                 <button
                   type="button"
@@ -3093,6 +3148,7 @@
                 >
                   <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 3h6"></path><path d="M10 3v6.5L4.5 19a2 2 0 0 0 1.7 3h11.6a2 2 0 0 0 1.7-3L14 9.5V3"></path><path d="M8.5 14h7"></path></svg>
                   <span>Integrations &amp; Labs</span>
+                  <span class="settings-tab-match-count hidden" data-settings-match-count="integrations" aria-hidden="true"></span>
                 </button>
                 <button
                   type="button"
@@ -3106,11 +3162,17 @@
                 >
                   <svg class="settings-tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg>
                   <span>Updates &amp; Diagnostics</span>
+                  <span class="settings-tab-match-count hidden" data-settings-match-count="updates" aria-hidden="true"></span>
                 </button>
               </nav>
             </aside>
 
             <div class="settings-content-pane" id="settings-content-pane">
+              <div class="settings-search-results-bar hidden" id="settings-search-results-bar" role="status" aria-live="polite">
+                <span class="settings-search-results-summary" id="settings-search-results-summary"></span>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-clear-settings-search-bar">Clear Search</button>
+              </div>
+
               <div class="glass-card settings-search-empty hidden" id="settings-search-empty" role="status">
                 <p class="settings-search-empty-title" id="settings-search-empty-title">No matching settings found.</p>
                 <p class="settings-search-empty-desc">Try searching for typography, whisper, github, labs, updates, or diagnostics.</p>
@@ -3283,6 +3345,60 @@
               </div>
             </div>
           </div>
+
+          <!-- Application Lifecycle & Background System Tray Settings Card -->
+          <div class="glass-card mb-4" id="settings-lifecycle-card" data-settings-card="lifecycle" data-settings-category="general">
+            <h3 class="card-title flex-center-gap mb-3">
+              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                <line x1="8" y1="21" x2="16" y2="21"></line>
+                <line x1="12" y1="17" x2="12" y2="21"></line>
+              </svg>
+              <span id="lifecycle-card-title">Application Lifecycle &amp; System Tray</span>
+            </h3>
+            <p class="field-hint mb-3" id="lifecycle-card-desc" style="font-size: 12px; color: var(--text-dim);">
+              Configure whether closing the window keeps HUGUR Studio running in the background (System Tray) or terminates the app completely.
+            </p>
+
+            <div class="form-group mb-3">
+              <span class="form-label" id="label-close-behavior" style="font-weight: 600;">Window Close Action</span>
+              <div class="radio-pill-group" id="group-close-behavior" role="radiogroup" aria-labelledby="label-close-behavior">
+                <label class="radio-pill flex-center-gap" id="pill-close-tray">
+                  <input type="radio" name="setting-close-behavior" value="tray" checked />
+                  <span id="lifecycle-tray-label"><strong>Run in Background (Minimize to System Tray)</strong> <em>(Recommended)</em></span>
+                </label>
+                <label class="radio-pill flex-center-gap">
+                  <input type="radio" name="setting-close-behavior" value="exit" />
+                  <span><strong>Quit Completely</strong> <em>(Terminate HUGUR Studio &amp; Engine)</em></span>
+                </label>
+              </div>
+              <span class="field-hint" id="lifecycle-tray-hint" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--text-muted);">
+                When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the system notification area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.
+              </span>
+              <span class="field-hint text-warning hidden" id="lifecycle-tray-disabled-reason" style="margin-top: 6px; display: block; font-size: 11.5px;"></span>
+            </div>
+
+            <div class="form-group mb-3">
+              <span class="form-label" style="font-weight: 600;">Desktop Notifications</span>
+              <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="checkbox" id="setting-notify-complete" checked />
+                <span id="lifecycle-notify-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
+              </label>
+              <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
+            </div>
+
+            <div class="form-group mb-3">
+              <span class="form-label" style="font-weight: 600;">Chat Privacy</span>
+              <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                <input type="checkbox" id="setting-temp-chat-default" />
+                <span id="setting-temp-chat-default-label" style="font-size: 13px;">Temporary Chat by Default — open new sessions in unsaved temporary mode automatically</span>
+              </label>
+              <span class="field-hint" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);">
+                Temporary chats write zero entries to browser storage, disk session files, or automatic memory unless you click Save Chat.
+              </span>
+            </div>
+            <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
+          </div>
               </div>
 
               <div class="settings-tab-panel hidden" id="settings-panel-voice" role="tabpanel" aria-labelledby="settings-tab-voice" data-settings-panel="voice">
@@ -3352,60 +3468,6 @@
               Checking local STT &amp; TTS runtimes...
             </div>
           </div>
-
-          <!-- Application Lifecycle & Background System Tray Settings Card -->
-          <div class="glass-card mb-4" id="settings-lifecycle-card" data-settings-card="lifecycle" data-settings-category="voice">
-            <h3 class="card-title flex-center-gap mb-3">
-              <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-                <line x1="8" y1="21" x2="16" y2="21"></line>
-                <line x1="12" y1="17" x2="12" y2="21"></line>
-              </svg>
-              <span id="lifecycle-card-title">Application Lifecycle &amp; System Tray</span>
-            </h3>
-            <p class="field-hint mb-3" id="lifecycle-card-desc" style="font-size: 12px; color: var(--text-dim);">
-              Configure whether closing the window keeps HUGUR Studio running in the background (System Tray) or terminates the app completely.
-            </p>
-
-            <div class="form-group mb-3">
-              <span class="form-label" id="label-close-behavior" style="font-weight: 600;">Window Close Action</span>
-              <div class="radio-pill-group" id="group-close-behavior" role="radiogroup" aria-labelledby="label-close-behavior">
-                <label class="radio-pill flex-center-gap" id="pill-close-tray">
-                  <input type="radio" name="setting-close-behavior" value="tray" checked />
-                  <span id="lifecycle-tray-label"><strong>Run in Background (Minimize to System Tray)</strong> <em>(Recommended)</em></span>
-                </label>
-                <label class="radio-pill flex-center-gap">
-                  <input type="radio" name="setting-close-behavior" value="exit" />
-                  <span><strong>Quit Completely</strong> <em>(Terminate HUGUR Studio &amp; Engine)</em></span>
-                </label>
-              </div>
-              <span class="field-hint" id="lifecycle-tray-hint" style="margin-top: 6px; display: block; font-size: 11.5px; color: var(--text-muted);">
-                When set to <strong>Run in Background</strong>, clicking [X] minimizes HUGUR Studio to the system notification area (System Tray). Cowork multi-agent teams, thinking, and background chat tasks continue running uninterrupted without consuming high CPU.
-              </span>
-              <span class="field-hint text-warning hidden" id="lifecycle-tray-disabled-reason" style="margin-top: 6px; display: block; font-size: 11.5px;"></span>
-            </div>
-
-            <div class="form-group mb-3">
-              <span class="form-label" style="font-weight: 600;">Desktop Notifications</span>
-              <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                <input type="checkbox" id="setting-notify-complete" checked />
-                <span id="lifecycle-notify-label" style="font-size: 13px;">Show Desktop Notification when a background task or Cowork sprint completes</span>
-              </label>
-              <span class="field-hint hidden" id="lifecycle-notify-disabled-reason" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);"></span>
-            </div>
-
-            <div class="form-group mb-3">
-              <span class="form-label" style="font-weight: 600;">Chat Privacy</span>
-              <label class="checkbox-container" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                <input type="checkbox" id="setting-temp-chat-default" />
-                <span id="setting-temp-chat-default-label" style="font-size: 13px;">Temporary Chat by Default — open new sessions in unsaved temporary mode automatically</span>
-              </label>
-              <span class="field-hint" style="margin-top: 4px; display: block; font-size: 11.5px; color: var(--text-muted);">
-                Temporary chats write zero entries to browser storage, disk session files, or automatic memory unless you click Save Chat.
-              </span>
-            </div>
-            <div class="field-hint hidden" id="lifecycle-desktop-env-meta" style="font-size: 11.5px; color: var(--text-muted);"></div>
-          </div>
               </div>
 
               <div class="settings-tab-panel hidden" id="settings-panel-integrations" role="tabpanel" aria-labelledby="settings-tab-integrations" data-settings-panel="integrations">
@@ -3449,7 +3511,7 @@
                   <label class="toggle-pill" title="Enable Humanizer & AI Detector module">
                     <input type="checkbox" id="setting-lab-humanizer" />
                     <span class="toggle-slider"></span>
-                    <span class="toggle-text">Enabled</span>
+                    <span class="toggle-text">Off</span>
                   </label>
                 </div>
               </div>
@@ -3464,7 +3526,7 @@
                   <label class="toggle-pill" title="Show Local Fine-Tune Lab in Model Manager">
                     <input type="checkbox" id="setting-lab-finetune" />
                     <span class="toggle-slider"></span>
-                    <span class="toggle-text">Enabled</span>
+                    <span class="toggle-text">Off</span>
                   </label>
                 </div>
               </div>
@@ -3502,7 +3564,7 @@
               <div class="form-group">
                 <span class="form-label">Auto-Check on Startup</span>
                 <div style="margin-top: 10px;">
-                  <label class="checkbox-container flex-center-gap" style="cursor: pointer;">
+                  <label class="checkbox-container" style="cursor: pointer;">
                     <input type="checkbox" id="setting-auto-check-update" checked />
                     <span style="font-size: 13px;">Silently notify when a new release is available on GitHub</span>
                   </label>
@@ -5284,6 +5346,7 @@
       </div>
       <form id="api-key-modal-form" class="modal-body pt-3">
         <input type="hidden" id="key-modal-provider-id" value="" />
+        <div id="key-modal-pending-banner" class="key-modal-pending-banner hidden" role="status" aria-live="polite"></div>
         <div class="form-group mb-3">
           <label for="key-modal-input" class="form-label" style="font-size: 12px; font-weight: 600;">API Key</label>
           <div style="position: relative; display: flex; align-items: center;">
@@ -5323,6 +5386,7 @@
         <p class="text-sm text-muted mb-3" id="remove-key-modal-desc">
           Are you sure you want to remove the most recently added API key from this provider pool?
         </p>
+        <div id="remove-key-modal-warning" class="remove-key-modal-warning hidden" role="alert"></div>
       </div>
       <div class="modal-footer flex-between">
         <button type="button" class="btn btn-secondary" id="btn-cancel-remove-key-modal">Cancel</button>
@@ -5606,12 +5670,19 @@
         <div class="flex-center-gap">
           <h3 class="modal-title" id="skill-distill-modal-title" style="margin: 0;">Save Workflow Skill</h3>
           <span class="mcp-policy-pill live" id="skill-draft-scan-badge">SCAN PENDING</span>
+          <span class="skill-dirty-indicator hidden" id="skill-draft-dirty-indicator" aria-live="polite">Unsaved changes</span>
         </div>
         <button type="button" class="btn-close-modal" id="btn-close-skill-modal" title="Close" aria-label="Close workflow skill dialog">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="form-skill-distill">
+        <div id="skill-draft-error-banner" class="skill-draft-error-banner hidden" role="alert">
+          <svg class="skill-draft-error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+          <span id="skill-draft-error-text"></span>
+        </div>
         <div class="modal-body">
           <div id="skill-draft-loading" class="text-xs text-muted mb-2 hidden">Synthesizing reusable workflow steps and generalizing parameters...</div>
           <div class="form-row-grid mb-2">
@@ -5644,6 +5715,7 @@
           <div class="form-group mb-2">
             <label class="form-label" for="skill-draft-tags">Tags (comma-separated)</label>
             <input type="text" id="skill-draft-tags" class="form-input font-mono-target" placeholder="python, fastapi, workflow" />
+            <div class="skill-field-hint">Tags are saved with skill updates</div>
           </div>
           <div class="form-group mb-2">
             <label class="form-label" for="skill-draft-md">Canonical <code>SKILL.md</code> (YAML Frontmatter + Steps + Verification)</label>
@@ -5654,7 +5726,10 @@
           </div>
         </div>
         <div class="modal-footer flex-between">
-          <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-optimize-skill-modal" title="Run Karpathy AutoResearch mutation loop with fail-closed security scan">AutoResearch Optimize</button>
+          <div class="skill-optimize-group">
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-optimize-skill-modal" title="Run Karpathy AutoResearch mutation loop with fail-closed security scan">AutoResearch Optimize</button>
+            <span class="skill-optimize-hint hidden" id="skill-optimize-hint">Prompts to save or discard unsaved edits first</span>
+          </div>
           <div class="flex-center-gap" style="margin-left: auto;">
             <button type="button" class="btn btn-secondary" id="btn-cancel-skill-modal">Cancel</button>
             <button type="submit" class="btn btn-primary" id="btn-confirm-save-skill">Scan &amp; Save Skill</button>

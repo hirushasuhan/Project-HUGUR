@@ -189,7 +189,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (activeInfParams.top_k !== undefined) payload.top_k = activeInfParams.top_k;
     if (activeInfParams.seed !== undefined) payload.seed = activeInfParams.seed;
     if (activeInfParams.stop !== undefined) payload.stop = activeInfParams.stop;
-    if (activeInfParams.reasoning_effort !== undefined) {
+    if (payload.reasoning_effort === undefined && activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
       if (activePresetId) {
         const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
