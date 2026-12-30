@@ -814,6 +814,15 @@ def _terminate_pid(pid: int) -> None:
         pass
 
 
+def _terminate_tracked_helper(pid: int) -> None:
+    """Terminate and reap a detached helper through its owning Popen when available."""
+    for proc in tuple(desktop_hook._DETACHED_HELPERS):
+        if proc.pid == pid:
+            desktop_hook._terminate_helper(proc)
+            return
+    _terminate_pid(pid)
+
+
 class TestDetachedDesktopBoundary(unittest.TestCase):
     """End-to-end and unit tests for detached desktop_hook startup handshake."""
 
@@ -1009,7 +1018,7 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
             finally:
                 stop_file.write_text("stop", encoding="utf-8")
                 _terminate_pid(browser_pid)
-                _terminate_pid(helper_pid)
+                _terminate_tracked_helper(helper_pid)
                 time.sleep(0.1)
                 desktop_hook._reap_finished_helpers()
 
@@ -1076,7 +1085,7 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
 
                 # Sending a shutdown signal tears down the bridge cleanly.
-                _terminate_pid(helper_pid)
+                _terminate_tracked_helper(helper_pid)
                 closed = False
                 close_deadline = time.monotonic() + 5.0
                 while time.monotonic() < close_deadline:
@@ -1092,7 +1101,7 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                     "Bridge socket remained open after helper received shutdown signal",
                 )
             finally:
-                _terminate_pid(helper_pid)
+                _terminate_tracked_helper(helper_pid)
                 time.sleep(0.1)
                 desktop_hook._reap_finished_helpers()
 
