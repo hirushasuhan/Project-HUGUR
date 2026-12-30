@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `cowork` domain namespace."""
 
 from __future__ import annotations
@@ -9,7 +9,25 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..chat_jobs import (
+    _agent_executor,
+    _extract_cowork_str,
+    _extract_cowork_str_list,
+    _publish_cowork_event,
+)
+from ..lazy import (
+    NEXUS_RUNBOOKS,
+    ThoughtGraph,
+    _auto_memory_mgr,
+    _auto_memory_mod,
+    _connected_folders_mgr,
+    _cowork_orchestrator,
+    asdict,
+)
+from ..models_service import is_memory_enabled
+from ..presets import _council_runner, _stylometry_analyzer
 from ..router import RouteContext, RouteRegistry
+from ..system_service import _run_cowork_background_loop
 
 
 def _get_route_42(self: Any, ctx: RouteContext) -> None:
