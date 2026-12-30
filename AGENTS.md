@@ -72,8 +72,11 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
+python tools/check_mypy_ratchet.py                   # Mypy zero-error & legacy baseline ratchet check (local quick check)
+python tools/check_mypy_ratchet.py --base-ref origin/master  # Mypy ratchet + base-branch monotonicity check (matches CI python-lint on PRs)
+python -m unittest tools/test_mypy_ratchet.py -v     # Mypy ratchet & monotonicity unit and negative-control tests
 python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
-pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, and core/ + desktop/src-tauri/ Rust hooks
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-mypy-ratchet, check-codeowners-parity, check-trust-root, ui-stylelint, ui-eslint, check-unsafe-isolation, validate-tauri-config, and core/ + desktop/src-tauri/ Rust hooks
 ```
 
 ### Python Research & Policy Suites (run from `research/` unless noted)

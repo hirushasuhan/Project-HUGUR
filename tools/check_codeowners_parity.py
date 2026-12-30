@@ -315,6 +315,7 @@ _PYTHON_MODULE_TOOLS_RE = re.compile(
 )
 _RUFF_CMD_RE = re.compile(r"\bruff\s+(?:check|format)\b")
 _STYLELINT_CMD_RE = re.compile(r"(?:^|[\s/\\])stylelint(?:\s|$)")
+_ESLINT_CMD_RE = re.compile(r"(?:^|[\s/\\])eslint(?:\.js)?(?:\s|$)")
 _CONFIG_FLAG_RE = re.compile(r"--config(?:=|\s+)['\"]?([^\s'\"]+)['\"]?")
 
 
@@ -412,6 +413,14 @@ def extract_workflow_gate_references(workflow_text: str) -> set[str]:
                     normalize_repo_path(cfg_match.group(1))
                     if cfg_match
                     else ".stylelintrc.json"
+                )
+
+            if _ESLINT_CMD_RE.search(trimmed):
+                cfg_match = _CONFIG_FLAG_RE.search(trimmed)
+                refs.add(
+                    normalize_repo_path(cfg_match.group(1))
+                    if cfg_match
+                    else "eslint.config.mjs"
                 )
     return refs
 

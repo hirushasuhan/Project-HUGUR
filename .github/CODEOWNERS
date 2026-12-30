@@ -25,11 +25,13 @@
 /tools/apply_ruleset.py @hirushasuhan
 /tools/check_subprocess_win32.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
+/tools/mypy_baseline.json @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
 /tools/windows_parity_run.py @hirushasuhan
 /pyproject.toml @hirushasuhan
 /.stylelintrc.json @hirushasuhan
+/eslint.config.mjs @hirushasuhan
 
 # --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
 /research/sandbox.py @hirushasuhan

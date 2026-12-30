@@ -190,12 +190,14 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/check_ruleset_drift.py",
     "tools/check_subprocess_win32.py",
     "tools/check_mypy_ratchet.py",
+    "tools/mypy_baseline.json",
     "tools/check_release_version.py",
     "tools/release_manifest.py",
     "desktop/scripts/validate_tauri_config.py",
     "desktop/scripts/validate_tauri_ipc.py",
     "pyproject.toml",
     ".stylelintrc.json",
+    "eslint.config.mjs",
 )
 
 # Threat-model docs (docs/TRUST_BOUNDARY_DIAGRAM.md, docs/STRIDE_THREAT_MODEL.md,
@@ -223,6 +225,7 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/apply_ruleset.py",
     "tools/check_subprocess_win32.py",
     "tools/check_mypy_ratchet.py",
+    "tools/mypy_baseline.json",
     "tools/check_release_version.py",
     "tools/release_manifest.py",
     "tools/playwright_test_helper.py",
@@ -231,6 +234,7 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "desktop/scripts/validate_tauri_ipc.py",
     "pyproject.toml",
     ".stylelintrc.json",
+    "eslint.config.mjs",
 )
 REQUIRED_APPROVAL_LABEL = "trust-root-approved"
 VERIFY_SUBPROCESS_TIMEOUT_SECONDS = 60.0
