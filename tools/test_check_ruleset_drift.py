@@ -634,6 +634,148 @@ class TestCheckRulesetDrift(unittest.TestCase):
         self.assertIn("--legacy-branch master", content)
         self.assertIn("--legacy-branch build-stage", content)
 
+    def test_ruleset_drift_audit_workflow_mints_github_app_token_with_sha_pin(
+        self,
+    ) -> None:
+        workflow_path = REPO_ROOT / ".github" / "workflows" / "ruleset-drift-audit.yml"
+        content = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("permissions:\n  contents: read", content)
+        self.assertRegex(
+            content,
+            r"uses:\s+actions/create-github-app-token@[0-9a-f]{40}\b",
+        )
+        self.assertIn("id: ruleset_audit_app_token", content)
+        self.assertIn(
+            "if: github.event_name != 'pull_request' && vars.RULESET_AUDIT_APP_ID != ''",
+            content,
+        )
+        self.assertIn("app-id: ${{ vars.RULESET_AUDIT_APP_ID }}", content)
+        self.assertIn(
+            "private-key: ${{ secrets.RULESET_AUDIT_APP_PRIVATE_KEY }}", content
+        )
+        self.assertIn("permission-administration: read", content)
+        self.assertIn(
+            "RULESET_AUDIT_TOKEN: ${{ steps.ruleset_audit_app_token.outputs.token }}",
+            content,
+        )
+        self.assertNotIn("secrets.RULESET_AUDIT_TOKEN", content)
+
+    def test_negative_control_missing_token_diagnostic_mentions_github_app_config(
+        self,
+    ) -> None:
+        proc, _ = self._run_cli(
+            None,
+            extra_args=["--repo", "hirushasuhan/Project-HUGUR"],
+            env_overrides={"RULESET_AUDIT_TOKEN": "   "},
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("title=ruleset-drift-audit missing token", proc.stderr)
+        self.assertIn("RULESET_AUDIT_TOKEN", proc.stderr)
+        self.assertIn("vars.RULESET_AUDIT_APP_ID", proc.stderr)
+        self.assertIn("secrets.RULESET_AUDIT_APP_PRIVATE_KEY", proc.stderr)
+        self.assertIn("Administration: Read-only", proc.stderr)
+
+    def test_negative_control_http_401_diagnostic_distinguishes_auth_failure(
+        self,
+    ) -> None:
+        err_401 = urllib.error.HTTPError(
+            url="https://api.github.com/repos/hirushasuhan/Project-HUGUR/rulesets",
+            code=401,
+            msg="Unauthorized",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b'{"message": "Bad credentials"}'),
+        )
+        with (
+            mock.patch.dict(os.environ, {"RULESET_AUDIT_TOKEN": "tok"}, clear=False),
+            mock.patch("urllib.request.urlopen", side_effect=err_401),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as fake_err,
+        ):
+            rc = drift.main(
+                ["--spec", str(SPEC_PATH), "--repo", "hirushasuhan/Project-HUGUR"]
+            )
+        self.assertEqual(rc, 1)
+        err = fake_err.getvalue()
+        self.assertIn("title=ruleset-drift-audit auth error (HTTP 401)", err)
+        self.assertIn("HTTP 401", err)
+        self.assertIn("vars.RULESET_AUDIT_APP_ID", err)
+        self.assertIn("secrets.RULESET_AUDIT_APP_PRIVATE_KEY", err)
+
+    def test_negative_control_http_403_diagnostic_distinguishes_permission_failure(
+        self,
+    ) -> None:
+        err_403 = urllib.error.HTTPError(
+            url="https://api.github.com/repos/hirushasuhan/Project-HUGUR/rulesets",
+            code=403,
+            msg="Forbidden",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b'{"message": "Resource not accessible by integration"}'),
+        )
+        with (
+            mock.patch.dict(os.environ, {"RULESET_AUDIT_TOKEN": "tok"}, clear=False),
+            mock.patch("urllib.request.urlopen", side_effect=err_403),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as fake_err,
+        ):
+            rc = drift.main(
+                ["--spec", str(SPEC_PATH), "--repo", "hirushasuhan/Project-HUGUR"]
+            )
+        self.assertEqual(rc, 1)
+        err = fake_err.getvalue()
+        self.assertIn("title=ruleset-drift-audit permission error (HTTP 403)", err)
+        self.assertIn("HTTP 403", err)
+        self.assertIn("Administration: Read-only", err)
+
+    def test_negative_control_http_500_diagnostic_reports_generic_api_error(
+        self,
+    ) -> None:
+        err_500 = urllib.error.HTTPError(
+            url="https://api.github.com/repos/hirushasuhan/Project-HUGUR/rulesets",
+            code=500,
+            msg="Internal Server Error",
+            hdrs=None,  # type: ignore[arg-type]
+            fp=io.BytesIO(b'{"message": "Server Error"}'),
+        )
+        with (
+            mock.patch.dict(os.environ, {"RULESET_AUDIT_TOKEN": "tok"}, clear=False),
+            mock.patch("urllib.request.urlopen", side_effect=err_500),
+            mock.patch("sys.stderr", new_callable=io.StringIO) as fake_err,
+        ):
+            rc = drift.main(
+                ["--spec", str(SPEC_PATH), "--repo", "hirushasuhan/Project-HUGUR"]
+            )
+        self.assertEqual(rc, 1)
+        err = fake_err.getvalue()
+        self.assertIn("title=ruleset-drift-audit API error", err)
+        self.assertIn("HTTP 500", err)
+        self.assertNotIn("HTTP 401", err)
+        self.assertNotIn("HTTP 403", err)
+
+    def test_negative_control_omitted_bypass_actors_payload_explains_permission_gap(
+        self,
+    ) -> None:
+        for case_label, mutator in (
+            ("omitted_key", lambda live: live.pop("bypass_actors", None)),
+            ("null_value", lambda live: live.__setitem__("bypass_actors", None)),
+        ):
+            with self.subTest(case=case_label):
+                live = self._make_matching_live_ruleset()
+                mutator(live)
+                proc, summary = self._run_cli([live])
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn(
+                    "bypass_actors omitted from live ruleset payload", proc.stdout
+                )
+                self.assertIn("Administration: Read-only", proc.stdout)
+                self.assertIn("Administration: Read-only", proc.stderr)
+                self.assertIn("**Status:** FAIL", summary)
+
+        with self.subTest(case="non_list_payload"):
+            live = self._make_matching_live_ruleset()
+            live["bypass_actors"] = {"unexpected": True}
+            proc, _ = self._run_cli([live])
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("bypass_actors non-list payload", proc.stdout)
+            self.assertIn("dict", proc.stdout)
+
 
 class TestApplyRuleset(unittest.TestCase):
     @classmethod

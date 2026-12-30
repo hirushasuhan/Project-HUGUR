@@ -37,7 +37,7 @@ repos:
 
       - id: cargo-clippy
         name: Rust clippy lint (core/)
-        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings -A clippy::needless_bool
+        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks
         language: system
         files: ^core/.*(\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
@@ -51,7 +51,7 @@ repos:
 
       - id: cargo-clippy-desktop
         name: Rust clippy lint (desktop/src-tauri/)
-        entry: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+        entry: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
         language: system
         files: ^desktop/src-tauri/.*(\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
@@ -67,14 +67,14 @@ repos:
         name: Tauri IPC parity validation (desktop/scripts/validate_tauri_ipc.py)
         entry: python desktop/scripts/validate_tauri_ipc.py
         language: system
-        files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash)\.js|scripts/validate_tauri_ipc\.py)$
+        files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash|modules/.+)\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
       - id: check-unsafe-isolation
         name: Rust unsafe isolation check (tools/check_unsafe_isolation.py)
         entry: python tools/check_unsafe_isolation.py
         language: system
-        files: ^(core/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation\.py)$
+        files: ^(core/(src/.*\.rs|pai_core_ext/.*\.rs|build\.rs)|desktop/src-tauri/.*\.rs|tools/check_unsafe_isolation\.py)$
         pass_filenames: false
 
       - id: check-codeowners-parity
@@ -87,7 +87,7 @@ repos:
         name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
         entry: python tools/check_trust_root.py
         language: system
-        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|finalize_signed_release|sign_exact_manifest|publish_release|make_catalog_input|playwright_test_helper|windows_parity_run)\.py|desktop/(asset_manifest|scripts/validate_tauri_(config|ipc))\.py|pyproject\.toml|\.stylelintrc\.json)$
+        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|finalize_signed_release|sign_exact_manifest|publish_release|make_catalog_input|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|desktop/(asset_manifest|scripts/validate_tauri_(config|ipc))\.py|pyproject\.toml|\.stylelintrc\.json)$
         pass_filenames: false
 
       - id: ui-stylelint

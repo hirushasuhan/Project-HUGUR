@@ -72,7 +72,7 @@
             html: hljs.highlight(rawCode, { language: normalized, ignoreIllegals: true }).value,
             highlighted: true,
           };
-        } catch (_) {
+        } catch {
           // Fall back to escaped plain text if tokenizer throws
         }
       }
@@ -99,7 +99,7 @@
         return `<div class="hugur-math hugur-math-display a11y-scroll-region" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${rendered}</div>`;
       }
       return `<span class="hugur-math hugur-math-inline" data-action="copy-latex" data-latex="${escapeHtml(trimmed)}" tabindex="0" role="button" aria-describedby="hugur-math-copy-hint" title="Click to copy LaTeX">${rendered}</span>`;
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -985,7 +985,7 @@
       if (worker) {
         try {
           worker.terminate();
-        } catch (_) {}
+        } catch {}
         worker = null;
       }
       _fallbackSyncAll();
@@ -1005,7 +1005,7 @@
           text: req.text,
           isStreaming: !!req.isStreaming,
         });
-      } catch (_) {
+      } catch {
         st.inFlight = null;
         st.pending = req;
         _disableWorker();
@@ -1025,7 +1025,7 @@
             gen: req.gen,
             text: req.text,
           });
-        } catch (_) {
+        } catch {
           st.chunkInFlight = null;
           st.chunkQueue.unshift(req);
           _disableWorker();
@@ -1105,7 +1105,7 @@
         };
         worker = w;
         return true;
-      } catch (_) {
+      } catch {
         workerUnavailable = true;
         worker = null;
         return false;
@@ -1214,7 +1214,7 @@
         if (worker) {
           try {
             worker.terminate();
-          } catch (_) {}
+          } catch {}
           worker = null;
         }
       },
