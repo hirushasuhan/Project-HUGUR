@@ -43,7 +43,7 @@ export function normalizeImportIsoTimestamp(val, fallbackIso) {
     const ms = val > 1e12 ? val : val * 1000;
     try {
       return new Date(ms).toISOString();
-    } catch (_) {
+    } catch {
       return fallbackIso;
     }
   }
@@ -1045,7 +1045,7 @@ export function initChatImportUi() {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
     });
-    sidebar.addEventListener("dragleave", (e) => {
+    sidebar.addEventListener("dragleave", () => {
       if (dragDepth > 0) dragDepth -= 1;
       if (dragDepth === 0) setDragState(false);
     });

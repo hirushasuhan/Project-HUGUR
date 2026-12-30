@@ -742,11 +742,128 @@ async function refreshMemorySummaryCount() {
   }
 }
 
+const MEMORY_MANAGER_FALLBACK_FOCUS_IDS = [
+  "btn-memory-manager-add",
+  "memory-manager-search",
+  "btn-close-memory-manager-modal",
+];
+
+function syncMemoryManagerListSemantics(listEl, hasListItems) {
+  if (!listEl) return;
+  if (hasListItems) {
+    listEl.setAttribute("role", "list");
+    listEl.setAttribute("aria-label", "Saved memories");
+  } else {
+    listEl.removeAttribute("role");
+    listEl.removeAttribute("aria-label");
+  }
+}
+
+function appendMemoryInlineForm(listEl, formEl, asListItem) {
+  if (!listEl || !formEl) return;
+  if (!asListItem) {
+    listEl.appendChild(formEl);
+    return;
+  }
+  const item = document.createElement("div");
+  item.className = "memory-manager-form-item";
+  item.setAttribute("role", "listitem");
+  item.appendChild(formEl);
+  listEl.appendChild(item);
+}
+
+function isMemoryManagerTopModal() {
+  const modal = document.getElementById("memory-manager-modal");
+  if (!modal || modal.classList.contains("hidden")) return false;
+  if (_modalA11yController && typeof _modalA11yController.getTopModal === "function") {
+    const topModal = _modalA11yController.getTopModal();
+    if (topModal && topModal !== modal) return false;
+  }
+  return true;
+}
+
+function focusMemoryManagerFallback(fallbackIds = MEMORY_MANAGER_FALLBACK_FOCUS_IDS) {
+  if (!isMemoryManagerTopModal()) return null;
+  const modal = document.getElementById("memory-manager-modal");
+  if (Array.isArray(fallbackIds)) {
+    for (let i = 0; i < fallbackIds.length; i += 1) {
+      const fb = document.getElementById(fallbackIds[i]);
+      if (fb && modal && modal.contains(fb) && !fb.disabled && typeof fb.focus === "function") {
+        fb.focus();
+        return fb;
+      }
+    }
+  }
+  return null;
+}
+
+function findMemoryManagerRow(cat, key) {
+  const listEl = document.getElementById("memory-manager-list");
+  if (!listEl) return null;
+  const targetCat = String(cat || "").toLowerCase();
+  const targetKey = String(key || "");
+  const rows = listEl.querySelectorAll(".memory-manager-row");
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (
+      String(row.dataset.cat || "").toLowerCase() === targetCat &&
+      String(row.dataset.key || "") === targetKey
+    ) {
+      return row;
+    }
+  }
+  return null;
+}
+
+function focusMemoryManagerEntryControl(
+  cat,
+  key,
+  buttonSelector = ".btn-memory-edit",
+  fallbackIds = MEMORY_MANAGER_FALLBACK_FOCUS_IDS
+) {
+  if (!isMemoryManagerTopModal()) return null;
+  const row = findMemoryManagerRow(cat, key);
+  const btn = row ? row.querySelector(buttonSelector) : null;
+  if (btn && !btn.disabled && typeof btn.focus === "function") {
+    btn.focus();
+    return btn;
+  }
+  return focusMemoryManagerFallback(fallbackIds);
+}
+
+function focusAdjacentMemoryManagerControl(
+  preferredIdx,
+  selector = ".btn-memory-delete",
+  fallbackIds = MEMORY_MANAGER_FALLBACK_FOCUS_IDS
+) {
+  if (!isMemoryManagerTopModal()) return null;
+  const listEl = document.getElementById("memory-manager-list");
+  if (listEl && typeof listEl.querySelectorAll === "function") {
+    const controls = Array.from(listEl.querySelectorAll(selector)).filter((el) => !el.disabled);
+    if (controls.length > 0) {
+      const idx = Math.max(0, Math.min(Number(preferredIdx) || 0, controls.length - 1));
+      if (typeof controls[idx].focus === "function") {
+        controls[idx].focus();
+        return controls[idx];
+      }
+    }
+  }
+  return focusMemoryManagerFallback(fallbackIds);
+}
+
+function announceMemoryManagerStatus(message) {
+  const a11y = typeof window !== "undefined" ? window.HugurA11y : null;
+  if (a11y && typeof a11y.announceStatus === "function") {
+    a11y.announceStatus(message);
+  }
+}
+
 async function fetchMemoryManagerEntries() {
   const listEl = document.getElementById("memory-manager-list");
   const res = await fetchBridgeJson("/api/cowork/memory");
   if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
     if (listEl) {
+      syncMemoryManagerListSemantics(listEl, false);
       renderPanelErrorState(listEl, {
         message: formatPanelErrorMessage("saved memories", res),
         onRetry: fetchMemoryManagerEntries,
@@ -870,11 +987,17 @@ function buildMemoryInlineFormElement({ mode, oldCat = "", oldKey = "" }) {
   cancelBtn.textContent = "Cancel";
   cancelBtn.disabled = memoryManagerState.busy;
   cancelBtn.addEventListener("click", () => {
+    const wasEdit = mode === "edit";
     memoryManagerState.addingNew = false;
     memoryManagerState.editingCat = null;
     memoryManagerState.editingKey = null;
     memoryManagerState.formError = "";
     renderMemoryManagerList();
+    if (wasEdit) {
+      focusMemoryManagerEntryControl(oldCat, oldKey, ".btn-memory-edit");
+    } else {
+      focusMemoryManagerFallback();
+    }
   });
 
   const saveBtn = document.createElement("button");
@@ -904,6 +1027,7 @@ function buildMemoryInlineFormElement({ mode, oldCat = "", oldKey = "" }) {
 
 async function submitMemoryManagerForm({ isEdit, oldCat, oldKey, newCat, newKey, newContent }) {
   if (memoryManagerState.busy) return;
+  const formMode = isEdit ? "edit" : "add";
   const trimmedKey = String(newKey || "").trim();
   const trimmedContent = String(newContent || "").trim();
   const targetCat = MEMORY_MANAGER_CATEGORIES.includes(String(newCat || "").toLowerCase())
@@ -913,11 +1037,13 @@ async function submitMemoryManagerForm({ isEdit, oldCat, oldKey, newCat, newKey,
   if (!trimmedKey) {
     memoryManagerState.formError = "Memory key cannot be empty.";
     renderMemoryManagerList();
+    focusMemoryManagerFallback([`memory-form-key-${formMode}`, ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS]);
     return;
   }
   if (!trimmedContent) {
     memoryManagerState.formError = "Memory content cannot be empty.";
     renderMemoryManagerList();
+    focusMemoryManagerFallback([`memory-form-content-${formMode}`, ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS]);
     return;
   }
 
@@ -943,6 +1069,18 @@ async function submitMemoryManagerForm({ isEdit, oldCat, oldKey, newCat, newKey,
         "Could not save memory entry.";
       memoryManagerState.busy = false;
       renderMemoryManagerList();
+      const primaryInvalidId = /\bkey\b/i.test(memoryManagerState.formError)
+        ? `memory-form-key-${formMode}`
+        : `memory-form-content-${formMode}`;
+      const secondaryInvalidId =
+        primaryInvalidId === `memory-form-key-${formMode}`
+          ? `memory-form-content-${formMode}`
+          : `memory-form-key-${formMode}`;
+      focusMemoryManagerFallback([
+        primaryInvalidId,
+        secondaryInvalidId,
+        ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS,
+      ]);
       return;
     }
 
@@ -983,14 +1121,30 @@ async function submitMemoryManagerForm({ isEdit, oldCat, oldKey, newCat, newKey,
     if (typeof loadCoworkMemory === "function") {
       await loadCoworkMemory();
     }
+    focusMemoryManagerEntryControl(savedCat, savedKey, ".btn-memory-edit");
   } catch (err) {
     memoryManagerState.formError = err?.message || "Unexpected error while saving memory.";
     memoryManagerState.busy = false;
     renderMemoryManagerList();
+    focusMemoryManagerFallback([
+      `memory-form-key-${formMode}`,
+      `memory-form-content-${formMode}`,
+      ...MEMORY_MANAGER_FALLBACK_FOCUS_IDS,
+    ]);
   }
 }
 
 async function deleteMemoryManagerEntry(cat, key) {
+  const listEl = document.getElementById("memory-manager-list");
+  const rows = listEl ? Array.from(listEl.querySelectorAll(".memory-manager-row")) : [];
+  const targetCat = String(cat || "").toLowerCase();
+  const targetKey = String(key || "");
+  const deletedIdx = rows.findIndex(
+    (row) =>
+      String(row.dataset.cat || "").toLowerCase() === targetCat &&
+      String(row.dataset.key || "") === targetKey
+  );
+
   const ok = await showPaiConfirm({
     title: "Delete Memory Entry",
     badge: "Memory",
@@ -1024,6 +1178,7 @@ async function deleteMemoryManagerEntry(cat, key) {
   if (typeof loadCoworkMemory === "function") {
     await loadCoworkMemory();
   }
+  focusAdjacentMemoryManagerControl(deletedIdx >= 0 ? deletedIdx : 0, ".btn-memory-delete");
 }
 
 async function clearAllMemoryManagerEntries() {
@@ -1062,6 +1217,8 @@ async function clearAllMemoryManagerEntries() {
   if (typeof loadCoworkMemory === "function") {
     await loadCoworkMemory();
   }
+  focusMemoryManagerFallback();
+  announceMemoryManagerStatus("Cleared all saved memories. No saved memories remain.");
 }
 
 function renderMemoryManagerList() {
@@ -1086,15 +1243,18 @@ function renderMemoryManagerList() {
     );
   });
 
+  const hasListItems = filtered.length > 0;
+  syncMemoryManagerListSemantics(listEl, hasListItems);
   listEl.textContent = "";
 
   if (memoryManagerState.addingNew) {
-    listEl.appendChild(buildMemoryInlineFormElement({ mode: "add" }));
+    appendMemoryInlineForm(listEl, buildMemoryInlineFormElement({ mode: "add" }), hasListItems);
   }
 
   if (filtered.length === 0 && !memoryManagerState.addingNew) {
     const empty = document.createElement("div");
     empty.className = "memory-manager-empty";
+    empty.setAttribute("role", "status");
     empty.textContent =
       memoryManagerState.entries.length === 0
         ? "No saved memories yet. Click '+ Add Memory' or tell HUGUR \"Remember that...\" in chat."
@@ -1108,12 +1268,14 @@ function renderMemoryManagerList() {
       memoryManagerState.editingCat === entry.cat &&
       memoryManagerState.editingKey === entry.key
     ) {
-      listEl.appendChild(
+      appendMemoryInlineForm(
+        listEl,
         buildMemoryInlineFormElement({
           mode: "edit",
           oldCat: entry.cat,
           oldKey: entry.key,
-        })
+        }),
+        hasListItems
       );
       return;
     }
@@ -1318,4 +1480,4 @@ function initMemoryManagerModal() {
 
 
 
-registerCompatGlobals({ updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, renderArchivedChatsModal, openArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, refreshMemorySummaryCount, openMemoryManagerModal, initMemoryManagerModal }, "chat/archiving.js");
+registerCompatGlobals({ updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, renderArchivedChatsModal, openArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, refreshMemorySummaryCount, fetchMemoryManagerEntries, openMemoryManagerModal, initMemoryManagerModal }, "chat/archiving.js");

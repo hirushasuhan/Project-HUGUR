@@ -1024,9 +1024,9 @@ export function showPaiModal(options = {}) {
       copyBtn?.removeEventListener("click", onCopy);
       inputEl?.removeEventListener("keydown", onInputKeyDown);
       if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === "function") {
-        try { previousFocus.focus(); } catch (_) {}
+        try { previousFocus.focus(); } catch {}
       } else if (document.body && typeof document.body.focus === "function") {
-        try { document.body.focus(); } catch (_) {}
+        try { document.body.focus(); } catch {}
       }
       resolve(result);
     };
@@ -1072,7 +1072,7 @@ export function showPaiModal(options = {}) {
         setTimeout(() => {
           if (!settled) copyBtn.textContent = "Copy";
         }, 1600);
-      } catch (_) {
+      } catch {
         copyBtn.textContent = "Copy failed";
       }
     };
@@ -1162,15 +1162,50 @@ export async function deleteProject(folderPath) {
 }
 
 export function updateActiveProjectUI() {
+  const headerProjControl = document.getElementById("header-project-control");
+  const headerProjSelect = document.getElementById("header-project-select");
+  const clearProjBtn = document.getElementById("btn-header-clear-project");
+
   if (activeProjectPath && activeProjectName) {
-    chatProjectBanner.classList.remove("hidden");
-    chatProjectName.textContent = activeProjectName;
-    chatProjectPath.textContent = activeProjectPath;
+    const fullTooltip = `Active Project: ${activeProjectName} (${activeProjectPath})`;
+    if (chatProjectBanner) {
+      chatProjectBanner.classList.remove("hidden");
+    }
+    if (chatProjectName) {
+      chatProjectName.textContent = activeProjectName;
+    }
+    if (chatProjectPath) {
+      chatProjectPath.textContent = activeProjectPath;
+    }
+    if (headerProjControl) {
+      headerProjControl.title = fullTooltip;
+    }
+    if (headerProjSelect) {
+      headerProjSelect.title = fullTooltip;
+    }
+    if (clearProjBtn) {
+      clearProjBtn.classList.remove("hidden");
+      clearProjBtn.title = `Detach ${activeProjectName} (${activeProjectPath})`;
+      clearProjBtn.setAttribute("aria-label", `Detach active project ${activeProjectName}`);
+    }
     if (teamTargetProjNote) {
       teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
     }
   } else {
-    chatProjectBanner.classList.add("hidden");
+    if (chatProjectBanner) {
+      chatProjectBanner.classList.add("hidden");
+    }
+    if (headerProjControl) {
+      headerProjControl.title = "No Active Project (Global)";
+    }
+    if (headerProjSelect) {
+      headerProjSelect.title = "No Active Project (Global)";
+    }
+    if (clearProjBtn) {
+      clearProjBtn.classList.add("hidden");
+      clearProjBtn.title = "Detach active project";
+      clearProjBtn.setAttribute("aria-label", "Detach active project");
+    }
     if (teamTargetProjNote) {
       teamTargetProjNote.textContent = "Target: Active project directory";
     }
@@ -1430,7 +1465,7 @@ export async function ensureActiveProjectFilesLoaded(folderPath) {
         .filter(Boolean);
       activeProjectFilesPath = folderPath;
     }
-  } catch (_) {}
+  } catch {}
 }
 
 export async function openDeliverableProjectFile(projPath, filePath) {
@@ -1446,12 +1481,30 @@ export async function openDeliverableProjectFile(projPath, filePath) {
 }
 
 export async function loadProjectFiles(folderPath) {
-  if (!folderPath) return;
+  if (!folderPath || !fileTreeContainer) return;
+  const fallbackError = "Could not load project files. Check that the folder exists and try again.";
+  const renderLoadError = (rawMessage) => {
+    const cleanMessage = typeof rawMessage === "string" ? rawMessage.trim() : "";
+    const message = cleanMessage || fallbackError;
+    fileTreeContainer.innerHTML = `
+      <div class="file-tree-empty file-tree-error" role="alert">
+        <p class="error-text">${escapeHtml(message)}</p>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="retry-load-files">Retry</button>
+      </div>
+    `;
+    const retryBtn = fileTreeContainer.querySelector("[data-action='retry-load-files']");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => {
+        loadProjectFiles(folderPath);
+      });
+    }
+  };
+
   fileTreeContainer.innerHTML = `<div class="file-tree-empty text-muted">Loading project files...</div>`;
   try {
     const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
-    if (data.success) {
+    if (data && data.success) {
       if (pathsMatch(folderPath, activeProjectPath)) {
         activeProjectFiles = (data.files || [])
           .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
@@ -1460,10 +1513,10 @@ export async function loadProjectFiles(folderPath) {
       }
       renderFileTree(data.files, folderPath);
     } else {
-      fileTreeContainer.innerHTML = `<div class="file-tree-empty error-text">${escapeHtml(data.error)}</div>`;
+      renderLoadError(data && data.error);
     }
   } catch (err) {
-    fileTreeContainer.innerHTML = `<div class="file-tree-empty error-text">${escapeHtml(err.message)}</div>`;
+    renderLoadError(err && err.message);
   }
 }
 
@@ -1739,7 +1792,7 @@ export function setupTeam() {
           try {
             const win = window.open(d.url, "_blank", "noopener,noreferrer");
             if (win) browserOpened = true;
-          } catch (_) {}
+          } catch {}
         }
         const entryNote = d.entry_file && d.entry_file !== "index.html" ? ` [${d.entry_file}]` : "";
         const titleNote = d.preview && d.preview.ok ? ` (${d.preview.title || "HTTP " + d.preview.status_code})` : "";
@@ -2400,7 +2453,7 @@ export function renderOfficeControlPanes(data) {
   const para = ctrl.para_memory || ctrl.para || (_lastOfficeControlSnapshot && (_lastOfficeControlSnapshot.para_memory || _lastOfficeControlSnapshot.para)) || null;
   if (paraEl && para) {
     let paraSig = "";
-    try { paraSig = JSON.stringify(para); } catch (_) { paraSig = String(Date.now()); }
+    try { paraSig = JSON.stringify(para); } catch { paraSig = String(Date.now()); }
     if (paraSig !== _lastRenderedParaSig || paraEl.childElementCount === 0) {
       _lastRenderedParaSig = paraSig;
       const rows = [];
@@ -2729,7 +2782,7 @@ export function setOfficeHireDrawerOpen(open, options = {}) {
   }
   hireDrawer.classList.toggle("hidden", !isOpen);
   hireDrawer.setAttribute("aria-hidden", isOpen ? "false" : "true");
-  try { hireDrawer.inert = !isOpen; } catch (_) {}
+  try { hireDrawer.inert = !isOpen; } catch {}
   if (isOpen) {
     hireDrawer.removeAttribute("inert");
   } else {

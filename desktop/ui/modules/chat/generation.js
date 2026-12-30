@@ -170,7 +170,7 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
     }
     try {
       activeJob.abortController?.abort();
-    } catch (_) {}
+    } catch {}
 
     if (!activeJob.isPendingSubmit) {
       try {
@@ -183,7 +183,7 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
             body: JSON.stringify({ task_id: activeJob.taskId }),
           }).catch(() => {});
         }
-      } catch (_) {}
+      } catch {}
     }
 
     finalizeAbortedChatJob(activeJob);
