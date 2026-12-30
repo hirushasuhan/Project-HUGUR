@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F841
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `mcp` domain namespace."""
 
 from __future__ import annotations
@@ -28,16 +28,11 @@ from ..system_service import _get_enriched_mcp_servers, _get_vault_storage_metad
 
 
 def _get_route_15(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "resources": _mcp_apps_host.list_resources()})
 
 
 def _get_route_16(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     uri_q = query_params.get("uri", [""])[0].strip()
     res = _mcp_apps_host.get_resource_payload(uri_q) if uri_q else None
     if res is None:
@@ -53,16 +48,10 @@ def _get_route_16(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_21(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "servers": _get_enriched_mcp_servers()})
 
 
 def _get_route_22(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     servers = load_mcp_servers()
     live = _mcp_hub.get_live_clients()
     vault_refs = set(_mcp_vault.list_refs())
@@ -111,9 +100,7 @@ def _get_route_22(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_23(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     q = query_params.get("q", [""])[0]
     do_refresh = query_params.get("refresh", ["0"])[0] in ("1", "true", "yes")
     if do_refresh:
@@ -137,9 +124,7 @@ def _get_route_23(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_24(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     q = query_params.get("q", [""])[0]
     srv = query_params.get("server", [""])[0] or None
     include_disabled = query_params.get("include_disabled", ["0"])[
@@ -167,9 +152,7 @@ def _get_route_24(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_25(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
         "1",
         "true",
@@ -182,9 +165,7 @@ def _get_route_25(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_26(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     do_refresh = query_params.get("refresh", ["0"])[0].strip().lower() in (
         "1",
         "true",
@@ -201,15 +182,10 @@ def _get_route_26(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_27(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "events": _mcp_hub.get_firewall_log(limit=60)})
 
 
 def _post_route_157(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     t_name = str(body.get("name") or "").strip()
     t_args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
@@ -302,8 +278,6 @@ def _post_route_157(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_158(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     t_name = str(body.get("name") or "").strip()
     t_args = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
@@ -318,8 +292,6 @@ def _post_route_158(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_159(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     name = body.get("name", "").strip()
     cmd = body.get("command", "").strip()
@@ -466,8 +438,6 @@ def _post_route_159(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_160(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     raw_ref = str(body.get("ref") or "").strip()
     secret_val = str(body.get("value") or "").strip()
@@ -556,8 +526,6 @@ def _post_route_160(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_161(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     raw_cfg = body.get("config")
     if raw_cfg is None and isinstance(body.get("config_text"), str):
@@ -708,8 +676,6 @@ def _post_route_161(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_162(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     is_confirm = bool(body.get("confirm") or body.get("confirmed"))
     if not is_confirm:
@@ -1092,8 +1058,6 @@ def _post_route_162(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_163(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     is_confirm = bool(body.get("confirm") or body.get("confirmed"))
     if not is_confirm:
@@ -1274,8 +1238,6 @@ def _post_route_163(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_164(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     name = body.get("name", "").strip()
     _mcp_hub.disconnect_server(name)
@@ -1286,8 +1248,6 @@ def _post_route_164(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_165(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     name = body.get("name", "").strip()
     has_enabled = "enabled" in body
@@ -1373,8 +1333,6 @@ def _post_route_165(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_166(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     name = body.get("name", "").strip()
     if not (body.get("confirm") or body.get("confirmed")):
@@ -1420,8 +1378,6 @@ def _post_route_166(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_167(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     srv = str(body.get("server", "")).strip()
     tool_name = str(body.get("tool", "")).strip()
@@ -1477,8 +1433,6 @@ def _post_route_167(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_168(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     srv = str(body.get("server", "")).strip()
     uri = str(body.get("uri", "")).strip()
@@ -1504,8 +1458,6 @@ def _post_route_168(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_169(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     schema = (
         body.get("requestedSchema")

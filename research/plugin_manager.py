@@ -22,11 +22,12 @@ from pathlib import Path
 from typing import Any
 
 try:
-    from research import ingest, mcp_client, net_guard
+    from research import ingest, mcp_client, net_guard, path_security
 except ModuleNotFoundError:
     import ingest
     import mcp_client
     import net_guard
+    import path_security
 
 
 _PLUGIN_INJECTION_PATTERNS = (
@@ -668,12 +669,7 @@ class PluginBundleManager:
 
     @staticmethod
     def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
-        if stat.S_ISLNK(st.st_mode):
-            return True
-        attrs = getattr(st, "st_file_attributes", None)
-        if attrs is None:
-            return False
-        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+        return path_security.stat_is_symlink_or_reparse(st)
 
     def _list_cached_subpaths(self, parent_dir: Path) -> tuple[Path, ...] | None:
         """Lists sorted child paths of a skills directory using lstat validation (0 scandir on warm hits)."""
