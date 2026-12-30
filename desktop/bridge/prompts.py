@@ -1,4 +1,4 @@
-# ruff: noqa: F821
+# ruff: noqa: E402
 """Prompt templates store and MCP server loader."""
 
 from __future__ import annotations
@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
+
+from .auth import _resolve_registered_workspace
+from .lazy import _mcp_hub_mod
+from .logging_store import _log
+from .models_service import _pai_state_dir, get_mcp_config_path
 
 
 def load_mcp_servers() -> list[dict[str, Any]]:

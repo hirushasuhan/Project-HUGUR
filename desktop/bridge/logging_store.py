@@ -166,8 +166,10 @@ def redact_diagnostics_text(text: str, extra_secrets: list[str] | None = None) -
 
     # 1. Exact known secrets (bridge token + configured provider keys)
     tokens_to_strip: list[str] = []
+    from . import lazy as _lazy_mod
+
     for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
-        tok_val = globals().get(tok_name)
+        tok_val = getattr(_lazy_mod, tok_name, None)
         if isinstance(tok_val, str) and len(tok_val) >= 6:
             tokens_to_strip.append(tok_val)
     if extra_secrets:
@@ -256,11 +258,13 @@ def _collect_known_runtime_secrets() -> list[str]:
         if len(v) >= 6:
             found.append(v)
     try:
-        providers = globals().get("CLOUD_PROVIDERS") or {}
-        get_keys_fn = globals().get("get_provider_keys")
+        from . import lazy as _lazy_mod
+
+        providers = getattr(_lazy_mod, "CLOUD_PROVIDERS", None) or {}
+        get_keys_fn = getattr(_lazy_mod, "get_provider_keys", None)
         if callable(get_keys_fn) and providers:
             cfg = None
-            load_cfg_fn = globals().get("load_cloud_config")
+            load_cfg_fn = getattr(_lazy_mod, "load_cloud_config", None)
             if callable(load_cfg_fn):
                 try:
                     cfg = load_cfg_fn()
