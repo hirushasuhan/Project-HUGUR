@@ -755,6 +755,26 @@
                 </button>
               </div>
 
+              <!-- Split Origin Confirmation Banner -->
+              <div id="split-origin-banner" class="split-origin-banner hidden" role="status" aria-live="polite">
+                <div class="split-origin-banner-copy">
+                  <svg class="split-origin-banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                    <path d="M12 4v16"></path>
+                  </svg>
+                  <span class="split-origin-banner-text" id="split-origin-banner-text"></span>
+                  <span class="split-origin-banner-badge" id="split-origin-banner-badge"></span>
+                </div>
+                <div class="split-origin-banner-actions">
+                  <button type="button" id="btn-split-origin-view-source" class="btn-split-origin-source">
+                    View source
+                  </button>
+                  <button type="button" id="btn-split-origin-dismiss" class="btn-split-origin-dismiss" title="Dismiss split banner" aria-label="Dismiss split banner">
+                    <span aria-hidden="true">&times;</span>
+                  </button>
+                </div>
+              </div>
+
               <!-- Non-blocking Preset Missing Resource Warning Banner -->
               <div id="chat-preset-warning-banner" class="preset-warning-banner hidden" role="status" aria-live="polite">
                 <div class="preset-warning-copy">

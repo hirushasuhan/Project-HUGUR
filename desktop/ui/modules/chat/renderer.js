@@ -53,7 +53,7 @@ export function renderAttachmentsHtml(attachments = []) {
   `;
 }
 
-export function bindUserMessageActions(msg, text, attachments = [], turnMeta = null) {
+export function bindUserMessageActions(msg, text, attachments = [], turnMeta = null, options = {}) {
   const btnCopy = msg.querySelector(".btn-copy-msg");
   if (btnCopy) {
     btnCopy.addEventListener("click", () => copyToClipboard(text, btnCopy));
@@ -73,9 +73,17 @@ export function bindUserMessageActions(msg, text, attachments = [], turnMeta = n
   if (btnSplit) {
     btnSplit.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      const sessionMsgId =
+        msg.getAttribute("data-session-msg-id") ||
+        (msg.dataset && msg.dataset.sessionMsgId) ||
+        (options && options.sessionMsgId) ||
+        (options && options.sessionMsgRef && options.sessionMsgRef.id) ||
+        "";
       cloneOrSplitChatSession(activeSessionId, {
         upToTurnId: tid || null,
         messageEl: msg,
+        sessionMsgRef: (options && options.sessionMsgRef) || null,
+        sessionMsgId: sessionMsgId || null,
       });
     });
   }
@@ -94,6 +102,13 @@ export function appendUserMessage(text, attachments = [], turnMeta = null, optio
   const msg = document.createElement("div");
   msg.className = "message user";
   msg.setAttribute("data-raw-prompt", text);
+  const resolvedSessionMsgId =
+    (options && options.sessionMsgId) ||
+    (options && options.sessionMsgRef && options.sessionMsgRef.id) ||
+    "";
+  if (resolvedSessionMsgId) {
+    msg.dataset.sessionMsgId = String(resolvedSessionMsgId);
+  }
   if (turnMeta) {
     applyTurnMetaAttributes(msg, turnMeta);
   } else {
@@ -141,7 +156,10 @@ export function appendUserMessage(text, attachments = [], turnMeta = null, optio
       </div>
     </div>
   `;
-  bindUserMessageActions(msg, text, attachments, turnMeta);
+  bindUserMessageActions(msg, text, attachments, turnMeta, {
+    sessionMsgRef: (options && options.sessionMsgRef) || null,
+    sessionMsgId: resolvedSessionMsgId || null,
+  });
   hydrateAttachmentThumbnailsInContainer(msg, attachments);
   const targetContainer = (options && options.container) || messagesList;
   targetContainer.appendChild(msg);
@@ -2028,10 +2046,16 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   if (btnSplit) {
     btnSplit.addEventListener("click", () => {
       const tid = msg.getAttribute("data-turn-id") || turnMeta?.turn_id || "";
+      const sessionMsgId =
+        msg.getAttribute("data-session-msg-id") ||
+        (msg.dataset && msg.dataset.sessionMsgId) ||
+        (extra && extra.sessionMsgRef && extra.sessionMsgRef.id) ||
+        "";
       cloneOrSplitChatSession(activeSessionId, {
         upToTurnId: tid || null,
         messageEl: msg,
         sessionMsgRef: (extra && extra.sessionMsgRef) || null,
+        sessionMsgId: sessionMsgId || null,
       });
     });
   }
