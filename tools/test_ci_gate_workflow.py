@@ -33,7 +33,7 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from tools import check_trust_root  # noqa: E402
+from tools import check_trust_root, fetch_push_pr_metadata  # noqa: E402
 
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
@@ -969,9 +969,12 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", tms_block)
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", tms_block)
         self.assertIn("0000000000000000000000000000000000000000", tms_block)
-        self.assertIn('pr.get("user")', tms_block)
-        self.assertIn('user.get("login")', tms_block)
-        self.assertIn("export PR_AUTHOR={shlex.quote(", tms_block)
+        self.assertIn(
+            'eval "$(python tools/fetch_push_pr_metadata.py --mode shell-exports --user-agent hugur-threat-model-sync)"',
+            tms_block,
+        )
+        self.assertNotIn("/commits/", tms_block)
+        self.assertNotIn("python - <<'PY'", tms_block)
 
         trg_block = extract_job_block(self.workflow_text, "trust-root-guard")
         self.assertIn("REF_NAME: ${{ github.ref_name }}", trg_block)
@@ -979,57 +982,76 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", trg_block)
         self.assertIn("0000000000000000000000000000000000000000", trg_block)
         self.assertIn('run_base_guard "$BASE_REF"', trg_block)
-
-    def test_threat_model_sync_push_lookup_exports_pr_author_safely(self) -> None:
-        tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
-        match = re.search(
-            r'eval "\$\(python - <<\'PY\'\n(.*?)\n\s*PY\n\s*\)"',
-            tms_block,
-            flags=re.DOTALL,
+        self.assertIn(
+            'PR_LABELS="$(python tools/fetch_push_pr_metadata.py --mode labels --user-agent hugur-trust-root-guard)"',
+            trg_block,
         )
-        self.assertIsNotNone(
-            match, "Could not extract inline push PR lookup Python script"
-        )
-        assert match is not None
-        lookup_script = textwrap.dedent(match.group(1)).strip()
+        self.assertNotIn("/commits/", trg_block)
 
-        def _run_lookup(
-            payload: object, *, side_effect: Exception | None = None
-        ) -> str:
-            class _FakeResponse:
-                status = 200
+    def _run_push_pr_metadata_cli(
+        self,
+        argv: list[str],
+        payload: object = None,
+        *,
+        status: int = 200,
+        raw_body: bytes | None = None,
+        side_effect: Exception | None = None,
+        env_overrides: dict[str, str] | None = None,
+    ) -> tuple[int, str, list[tuple[urllib.request.Request, object]]]:
+        captured_calls: list[tuple[urllib.request.Request, object]] = []
 
-                def __enter__(self) -> _FakeResponse:
-                    return self
+        class _FakeResponse:
+            def __init__(self) -> None:
+                self.status = status
 
-                def __exit__(self, *args: object) -> bool:
-                    return False
+            def __enter__(self) -> _FakeResponse:
+                return self
 
-                def read(self) -> bytes:
-                    return json.dumps(payload).encode("utf-8")
+            def __exit__(self, *args: object) -> bool:
+                return False
 
-            stdout_buf = io.StringIO()
-            env = {
-                "REPO": "hirushasuhan/Project-HUGUR",
-                "PUSH_HEAD_SHA": "a" * 40,
-                "REF_NAME": "master",
-                "GH_TOKEN": "test-token",
-            }
-            patch_kwargs: dict[str, object] = (
-                {"side_effect": side_effect}
-                if side_effect is not None
-                else {"return_value": _FakeResponse()}
-            )
-            with (
-                mock.patch.dict(os.environ, env, clear=False),
-                mock.patch.object(urllib.request, "urlopen", **patch_kwargs),
-                redirect_stdout(stdout_buf),
-            ):
-                exec(compile(lookup_script, "<threat-model-sync-lookup>", "exec"), {})
-            return stdout_buf.getvalue()
+            def read(self) -> bytes:
+                if raw_body is not None:
+                    return raw_body
+                return json.dumps(payload).encode("utf-8")
+
+        def _fake_urlopen(
+            req: urllib.request.Request, *, timeout: object = None
+        ) -> _FakeResponse:
+            captured_calls.append((req, timeout))
+            if side_effect is not None:
+                raise side_effect
+            return _FakeResponse()
+
+        env = {
+            "REPO": "hirushasuhan/Project-HUGUR",
+            "PUSH_HEAD_SHA": "a" * 40,
+            "REF_NAME": "master",
+            "GH_TOKEN": "test-token",
+        }
+        if env_overrides is not None:
+            env.update(env_overrides)
+
+        stdout_buf = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen),
+            redirect_stdout(stdout_buf),
+        ):
+            rc = fetch_push_pr_metadata.main(argv)
+        return rc, stdout_buf.getvalue(), captured_calls
+
+    def test_fetch_push_pr_metadata_shell_exports_mode(self) -> None:
+        cli_args = [
+            "--mode",
+            "shell-exports",
+            "--user-agent",
+            "hugur-threat-model-sync",
+        ]
 
         # Single merged Dependabot PR targeting master exports PR_AUTHOR with shlex.quote.
-        out_single = _run_lookup(
+        rc, out_single, calls = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": "2026-12-23T00:00:00Z",
@@ -1038,14 +1060,26 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [{"name": "threat-model-exempt"}],
                     "user": {"login": "dependabot[bot]"},
                 }
-            ]
+            ],
         )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        req, timeout = calls[0]
+        self.assertEqual(
+            req.full_url,
+            f"https://api.github.com/repos/hirushasuhan/Project-HUGUR/commits/{'a' * 40}/pulls",
+        )
+        self.assertEqual(req.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(req.get_header("Accept"), "application/vnd.github+json")
+        self.assertEqual(req.get_header("User-agent"), "hugur-threat-model-sync")
+        self.assertEqual(timeout, 15.0)
         self.assertIn(f"export PR_AUTHOR={shlex.quote('dependabot[bot]')}", out_single)
         self.assertIn("export PR_LABELS=threat-model-exempt", out_single)
-        self.assertIn("export PR_BODY=", out_single)
+        self.assertIn(f"export PR_BODY={shlex.quote('Bumps dependency')}", out_single)
 
         # Multiple merged PRs with conflicting authors omit PR_AUTHOR (fail closed).
-        out_conflict = _run_lookup(
+        rc_conflict, out_conflict, _ = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": "2026-12-23T00:00:00Z",
@@ -1061,13 +1095,19 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [],
                     "user": {"login": "alice"},
                 },
-            ]
+            ],
         )
+        self.assertEqual(rc_conflict, 0)
         self.assertNotIn("PR_AUTHOR=", out_conflict)
         self.assertIn("export PR_LABELS=threat-model-exempt", out_conflict)
+        self.assertIn(
+            f"export PR_BODY={shlex.quote('Dep bump' + chr(10) + 'Human follow-up')}",
+            out_conflict,
+        )
 
         # Unmerged or wrong-branch PRs are ignored.
-        out_ignored = _run_lookup(
+        rc_ignored, out_ignored, _ = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": None,
@@ -1083,12 +1123,14 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [{"name": "threat-model-exempt"}],
                     "user": {"login": "dependabot[bot]"},
                 },
-            ]
+            ],
         )
+        self.assertEqual(rc_ignored, 0)
         self.assertEqual(out_ignored.strip(), "")
 
         # Null user object does not crash and omits PR_AUTHOR.
-        out_null_user = _run_lookup(
+        rc_null, out_null_user, _ = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": "2026-12-23T00:00:00Z",
@@ -1097,14 +1139,113 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [{"name": "threat-model-exempt"}],
                     "user": None,
                 }
-            ]
+            ],
         )
+        self.assertEqual(rc_null, 0)
         self.assertNotIn("PR_AUTHOR=", out_null_user)
         self.assertIn("export PR_LABELS=threat-model-exempt", out_null_user)
 
-        # API error resets all collected fields and emits no exports.
-        out_error = _run_lookup([], side_effect=OSError("network error"))
-        self.assertEqual(out_error.strip(), "")
+        # API/network, non-200, and malformed JSON errors reset all fields (fail closed).
+        for label, kwargs in (
+            ("network_error", {"side_effect": OSError("network error")}),
+            (
+                "http_500",
+                {"payload": [{"merged_at": "2026-12-23T00:00:00Z"}], "status": 500},
+            ),
+            ("invalid_json", {"raw_body": b"{not-json"}),
+        ):
+            with self.subTest(error_case=label):
+                rc_err, out_err, _ = self._run_push_pr_metadata_cli(cli_args, **kwargs)
+                self.assertEqual(rc_err, 0)
+                self.assertEqual(out_err.strip(), "")
+
+        # Missing required env var skips HTTP call and emits no exports.
+        rc_missing, out_missing, missing_calls = self._run_push_pr_metadata_cli(
+            cli_args,
+            [],
+            env_overrides={"GH_TOKEN": ""},
+        )
+        self.assertEqual(rc_missing, 0)
+        self.assertEqual(out_missing.strip(), "")
+        self.assertEqual(missing_calls, [])
+
+    def test_fetch_push_pr_metadata_labels_mode(self) -> None:
+        cli_args = [
+            "--mode",
+            "labels",
+            "--user-agent",
+            "hugur-trust-root-guard",
+        ]
+
+        # Merged PRs targeting master emit sorted comma-separated unique labels.
+        rc, out_labels, calls = self._run_push_pr_metadata_cli(
+            cli_args,
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "labels": [
+                        {"name": "trust-root-approved"},
+                        {"name": "ci"},
+                        {"name": "trust-root-approved"},
+                        {"name": "  "},
+                        "not-a-dict",
+                    ],
+                },
+                {
+                    "merged_at": None,
+                    "base": {"ref": "master"},
+                    "labels": [{"name": "unmerged-label"}],
+                },
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "other-branch"},
+                    "labels": [{"name": "wrong-branch-label"}],
+                },
+                "not-a-pr-dict",
+            ],
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        req, timeout = calls[0]
+        self.assertEqual(req.get_header("User-agent"), "hugur-trust-root-guard")
+        self.assertEqual(req.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(req.get_header("Accept"), "application/vnd.github+json")
+        self.assertEqual(timeout, 15.0)
+        self.assertEqual(out_labels.strip(), "ci,trust-root-approved")
+
+        # Network, HTTP, and JSON errors fail closed to empty label output.
+        for label, kwargs in (
+            ("network_error", {"side_effect": OSError("network error")}),
+            (
+                "http_500",
+                {
+                    "payload": [
+                        {
+                            "merged_at": "2026-12-23T00:00:00Z",
+                            "base": {"ref": "master"},
+                            "labels": [{"name": "trust-root-approved"}],
+                        }
+                    ],
+                    "status": 500,
+                },
+            ),
+            ("invalid_json", {"raw_body": b"not-json"}),
+        ):
+            with self.subTest(error_case=label):
+                rc_err, out_err, _ = self._run_push_pr_metadata_cli(cli_args, **kwargs)
+                self.assertEqual(rc_err, 0)
+                self.assertEqual(out_err.strip(), "")
+
+        # Missing required env var skips network call and prints empty labels.
+        rc_missing, out_missing, missing_calls = self._run_push_pr_metadata_cli(
+            cli_args,
+            [],
+            env_overrides={"REPO": ""},
+        )
+        self.assertEqual(rc_missing, 0)
+        self.assertEqual(out_missing.strip(), "")
+        self.assertEqual(missing_calls, [])
 
     def test_simulated_push_event_threat_model_sync_boundary_negative_control(
         self,
