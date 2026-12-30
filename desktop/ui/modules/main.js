@@ -5,6 +5,7 @@
  */
 
 import "./state/store.js";
+import "./state/workspace_context_store.js";
 import "./client/bridge.js";
 import "./client/lifecycle.js";
 import "./chat/followups.js";
@@ -27,6 +28,7 @@ import "./office/virtual_office.js";
 import "./models/hardware_fit.js";
 import "./projects/workspace_providers.js";
 import "./settings/preflight_runtime.js";
+import "./settings/web_search.js";
 import "./diagnostics/health_logs.js";
 import "./settings/updater_controller.js";
 import "./cowork/cowork_controller.js";
@@ -40,6 +42,7 @@ import "./chat/compare.js";
 
 export const LOADED_UI_MODULES = Object.freeze([
   "state/store.js",
+  "state/workspace_context_store.js",
   "client/bridge.js",
   "client/lifecycle.js",
   "chat/followups.js",
@@ -62,6 +65,7 @@ export const LOADED_UI_MODULES = Object.freeze([
   "models/hardware_fit.js",
   "projects/workspace_providers.js",
   "settings/preflight_runtime.js",
+  "settings/web_search.js",
   "diagnostics/health_logs.js",
   "settings/updater_controller.js",
   "cowork/cowork_controller.js",
