@@ -84,9 +84,13 @@ jobs:
         run: |
           python tools/check_mypy_ratchet.py
 
+      - name: S110/S112 Silent-Exception Baseline Ratchet
+        run: |
+          python tools/check_s110_ratchet.py
+
       - name: Run Mypy & Ruff Typing Gate Tests
         run: |
-          python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v
+          python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py tools/test_s110_ratchet.py -v
 
       - name: Win32 Subprocess Lint Guard
         run: |

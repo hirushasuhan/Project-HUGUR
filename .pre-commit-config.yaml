@@ -28,6 +28,13 @@ repos:
         files: ^(research|desktop)/.*\.py$
         pass_filenames: false
 
+      - id: check-s110-ratchet
+        name: Ruff S110/S112 silent-exception ratchet (tools/check_s110_ratchet.py, ruff==0.17.6)
+        entry: python tools/check_s110_ratchet.py
+        language: system
+        files: ^research/.*\.py$
+        pass_filenames: false
+
       - id: cargo-fmt
         name: Rust format check (core/)
         entry: cargo fmt --manifest-path core/Cargo.toml --all --check
@@ -87,7 +94,7 @@ repos:
         name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
         entry: python tools/check_trust_root.py
         language: system
-        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|playwright_test_helper|windows_parity_run)\.py|desktop/scripts/validate_tauri_(config|ipc)\.py|pyproject\.toml|\.stylelintrc\.json)$
+        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|mypy_ratchet|s110_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|playwright_test_helper|windows_parity_run)\.py|desktop/scripts/validate_tauri_(config|ipc)\.py|pyproject\.toml|\.stylelintrc\.json)$
         pass_filenames: false
 
       - id: ui-stylelint

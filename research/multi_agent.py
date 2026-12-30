@@ -15,6 +15,7 @@ import ast
 import contextlib
 import io
 import json
+import logging
 import os
 import re
 import sys
@@ -24,6 +25,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import Any
+
+logger = logging.getLogger("pai.multi_agent")
 
 try:
     from research import ast_guard, ingest, net_guard
@@ -195,8 +198,8 @@ def assess_team_execution_policy(prefer_parallel: bool = False) -> dict[str, Any
         loaded = get_host_ram_stats()
         if isinstance(loaded, dict):
             stats.update({k: float(loaded.get(k) or 0.0) for k in stats})
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        logger.debug("Unable to read host RAM stats for execution mode: %s", exc)
 
     avail_mb = float(stats.get("avail_ram_mb") or 0.0)
     total_mb = float(stats.get("total_ram_mb") or 0.0)
@@ -454,8 +457,8 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> list[
             for gm in sc.list_installed_gguf_models():
                 if gm.get("name"):
                     discovered.append(str(gm["name"]))
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        logger.debug("GGUF sidecar model discovery unavailable: %s", exc)
     try:
         try:
             from research.service_manager import fetch_ollama_tags
@@ -613,8 +616,10 @@ class TeamRoleModelRegistry:
                         if canon and isinstance(m, str) and m.strip():
                             self.role_models[canon] = m.strip()
                             self.custom_roles.add(canon)
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "Failed to load team configuration from %s: %s", cfg_file, exc
+                )
 
     def save_config(self):
         """Persists custom team role-to-model assignments to ~/.pai/team_config.json."""
@@ -624,8 +629,8 @@ class TeamRoleModelRegistry:
             cfg_file.write_text(
                 json.dumps(self.role_models, indent=2), encoding="utf-8"
             )
-        except Exception:
-            pass
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("Failed to save team configuration to %s: %s", cfg_file, exc)
 
     def set_role_model(
         self, role_str: str, model_name: str, persist: bool = True
@@ -719,8 +724,12 @@ class TeamRoleModelRegistry:
         if cfg_file.is_file():
             try:
                 cfg_file.unlink()
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to remove team configuration %s during reset: %s",
+                    cfg_file,
+                    exc,
+                )
         self._initialize_mappings()
         return "All team roles have been reset to automatic intelligent defaults."
 
@@ -948,8 +957,8 @@ class MultiAgentTeam:
                 return bool(ev())
             if hasattr(ev, "is_set"):
                 return bool(ev.is_set())
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Cancellation check failed; treating run as active: %s", exc)
         return False
 
     def _init_office_state(self) -> None:
@@ -1056,8 +1065,8 @@ class MultiAgentTeam:
         if self.control_plane is not None:
             try:
                 st["org_chart"] = self.control_plane.load_org_roster()
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Failed to load org roster for office state: %s", exc)
 
     def _update_deliverables_preview(self, **fields: Any) -> None:
         deliv = self._office_state.setdefault("deliverables", {})
@@ -1213,8 +1222,8 @@ class MultiAgentTeam:
                 for m in self.conversation_log[-40:]
             ]
             cb(snap)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Office state callback raised error: %s", exc)
 
     def _add_role_thought(self, role: str, thought: str) -> None:
         clean = re.sub(r"\s+", " ", str(thought or "")).strip()
@@ -1455,8 +1464,8 @@ class MultiAgentTeam:
                 para_ctx = self.control_plane.para.format_context_for_role()
                 if para_ctx:
                     blocks.append(para_ctx)
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Failed to format PARA role context: %s", exc)
         return "\n".join(blocks)
 
     def _record_budget_usage(
@@ -1674,8 +1683,12 @@ class MultiAgentTeam:
                                 role,
                                 f"Freed RAM/VRAM from {', '.join(evicted)} before running local '{attempt_model}'.",
                             )
-                    except Exception:
-                        pass
+                    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                        logger.debug(
+                            "Skipping Ollama model eviction before '%s': %s",
+                            attempt_model,
+                            exc,
+                        )
 
                 if self.executor is None and (
                     "ternary-bonsai" in attempt_model.lower()
@@ -1874,8 +1887,10 @@ class MultiAgentTeam:
                     and _is_safe_readable_workspace_file(cand, base_resolved)
                 ):
                     ordered_files.append(cand)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.warning(
+                "Failed to enumerate workspace directory %s: %s", base_resolved, exc
+            )
 
         skip_exts = {
             ".png",
@@ -1926,8 +1941,8 @@ class MultiAgentTeam:
                     break
                 snippets.append(wrapped)
                 total_len += len(wrapped)
-            except Exception:
-                pass
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                logger.debug("Skipping unreadable workspace file %s: %s", f, exc)
         if not snippets:
             return ""
         return "\n--- Active Project Codebase ---\n" + "\n\n".join(snippets)
@@ -2193,8 +2208,8 @@ class MultiAgentTeam:
                                 citations.append(citation)
                                 if len(citations) <= max_matches:
                                     relevant_code_snippets.append(citation)
-                    except Exception:
-                        pass
+                    except (OSError, UnicodeDecodeError, ValueError) as exc:
+                        logger.debug("Skipping unreadable file during scan: %s", exc)
 
         results["citations"] = citations[:max_matches]
         results["scanned_files"] = scanned_files
@@ -3119,8 +3134,8 @@ class MultiAgentTeam:
                         self.output_fn(f"\n❌ [Team Aborted] {svc_msg}")
                         results["error"] = svc_msg
                         return results
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Ollama service preflight check failed: %s", exc)
 
         self.output_fn(self.get_roster_summary())
 
@@ -3960,8 +3975,8 @@ class MultiAgentTeam:
                         "name": learned.name,
                         "usage_count": learned.usage_count,
                     }
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Optional skill learning step failed: %s", exc)
 
         self._complete_stage_ticket(
             "project_manager",
@@ -3991,8 +4006,10 @@ class MultiAgentTeam:
                 self.control_plane.para.save_entry(
                     "projects", proj_label, summary_line, author_role="project_manager"
                 )
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning(
+                    "Failed to persist sprint summary to PARA memory: %s", exc
+                )
         if self._ticket_board is not None:
             results["tickets"] = self._ticket_board.snapshot()
         if self._budget_policy is not None:
