@@ -1419,6 +1419,9 @@ def _execute_local_ollama_chat(
             finish_reason = "tool_calls"
         return True, {
             "content": str(res_l.get("content") or ""),
+            "reasoning": str(
+                res_l.get("reasoning") or res_l.get("reasoning_content") or ""
+            ),
             "tool_calls": norm_tcs,
             "finish_reason": finish_reason,
             "usage": res_l.get("usage"),
@@ -1506,6 +1509,7 @@ def _execute_local_ollama_chat(
             with _open_ollama_loopback(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
                     content_chunks: list[str] = []
+                    reasoning_chunks: list[str] = []
                     all_tool_calls: list[dict[str, Any]] = []
                     prompt_eval_count: int | None = None
                     eval_count: int | None = None
@@ -1535,6 +1539,19 @@ def _execute_local_ollama_chat(
                             if isinstance(obj.get("message"), dict)
                             else {}
                         )
+                        think_tok = (
+                            msg.get("thinking") or msg.get("reasoning_content") or ""
+                        )
+                        if isinstance(think_tok, str) and think_tok:
+                            reasoning_chunks.append(think_tok)
+                            if callable(on_delta):
+                                try:
+                                    on_delta({"reasoning": think_tok})
+                                except Exception:
+                                    _log.debug(
+                                        "_execute_local_ollama_chat: on_delta reasoning error",
+                                        exc_info=True,
+                                    )
                         tok = msg.get("content") or ""
                         if isinstance(tok, str) and tok:
                             content_chunks.append(tok)
@@ -1590,6 +1607,7 @@ def _execute_local_ollama_chat(
                         }
                     return True, {
                         "content": "".join(content_chunks),
+                        "reasoning": "".join(reasoning_chunks),
                         "tool_calls": all_tool_calls,
                         "finish_reason": finish_reason,
                         "usage": usage,
@@ -1598,6 +1616,9 @@ def _execute_local_ollama_chat(
                 d = json.loads(resp.read().decode("utf-8"))
                 msg = d.get("message") if isinstance(d.get("message"), dict) else {}
                 content_str = str(msg.get("content") or "")
+                reasoning_str = str(
+                    msg.get("thinking") or msg.get("reasoning_content") or ""
+                )
                 norm_tcs = _normalize_openai_tool_calls(msg.get("tool_calls"))
                 done_reason = str(d.get("done_reason") or "").strip().lower()
                 finish_reason = (
@@ -1617,6 +1638,14 @@ def _execute_local_ollama_chat(
                         "total_tokens": pt + ct,
                     }
                 if use_stream and callable(on_delta):
+                    if reasoning_str:
+                        try:
+                            on_delta({"reasoning": reasoning_str})
+                        except Exception:
+                            _log.debug(
+                                "_execute_local_ollama_chat: fallback on_delta reasoning error",
+                                exc_info=True,
+                            )
                     if content_str:
                         try:
                             on_delta({"content": content_str})
@@ -1642,6 +1671,7 @@ def _execute_local_ollama_chat(
                             )
                 return True, {
                     "content": content_str,
+                    "reasoning": reasoning_str,
                     "tool_calls": norm_tcs,
                     "finish_reason": finish_reason,
                     "usage": usage,

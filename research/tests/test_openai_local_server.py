@@ -21,6 +21,7 @@ import json
 import socket
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -2282,6 +2283,493 @@ class TestOpenAINativeAdaptersAndEmbeddings(unittest.TestCase):
             self.assertTrue(sent_requests[2][0].endswith("/v1/embeddings"))
             self.assertEqual(emb_res["data"][0]["embedding"], [0.25, 0.75])
             self.assertEqual(emb_res["usage"], {"prompt_tokens": 9, "total_tokens": 9})
+
+
+class TestOpenAIResponsesAPI(unittest.TestCase):
+    """Tests for stateful /v1/responses API (POST/GET/DELETE, SSE, chaining, TTL/LRU, security)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cfg_path = Path(self.tmp.name) / "openai_server.json"
+        self.srv = OpenAILocalServer(config_path=self.cfg_path)
+        self.port = _alloc_free_port()
+        res = self.srv.start(port=self.port)
+        self.assertTrue(res["success"], res)
+        self.api_key = self.srv.api_key
+        self.assertTrue(self.srv.require_auth)
+
+    def tearDown(self):
+        self.srv.stop()
+        self.tmp.cleanup()
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload=None,
+        headers=None,
+        include_auth: bool = True,
+    ):
+        hdrs = {}
+        if include_auth:
+            hdrs["Authorization"] = f"Bearer {self.api_key}"
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+            hdrs["Content-Type"] = "application/json"
+        if headers:
+            hdrs.update(headers)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=data,
+            headers=hdrs,
+            method=method,
+        )
+        return urllib.request.urlopen(req, timeout=10)
+
+    def test_responses_non_streaming_string_and_structured_inputs_tools_reasoning_and_text_format(
+        self,
+    ):
+        captured = {}
+
+        def _fake_chat(**kwargs):
+            captured.update(kwargs)
+            return (
+                True,
+                {
+                    "content": "Checking weather now.",
+                    "reasoning": "Need to call get_weather for Reykjavik.",
+                    "tool_calls": [
+                        {
+                            "id": "call_resp_1",
+                            "type": "function",
+                            "function": {
+                                "name": "get_weather",
+                                "arguments": '{"city":"Reykjavik"}',
+                            },
+                        }
+                    ],
+                    "finish_reason": "tool_calls",
+                    "usage": {
+                        "prompt_tokens": 31,
+                        "completion_tokens": 19,
+                        "total_tokens": 50,
+                    },
+                },
+            )
+
+        schema = {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        }
+        with patch.object(bridge_server, "_execute_local_ollama_chat", _fake_chat):
+            with self._request(
+                "POST",
+                "/v1/responses",
+                {
+                    "model": "qwen2.5-coder:7b",
+                    "instructions": "Be concise.",
+                    "input": "What is the weather in Reykjavik?",
+                    "reasoning": {"effort": "high"},
+                    "temperature": 0.2,
+                    "top_p": 0.9,
+                    "max_output_tokens": 256,
+                    "text": {
+                        "format": {
+                            "type": "json_schema",
+                            "name": "weather_city",
+                            "schema": schema,
+                        }
+                    },
+                    "tools": [
+                        {
+                            "type": "function",
+                            "name": "get_weather",
+                            "description": "Fetch weather",
+                            "parameters": schema,
+                        }
+                    ],
+                    "tool_choice": {"type": "function", "name": "get_weather"},
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+
+        self.assertTrue(body["id"].startswith("resp_"))
+        self.assertEqual(body["object"], "response")
+        self.assertEqual(body["status"], "completed")
+        self.assertEqual(body["model"], "qwen2.5-coder:7b")
+        self.assertEqual(body["output_text"], "Checking weather now.")
+        self.assertEqual(
+            body["usage"],
+            {"input_tokens": 31, "output_tokens": 19, "total_tokens": 50},
+        )
+        output_types = [item["type"] for item in body["output"]]
+        self.assertEqual(output_types, ["reasoning", "message", "function_call"])
+        self.assertEqual(
+            body["output"][0]["summary"][0]["text"],
+            "Need to call get_weather for Reykjavik.",
+        )
+        self.assertEqual(
+            body["output"][1]["content"][0]["text"], "Checking weather now."
+        )
+        self.assertEqual(body["output"][2]["call_id"], "call_resp_1")
+        self.assertEqual(body["output"][2]["name"], "get_weather")
+        self.assertEqual(body["output"][2]["arguments"], '{"city":"Reykjavik"}')
+
+        # Verify backend translation
+        self.assertEqual(captured["ollama_messages"][0]["role"], "system")
+        self.assertEqual(captured["ollama_messages"][0]["content"], "Be concise.")
+        self.assertEqual(captured["ollama_messages"][1]["role"], "user")
+        self.assertEqual(captured["reasoning_effort"], "high")
+        self.assertEqual(captured["temperature"], 0.2)
+        self.assertEqual(captured["top_p"], 0.9)
+        self.assertEqual(captured["max_tokens"], 256)
+        self.assertEqual(captured["tools"][0]["function"]["name"], "get_weather")
+        self.assertEqual(
+            captured["tool_choice"],
+            {"type": "function", "function": {"name": "get_weather"}},
+        )
+        self.assertEqual(captured["response_format"]["type"], "json_schema")
+
+    def test_responses_streaming_sse_lifecycle_text_and_function_calls(self):
+        def _fake_stream(**kwargs):
+            on_delta = kwargs.get("on_delta")
+            if on_delta:
+                on_delta({"reasoning": "Thinking..."})
+                on_delta({"content": "Hello "})
+                on_delta({"content": "world"})
+                on_delta(
+                    {
+                        "tool_calls": [
+                            {
+                                "id": "call_s_resp_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "run_cmd",
+                                    "arguments": '{"cmd":"ls"}',
+                                },
+                            }
+                        ]
+                    }
+                )
+            return (
+                True,
+                {
+                    "content": "Hello world",
+                    "reasoning": "Thinking...",
+                    "tool_calls": [
+                        {
+                            "id": "call_s_resp_1",
+                            "type": "function",
+                            "function": {
+                                "name": "run_cmd",
+                                "arguments": '{"cmd":"ls"}',
+                            },
+                        }
+                    ],
+                    "finish_reason": "tool_calls",
+                    "usage": {
+                        "prompt_tokens": 12,
+                        "completion_tokens": 8,
+                        "total_tokens": 20,
+                    },
+                },
+            )
+
+        with patch.object(bridge_server, "_execute_local_ollama_chat", _fake_stream):
+            with self._request(
+                "POST",
+                "/v1/responses",
+                {
+                    "model": "qwen2.5-coder:7b",
+                    "input": "Run ls",
+                    "stream": True,
+                },
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                raw_sse = resp.read().decode("utf-8")
+
+        events = []
+        current_event = None
+        for line in raw_sse.splitlines():
+            if line.startswith("event: "):
+                current_event = line[7:].strip()
+            elif line.startswith("data: "):
+                payload = json.loads(line[6:])
+                events.append((current_event, payload))
+
+        event_types = [ev for ev, _ in events]
+        for required in (
+            "response.created",
+            "response.in_progress",
+            "response.output_item.added",
+            "response.content_part.added",
+            "response.output_text.delta",
+            "response.output_text.done",
+            "response.content_part.done",
+            "response.function_call_arguments.delta",
+            "response.function_call_arguments.done",
+            "response.output_item.done",
+            "response.completed",
+        ):
+            self.assertIn(required, event_types)
+
+        # Monotonic sequence_number
+        seq_nums = [p["sequence_number"] for _, p in events]
+        self.assertEqual(seq_nums, list(range(len(seq_nums))))
+
+        completed = events[-1][1]["response"]
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["output_text"], "Hello world")
+        self.assertEqual(
+            completed["usage"],
+            {"input_tokens": 12, "output_tokens": 8, "total_tokens": 20},
+        )
+        # Stored in memory and retrievable via GET
+        with self._request("GET", f"/v1/responses/{completed['id']}") as get_resp:
+            self.assertEqual(get_resp.status, 200)
+            fetched = json.loads(get_resp.read().decode("utf-8"))
+        self.assertEqual(fetched["id"], completed["id"])
+
+    def test_responses_previous_response_id_chaining_store_false_and_404(self):
+        seen_histories = []
+
+        def _fake_chat(**kwargs):
+            seen_histories.append(list(kwargs.get("passthrough_messages") or []))
+            if len(seen_histories) == 1:
+                return (
+                    True,
+                    {
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": "call_chain_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "read_file",
+                                    "arguments": '{"path":"README.md"}',
+                                },
+                            }
+                        ],
+                        "finish_reason": "tool_calls",
+                        "usage": {
+                            "prompt_tokens": 10,
+                            "completion_tokens": 5,
+                            "total_tokens": 15,
+                        },
+                    },
+                )
+            return (
+                True,
+                {
+                    "content": "README says hello.",
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": {
+                        "prompt_tokens": 25,
+                        "completion_tokens": 6,
+                        "total_tokens": 31,
+                    },
+                },
+            )
+
+        with patch.object(bridge_server, "_execute_local_ollama_chat", _fake_chat):
+            # Turn 1
+            with self._request(
+                "POST",
+                "/v1/responses",
+                {"model": "qwen2.5-coder:7b", "input": "Read README.md"},
+            ) as r1:
+                resp1 = json.loads(r1.read().decode("utf-8"))
+            resp1_id = resp1["id"]
+
+            # Turn 2 with previous_response_id and function_call_output
+            with self._request(
+                "POST",
+                "/v1/responses",
+                {
+                    "model": "qwen2.5-coder:7b",
+                    "previous_response_id": resp1_id,
+                    "input": [
+                        {
+                            "type": "function_call_output",
+                            "call_id": "call_chain_1",
+                            "output": "Hello from README",
+                        }
+                    ],
+                },
+            ) as r2:
+                self.assertEqual(r2.status, 200)
+                resp2 = json.loads(r2.read().decode("utf-8"))
+            self.assertEqual(resp2["previous_response_id"], resp1_id)
+            self.assertEqual(resp2["output_text"], "README says hello.")
+
+            # Turn 2 history must include Turn 1 user + assistant tool_call + Turn 2 tool result
+            roles_turn2 = [m["role"] for m in seen_histories[1]]
+            self.assertEqual(roles_turn2, ["user", "assistant", "tool"])
+            self.assertEqual(seen_histories[1][2]["tool_call_id"], "call_chain_1")
+
+            # store=False must NOT persist
+            with self._request(
+                "POST",
+                "/v1/responses",
+                {
+                    "model": "qwen2.5-coder:7b",
+                    "input": "Ephemeral turn",
+                    "store": False,
+                },
+            ) as r3:
+                resp3 = json.loads(r3.read().decode("utf-8"))
+            with self.assertRaises(urllib.error.HTTPError) as ctx_ephem:
+                self._request("GET", f"/v1/responses/{resp3['id']}")
+            self.assertEqual(ctx_ephem.exception.code, 404)
+
+            # Unknown previous_response_id -> 404 response_not_found
+            with self.assertRaises(urllib.error.HTTPError) as ctx_404:
+                self._request(
+                    "POST",
+                    "/v1/responses",
+                    {
+                        "model": "qwen2.5-coder:7b",
+                        "previous_response_id": "resp_does_not_exist",
+                        "input": "continue",
+                    },
+                )
+            self.assertEqual(ctx_404.exception.code, 404)
+            err_404 = json.loads(ctx_404.exception.read().decode("utf-8"))
+            self.assertEqual(err_404["error"]["code"], "response_not_found")
+
+    def test_responses_get_delete_and_auth_security_negative_controls(self):
+        def _fake_chat(**kwargs):
+            return (
+                True,
+                {
+                    "content": "ok",
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": {
+                        "prompt_tokens": 5,
+                        "completion_tokens": 2,
+                        "total_tokens": 7,
+                    },
+                },
+            )
+
+        with patch.object(bridge_server, "_execute_local_ollama_chat", _fake_chat):
+            # Create using x-api-key header (alternative auth)
+            with self._request(
+                "POST",
+                "/v1/responses",
+                {"model": "qwen2.5-coder:7b", "input": "ping"},
+                headers={"x-api-key": self.api_key},
+                include_auth=False,
+            ) as r1:
+                self.assertEqual(r1.status, 200)
+                resp_id = json.loads(r1.read().decode("utf-8"))["id"]
+
+            # Missing auth on POST, GET, DELETE -> 401
+            for method, path, payload in (
+                ("POST", "/v1/responses", {"model": "qwen2.5-coder:7b", "input": "hi"}),
+                ("GET", f"/v1/responses/{resp_id}", None),
+                ("DELETE", f"/v1/responses/{resp_id}", None),
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as ctx_401:
+                    self._request(method, path, payload=payload, include_auth=False)
+                self.assertEqual(ctx_401.exception.code, 401)
+
+            # Remote HTTP(S) input_image URL -> 400 (SSRF guard)
+            with self.assertRaises(urllib.error.HTTPError) as ctx_ssrf:
+                self._request(
+                    "POST",
+                    "/v1/responses",
+                    {
+                        "model": "llava",
+                        "input": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "input_image",
+                                        "image_url": "https://evil.example/img.png",
+                                    }
+                                ],
+                            }
+                        ],
+                    },
+                )
+            self.assertEqual(ctx_ssrf.exception.code, 400)
+            ssrf_err = json.loads(ctx_ssrf.exception.read().decode("utf-8"))["error"]
+            self.assertEqual(ssrf_err["code"], "invalid_input")
+            self.assertIn("base64", ssrf_err["message"].lower())
+
+            # Authorized GET -> 200
+            with self._request("GET", f"/v1/responses/{resp_id}") as gr:
+                self.assertEqual(gr.status, 200)
+                self.assertEqual(json.loads(gr.read().decode("utf-8"))["id"], resp_id)
+
+            # Authorized DELETE -> 200 deleted=True
+            with self._request("DELETE", f"/v1/responses/{resp_id}") as dr:
+                self.assertEqual(dr.status, 200)
+                del_body = json.loads(dr.read().decode("utf-8"))
+                self.assertTrue(del_body["deleted"])
+                self.assertEqual(del_body["id"], resp_id)
+
+            # Subsequent GET & DELETE -> 404
+            with self.assertRaises(urllib.error.HTTPError) as ctx_after_del:
+                self._request("GET", f"/v1/responses/{resp_id}")
+            self.assertEqual(ctx_after_del.exception.code, 404)
+
+    def test_responses_store_bounded_lru_byte_cap_and_ttl_eviction(self):
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            bounded_srv = OpenAILocalServer(
+                config_path=Path(tmp.name) / "bounded.json",
+                responses_store_max=2,
+                responses_store_max_bytes=1024,
+                responses_store_ttl=0.15,
+            )
+            bounded_srv.store_response(
+                "resp_1",
+                {"id": "resp_1", "output": []},
+                [{"role": "user", "content": "a"}],
+                [{"role": "user", "content": "a"}],
+            )
+            bounded_srv.store_response(
+                "resp_2",
+                {"id": "resp_2", "output": []},
+                [{"role": "user", "content": "b"}],
+                [{"role": "user", "content": "b"}],
+            )
+            # Touch resp_1 so resp_2 is LRU
+            self.assertIsNotNone(bounded_srv.get_stored_response("resp_1"))
+            bounded_srv.store_response(
+                "resp_3",
+                {"id": "resp_3", "output": []},
+                [{"role": "user", "content": "c"}],
+                [{"role": "user", "content": "c"}],
+            )
+            self.assertIsNone(bounded_srv.get_stored_response("resp_2"))
+            self.assertIsNotNone(bounded_srv.get_stored_response("resp_1"))
+            self.assertIsNotNone(bounded_srv.get_stored_response("resp_3"))
+
+            # Byte cap eviction: storing an ~800-byte entry evicts older entries
+            bounded_srv.store_response(
+                "resp_big",
+                {"id": "resp_big", "output": [{"text": "x" * 700}]},
+                [{"role": "user", "content": "big"}],
+                [{"role": "user", "content": "big"}],
+            )
+            self.assertIsNotNone(bounded_srv.get_stored_response("resp_big"))
+            self.assertLessEqual(bounded_srv._responses_store_bytes, 1024)
+
+            # TTL eviction
+            time.sleep(0.2)
+            self.assertIsNone(bounded_srv.get_stored_response("resp_big"))
+        finally:
+            tmp.cleanup()
 
 
 if __name__ == "__main__":
