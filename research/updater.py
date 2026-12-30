@@ -31,21 +31,17 @@ import shutil
 import stat
 import tempfile
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-import ed25519_ref
-import pai_core_bridge
-
-if TYPE_CHECKING:
-    from research.atomic_io import atomic_write_json
-    from research.hash_utils import sha256_file
+if __package__:
+    from . import ed25519_ref, pai_core_bridge
+    from .atomic_io import atomic_write_json
+    from .hash_utils import sha256_file
 else:
-    if __package__:
-        from .atomic_io import atomic_write_json
-        from .hash_utils import sha256_file
-    else:
-        from atomic_io import atomic_write_json
-        from hash_utils import sha256_file
+    import ed25519_ref  # type: ignore[no-redef]
+    import pai_core_bridge  # type: ignore[no-redef]
+    from atomic_io import atomic_write_json  # type: ignore[no-redef]
+    from hash_utils import sha256_file  # type: ignore[no-redef]
 
 MANIFEST = "manifest.json"
 SIGNATURE = "manifest.sig"

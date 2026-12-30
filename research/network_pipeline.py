@@ -21,16 +21,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from data_verifier import DataVerifier, VerifiedPayload
-from net_guard import (
-    GuardedRedirect,
-    UrlRejected,
-    _attach_pinned_ips,
-    build_safe_opener,
-    validate_url,
-)
-from outbound_policy import OutboundPolicy
-from raw_http import RawHttpClient, RawHttpError
+if __package__:
+    from .data_verifier import DataVerifier, VerifiedPayload
+    from .net_guard import (
+        GuardedRedirect,
+        UrlRejected,
+        _attach_pinned_ips,
+        build_safe_opener,
+        validate_url,
+    )
+    from .outbound_policy import OutboundPolicy
+    from .raw_http import RawHttpClient, RawHttpError
+else:
+    from data_verifier import DataVerifier, VerifiedPayload  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
+        GuardedRedirect,
+        UrlRejected,
+        _attach_pinned_ips,
+        build_safe_opener,
+        validate_url,
+    )
+    from outbound_policy import OutboundPolicy  # type: ignore[no-redef]
+    from raw_http import RawHttpClient, RawHttpError  # type: ignore[no-redef]
 
 USER_AGENT = "PersonalAgenticAI/1.1 (Direct Socket Ingestion; Stateless Core)"
 _LANG_RE = re.compile(r"^[a-z]{2,3}(-[a-z]{2,8})?$")

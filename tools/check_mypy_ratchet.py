@@ -139,17 +139,167 @@ def load_baseline_payload(
     return raw
 
 
+def parse_baseline_json(
+    raw_text: str,
+    *,
+    source: str = "mypy_baseline.json",
+) -> dict[str, int]:
+    """Parse and validate a mypy baseline JSON payload (fail-closed)."""
+    raw = json.loads(raw_text)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid {source}: top-level JSON must be an object.")
+    if "baseline_errors" not in raw:
+        raise ValueError(
+            f"Invalid {source}: missing required 'baseline_errors' mapping."
+        )
+    errors_map = raw["baseline_errors"]
+    if not isinstance(errors_map, dict):
+        raise ValueError(f"Invalid {source}: 'baseline_errors' must be a dict.")
+    parsed: dict[str, int] = {}
+    for k, v in errors_map.items():
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError(
+                f"Invalid {source}: baseline count for {k!r} must be a non-negative integer, got {v!r}."
+            )
+        if v > 0:
+            parsed[str(k).replace("\\", "/")] = v
+    return parsed
+
+
 def load_baseline(baseline_path: Path = DEFAULT_BASELINE_PATH) -> dict[str, int]:
     """Load committed per-file mypy error baseline counts."""
-    raw = load_baseline_payload(baseline_path)
-    errors_map = raw.get("baseline_errors", {})
-    if not isinstance(errors_map, dict):
-        raise ValueError(
-            "Invalid mypy_baseline.json: 'baseline_errors' must be a dict."
+    if not baseline_path.is_file():
+        raise FileNotFoundError(f"Mypy baseline file not found: {baseline_path}")
+    return parse_baseline_json(
+        baseline_path.read_text(encoding="utf-8"),
+        source=str(baseline_path),
+    )
+
+
+def load_baseline_from_git_ref(
+    base_ref: str,
+    baseline_rel_path: str = "tools/mypy_baseline.json",
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, int]:
+    """Load mypy baseline JSON from a git reference (fails closed on git/JSON error)."""
+    if not base_ref or not base_ref.strip():
+        raise RuntimeError("Base git ref must be non-empty.")
+    norm_rel = baseline_rel_path.strip().replace("\\", "/").lstrip("/")
+    if not norm_rel:
+        raise RuntimeError("Baseline relative path must be non-empty.")
+    git_spec = f"{base_ref.strip()}:{norm_rel}"
+    proc = subprocess.run(
+        ["git", "show", git_spec],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (
+            proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
         )
-    return {
-        str(k).replace("\\", "/"): int(v) for k, v in errors_map.items() if int(v) > 0
-    }
+        raise RuntimeError(
+            f"Failed to load {norm_rel} from git ref '{base_ref}' (failing closed): {detail}"
+        )
+    return parse_baseline_json(proc.stdout, source=git_spec)
+
+
+def evaluate_baseline_monotonicity(
+    base_baseline: dict[str, int],
+    head_baseline: dict[str, int],
+    *,
+    base_ref: str = "",
+    allow_baseline_increase: bool = False,
+) -> tuple[bool, list[str]]:
+    """Verify head_baseline does not increase any per-file cap or add legacy files vs base_baseline."""
+    increased_caps: list[tuple[str, int, int]] = []
+    added_legacy_files: list[tuple[str, int]] = []
+    reduced_caps: list[tuple[str, int, int]] = []
+    removed_files: list[tuple[str, int]] = []
+
+    for rel_path, head_count in sorted(head_baseline.items()):
+        if rel_path not in base_baseline:
+            added_legacy_files.append((rel_path, head_count))
+        else:
+            base_count = base_baseline[rel_path]
+            if head_count > base_count:
+                increased_caps.append((rel_path, base_count, head_count))
+            elif head_count < base_count:
+                reduced_caps.append((rel_path, base_count, head_count))
+
+    for rel_path, base_count in sorted(base_baseline.items()):
+        if rel_path not in head_baseline:
+            removed_files.append((rel_path, base_count))
+
+    ref_label = base_ref.strip() if base_ref and base_ref.strip() else "base ref"
+    lines: list[str] = [
+        "=" * 80,
+        f"MYPY BASELINE MONOTONICITY CHECK (vs {ref_label})",
+        "=" * 80,
+        f"Base legacy files / errors : {len(base_baseline)} / {sum(base_baseline.values())}",
+        f"Head legacy files / errors : {len(head_baseline)} / {sum(head_baseline.values())}",
+    ]
+
+    if removed_files or reduced_caps:
+        lines.append(
+            f"Baseline reductions        : {len(reduced_caps)} reduced cap(s), "
+            f"{len(removed_files)} file(s) promoted to strict 0-error"
+        )
+
+    has_violations = bool(increased_caps or added_legacy_files)
+    if not has_violations:
+        lines.append("=" * 80)
+        lines.append("BASELINE MONOTONICITY VERDICT: PASS")
+        lines.append("=" * 80)
+        return True, lines
+
+    if allow_baseline_increase:
+        lines.append("")
+        lines.append(
+            "AUTHORIZED BASELINE INCREASES (--allow-baseline-increase / trust-root-approved):"
+        )
+        for rel_path, base_cnt, head_cnt in increased_caps:
+            lines.append(f"  [AUTH] {rel_path}: {base_cnt} -> {head_cnt}")
+        for rel_path, head_cnt in added_legacy_files:
+            lines.append(
+                f"  [AUTH] {rel_path}: 0 -> {head_cnt} (newly added legacy file)"
+            )
+        lines.append("=" * 80)
+        lines.append("BASELINE MONOTONICITY VERDICT: PASS (AUTHORIZED OVERRIDE)")
+        lines.append("=" * 80)
+        return True, lines
+
+    lines.append("")
+    if increased_caps:
+        lines.append(
+            f"INFLATED CAPS ({len(increased_caps)} file(s) raised baseline error cap):"
+        )
+        for rel_path, base_cnt, head_cnt in increased_caps:
+            lines.append(
+                f"  [FAIL] {rel_path}: {base_cnt} -> {head_cnt} (cap increased by +{head_cnt - base_cnt})"
+            )
+    if added_legacy_files:
+        lines.append(
+            f"NEW LEGACY FILES ({len(added_legacy_files)} file(s) added to baseline):"
+        )
+        for rel_path, head_cnt in added_legacy_files:
+            lines.append(
+                f"  [FAIL] {rel_path}: 0 -> {head_cnt} (new legacy file forbidden)"
+            )
+    lines.append("")
+    lines.append(
+        "POLICY VIOLATION: tools/mypy_baseline.json must be monotonically non-increasing. "
+        "Fix the newly introduced mypy errors instead of raising baseline caps. "
+        "For planned mypy toolchain upgrades, obtain owner review with the "
+        "'trust-root-approved' label (or pass --allow-baseline-increase explicitly)."
+    )
+    lines.append("=" * 80)
+    lines.append("BASELINE MONOTONICITY VERDICT: FAIL")
+    lines.append("=" * 80)
+    return False, lines
 
 
 def save_baseline(
@@ -339,6 +489,23 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Allow live errors below baseline caps and stale header counts without failing.",
     )
+    parser.add_argument(
+        "--base-ref",
+        default=None,
+        help=(
+            "Git base reference (e.g. origin/master or PR base SHA) to verify "
+            "that tools/mypy_baseline.json did not raise any per-file cap or "
+            "add new legacy files."
+        ),
+    )
+    parser.add_argument(
+        "--allow-baseline-increase",
+        action="store_true",
+        help=(
+            "Explicitly authorize baseline cap increases during a planned mypy "
+            "toolchain upgrade (used in CI when 'trust-root-approved' is applied)."
+        ),
+    )
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
@@ -349,6 +516,29 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
+        baseline: dict[str, int] | None = None
+        if not args.update_baseline:
+            baseline = load_baseline(baseline_path)
+            if args.base_ref is not None:
+                try:
+                    baseline_rel_path = baseline_path.relative_to(repo_root).as_posix()
+                except ValueError:
+                    baseline_rel_path = "tools/mypy_baseline.json"
+                base_baseline = load_baseline_from_git_ref(
+                    args.base_ref,
+                    baseline_rel_path=baseline_rel_path,
+                    repo_root=repo_root,
+                )
+                mono_ok, mono_lines = evaluate_baseline_monotonicity(
+                    base_baseline,
+                    baseline,
+                    base_ref=args.base_ref,
+                    allow_baseline_increase=args.allow_baseline_increase,
+                )
+                print("\n".join(mono_lines))
+                if not mono_ok:
+                    return 1
+
         production_files = discover_production_files(repo_root)
         if not production_files:
             print("ERROR: No production Python files discovered.", file=sys.stderr)
@@ -380,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         baseline_payload = load_baseline_payload(baseline_path)
-        baseline = load_baseline(baseline_path)
+        assert baseline is not None
         passed, report_lines = evaluate_ratchet(
             production_files,
             errors_by_file,

@@ -809,7 +809,10 @@ def run_single_task_evaluation(
     # Measure RAM before
     ram_before: float | None = None
     try:
-        from hardware_telemetry import HardwareTelemetry
+        if __package__:
+            from .hardware_telemetry import HardwareTelemetry
+        else:
+            from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
 
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
@@ -1033,7 +1036,10 @@ def run_single_task_evaluation_gate_off(
     # Measure RAM before
     ram_before: float | None = None
     try:
-        from hardware_telemetry import HardwareTelemetry
+        if __package__:
+            from .hardware_telemetry import HardwareTelemetry
+        else:
+            from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
 
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
@@ -1069,7 +1075,10 @@ def run_single_task_evaluation_gate_off(
         )
         sol_code = pai.extract_python_code(raw_sol)
 
-        from ast_guard import check_source
+        if __package__:
+            from .ast_guard import check_source
+        else:
+            from ast_guard import check_source  # type: ignore[no-redef]
 
         guard_rep = check_source(sol_code)
         if not guard_rep.ok:

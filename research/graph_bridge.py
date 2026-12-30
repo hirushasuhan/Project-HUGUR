@@ -31,6 +31,7 @@ import re
 import stat
 import threading
 import time
+import zlib
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -51,6 +52,12 @@ else:
         import path_security
         from atomic_io import atomic_write_bytes
         from memory_reflector import ReflectionStore
+
+
+try:
+    import networkx as _nx  # type: ignore[import-not-found]
+except Exception:
+    _nx = None  # type: ignore[assignment]
 
 
 DEFAULT_MAX_GRAPH_BYTES = 64 * 1024 * 1024
@@ -232,19 +239,39 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     atomic_write_bytes(path, raw_bytes)
 
 
-def _node_topo_hash(nid: str) -> int:
-    return int.from_bytes(hashlib.sha256(f"N:{nid}".encode()).digest()[:16], "big")
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+_NODE_HASH_SEED_LO = 0x243F6A88
+_NODE_HASH_SEED_HI = 0x85A308D3
+_EDGE_HASH_SEED_LO = 0x13198A2E
+_EDGE_HASH_SEED_HI = 0x03707344
+_CRC32 = zlib.crc32
 
 
-def _edge_topo_hash(u: str, v: str, rel: str) -> int:
+def _node_topo_hash(nid: str, _crc32: Any = _CRC32) -> int:
+    raw = nid.encode()
+    c1 = _crc32(raw, _NODE_HASH_SEED_LO)
+    c2 = _crc32(raw, c1 ^ _NODE_HASH_SEED_HI)
+    x = (((c1 << 32) | c2) + 0x9E3779B97F4A7C15) & _MASK64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    lo = (x ^ (x >> 31)) & _MASK64
+    hi = ((lo * 0x94D049BB133111EB) ^ (c2 << 32) ^ c1) & _MASK64
+    return (hi << 64) | lo
+
+
+def _edge_topo_hash(u: str, v: str, rel: str, _crc32: Any = _CRC32) -> int:
     a, b = (u, v) if u <= v else (v, u)
-    return int.from_bytes(
-        hashlib.sha256(f"E:{a}|{b}|{rel}".encode()).digest()[:16], "big"
-    )
+    raw = f"{a}\x00{b}\x00{rel}".encode()
+    c1 = _crc32(raw, _EDGE_HASH_SEED_LO)
+    c2 = _crc32(raw, c1 ^ _EDGE_HASH_SEED_HI)
+    x = (((c1 << 32) | c2) + 0x9E3779B97F4A7C15) & _MASK64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    lo = (x ^ (x >> 31)) & _MASK64
+    hi = ((lo * 0x94D049BB133111EB) ^ (c2 << 32) ^ c1) & _MASK64
+    return (hi << 64) | lo
 
 
 def _topology_hash(nodes: Iterable[str], edges: Iterable[tuple[str, str, str]]) -> str:
-    """Order-independent XOR SHA-256 fingerprint (matching `graphify/cluster.py`)."""
+    """Order-independent 128-bit XOR topology fingerprint."""
     acc = 0
     for nid in nodes:
         acc ^= _node_topo_hash(nid)
@@ -1004,6 +1031,9 @@ class WorkspaceGraphBridge:
         self._path_trigrams: dict[str, set[str]] = {}
         self._node_search_meta: dict[str, tuple[str, str, bool]] = {}
         self._ngram_indexes_built: bool = False
+        self._search_index_gen: int = 0
+        self._ngram_warmup_in_flight: bool = False
+        self._ngram_warmup_thread: threading.Thread | None = None
 
         # Per-file incremental resolution & reverse dependency state
         self._file_nodes: dict[str, list[str]] = {}
@@ -1020,7 +1050,8 @@ class WorkspaceGraphBridge:
         self._file_sym_refs: dict[str, set[str]] = {}
         self._file_mod_refs: dict[str, set[str]] = {}
         self._file_direct_refs: dict[str, set[str]] = {}
-        self._topo_acc: int = 0
+        self._topo_acc_value: int = 0
+        self._topo_acc_dirty: bool = False
         self._last_topo_hash: str = ""
         self._incremental_ready: bool = False
         self._secret_file_cache: dict[str, bool] = {}
@@ -1034,6 +1065,23 @@ class WorkspaceGraphBridge:
         self._compact_thread: threading.Thread | None = None
 
         self._load_existing()
+
+    @property
+    def _topo_acc(self) -> int:
+        if self._topo_acc_dirty:
+            acc = 0
+            for nid in self.nodes:
+                acc ^= _node_topo_hash(nid)
+            for ed in self.edges:
+                acc ^= _edge_topo_hash(ed["source"], ed["target"], ed["relation"])
+            self._topo_acc_value = acc
+            self._topo_acc_dirty = False
+        return self._topo_acc_value
+
+    @_topo_acc.setter
+    def _topo_acc(self, value: int) -> None:
+        self._topo_acc_value = value
+        self._topo_acc_dirty = False
 
     def _is_secret_rel_cached(self, rel: str, name: str) -> bool:
         cached = self._secret_file_cache.get(rel)
@@ -1070,6 +1118,7 @@ class WorkspaceGraphBridge:
         self._path_trigrams.clear()
         self._node_search_meta.clear()
         self._ngram_indexes_built = False
+        self._search_index_gen += 1
 
     def _add_label_ngrams(self, nid: str, lbl_low: str) -> None:
         lbl_bi = self._label_bigrams
@@ -1150,6 +1199,7 @@ class WorkspaceGraphBridge:
             return
         if prev is not None:
             self._unindex_node_search(nid)
+        self._search_index_gen += 1
         self._node_search_meta[nid] = meta
         if sym_key:
             self._node_symbol_key[nid] = sym_key
@@ -1188,7 +1238,10 @@ class WorkspaceGraphBridge:
                 if not sym_bucket:
                     self._symbol_index.pop(sym_key, None)
         if prev is None:
+            if sym_key:
+                self._search_index_gen += 1
             return
+        self._search_index_gen += 1
         lbl_low, sf_low, _is_doc = prev
         if lbl_low:
             bucket = self._exact_label.get(lbl_low)
@@ -1215,20 +1268,140 @@ class WorkspaceGraphBridge:
         for nid, nd in self.nodes.items():
             self._index_node_search(nid, nd)
 
+    @staticmethod
+    def _build_ngram_dicts_from_snapshot(
+        exact_label_snap: list[tuple[str, tuple[str, ...]]],
+        source_files_snap: list[str],
+    ) -> tuple[
+        dict[str, set[str]],
+        dict[str, set[str]],
+        dict[str, set[str]],
+        dict[str, set[str]],
+    ]:
+        lbl_bi: dict[str, set[str]] = {}
+        lbl_tri: dict[str, set[str]] = {}
+        path_bi: dict[str, set[str]] = {}
+        path_tri: dict[str, set[str]] = {}
+
+        for lbl_low, nids in exact_label_snap:
+            if not nids:
+                continue
+            for tg in _unique_ngrams(lbl_low, 3):
+                b = lbl_tri.get(tg)
+                if b is None:
+                    lbl_tri[tg] = set(nids)
+                else:
+                    b.update(nids)
+            for bg in _unique_ngrams(lbl_low, 2):
+                b = lbl_bi.get(bg)
+                if b is None:
+                    lbl_bi[bg] = set(nids)
+                else:
+                    b.update(nids)
+
+        for sf_low in source_files_snap:
+            for tg in _unique_ngrams(sf_low, 3):
+                b = path_tri.get(tg)
+                if b is None:
+                    path_tri[tg] = {sf_low}
+                else:
+                    b.add(sf_low)
+            for bg in _unique_ngrams(sf_low, 2):
+                b = path_bi.get(bg)
+                if b is None:
+                    path_bi[bg] = {sf_low}
+                else:
+                    b.add(sf_low)
+
+        return lbl_bi, lbl_tri, path_bi, path_tri
+
+    def _schedule_ngram_warmup(self) -> None:
+        """Starts a single-flight daemon thread to warm n-gram indexes off-lock."""
+        with self._lock:
+            if (
+                self._ngram_indexes_built
+                or self._ngram_warmup_in_flight
+                or not self.nodes
+            ):
+                return
+            self._ngram_warmup_in_flight = True
+            t = threading.Thread(
+                target=self._warm_ngram_indexes_worker,
+                daemon=True,
+                name="hugur_graph_ngram_warmup",
+            )
+            self._ngram_warmup_thread = t
+            try:
+                t.start()
+            except Exception:
+                self._ngram_warmup_in_flight = False
+                if self._ngram_warmup_thread is t:
+                    self._ngram_warmup_thread = None
+
+    def _warm_ngram_indexes_worker(self) -> None:
+        current = threading.current_thread()
+        try:
+            with self._lock:
+                if self._ngram_indexes_built or not self.nodes:
+                    return
+                if len(self._node_search_meta) != len(self.nodes):
+                    self._rebuild_search_indexes()
+                gen = self._search_index_gen
+                exact_label_snap = [
+                    (lbl_low, tuple(nids))
+                    for lbl_low, nids in self._exact_label.items()
+                ]
+                source_files_snap = list(self._nodes_by_source_file.keys())
+
+            lbl_bi, lbl_tri, path_bi, path_tri = self._build_ngram_dicts_from_snapshot(
+                exact_label_snap, source_files_snap
+            )
+
+            with self._lock:
+                if self._search_index_gen == gen and not self._ngram_indexes_built:
+                    self._label_bigrams = lbl_bi
+                    self._label_trigrams = lbl_tri
+                    self._path_bigrams = path_bi
+                    self._path_trigrams = path_tri
+                    self._ngram_indexes_built = True
+        finally:
+            with self._lock:
+                self._ngram_warmup_in_flight = False
+                if self._ngram_warmup_thread is current:
+                    self._ngram_warmup_thread = None
+
+    def wait_for_ngram_warmup(self, timeout: float = 5.0) -> bool:
+        """Waits for any in-flight background n-gram warmup thread to finish."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        cur_thread = threading.current_thread()
+        while True:
+            with self._lock:
+                t = self._ngram_warmup_thread
+            if t is None or t is cur_thread or not t.is_alive():
+                with self._lock:
+                    return self._ngram_indexes_built
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                with self._lock:
+                    return self._ngram_indexes_built
+            t.join(timeout=remaining)
+
     def _ensure_ngram_indexes(self) -> None:
         if len(self._node_search_meta) != len(self.nodes):
             self._rebuild_search_indexes()
         if self._ngram_indexes_built:
             return
-        self._label_bigrams.clear()
-        self._label_trigrams.clear()
-        self._path_bigrams.clear()
-        self._path_trigrams.clear()
-        for nid, (lbl_low, _sf_low, _is_doc) in self._node_search_meta.items():
-            if lbl_low:
-                self._add_label_ngrams(nid, lbl_low)
-        for sf_low in self._nodes_by_source_file:
-            self._add_path_ngrams(sf_low)
+        exact_label_snap = [
+            (lbl_low, tuple(nids)) for lbl_low, nids in self._exact_label.items()
+        ]
+        source_files_snap = list(self._nodes_by_source_file.keys())
+        lbl_bi, lbl_tri, path_bi, path_tri = self._build_ngram_dicts_from_snapshot(
+            exact_label_snap, source_files_snap
+        )
+        self._label_bigrams = lbl_bi
+        self._label_trigrams = lbl_tri
+        self._path_bigrams = path_bi
+        self._path_trigrams = path_tri
         self._ngram_indexes_built = True
 
     @staticmethod
@@ -1278,7 +1451,8 @@ class WorkspaceGraphBridge:
         self._file_sym_refs.clear()
         self._file_mod_refs.clear()
         self._file_direct_refs.clear()
-        self._topo_acc = 0
+        self._topo_acc_value = 0
+        self._topo_acc_dirty = False
         self._last_topo_hash = ""
         self._incremental_ready = False
 
@@ -1429,7 +1603,6 @@ class WorkspaceGraphBridge:
         self._ordered_files = ordered_rels
         self._ordered_file_keys = [_walk_order_key(r) for r in ordered_rels]
 
-        topo_acc = 0
         for rel, wk in zip(ordered_rels, self._ordered_file_keys, strict=False):
             entry = cache[rel]
             file_node_map: dict[str, dict[str, Any]] = {}
@@ -1440,7 +1613,6 @@ class WorkspaceGraphBridge:
                 self.nodes[nid] = nd
                 f_nids.append(nid)
                 self._node_order[nid] = (wk, idx)
-                topo_acc ^= _node_topo_hash(nid)
                 self._index_node_search(nid, nd)
                 lbl = str(nd.get("label") or "")
                 kind = nd.get("kind")
@@ -1466,11 +1638,11 @@ class WorkspaceGraphBridge:
             self.edges.extend(resolved)
             for ed in resolved:
                 u, v, r = ed["source"], ed["target"], ed["relation"]
-                topo_acc ^= _edge_topo_hash(u, v, r)
                 self.adj_out[u].append((v, r))
                 self.adj_in[v].append((u, r))
 
-        self._topo_acc = topo_acc
+        self._topo_acc_value = 0
+        self._topo_acc_dirty = True
         self._file_cache = dict(cache)
         self._file_cache_loaded = True
         self._incremental_ready = True
@@ -1494,7 +1666,8 @@ class WorkspaceGraphBridge:
                 old_nd = self.nodes.pop(nid, None)
                 if old_nd is None:
                     continue
-                self._topo_acc ^= _node_topo_hash(nid)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _node_topo_hash(nid)
                 self._unindex_node_search(nid)
                 self._node_order.pop(nid, None)
                 dirty_direct_nodes.add(nid)
@@ -1543,7 +1716,8 @@ class WorkspaceGraphBridge:
                 self.nodes[nid] = nd
                 f_nids.append(nid)
                 self._node_order[nid] = (wk, idx)
-                self._topo_acc ^= _node_topo_hash(nid)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _node_topo_hash(nid)
                 self._index_node_search(nid, nd)
                 dirty_direct_nodes.add(nid)
                 lbl = str(nd.get("label") or "")
@@ -1619,7 +1793,8 @@ class WorkspaceGraphBridge:
 
             for ed in old_edges:
                 u, v, r = ed["source"], ed["target"], ed["relation"]
-                self._topo_acc ^= _edge_topo_hash(u, v, r)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _edge_topo_hash(u, v, r)
                 self.adj_out.pop(u, None)
                 in_list = self.adj_in.get(v)
                 if in_list:
@@ -1632,7 +1807,8 @@ class WorkspaceGraphBridge:
 
             for ed in new_edges:
                 u, v, r = ed["source"], ed["target"], ed["relation"]
-                self._topo_acc ^= _edge_topo_hash(u, v, r)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _edge_topo_hash(u, v, r)
                 self.adj_out[u].append((v, r))
                 self.adj_in[v].append((u, r))
                 touched_in_targets.add(v)
@@ -2171,11 +2347,19 @@ class WorkspaceGraphBridge:
                 partition_to_write: tuple[str, dict[str, int]] | None = None
                 with self._lock:
                     self._build_full_from_cache(new_cache)
-                    topo = f"{self._topo_acc:032x}"
-                    self.communities, partition_to_write = (
-                        self._compute_or_load_communities(topo=topo, write_disk=False)
-                    )
-                    self._last_topo_hash = topo
+                    if _nx is not None:
+                        topo = f"{self._topo_acc:032x}"
+                        self.communities, partition_to_write = (
+                            self._compute_or_load_communities(
+                                topo=topo, write_disk=False
+                            )
+                        )
+                        self._last_topo_hash = topo
+                    else:
+                        self.communities, partition_to_write = (
+                            self._compute_or_load_communities(write_disk=False)
+                        )
+                        self._last_topo_hash = ""
                     self.reflector.prune_stale_nodes(self.nodes.keys())
                     self._persist_gen += 1
                     gen = self._persist_gen
@@ -2207,12 +2391,18 @@ class WorkspaceGraphBridge:
             if stat_refreshed:
                 self._file_cache.update(stat_refreshed)
             self._apply_delta_updates(upserts, deletes)
-            topo = f"{self._topo_acc:032x}"
-            if topo != self._last_topo_hash or not self.communities:
+            if _nx is not None:
+                topo = f"{self._topo_acc:032x}"
+                if topo != self._last_topo_hash or not self.communities:
+                    self.communities, partition_to_write = (
+                        self._compute_or_load_communities(topo=topo, write_disk=False)
+                    )
+                    self._last_topo_hash = topo
+            else:
                 self.communities, partition_to_write = (
-                    self._compute_or_load_communities(topo=topo, write_disk=False)
+                    self._compute_or_load_communities(write_disk=False)
                 )
-                self._last_topo_hash = topo
+                self._last_topo_hash = ""
             self.reflector.prune_stale_nodes(self.nodes.keys())
             self._persist_gen += 1
             gen = self._persist_gen
@@ -2257,12 +2447,31 @@ class WorkspaceGraphBridge:
             self.adj_out[u].append((v, r))
             self.adj_in[v].append((u, r))
 
+    def _compute_directory_communities(self) -> dict[str, int]:
+        partition: dict[str, int] = {}
+        dir_groups: dict[str, list[str]] = defaultdict(list)
+        parent_cache: dict[str, str] = {}
+        for nid, nd in sorted(self.nodes.items()):
+            sf = nd.get("source_file") or ""
+            parent = parent_cache.get(sf)
+            if parent is None:
+                parent = str(Path(sf).parent)
+                parent_cache[sf] = parent
+            dir_groups[parent].append(nid)
+        for cid, (_dir, members) in enumerate(sorted(dir_groups.items())):
+            for m in members:
+                partition[m] = cid
+        return partition
+
     def _compute_or_load_communities(
         self,
         *,
         topo: str | None = None,
         write_disk: bool = True,
     ) -> tuple[dict[str, int], tuple[str, dict[str, int]] | None]:
+        if _nx is None:
+            return self._compute_directory_communities(), None
+
         if topo is None:
             topo = (
                 f"{self._topo_acc:032x}"
@@ -2294,13 +2503,11 @@ class WorkspaceGraphBridge:
         # Group deterministically via networkx louvain when available, else directory/component propagation
         partition: dict[str, int] = {}
         try:
-            import networkx as nx  # type: ignore
-
-            G = nx.Graph()
+            G = _nx.Graph()
             G.add_nodes_from(self.nodes.keys())
             for ed in self.edges:
                 G.add_edge(ed["source"], ed["target"])
-            comms = nx.community.louvain_communities(G, seed=42)
+            comms = _nx.community.louvain_communities(G, seed=42)
             for cid, members in enumerate(
                 sorted(comms, key=lambda c: (-len(c), min(c)))
             ):
@@ -2308,18 +2515,7 @@ class WorkspaceGraphBridge:
                     partition[m] = cid
         except Exception:
             # Pure-Python connected-component / directory grouping fallback
-            dir_groups: dict[str, list[str]] = defaultdict(list)
-            parent_cache: dict[str, str] = {}
-            for nid, nd in sorted(self.nodes.items()):
-                sf = nd.get("source_file") or ""
-                parent = parent_cache.get(sf)
-                if parent is None:
-                    parent = str(Path(sf).parent)
-                    parent_cache[sf] = parent
-                dir_groups[parent].append(nid)
-            for cid, (_dir, members) in enumerate(sorted(dir_groups.items())):
-                for m in members:
-                    partition[m] = cid
+            partition = self._compute_directory_communities()
 
         if write_disk:
             try:
@@ -2561,11 +2757,15 @@ class WorkspaceGraphBridge:
         self._delta_entries = applied
         self._delta_bytes = size
         self._build_full_from_cache(cache)
-        topo = f"{self._topo_acc:032x}"
-        self.communities, _ = self._compute_or_load_communities(
-            topo=topo, write_disk=False
-        )
-        self._last_topo_hash = topo
+        if _nx is not None:
+            topo = f"{self._topo_acc:032x}"
+            self.communities, _ = self._compute_or_load_communities(
+                topo=topo, write_disk=False
+            )
+            self._last_topo_hash = topo
+        else:
+            self.communities, _ = self._compute_or_load_communities(write_disk=False)
+            self._last_topo_hash = ""
         return True
 
     def _load_existing(self) -> None:
@@ -2579,28 +2779,26 @@ class WorkspaceGraphBridge:
             if self.graph_path.stat().st_size > _max_graph_bytes_limit():
                 return
             data = json.loads(self.graph_path.read_text(encoding="utf-8"))
-            topo_acc = 0
             for raw in data.get("nodes") or []:
                 nid = str(raw.get("id") or "")
                 if nid:
                     nd = dict(raw)
                     self.nodes[nid] = nd
                     self.communities[nid] = int(raw.get("community") or 0)
-                    topo_acc ^= _node_topo_hash(nid)
                     self._index_node_search(nid, nd)
             self.edges = [
                 dict(e) for e in (data.get("links") or []) if isinstance(e, dict)
             ]
-            for ed in self.edges:
-                topo_acc ^= _edge_topo_hash(ed["source"], ed["target"], ed["relation"])
-            self._topo_acc = topo_acc
-            self._last_topo_hash = f"{topo_acc:032x}"
+            self._topo_acc_value = 0
+            self._topo_acc_dirty = True
+            self._last_topo_hash = ""
             self._rebuild_adjacency()
         except Exception:
             self.nodes = {}
             self.edges = []
             self._clear_search_indexes()
-            self._topo_acc = 0
+            self._topo_acc_value = 0
+            self._topo_acc_dirty = False
             self._last_topo_hash = ""
 
     def all_symbol_names(self) -> list[str]:
@@ -2760,156 +2958,192 @@ class WorkspaceGraphBridge:
     ) -> GraphQueryPack:
         """Token-budgeted, seed-first + file-first subgraph retrieval with Reflect overlay."""
         t0 = time.perf_counter()
-        with self._lock:
-            if not self.nodes:
-                return GraphQueryPack(text="", query_ms=0.0)
+        schedule_warmup = False
+        try:
+            with self._lock:
+                if not self.nodes:
+                    return GraphQueryPack(text="", query_ms=0.0)
 
-            terms = [
-                t.lower()
-                for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
-                if t.lower() not in _RELATIONAL_INTENT_VERBS
-            ]
-            scores: dict[str, float] = {}
-            if seeds:
-                seed_ids = [s for s in seeds if s in self.nodes]
-            else:
-                self._ensure_ngram_indexes()
-                term_counts = Counter(terms)
-                meta = self._node_search_meta
-                exact_idx = self._exact_label
-                lbl_bi = self._label_bigrams
-                lbl_tri = self._label_trigrams
-                path_bi = self._path_bigrams
-                path_tri = self._path_trigrams
-                nodes_by_sf = self._nodes_by_source_file
+                terms = [
+                    t.lower()
+                    for t in re.findall(r"[A-Za-z0-9_.\-]{2,}", question or "")
+                    if t.lower() not in _RELATIONAL_INTENT_VERBS
+                ]
+                scores: dict[str, float] = {}
+                if seeds:
+                    seed_ids = [s for s in seeds if s in self.nodes]
+                else:
+                    if len(self._node_search_meta) != len(self.nodes):
+                        self._rebuild_search_indexes()
+                    term_counts = Counter(terms)
+                    meta = self._node_search_meta
+                    exact_idx = self._exact_label
+                    nodes_by_sf = self._nodes_by_source_file
 
-                for term, cnt in term_counts.items():
-                    tlen = len(term)
-                    exact_hits = exact_idx.get(term)
-                    if exact_hits:
-                        add_exact = 5.0 * cnt
-                        for nid in exact_hits:
-                            scores[nid] = scores.get(nid, 0.0) + add_exact
+                    if self._ngram_indexes_built:
+                        lbl_bi = self._label_bigrams
+                        lbl_tri = self._label_trigrams
+                        path_bi = self._path_bigrams
+                        path_tri = self._path_trigrams
 
-                    lbl_cands = self._ngram_candidates(lbl_bi, lbl_tri, term)
-                    if lbl_cands:
-                        add_lbl = 2.5 * cnt
-                        if tlen <= 3:
+                        for term, cnt in term_counts.items():
+                            tlen = len(term)
+                            exact_hits = exact_idx.get(term)
                             if exact_hits:
-                                for nid in lbl_cands:
-                                    if nid not in exact_hits:
-                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
-                            else:
-                                for nid in lbl_cands:
-                                    scores[nid] = scores.get(nid, 0.0) + add_lbl
-                        else:
-                            if exact_hits:
-                                for nid in lbl_cands:
-                                    if nid not in exact_hits and term in meta[nid][0]:
-                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
-                            else:
-                                for nid in lbl_cands:
-                                    if term in meta[nid][0]:
-                                        scores[nid] = scores.get(nid, 0.0) + add_lbl
+                                add_exact = 5.0 * cnt
+                                for nid in exact_hits:
+                                    scores[nid] = scores.get(nid, 0.0) + add_exact
 
-                    path_cands = self._ngram_candidates(path_bi, path_tri, term)
-                    if path_cands:
-                        add_path = 1.5 * cnt
-                        if tlen <= 3:
-                            for sf_low in path_cands:
-                                for nid in nodes_by_sf.get(sf_low, ()):
-                                    scores[nid] = scores.get(nid, 0.0) + add_path
-                        else:
-                            for sf_low in path_cands:
+                            lbl_cands = self._ngram_candidates(lbl_bi, lbl_tri, term)
+                            if lbl_cands:
+                                add_lbl = 2.5 * cnt
+                                if tlen <= 3:
+                                    if exact_hits:
+                                        for nid in lbl_cands:
+                                            if nid not in exact_hits:
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_lbl
+                                                )
+                                    else:
+                                        for nid in lbl_cands:
+                                            scores[nid] = scores.get(nid, 0.0) + add_lbl
+                                else:
+                                    if exact_hits:
+                                        for nid in lbl_cands:
+                                            if (
+                                                nid not in exact_hits
+                                                and term in meta[nid][0]
+                                            ):
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_lbl
+                                                )
+                                    else:
+                                        for nid in lbl_cands:
+                                            if term in meta[nid][0]:
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_lbl
+                                                )
+
+                            path_cands = self._ngram_candidates(path_bi, path_tri, term)
+                            if path_cands:
+                                add_path = 1.5 * cnt
+                                if tlen <= 3:
+                                    for sf_low in path_cands:
+                                        for nid in nodes_by_sf.get(sf_low, ()):
+                                            scores[nid] = (
+                                                scores.get(nid, 0.0) + add_path
+                                            )
+                                else:
+                                    for sf_low in path_cands:
+                                        if term in sf_low:
+                                            for nid in nodes_by_sf.get(sf_low, ()):
+                                                scores[nid] = (
+                                                    scores.get(nid, 0.0) + add_path
+                                                )
+                    else:
+                        schedule_warmup = True
+                        for term, cnt in term_counts.items():
+                            add_exact = 5.0 * cnt
+                            add_lbl = 2.5 * cnt
+                            add_path = 1.5 * cnt
+                            for lbl_low, nids in exact_idx.items():
+                                if term in lbl_low:
+                                    add = add_exact if lbl_low == term else add_lbl
+                                    for nid in nids:
+                                        scores[nid] = scores.get(nid, 0.0) + add
+                            for sf_low, nids in nodes_by_sf.items():
                                 if term in sf_low:
-                                    for nid in nodes_by_sf.get(sf_low, ()):
+                                    for nid in nids:
                                         scores[nid] = scores.get(nid, 0.0) + add_path
 
-                for nid in scores:
-                    if meta[nid][2]:
-                        scores[nid] *= 0.8
+                    for nid in scores:
+                        if meta[nid][2]:
+                            scores[nid] *= 0.8
 
-                top6 = heapq.nsmallest(
-                    6, scores.items(), key=lambda kv: (-kv[1], kv[0])
+                    top6 = heapq.nsmallest(
+                        6, scores.items(), key=lambda kv: (-kv[1], kv[0])
+                    )
+                    seed_ids = [nid for nid, _ in top6]
+
+                if not seed_ids:
+                    return GraphQueryPack(
+                        text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
+                    )
+
+                visited: dict[str, int] = {s: 0 for s in seed_ids}
+                frontier: deque[str] = deque(seed_ids)
+                while frontier:
+                    cur = frontier.popleft() if mode == "bfs" else frontier.pop()
+                    d = visited[cur]
+                    if d >= depth:
+                        continue
+                    for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(
+                        self.adj_in.get(cur) or ()
+                    ):
+                        if nxt not in visited:
+                            visited[nxt] = d + 1
+                            frontier.append(nxt)
+                        if len(visited) >= 80:
+                            break
+
+                overlay = self.reflector.build_node_overlay(
+                    known_node_ids=set(visited.keys())
                 )
-                seed_ids = [nid for nid, _ in top6]
-
-            if not seed_ids:
-                return GraphQueryPack(
-                    text="", query_ms=round((time.perf_counter() - t0) * 1000.0, 2)
+                char_budget = max(450, int(token_budget) * 3)
+                ordered = sorted(
+                    visited.keys(),
+                    key=lambda n: (
+                        visited[n],
+                        -scores.get(n, 0.0),
+                        -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))),
+                        n,
+                    ),
                 )
 
-            visited: dict[str, int] = {s: 0 for s in seed_ids}
-            frontier: deque[str] = deque(seed_ids)
-            while frontier:
-                cur = frontier.popleft() if mode == "bfs" else frontier.pop()
-                d = visited[cur]
-                if d >= depth:
-                    continue
-                for nxt, _rel in list(self.adj_out.get(cur) or ()) + list(
-                    self.adj_in.get(cur) or ()
-                ):
-                    if nxt not in visited:
-                        visited[nxt] = d + 1
-                        frontier.append(nxt)
-                    if len(visited) >= 80:
+                lines: list[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
+                used_chars = len(lines[0])
+                files_touched: set[str] = set()
+                cluster_ids: set[int] = set()
+                warnings: list[str] = []
+
+                for nid in ordered:
+                    nd = self.nodes.get(nid)
+                    if not nd:
+                        continue
+                    sf = str(nd.get("source_file") or "")
+                    if sf:
+                        files_touched.add(sf)
+                    cid = self.communities.get(nid, 0)
+                    cluster_ids.add(cid)
+                    entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
+                    out_rels = [
+                        f"->{self.nodes[v].get('label')}({r})"
+                        for v, r in self.adj_out.get(nid, ())[:3]
+                        if v in self.nodes
+                    ]
+                    if out_rels:
+                        entry += " | " + ", ".join(out_rels)
+                    notes = overlay.get(nid)
+                    if notes:
+                        entry += " | NOTES: " + " ; ".join(notes)
+                        warnings.extend(notes)
+
+                    if used_chars + len(entry) + 1 > char_budget:
                         break
+                    lines.append(entry)
+                    used_chars += len(entry) + 1
 
-            overlay = self.reflector.build_node_overlay(
-                known_node_ids=set(visited.keys())
-            )
-            char_budget = max(450, int(token_budget) * 3)
-            ordered = sorted(
-                visited.keys(),
-                key=lambda n: (
-                    visited[n],
-                    -scores.get(n, 0.0),
-                    -(len(self.adj_in.get(n, ())) + len(self.adj_out.get(n, ()))),
-                    n,
-                ),
-            )
-
-            lines: list[str] = ["[WORKSPACE STRUCTURAL GRAPH]"]
-            used_chars = len(lines[0])
-            files_touched: set[str] = set()
-            cluster_ids: set[int] = set()
-            warnings: list[str] = []
-
-            for nid in ordered:
-                nd = self.nodes.get(nid)
-                if not nd:
-                    continue
-                sf = str(nd.get("source_file") or "")
-                if sf:
-                    files_touched.add(sf)
-                cid = self.communities.get(nid, 0)
-                cluster_ids.add(cid)
-                entry = f"- NODE `{nd.get('label')}` ({nd.get('kind')}, c={cid}) @ {sf}:{nd.get('line', 1)}"
-                out_rels = [
-                    f"->{self.nodes[v].get('label')}({r})"
-                    for v, r in self.adj_out.get(nid, ())[:3]
-                    if v in self.nodes
-                ]
-                if out_rels:
-                    entry += " | " + ", ".join(out_rels)
-                notes = overlay.get(nid)
-                if notes:
-                    entry += " | NOTES: " + " ; ".join(notes)
-                    warnings.extend(notes)
-
-                if used_chars + len(entry) + 1 > char_budget:
-                    break
-                lines.append(entry)
-                used_chars += len(entry) + 1
-
-            return GraphQueryPack(
-                text="\n".join(lines),
-                seed_node_ids=seed_ids,
-                cluster_ids=sorted(cluster_ids),
-                files_touched=sorted(files_touched),
-                overlay_warnings=list(dict.fromkeys(warnings))[:6],
-                query_ms=round((time.perf_counter() - t0) * 1000.0, 2),
-            )
+                return GraphQueryPack(
+                    text="\n".join(lines),
+                    seed_node_ids=seed_ids,
+                    cluster_ids=sorted(cluster_ids),
+                    files_touched=sorted(files_touched),
+                    overlay_warnings=list(dict.fromkeys(warnings))[:6],
+                    query_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                )
+        finally:
+            if schedule_warmup:
+                self._schedule_ngram_warmup()
 
     def architecture_overview(self, token_budget: int = 1200) -> str:
         """Compact workspace map (god nodes + bridges + cycles) for PM/Architect sprint start."""

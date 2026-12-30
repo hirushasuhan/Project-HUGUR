@@ -446,7 +446,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             )
             return 1
         try:
-            from pai_core_bridge import clear_shadow_log
+            if __package__:
+                from .pai_core_bridge import clear_shadow_log
+            else:
+                from pai_core_bridge import clear_shadow_log  # type: ignore[no-redef]
 
             archived = clear_shadow_log()
             if archived:
@@ -465,15 +468,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     bin_path = None
     bin_sha = None
     try:
-        from pai_core_bridge import (
-            CoreBridgeUnavailableError,
-            find_core_binary,
-            get_bridge_mode,
-            get_core_binary_hash,
-            get_ingest_limits,
-            is_python_fallback_forced,
-            is_rust_core_enabled,
-        )
+        if __package__:
+            from .pai_core_bridge import (
+                CoreBridgeUnavailableError,
+                find_core_binary,
+                get_bridge_mode,
+                get_core_binary_hash,
+                get_ingest_limits,
+                is_python_fallback_forced,
+                is_rust_core_enabled,
+            )
+        else:
+            from pai_core_bridge import (  # type: ignore[no-redef]
+                CoreBridgeUnavailableError,
+                find_core_binary,
+                get_bridge_mode,
+                get_core_binary_hash,
+                get_ingest_limits,
+                is_python_fallback_forced,
+                is_rust_core_enabled,
+            )
 
         try:
             bin_path = find_core_binary()
@@ -490,7 +504,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             f"pai-core bridge unavailable ({e}). Build with 'cargo build --release' in core/ "
             "or set PAI_RUST_FALLBACK_PYTHON=1 to select the Python reference path."
         )
-        from pai_core_bridge import py_get_ingest_limits
+        if __package__:
+            from .pai_core_bridge import py_get_ingest_limits
+        else:
+            from pai_core_bridge import py_get_ingest_limits  # type: ignore[no-redef]
 
         ingest_limits = py_get_ingest_limits()
 
@@ -562,7 +579,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     # Sandbox Execution Boundary Probe (ADR-011 / M2a)
     try:
-        from sandbox import is_sandbox_supported, probe_system_boundary
+        if __package__:
+            from .sandbox import is_sandbox_supported, probe_system_boundary
+        else:
+            from sandbox import is_sandbox_supported, probe_system_boundary  # type: ignore[no-redef]
 
         if is_sandbox_supported():
             s_ok, s_msg = probe_system_boundary()
@@ -589,7 +609,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         smoke_results = []
     else:
         try:
-            from pai_core_bridge import set_telemetry_source
+            if __package__:
+                from .pai_core_bridge import set_telemetry_source
+            else:
+                from pai_core_bridge import set_telemetry_source  # type: ignore[no-redef]
 
             set_telemetry_source("doctor")
         except ImportError:
@@ -598,7 +621,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             smoke_results = _run_doctor_smoke_tests()
         finally:
             try:
-                from pai_core_bridge import set_telemetry_source
+                if __package__:
+                    from .pai_core_bridge import set_telemetry_source
+                else:
+                    from pai_core_bridge import set_telemetry_source  # type: ignore[no-redef]
 
                 set_telemetry_source("unknown")
             except ImportError:
@@ -644,15 +670,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     # Core bridge shadow discrepancy diagnostic
     bridge_mode = "unknown"
     try:
-        from pai_core_bridge import (
-            get_bridge_mode,
-            get_shadow_discrepancies,
-            get_shadow_stats,
-            get_shadow_telemetry_summary,
-            is_python_fallback_forced,
-            is_rust_core_enabled,
-            is_shadow_compare_enabled,
-        )
+        if __package__:
+            from .pai_core_bridge import (
+                get_bridge_mode,
+                get_shadow_discrepancies,
+                get_shadow_stats,
+                get_shadow_telemetry_summary,
+                is_python_fallback_forced,
+                is_rust_core_enabled,
+                is_shadow_compare_enabled,
+            )
+        else:
+            from pai_core_bridge import (  # type: ignore[no-redef]
+                get_bridge_mode,
+                get_shadow_discrepancies,
+                get_shadow_stats,
+                get_shadow_telemetry_summary,
+                is_python_fallback_forced,
+                is_rust_core_enabled,
+                is_shadow_compare_enabled,
+            )
 
         bridge_mode = get_bridge_mode()
         if not core_bridge_ok:
@@ -758,10 +795,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     all_passed = all(ch["passed"] for ch in checks_table)
 
     try:
-        from pai_core_bridge import (
-            get_shadow_discrepancies,
-            get_shadow_telemetry_summary,
-        )
+        if __package__:
+            from .pai_core_bridge import (
+                get_shadow_discrepancies,
+                get_shadow_telemetry_summary,
+            )
+        else:
+            from pai_core_bridge import (  # type: ignore[no-redef]
+                get_shadow_discrepancies,
+                get_shadow_telemetry_summary,
+            )
 
         shadow_summary = get_shadow_telemetry_summary()
         shadow_discrepancies_list = get_shadow_discrepancies()
@@ -775,7 +818,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         }
         shadow_discrepancies_list = []
 
-    doc_data = {
+    doc_data: dict[str, Any] = {
         "all_passed": all_passed,
         "os": {
             "platform": sys.platform,
@@ -1064,7 +1107,10 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         try:
             from research.service_manager import evict_ollama_model, fetch_ollama_ps
         except ImportError:
-            from service_manager import evict_ollama_model, fetch_ollama_ps
+            from service_manager import (  # type: ignore[no-redef]
+                evict_ollama_model,
+                fetch_ollama_ps,
+            )
 
         try:
             evict_ollama_model(m_name, endpoint=base_url, timeout=5.0)
@@ -1380,7 +1426,7 @@ def call_model_generate(
                 query_cloud_ai,
             )
         except ModuleNotFoundError:
-            from cloud_ai import (
+            from cloud_ai import (  # type: ignore[no-redef]
                 get_active_cloud_provider,
                 is_cloud_model,
                 query_cloud_ai,
@@ -1457,7 +1503,10 @@ def call_model_generate(
         )
         if is_conn_refused and hostname in ("127.0.0.1", "localhost", "::1", "[::1]"):
             try:
-                from service_manager import OllamaServiceManager
+                if __package__:
+                    from .service_manager import OllamaServiceManager
+                else:
+                    from service_manager import OllamaServiceManager  # type: ignore[no-redef]
 
                 sm = OllamaServiceManager.get_instance()
                 ok, msg = sm.ensure_service_running()
@@ -1474,7 +1523,10 @@ def call_model_generate(
                         query_cloud_ai,
                     )
                 except ModuleNotFoundError:
-                    from cloud_ai import get_active_cloud_provider, query_cloud_ai
+                    from cloud_ai import (  # type: ignore[no-redef]
+                        get_active_cloud_provider,
+                        query_cloud_ai,
+                    )
                 cloud_prov = get_active_cloud_provider()
                 if cloud_prov:
                     ok_c, res_c = query_cloud_ai(prompt, timeout=timeout)
@@ -1483,7 +1535,10 @@ def call_model_generate(
             except Exception:
                 pass
 
-            from service_manager import SERVICE_OFFLINE_GUIDANCE
+            if __package__:
+                from .service_manager import SERVICE_OFFLINE_GUIDANCE
+            else:
+                from service_manager import SERVICE_OFFLINE_GUIDANCE  # type: ignore[no-redef]
 
             raise RuntimeError(SERVICE_OFFLINE_GUIDANCE) from e
         raise RuntimeError(
@@ -1632,7 +1687,10 @@ def enforce_sandbox_boundary(json_mode: bool = False) -> None:
     In text mode, writes the FATAL message to sys.stderr.
     In JSON mode, writes a single structured error object to sys.stdout.
     """
-    from sandbox import is_sandbox_supported, probe_system_boundary
+    if __package__:
+        from .sandbox import is_sandbox_supported, probe_system_boundary
+    else:
+        from sandbox import is_sandbox_supported, probe_system_boundary  # type: ignore[no-redef]
 
     if not is_sandbox_supported():
         detail = f"Sandbox boundary is not supported on {sys.platform}."
@@ -2250,17 +2308,30 @@ def cmd_code(args) -> int:
     if not getattr(args, "json", False) and os.environ.get("PAI_SHELL_ACTIVE") != "1":
         print("Sandbox execution boundary probe passed fail-closed.")
 
-    from ast_guard import check_source
-    from verify_loop import (
-        FrozenTestSuite,
-        TestExecutionResult,
-        TestSyntaxError,
-        VacuousTestError,
-        VerifyLoop,
-        sanitize_untrusted_diagnostics,
-        stage_artifacts,
-        stage_unverified_artifact,
-    )
+    if __package__:
+        from .ast_guard import check_source
+        from .verify_loop import (
+            FrozenTestSuite,
+            TestExecutionResult,
+            TestSyntaxError,
+            VacuousTestError,
+            VerifyLoop,
+            sanitize_untrusted_diagnostics,
+            stage_artifacts,
+            stage_unverified_artifact,
+        )
+    else:
+        from ast_guard import check_source  # type: ignore[no-redef]
+        from verify_loop import (  # type: ignore[no-redef]
+            FrozenTestSuite,
+            TestExecutionResult,
+            TestSyntaxError,
+            VacuousTestError,
+            VerifyLoop,
+            sanitize_untrusted_diagnostics,
+            stage_artifacts,
+            stage_unverified_artifact,
+        )
 
     allow_unverified = bool(getattr(args, "allow_unverified", False))
 
@@ -2820,12 +2891,20 @@ def cmd_code(args) -> int:
 
 
 def cmd_analyze(args) -> int:
-    from pai_core_bridge import (
-        assemble_untrusted_context,
-        generate_envelope_nonce,
-        ingest_folder,
-        sanitize_terminal_output,
-    )
+    if __package__:
+        from .pai_core_bridge import (
+            assemble_untrusted_context,
+            generate_envelope_nonce,
+            ingest_folder,
+            sanitize_terminal_output,
+        )
+    else:
+        from pai_core_bridge import (  # type: ignore[no-redef]
+            assemble_untrusted_context,
+            generate_envelope_nonce,
+            ingest_folder,
+            sanitize_terminal_output,
+        )
 
     target_folder = getattr(args, "folder", None)
     if not target_folder:
@@ -3288,14 +3367,24 @@ def cmd_docs(args) -> int:
     import io
     import random
 
-    from pai_core_bridge import (
-        generate_envelope_nonce,
-        ingest_file,
-        is_secret_file,
-        sanitize_header,
-        sanitize_terminal_output,
-        wrap_untrusted_envelope,
-    )
+    if __package__:
+        from .pai_core_bridge import (
+            generate_envelope_nonce,
+            ingest_file,
+            is_secret_file,
+            sanitize_header,
+            sanitize_terminal_output,
+            wrap_untrusted_envelope,
+        )
+    else:
+        from pai_core_bridge import (  # type: ignore[no-redef]
+            generate_envelope_nonce,
+            ingest_file,
+            is_secret_file,
+            sanitize_header,
+            sanitize_terminal_output,
+            wrap_untrusted_envelope,
+        )
 
     target_file = getattr(args, "file", None)
     if not target_file:
@@ -3832,16 +3921,28 @@ def verify_forecast_explanation_numbers(
 
 
 def cmd_forecast(args) -> int:
-    from forecast_engine import (
-        InsufficientDataError,
-        MalformedDataError,
-        run_forecast_pipeline,
-    )
-    from ingest import (
-        generate_envelope_nonce,
-        sanitize_terminal_output,
-        wrap_untrusted_envelope,
-    )
+    if __package__:
+        from .forecast_engine import (
+            InsufficientDataError,
+            MalformedDataError,
+            run_forecast_pipeline,
+        )
+        from .ingest import (
+            generate_envelope_nonce,
+            sanitize_terminal_output,
+            wrap_untrusted_envelope,
+        )
+    else:
+        from forecast_engine import (  # type: ignore[no-redef]
+            InsufficientDataError,
+            MalformedDataError,
+            run_forecast_pipeline,
+        )
+        from ingest import (  # type: ignore[no-redef]
+            generate_envelope_nonce,
+            sanitize_terminal_output,
+            wrap_untrusted_envelope,
+        )
 
     csv_path = args.file
     raw_horizon = getattr(args, "horizon", None)
@@ -4221,8 +4322,12 @@ def is_plain_wifi_query(prompt: str) -> bool:
 
 def cmd_chat(args) -> int:
     """Executes general and bilingual (Singlish/Sinhala/English) assistant chat (M7)."""
-    from ingest import sanitize_terminal_output
-    from router import ModelRouter, detect_singlish_or_sinhala
+    if __package__:
+        from .ingest import sanitize_terminal_output
+        from .router import ModelRouter, detect_singlish_or_sinhala
+    else:
+        from ingest import sanitize_terminal_output  # type: ignore[no-redef]
+        from router import ModelRouter, detect_singlish_or_sinhala  # type: ignore[no-redef]
 
     user_prompt = getattr(args, "prompt", "")
     if not user_prompt or not str(user_prompt).strip():
@@ -4231,7 +4336,10 @@ def cmd_chat(args) -> int:
 
     # Finding ES (Layer 0): Plain date/time questions answered directly from clock without model invocation
     if is_plain_datetime_query(user_prompt):
-        from shell import get_current_system_clock_context
+        if __package__:
+            from .shell import get_current_system_clock_context
+        else:
+            from shell import get_current_system_clock_context  # type: ignore[no-redef]
 
         d, t, tz = get_current_system_clock_context()
         clock_response = f"Current local time: {d} {t} {tz}"
@@ -4338,17 +4446,30 @@ def cmd_chat(args) -> int:
             pass
 
     try:
-        from auto_memory import AutoMemoryManager, detect_memory_intent
-        from stylometry import StylometryAnalyzer
-        from thinking_engine import (
-            assess_temporal_stability,
-            detect_puzzle_or_constraints,
-            enforce_commonmark_compliance,
-            evaluate_clarification_vs_assumption,
-            format_cognitive_system_prompt,
-            parse_thinking_response,
-            quarantine_untrusted_input,  # noqa: F401
-        )
+        if __package__:
+            from .auto_memory import AutoMemoryManager, detect_memory_intent
+            from .stylometry import StylometryAnalyzer
+            from .thinking_engine import (
+                assess_temporal_stability,
+                detect_puzzle_or_constraints,
+                enforce_commonmark_compliance,
+                evaluate_clarification_vs_assumption,
+                format_cognitive_system_prompt,
+                parse_thinking_response,
+                quarantine_untrusted_input,  # noqa: F401
+            )
+        else:
+            from auto_memory import AutoMemoryManager, detect_memory_intent  # type: ignore[no-redef]
+            from stylometry import StylometryAnalyzer  # type: ignore[no-redef]
+            from thinking_engine import (  # type: ignore[no-redef]
+                assess_temporal_stability,
+                detect_puzzle_or_constraints,
+                enforce_commonmark_compliance,
+                evaluate_clarification_vs_assumption,
+                format_cognitive_system_prompt,
+                parse_thinking_response,
+                quarantine_untrusted_input,  # noqa: F401
+            )
     except ImportError:
         from research.auto_memory import AutoMemoryManager, detect_memory_intent
         from research.stylometry import StylometryAnalyzer
@@ -4431,7 +4552,10 @@ def cmd_chat(args) -> int:
 
     # Check if target model is a cloud model or virtual model (e.g. auto, fusion)
     try:
-        from cloud_ai import is_cloud_model, query_cloud_ai
+        if __package__:
+            from .cloud_ai import is_cloud_model, query_cloud_ai
+        else:
+            from cloud_ai import is_cloud_model, query_cloud_ai  # type: ignore[no-redef]
     except ImportError:
         from research.cloud_ai import is_cloud_model, query_cloud_ai
 
@@ -4454,11 +4578,17 @@ def cmd_chat(args) -> int:
         target_local_model = model_name
         if is_cloud_model(model_name):
             try:
-                from cloud_ai import resolve_local_virtual_model
+                if __package__:
+                    from .cloud_ai import resolve_local_virtual_model
+                else:
+                    from cloud_ai import resolve_local_virtual_model  # type: ignore[no-redef]
             except ImportError:
                 from research.cloud_ai import resolve_local_virtual_model
             try:
-                from router import ModelRouter
+                if __package__:
+                    from .router import ModelRouter
+                else:
+                    from router import ModelRouter  # type: ignore[no-redef]
 
                 r = ModelRouter()
                 inst_m = list(r.candidates.keys())
@@ -4566,7 +4696,10 @@ def cmd_chat(args) -> int:
         print(json.dumps(payload, indent=2))
     else:
         if think_trace and os.environ.get("PAI_SHOW_THINKING") == "1":
-            from shell import CYAN, colorize, should_enable_color
+            if __package__:
+                from .shell import CYAN, colorize, should_enable_color
+            else:
+                from shell import CYAN, colorize, should_enable_color  # type: ignore[no-redef]
 
             print(
                 colorize(
@@ -4577,7 +4710,10 @@ def cmd_chat(args) -> int:
             )
         print(sanitize_terminal_output(formatted_reply.strip()))
         if time_sensitive:
-            from shell import YELLOW, colorize, should_enable_color
+            if __package__:
+                from .shell import YELLOW, colorize, should_enable_color
+            else:
+                from shell import YELLOW, colorize, should_enable_color  # type: ignore[no-redef]
 
             colored_notice = colorize(
                 f"\nNotice: {TIME_SENSITIVE_NOTICE}", YELLOW, should_enable_color()
@@ -4589,7 +4725,10 @@ def cmd_chat(args) -> int:
 def cmd_memory(args: argparse.Namespace) -> int:
     """Manages persistent categorized auto-memory (user, feedback, project, reference)."""
     try:
-        from auto_memory import AutoMemoryManager
+        if __package__:
+            from .auto_memory import AutoMemoryManager
+        else:
+            from auto_memory import AutoMemoryManager  # type: ignore[no-redef]
     except ImportError:
         from research.auto_memory import AutoMemoryManager
     from dataclasses import asdict
@@ -4657,7 +4796,10 @@ def cmd_memory(args: argparse.Namespace) -> int:
 def cmd_voice(args: argparse.Namespace) -> int:
     """Manages user writing voice profile and stylometry."""
     try:
-        from stylometry import StylometryAnalyzer
+        if __package__:
+            from .stylometry import StylometryAnalyzer
+        else:
+            from stylometry import StylometryAnalyzer  # type: ignore[no-redef]
     except ImportError:
         from research.stylometry import StylometryAnalyzer
     from dataclasses import asdict
@@ -4732,7 +4874,10 @@ def cmd_voice(args: argparse.Namespace) -> int:
 def cmd_cowork(args: argparse.Namespace) -> int:
     """Coordinates PAI Cowork tasks and connected folders."""
     try:
-        from cowork import ConnectedFoldersManager, CoworkOrchestrator
+        if __package__:
+            from .cowork import ConnectedFoldersManager, CoworkOrchestrator
+        else:
+            from cowork import ConnectedFoldersManager, CoworkOrchestrator  # type: ignore[no-redef]
     except ImportError:
         from research.cowork import ConnectedFoldersManager, CoworkOrchestrator
     from dataclasses import asdict
@@ -4808,7 +4953,10 @@ def cmd_cowork(args: argparse.Namespace) -> int:
 def cmd_council(args: argparse.Namespace) -> int:
     """Executes Perplexity-style multi-model deliberation and consensus synthesis."""
     try:
-        from council import ModelCouncilRunner
+        if __package__:
+            from .council import ModelCouncilRunner
+        else:
+            from council import ModelCouncilRunner  # type: ignore[no-redef]
     except ImportError:
         from research.council import ModelCouncilRunner
 
@@ -4839,7 +4987,10 @@ def cmd_council(args: argparse.Namespace) -> int:
 
 def cmd_setup(args: argparse.Namespace) -> int:
     """Hardware survey, model fit analysis, and setup engine (Milestone P6)."""
-    import pai_setup
+    if __package__:
+        from . import pai_setup
+    else:
+        import pai_setup  # type: ignore[no-redef]
 
     return pai_setup.run_setup(args)
 
@@ -4847,16 +4998,28 @@ def cmd_setup(args: argparse.Namespace) -> int:
 def cmd_cloud(args) -> int:
     """Manages 3rd-party Cloud AI providers, keys, and quota status."""
     try:
-        from cloud_ai import (
-            add_provider_key,
-            format_cloud_status,
-            list_available_cloud_models,
-            load_cloud_config,
-            mask_cloud_config,
-            remove_provider_key,
-            set_active_cloud_model,
-            test_provider_connection,
-        )
+        if __package__:
+            from .cloud_ai import (
+                add_provider_key,
+                format_cloud_status,
+                list_available_cloud_models,
+                load_cloud_config,
+                mask_cloud_config,
+                remove_provider_key,
+                set_active_cloud_model,
+                test_provider_connection,
+            )
+        else:
+            from cloud_ai import (  # type: ignore[no-redef]
+                add_provider_key,
+                format_cloud_status,
+                list_available_cloud_models,
+                load_cloud_config,
+                mask_cloud_config,
+                remove_provider_key,
+                set_active_cloud_model,
+                test_provider_connection,
+            )
     except ImportError:
         from research.cloud_ai import (
             add_provider_key,
@@ -4980,7 +5143,10 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
 
     if not args.subcommand:
         # ADR-014: Interactive shell REPL when connected to terminal
-        from shell import is_interactive_terminal, run_interactive_shell
+        if __package__:
+            from .shell import is_interactive_terminal, run_interactive_shell
+        else:
+            from shell import is_interactive_terminal, run_interactive_shell  # type: ignore[no-redef]
 
         if is_interactive_terminal():
             return run_interactive_shell()
@@ -4989,7 +5155,10 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
 
     orig_source = "unknown"
     try:
-        from pai_core_bridge import get_telemetry_source, set_telemetry_source
+        if __package__:
+            from .pai_core_bridge import get_telemetry_source, set_telemetry_source
+        else:
+            from pai_core_bridge import get_telemetry_source, set_telemetry_source  # type: ignore[no-redef]
 
         orig_source = get_telemetry_source()
     except ImportError:
@@ -5008,14 +5177,20 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     should_tag_cli = is_cli_cmd and orig_source == "unknown"
     if should_tag_cli:
         try:
-            from pai_core_bridge import set_telemetry_source
+            if __package__:
+                from .pai_core_bridge import set_telemetry_source
+            else:
+                from pai_core_bridge import set_telemetry_source  # type: ignore[no-redef]
 
             set_telemetry_source("cli")
         except ImportError:
             pass
 
     try:
-        from pai_core_bridge import BridgeProtocolError, CoreBridgeUnavailableError
+        if __package__:
+            from .pai_core_bridge import BridgeProtocolError, CoreBridgeUnavailableError
+        else:
+            from pai_core_bridge import BridgeProtocolError, CoreBridgeUnavailableError  # type: ignore[no-redef]
     except ImportError:
 
         class CoreBridgeUnavailableError(Exception):
@@ -5056,7 +5231,10 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
                     file=sys.stderr,
                 )
                 return 1
-            from pai_core_bridge import clear_shadow_log
+            if __package__:
+                from .pai_core_bridge import clear_shadow_log
+            else:
+                from pai_core_bridge import clear_shadow_log  # type: ignore[no-redef]
 
             archived = clear_shadow_log()
             if archived:
@@ -5106,7 +5284,10 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     finally:
         if should_tag_cli:
             try:
-                from pai_core_bridge import set_telemetry_source
+                if __package__:
+                    from .pai_core_bridge import set_telemetry_source
+                else:
+                    from pai_core_bridge import set_telemetry_source  # type: ignore[no-redef]
 
                 set_telemetry_source(orig_source)
             except ImportError:

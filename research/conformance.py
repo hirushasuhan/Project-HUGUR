@@ -23,36 +23,68 @@ import subprocess
 import sys
 from typing import Any
 
-import ed25519_ref
-from hardware_telemetry import HardwareTelemetry
-from ingest import (
-    defang_envelope_markers,
-    get_ingest_limits,
-    is_junk_dir,
-    is_secret_file,
-    sanitize_header,
-    sanitize_terminal_output,
-    sanitize_text_content,
-    scan_secret_content,
-    wrap_untrusted_envelope,
-)
-from net_guard import UrlRejected, validate_url
-from value_codec import (
-    MAX_COLLECTION_LENGTH,
-    MAX_INT64,
-    MAX_RECURSION_DEPTH,
-    MIN_INT64,
-    CodecError,
-    decode_envelope_json,
-    decode_value,
-    encode_value,
-    get_codec_policy,
-)
-from verify_loop import (
-    extract_example_assertions,
-    format_authenticated_verdict_frame,
-    verify_verdict_frame,
-)
+if __package__:
+    from . import ed25519_ref
+    from .hardware_telemetry import HardwareTelemetry
+    from .ingest import (
+        defang_envelope_markers,
+        get_ingest_limits,
+        is_junk_dir,
+        is_secret_file,
+        sanitize_header,
+        sanitize_terminal_output,
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
+    from .net_guard import UrlRejected, validate_url
+    from .value_codec import (
+        MAX_COLLECTION_LENGTH,
+        MAX_INT64,
+        MAX_RECURSION_DEPTH,
+        MIN_INT64,
+        CodecError,
+        decode_envelope_json,
+        decode_value,
+        encode_value,
+        get_codec_policy,
+    )
+    from .verify_loop import (
+        extract_example_assertions,
+        format_authenticated_verdict_frame,
+        verify_verdict_frame,
+    )
+else:
+    import ed25519_ref  # type: ignore[no-redef]
+    from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
+    from ingest import (  # type: ignore[no-redef]
+        defang_envelope_markers,
+        get_ingest_limits,
+        is_junk_dir,
+        is_secret_file,
+        sanitize_header,
+        sanitize_terminal_output,
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
+    from net_guard import UrlRejected, validate_url  # type: ignore[no-redef]
+    from value_codec import (  # type: ignore[no-redef]
+        MAX_COLLECTION_LENGTH,
+        MAX_INT64,
+        MAX_RECURSION_DEPTH,
+        MIN_INT64,
+        CodecError,
+        decode_envelope_json,
+        decode_value,
+        encode_value,
+        get_codec_policy,
+    )
+    from verify_loop import (  # type: ignore[no-redef]
+        extract_example_assertions,
+        format_authenticated_verdict_frame,
+        verify_verdict_frame,
+    )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(HERE, "conformance")

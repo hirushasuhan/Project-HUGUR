@@ -598,6 +598,25 @@ def ensure_sandbox_runtime() -> str:
     return target_exe
 
 
+def _is_path_within_dir(path: str, base_dir: str) -> bool:
+    """Return True iff canonicalized path resolves strictly inside base_dir."""
+    norm_base = os.path.normcase(os.path.realpath(base_dir))
+    norm_target = os.path.normcase(os.path.realpath(path))
+    try:
+        common = os.path.commonpath([norm_base, norm_target])
+    except ValueError:
+        return False
+    return common == norm_base and norm_target != norm_base
+
+
+def _build_win32_cmdline(argv: list[str]) -> str:
+    """Build a Windows CreateProcessW command line using CommandLineToArgvW escaping."""
+    for arg in argv:
+        if "\x00" in arg:
+            raise ValueError("Win32 command-line argument must not contain NUL bytes")
+    return subprocess.list2cmdline(argv)
+
+
 class Win32Sandbox:
     """
     Windows AppContainer + Job Object Restricted Execution Sandbox.
@@ -755,19 +774,24 @@ class Win32Sandbox:
         if not self._is_setup:
             self.setup()
         scratch_dir = self.scratch_dir
-        if scratch_dir is None:
+        if not scratch_dir:
             raise RuntimeError("Win32Sandbox scratch_dir is not initialized")
 
         runtime_py = ensure_sandbox_runtime()
         out_file = os.path.join(scratch_dir, "std_output.txt")
         err_file = os.path.join(scratch_dir, "std_error.txt")
 
-        # Copy the target script into scratch if it is outside
-        if not script_path.startswith(scratch_dir):
+        # Copy the target script into scratch if it is outside the canonical scratch_dir
+        if not _is_path_within_dir(script_path, scratch_dir):
             target_script = os.path.join(scratch_dir, "run_target.py")
             shutil.copy2(script_path, target_script)
         else:
             target_script = script_path
+
+        # Build Windows-escaped CreateProcessW command line up front (rejecting NUL bytes)
+        cmd = _build_win32_cmdline(
+            [runtime_py, "-I", "-B", "-s", "-S", target_script, *(args or [])]
+        )
 
         # Build per-call scrubbed UTF-16LE environment block up front (never mutating
         # os.environ and never inheriting arbitrary host variables into AppContainer)
@@ -899,9 +923,6 @@ class Win32Sandbox:
             si.StartupInfo.hStdOutput = hWriteOut
             si.StartupInfo.hStdError = hWriteOut
 
-            cmd = f'"{runtime_py}" -I -B -s -S "{target_script}"'
-            if args:
-                cmd += " " + " ".join(f'"{a}"' for a in args)
             flags = (
                 EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_SUSPENDED

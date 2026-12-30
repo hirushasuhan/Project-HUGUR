@@ -7,13 +7,16 @@ or Chrome App Mode, falling back seamlessly to default browser.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
+from collections.abc import Callable
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -858,18 +861,65 @@ def _close_bridge_server(server_instance: ThreadingHTTPServer | None) -> None:
         pass
 
 
-def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
-    """Launch HUGUR Studio exclusively in native desktop application mode."""
-    flags = 0
+def _build_child_popen_kwargs(detach: bool) -> dict[str, Any]:
+    """Return Popen kwargs with detached stdio and optional process-group detachment."""
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
     if sys.platform == "win32":
-        flags = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+        kwargs["creationflags"] = getattr(
+            subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+        )
+    elif detach:
+        kwargs["start_new_session"] = True
+    return kwargs
+
+
+def _write_startup_status(status_file: Path, ok: bool, msg: str) -> None:
+    """Atomically write the one-shot JSON startup status payload for the boundary caller."""
+    payload = json.dumps({"ok": bool(ok), "msg": str(msg)})
+    tmp_path = status_file.with_name(f"{status_file.name}.tmp.{os.getpid()}")
+    try:
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, status_file)
+    except OSError:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _redact_bridge_token(text: str, token: str) -> str:
+    """Ensure the ephemeral bridge auth token never leaks into status messages."""
+    if token and token in text:
+        return text.replace(token, "[REDACTED]")
+    return text
+
+
+def launch_desktop_app(
+    wait_for_exit: bool = False,
+    *,
+    on_launch_result: Callable[[bool, str], None] | None = None,
+    supervise_bridge: bool = False,
+    detach_children: bool | None = None,
+) -> tuple[bool, str]:
+    """Launch HUGUR Studio exclusively in native desktop application mode."""
+    should_detach = (not wait_for_exit) if detach_children is None else detach_children
+    popen_kwargs = _build_child_popen_kwargs(detach=should_detach)
+
+    def _notify(ok: bool, msg: str) -> None:
+        if on_launch_result is not None:
+            on_launch_result(ok, msg)
 
     # 1. Prefer True Native Tauri Desktop Executable (spawns its own bridge server)
     native_exe = find_native_desktop_executable()
     if native_exe:
         try:
-            proc = subprocess.Popen([native_exe], creationflags=flags)
+            proc = subprocess.Popen([native_exe], **popen_kwargs)
             msg = f"HUGUR Studio Desktop opened in native application mode ({os.path.basename(native_exe)})."
+            _notify(True, msg)
             if wait_for_exit and proc is not None and proc.poll() is None:
                 try:
                     proc.wait()
@@ -882,10 +932,9 @@ def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
     # 2. Fallback to Browser App Mode (Edge or Chrome)
     browser_exe = find_browser_app_executable()
     if not browser_exe:
-        return (
-            False,
-            "Neither Google Chrome nor Microsoft Edge was found to launch HUGUR Studio in App Mode.",
-        )
+        msg = "Neither Google Chrome nor Microsoft Edge was found to launch HUGUR Studio in App Mode."
+        _notify(False, msg)
+        return False, msg
 
     bname = os.path.basename(browser_exe).lower()
     profile_name = "chrome_app_profile" if "chrome" in bname else "edge_app_profile"
@@ -897,7 +946,9 @@ def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
     ok_server, server_instance, actual_port, token = start_bridge_server()
     if not ok_server:
         _close_bridge_server(server_instance)
-        return False, "Could not start local desktop bridge server."
+        msg = "Could not start local desktop bridge server."
+        _notify(False, msg)
+        return False, msg
 
     bridge_url = f"http://127.0.0.1:{actual_port}"
     app_url = f"{bridge_url}/#token={token}" if token else bridge_url
@@ -923,17 +974,21 @@ def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
     ]
 
     try:
-        proc = subprocess.Popen(app_args, creationflags=flags)
+        proc = subprocess.Popen(app_args, **popen_kwargs)
         msg = f"HUGUR Studio Desktop opened in native standalone app mode ({os.path.basename(browser_exe)})."
     except Exception as exc:
         _close_bridge_server(server_instance)
-        return False, f"Failed to launch standalone app: {exc}"
+        err_msg = _redact_bridge_token(f"Failed to launch standalone app: {exc}", token)
+        _notify(False, err_msg)
+        return False, err_msg
 
-    if wait_for_exit:
+    _notify(True, _redact_bridge_token(msg, token))
+
+    if wait_for_exit or supervise_bridge:
         if proc is not None and proc.poll() is None:
             try:
                 proc.wait()
-            except Exception:
+            except (Exception, KeyboardInterrupt, SystemExit):
                 pass
             finally:
                 _close_bridge_server(server_instance)
@@ -941,12 +996,58 @@ def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
             try:
                 while True:
                     time.sleep(1)
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, SystemExit):
                 pass
             finally:
                 _close_bridge_server(server_instance)
 
     return True, msg
+
+
+def run_detached_launcher_helper(
+    status_file: str,
+    wait_for_exit: bool = False,
+) -> int:
+    """Entrypoint for the detached subprocess spawned by ``research/desktop_hook.py``.
+
+    Reports one-shot startup status to ``status_file`` immediately after spawning the
+    native app or browser, exits immediately in native non-blocking mode, and keeps the
+    ephemeral bridge alive in Browser App Mode until the browser exits or a termination
+    signal arrives.
+    """
+    status_path = Path(status_file)
+    reported = False
+
+    def _report(ok: bool, msg: str) -> None:
+        nonlocal reported
+        if reported:
+            return
+        reported = True
+        _write_startup_status(status_path, ok, msg)
+
+    def _handle_sigterm(_signum: int, _frame: Any) -> None:
+        raise SystemExit(0)
+
+    if hasattr(signal, "SIGTERM"):
+        try:
+            signal.signal(signal.SIGTERM, _handle_sigterm)
+        except (OSError, ValueError):
+            pass
+
+    try:
+        ok, msg = launch_desktop_app(
+            wait_for_exit=bool(wait_for_exit),
+            on_launch_result=_report,
+            supervise_bridge=True,
+            detach_children=not bool(wait_for_exit),
+        )
+        if not reported:
+            _report(ok, msg)
+        return 0 if ok else 1
+    except Exception as exc:
+        if not reported:
+            _report(False, f"Desktop launcher failed: {exc}")
+        return 1
 
 
 if __name__ == "__main__":

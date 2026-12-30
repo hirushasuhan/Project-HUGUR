@@ -30,7 +30,7 @@ try:
         search_wikidata_entities,
     )
 except ModuleNotFoundError:
-    from internet_service import (
+    from internet_service import (  # type: ignore[no-redef]
         fetch_url_text,
         is_internet_enabled,
         search_openalex_works,

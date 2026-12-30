@@ -301,6 +301,214 @@ class TestMypyRatchetGate(unittest.TestCase):
                 1,
             )
 
+    def test_evaluate_baseline_monotonicity_unit_controls(self) -> None:
+        base = {"research/legacy_a.py": 3, "research/legacy_b.py": 1}
+
+        # Unchanged -> PASS
+        ok_same, lines_same = check_mypy_ratchet.evaluate_baseline_monotonicity(
+            base, dict(base), base_ref="origin/master"
+        )
+        self.assertTrue(ok_same, "\n".join(lines_same))
+        self.assertIn("BASELINE MONOTONICITY VERDICT: PASS", "\n".join(lines_same))
+
+        # Reduced cap + removed 0-error file -> PASS
+        ok_dec, lines_dec = check_mypy_ratchet.evaluate_baseline_monotonicity(
+            base, {"research/legacy_a.py": 2}, base_ref="origin/master"
+        )
+        self.assertTrue(ok_dec, "\n".join(lines_dec))
+        self.assertIn("promoted to strict 0-error", "\n".join(lines_dec))
+
+        # Raised per-file cap -> FAIL
+        ok_inc, lines_inc = check_mypy_ratchet.evaluate_baseline_monotonicity(
+            base,
+            {"research/legacy_a.py": 4, "research/legacy_b.py": 1},
+            base_ref="origin/master",
+        )
+        self.assertFalse(ok_inc)
+        self.assertIn("INFLATED CAPS", "\n".join(lines_inc))
+        self.assertIn("BASELINE MONOTONICITY VERDICT: FAIL", "\n".join(lines_inc))
+
+        # Newly added legacy file -> FAIL
+        ok_new, lines_new = check_mypy_ratchet.evaluate_baseline_monotonicity(
+            base,
+            {
+                "research/legacy_a.py": 3,
+                "research/legacy_b.py": 1,
+                "research/new_legacy.py": 1,
+            },
+            base_ref="origin/master",
+        )
+        self.assertFalse(ok_new)
+        self.assertIn("NEW LEGACY FILES", "\n".join(lines_new))
+
+        # Explicit toolchain upgrade override -> PASS
+        ok_auth, lines_auth = check_mypy_ratchet.evaluate_baseline_monotonicity(
+            base,
+            {
+                "research/legacy_a.py": 4,
+                "research/legacy_b.py": 1,
+                "research/new_legacy.py": 1,
+            },
+            base_ref="origin/master",
+            allow_baseline_increase=True,
+        )
+        self.assertTrue(ok_auth, "\n".join(lines_auth))
+        self.assertIn("AUTHORIZED OVERRIDE", "\n".join(lines_auth))
+
+    @unittest.skipUnless(shutil.which("mypy"), "mypy CLI not installed")
+    def test_base_ref_monotonicity_end_to_end_git_repo(self) -> None:
+        def _git(cwd: Path, *args: str) -> None:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"git {' '.join(args)} failed:\n{proc.stdout}\n{proc.stderr}",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "research").mkdir()
+            (root / "tools").mkdir()
+            (root / "pyproject.toml").write_text(
+                (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            clean_mod = root / "research" / "clean_mod.py"
+            legacy_a = root / "research" / "legacy_a.py"
+            legacy_b = root / "research" / "legacy_b.py"
+            clean_mod.write_text(
+                "def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8"
+            )
+            legacy_a.write_text("x: int = 'bad'\ny: int = 'worse'\n", encoding="utf-8")
+            legacy_b.write_text("z: int = 'bad'\n", encoding="utf-8")
+
+            baseline_path = root / "tools" / "mypy_baseline.json"
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--update-baseline",
+                    ]
+                ),
+                0,
+            )
+
+            _git(root, "init")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "config", "user.name", "Test User")
+            _git(root, "add", ".")
+            _git(root, "commit", "-m", "initial baseline")
+
+            # Positive control: unchanged baseline passes --base-ref HEAD
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                0,
+            )
+
+            # Negative control 1: raising a per-file cap fails with exit code 1
+            data = json.loads(baseline_path.read_text(encoding="utf-8"))
+            data["baseline_errors"]["research/legacy_a.py"] = 3
+            baseline_path.write_text(
+                json.dumps(data, indent=2) + "\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
+            )
+
+            # Positive control: explicit override (--allow-baseline-increase) passes
+            # (pass --allow-headroom since live legacy_a.py still has 2 errors vs raised cap 3)
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--base-ref",
+                        "HEAD",
+                        "--allow-baseline-increase",
+                        "--allow-headroom",
+                    ]
+                ),
+                0,
+            )
+
+            # Negative control 2: adding a new legacy file fails with exit code 1
+            data["baseline_errors"]["research/legacy_a.py"] = 2
+            data["baseline_errors"]["research/clean_mod.py"] = 1
+            baseline_path.write_text(
+                json.dumps(data, indent=2) + "\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
+            )
+
+            # Positive control: reducing a per-file cap & removing a 0-error file passes
+            legacy_a.write_text("x: int = 'bad'\ny: int = 2\n", encoding="utf-8")
+            legacy_b.write_text("z: int = 3\n", encoding="utf-8")
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--update-baseline",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                0,
+            )
+
+            # Negative control 3: invalid git ref fails closed with exit code 1
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "nonexistent-ref-xyz"]
+                ),
+                1,
+            )
+
+            # Negative control 4: malformed baseline JSON fails closed with exit code 1
+            baseline_path.write_text("{not valid json", encoding="utf-8")
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
+            )
+
+            # Negative control 5: negative or non-int cap fails closed with exit code 1
+            baseline_path.write_text(
+                json.dumps({"baseline_errors": {"research/legacy_a.py": -1}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
+            )
+
     @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
     def test_ruff_negative_controls_b015_b023_b033_s314(self) -> None:
         snippet = (

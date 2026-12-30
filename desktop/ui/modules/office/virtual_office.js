@@ -2603,7 +2603,7 @@ export function renderMcpVerifiedRegistry() {
           const d = await res.json();
           if (d.success) {
             showToast(`Added verified MCP server "${item.name}"! Click Connect whenever ready.`, "success");
-            loadMcpServers();
+            loadMcpServers({ reason: `${item.name} added from registry` });
           } else {
             showToast(d.error || "Failed to add MCP server", "error");
             btnAdd.disabled = false;
@@ -3159,6 +3159,7 @@ export function renderMcpJsonErrorBar(message, { showRestore = false } = {}) {
     restoreBtn.addEventListener("click", () => {
       if (!mcpJsonEditor || !_mcpLastValidJsonSnapshot) return;
       mcpJsonEditor.value = _mcpLastValidJsonSnapshot;
+      hideMcpSyncBanner();
       lintMcpJsonEditor();
       if (typeof mcpJsonEditor.focus === "function") {
         mcpJsonEditor.focus();
@@ -3213,6 +3214,27 @@ export function parseMcpEditorConfigForMerge(actionLabel = "modifying mcp.json")
   return { ok: true, doc: parsed };
 }
 
+export function isMcpEditorDirty() {
+  if (!mcpJsonEditor || !_mcpLastValidJsonSnapshot) return false;
+  return String(mcpJsonEditor.value || "") !== _mcpLastValidJsonSnapshot;
+}
+
+export function showMcpSyncBanner(reason = "") {
+  if (!mcpSyncBanner) return;
+  if (mcpSyncBannerText) {
+    const cleanReason = String(reason || "").trim();
+    mcpSyncBannerText.textContent = cleanReason
+      ? `Server config updated externally (${cleanReason}). Your unsaved mcp.json draft was preserved.`
+      : "Server config updated externally. Your unsaved mcp.json draft was preserved.";
+  }
+  mcpSyncBanner.classList.remove("hidden");
+}
+
+export function hideMcpSyncBanner() {
+  if (!mcpSyncBanner) return;
+  mcpSyncBanner.classList.add("hidden");
+}
+
 export function lintMcpJsonEditor() {
   if (!mcpJsonEditor) return { valid: false, parsed: null, secrets: [] };
   const raw = mcpJsonEditor.value || "";
@@ -3259,9 +3281,18 @@ export function lintMcpJsonEditor() {
     return { valid: false, parsed, secrets };
   }
 
+  const dirty = isMcpEditorDirty();
   if (mcpJsonStatusBadge) {
-    mcpJsonStatusBadge.textContent = "VALID";
-    mcpJsonStatusBadge.className = "mcp-status-badge valid";
+    if (dirty) {
+      mcpJsonStatusBadge.textContent = "UNSAVED DRAFT";
+      mcpJsonStatusBadge.className = "mcp-status-badge draft";
+    } else {
+      mcpJsonStatusBadge.textContent = "VALID";
+      mcpJsonStatusBadge.className = "mcp-status-badge valid";
+    }
+  }
+  if (!dirty) {
+    hideMcpSyncBanner();
   }
   if (mcpSecretWarningBanner) mcpSecretWarningBanner.classList.add("hidden");
   return { valid: true, parsed, secrets: [] };
@@ -3701,16 +3732,28 @@ export function renderMcpInspector() {
           }
           const currentlyOn = toolSwitchBtn.getAttribute("aria-checked") === "true";
           const nextState = !currentlyOn;
+          const revertSwitch = (errorMsg = "") => {
+            toolSwitchBtn.setAttribute("aria-checked", String(currentlyOn));
+            card.classList.toggle("is-disabled", !currentlyOn);
+            if (errorMsg) {
+              showToast(`Failed to update tool policy: ${errorMsg}`, "error");
+            }
+          };
           toolSwitchBtn.setAttribute("aria-disabled", "true");
           toolSwitchBtn.setAttribute("aria-busy", "true");
           toolSwitchBtn.setAttribute("aria-checked", String(nextState));
           card.classList.toggle("is-disabled", !nextState);
+          if (typeof TrustStateStore === "undefined" || typeof TrustStateStore.toggleMcpTool !== "function") {
+            revertSwitch("Trust state store is unavailable.");
+            toolSwitchBtn.removeAttribute("aria-disabled");
+            toolSwitchBtn.removeAttribute("aria-busy");
+            return;
+          }
           try {
-            let updated = false;
-            if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpTool === "function") {
-              updated = await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
-            }
-            if (updated && typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+            const updated = await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
+            if (!updated) {
+              revertSwitch();
+            } else if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
               const counterEl = typeof document !== "undefined" ? document.getElementById("mcp-inspector-tools-counter") : null;
               const counterText = counterEl && counterEl.textContent ? counterEl.textContent.trim() : "";
               const statusLabel = nextState ? "enabled" : "disabled";
@@ -3720,6 +3763,8 @@ export function renderMcpInspector() {
                 : `${toolLabel} ${statusLabel}.`;
               window.HugurA11y.announceStatus(announcement, { force: true });
             }
+          } catch (err) {
+            revertSwitch((err && err.message) || "Unexpected error.");
           } finally {
             toolSwitchBtn.removeAttribute("aria-disabled");
             toolSwitchBtn.removeAttribute("aria-busy");
@@ -3767,8 +3812,15 @@ export function renderMcpInspector() {
   }
 }
 
-export async function loadMcpServers(preserveEditorText = false) {
+export async function loadMcpServers(options = {}) {
   if (!mcpStudioSplit && !mcpJsonEditor) return;
+  const forceOverwriteEditor = Boolean(
+    options && typeof options === "object" && options.forceOverwriteEditor === true
+  );
+  const externalReason =
+    options && typeof options === "object" && typeof options.reason === "string"
+      ? options.reason
+      : "";
   const [cfgRes, toolsRes] = await Promise.all([
     fetchBridgeJson("/api/mcp/config_json"),
     fetchBridgeJson("/api/mcp/tools?limit=100&include_disabled=1"),
@@ -3793,11 +3845,32 @@ export async function loadMcpServers(preserveEditorText = false) {
         .map((r) => String(r || "").trim().toLowerCase())
         .filter(Boolean)
     );
+    const prevSnapshot = _mcpLastValidJsonSnapshot;
     const formattedCfg = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
+    const currentEditorVal = mcpJsonEditor ? String(mcpJsonEditor.value || "") : "";
+    const hasEditorText = Boolean(currentEditorVal.trim());
+    const isDirtyDraft = Boolean(
+      mcpJsonEditor &&
+      hasEditorText &&
+      (prevSnapshot ? currentEditorVal !== prevSnapshot : currentEditorVal !== formattedCfg)
+    );
+    const backendChanged = Boolean(
+      prevSnapshot &&
+      formattedCfg !== prevSnapshot &&
+      currentEditorVal !== formattedCfg
+    );
     _mcpLastValidJsonSnapshot = formattedCfg;
-    if (mcpJsonEditor && (!preserveEditorText || !mcpJsonEditor.value.trim())) {
-      mcpJsonEditor.value = formattedCfg;
-      lintMcpJsonEditor();
+    if (mcpJsonEditor) {
+      if (forceOverwriteEditor || !isDirtyDraft) {
+        mcpJsonEditor.value = formattedCfg;
+        hideMcpSyncBanner();
+        lintMcpJsonEditor();
+      } else {
+        lintMcpJsonEditor();
+        if (backendChanged) {
+          showMcpSyncBanner(externalReason);
+        }
+      }
     }
     if (toolsRes.ok && toolsRes.data && toolsRes.data.success && Array.isArray(toolsRes.data.tools)) {
       _mcpStudioLiveTools = toolsRes.data.tools;
@@ -3828,11 +3901,11 @@ export async function loadMcpServers(preserveEditorText = false) {
     }
     renderPanelErrorState(mcpInspectorToolsList, {
       message: formatPanelErrorMessage("MCP servers", cfgRes),
-      onRetry: () => loadMcpServers(preserveEditorText),
+      onRetry: () => loadMcpServers(options),
       panelKey: "mcp-servers",
     });
   } else {
-    BridgeConnectionStore.registerFailedPanel("mcp-servers", () => loadMcpServers(preserveEditorText));
+    BridgeConnectionStore.registerFailedPanel("mcp-servers", () => loadMcpServers(options));
   }
   const registryGrid = document.getElementById("mcp-verified-registry-grid");
   if (registryGrid && (registryGrid.querySelector(".loading-spinner") || registryGrid.children.length === 0 || String(registryGrid.textContent || "").includes("Loading"))) {
@@ -4225,7 +4298,7 @@ export function setupMcpForm() {
             "success",
             "Local Secret Vault"
           );
-          await loadMcpServers(false);
+          await loadMcpServers({ reason: `${item.name} added from registry` });
         } catch (err) {
           const detail = err && err.message ? err.message : "Unable to reach the local HUGUR bridge.";
           showMcpSecretError(`Bridge error: ${detail} Check that the local bridge is running and try again.`);
@@ -4522,7 +4595,7 @@ export function setupMcpForm() {
           delete _mcpStudioProbeCache[n];
         });
 
-        await loadMcpServers(false);
+        await loadMcpServers({ forceOverwriteEditor: true });
         syncDynamicMcpPromptsToSlashCommands();
 
         if (reconErr.length > 0) {
@@ -4542,6 +4615,25 @@ export function setupMcpForm() {
         btnMcpValidateApply.disabled = false;
         btnMcpValidateApply.textContent = "Validate & Apply";
       }
+    });
+  }
+
+  if (btnMcpReloadLatest) {
+    btnMcpReloadLatest.addEventListener("click", () => {
+      if (!mcpJsonEditor || !_mcpLastValidJsonSnapshot) return;
+      mcpJsonEditor.value = _mcpLastValidJsonSnapshot;
+      hideMcpSyncBanner();
+      lintMcpJsonEditor();
+      if (typeof mcpJsonEditor.focus === "function") {
+        mcpJsonEditor.focus();
+      }
+      showToast("Reloaded latest canonical mcp.json configuration.", "info", "MCP Config Reloaded");
+    });
+  }
+
+  if (btnMcpKeepDraft) {
+    btnMcpKeepDraft.addEventListener("click", () => {
+      hideMcpSyncBanner();
     });
   }
 
@@ -6175,7 +6267,7 @@ export async function loadModelStoragePath() {
 }
 
 
-registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, _syncOfficeStatusBanner, buildOfficeDeskCardHtml, renderOfficeWires, renderOfficeRoleInspector, ensureOfficeDeskListeners, patchOfficeDeskCardInContainer, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, ECC_SKILLS_PAGE_SIZE, AGENCY_DIRECTORY_PAGE_SIZE, createCatalogPaginationController, renderCatalogPaginationControls, initEccSkillDetailDrawer, openEccSkillDetailDrawer, closeEccSkillDetailDrawer, renderEccSkillCategoryOptions, renderEccSkillsLibrary, _getSkillsCacheKey, _renderSkillsPayload, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, createAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, loadMcpVerifiedRegistry, getMcpVaultStoragePhrase, updateMcpVaultStorageCopy, sanitizeMcpVaultRef, analyzeMcpJsonInsertionPoint, insertMcpVaultPlaceholder, closeMcpSecretModal, detectPlaintextSecretsInMcpJson, renderMcpJsonErrorBar, parseMcpEditorConfigForMerge, lintMcpJsonEditor, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, connectMcpServer, setupMcpForm, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, MCP_PRESETS, PLUGIN_PRESETS, MCP_VAULT_PLACEHOLDER_RE, MCP_SECRET_KEY_RE, MCP_SECRET_VALUE_RE, _resetMcpSecretModalToVaultDefaults, openMcpRegistrySecretModal }, "office/virtual_office.js");
+registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, _syncOfficeStatusBanner, buildOfficeDeskCardHtml, renderOfficeWires, renderOfficeRoleInspector, ensureOfficeDeskListeners, patchOfficeDeskCardInContainer, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, ECC_SKILLS_PAGE_SIZE, AGENCY_DIRECTORY_PAGE_SIZE, createCatalogPaginationController, renderCatalogPaginationControls, initEccSkillDetailDrawer, openEccSkillDetailDrawer, closeEccSkillDetailDrawer, renderEccSkillCategoryOptions, renderEccSkillsLibrary, _getSkillsCacheKey, _renderSkillsPayload, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, createAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, loadMcpVerifiedRegistry, getMcpVaultStoragePhrase, updateMcpVaultStorageCopy, sanitizeMcpVaultRef, analyzeMcpJsonInsertionPoint, insertMcpVaultPlaceholder, closeMcpSecretModal, detectPlaintextSecretsInMcpJson, renderMcpJsonErrorBar, parseMcpEditorConfigForMerge, lintMcpJsonEditor, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, connectMcpServer, setupMcpForm, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, MCP_PRESETS, PLUGIN_PRESETS, MCP_VAULT_PLACEHOLDER_RE, MCP_SECRET_KEY_RE, MCP_SECRET_VALUE_RE, _resetMcpSecretModalToVaultDefaults, openMcpRegistrySecretModal, hideMcpSyncBanner, isMcpEditorDirty, showMcpSyncBanner }, "office/virtual_office.js");
 defineGlobalState("_activeOfficeRunId", () => _activeOfficeRunId, (__v) => { _activeOfficeRunId = __v; });
 defineGlobalState("_lastOfficeState", () => _lastOfficeState, (__v) => { _lastOfficeState = __v; });
 defineGlobalState("_selectedOfficeRole", () => _selectedOfficeRole, (__v) => { _selectedOfficeRole = __v; });
