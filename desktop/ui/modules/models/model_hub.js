@@ -759,7 +759,14 @@ export function renderHubInspector(detail) {
     _hubState.targetRuntime = "llama.cpp";
   }
 
-  const ctaLabel = _getInspectorCtaLabel(detail, _hubState.targetRuntime);
+  const ctaLabel =
+    typeof _getInspectorCtaLabel === "function"
+      ? _getInspectorCtaLabel(detail, _hubState.targetRuntime)
+      : isOllamaRegistry
+        ? "Pull with Ollama"
+        : _hubState.targetRuntime === "ollama"
+          ? "Queue Download (Ollama)"
+          : "Queue Download (llama.cpp)";
 
   const runtimeControlHtml = isOllamaRegistry
     ? `<div>
@@ -813,7 +820,9 @@ export function renderHubInspector(detail) {
     radio.addEventListener("change", () => {
       _hubState.selectedQuantIdx = Number(radio.value) || 0;
       updateHubInspectorQuantFit(detail, insp);
-      syncHubInspectorQueueButton(detail);
+      if (typeof syncHubInspectorQueueButton === "function") {
+        syncHubInspectorQueueButton(detail);
+      }
     });
   });
 
@@ -829,12 +838,21 @@ export function renderHubInspector(detail) {
   if (rtSel) {
     rtSel.addEventListener("change", () => {
       _hubState.targetRuntime = rtSel.value === "ollama" ? "ollama" : "llama.cpp";
-      syncHubInspectorQueueButton(detail);
+      if (typeof syncHubInspectorQueueButton === "function") {
+        syncHubInspectorQueueButton(detail);
+      } else if (btnQueue) {
+        btnQueue.textContent =
+          _hubState.targetRuntime === "ollama"
+            ? "Queue Download (Ollama)"
+            : "Queue Download (llama.cpp)";
+      }
     });
   }
 
   if (btnQueue) {
-    syncHubInspectorQueueButton(detail);
+    if (typeof syncHubInspectorQueueButton === "function") {
+      syncHubInspectorQueueButton(detail);
+    }
     btnQueue.addEventListener("click", () => handleHubQueueAction(detail));
   }
 }
