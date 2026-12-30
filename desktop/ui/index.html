@@ -1461,9 +1461,14 @@
               <div class="documents-drawer-title-group">
                 <h2 class="documents-drawer-title">Documents &amp; Collections</h2>
               </div>
-              <button type="button" class="btn-close-documents-drawer" id="btn-close-documents-drawer" title="Collapse documents drawer" aria-label="Collapse documents drawer">
-                <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
-              </button>
+              <div class="documents-drawer-header-actions">
+                <button type="button" class="btn-toggle-rag-settings" id="btn-toggle-rag-settings" title="RAG Settings" aria-label="RAG Settings" aria-expanded="false" aria-controls="rag-settings-panel">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                </button>
+                <button type="button" class="btn-close-documents-drawer" id="btn-close-documents-drawer" title="Collapse documents drawer" aria-label="Collapse documents drawer">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                </button>
+              </div>
             </div>
             <div class="documents-drawer-body">
               <button type="button" class="btn btn-primary btn-sm btn-new-rag-collection" id="btn-new-rag-collection">+ New Collection</button>
@@ -1474,6 +1479,35 @@
                   <button type="button" id="btn-cancel-rag-collection" class="btn btn-xs">Cancel</button>
                 </div>
               </form>
+              <section id="rag-settings-panel" class="rag-settings-panel hidden" aria-label="RAG Settings">
+                <div class="rag-settings-header">
+                  <span class="rag-section-label">RAG SETTINGS</span>
+                  <button type="button" id="btn-rag-preset-8k" class="btn-rag-preset" title="Apply 8K local model defaults (1000 / 100 / Top K 4)">8K Local Preset</button>
+                </div>
+                <div class="rag-settings-grid">
+                  <div class="rag-setting-field">
+                    <label class="rag-setting-label" for="rag-setting-chunk-size">Chunk Size</label>
+                    <input type="number" id="rag-setting-chunk-size" class="rag-setting-input" min="200" max="8000" step="50" value="1200" />
+                  </div>
+                  <div class="rag-setting-field">
+                    <label class="rag-setting-label" for="rag-setting-chunk-overlap">Chunk Overlap</label>
+                    <input type="number" id="rag-setting-chunk-overlap" class="rag-setting-input" min="0" max="4000" step="10" value="200" />
+                  </div>
+                  <div class="rag-setting-field">
+                    <label class="rag-setting-label" for="rag-setting-top-k">Top K</label>
+                    <input type="number" id="rag-setting-top-k" class="rag-setting-input" min="1" max="12" step="1" value="6" />
+                  </div>
+                  <div class="rag-setting-field">
+                    <span class="rag-setting-label" id="rag-search-mode-label">Search Mode</span>
+                    <div class="rag-mode-toggle" role="group" aria-labelledby="rag-search-mode-label">
+                      <button type="button" id="btn-rag-mode-hybrid" class="rag-mode-btn is-active" data-rag-mode="hybrid" aria-pressed="true">Hybrid</button>
+                      <button type="button" id="btn-rag-mode-keyword" class="rag-mode-btn" data-rag-mode="keyword" aria-pressed="false">Keyword</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="rag-settings-error" class="rag-settings-error hidden" role="alert"></div>
+                <button type="button" id="btn-rag-reindex-all" class="btn-rag-reindex">Re-index All</button>
+              </section>
               <div id="rag-embedding-notice" class="rag-embedding-notice hidden" role="status">
                 <div class="rag-notice-text" id="rag-embedding-notice-text">Keyword search active. Install <code class="rag-notice-code">nomic-embed-text</code> for semantic search.</div>
                 <button type="button" id="btn-rag-install-embed" class="btn-rag-notice-action">Install nomic-embed-text</button>
@@ -1489,6 +1523,7 @@
                 <p class="rag-dropzone-text" id="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
                 <span class="rag-dropzone-target" id="rag-dropzone-target">Select a collection above to index files</span>
                 <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
+                <input type="file" id="rag-folder-input" class="hidden" aria-label="Upload folder to local RAG collection" webkitdirectory multiple />
               </div>
             </div>
             <div class="documents-drawer-footer">

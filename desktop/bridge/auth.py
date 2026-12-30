@@ -223,6 +223,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/local-server/logs"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/rag/settings"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/presets"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/presets/export"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/search"): _WORKSPACE_FREE_POLICY,
@@ -427,6 +428,8 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/rag/collections/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections/upload"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/documents/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/rag/settings"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/rag/reindex"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/reindex"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/queue"): WorkspaceRoutePolicy(
         mode="model_root", param_names=("target_dir",), require_existing_dir=False

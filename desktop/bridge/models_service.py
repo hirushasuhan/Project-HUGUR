@@ -2102,6 +2102,160 @@ def get_rag_char_budget(override: Any = None) -> int:
     return default_budget
 
 
+RAG_CHUNK_SIZE_MIN = 200
+RAG_CHUNK_SIZE_MAX = 8000
+RAG_TOP_K_MIN = 1
+RAG_TOP_K_MAX = 12
+RAG_SEARCH_MODES = ("hybrid", "keyword")
+RAG_SETTINGS_DEFAULTS: dict[str, Any] = {
+    "chunk_size": 1200,
+    "chunk_overlap": 200,
+    "top_k": 6,
+    "search_mode": "hybrid",
+}
+
+
+def _parse_strict_int(raw: Any, field_name: str) -> tuple[int | None, str | None]:
+    if isinstance(raw, bool) or raw is None:
+        return None, f"{field_name} must be an integer."
+    if isinstance(raw, int):
+        return raw, None
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if stripped and (
+            stripped.isdigit() or (stripped.startswith("-") and stripped[1:].isdigit())
+        ):
+            return int(stripped), None
+    return None, f"{field_name} must be an integer."
+
+
+def get_rag_settings() -> dict[str, Any]:
+    """Read validated global RAG defaults from desktop_config.json."""
+    settings = dict(RAG_SETTINGS_DEFAULTS)
+    try:
+        cfg_path = get_pai_config_path()
+        if cfg_path.is_file():
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict):
+                cs, cs_err = _parse_strict_int(cfg.get("rag_chunk_size"), "chunk_size")
+                if (
+                    cs_err is None
+                    and cs is not None
+                    and RAG_CHUNK_SIZE_MIN <= cs <= RAG_CHUNK_SIZE_MAX
+                ):
+                    settings["chunk_size"] = cs
+                co, co_err = _parse_strict_int(
+                    cfg.get("rag_chunk_overlap"), "chunk_overlap"
+                )
+                max_overlap = settings["chunk_size"] // 2
+                if (
+                    co_err is None
+                    and co is not None
+                    and 0 <= co <= max_overlap
+                    and co < settings["chunk_size"]
+                ):
+                    settings["chunk_overlap"] = co
+                elif settings["chunk_overlap"] > max_overlap:
+                    settings["chunk_overlap"] = max_overlap
+                tk, tk_err = _parse_strict_int(cfg.get("rag_top_k"), "top_k")
+                if (
+                    tk_err is None
+                    and tk is not None
+                    and RAG_TOP_K_MIN <= tk <= RAG_TOP_K_MAX
+                ):
+                    settings["top_k"] = tk
+                sm = str(cfg.get("rag_search_mode") or "").strip().lower()
+                if sm in RAG_SEARCH_MODES:
+                    settings["search_mode"] = sm
+    except Exception:
+        _log.debug(
+            "get_rag_settings: failed reading desktop_config.json", exc_info=True
+        )
+    return settings
+
+
+def validate_rag_settings(
+    payload: dict[str, Any], current: dict[str, Any] | None = None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate partial or full RAG settings payload with clear error messages."""
+    if not isinstance(payload, dict):
+        return None, "Settings payload must be a JSON object."
+    base = dict(current) if current is not None else get_rag_settings()
+
+    if "chunk_size" in payload:
+        cs, err = _parse_strict_int(payload.get("chunk_size"), "Chunk Size")
+        if err is not None or cs is None:
+            return None, err or "Chunk Size must be an integer."
+        if cs < RAG_CHUNK_SIZE_MIN or cs > RAG_CHUNK_SIZE_MAX:
+            return (
+                None,
+                f"Chunk Size must be between {RAG_CHUNK_SIZE_MIN} and {RAG_CHUNK_SIZE_MAX} characters.",
+            )
+        base["chunk_size"] = cs
+
+    if "chunk_overlap" in payload:
+        co, err = _parse_strict_int(payload.get("chunk_overlap"), "Chunk Overlap")
+        if err is not None or co is None:
+            return None, err or "Chunk Overlap must be an integer."
+        if co < 0:
+            return None, "Chunk Overlap must be 0 or greater."
+        base["chunk_overlap"] = co
+
+    if base["chunk_overlap"] >= base["chunk_size"]:
+        return (
+            None,
+            f"Chunk Overlap ({base['chunk_overlap']}) must be smaller than Chunk Size ({base['chunk_size']}).",
+        )
+    max_overlap = base["chunk_size"] // 2
+    if base["chunk_overlap"] > max_overlap:
+        return (
+            None,
+            f"Chunk Overlap ({base['chunk_overlap']}) cannot exceed half of Chunk Size ({max_overlap}).",
+        )
+
+    if "top_k" in payload:
+        tk, err = _parse_strict_int(payload.get("top_k"), "Top K")
+        if err is not None or tk is None:
+            return None, err or "Top K must be an integer."
+        if tk < RAG_TOP_K_MIN or tk > RAG_TOP_K_MAX:
+            return (
+                None,
+                f"Top K must be between {RAG_TOP_K_MIN} and {RAG_TOP_K_MAX} passages.",
+            )
+        base["top_k"] = tk
+
+    if "search_mode" in payload:
+        sm = str(payload.get("search_mode") or "").strip().lower()
+        if sm not in RAG_SEARCH_MODES:
+            return (
+                None,
+                "Search Mode must be either 'hybrid' or 'keyword'.",
+            )
+        base["search_mode"] = sm
+
+    return base, None
+
+
+def save_rag_settings(
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Validate and atomically persist global RAG settings into desktop_config.json."""
+    validated, err = validate_rag_settings(payload)
+    if err is not None or validated is None:
+        return None, err or "Invalid RAG settings."
+    ok = _save_desktop_config(
+        {
+            "rag_chunk_size": validated["chunk_size"],
+            "rag_chunk_overlap": validated["chunk_overlap"],
+            "rag_top_k": validated["top_k"],
+            "rag_search_mode": validated["search_mode"],
+        }
+    )
+    if not ok:
+        return None, "Failed to persist RAG settings to desktop_config.json."
+    return validated, None
+
+
 def detect_local_embedding_model() -> str | None:
     """Return an installed local Ollama or GGUF embedding model name, or None."""
     try:

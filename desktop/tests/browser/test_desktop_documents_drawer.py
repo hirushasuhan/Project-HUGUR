@@ -81,6 +81,14 @@ class _MockRagState:
         self.upload_started_event = threading.Event()
         self.deleted_doc_ids: list[str] = []
         self.parsed_attachment_calls = 0
+        self.uploaded_payloads: list[dict[str, Any]] = []
+        self.reindex_calls = 0
+        self.rag_settings: dict[str, Any] = {
+            "chunk_size": 1200,
+            "chunk_overlap": 200,
+            "top_k": 6,
+            "search_mode": "hybrid",
+        }
         self.embedding_status: dict[str, Any] = {
             "available": False,
             "model": "",
@@ -150,6 +158,15 @@ def _make_handler(state: _MockRagState):
                     }
                 )
                 return
+            if path == "/api/rag/settings":
+                self._send_json(
+                    {
+                        "success": True,
+                        "settings": state.rag_settings,
+                        "embedding_status": state.embedding_status,
+                    }
+                )
+                return
             if path == "/api/models/recommended":
                 self._send_json(
                     {
@@ -207,9 +224,60 @@ def _make_handler(state: _MockRagState):
             except Exception:
                 payload = {}
 
+            if path == "/api/rag/settings":
+                cs = int(payload.get("chunk_size", state.rag_settings["chunk_size"]))
+                co = int(
+                    payload.get("chunk_overlap", state.rag_settings["chunk_overlap"])
+                )
+                tk = int(payload.get("top_k", state.rag_settings["top_k"]))
+                sm = str(
+                    payload.get("search_mode", state.rag_settings["search_mode"])
+                ).lower()
+                if cs < 200 or cs > 8000 or co < 0 or co >= cs or co > cs // 2:
+                    self._send_json(
+                        {"success": False, "error": "Invalid chunk settings."},
+                        status=400,
+                    )
+                    return
+                state.rag_settings = {
+                    "chunk_size": cs,
+                    "chunk_overlap": co,
+                    "top_k": tk,
+                    "search_mode": sm,
+                }
+                self._send_json({"success": True, "settings": state.rag_settings})
+                return
+
+            if path == "/api/rag/reindex":
+                state.reindex_calls += 1
+                state.embedding_status = {
+                    "available": True,
+                    "model": "nomic-embed-text",
+                    "mode": "vector",
+                    "recommended_model": "nomic-embed-text",
+                }
+                self._send_json(
+                    {
+                        "success": True,
+                        "documents_processed": sum(
+                            len(c["documents"]) for c in state.collections
+                        ),
+                        "documents_rechunked": sum(
+                            len(c["documents"]) for c in state.collections
+                        ),
+                        "chunks_reembedded": 24,
+                        "total_chunks": 24,
+                        "embedding_model": "nomic-embed-text",
+                        "retrieval_mode": "vector",
+                        "embedding_status": state.embedding_status,
+                    }
+                )
+                return
+
             if path == "/api/rag/collections/upload":
                 state.upload_started_event.set()
                 state.upload_release_event.wait(timeout=10)
+                state.uploaded_payloads.append(payload)
                 col_id = payload.get("collection_id")
                 fname = payload.get("name", "uploaded.txt")
                 new_doc = {
@@ -482,6 +550,95 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
             timeout=5000,
         )
         self.assertEqual(self.state.deleted_doc_ids, ["doc-auth-guide"])
+
+    def test_rag_settings_panel_preset_validation_and_reindex(self) -> None:
+        toggle_btn = self.page.locator("#btn-toggle-rag-settings")
+        panel = self.page.locator("#rag-settings-panel")
+        self.assertTrue(panel.evaluate("el => el.classList.contains('hidden')"))
+
+        # Open RAG Settings panel
+        toggle_btn.click()
+        panel.wait_for(state="visible", timeout=5000)
+        self.assertEqual(toggle_btn.get_attribute("aria-expanded"), "true")
+
+        # Click 8K Local Preset -> 1000 / 100 / 4
+        self.page.locator("#btn-rag-preset-8k").click()
+        self.page.wait_for_function(
+            "() => document.getElementById('rag-setting-chunk-size')?.value === '1000' && document.getElementById('rag-setting-top-k')?.value === '4'",
+            timeout=5000,
+        )
+        self.assertEqual(self.state.rag_settings["chunk_size"], 1000)
+        self.assertEqual(self.state.rag_settings["chunk_overlap"], 100)
+        self.assertEqual(self.state.rag_settings["top_k"], 4)
+
+        if CAPTURE_SCREENSHOTS:
+            self.page.screenshot(path="/tmp/hugur_rag_settings_drawer.png")
+
+        # Switch to Keyword search mode and verify buildChatSubmitPayload includes rag_top_k & rag_search_mode
+        self.page.locator("#btn-rag-mode-keyword").click()
+        self.page.wait_for_function(
+            "() => document.getElementById('btn-rag-mode-keyword')?.getAttribute('aria-pressed') === 'true'",
+            timeout=5000,
+        )
+        chat_payload = self.page.evaluate(
+            "() => buildChatSubmitPayload({ prompt: 'Explain auth', collectionIds: ['col-api-specs'] })"
+        )
+        self.assertEqual(chat_payload["rag_top_k"], 4)
+        self.assertEqual(chat_payload["rag_search_mode"], "keyword")
+
+        # Client-side negative control: overlap >= chunk_size shows inline error
+        self.page.locator("#rag-setting-chunk-overlap").fill("1000")
+        self.page.locator("#rag-setting-chunk-overlap").dispatch_event("change")
+        err_box = self.page.locator("#rag-settings-error")
+        err_box.wait_for(state="visible", timeout=5000)
+        self.assertIn("smaller than Chunk Size", err_box.inner_text())
+
+        # Click Re-index All -> updates status without blocking
+        self.page.locator("#btn-rag-reindex-all").click()
+        self.page.wait_for_function(
+            "() => document.getElementById('rag-footer-status')?.textContent === 'Local Docs · nomic-embed-text'",
+            timeout=5000,
+        )
+        self.assertEqual(self.state.reindex_calls, 1)
+
+    def test_folder_upload_button_and_batch_filtering_skips_ignored_and_binaries(
+        self,
+    ) -> None:
+        folder_btn = self.page.locator(
+            ".rag-collection-card[data-col-id='col-api-specs'] [data-action='upload-folder-to-rag-collection']"
+        )
+        self.assertEqual(folder_btn.count(), 1)
+        self.assertEqual(folder_btn.inner_text().strip(), "+ Add Folder")
+        self.assertTrue(
+            self.page.locator("#rag-folder-input").evaluate(
+                "el => el.hasAttribute('webkitdirectory') && el.multiple"
+            )
+        )
+
+        # Simulate nested folder batch with supported, ignored dir (.git, node_modules), image, and binary
+        batch_result = self.page.evaluate(
+            """async () => {
+              const makeRelFile = (content, name, relPath) => {
+                const f = new File([content], name, { type: 'text/plain' });
+                Object.defineProperty(f, 'webkitRelativePath', { value: relPath });
+                return f;
+              };
+              const files = [
+                makeRelFile('# API v1', 'endpoints.md', 'docs/api/endpoints.md'),
+                makeRelFile('print("hi")', 'client.py', 'docs/sdk/client.py'),
+                makeRelFile('ref: refs/heads/main', 'HEAD', 'docs/.git/HEAD'),
+                makeRelFile('module.exports = {}', 'index.js', 'docs/node_modules/pkg/index.js'),
+                makeRelFile('fakeimg', 'diagram.png', 'docs/diagram.png'),
+                makeRelFile('MZ...', 'tool.exe', 'docs/tool.exe'),
+              ];
+              return await uploadBatchToRagCollection(files, 'col-api-specs', { isBatch: true });
+            }"""
+        )
+        self.assertEqual(batch_result["uploaded"], 2)
+        self.assertEqual(batch_result["skipped"], 4)
+        self.assertEqual(batch_result["failed"], 0)
+        uploaded_names = [p["name"] for p in self.state.uploaded_payloads]
+        self.assertEqual(uploaded_names, ["endpoints.md", "client.py"])
 
 
 if __name__ == "__main__":

@@ -3573,5 +3573,291 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
         embed_spy.assert_not_called()
 
 
+class TestGlobalRagSettingsAndReindex(unittest.TestCase):
+    def setUp(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmpdir.name)
+        self.db_path = self.tmp_path / "knowledge" / "rag.db"
+        self.cfg_path = self.tmp_path / "desktop_config.json"
+        self.store = LocalRAGStore(db_path=self.db_path)
+
+    def tearDown(self):
+        self._tmpdir.cleanup()
+
+    def test_rag_settings_validation_and_persistence_in_desktop_config(self):
+        with mock.patch.object(
+            bridge_server, "get_pai_config_path", return_value=self.cfg_path
+        ):
+            defaults = bridge_server.get_rag_settings()
+            self.assertEqual(
+                defaults,
+                {
+                    "chunk_size": 1200,
+                    "chunk_overlap": 200,
+                    "top_k": 6,
+                    "search_mode": "hybrid",
+                },
+            )
+
+            # Save 8K Local Preset + keyword mode
+            saved, err = bridge_server.save_rag_settings(
+                {
+                    "chunk_size": 1000,
+                    "chunk_overlap": 100,
+                    "top_k": 4,
+                    "search_mode": "keyword",
+                }
+            )
+            self.assertIsNone(err)
+            self.assertEqual(
+                saved,
+                {
+                    "chunk_size": 1000,
+                    "chunk_overlap": 100,
+                    "top_k": 4,
+                    "search_mode": "keyword",
+                },
+            )
+            # Re-read from disk (simulates app restart)
+            reloaded = bridge_server.get_rag_settings()
+            self.assertEqual(reloaded, saved)
+
+            # Negative controls: out-of-range, overlap >= chunk_size, overlap > half, invalid mode, bool
+            invalid_payloads = [
+                {"chunk_size": 199},
+                {"chunk_size": 8001},
+                {"chunk_size": 1000, "chunk_overlap": 1000},
+                {"chunk_size": 1000, "chunk_overlap": 501},
+                {"chunk_overlap": -1},
+                {"top_k": 0},
+                {"top_k": 13},
+                {"search_mode": "semantic_only"},
+                {"chunk_size": True},
+            ]
+            for bad in invalid_payloads:
+                res, bad_err = bridge_server.save_rag_settings(bad)
+                self.assertIsNone(res, f"Expected rejection for {bad}")
+                self.assertTrue(bad_err, f"Expected clear error message for {bad}")
+
+            # Previous valid settings remain intact after failed saves
+            self.assertEqual(bridge_server.get_rag_settings(), saved)
+
+    def test_retrieve_search_mode_keyword_skips_embeddings(self):
+        col = self.store.create_collection("Search Mode Docs")
+        doc_text = (
+            "# Alpha\nKubernetes ingress controller routing rules and TLS termination.\n\n"
+            "# Beta\nPostgreSQL vacuum tuning and autovacuum freeze settings.\n"
+        )
+        self.store.index_document(
+            filename="ops.md",
+            text=doc_text,
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=lambda texts: ([[0.9, 0.1] for _ in texts], "nomic-embed-text"),
+        )
+        embed_spy = mock.Mock(
+            side_effect=lambda texts: ([[0.9, 0.1] for _ in texts], "nomic-embed-text")
+        )
+        kw_res = self.store.retrieve(
+            query="Kubernetes ingress TLS",
+            collection_ids=[col["id"]],
+            top_k=3,
+            embed_fn=embed_spy,
+            search_mode="keyword",
+        )
+        self.assertEqual(kw_res["retrieval_mode"], "fts5_bm25")
+        self.assertTrue(kw_res["passages"])
+        embed_spy.assert_not_called()
+
+        hyb_res = self.store.retrieve(
+            query="Kubernetes ingress TLS",
+            collection_ids=[col["id"]],
+            top_k=3,
+            embed_fn=embed_spy,
+            search_mode="hybrid",
+        )
+        self.assertEqual(hyb_res["retrieval_mode"], "vector")
+        self.assertGreaterEqual(embed_spy.call_count, 1)
+
+    def test_reindex_rechunks_source_text_and_reembeds_legacy_rows(self):
+        col = self.store.create_collection("Reindex Docs")
+        long_text = (
+            "# Architecture\n"
+            + ("Local RAG chunking verification paragraph for HUGUR Studio. " * 40)
+            + "\n\n# Footer\nFinal verification token omega-9942.\n"
+        )
+        doc1 = self.store.index_document(
+            filename="arch.md",
+            text=long_text,
+            file_type="md",
+            collection_id=col["id"],
+            chunk_size=1200,
+            chunk_overlap=200,
+            embed_fn=None,
+        )
+        self.assertEqual(doc1["embedding_model"], "")
+
+        # Insert a legacy doc without source_text to verify fallback re-embed path
+        doc2 = self.store.index_document(
+            filename="legacy.md",
+            text="# Legacy\nStored before source_text column existed.",
+            file_type="md",
+            collection_id=col["id"],
+            embed_fn=None,
+        )
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute(
+                "UPDATE documents SET source_text = '' WHERE id = ?", (doc2["id"],)
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        summary = self.store.reindex(
+            embed_fn=lambda texts: ([[0.6, 0.8] for _ in texts], "nomic-embed-text"),
+            chunk_size=400,
+            chunk_overlap=50,
+        )
+        self.assertEqual(summary["documents_processed"], 2)
+        self.assertEqual(summary["documents_rechunked"], 1)
+        self.assertEqual(summary["embedding_model"], "nomic-embed-text")
+        self.assertEqual(summary["retrieval_mode"], "vector")
+        self.assertGreater(summary["chunks_reembedded"], doc1["chunk_count"])
+
+        updated_doc1 = self.store.get_document(doc1["id"])
+        updated_doc2 = self.store.get_document(doc2["id"])
+        assert updated_doc1 is not None and updated_doc2 is not None
+        self.assertGreater(updated_doc1["chunk_count"], doc1["chunk_count"])
+        self.assertEqual(updated_doc1["embedding_model"], "nomic-embed-text")
+        self.assertEqual(updated_doc2["embedding_model"], "nomic-embed-text")
+
+    def test_bridge_rag_settings_upload_and_reindex_http_routes(self):
+        token = bridge_server.PAI_BRIDGE_TOKEN
+        server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _req(
+            method: str, path: str, payload: dict | None = None, auth: bool = True
+        ):
+            headers = {"Content-Type": "application/json"}
+            if auth:
+                headers["X-PAI-Token"] = token
+            data = json.dumps(payload).encode("utf-8") if payload is not None else None
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}",
+                data=data,
+                headers=headers,
+                method=method,
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+
+        try:
+            with (
+                mock.patch.object(bridge_server, "_local_rag_store", self.store),
+                mock.patch.object(
+                    bridge_server, "get_pai_config_path", return_value=self.cfg_path
+                ),
+                mock.patch.object(
+                    bridge_server,
+                    "_compute_local_rag_embeddings",
+                    side_effect=lambda texts: (
+                        [[0.5, 0.5] for _ in texts],
+                        "nomic-embed-text",
+                    ),
+                ),
+            ):
+                # Unauthenticated negative controls
+                st_unauth, _ = _req("GET", "/api/rag/settings", auth=False)
+                self.assertEqual(st_unauth, 403)
+                st_unauth_post, _ = _req(
+                    "POST", "/api/rag/settings", {"top_k": 4}, auth=False
+                )
+                self.assertEqual(st_unauth_post, 403)
+                st_unauth_reindex, _ = _req("POST", "/api/rag/reindex", {}, auth=False)
+                self.assertEqual(st_unauth_reindex, 403)
+
+                # Save tighter chunk settings
+                st_save, body_save = _req(
+                    "POST",
+                    "/api/rag/settings",
+                    {
+                        "chunk_size": 300,
+                        "chunk_overlap": 50,
+                        "top_k": 4,
+                        "search_mode": "hybrid",
+                    },
+                )
+                self.assertEqual(st_save, 200)
+                self.assertTrue(body_save["success"])
+
+                # Invalid overlap rejected with 400
+                st_bad, body_bad = _req(
+                    "POST",
+                    "/api/rag/settings",
+                    {"chunk_size": 300, "chunk_overlap": 300},
+                )
+                self.assertEqual(st_bad, 400)
+                self.assertFalse(body_bad["success"])
+
+                # GET returns saved settings
+                st_get, body_get = _req("GET", "/api/rag/settings")
+                self.assertEqual(st_get, 200)
+                self.assertEqual(body_get["settings"]["chunk_size"], 300)
+                self.assertEqual(body_get["settings"]["chunk_overlap"], 50)
+                self.assertEqual(body_get["settings"]["top_k"], 4)
+
+                # Create collection and upload file -> uses saved chunk_size=300
+                st_col, body_col = _req(
+                    "POST", "/api/rag/collections", {"name": "Tuning Test"}
+                )
+                self.assertEqual(st_col, 201)
+                col_id = body_col["collection"]["id"]
+
+                doc_text = (
+                    "Section content for chunk sizing validation. " * 40
+                ).encode("utf-8")
+                st_up, body_up = _req(
+                    "POST",
+                    "/api/rag/collections/upload",
+                    {
+                        "collection_id": col_id,
+                        "name": "guide.md",
+                        "base64": base64.b64encode(doc_text).decode("ascii"),
+                    },
+                )
+                self.assertEqual(st_up, 201)
+                self.assertGreaterEqual(body_up["document"]["chunk_count"], 5)
+
+                # Ephemeral upload negative control still rejected
+                st_eph, _ = _req(
+                    "POST",
+                    "/api/rag/collections/upload",
+                    {
+                        "collection_id": col_id,
+                        "name": "secret.md",
+                        "base64": base64.b64encode(b"ephemeral secret").decode("ascii"),
+                        "ephemeral": True,
+                    },
+                )
+                self.assertEqual(st_eph, 400)
+
+                # Re-index endpoint succeeds and returns counts
+                st_re, body_re = _req("POST", "/api/rag/reindex", {})
+                self.assertEqual(st_re, 200)
+                self.assertTrue(body_re["success"])
+                self.assertEqual(body_re["documents_processed"], 1)
+                self.assertEqual(body_re["embedding_model"], "nomic-embed-text")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

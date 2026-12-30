@@ -228,6 +228,18 @@ export function buildChatSubmitPayload(options = {}) {
       ? [...activeRagCollectionIds]
       : [];
 
+  const resolvedRagSettings =
+    typeof ragSettings !== "undefined" && ragSettings && typeof ragSettings === "object"
+      ? ragSettings
+      : { top_k: 6, search_mode: "hybrid" };
+  const resolvedRagTopK = Number.isInteger(Number(opts.ragTopK ?? resolvedRagSettings.top_k))
+    ? Math.max(1, Math.min(12, Number(opts.ragTopK ?? resolvedRagSettings.top_k)))
+    : 6;
+  const rawRagSearchMode = String(opts.ragSearchMode ?? resolvedRagSettings.search_mode ?? "hybrid")
+    .trim()
+    .toLowerCase();
+  const resolvedRagSearchMode = rawRagSearchMode === "keyword" ? "keyword" : "hybrid";
+
   const payload = {
     prompt: promptText,
     model: opts.model ?? (typeof activeModel !== "undefined" ? activeModel : "auto"),
@@ -253,6 +265,8 @@ export function buildChatSubmitPayload(options = {}) {
     custom_system_prompt: activeInfParams.custom_system_prompt,
     response_format: activeInfParams.response_format ?? null,
     collection_ids: resolvedCollectionIds,
+    rag_top_k: resolvedRagTopK,
+    rag_search_mode: resolvedRagSearchMode,
   };
 
   if (Array.isArray(opts.models) && opts.models.length > 0) {

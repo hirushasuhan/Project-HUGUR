@@ -613,6 +613,7 @@ class LocalRAGStore:
                         char_count INTEGER NOT NULL DEFAULT 0,
                         chunk_count INTEGER NOT NULL DEFAULT 0,
                         embedding_model TEXT NOT NULL DEFAULT '',
+                        source_text TEXT NOT NULL DEFAULT '',
                         created_at REAL NOT NULL,
                         updated_at REAL NOT NULL
                     );
@@ -666,6 +667,14 @@ class LocalRAGStore:
                     END;
                     """
                 )
+                doc_cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+                }
+                if "source_text" not in doc_cols:
+                    conn.execute(
+                        "ALTER TABLE documents ADD COLUMN source_text TEXT NOT NULL DEFAULT ''"
+                    )
                 chunk_cols = {
                     row["name"]
                     for row in conn.execute("PRAGMA table_info(chunks)").fetchall()
@@ -1138,8 +1147,8 @@ class LocalRAGStore:
                     INSERT INTO documents(
                         id, collection_id, session_id, filename, file_type,
                         content_hash, char_count, chunk_count, embedding_model,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        source_text, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         doc_id,
@@ -1151,6 +1160,7 @@ class LocalRAGStore:
                         len(clean_text),
                         len(drafts),
                         embed_model_used,
+                        clean_text,
                         now,
                         now,
                     ),
@@ -1254,6 +1264,250 @@ class LocalRAGStore:
             finally:
                 conn.close()
 
+    def reindex(
+        self,
+        embed_fn: EmbedFn | None = None,
+        chunk_size: int | None = None,
+        chunk_overlap: int | None = None,
+        collection_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Re-embed all stored chunks with the active embedding model and re-chunk
+        documents that have stored source_text when chunk parameters are supplied.
+        """
+        rechunk_requested = chunk_size is not None
+        resolved_chunk_size = int(chunk_size) if chunk_size is not None else 0
+        resolved_chunk_overlap = int(chunk_overlap) if chunk_overlap is not None else 0
+        if rechunk_requested:
+            if resolved_chunk_size < 1:
+                raise ValueError("chunk_size must be a positive integer.")
+            if (
+                resolved_chunk_overlap < 0
+                or resolved_chunk_overlap >= resolved_chunk_size
+            ):
+                raise ValueError("chunk_overlap must be >= 0 and less than chunk_size.")
+
+        norm_col_id = (collection_id or "").strip() or None
+        with self._lock:
+            conn = self._connect()
+            try:
+                if norm_col_id is not None:
+                    doc_rows = conn.execute(
+                        "SELECT id, collection_id, filename, source_text "
+                        "FROM documents WHERE collection_id = ? ORDER BY created_at ASC",
+                        (norm_col_id,),
+                    ).fetchall()
+                else:
+                    doc_rows = conn.execute(
+                        "SELECT id, collection_id, filename, source_text "
+                        "FROM documents ORDER BY created_at ASC"
+                    ).fetchall()
+            finally:
+                conn.close()
+
+        batch_embed_fn = (
+            _prepare_batch_embed_fn(embed_fn) if callable(embed_fn) else None
+        )
+        documents_processed = 0
+        documents_rechunked = 0
+        chunks_reembedded = 0
+        total_chunks = 0
+        last_embed_model = ""
+        touched_collections: set[str] = set()
+
+        for drow in doc_rows:
+            doc_id = str(drow["id"])
+            doc_col_id = str(drow["collection_id"] or "").strip() or None
+            source_text = str(drow["source_text"] or "").strip()
+            documents_processed += 1
+
+            if rechunk_requested and source_text:
+                drafts = chunk_document_text(
+                    source_text,
+                    chunk_size=resolved_chunk_size,
+                    chunk_overlap=resolved_chunk_overlap,
+                )
+                if not drafts:
+                    continue
+                vectors: list[list[float]] | None = None
+                embed_model_used = ""
+                if batch_embed_fn is not None:
+                    try:
+                        vectors, embed_model_used = _compute_embeddings_in_batches(
+                            [d.text for d in drafts], batch_embed_fn
+                        )
+                    except Exception:
+                        _log.debug(
+                            "local_rag.reindex: embedding failed during re-chunk for %s",
+                            doc_id,
+                            exc_info=True,
+                        )
+                        vectors = None
+                        embed_model_used = ""
+
+                now = time.time()
+                chunk_rows = []
+                embedded_for_doc = 0
+                for idx, draft in enumerate(drafts):
+                    emb_blob: bytes | None = None
+                    emb_dim = 0
+                    emb_norm = 0.0
+                    if vectors is not None and idx < len(vectors) and vectors[idx]:
+                        vec = vectors[idx]
+                        norm = _vector_norm(vec)
+                        if norm > 0.0:
+                            emb_blob = _pack_vector(vec)
+                            emb_dim = len(vec)
+                            emb_norm = norm
+                            embedded_for_doc += 1
+                    chunk_rows.append(
+                        (
+                            doc_id,
+                            draft.chunk_index,
+                            draft.heading,
+                            draft.text,
+                            draft.char_start,
+                            draft.char_end,
+                            draft.token_est,
+                            emb_blob,
+                            emb_dim,
+                            emb_norm,
+                            embed_model_used if emb_blob is not None else "",
+                        )
+                    )
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        exists = conn.execute(
+                            "SELECT 1 FROM documents WHERE id = ?", (doc_id,)
+                        ).fetchone()
+                        if not exists:
+                            continue
+                        conn.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+                        conn.executemany(
+                            """
+                            INSERT INTO chunks(
+                                doc_id, chunk_index, heading, text,
+                                char_start, char_end, token_est,
+                                embedding, embedding_dim, embedding_norm, embedding_model
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            chunk_rows,
+                        )
+                        conn.execute(
+                            "UPDATE documents SET chunk_count = ?, embedding_model = ?, updated_at = ? WHERE id = ?",
+                            (
+                                len(drafts),
+                                embed_model_used
+                                if embedded_for_doc == len(drafts)
+                                else "",
+                                now,
+                                doc_id,
+                            ),
+                        )
+                        if doc_col_id:
+                            touched_collections.add(doc_col_id)
+                        conn.commit()
+                    finally:
+                        conn.close()
+                documents_rechunked += 1
+                total_chunks += len(drafts)
+                chunks_reembedded += embedded_for_doc
+                if embed_model_used and embedded_for_doc > 0:
+                    last_embed_model = embed_model_used
+                continue
+
+            # Re-embed existing chunks for documents without stored source_text (or when not re-chunking)
+            with self._lock:
+                conn = self._connect()
+                try:
+                    crows = conn.execute(
+                        "SELECT id, text FROM chunks WHERE doc_id = ? ORDER BY chunk_index ASC",
+                        (doc_id,),
+                    ).fetchall()
+                finally:
+                    conn.close()
+            total_chunks += len(crows)
+            if not crows or batch_embed_fn is None:
+                continue
+
+            chunk_pairs = [(int(r["id"]), str(r["text"])) for r in crows]
+            try:
+                vecs, model_used = _compute_embeddings_in_batches(
+                    [p[1] for p in chunk_pairs], batch_embed_fn
+                )
+            except Exception:
+                _log.debug(
+                    "local_rag.reindex: embedding failed for %s",
+                    doc_id,
+                    exc_info=True,
+                )
+                continue
+
+            if vecs is None or len(vecs) != len(chunk_pairs) or not model_used:
+                continue
+
+            update_rows: list[tuple[bytes, int, float, str, int]] = []
+            valid_all = True
+            for (cid, _txt), vec in zip(chunk_pairs, vecs):
+                if not vec:
+                    valid_all = False
+                    break
+                norm = _vector_norm(vec)
+                if norm <= 0.0:
+                    valid_all = False
+                    break
+                update_rows.append((_pack_vector(vec), len(vec), norm, model_used, cid))
+            if not valid_all:
+                continue
+
+            now = time.time()
+            with self._lock:
+                conn = self._connect()
+                try:
+                    cur = conn.execute(
+                        "UPDATE documents SET embedding_model = ?, updated_at = ? WHERE id = ?",
+                        (model_used, now, doc_id),
+                    )
+                    if cur.rowcount == 0:
+                        continue
+                    conn.executemany(
+                        """
+                        UPDATE chunks
+                        SET embedding = ?, embedding_dim = ?, embedding_norm = ?, embedding_model = ?
+                        WHERE id = ?
+                        """,
+                        update_rows,
+                    )
+                    if doc_col_id:
+                        touched_collections.add(doc_col_id)
+                    conn.commit()
+                finally:
+                    conn.close()
+            chunks_reembedded += len(update_rows)
+            last_embed_model = model_used
+
+        if touched_collections:
+            now = time.time()
+            with self._lock:
+                conn = self._connect()
+                try:
+                    conn.executemany(
+                        "UPDATE collections SET updated_at = ? WHERE id = ?",
+                        [(now, cid) for cid in touched_collections],
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+        return {
+            "documents_processed": documents_processed,
+            "documents_rechunked": documents_rechunked,
+            "chunks_reembedded": chunks_reembedded,
+            "total_chunks": total_chunks,
+            "embedding_model": last_embed_model,
+            "retrieval_mode": "vector" if last_embed_model else "fts5_bm25",
+        }
+
     # --------------------------------------------------------------- Retrieval
     def retrieve(
         self,
@@ -1262,6 +1516,7 @@ class LocalRAGStore:
         collection_ids: Sequence[str] | None = None,
         top_k: int = DEFAULT_TOP_K,
         embed_fn: EmbedFn | None = None,
+        search_mode: str = "hybrid",
     ) -> dict[str, Any]:
         """Retrieve top-K passages scoped to doc_ids and/or collection_ids.
 
@@ -1294,21 +1549,24 @@ class LocalRAGStore:
         scope_sql = " OR ".join(scope_clauses)
 
         query_str = (query or "").strip()
+        norm_search_mode = (search_mode or "hybrid").strip().lower()
+        keyword_only = norm_search_mode in ("keyword", "fts5", "fts5_bm25", "bm25")
+        effective_embed_fn = None if keyword_only else embed_fn
         fts_expr, tokens = _build_safe_fts5_query(query)
         passages: list[dict[str, Any]] = []
 
         conn: sqlite3.Connection | None = None
         try:
-            # 1. Gate embedding existence check on callable(embed_fn) and non-empty query
+            # 1. Gate embedding existence check on callable(effective_embed_fn) and non-empty query
             active_model = (
-                _resolve_active_embed_model(embed_fn)
-                if (callable(embed_fn) and query_str)
+                _resolve_active_embed_model(effective_embed_fn)
+                if (callable(effective_embed_fn) and query_str)
                 else None
             )
             has_embeddings = False
             conn = self._connect()
             conn.execute("BEGIN")
-            if callable(embed_fn) and query_str:
+            if callable(effective_embed_fn) and query_str:
                 if active_model:
                     exists_row = conn.execute(
                         f"""
@@ -1339,9 +1597,9 @@ class LocalRAGStore:
             # 2. Vector similarity path if embeddings exist and query embedding succeeds
             query_vec: list[float] | None = None
             query_embed_model = ""
-            if has_embeddings and callable(embed_fn):
+            if has_embeddings and callable(effective_embed_fn):
                 try:
-                    vecs, model_used = embed_fn([query_str])
+                    vecs, model_used = effective_embed_fn([query_str])
                     if vecs and isinstance(vecs, list) and len(vecs) == 1 and vecs[0]:
                         query_embed_model = str(model_used or "").strip()
                         if query_embed_model:
