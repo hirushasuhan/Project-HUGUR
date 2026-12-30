@@ -923,13 +923,6 @@
     flex-shrink: 0;
   }
 
-  .chat-import-empty {
-    padding: 20px 14px;
-    text-align: center;
-    color: var(--text-dim);
-    font-size: var(--text-xs);
-  }
-
   .chat-import-modal-footer {
     display: flex;
     align-items: center;
