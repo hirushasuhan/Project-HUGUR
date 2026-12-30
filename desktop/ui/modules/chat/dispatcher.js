@@ -102,7 +102,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
         } else if (Array.isArray(chatHistory)) {
           effectiveHistory = chatHistory.filter(m => m && (m.role === "user" || (m.role === "assistant" && !/^(?:Error:|Server connection error:)/i.test(String(m.content || "").trim()))));
         }
-      } catch (_) {
+      } catch {
         effectiveHistory = [];
       }
     }
@@ -189,7 +189,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (activeInfParams.top_k !== undefined) payload.top_k = activeInfParams.top_k;
     if (activeInfParams.seed !== undefined) payload.seed = activeInfParams.seed;
     if (activeInfParams.stop !== undefined) payload.stop = activeInfParams.stop;
-    if (activeInfParams.reasoning_effort !== undefined) {
+    if (payload.reasoning_effort === undefined && activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
       if (activePresetId) {
         const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
@@ -264,7 +264,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
                 } else {
                   errText = rawText.trim();
                 }
-              } catch (_) {
+              } catch {
                 if (rawText.trim()) errText = rawText.trim();
               }
             } else if (typeof submitRes.json === "function") {
@@ -275,7 +275,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
                 errText = errData.message.trim();
               }
             }
-          } catch (_) {
+          } catch {
             // Keep default HTTP status message
           }
           submitRejectedError = errText;
@@ -1826,7 +1826,7 @@ export async function streamChatJobUntilComplete(taskId) {
       let payload = {};
       try {
         payload = JSON.parse(rawData);
-      } catch (_) {
+      } catch {
         return;
       }
       jobInfo.streamOffset = (jobInfo.streamOffset || 0) + 1;

@@ -427,7 +427,7 @@ export async function callBatchVaultAttachmentDelete(sessionIds) {
     let data = null;
     try {
       data = await resp.json();
-    } catch (_) {
+    } catch {
       data = null;
     }
     if (!resp.ok || !data) {
@@ -447,7 +447,7 @@ export async function callBatchVaultAttachmentDelete(sessionIds) {
       removedSessions: typeof data.removed_sessions === "number" ? data.removed_sessions : 0,
       failedSessionIds: failed,
     };
-  } catch (_) {
+  } catch {
     return {
       ok: false,
       removedSessions: 0,
@@ -658,7 +658,7 @@ export function showSystemNotification(title, body) {
         }
       });
     }
-  } catch (_) {}
+  } catch {}
 }
 
 export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options = {}) {
@@ -1527,7 +1527,7 @@ export function closeChatTagPopover(options) {
     if (targetToFocus) {
       try {
         targetToFocus.focus();
-      } catch (_) {}
+      } catch {}
     }
   }
 }
@@ -1960,7 +1960,7 @@ export const _titleRegeneratingSessions = new Set();
 export function isAutoTitleEnabled() {
   try {
     return localStorage.getItem(AUTO_TITLE_ENABLED_KEY) !== "false";
-  } catch (_) {
+  } catch {
     return true;
   }
 }
@@ -1969,7 +1969,7 @@ export function setAutoTitleEnabled(enabled) {
   const val = Boolean(enabled);
   try {
     localStorage.setItem(AUTO_TITLE_ENABLED_KEY, val ? "true" : "false");
-  } catch (_) {}
+  } catch {}
   const chkPopover = document.getElementById("chk-auto-generate-titles");
   if (chkPopover && chkPopover.checked !== val) {
     chkPopover.checked = val;
@@ -1983,7 +1983,7 @@ export function setAutoTitleEnabled(enabled) {
 export function getTitleGenerationModel() {
   try {
     return String(localStorage.getItem(TITLE_GENERATION_MODEL_KEY) || "").trim();
-  } catch (_) {
+  } catch {
     return "";
   }
 }
@@ -1996,7 +1996,7 @@ export function setTitleGenerationModel(modelName) {
     } else {
       localStorage.removeItem(TITLE_GENERATION_MODEL_KEY);
     }
-  } catch (_) {}
+  } catch {}
   ["select-chat-title-model", "setting-title-generation-model"].forEach((id) => {
     const sel = document.getElementById(id);
     if (!sel) return;
@@ -2215,7 +2215,7 @@ export async function requestSessionTitleGeneration(sessionId, options = {}) {
       }
     }
     return data;
-  } catch (err) {
+  } catch {
     const latestSession = chatSessions.find((s) => s.id === sessionId);
     if (latestSession && latestSession._titleGenSeq === reqSeq && (force || !latestSession.titleEdited)) {
       const firstUser = compactMessages.find((m) => m.role === "user");

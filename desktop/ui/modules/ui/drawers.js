@@ -8,7 +8,7 @@ export function hasOpenModalForDrawerEscape() {
   const candidates = document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"]');
   for (let i = 0; i < candidates.length; i += 1) {
     const el = candidates[i];
-    if (!el || el.id === "security-verification-drawer" || el.id === "branches-drawer" || el.id === "documents-drawer" || el.id === "chat-params-inspector") {
+    if (!el || el.id === "security-verification-drawer" || el.id === "branches-drawer" || el.id === "documents-drawer" || el.id === "chat-params-inspector" || el.id === "projects-workspaces-drawer") {
       continue;
     }
     if (el.classList.contains("hidden") || el.hasAttribute("hidden")) continue;
@@ -44,7 +44,7 @@ export const RightDrawerCoordinator = {
       if (id === excluded || !entry.autoCollapseHistory) continue;
       try {
         if (entry.isOpen()) return true;
-      } catch (_) {}
+      } catch {}
     }
     return false;
   },
@@ -81,7 +81,7 @@ export const RightDrawerCoordinator = {
           if (entry.isOpen()) {
             entry.close({ restoreFocus: false });
           }
-        } catch (_) {}
+        } catch {}
       });
     } finally {
       this._switchingToId = null;
