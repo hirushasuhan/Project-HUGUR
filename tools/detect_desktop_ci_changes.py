@@ -79,6 +79,11 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
     # Desktop CI browser/UI test runner, helper, and JS tests executed by desktop-frontend-and-config.
     ("tools/ci_gate_runner.py", "explicit:desktop-ci-gate"),
     ("tools/playwright_test_helper.py", "explicit:desktop-playwright-helper"),
+    ("tests/_ui_modules.py", "explicit:desktop-ui-test-loader"),
+    ("tests/_ui_module_loader.mjs", "explicit:desktop-ui-test-loader"),
+    ("tools/_ui_module_loader.cjs", "explicit:desktop-ui-test-loader"),
+    ("research/tests/_desktop_sources.py", "explicit:desktop-ui-test-loader"),
+    ("research/tests/_bootstrap.py", "explicit:desktop-test-bootstrap"),
     (
         "tools/test_header_model_memory_popover_js.js",
         "explicit:desktop-frontend-test",
