@@ -46,12 +46,20 @@ try:
         model_resource_manager,
         net_guard,  # noqa: F401
     )
+    from research.reasoning_effort import (
+        is_unsupported_reasoning_param_error,
+        normalize_openai_reasoning_effort,
+    )
     from research.subprocess_win32 import no_window_kwargs
 except ModuleNotFoundError:
     import hardware_deep_probe
     import hardware_telemetry
     import ingest
     import model_resource_manager
+    from reasoning_effort import (  # type: ignore[no-redef]
+        is_unsupported_reasoning_param_error,
+        normalize_openai_reasoning_effort,
+    )
     from subprocess_win32 import no_window_kwargs
 
 
@@ -2709,40 +2717,6 @@ class SidecarRuntimeManager:
         tail = max_chars - head - 32
         return text[:head] + "\n...[context truncated for KV fit]...\n" + text[-tail:]
 
-    @staticmethod
-    def _normalize_reasoning_effort(raw: Any) -> str | None:
-        if not isinstance(raw, str):
-            return None
-        val = raw.strip().lower()
-        if val in ("", "auto"):
-            return None
-        if val in ("off", "none"):
-            return "none"
-        if val in ("low", "medium", "high"):
-            return val
-        return None
-
-    @staticmethod
-    def _is_unsupported_reasoning_error(status_code: int, err_body: str) -> bool:
-        if status_code != 400:
-            return False
-        low = (err_body or "").lower()
-        if not low:
-            return False
-        return any(
-            tok in low
-            for tok in (
-                "reasoning_effort",
-                "reasoning",
-                "unknown field",
-                "unrecognized",
-                "unsupported",
-                "unexpected",
-                "additional properties",
-                "invalid param",
-            )
-        )
-
     def query_llama_cpp(
         self,
         prompt: str,
@@ -2863,7 +2837,7 @@ class SidecarRuntimeManager:
                             break
             if cleaned_stops:
                 safe_stop = cleaned_stops
-        safe_reasoning_effort = self._normalize_reasoning_effort(reasoning_effort)
+        safe_reasoning_effort = normalize_openai_reasoning_effort(reasoning_effort)
         stripped_reasoning_effort = False
 
         cur_prompt = self._clamp_prompt_for_ctx(prompt, max_chars=9200)
@@ -3129,7 +3103,7 @@ class SidecarRuntimeManager:
                     if (
                         safe_reasoning_effort is not None
                         and not stripped_reasoning_effort
-                        and self._is_unsupported_reasoning_error(exc.code, err_body)
+                        and is_unsupported_reasoning_param_error(exc.code, err_body)
                     ):
                         stripped_reasoning_effort = True
                         _log.warning(

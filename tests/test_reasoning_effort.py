@@ -38,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 
 import desktop.bridge_server as bridge_server  # noqa: E402
-from research import cloud_ai, local_sidecars  # noqa: E402
+from research import cloud_ai, local_sidecars, reasoning_effort  # noqa: E402
 
 
 class _FakeHTTPResponse:
@@ -162,6 +162,118 @@ class TestReasoningEffortValidationAndMapping(unittest.TestCase):
                     bridge_server._build_provider_reasoning_params(level, provider),
                     {"reasoning_effort": level},
                 )
+
+
+class TestSharedReasoningEffortModule(unittest.TestCase):
+    def test_constants_and_bridge_bindings(self):
+        self.assertEqual(
+            reasoning_effort.VALID_REASONING_EFFORT_LEVELS,
+            ("auto", "off", "low", "medium", "high"),
+        )
+        self.assertEqual(
+            bridge_server.VALID_REASONING_EFFORT_LEVELS,
+            reasoning_effort.VALID_REASONING_EFFORT_LEVELS,
+        )
+        self.assertEqual(len(reasoning_effort.UNSUPPORTED_REASONING_ERROR_TOKENS), 8)
+        self.assertEqual(
+            reasoning_effort.OLLAMA_UNSUPPORTED_THINK_TOKENS,
+            ("think", "does not support thinking"),
+        )
+
+    def test_normalize_openai_reasoning_effort(self):
+        for raw, expected in [
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("  HIGH  ", "high"),
+            ("off", "none"),
+            ("  OFF ", "none"),
+            ("none", "none"),
+            ("None", "none"),
+            ("auto", None),
+            ("  AUTO  ", None),
+            ("", None),
+            ("   ", None),
+            ("minimal", None),
+            ("xhigh", None),
+            (None, None),
+            (True, None),
+            (42, None),
+            (["high"], None),
+        ]:
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    reasoning_effort.normalize_openai_reasoning_effort(raw),
+                    expected,
+                )
+
+    def test_is_unsupported_reasoning_param_error_default_mode(self):
+        for token in reasoning_effort.UNSUPPORTED_REASONING_ERROR_TOKENS:
+            with self.subTest(token=token):
+                self.assertTrue(
+                    reasoning_effort.is_unsupported_reasoning_param_error(
+                        400, f"Bad request: {token.upper()} rejected"
+                    )
+                )
+
+        # Negative controls: Ollama-specific tokens must NOT match in default mode
+        for ollama_msg in (
+            '{"error":"invalid field: think"}',
+            '{"error":"model does not support thinking"}',
+        ):
+            with self.subTest(ollama_msg=ollama_msg):
+                self.assertFalse(
+                    reasoning_effort.is_unsupported_reasoning_param_error(
+                        400, ollama_msg
+                    )
+                )
+
+        # Non-400 status codes, empty bodies, and unrelated 400 errors must return False
+        self.assertFalse(
+            reasoning_effort.is_unsupported_reasoning_param_error(
+                500, "unsupported parameter: reasoning_effort"
+            )
+        )
+        self.assertFalse(reasoning_effort.is_unsupported_reasoning_param_error(400, ""))
+        self.assertFalse(
+            reasoning_effort.is_unsupported_reasoning_param_error(
+                400, "context length exceeded"
+            )
+        )
+
+    def test_is_unsupported_reasoning_param_error_ollama_mode_and_bridge_delegation(
+        self,
+    ):
+        for token in (
+            reasoning_effort.UNSUPPORTED_REASONING_ERROR_TOKENS
+            + reasoning_effort.OLLAMA_UNSUPPORTED_THINK_TOKENS
+        ):
+            msg = f"Bad request: {token}"
+            with self.subTest(token=token):
+                self.assertTrue(
+                    reasoning_effort.is_unsupported_reasoning_param_error(
+                        400, msg, include_ollama_tokens=True
+                    )
+                )
+                self.assertTrue(
+                    bridge_server._is_unsupported_reasoning_param_error(400, msg)
+                )
+
+        self.assertFalse(
+            reasoning_effort.is_unsupported_reasoning_param_error(
+                400, "context length exceeded", include_ollama_tokens=True
+            )
+        )
+        self.assertFalse(
+            bridge_server._is_unsupported_reasoning_param_error(
+                400, "context length exceeded"
+            )
+        )
+        self.assertFalse(
+            bridge_server._is_unsupported_reasoning_param_error(
+                500, "model does not support thinking"
+            )
+        )
 
 
 class TestOllamaReasoningEffortExecution(unittest.TestCase):

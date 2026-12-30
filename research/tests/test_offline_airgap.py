@@ -397,9 +397,13 @@ class TestOfflineAirGapDirect(unittest.TestCase):
                 "http://127.0.0.1:9090/v1/chat/completions",
                 "https://api.openai.com/v1/chat/completions",
             ):
-                with self.assertRaises(OfflineModeRejected):
+                with self.assertRaises(
+                    (OfflineModeRejected, cloud_ai.OfflineModeRejected)
+                ):
                     cloud_ai._validate_cloud_endpoint_url(blocked)
-                with self.assertRaises(OfflineModeRejected):
+                with self.assertRaises(
+                    (OfflineModeRejected, cloud_ai.OfflineModeRejected)
+                ):
                     cloud_ai._validate_cloud_endpoint_url(blocked, allow_private=True)
 
             with patch.object(
