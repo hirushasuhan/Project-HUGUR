@@ -175,7 +175,7 @@ export async function copyTextToClipboardSafe(text) {
   try {
     await navigator.clipboard.writeText(text);
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -323,7 +323,7 @@ export function stopDeveloperLogStream() {
   if (devLogStreamAbort) {
     try {
       devLogStreamAbort.abort();
-    } catch (_) {}
+    } catch {}
     devLogStreamAbort = null;
   }
 }
@@ -334,7 +334,7 @@ export async function startDeveloperLogStream() {
 
   // 1. Load buffered logs immediately so drawer is populated on open
   try {
-    const initRes = await fetch(`${API_BASE}/api/logs?limit=300`);
+    const initRes = await fetch(`${API_BASE}/api/logs?limit=300&compact=1`);
     if (initRes.ok) {
       const initData = await initRes.json();
       if (Array.isArray(initData.entries)) {
@@ -343,7 +343,7 @@ export async function startDeveloperLogStream() {
         renderDevLogDrawerBody(true);
       }
     }
-  } catch (_) {}
+  } catch {}
 
   if (!devLogDrawerOpen) return;
 
@@ -370,7 +370,7 @@ export async function startDeveloperLogStream() {
         try {
           const entry = JSON.parse(rawJson);
           appendDevLogEntry(entry);
-        } catch (_) {}
+        } catch {}
       },
     });
   } catch (err) {
@@ -408,7 +408,7 @@ export function openDeveloperLogDrawer(opts = {}) {
   } else {
     drawer.classList.remove("hidden");
     drawer.removeAttribute("inert");
-    try { drawer.inert = false; } catch (_) {}
+    try { drawer.inert = false; } catch {}
     drawer.setAttribute("aria-hidden", "false");
     const focusTarget =
       document.getElementById("log-search-input") ||
@@ -437,7 +437,7 @@ export function closeDeveloperLogDrawer(options = {}) {
   if (drawer) {
     drawer.classList.add("hidden");
     drawer.setAttribute("inert", "");
-    try { drawer.inert = true; } catch (_) {}
+    try { drawer.inert = true; } catch {}
     drawer.setAttribute("aria-hidden", "true");
   }
   const restoreTarget =
@@ -604,7 +604,7 @@ export function setupDeveloperLogsAndHealth() {
       try {
         await navigator.clipboard.writeText(text);
         showToast(`Copied ${visible.length} log line(s) to clipboard.`, "success");
-      } catch (_) {
+      } catch {
         showToast("Could not copy logs to clipboard.", "warning");
       }
     });
