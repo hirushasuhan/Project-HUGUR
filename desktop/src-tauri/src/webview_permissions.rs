@@ -31,42 +31,7 @@ pub(crate) fn is_allowed_local_media_origin(uri: &str) -> bool {
 
 #[cfg(windows)]
 pub(crate) fn configure_webview_microphone_permissions(window: &tauri::WebviewWindow) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    };
-    use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
-
-    let _ = window.with_webview(|platform_webview| unsafe {
-        let Ok(core_webview) = platform_webview.controller().CoreWebView2() else {
-            return;
-        };
-        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-            if args.PermissionKind(&mut kind).is_ok()
-                && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-            {
-                let mut uri_ptr = webview2_com::pwstr_from_str("");
-                let uri = if args.Uri(&mut uri_ptr).is_ok() {
-                    take_pwstr(uri_ptr)
-                } else {
-                    String::new()
-                };
-                let state = if is_allowed_local_media_origin(&uri) {
-                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                } else {
-                    COREWEBVIEW2_PERMISSION_STATE_DENY
-                };
-                let _ = args.SetState(state);
-            }
-            Ok(())
-        }));
-        let mut token = 0i64;
-        let _ = core_webview.add_PermissionRequested(&handler, &mut token);
-    });
+    crate::platform_win32::configure_webview_microphone_permissions(window);
 }
 
 #[cfg(target_os = "linux")]

@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::job_object::{attach_child_to_kill_on_close_job, BridgeJobObject};
+use crate::platform_win32::{attach_child_to_kill_on_close_job, BridgeJobObject};
 use crate::release_slots;
 
 #[derive(serde::Serialize, Clone)]

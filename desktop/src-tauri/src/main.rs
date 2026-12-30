@@ -1,11 +1,11 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 
 mod bridge;
 mod ipc_commands;
-mod job_object;
+mod platform_win32;
 mod release_slots;
-mod theme;
 mod webview_permissions;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,7 +17,7 @@ use tauri::Manager;
 
 use bridge::{resolve_active_version, shutdown_bridge_child, spawn_bridge_daemon, AppState};
 use ipc_commands::{emit_window_hidden, reveal_main_and_close_splash, reveal_main_window};
-use theme::apply_native_titlebar_theme;
+use platform_win32::apply_native_titlebar_theme;
 use webview_permissions::configure_webview_microphone_permissions;
 
 fn fallback_app_icon_resource<'a>() -> Option<tauri::image::Image<'a>> {

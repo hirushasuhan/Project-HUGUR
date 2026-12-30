@@ -219,6 +219,12 @@ DEPENDABOT_LOCKFILE_BASENAMES = frozenset(
         "package.json",
         "yarn.lock",
         "pnpm-lock.yaml",
+        "pyproject.toml",
+        "requirements.txt",
+        "requirements-ci.txt",
+        "requirements-mypy.txt",
+        "requirements-playwright.txt",
+        "requirements-ruff.txt",
     }
 )
 EXEMPT_LINE_RE = re.compile(

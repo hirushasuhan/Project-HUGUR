@@ -4,12 +4,18 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
 from desktop.scripts.validate_tauri_config import validate_desktop_config
-from desktop.scripts.validate_tauri_ipc import validate_tauri_ipc
+from desktop.scripts.validate_tauri_ipc import (
+    DEFAULT_MAIN_RS,
+    REPO_ROOT,
+    _default_js_paths,
+    validate_tauri_ipc,
+)
 
 
 def _make_valid_fixture(root: Path) -> tuple[Path, Path, Path]:
@@ -547,6 +553,100 @@ fn main() {
                     for e in errors
                 ),
                 errors,
+            )
+
+    @staticmethod
+    def _extract_validate_tauri_ipc_hook_block() -> str:
+        pre_commit_path = REPO_ROOT / ".pre-commit-config.yaml"
+        pre_commit_text = pre_commit_path.read_text(encoding="utf-8")
+        match = re.search(
+            r"^\s*- id:\s*validate-tauri-ipc\s*\n(?P<body>(?:        .*\n?)*)",
+            pre_commit_text,
+            flags=re.MULTILINE,
+        )
+        if not match:
+            raise AssertionError(
+                "validate-tauri-ipc hook not found in .pre-commit-config.yaml"
+            )
+        return match.group("body")
+
+    @classmethod
+    def _extract_validate_tauri_ipc_files_pattern(cls) -> str:
+        hook_body = cls._extract_validate_tauri_ipc_hook_block()
+        files_match = re.search(
+            r"^\s+files:\s*(.+?)\s*$", hook_body, flags=re.MULTILINE
+        )
+        if not files_match:
+            raise AssertionError(
+                "validate-tauri-ipc hook is missing a `files:` filter in .pre-commit-config.yaml"
+            )
+        pattern = files_match.group(1).strip()
+        if len(pattern) >= 2 and pattern[0] == pattern[-1] and pattern[0] in ("'", '"'):
+            pattern = pattern[1:-1]
+        return pattern
+
+    def test_pre_commit_hook_filter_matches_all_scanned_ipc_files(self) -> None:
+        hook_body = self._extract_validate_tauri_ipc_hook_block()
+        self.assertIn("language: system", hook_body)
+        self.assertIn("pass_filenames: false", hook_body)
+
+        pattern = self._extract_validate_tauri_ipc_files_pattern()
+        compiled = re.compile(pattern)
+
+        js_paths = _default_js_paths()
+        self.assertTrue(js_paths, "_default_js_paths() returned no JS files")
+        module_rel_paths = [
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in js_paths
+            if p.relative_to(REPO_ROOT).as_posix().startswith("desktop/ui/modules/")
+        ]
+        self.assertTrue(
+            module_rel_paths,
+            "Expected _default_js_paths() to include desktop/ui/modules/ JS files",
+        )
+
+        expected_paths = [
+            DEFAULT_MAIN_RS.relative_to(REPO_ROOT).as_posix(),
+            "desktop/scripts/validate_tauri_ipc.py",
+            *(p.relative_to(REPO_ROOT).as_posix() for p in js_paths),
+        ]
+        unmatched = [rel for rel in expected_paths if compiled.search(rel) is None]
+        self.assertEqual(
+            unmatched,
+            [],
+            f"validate-tauri-ipc files regex {pattern!r} failed to match: {unmatched}",
+        )
+
+    def test_negative_control_pre_commit_hook_filter_parity_and_scope(self) -> None:
+        legacy_regex = re.compile(
+            r"^desktop/(src-tauri/src/main\.rs|ui/(app|splash)\.js|scripts/validate_tauri_ipc\.py)$"
+        )
+        module_rel_paths = [
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in _default_js_paths()
+            if p.relative_to(REPO_ROOT).as_posix().startswith("desktop/ui/modules/")
+        ]
+        self.assertTrue(
+            module_rel_paths,
+            "Expected desktop/ui/modules/ files for legacy-regex negative control",
+        )
+        for rel in module_rel_paths:
+            self.assertIsNone(
+                legacy_regex.search(rel),
+                f"Legacy regex unexpectedly matched module file {rel!r}",
+            )
+
+        updated_regex = re.compile(self._extract_validate_tauri_ipc_files_pattern())
+        unrelated_paths = (
+            "README.md",
+            "desktop/ui/styles/views.css",
+            "desktop/ui/assets/vendor/purify.min.js",
+            "desktop/ui/modules/README.md",
+        )
+        for rel in unrelated_paths:
+            self.assertIsNone(
+                updated_regex.search(rel),
+                f"validate-tauri-ipc regex unexpectedly matched unrelated path {rel!r}",
             )
 
 

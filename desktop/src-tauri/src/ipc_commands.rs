@@ -2,7 +2,7 @@ use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager};
 
 use crate::bridge::{resolve_active_version, shutdown_bridge_child, AppState, BridgeConfig};
-use crate::theme::apply_native_titlebar_theme;
+use crate::platform_win32::apply_native_titlebar_theme;
 
 const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
 const EVENT_WINDOW_SHOWN: &str = "hugur://window-shown";
