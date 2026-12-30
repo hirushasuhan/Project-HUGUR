@@ -148,9 +148,14 @@ class TestUIEslintGate(unittest.TestCase):
             "desktop-frontend-and-config must include tools/eslint/package-lock.json in cache-dependency-path",
         )
         self.assertIn(
-            "./tools/eslint/node_modules/.bin/eslint --max-warnings 0 desktop/ui tests tools desktop/openui_bundle desktop/rich_bundle",
+            "./tools/eslint/node_modules/.bin/eslint desktop/ui",
             job_block,
-            "desktop-frontend-and-config must run the locked ESLint binary with --max-warnings 0 on all first-party JS targets",
+            "desktop-frontend-and-config must run the locked ESLint binary on desktop/ui",
+        )
+        self.assertIn(
+            "python tools/ci_gate_runner.py tools-suite --profile ui-eslint",
+            job_block,
+            "desktop-frontend-and-config must run ui-eslint gate tests enforcing --max-warnings 0 across all first-party JS targets",
         )
 
     def test_pre_commit_ui_eslint_hook_contract_and_fail_closed_negative_control(
@@ -257,7 +262,9 @@ class TestUIEslintGate(unittest.TestCase):
             r"LEGACY_SCRIPT_GLOBALS\s*=\s*Object\.freeze\(\s*\[([\s\S]*?)\]\s*\)",
             compat_src,
         )
-        self.assertIsNotNone(allowlist_match, "compat/globals.js must export LEGACY_SCRIPT_GLOBALS")
+        self.assertIsNotNone(
+            allowlist_match, "compat/globals.js must export LEGACY_SCRIPT_GLOBALS"
+        )
         assert allowlist_match is not None
         symbols = re.findall(r'"([A-Za-z_$][A-Za-z0-9_$]*)"', allowlist_match.group(1))
         self.assertGreater(len(symbols), 0)
@@ -328,8 +335,14 @@ class TestUIEslintGate(unittest.TestCase):
             )
         error_count = sum(entry.get("errorCount", 0) for entry in payload)
         warning_count = sum(entry.get("warningCount", 0) for entry in payload)
-        self.assertEqual(error_count, 0, "Expected 0 ESLint errors across all first-party targets")
-        self.assertEqual(warning_count, 0, "Expected 0 ESLint warnings across all first-party targets")
+        self.assertEqual(
+            error_count, 0, "Expected 0 ESLint errors across all first-party targets"
+        )
+        self.assertEqual(
+            warning_count,
+            0,
+            "Expected 0 ESLint warnings across all first-party targets",
+        )
 
         # Clean temporary fixture under desktop/ui/ must also pass.
         with tempfile.TemporaryDirectory(

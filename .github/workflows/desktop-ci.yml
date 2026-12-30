@@ -193,7 +193,7 @@ jobs:
         run: npm ci --prefix tools/eslint
 
       - name: Run Desktop UI ESLint Gate
-        run: ./tools/eslint/node_modules/.bin/eslint --max-warnings 0 desktop/ui tests tools desktop/openui_bundle desktop/rich_bundle
+        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui
 
       - name: Run UI ESLint Gate Unit Tests
         run: python tools/ci_gate_runner.py tools-suite --profile ui-eslint
