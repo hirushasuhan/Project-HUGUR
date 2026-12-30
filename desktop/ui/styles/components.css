@@ -3275,8 +3275,83 @@
   }
   .agency-browser-controls {
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
     align-items: center;
+  }
+  .agency-browser-controls .form-input {
+    flex: 1 1 240px;
+    min-width: 200px;
+  }
+  .catalog-category-select {
+    flex: 0 1 240px;
+    max-width: 240px;
+  }
+  .catalog-shown-count {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  .catalog-pagination-footer {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+  }
+  .catalog-pagination-footer.hidden {
+    display: none;
+  }
+  .catalog-pagination-meta {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+  }
+  .ecc-skill-card {
+    cursor: pointer;
+    transition: border-color var(--trans-fast), background var(--trans-fast);
+  }
+  .ecc-skill-card:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-card-hover);
+  }
+  .ecc-skill-card.selected {
+    border-color: var(--border-glow);
+  }
+  .ecc-skill-card.disabled-skill {
+    opacity: 0.72;
+  }
+  .ecc-skill-card .skill-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .btn-ecc-view-details {
+    min-height: var(--target-min-size);
+    min-width: var(--target-min-size);
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    cursor: pointer;
+    transition: color var(--trans-fast), border-color var(--trans-fast), background var(--trans-fast);
+  }
+  .btn-ecc-view-details:hover {
+    color: var(--text-main);
+    border-color: var(--border-subtle);
+    background: var(--bg-surface-hover);
+  }
+  .btn-ecc-view-details:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
   }
   .agency-catalog-grid {
     max-height: 520px;
