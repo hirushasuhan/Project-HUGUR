@@ -54,6 +54,9 @@ ALLOWED_EXACT_CLASSES: frozenset[str] = frozenset(
         "target-size-exempt",  # WCAG 2.2 SC 2.5.8 exemption hook
         "assistant-text",  # inline-code contrast contract verified by browser a11y tests
         "chat-input-wrapper",  # focus-within contract verified by UI focus tests
+        "tone-allow",  # semantic HITL dock accent contract verified by test_startup_theme_ui.py
+        "tone-session",  # semantic HITL dock accent contract verified by test_startup_theme_ui.py
+        "tone-decline",  # semantic HITL dock accent contract verified by test_startup_theme_ui.py
     }
 )
 

@@ -3470,6 +3470,22 @@
     border-color: var(--accent);
     background: var(--bg-card-hover);
   }
+  .cid-option-btn.tone-allow {
+    border-color: var(--status-success-border);
+    background: rgba(16, 185, 129, 0.14);
+    color: var(--status-success);
+    font-weight: 600;
+  }
+  .cid-option-btn.tone-session {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+  .cid-option-btn.tone-decline {
+    border-color: var(--status-danger-border);
+    color: var(--status-danger-fg);
+  }
   .cid-option-num {
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
