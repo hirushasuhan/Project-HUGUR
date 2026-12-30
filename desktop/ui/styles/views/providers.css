@@ -658,6 +658,7 @@
     min-height: 220px;
   }
   .mcp-tool-card {
+    flex-shrink: 0;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-xs);
     background: var(--bg-surface);
