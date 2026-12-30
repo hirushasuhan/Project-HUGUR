@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
@@ -557,7 +557,6 @@ fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
 }
 
 const BRIDGE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
-const BRIDGE_STARTUP_MAX_LINES: usize = 30;
 
 fn parse_bridge_ready_port(line: &str) -> Option<u16> {
     let idx = line.find("PAI_BRIDGE_READY")?;
@@ -576,15 +575,23 @@ fn wait_for_bridge_ready_port<R: Read + Send + 'static>(
     timeout: Duration,
 ) -> Option<u16> {
     let (tx, rx) = std::sync::mpsc::channel();
+    let deadline = Instant::now().checked_add(timeout);
     std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
+        let mut line_buf = Vec::new();
         let mut found_port = None;
-        for _ in 0..BRIDGE_STARTUP_MAX_LINES {
-            line.clear();
-            match reader.read_line(&mut line) {
+        loop {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
+            line_buf.clear();
+            match reader.read_until(b'\n', &mut line_buf) {
                 Ok(0) => break,
                 Ok(_) => {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        break;
+                    }
+                    let line = String::from_utf8_lossy(&line_buf);
                     if let Some(port) = parse_bridge_ready_port(&line) {
                         found_port = Some(port);
                         break;
@@ -1382,6 +1389,89 @@ mod tests {
         assert!(
             eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
             "closing the stalled pipe must allow the background reader thread to exit"
+        );
+    }
+
+    #[test]
+    fn wait_for_bridge_ready_port_handles_verbose_preamble_and_drains_stdout() {
+        let (tx, reader, eof_rx) = ChannelReader::new();
+        let mut payload = Vec::new();
+        for i in 0..45 {
+            payload.extend_from_slice(format!("[boot] preamble line {i}\n").as_bytes());
+        }
+        payload.extend_from_slice(b"PAI_BRIDGE_READY {\"port\": 54321}\n");
+        tx.send(payload)
+            .expect("send verbose preamble and ready line");
+
+        let port = wait_for_bridge_ready_port(reader, Duration::from_secs(2));
+        assert_eq!(port, Some(54321));
+
+        tx.send(b"[info] post-ready output after verbose preamble\n".to_vec())
+            .expect("send post-ready output");
+        drop(tx);
+
+        assert!(
+            eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "background reader thread must continue draining stdout until EOF"
+        );
+    }
+
+    #[test]
+    fn wait_for_bridge_ready_port_ignores_non_utf8_preamble_lines() {
+        let (tx, reader, eof_rx) = ChannelReader::new();
+        let mut payload = Vec::new();
+        for i in 0..35 {
+            payload.extend_from_slice(format!("[boot] preamble line {i} ").as_bytes());
+            payload.extend_from_slice(b"\xff\xfe non-utf8\n");
+        }
+        payload.extend_from_slice(b"PAI_BRIDGE_READY {\"port\": 54322}\n");
+        tx.send(payload)
+            .expect("send non-utf8 preamble and ready line");
+
+        let port = wait_for_bridge_ready_port(reader, Duration::from_secs(2));
+        assert_eq!(port, Some(54322));
+
+        drop(tx);
+        assert!(
+            eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "background reader thread must drain stdout until EOF after non-utf8 preamble"
+        );
+    }
+
+    #[test]
+    fn wait_for_bridge_ready_port_times_out_on_continuous_non_ready_output() {
+        let (tx, reader, eof_rx) = ChannelReader::new();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop_producer = std::sync::Arc::clone(&stop);
+        let producer = std::thread::spawn(move || {
+            let mut i = 0usize;
+            while !stop_producer.load(Ordering::Relaxed) {
+                if tx
+                    .send(format!("[boot] noisy startup line {i}\n").into_bytes())
+                    .is_err()
+                {
+                    break;
+                }
+                i += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        let start = Instant::now();
+        let port = wait_for_bridge_ready_port(reader, Duration::from_millis(80));
+        let elapsed = start.elapsed();
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = producer.join();
+
+        assert_eq!(port, None);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "continuous non-ready stdout output must unblock after timeout"
+        );
+        assert!(
+            eof_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "closing the pipe after timeout must allow the background reader thread to exit"
         );
     }
 

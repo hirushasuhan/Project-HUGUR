@@ -834,7 +834,6 @@ namespace PaiDesktopControl
                 PrintError(error);
                 return 1;
             }
-
             MoveCursorAbsolute(x, y);
             Thread.Sleep(20);
             Native.INPUT[] inp = new Native.INPUT[1];

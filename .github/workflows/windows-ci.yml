@@ -61,6 +61,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -81,8 +83,27 @@ jobs:
           ruff format --check .
 
       - name: Mypy Baseline Ratchet
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
-          python tools/check_mypy_ratchet.py
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$PR_BASE_SHA" ]; then
+              echo "ERROR: pull_request base SHA is empty (failing closed)." >&2
+              exit 1
+            fi
+            EXTRA_ARGS=()
+            case ",${PR_LABELS}," in
+              *,trust-root-approved,*)
+                EXTRA_ARGS+=(--allow-baseline-increase)
+                ;;
+            esac
+            python tools/check_mypy_ratchet.py --base-ref "$PR_BASE_SHA" "${EXTRA_ARGS[@]}"
+          else
+            python tools/check_mypy_ratchet.py
+          fi
 
       - name: Run Mypy & Ruff Typing Gate Tests
         run: |
@@ -91,6 +112,10 @@ jobs:
       - name: Win32 Subprocess Lint Guard
         run: |
           python tools/check_subprocess_win32.py
+
+      - name: Python Import Boundary Guard
+        run: |
+          python tools/check_import_boundaries.py
 
       - name: Run Python Lint & Typing Gate Unit Tests (Zero Skips)
         run: |
@@ -111,7 +136,6 @@ jobs:
           python-version: '3.12'
 
       - name: Run Secret Leak Scanner
-        if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}
         run: python tools/check_secrets.py
 
       - name: Verify Release Version Alignment
@@ -269,17 +293,44 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.base_ref }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            BASE_SHA="$PR_BASE_SHA"
-            HEAD_SHA="$PR_HEAD_SHA"
-          elif [ "$EVENT_NAME" = "push" ]; then
+
+          run_base_threat_model_sync() {
+            BASE_REF="$1"
+            HEAD_REF="$2"
+            if [ -z "$BASE_REF" ] || ! git cat-file -e "${BASE_REF}^{commit}" 2>/dev/null; then
+              echo "::error title=threat-model-sync invalid base ref::Missing or invalid BASE_REF=${BASE_REF:-<empty>} (failing closed)." >&2
+              exit 1
+            fi
+            BASE_TMS_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/threat-model-sync-base.XXXXXX")"
+            trap 'rm -rf "$BASE_TMS_DIR"' EXIT
+            if ! git show "${BASE_REF}:tools/check_threat_model_sync.py" > "${BASE_TMS_DIR}/check_threat_model_sync.py" \
+              || [ ! -s "${BASE_TMS_DIR}/check_threat_model_sync.py" ]; then
+              echo "::error title=threat-model-sync base extraction failed::Failed to extract ${BASE_REF}:tools/check_threat_model_sync.py (failing closed)." >&2
+              exit 1
+            fi
+            PYTHONPATH="$BASE_TMS_DIR" python "${BASE_TMS_DIR}/check_threat_model_sync.py" \
+              --repo-root "$PWD" \
+              --base "$BASE_REF" \
+              --head "$HEAD_REF"
+          }
+
+          if [ "${EVENT_NAME:-}" = "pull_request" ]; then
+            BASE_SHA="${PR_BASE_SHA:-${PR_BASE_REF:+origin/${PR_BASE_REF}}}"
+            HEAD_SHA="${PR_HEAD_SHA:-HEAD}"
+            if [ -z "$BASE_SHA" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+              echo "::error title=threat-model-sync invalid base ref::Missing or invalid pull_request BASE_REF=${BASE_SHA:-<empty>} (failing closed)." >&2
+              exit 1
+            fi
+          elif [ "${EVENT_NAME:-}" = "push" ]; then
             HEAD_SHA="${PUSH_HEAD_SHA:-HEAD}"
-            BASE_SHA="$PUSH_BEFORE_SHA"
+            BASE_SHA="${PUSH_BEFORE_SHA:-}"
             if [ -z "$BASE_SHA" ] || [ "$BASE_SHA" = "$ZERO_SHA" ]; then
               if git rev-parse --verify "${HEAD_SHA}~1" >/dev/null 2>&1; then
                 BASE_SHA="$(git rev-parse "${HEAD_SHA}~1")"
@@ -292,12 +343,10 @@ jobs:
               eval "$(python tools/fetch_push_pr_metadata.py --mode shell-exports --user-agent hugur-threat-model-sync)"
             fi
           else
-            echo "::error title=threat-model-sync unsupported event::Unexpected EVENT_NAME=${EVENT_NAME}"
+            echo "::error title=threat-model-sync unsupported event::Unexpected EVENT_NAME=${EVENT_NAME:-<empty>}"
             exit 1
           fi
-          python tools/check_threat_model_sync.py \
-            --base "$BASE_SHA" \
-            --head "$HEAD_SHA"
+          run_base_threat_model_sync "$BASE_SHA" "$HEAD_SHA"
 
   codeowners-parity:
     runs-on: ubuntu-latest
@@ -318,8 +367,63 @@ jobs:
           python tools/ci_gate_runner.py tools-suite --profile codeowners-parity
 
       - name: Verify CODEOWNERS Security-Boundary Parity
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
-          python tools/check_codeowners_parity.py
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+
+          run_base_codeowners_parity() {
+            BASE_REF="$1"
+            if [ -z "$BASE_REF" ] || ! git cat-file -e "${BASE_REF}^{commit}" 2>/dev/null; then
+              echo "ERROR: Missing or invalid BASE_REF=${BASE_REF:-<empty>} for codeowners-parity (failing closed)." >&2
+              exit 1
+            fi
+            BASE_PARITY_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/codeowners-parity-base.XXXXXX")"
+            trap 'rm -rf "$BASE_PARITY_DIR"' EXIT
+            mkdir -p "${BASE_PARITY_DIR}/tools"
+            : > "${BASE_PARITY_DIR}/tools/__init__.py"
+            if ! git show "${BASE_REF}:tools/check_codeowners_parity.py" > "${BASE_PARITY_DIR}/tools/check_codeowners_parity.py" \
+              || [ ! -s "${BASE_PARITY_DIR}/tools/check_codeowners_parity.py" ] \
+              || ! git show "${BASE_REF}:tools/check_threat_model_sync.py" > "${BASE_PARITY_DIR}/tools/check_threat_model_sync.py" \
+              || [ ! -s "${BASE_PARITY_DIR}/tools/check_threat_model_sync.py" ] \
+              || ! git show "${BASE_REF}:tools/check_trust_root.py" > "${BASE_PARITY_DIR}/tools/check_trust_root.py" \
+              || [ ! -s "${BASE_PARITY_DIR}/tools/check_trust_root.py" ]; then
+              echo "ERROR: Failed to extract base-ref codeowners-parity scripts from ${BASE_REF} (failing closed)." >&2
+              exit 1
+            fi
+            PYTHONPATH="$BASE_PARITY_DIR" python "${BASE_PARITY_DIR}/tools/check_codeowners_parity.py" \
+              --repo-root "$PWD"
+          }
+
+          if [ "${EVENT_NAME:-}" = "pull_request" ]; then
+            BASE_REF="${PR_BASE_SHA:-${PR_BASE_REF:+origin/${PR_BASE_REF}}}"
+            run_base_codeowners_parity "$BASE_REF"
+          elif [ "${EVENT_NAME:-}" = "push" ]; then
+            BASE_REF="${PUSH_BEFORE_SHA:-}"
+            if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "$ZERO_SHA" ]; then
+              if git rev-parse --verify "${PUSH_HEAD_SHA:-HEAD}~1" >/dev/null 2>&1; then
+                BASE_REF="$(git rev-parse "${PUSH_HEAD_SHA:-HEAD}~1")"
+              else
+                BASE_REF=""
+              fi
+            fi
+            if [ -n "$BASE_REF" ]; then
+              run_base_codeowners_parity "$BASE_REF"
+            else
+              echo "Initial branch commit with no parent; running local checkout codeowners parity check."
+              python tools/check_codeowners_parity.py --repo-root "$PWD"
+            fi
+          elif [ "${EVENT_NAME:-}" = "workflow_dispatch" ] || [ "${EVENT_NAME:-}" = "workflow_call" ]; then
+            python tools/check_codeowners_parity.py --repo-root "$PWD"
+          else
+            echo "ERROR: Unexpected EVENT_NAME=${EVENT_NAME:-<empty>} for codeowners-parity (failing closed)." >&2
+            exit 1
+          fi
 
   python-research:
     runs-on: windows-latest
@@ -695,14 +799,69 @@ jobs:
         run: |
           cargo build --release --bin pai-core --bin hugur-core --bin pai-launcher
 
-      - name: Ensure Inno Setup Compiler
+      - name: Ensure Pinned Inno Setup Compiler
         timeout-minutes: 5
         run: |
-          if (-not (Get-Command ISCC.exe -ErrorAction SilentlyContinue) -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
-            choco install innosetup -y --no-progress --execution-timeout=300
-          } else {
-            Write-Host "Inno Setup compiler already installed."
-          }
+          python -c "
+          import hashlib, json, os, shutil, subprocess, tempfile, urllib.request
+          from pathlib import Path
+
+          def find_iscc():
+              found = shutil.which('ISCC.exe') or shutil.which('iscc')
+              if found:
+                  return Path(found)
+              candidates = [
+                  Path(r'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'),
+                  Path(r'C:\Program Files\Inno Setup 6\ISCC.exe'),
+              ]
+              local_app_data = os.environ.get('LOCALAPPDATA', '')
+              if local_app_data:
+                  candidates.append(Path(local_app_data) / 'Programs' / 'Inno Setup 6' / 'ISCC.exe')
+              for candidate in candidates:
+                  if candidate.is_file():
+                      return candidate
+              return None
+
+          existing = find_iscc()
+          if existing is not None:
+              print(f'Inno Setup compiler already installed at {existing}')
+              raise SystemExit(0)
+
+          pins = json.loads(Path('packaging/release_pins.json').read_text(encoding='utf-8'))['inno_setup']
+          version = pins['version']
+          url = pins['source_url']
+          expected_sha = pins['sha256'].lower()
+          dest = Path(tempfile.gettempdir()) / f'innosetup-{version}.exe'
+          print(f'Downloading {url} -> {dest}')
+          try:
+              with urllib.request.urlopen(url, timeout=60) as resp, open(dest, 'wb') as out:
+                  while chunk := resp.read(65536):
+                      out.write(chunk)
+          except Exception:
+              dest.unlink(missing_ok=True)
+              raise
+          h = hashlib.sha256()
+          with open(dest, 'rb') as f:
+              while chunk := f.read(65536):
+                  h.update(chunk)
+          actual = h.hexdigest().lower()
+          if actual != expected_sha:
+              dest.unlink(missing_ok=True)
+              raise SystemExit(f'FATAL: Inno Setup installer SHA-256 mismatch: got {actual}, expected {expected_sha}')
+          print(f'Verified {dest.name} SHA-256: {actual}')
+          try:
+              subprocess.run(
+                  [str(dest), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/ALLUSERS'],
+                  check=True,
+                  timeout=300,
+              )
+          finally:
+              dest.unlink(missing_ok=True)
+          installed = find_iscc()
+          if installed is None:
+              raise SystemExit('FATAL: Inno Setup compiler (ISCC.exe) not found after silent install.')
+          print(f'Installed pinned Inno Setup {version} at {installed}')
+          "
 
       - name: Download and Verify Pinned Embeddable Python Zip
         timeout-minutes: 5
