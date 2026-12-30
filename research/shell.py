@@ -285,7 +285,6 @@ _active_model_override: str | None = None
 
 def get_resident_model_name() -> str:
     """Retrieves active resident model name or returns 'no model loaded yet'."""
-    global _active_model_override
     if _active_model_override:
         return _active_model_override
     env_override = os.environ.get("PAI_ACTIVE_MODEL")
@@ -939,8 +938,8 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
 
     networks: list[dict] = []
     current: dict = {}
-    for line in out.splitlines():
-        line = line.strip()
+    for raw_line in out.splitlines():
+        line = raw_line.strip()
         if line.startswith("SSID"):
             if current and "ssid" in current:
                 networks.append(current)
@@ -3302,7 +3301,8 @@ def analyze_and_fix_bugs(
             if prev_pair is None or len(blk_body) > len(prev_pair[0]):
                 best_by_dest[dest_p] = (blk_body, existing_t)
 
-        for dest_p, (fixed_code, existing_t) in best_by_dest.items():
+        for dest_p, (raw_fixed_code, existing_t) in best_by_dest.items():
+            fixed_code = raw_fixed_code
             if existing_t and _has_truncation_stub_marker(existing_t, fixed_code):
                 cand_path = dest_p.with_name(dest_p.name + ".candidate")
                 try:

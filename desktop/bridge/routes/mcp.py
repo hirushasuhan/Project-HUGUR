@@ -671,7 +671,9 @@ def _post_route_161(self: Any, ctx: RouteContext) -> None:
                 confirm_fn=lambda _req: True,
                 allow_unpinned=True,
             )
-            for (srv_name, _cfg), res in zip(changed_targets, batch_results):
+            for (srv_name, _cfg), res in zip(
+                changed_targets, batch_results, strict=True
+            ):
                 if res.get("connected"):
                     reconnect_results[srv_name] = res
                 else:
@@ -817,7 +819,7 @@ def _post_route_162(self: Any, ctx: RouteContext) -> None:
                     status=403,
                 )
                 return
-            for (cfg, _overrides), p_res in zip(probe_targets, probed):
+            for (cfg, _overrides), p_res in zip(probe_targets, probed, strict=True):
                 p_res["transport"] = cfg.get("transport", "stdio")
                 results.append(p_res)
         any_ok = any(r.get("ok") for r in results)
@@ -1231,7 +1233,9 @@ def _post_route_163(self: Any, ctx: RouteContext) -> None:
                 confirm_fn=lambda _req: True,
                 allow_unpinned=True,
             )
-            for (res_idx, _entry), live_info in zip(connect_targets, batch_results):
+            for (res_idx, _entry), live_info in zip(
+                connect_targets, batch_results, strict=True
+            ):
                 is_connected = bool(live_info.get("connected"))
                 if is_connected:
                     connected_count += 1

@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -431,8 +432,10 @@ class TestCheckRulesetDrift(unittest.TestCase):
     def test_fetch_live_rulesets_follows_link_pagination(self) -> None:
         requested_urls: list[str] = []
 
-        def fake_urlopen(req: object, timeout: int = 20) -> mock.MagicMock:
-            url = getattr(req, "full_url")
+        def fake_urlopen(
+            req: urllib.request.Request, timeout: int = 20
+        ) -> mock.MagicMock:
+            url = req.full_url
             requested_urls.append(url)
             resp = mock.MagicMock()
             resp.__enter__.return_value = resp
@@ -495,12 +498,12 @@ class TestCheckRulesetDrift(unittest.TestCase):
                 requested_urls: list[str] = []
 
                 def fake_urlopen(
-                    req: object,
+                    req: urllib.request.Request,
                     timeout: int = 20,
                     next_url: str = bad_next,
                     _urls: list[str] = requested_urls,
                 ) -> mock.MagicMock:
-                    _urls.append(getattr(req, "full_url"))
+                    _urls.append(req.full_url)
                     resp = mock.MagicMock()
                     resp.__enter__.return_value = resp
                     resp.read.return_value = b"[]"

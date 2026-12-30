@@ -760,7 +760,9 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
                 dtype=lambda spec: spec,
                 asarray=lambda seq, dtype=None: _FakeNdArray(float(x) for x in seq),
                 frombuffer=_fake_frombuffer,
-                dot=lambda a, b: sum(float(x) * float(y) for x, y in zip(a, b)),
+                dot=lambda a, b: sum(
+                    float(x) * float(y) for x, y in zip(a, b, strict=True)
+                ),
                 linalg=fake_linalg,
             )
 
@@ -778,7 +780,9 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             [p["chunk_id"] for p in res_stdlib["passages"]],
             [p["chunk_id"] for p in res_numpy["passages"]],
         )
-        for p_std, p_np in zip(res_stdlib["passages"], res_numpy["passages"]):
+        for p_std, p_np in zip(
+            res_stdlib["passages"], res_numpy["passages"], strict=True
+        ):
             self.assertAlmostEqual(p_std["score"], p_np["score"], places=4)
 
     def test_big_endian_array_byteswap_roundtrip(self):
@@ -789,7 +793,7 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             unpacked = _unpack_vector_array(swapped_blob, len(sample) * 4)
         self.assertIsNotNone(unpacked)
         assert unpacked is not None
-        for expected, actual in zip(sample, unpacked):
+        for expected, actual in zip(sample, unpacked, strict=True):
             self.assertAlmostEqual(expected, actual, places=6)
 
     def test_hybrid_rrf_mixed_unembedded_and_embedded_collection(self):
@@ -3066,7 +3070,7 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
 
         def _traced_connect():
             conn = orig_connect()
-            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            conn.set_trace_callback(sql_queries.append)
             return conn
 
         try:
@@ -3396,7 +3400,7 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
 
                 def _traced_connect():
                     conn = orig_connect()
-                    conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+                    conn.set_trace_callback(sql_queries.append)
                     return conn
 
                 with mock.patch.object(
@@ -3475,7 +3479,7 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
 
         def _traced_connect():
             conn = orig_connect()
-            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            conn.set_trace_callback(sql_queries.append)
             return conn
 
         with (

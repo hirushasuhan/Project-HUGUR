@@ -1358,7 +1358,7 @@ def is_cloud_model(model_name: str) -> bool:
         return False
 
     # 4. Exact match against registered cloud provider models (e.g. deepseek-chat, deepseek-reasoner, gemini-2.5-flash)
-    for prov, meta in CLOUD_PROVIDERS.items():
+    for _prov, meta in CLOUD_PROVIDERS.items():
         prov_models = [m.lower() for m in meta.get("models", [])]
         if m_lower in prov_models:
             return True
@@ -1443,7 +1443,7 @@ def resolve_local_virtual_model(virtual_model: str, installed_models: list[str])
         chosen = _find_first(fast_patterns)
         if chosen:
             return chosen
-        return sorted(installed_models, key=lambda x: len(x))[0]
+        return sorted(installed_models, key=len)[0]
 
     elif vm == "auto:smart" or any(
         k in vm
@@ -2300,9 +2300,11 @@ def _filter_candidates_for_offline(
         except UrlRejected:
             continue
         if validated_ep != raw_ep:
-            cand = dict(cand)
-            cand["endpoint"] = validated_ep
-        filtered.append(cand)
+            updated_cand = dict(cand)
+            updated_cand["endpoint"] = validated_ep
+            filtered.append(updated_cand)
+        else:
+            filtered.append(cand)
     return filtered
 
 
@@ -2875,7 +2877,7 @@ def query_cloud_ai(
     ledger = QuotaLedger.get_instance()
     attempt_errors: list[str] = []
 
-    for attempt_idx, candidate in enumerate(candidates):
+    for _attempt_idx, candidate in enumerate(candidates):
         if callable(abort_fn) and abort_fn():
             return False, "Generation cancelled by user"
         prov = candidate["provider"]

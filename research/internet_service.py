@@ -110,11 +110,11 @@ def _get_guarded_opener(allow_private: bool = False) -> urllib.request.OpenerDir
                     urllib.request.ProxyHandler({}),
                     PinnedHTTPHandler(
                         allow_private=key,
-                        validator=lambda url, **kw: validate_url(url, **kw),
+                        validator=lambda url, **kw: validate_url(url, **kw),  # noqa: PLW0108  # Late lookup preserves test monkeypatching of validate_url
                     ),
                     PinnedHTTPSHandler(
                         allow_private=key,
-                        validator=lambda url, **kw: validate_url(url, **kw),
+                        validator=lambda url, **kw: validate_url(url, **kw),  # noqa: PLW0108  # Late lookup preserves test monkeypatching of validate_url
                     ),
                     _GuardedRedirect(allow_private=key),
                 )

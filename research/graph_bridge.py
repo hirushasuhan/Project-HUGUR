@@ -1416,7 +1416,7 @@ class WorkspaceGraphBridge:
         self._ordered_file_keys = [_walk_order_key(r) for r in ordered_rels]
 
         topo_acc = 0
-        for rel, wk in zip(ordered_rels, self._ordered_file_keys):
+        for rel, wk in zip(ordered_rels, self._ordered_file_keys, strict=True):
             entry = cache[rel]
             file_node_map: dict[str, dict[str, Any]] = {}
             for nd in entry.get("nodes") or ():
@@ -2003,7 +2003,7 @@ class WorkspaceGraphBridge:
             if pending_py_tasks:
                 py_results = self._parse_python_tasks(pending_py_tasks)
                 for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
-                    pending_py_tasks, py_results
+                    pending_py_tasks, py_results, strict=True
                 ):
                     parsed_cnt += 1
                     upserts[rel] = {
@@ -2126,7 +2126,7 @@ class WorkspaceGraphBridge:
             if pending_py_tasks:
                 py_results = self._parse_python_tasks(pending_py_tasks)
                 for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
-                    pending_py_tasks, py_results
+                    pending_py_tasks, py_results, strict=True
                 ):
                     parsed_cnt += 1
                     entry_dict = {
@@ -2543,8 +2543,8 @@ class WorkspaceGraphBridge:
 
         cache = self._load_file_cache_from_disk()
         applied = 0
-        for line in raw_text.splitlines():
-            line = line.strip()
+        for raw_line in raw_text.splitlines():
+            line = raw_line.strip()
             if not line:
                 continue
             try:

@@ -90,7 +90,7 @@ def resolve_evaluated_commit(
     except Exception as e:
         raise ValueError(
             f"Finding AU Gate Failed: Could not resolve git commit '{commit_val}': {e}"
-        )
+        ) from e
 
 
 def verify_shadow_evaluation_gate(
@@ -162,7 +162,9 @@ def verify_shadow_evaluation_gate(
                 f"pinned commit '{target_commit}'."
             )
     except subprocess.CalledProcessError as e:
-        raise RuntimeError(f"Finding BA Gate Failed: git status check failed: {e}")
+        raise RuntimeError(
+            f"Finding BA Gate Failed: git status check failed: {e}"
+        ) from e
 
     # Finding BA: Assert working tree has zero diff against the pinned evaluated commit in research/ and core/
     diff_proc = subprocess.run(
@@ -189,7 +191,7 @@ def verify_shadow_evaluation_gate(
     except Exception as e:
         raise RuntimeError(
             f"Finding BA Gate Failed: Could not resolve git tree ID for '{target_commit}:research': {e}"
-        )
+        ) from e
 
     try:
         proc_ctree = subprocess.run(
@@ -203,7 +205,7 @@ def verify_shadow_evaluation_gate(
     except Exception as e:
         raise RuntimeError(
             f"Finding BA Gate Failed: Could not resolve git tree ID for '{target_commit}:core': {e}"
-        )
+        ) from e
 
     # Finding BA: Verify working tree HEAD matches the pinned tree IDs
     try:
@@ -232,7 +234,7 @@ def verify_shadow_evaluation_gate(
             raise
         raise RuntimeError(
             f"Finding BA Gate Failed: Could not verify HEAD tree IDs against pinned commit: {e}"
-        )
+        ) from e
 
     # Finding AW: Host Rust core execution checks
     use_rust = os.environ.get("PAI_USE_RUST_CORE", "0").lower() in ("1", "true", "yes")
@@ -281,7 +283,7 @@ def verify_shadow_evaluation_gate(
     except Exception as e:
         raise RuntimeError(
             f"Finding AW Gate Failed: pai-core bridge handshake failed ({e})."
-        )
+        ) from e
 
     return {
         "use_rust_core": True,
@@ -319,7 +321,7 @@ def check_or_update_evaluation_manifest(
         except Exception as e:
             raise RuntimeError(
                 f"Finding AX/BA Gate Failed: Evaluation manifest at {manifest_path} is corrupt: {e}"
-            )
+            ) from e
 
         manifest_commit = data.get("evaluated_commit")
         manifest_hash = data.get("binary_hash")
@@ -378,7 +380,7 @@ def check_or_update_evaluation_manifest(
     except Exception as e:
         raise RuntimeError(
             f"Finding AX/BA Gate Failed: Could not write evaluation manifest to {manifest_path}: {e}"
-        )
+        ) from e
     return manifest_path
 
 

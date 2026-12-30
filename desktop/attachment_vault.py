@@ -762,7 +762,7 @@ def _decompress_pdf_stream_bounded(
         if len(stream_bytes) > stream_cap:
             raise VaultSecurityError(
                 f"PDF cumulative stream size exceeds {max_decomp_bytes} byte cap."
-            )
+            ) from None
         data = stream_bytes[:stream_cap]
         return data, remaining_budget - len(data), False
 
@@ -1933,10 +1933,13 @@ def _generate_image_thumbnail(raw_bytes: bytes, ext: str) -> tuple[bytes, str]:
 
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img.thumbnail((160, 120))
-            if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGBA" if "A" in img.mode else "RGB")
+            out_img = (
+                img.convert("RGBA" if "A" in img.mode else "RGB")
+                if img.mode not in ("RGB", "RGBA")
+                else img
+            )
             out = io.BytesIO()
-            img.save(out, format="PNG", optimize=True)
+            out_img.save(out, format="PNG", optimize=True)
             return out.getvalue(), "image/png"
     except Exception:
         return raw_bytes, EXT_TO_MIME.get(ext, "image/png")

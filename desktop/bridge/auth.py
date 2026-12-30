@@ -57,7 +57,9 @@ def _create_mcp_apps_host() -> Any:
 
 
 _mcp_apps_host = _LazySingletonProxy(_create_mcp_apps_host)
-_trace_collector = _LazySingletonProxy(lambda: agent_trace_otel.TraceCollector())
+_trace_collector = _LazySingletonProxy(
+    lambda: agent_trace_otel.TraceCollector()  # noqa: PLW0108  # Late lookup preserves lazy module proxy and monkeypatching
+)
 
 
 class _WorkspaceAccessError(PermissionError):
@@ -751,12 +753,15 @@ def _build_bridge_api_route_registry(
             )
         )
     for spec in prefix_specs:
-        if (
-            spec.max_body_bytes_attr is None
-            and spec.max_body_bytes == _MAX_REQUEST_BODY
-        ):
-            spec = spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
-        registry.register(spec)
+        registered_spec = (
+            spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
+            if (
+                spec.max_body_bytes_attr is None
+                and spec.max_body_bytes == _MAX_REQUEST_BODY
+            )
+            else spec
+        )
+        registry.register(registered_spec)
     return registry
 
 

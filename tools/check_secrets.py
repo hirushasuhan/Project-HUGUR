@@ -66,7 +66,7 @@ def get_tracked_files(repo_root: Path) -> list[Path]:
     except Exception:
         # Fallback: scan all non-ignored files
         files = []
-        for root, dirs, filenames in os.walk(repo_root):
+        for root, _dirs, filenames in os.walk(repo_root):
             if any(
                 p in root for p in [".git", "target", "dist", ".venv", "__pycache__"]
             ):

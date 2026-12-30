@@ -1053,7 +1053,7 @@ class LocalRAGStore:
                 return existing_meta
 
             update_rows: list[tuple[bytes, int, float, str, int]] = []
-            for (cid, _txt), vec in zip(backfill_chunks, backfill_vectors):
+            for (cid, _txt), vec in zip(backfill_chunks, backfill_vectors, strict=True):
                 if not vec:
                     return existing_meta
                 norm = _vector_norm(vec)

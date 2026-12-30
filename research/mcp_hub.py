@@ -1011,12 +1011,16 @@ def _split_command_tokens(cmd_str: str) -> list[str]:
         tokens = raw.split()
     cleaned: list[str] = []
     for tok in tokens:
-        if len(tok) >= 2 and (
-            (tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")
-        ):
-            tok = tok[1:-1]
-        if tok:
-            cleaned.append(tok)
+        cleaned_tok = (
+            tok[1:-1]
+            if len(tok) >= 2
+            and (
+                (tok[0] == '"' and tok[-1] == '"') or (tok[0] == "'" and tok[-1] == "'")
+            )
+            else tok
+        )
+        if cleaned_tok:
+            cleaned.append(cleaned_tok)
     return cleaned
 
 

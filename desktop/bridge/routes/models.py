@@ -547,7 +547,7 @@ def _post_route_113(self: Any, ctx: RouteContext) -> None:
                                     "sd.cpp eviction: kill() fallback failed",
                                     exc_info=True,
                                 )
-                        setattr(active_sc, "_sd_proc", None)
+                        active_sc._sd_proc = None
                         evicted.append("sd.cpp")
                 evicted_count = len(evicted)
                 nothing_evicted = evicted_count == 0
