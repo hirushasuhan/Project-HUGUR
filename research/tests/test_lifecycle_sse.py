@@ -1229,13 +1229,14 @@ class TestStaticLifecycleAndPollingAudit(unittest.TestCase):
         self.assertNotIn("renderOfficeControlPanes(", app_js[fetch_idx:fetch_end])
 
     def test_tauri_main_rs_emits_window_hidden_and_shown(self) -> None:
-        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
-            encoding="utf-8"
+        tauri_src_dir = REPO_ROOT / "desktop" / "src-tauri" / "src"
+        all_rs = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted(tauri_src_dir.rglob("*.rs"))
         )
-        self.assertIn('"hugur://window-hidden"', main_rs)
-        self.assertIn('"hugur://window-shown"', main_rs)
-        self.assertGreaterEqual(main_rs.count("emit_window_hidden("), 2)
-        self.assertGreaterEqual(main_rs.count("emit_window_shown("), 3)
+        self.assertIn('"hugur://window-hidden"', all_rs)
+        self.assertIn('"hugur://window-shown"', all_rs)
+        self.assertGreaterEqual(all_rs.count("emit_window_hidden("), 2)
+        self.assertGreaterEqual(all_rs.count("emit_window_shown("), 3)
 
 
 if __name__ == "__main__":

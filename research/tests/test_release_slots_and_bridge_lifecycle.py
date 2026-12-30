@@ -995,9 +995,11 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
     def test_tauri_main_rs_spawns_bridge_after_single_instance_and_configures_job_object(
         self,
     ):
-        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
-            encoding="utf-8"
+        tauri_src_dir = REPO_ROOT / "desktop" / "src-tauri" / "src"
+        all_rs = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted(tauri_src_dir.rglob("*.rs"))
         )
+        main_rs = (tauri_src_dir / "main.rs").read_text(encoding="utf-8")
         # Extract fn main() body
         main_idx = main_rs.index("fn main()")
         main_body = main_rs[main_idx:]
@@ -1011,13 +1013,13 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         self.assertNotIn("spawn_bridge_daemon()", main_body[:single_inst_idx])
 
         # Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and JOB_OBJECT_LIMIT_BREAKAWAY_OK must be configured
-        self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", main_rs)
-        self.assertIn("JOB_OBJECT_LIMIT_BREAKAWAY_OK", main_rs)
+        self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", all_rs)
+        self.assertIn("JOB_OBJECT_LIMIT_BREAKAWAY_OK", all_rs)
         self.assertIn(
             "JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK",
-            main_rs,
+            all_rs,
         )
-        self.assertIn("AssignProcessToJobObject", main_rs)
+        self.assertIn("AssignProcessToJobObject", all_rs)
         self.assertIn("mod release_slots;", main_rs)
 
     def test_signed_release_slot_immutability_and_prerelease_upgrade(self):

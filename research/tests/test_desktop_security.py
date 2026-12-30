@@ -799,13 +799,15 @@ class TestUpdaterSecurity(unittest.TestCase):
             )
 
     def test_tauri_main_defers_bridge_spawn_and_passes_host_metadata(self):
-        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
-            encoding="utf-8"
+        tauri_src_dir = REPO_ROOT / "desktop" / "src-tauri" / "src"
+        all_rs = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted(tauri_src_dir.rglob("*.rs"))
         )
+        main_rs = (tauri_src_dir / "main.rs").read_text(encoding="utf-8")
         self.assertIn(
-            'cmd.env("HUGUR_APP_PID", std::process::id().to_string())', main_rs
+            'cmd.env("HUGUR_APP_PID", std::process::id().to_string())', all_rs
         )
-        self.assertIn('cmd.env("HUGUR_APP_EXE", exe)', main_rs)
+        self.assertIn('cmd.env("HUGUR_APP_EXE", exe)', all_rs)
 
         main_fn_idx = main_rs.index("fn main()")
         main_body = main_rs[main_fn_idx:]

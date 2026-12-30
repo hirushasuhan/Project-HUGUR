@@ -450,6 +450,105 @@ class TestValidateTauriIpc(unittest.TestCase):
                 any("unknown payload key(s) progressPct" in e for e in errors), errors
             )
 
+    def test_valid_multifile_ipc_fixture_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_dir = root / "src"
+            src_dir.mkdir(parents=True)
+            (src_dir / "ipc_commands.rs").write_text(
+                """
+const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
+const EVENT_WINDOW_SHOWN: &str = "hugur://window-shown";
+
+#[tauri::command]
+pub(crate) fn set_close_behavior(to_tray: bool, state: tauri::State<AppState>) {}
+
+#[tauri::command]
+pub(crate) fn set_startup_progress(app: tauri::AppHandle, stage: String, percent: u8) {
+    let _ = app.emit(
+        "hugur-startup-progress",
+        serde_json::json!({"stage": stage, "percent": percent}),
+    );
+}
+
+#[tauri::command]
+pub(crate) fn app_window_ready(app: tauri::AppHandle) {}
+""",
+                encoding="utf-8",
+            )
+            (src_dir / "main.rs").write_text(
+                """
+mod ipc_commands;
+
+fn emit_events(window: &tauri::Window) {
+    let _ = window.emit(EVENT_WINDOW_HIDDEN, serde_json::json!({"visible": false, "source": "close"}));
+    let _ = window.emit(EVENT_WINDOW_SHOWN, serde_json::json!({"visible": true, "source": "tray"}));
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            ipc_commands::set_close_behavior,
+            ipc_commands::set_startup_progress,
+            ipc_commands::app_window_ready
+        ]);
+}
+""",
+                encoding="utf-8",
+            )
+            _, app_js, splash_js = _make_valid_ipc_fixture(root)
+            errors, stats = validate_tauri_ipc(
+                main_rs_path=src_dir,
+                js_paths=(app_js, splash_js),
+                allowed_unused_commands={},
+            )
+            self.assertEqual(errors, [], f"Unexpected multi-file IPC errors: {errors}")
+            self.assertEqual(stats["rust_commands"], 3)
+            self.assertEqual(stats["rust_events"], 3)
+
+    def test_negative_control_multifile_unregistered_command_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_dir = root / "src"
+            src_dir.mkdir(parents=True)
+            (src_dir / "ipc_commands.rs").write_text(
+                """
+#[tauri::command]
+pub(crate) fn set_close_behavior(to_tray: bool) {}
+
+#[tauri::command]
+pub(crate) fn orphan_command() {}
+""",
+                encoding="utf-8",
+            )
+            (src_dir / "main.rs").write_text(
+                """
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![ipc_commands::set_close_behavior]);
+}
+""",
+                encoding="utf-8",
+            )
+            app_js = root / "app.js"
+            app_js.write_text(
+                'invokeTauri("set_close_behavior", { toTray: true });\n',
+                encoding="utf-8",
+            )
+            errors, _ = validate_tauri_ipc(
+                main_rs_path=src_dir,
+                js_paths=(app_js,),
+                allowed_unused_commands={},
+            )
+            self.assertTrue(
+                any(
+                    "orphan_command" in e
+                    and "missing from tauri::generate_handler![]" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

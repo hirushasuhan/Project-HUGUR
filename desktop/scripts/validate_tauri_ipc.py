@@ -21,9 +21,30 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-DEFAULT_MAIN_RS = REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs"
+DEFAULT_TAURI_SRC_DIR = REPO_ROOT / "desktop" / "src-tauri" / "src"
+DEFAULT_MAIN_RS = DEFAULT_TAURI_SRC_DIR / "main.rs"
 DEFAULT_APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
 DEFAULT_SPLASH_JS = REPO_ROOT / "desktop" / "ui" / "splash.js"
+
+
+def _resolve_rust_sources(
+    main_rs_path: Path | None,
+) -> tuple[list[Path], str, str | None]:
+    """Resolve Rust source path(s) to scan.
+
+    - If `main_rs_path` is None, scans all `.rs` files under `DEFAULT_TAURI_SRC_DIR`.
+    - If `main_rs_path` is a directory, scans all `.rs` files recursively under it.
+    - If `main_rs_path` is a file, scans only that file (backward-compatible single-file mode).
+    """
+    target = DEFAULT_TAURI_SRC_DIR if main_rs_path is None else main_rs_path
+    if target.is_dir():
+        paths = sorted(target.rglob("*.rs"))
+        if not paths:
+            return [], str(target), f"No Rust source files found under: {target}"
+        return paths, str(target), None
+    if target.is_file():
+        return [target], target.name, None
+    return [], str(target), f"Missing Rust Tauri entrypoint: {target}"
 
 
 def _default_js_paths(
@@ -464,7 +485,7 @@ def extract_js_listeners(js_source: str, file_name: str) -> list[JsEventListener
 
 
 def validate_tauri_ipc(
-    main_rs_path: Path = DEFAULT_MAIN_RS,
+    main_rs_path: Path | None = None,
     js_paths: tuple[Path, ...] | None = None,
     allowed_unused_commands: dict[str, str] | None = None,
 ) -> tuple[list[str], dict[str, int]]:
@@ -481,18 +502,19 @@ def validate_tauri_ipc(
         else allowed_unused_commands
     )
 
-    if not main_rs_path.is_file():
-        return [f"Missing Rust Tauri entrypoint: {main_rs_path}"], {}
+    rust_paths, rust_label, resolve_err = _resolve_rust_sources(main_rs_path)
+    if resolve_err is not None:
+        return [resolve_err], {}
 
-    rust_source = main_rs_path.read_text(encoding="utf-8")
+    rust_source = "\n\n".join(p.read_text(encoding="utf-8") for p in rust_paths)
     rust_commands, registered_handlers = extract_rust_commands(rust_source)
     rust_events = extract_rust_events(rust_source)
 
     if not rust_commands:
-        errors.append(f"No #[tauri::command] handlers extracted from {main_rs_path}")
+        errors.append(f"No #[tauri::command] handlers extracted from {rust_label}")
     if not registered_handlers:
         errors.append(
-            f"No tauri::generate_handler![] entries extracted from {main_rs_path}"
+            f"No tauri::generate_handler![] entries extracted from {rust_label}"
         )
 
     registered_set = set(registered_handlers)
@@ -508,7 +530,7 @@ def validate_tauri_ipc(
     for cmd_name in sorted(rust_commands):
         if cmd_name not in registered_set:
             errors.append(
-                f"#[tauri::command] '{cmd_name}' is defined in {main_rs_path.name} "
+                f"#[tauri::command] '{cmd_name}' is defined in {rust_label} "
                 "but missing from tauri::generate_handler![]"
             )
 
@@ -624,7 +646,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Validate static Tauri Rust <-> JS IPC command and event parity."
     )
-    parser.add_argument("--main-rs", type=Path, default=DEFAULT_MAIN_RS)
+    parser.add_argument(
+        "--main-rs",
+        type=Path,
+        default=None,
+        help="Optional single Rust file or directory to scan (defaults to all .rs files under desktop/src-tauri/src/).",
+    )
     parser.add_argument("--app-js", type=Path, default=DEFAULT_APP_JS)
     parser.add_argument("--splash-js", type=Path, default=DEFAULT_SPLASH_JS)
     args = parser.parse_args(argv)
