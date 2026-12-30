@@ -42,17 +42,14 @@ else:
 
 if __package__:
     from .atomic_io import atomic_write_json
-else:
-    from atomic_io import atomic_write_json
-
-try:
-    from ingest import (
+    from .ingest import (
         sanitize_text_content,
         scan_secret_content,
         wrap_untrusted_envelope,
     )
-except ModuleNotFoundError:
-    from research.ingest import (
+else:
+    from atomic_io import atomic_write_json  # type: ignore[no-redef]
+    from ingest import (  # type: ignore[no-redef]
         sanitize_text_content,
         scan_secret_content,
         wrap_untrusted_envelope,
