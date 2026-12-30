@@ -77,6 +77,13 @@ repos:
         files: ^desktop/(src-tauri/src/main\.rs|ui/(?!assets/(vendor|openui)/).+\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
+      - id: validate-bridge-routes
+        name: Desktop bridge HTTP route parity validation (desktop/scripts/validate_bridge_routes.py)
+        entry: python -m desktop.scripts.validate_bridge_routes
+        language: system
+        files: ^desktop/(bridge/.*\.py|ui/.*\.js|scripts/validate_bridge_routes\.py)$
+        pass_filenames: false
+
       - id: check-unsafe-isolation
         name: Rust unsafe isolation check (tools/check_unsafe_isolation.py)
         entry: python tools/check_unsafe_isolation.py
@@ -94,7 +101,7 @@ repos:
         name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
         entry: python tools/check_trust_root.py
         language: system
-        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/((check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|import_boundaries|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|mypy_baseline\.json)|desktop/scripts/(validate_tauri_(config|ipc)|validate_csharp_helpers)\.py|pyproject\.toml|\.stylelintrc\.json|eslint\.config\.mjs)$
+        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/((check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|import_boundaries|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|mypy_baseline\.json)|desktop/scripts/validate_(tauri_(config|ipc)|bridge_routes|csharp_helpers)\.py|pyproject\.toml|\.stylelintrc\.json|eslint\.config\.mjs)$
         pass_filenames: false
 
       - id: ui-stylelint
