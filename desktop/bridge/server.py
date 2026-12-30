@@ -24,6 +24,19 @@ def run_bridge_server():
     global PORT
     import argparse
 
+    _bridge_pkg = sys.modules.get(__package__ or "")
+    if _bridge_pkg is not None:
+        _ensure = getattr(_bridge_pkg, "ensure_domain_modules", None)
+        if callable(_ensure):
+            _ensure(
+                "models_service",
+                "presets",
+                "events",
+                "chat_jobs",
+                "chat_pipeline",
+                "openai_local",
+            )
+
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument(
         "--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)"

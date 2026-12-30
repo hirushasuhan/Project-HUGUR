@@ -9,15 +9,18 @@ This module is a thin backward-compatible facade over the modularized
   - All public and test-imported symbols (``HOST``, ``PORT``, ``PAI_BRIDGE_TOKEN``,
     ``PAIBridgeHandler``, ``ChatJobManager``, ``PAIUpdateManager``,
     ``AssistantPresetStore``, ``PromptTemplateStore``, ``OpenAILocalHandler``,
-    ``OpenAILocalServer``, ``run_bridge_server``, etc.).
+    ``OpenAILocalServer``, ``run_bridge_server``, etc.), resolving non-boot domain
+    symbols lazily via PEP 562 / ``_BridgeFacadeModule.__getattr__``.
   - Transparent attribute patch propagation so existing unit tests that monkeypatch
-    ``desktop.bridge_server.<symbol>`` continue to work seamlessly.
+    ``desktop.bridge_server.<symbol>`` continue to work seamlessly even before the
+    target lazy module is imported.
 """
 
 from __future__ import annotations
 
 import sys
 import types
+from http.server import ThreadingHTTPServer  # noqa: F401
 from typing import Any
 
 # Imported bridge modules live inside signed release slots. Bytecode caches
@@ -31,11 +34,8 @@ try:
 except ImportError:
     import bridge as _bridge_pkg  # type: ignore[no-redef]
 
-from http.server import ThreadingHTTPServer  # noqa: E402, F401
-
-# Re-export all bridge package symbols into this compatibility facade.
-for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
-    if _name not in (
+_FACADE_RESERVED_NAMES = frozenset(
+    {
         "__name__",
         "__doc__",
         "__package__",
@@ -44,24 +44,22 @@ for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
         "__file__",
         "__cached__",
         "__builtins__",
-    ):
+    }
+)
+
+# Re-export boot-critical bridge package symbols into this compatibility facade.
+# Non-boot domain symbols resolve on demand via _BridgeFacadeModule.__getattr__.
+for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
+    if _name not in _FACADE_RESERVED_NAMES:
         globals()[_name] = _value
 
-# Explicit re-exports for static analyzers and launcher callers.
+# Explicit boot-critical re-exports for static analyzers and launcher callers.
 HOST = _bridge_pkg.HOST
 PORT = _bridge_pkg.PORT
 PAI_BRIDGE_TOKEN = _bridge_pkg.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = _bridge_pkg.PAIBridgeHandler
 BRIDGE_ROUTER = _bridge_pkg.BRIDGE_ROUTER
 RouteRegistry = _bridge_pkg.RouteRegistry
-ChatJobManager = _bridge_pkg.ChatJobManager
-PAIUpdateManager = _bridge_pkg.PAIUpdateManager
-AssistantPresetStore = _bridge_pkg.AssistantPresetStore
-PromptTemplateStore = _bridge_pkg.PromptTemplateStore
-OpenAILocalHandler = _bridge_pkg.OpenAILocalHandler
-OpenAILocalServer = _bridge_pkg.OpenAILocalServer
-RuntimeTelemetryBroadcaster = _bridge_pkg.RuntimeTelemetryBroadcaster
-BridgeEventBus = _bridge_pkg.BridgeEventBus
 run_bridge_server = _bridge_pkg.run_bridge_server
 
 
@@ -72,15 +70,24 @@ _LIVE_COUNTER_MODULES = {
 
 
 class _BridgeFacadeModule(types.ModuleType):
-    """Module subclass that forwards attribute patches into ``desktop.bridge``."""
+    """Module subclass that lazily resolves symbols and forwards patches into ``desktop.bridge``."""
 
     def __getattribute__(self, name: str) -> Any:
         mod_name = _LIVE_COUNTER_MODULES.get(name)
         if mod_name is not None:
-            target = getattr(_bridge_pkg, mod_name, None)
+            target = _bridge_pkg.get_loaded_module(mod_name)
             if target is not None and name in target.__dict__:
                 return target.__dict__[name]
         return super().__getattribute__(name)
+
+    def __getattr__(self, name: str) -> Any:
+        val = getattr(_bridge_pkg, name)
+        if name not in _LIVE_COUNTER_MODULES:
+            super().__setattr__(name, val)
+        return val
+
+    def __dir__(self) -> list[str]:
+        return sorted(set(super().__dir__()) | set(dir(_bridge_pkg)))
 
     def __setattr__(self, name: str, value: Any) -> None:
         super().__setattr__(name, value)
@@ -90,7 +97,8 @@ class _BridgeFacadeModule(types.ModuleType):
             _bridge_pkg.propagate_attr(name, value)
 
     def __delattr__(self, name: str) -> None:
-        super().__delattr__(name)
+        if name in self.__dict__:
+            super().__delattr__(name)
         if name == "__file__":
             _bridge_pkg.propagate_attr("_BRIDGE_SERVER_FILE", None)
         elif not name.startswith("__"):

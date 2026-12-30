@@ -113,7 +113,7 @@ def _get_route_77(self: Any, ctx: RouteContext) -> None:
                 }
                 self._send_json({"success": True, "attachment": safe_meta})
                 return
-        except VaultSecurityError as exc:
+        except _attachment_vault_mod.VaultSecurityError as exc:
             self._send_json({"success": False, "error": str(exc)}, status=400)
             return
     self._send_json(
@@ -399,7 +399,7 @@ def _post_route_102(self: Any, ctx: RouteContext) -> None:
                     exc_info=True,
                 )
         self._send_json(resp_payload)
-    except VaultSecurityError as exc:
+    except _attachment_vault_mod.VaultSecurityError as exc:
         self._send_json(
             {"success": False, "filename": fname, "error": str(exc)}, status=400
         )
@@ -610,7 +610,7 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
                     exc_info=True,
                 )
         self._send_json(resp_payload)
-    except VaultSecurityError as exc:
+    except _attachment_vault_mod.VaultSecurityError as exc:
         self._send_json(
             {
                 "success": False,
@@ -725,7 +725,11 @@ def _post_route_104(self: Any, ctx: RouteContext) -> None:
                         isinstance(removed_attachments, int) and removed_attachments > 0
                     ):
                         removed_sessions += 1
-                except (VaultSecurityError, OSError, RuntimeError):
+                except (
+                    _attachment_vault_mod.VaultSecurityError,
+                    OSError,
+                    RuntimeError,
+                ):
                     failed_session_ids.append(sid)
             self._send_json(
                 {
@@ -758,7 +762,7 @@ def _post_route_104(self: Any, ctx: RouteContext) -> None:
                 },
                 status=400,
             )
-    except VaultSecurityError as exc:
+    except _attachment_vault_mod.VaultSecurityError as exc:
         self._send_json({"success": False, "error": str(exc)}, status=400)
 
 
