@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/archiving.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals } from "../compat/globals.js";
 
 // =========================================================================
 // Non-Destructive Chat Archiving & Archived Chats Modal
@@ -1318,9 +1318,4 @@ function initMemoryManagerModal() {
 
 
 
-registerCompatGlobals({ getArchivedChatSessions, updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, unarchiveAllChatSessions, exportArchivedChatSessions, renderArchivedChatsModal, openArchivedChatsModal, closeArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, applyMemoryEnabledState, flattenMemoryResponse, refreshMemorySummaryCount, fetchMemoryManagerEntries, buildMemoryInlineFormElement, submitMemoryManagerForm, deleteMemoryManagerEntry, clearAllMemoryManagerEntries, renderMemoryManagerList, openMemoryManagerModal, closeMemoryManagerModal, initMemoryManagerModal, MEMORY_MANAGER_CATEGORIES, memoryManagerState }, "chat/archiving.js");
-defineGlobalState("archivedChatsSearchQuery", () => archivedChatsSearchQuery, (__v) => { archivedChatsSearchQuery = __v; });
-defineGlobalState("archivedChatsSortMode", () => archivedChatsSortMode, (__v) => { archivedChatsSortMode = __v; });
-defineGlobalState("archivedChatsModalBound", () => archivedChatsModalBound, (__v) => { archivedChatsModalBound = __v; });
-defineGlobalState("memoryEnabledState", () => memoryEnabledState, (__v) => { memoryEnabledState = __v; });
-defineGlobalState("memoryManagerModalBound", () => memoryManagerModalBound, (__v) => { memoryManagerModalBound = __v; });
+registerCompatGlobals({ updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, renderArchivedChatsModal, openArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, refreshMemorySummaryCount, openMemoryManagerModal, initMemoryManagerModal }, "chat/archiving.js");

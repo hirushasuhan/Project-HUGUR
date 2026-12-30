@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/dispatcher.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // -----------------------------------------------------------------------------
 // Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
@@ -2195,5 +2195,5 @@ export function pollChatJobUntilComplete(taskId) {
 }
 
 
-registerCompatGlobals({ hasPersistedBackendDagContext, dispatchChatRequest, _getStreamingMarkdownClient, _invalidateStreamingMarkdownJob, _cancelStreamingMarkdownJob, _invalidateStreamingMarkdownAll, resetStreamingContainerState, _advanceMarkdownStreamBoundary, _appendHtmlBefore, _trimCodeElementWhitespace, _appendInlineHtmlNodes, _createActiveMarkdownBlock, _updateActiveMarkdownBlock, _renderIncrementalMarkdown, _getOpenUIActionCallbacks, renderHybridContentIntoContainer, _updateStreamThinkPre, _scrollMessagesListIfSticky, getAdaptiveStreamRenderIntervalMs, renderStreamingJobPreview, finalizeCompletedChatJob, finalizeFailedChatJob, streamChatJobUntilComplete, sleepAbortable, pollChatJobUntilComplete, activeChatJobs, MAX_FALLBACK_CHAT_HISTORY_MESSAGES, _streamContainerStates, _hybridSlotStates, _streamThinkStates, createAdaptiveStreamRenderScheduler }, "chat/dispatcher.js");
+registerCompatGlobals({ hasPersistedBackendDagContext, dispatchChatRequest, _getStreamingMarkdownClient, _invalidateStreamingMarkdownJob, _cancelStreamingMarkdownJob, _invalidateStreamingMarkdownAll, resetStreamingContainerState, _advanceMarkdownStreamBoundary, _appendHtmlBefore, _trimCodeElementWhitespace, _appendInlineHtmlNodes, _createActiveMarkdownBlock, _updateActiveMarkdownBlock, _renderIncrementalMarkdown, renderHybridContentIntoContainer, _updateStreamThinkPre, _scrollMessagesListIfSticky, getAdaptiveStreamRenderIntervalMs, renderStreamingJobPreview, finalizeCompletedChatJob, finalizeFailedChatJob, streamChatJobUntilComplete, pollChatJobUntilComplete, activeChatJobs, MAX_FALLBACK_CHAT_HISTORY_MESSAGES, _streamContainerStates, _hybridSlotStates, _streamThinkStates, createAdaptiveStreamRenderScheduler }, "chat/dispatcher.js");
 defineGlobalState("_streamingMarkdownClient", () => _streamingMarkdownClient, (__v) => { _streamingMarkdownClient = __v; });

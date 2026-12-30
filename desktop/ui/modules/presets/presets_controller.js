@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: presets/presets_controller.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ==========================================================================
 // Custom Assistant Presets Store, Editor Drawer & Agency Clone Controller
@@ -1662,12 +1662,6 @@ export function initAssistantPresets() {
 }
 
 
-registerCompatGlobals({ getActivePresetObject, isModelAvailableForPreset, getResolvedModelForPreset, validateActivePresetResources, updateActivePresetBadge, syncPresetFromSession, clearActivePreset, selectAssistantPreset, fetchAssistantPresets, fetchPresetMcpServers, populatePresetModelSelect, renderPresetCollectionsChecklist, renderPresetMcpChecklist, openPresetEditorDrawer, closePresetEditorDrawer, collectPresetFormPayload, savePresetFromEditor, duplicatePresetFromEditor, deletePresetFromEditor, cloneAgencyRoleIntoPresetDrawer, renderPresetAgencyPickerList, _slugifyPresetFilename, exportAssistantPresetsJson, _mapSinglePresetImportEntry, parsePresetImportFilePayload, _computePresetImportWarnings, _createWarningTriangleIcon, closePresetImportPreview, renderPresetImportPreview, openPresetImportPreview, confirmPresetImport, initAssistantPresets, ACTIVE_PRESET_STORAGE_KEY, _presetImportState, _setPresetDrawerEditMode, _setPresetChecklistSyncing, _computeMergedChecklistSelection, _clearPresetClonedDraftBanner, _showPresetClonedDraftBanner, _capturePresetFormSnapshot, revertPresetClonedDraft, _presetChecklistUserEdits, PRESET_REASONING_EFFORT_LABELS }, "presets/presets_controller.js");
+registerCompatGlobals({ getActivePresetObject, getResolvedModelForPreset, validateActivePresetResources, updateActivePresetBadge, syncPresetFromSession, clearActivePreset, selectAssistantPreset, fetchAssistantPresets, openPresetEditorDrawer, closePresetEditorDrawer, cloneAgencyRoleIntoPresetDrawer, renderPresetAgencyPickerList, initAssistantPresets }, "presets/presets_controller.js");
 defineGlobalState("assistantPresets", () => assistantPresets, (__v) => { assistantPresets = __v; });
 defineGlobalState("activePresetId", () => activePresetId, (__v) => { activePresetId = __v; });
-defineGlobalState("presetMcpServersCache", () => presetMcpServersCache, (__v) => { presetMcpServersCache = __v; });
-defineGlobalState("_presetDrawerReturnFocusEl", () => _presetDrawerReturnFocusEl, (__v) => { _presetDrawerReturnFocusEl = __v; });
-defineGlobalState("_presetWarningDismissedForKey", () => _presetWarningDismissedForKey, (__v) => { _presetWarningDismissedForKey = __v; });
-defineGlobalState("_presetDrawerOpenToken", () => _presetDrawerOpenToken, (__v) => { _presetDrawerOpenToken = __v; });
-defineGlobalState("_presetPreCloneSnapshot", () => _presetPreCloneSnapshot, (__v) => { _presetPreCloneSnapshot = __v; });
-defineGlobalState("_presetChecklistBaseline", () => _presetChecklistBaseline, (__v) => { _presetChecklistBaseline = __v; });

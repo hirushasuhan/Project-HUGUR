@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/renderer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // -----------------------------------------------------------------------------
 // Message Rendering, Editing & Regeneration
@@ -2974,9 +2974,7 @@ export async function activateProject(folderPath, options = {}) {
 }
 
 
-registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, bindVersionSwitcherActions, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, formatFriendlyChatError, dismissAssistantErrorCard, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, normalizePath, pathsMatch, browseAndActivateProjectFolder, loadProjects, populateHeaderProjectDropdown, renderProjectsList, activateProject, updateProjectsWorkspaceToggleLabel, setProjectsWorkspacesDrawerOpen, setProjectFileTreeCollapsed }, "chat/renderer.js");
-defineGlobalState("_interactiveDockSubmitFn", () => _interactiveDockSubmitFn, (__v) => { _interactiveDockSubmitFn = __v; });
+registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, pathsMatch, browseAndActivateProjectFolder, loadProjects, activateProject, setProjectsWorkspacesDrawerOpen }, "chat/renderer.js");
 defineGlobalState("composerContextBarEventsBound", () => composerContextBarEventsBound, (__v) => { composerContextBarEventsBound = __v; });
-defineGlobalState("_composerOverflowBannerEventsBound", () => _composerOverflowBannerEventsBound, (__v) => { _composerOverflowBannerEventsBound = __v; });
 defineGlobalState("_dismissedOverflowBannerSig", () => _dismissedOverflowBannerSig, (__v) => { _dismissedOverflowBannerSig = __v; });
 defineGlobalState("_activeOverflowBannerNextPolicy", () => _activeOverflowBannerNextPolicy, (__v) => { _activeOverflowBannerNextPolicy = __v; });

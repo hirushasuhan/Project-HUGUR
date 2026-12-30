@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: security/trust_drawer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // =============================================================================
 // Centralized TrustStateStore & Security & Verification Drawer Controller
@@ -3350,15 +3350,10 @@ export function bindOfficeControlPlaneEvents() {
 }
 
 
-registerCompatGlobals({ openMcpServerInStudio, renderUpdateVerificationUI, initSecurityDrawer, showPaiModal, showPaiConfirm, showPaiPrompt, showPaiAlert, deleteProject, updateActiveProjectUI, normalizeWorkspaceRelPath, findMatchingWorkspaceFile, hasUnsavedProjectEditorChanges, announceProjectEditorState, syncProjectEditorUI, resetProjectEditorState, saveCurrentProjectFile, confirmProjectEditorTransition, ensureActiveProjectFilesLoaded, openDeliverableProjectFile, loadProjectFiles, renderFileTree, openProjectFile, setupTeam, fetchOfficeControlPlane, ensureOfficeControlPaneListeners, _focusAdjacentOfficeControl, buildOfficeTicketRowHtml, patchOfficeTicketRow, buildOfficeRoutineRowHtml, patchOfficeRoutineRow, renderOfficeControlPanes, normalizeOfficeRoleSlug, normalizeOfficeDesiredSkills, buildCatalogHirePayload, isCatalogAgentStaffed, _formatOfficeRoleOptionLabel, _syncSelectOptionsPreservingSelection, updateTeamRosterHeadingCount, syncOfficeRosterSelectors, HIRE_CATALOG_PAGE_SIZE, updateHireCatalogSearchPlaceholder, renderHireCatalogDivisionOptions, getHireCatalogAgentKey, setOfficeHireDrawerOpen, clearHireCatalogSelection, selectHireCatalogAgent, renderHireCatalogResults, bindOfficeControlPlaneEvents, TrustStateStore, OFFICE_VALID_SLUG_RE, OFFICE_ASSIGNEE_BASE_ORDER, OFFICE_REPORTS_TO_BASE_ORDER }, "security/trust_drawer.js");
+registerCompatGlobals({ renderUpdateVerificationUI, initSecurityDrawer, showPaiModal, showPaiConfirm, showPaiPrompt, showPaiAlert, deleteProject, updateActiveProjectUI, normalizeWorkspaceRelPath, findMatchingWorkspaceFile, announceProjectEditorState, syncProjectEditorUI, resetProjectEditorState, saveCurrentProjectFile, confirmProjectEditorTransition, ensureActiveProjectFilesLoaded, openDeliverableProjectFile, loadProjectFiles, renderFileTree, openProjectFile, setupTeam, fetchOfficeControlPlane, ensureOfficeControlPaneListeners, _focusAdjacentOfficeControl, buildOfficeTicketRowHtml, patchOfficeTicketRow, patchOfficeRoutineRow, renderOfficeControlPanes, normalizeOfficeRoleSlug, normalizeOfficeDesiredSkills, buildCatalogHirePayload, isCatalogAgentStaffed, updateTeamRosterHeadingCount, syncOfficeRosterSelectors, renderHireCatalogDivisionOptions, setOfficeHireDrawerOpen, renderHireCatalogResults, TrustStateStore }, "security/trust_drawer.js");
 defineGlobalState("_paiModalActiveClose", () => _paiModalActiveClose, (__v) => { _paiModalActiveClose = __v; });
 defineGlobalState("_lastOfficeControlSnapshot", () => _lastOfficeControlSnapshot, (__v) => { _lastOfficeControlSnapshot = __v; });
 defineGlobalState("_lastRenderedTicketsSig", () => _lastRenderedTicketsSig, (__v) => { _lastRenderedTicketsSig = __v; });
 defineGlobalState("_lastRenderedRoutinesSig", () => _lastRenderedRoutinesSig, (__v) => { _lastRenderedRoutinesSig = __v; });
 defineGlobalState("_lastRenderedParaSig", () => _lastRenderedParaSig, (__v) => { _lastRenderedParaSig = __v; });
 defineGlobalState("_officeControlPanesBound", () => _officeControlPanesBound, (__v) => { _officeControlPanesBound = __v; });
-defineGlobalState("_liveOfficeOrgChart", () => _liveOfficeOrgChart, (__v) => { _liveOfficeOrgChart = __v; });
-defineGlobalState("_selectedHireCatalogAgent", () => _selectedHireCatalogAgent, (__v) => { _selectedHireCatalogAgent = __v; });
-defineGlobalState("_lastOfficeRosterKeySig", () => _lastOfficeRosterKeySig, (__v) => { _lastOfficeRosterKeySig = __v; });
-defineGlobalState("_hireCatalogVisibleLimit", () => _hireCatalogVisibleLimit, (__v) => { _hireCatalogVisibleLimit = __v; });
-defineGlobalState("_lastHireCatalogFilterSig", () => _lastHireCatalogFilterSig, (__v) => { _lastHireCatalogFilterSig = __v; });
