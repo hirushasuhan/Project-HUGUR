@@ -247,7 +247,7 @@
 
   .dev-workspace-grid {
     display: grid;
-    grid-template-columns: minmax(300px, 38%) minmax(0, 1fr);
+    grid-template-columns: minmax(340px, 44%) minmax(0, 1fr);
     gap: 20px;
     align-items: stretch;
   }
