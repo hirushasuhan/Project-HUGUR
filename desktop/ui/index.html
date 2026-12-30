@@ -2204,9 +2204,18 @@
             <div class="agency-browser-controls mb-3">
               <label class="hidden-accessible" for="ecc-skills-search-input">Search ECC skills</label>
               <input type="text" id="ecc-skills-search-input" class="form-input" placeholder="Search 320+ ECC skills (e.g. security, python, react, tdd, docker, database)..." />
+              <label class="hidden-accessible" for="ecc-skills-category-filter">Filter ECC skills by category</label>
+              <select id="ecc-skills-category-filter" class="select-field catalog-category-select">
+                <option value="all">All Categories</option>
+              </select>
+              <span class="catalog-shown-count" id="ecc-skills-shown-count" aria-live="polite"></span>
             </div>
             <div class="skills-grid agency-catalog-grid" id="ecc-skills-grid">
               <div class="loading-spinner">Loading ECC skills library...</div>
+            </div>
+            <div class="catalog-pagination-footer hidden" id="ecc-skills-pagination">
+              <span class="catalog-pagination-meta" id="ecc-skills-pagination-meta"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-ecc-skills-load-more">Load more</button>
             </div>
           </div>
 
@@ -2227,15 +2236,59 @@
               <label class="hidden-accessible" for="agency-search-input">Search Agency and ECC roles</label>
               <input type="text" id="agency-search-input" class="form-input" placeholder="Search curated Agency & ECC roles (e.g. tdd-guide, security-reviewer, frontend, devops, python)..." />
               <label class="hidden-accessible" for="agency-division-filter">Filter roles by division</label>
-              <select id="agency-division-filter" class="select-field" style="max-width: 240px;">
+              <select id="agency-division-filter" class="select-field catalog-category-select">
                 <option value="all">All Divisions</option>
               </select>
+              <span class="catalog-shown-count" id="agency-shown-count" aria-live="polite"></span>
             </div>
 
             <div class="skills-grid agency-catalog-grid" id="agency-catalog-grid">
               <div class="loading-spinner">Loading Agency-Agents directory...</div>
             </div>
+            <div class="catalog-pagination-footer hidden" id="agency-pagination">
+              <span class="catalog-pagination-meta" id="agency-pagination-meta"></span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-agency-load-more">Load more</button>
+            </div>
           </div>
+
+          <!-- Right-Side Slide-Over Drawer: ECC Skill Detail -->
+          <aside id="ecc-skill-detail-drawer" class="ecc-skill-drawer collapsed" role="dialog" aria-modal="false" aria-labelledby="ecc-drawer-title" aria-hidden="true" inert>
+            <div class="ecc-drawer-header">
+              <div class="ecc-drawer-header-info">
+                <h2 class="ecc-drawer-title" id="ecc-drawer-title">ECC Skill</h2>
+                <div class="ecc-drawer-category" id="ecc-drawer-category">ECC Skill</div>
+                <div class="ecc-drawer-trust-row">
+                  <span class="mcp-policy-pill live" id="ecc-drawer-trust-badge">VERIFIED (100)</span>
+                </div>
+              </div>
+              <button type="button" id="btn-close-ecc-drawer" class="ecc-drawer-close-btn" title="Close skill detail drawer (Esc)" aria-label="Close skill detail drawer">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+              </button>
+            </div>
+            <div class="ecc-drawer-body">
+              <div class="ecc-drawer-jit-row">
+                <div class="ecc-drawer-jit-copy">
+                  <div class="ecc-drawer-jit-label" id="ecc-drawer-jit-label">Auto-activate JIT</div>
+                  <div class="ecc-drawer-jit-sub">Inject skill context on demand</div>
+                </div>
+                <button type="button" id="ecc-drawer-jit-toggle" class="ecc-jit-switch" role="switch" aria-checked="true" aria-labelledby="ecc-drawer-jit-label">
+                  <span class="ecc-jit-switch-knob" aria-hidden="true"></span>
+                </button>
+              </div>
+              <div class="ecc-drawer-tags" id="ecc-drawer-tags"></div>
+              <div class="ecc-drawer-section">
+                <h3 class="ecc-drawer-section-title">Description</h3>
+                <p class="ecc-drawer-description" id="ecc-drawer-description"></p>
+              </div>
+              <div class="ecc-drawer-section">
+                <div class="ecc-drawer-section-head">
+                  <h3 class="ecc-drawer-section-title">SKILL.md Instructions</h3>
+                  <span class="ecc-drawer-format-label">Markdown</span>
+                </div>
+                <pre class="ecc-drawer-prompt" id="ecc-drawer-prompt"></pre>
+              </div>
+            </div>
+          </aside>
         </section>
 
         <!-- 5. MODEL MANAGER VIEW (Unified Multi-Registry Model Hub) -->
