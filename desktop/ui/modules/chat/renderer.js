@@ -15,6 +15,7 @@ import {
   ensureMessageId,
   enterAssistantMessageEditMode,
   forkFromTurnId,
+  getActiveAssistantVersion,
   lastSentPrompt,
   loadSessionMessages,
   normalizeAssistantVersions,
@@ -1393,13 +1394,21 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     ` + html;
   }
 
-  if (extra && extra.pending_mcp_confirmation) {
-    const pm = extra.pending_mcp_confirmation;
-    const argsObj = (pm.arguments && typeof pm.arguments === "object") ? pm.arguments : {};
+  const mcpResolution = extra && extra.mcp_confirmation_resolution && typeof extra.mcp_confirmation_resolution === "object"
+    ? extra.mcp_confirmation_resolution
+    : null;
+  const pendingMcp = !mcpResolution && extra && extra.pending_mcp_confirmation && typeof extra.pending_mcp_confirmation === "object"
+    ? extra.pending_mcp_confirmation
+    : null;
+
+  if (mcpResolution || pendingMcp) {
+    const isResolvedCard = Boolean(mcpResolution);
+    const cardData = mcpResolution || pendingMcp;
+    const argsObj = (cardData.arguments && typeof cardData.arguments === "object") ? cardData.arguments : {};
     const argFieldCount = Object.keys(argsObj).length;
     const argFieldLabel = `${argFieldCount} field${argFieldCount === 1 ? "" : "s"}`;
     const argsJsonStr = JSON.stringify(argsObj, null, 2);
-    const rawRisk = String(pm.risk || "WRITE").toUpperCase();
+    const rawRisk = String(cardData.risk || "WRITE").toUpperCase();
     const riskBadgeLabel = rawRisk.includes("DESTRUCTIVE")
       ? "DESTRUCTIVE"
       : (rawRisk === "READ" || rawRisk === "READ_ONLY" ? "READ_ONLY" : "WRITE");
@@ -1407,34 +1416,75 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
       ? "destructive"
       : (riskBadgeLabel === "READ_ONLY" ? "read" : "write");
     const argsPanelId = `hitl-mcp-args-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+    const allowedStateClasses = new Set(["is-approved", "is-session-approved", "is-denied", "is-blocked"]);
+    const resolvedStateCls = isResolvedCard
+      ? (allowedStateClasses.has(mcpResolution.stateCls)
+          ? mcpResolution.stateCls
+          : (mcpResolution.decision === "session_approved"
+              ? "is-session-approved"
+              : (mcpResolution.decision === "approved"
+                  ? "is-approved"
+                  : (mcpResolution.decision === "blocked" ? "is-blocked" : "is-denied"))))
+      : "";
+    const resolvedBadgeText = isResolvedCard
+      ? String(
+          mcpResolution.badgeText ||
+            (mcpResolution.decision === "session_approved"
+              ? "Allowed (Session)"
+              : (mcpResolution.decision === "approved"
+                  ? "Allowed Once"
+                  : (mcpResolution.decision === "blocked" ? "Blocked by Policy" : "Denied")))
+        )
+      : "";
+    const cardClasses = isResolvedCard
+      ? `hitl-action-card mt-2 is-resolved ${resolvedStateCls}`
+      : "hitl-action-card mt-2";
+    const cardTitle = isResolvedCard ? "MCP Tool Approval" : "MCP Tool Approval Required";
+    const detailSuffix = isResolvedCard
+      ? String(mcpResolution.outcomeText || "Completed.")
+      : String(cardData.reason || "Side-effect or tainted tool execution");
+    const isDangerState = resolvedStateCls === "is-denied" || resolvedStateCls === "is-blocked";
+    const shieldIconSvg = isDangerState
+      ? `<svg class="hitl-shield-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>`
+      : `<svg class="hitl-shield-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>`;
+    const argsExpandedAttr = isResolvedCard ? "false" : "true";
+    const argsBodyCls = isResolvedCard
+      ? "hitl-args-body a11y-scroll-region hidden"
+      : "hitl-args-body a11y-scroll-region";
+    const actionsHtml = isResolvedCard
+      ? ""
+      : `
+        <div class="hitl-error-notice hidden" role="alert"></div>
+        <div class="hitl-actions mt-2">
+          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool" data-mcp-decision="allow_once">Allow Once</button>
+          <button type="button" class="btn btn-secondary btn-xs btn-always-allow-mcp-tool" data-mcp-decision="allow_session">Always Allow (Session)</button>
+          <button type="button" class="btn btn-danger-outline btn-xs btn-deny-mcp-tool" data-mcp-decision="deny">Deny</button>
+        </div>
+      `;
     html += `
-      <div class="hitl-action-card mt-2" role="region" aria-label="MCP Tool Approval Required" tabindex="-1">
+      <div class="${cardClasses}" role="region" aria-label="${escapeHtml(cardTitle)}" tabindex="-1">
         <div class="hitl-header-row">
           <div class="hitl-header-title">
-            <svg class="hitl-shield-icon" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
-            <span class="hitl-header">MCP Tool Approval Required</span>
+            ${shieldIconSvg}
+            <span class="hitl-header">${escapeHtml(cardTitle)}</span>
             <span class="mcp-risk-badge ${riskBadgeCls}">${escapeHtml(riskBadgeLabel)}</span>
           </div>
-          <span class="hitl-status-badge hidden"></span>
+          <span class="hitl-status-badge${isResolvedCard ? "" : " hidden"}">${escapeHtml(resolvedBadgeText)}</span>
         </div>
-        <div class="hitl-detail">Tool: <code>${escapeHtml(pm.server)}:${escapeHtml(pm.tool)}</code> — ${escapeHtml(pm.reason || "Side-effect or tainted tool execution")}</div>
+        <div class="hitl-detail">Tool: <code>${escapeHtml(cardData.server || "")}:${escapeHtml(cardData.tool || "")}</code> — ${escapeHtml(detailSuffix)}</div>
         <div class="hitl-args-panel">
-          <button type="button" class="hitl-args-toggle" aria-expanded="true" aria-controls="${argsPanelId}">
+          <button type="button" class="hitl-args-toggle" aria-expanded="${argsExpandedAttr}" aria-controls="${argsPanelId}">
             <span class="hitl-args-toggle-left">
               <svg class="hitl-args-chevron" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
               <span>Arguments (JSON)</span>
             </span>
             <span class="hitl-args-count">${escapeHtml(argFieldLabel)}</span>
           </button>
-          <div id="${argsPanelId}" class="hitl-args-body a11y-scroll-region" tabindex="0" role="region" aria-label="Tool arguments JSON">
+          <div id="${argsPanelId}" class="${argsBodyCls}" tabindex="0" role="region" aria-label="Tool arguments JSON">
             <pre class="hitl-args-pre"><code>${escapeHtml(argsJsonStr)}</code></pre>
           </div>
         </div>
-        <div class="hitl-actions mt-2">
-          <button type="button" class="btn btn-primary btn-xs btn-approve-mcp-tool" data-mcp-decision="allow_once">Allow Once</button>
-          <button type="button" class="btn btn-secondary btn-xs btn-always-allow-mcp-tool" data-mcp-decision="allow_session">Always Allow (Session)</button>
-          <button type="button" class="btn btn-danger-outline btn-xs btn-deny-mcp-tool" data-mcp-decision="deny">Deny</button>
-        </div>
+        ${actionsHtml}
       </div>
     `;
   }
@@ -1907,8 +1957,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   }
 
   const hitlCard = body.querySelector(".hitl-action-card");
-  if (hitlCard && extra && extra.pending_mcp_confirmation) {
-    const pm = extra.pending_mcp_confirmation;
+  if (hitlCard) {
     const argsToggleBtn = hitlCard.querySelector(".hitl-args-toggle");
     const argsBodyEl = hitlCard.querySelector(".hitl-args-body");
     if (argsToggleBtn && argsBodyEl) {
@@ -1918,7 +1967,20 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         argsBodyEl.classList.toggle("hidden", isExpanded);
       });
     }
-
+  }
+  const activePendingMcp =
+    typeof pendingMcp !== "undefined"
+      ? pendingMcp
+      : (extra && !extra.mcp_confirmation_resolution && extra.pending_mcp_confirmation && typeof extra.pending_mcp_confirmation === "object"
+          ? extra.pending_mcp_confirmation
+          : null);
+  if (hitlCard && activePendingMcp) {
+    const pm = activePendingMcp;
+    const argsToggleBtn = hitlCard.querySelector(".hitl-args-toggle");
+    const argsBodyEl = hitlCard.querySelector(".hitl-args-body");
+    const headerTitleEl = hitlCard.querySelector(".hitl-header");
+    const actionsRowEl = hitlCard.querySelector(".hitl-actions");
+    const errorNoticeEl = hitlCard.querySelector(".hitl-error-notice");
     const btnAllowOnce = hitlCard.querySelector(".btn-approve-mcp-tool");
     const btnAllowSession = hitlCard.querySelector(".btn-always-allow-mcp-tool");
     const btnDeny = hitlCard.querySelector(".btn-deny-mcp-tool");
@@ -1955,23 +2017,139 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
       });
     };
 
-    const finalizeCard = (stateCls, badgeText, detailText, announceOpts = null) => {
+    const updateDetailLine = (suffixText) => {
+      if (!noteEl) return;
+      noteEl.textContent = "";
+      if (typeof document !== "undefined" && typeof document.createTextNode === "function") {
+        noteEl.appendChild(document.createTextNode("Tool: "));
+        const codeEl = document.createElement("code");
+        codeEl.textContent = `${pm.server || ""}:${pm.tool || ""}`;
+        noteEl.appendChild(codeEl);
+        noteEl.appendChild(document.createTextNode(` — ${suffixText}`));
+      } else {
+        noteEl.textContent = `Tool: ${pm.server || ""}:${pm.tool || ""} — ${suffixText}`;
+      }
+    };
+
+    const persistMcpResolution = (resolution) => {
+      if (extra) {
+        extra.pending_mcp_confirmation = null;
+        extra.mcp_confirmation_resolution = resolution;
+      }
+      const msgRef = extra && extra.sessionMsgRef;
+      if (msgRef && typeof msgRef === "object") {
+        const activeVer = typeof getActiveAssistantVersion === "function"
+          ? getActiveAssistantVersion(msgRef)
+          : null;
+        if (activeVer && activeVer !== msgRef) {
+          activeVer.pending_mcp_confirmation = null;
+          activeVer.mcp_confirmation_resolution = resolution;
+          if (typeof syncRecordTopLevelFromVersion === "function") {
+            syncRecordTopLevelFromVersion(msgRef, activeVer);
+          } else {
+            msgRef.pending_mcp_confirmation = null;
+            msgRef.mcp_confirmation_resolution = resolution;
+          }
+        } else {
+          msgRef.pending_mcp_confirmation = null;
+          msgRef.mcp_confirmation_resolution = resolution;
+        }
+      }
+      if (typeof saveChatSessions === "function") {
+        saveChatSessions((extra && extra.sessionId) || activeSessionId, { immediate: true });
+      }
+    };
+
+    const restoreTriggerFocusIfOnCard = (triggerBtn) => {
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      if (
+        activeEl === hitlCard &&
+        triggerBtn &&
+        triggerBtn.isConnected !== false &&
+        !triggerBtn.disabled &&
+        typeof triggerBtn.focus === "function"
+      ) {
+        triggerBtn.focus({ preventScroll: true });
+      }
+    };
+
+    const showInlineError = (badgeText, errMessage, { switchToRetry = false, triggerBtn = null } = {}) => {
+      setButtonsDisabled(false);
+      restoreTriggerFocusIfOnCard(triggerBtn);
+      hitlCard.classList.add("is-error");
+      if (statusBadgeEl) {
+        statusBadgeEl.textContent = badgeText;
+        statusBadgeEl.classList.remove("hidden");
+      }
+      if (errorNoticeEl) {
+        errorNoticeEl.textContent = errMessage;
+        errorNoticeEl.classList.remove("hidden");
+      }
+      if (switchToRetry && btnAllowOnce) {
+        btnAllowOnce.textContent = "Retry";
+      }
+    };
+
+    const clearInlineError = () => {
+      hitlCard.classList.remove("is-error");
+      if (errorNoticeEl) {
+        errorNoticeEl.textContent = "";
+        errorNoticeEl.classList.add("hidden");
+      }
+      if (statusBadgeEl && !decisionLocked) {
+        statusBadgeEl.textContent = "";
+        statusBadgeEl.classList.add("hidden");
+      }
+    };
+
+    const finalizeCard = (decision, stateCls, badgeText, detailText, announceOpts = null) => {
       decisionLocked = true;
       if (isFocusInActionButtons()) {
         focusCardOrComposer();
       }
       setButtonsDisabled(true);
-      extra.pending_mcp_confirmation = null;
+      clearInlineError();
       hitlCard.classList.add("is-resolved", stateCls);
+      hitlCard.setAttribute("aria-label", "MCP Tool Approval");
+      if (headerTitleEl) {
+        headerTitleEl.textContent = "MCP Tool Approval";
+      }
       if (statusBadgeEl) {
         statusBadgeEl.textContent = badgeText;
         statusBadgeEl.classList.remove("hidden");
       }
-      if (noteEl && detailText) {
-        noteEl.textContent = detailText;
+      if (detailText) {
+        updateDetailLine(detailText);
       }
+      if (argsToggleBtn && argsBodyEl) {
+        argsToggleBtn.setAttribute("aria-expanded", "false");
+        argsBodyEl.classList.add("hidden");
+      }
+      if (actionsRowEl) {
+        actionsRowEl.remove();
+      }
+      if (errorNoticeEl) {
+        errorNoticeEl.remove();
+      }
+      const resolution = {
+        decision,
+        badgeText,
+        stateCls,
+        server: String(pm.server || ""),
+        tool: String(pm.tool || ""),
+        risk: String(pm.risk || "WRITE"),
+        arguments: (pm.arguments && typeof pm.arguments === "object") ? pm.arguments : {},
+        reason: String(pm.reason || ""),
+        outcomeText: String(detailText || ""),
+        resolvedAt: new Date().toISOString(),
+      };
+      persistMcpResolution(resolution);
       if (typeof window !== "undefined" && window.HugurA11y) {
-        const isAlertOutcome = Boolean(announceOpts && announceOpts.isAlert) || badgeText === "Blocked / Error";
+        const isAlertOutcome =
+          Boolean(announceOpts && announceOpts.isAlert) ||
+          decision === "blocked" ||
+          badgeText === "Blocked by Policy" ||
+          badgeText === "Blocked / Error";
         const announcementText = (announceOpts && announceOpts.announcement)
           ? String(announceOpts.announcement)
           : `${badgeText}: ${pm.server}:${pm.tool}`;
@@ -1985,6 +2163,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
 
     const executeDecision = async (mode, triggerBtn = null) => {
       if (decisionLocked) return;
+      clearInlineError();
       if (isFocusInActionButtons()) {
         focusCardOrComposer();
       }
@@ -2012,19 +2191,39 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const d = await res.json();
+        let d = {};
+        try {
+          d = await res.json();
+        } catch {
+          d = { success: false, error: `HTTP ${res.status} ${res.statusText || "Error"}`.trim() };
+        }
+        const errMsg = String(
+          (d && (d.error || d.message || (d.success === false ? d.result : ""))) ||
+          `HTTP ${res.status} ${res.statusText || "Error"}`
+        ).trim() || "Execution failed";
+
         if (mode === "deny") {
+          if (!res.ok || !d || d.success !== true) {
+            showInlineError("Deny Failed", `Failed to record denial: ${errMsg}`, {
+              switchToRetry: false,
+              triggerBtn,
+            });
+            showToast(`Deny failed: ${errMsg}`, "error", "MCP Tool Deny Failed");
+            return;
+          }
           showToast(`Denied ${pm.server}:${pm.tool}`, "info", "MCP Tool Denied", null, { announce: false });
           finalizeCard(
+            "denied",
             "is-denied",
             "Denied",
-            `Denied: ${pm.server}:${pm.tool} (logged to ToolFirewall).`,
+            "Denied (logged to ToolFirewall).",
             { isAlert: false, announcement: `MCP tool ${pm.server}:${pm.tool} Denied.` },
           );
           return;
         }
-        if (d.success) {
+        if (res.ok && d && d.success === true) {
           const isSess = mode === "allow_session" && d.session_approved !== false;
+          const decision = isSess ? "session_approved" : "approved";
           const badge = isSess ? "Allowed (Session)" : "Allowed Once";
           showToast(
             isSess ? `Executed & allowed for session: ${pm.server}:${pm.tool}` : `Executed ${pm.server}:${pm.tool}`,
@@ -2034,33 +2233,36 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
             { announce: false },
           );
           finalizeCard(
+            decision,
             isSess ? "is-session-approved" : "is-approved",
             badge,
             String(d.result || "Completed."),
             { isAlert: false, announcement: `MCP tool ${pm.server}:${pm.tool} ${badge}.` },
           );
-        } else {
-          showToast(d.error || "Tool failed", "error", "", null, { announce: false });
+        } else if (res.status === 403) {
+          showToast(errMsg || "Blocked by policy", "error", "MCP Policy Blocked", null, { announce: false });
           finalizeCard(
-            "is-denied",
-            "Blocked / Error",
-            `Denied/Error: ${d.error || "Execution failed"}`,
-            { isAlert: true, announcement: `MCP tool ${pm.server}:${pm.tool} Blocked / Error: ${d.error || "Execution failed"}` },
+            "blocked",
+            "is-blocked",
+            "Blocked by Policy",
+            `Blocked by policy: ${errMsg}`,
+            { isAlert: true, announcement: `MCP tool ${pm.server}:${pm.tool} Blocked by Policy: ${errMsg}` },
           );
+        } else {
+          showInlineError("Execution Failed", errMsg, { switchToRetry: true, triggerBtn });
+          showToast(errMsg || "Tool failed", "error");
         }
       } catch (err) {
-        setButtonsDisabled(false);
-        const activeEl = typeof document !== "undefined" ? document.activeElement : null;
-        if (
-          activeEl === hitlCard &&
-          triggerBtn &&
-          triggerBtn.isConnected !== false &&
-          !triggerBtn.disabled &&
-          typeof triggerBtn.focus === "function"
-        ) {
-          triggerBtn.focus({ preventScroll: true });
-        }
-        showToast(`MCP execution failed: ${err.message}`, "error");
+        const netMsg = (err && err.message) ? err.message : "Network error";
+        showInlineError(
+          mode === "deny" ? "Deny Failed" : "Execution Failed",
+          mode === "deny" ? `Failed to record denial: ${netMsg}` : `MCP execution failed: ${netMsg}`,
+          { switchToRetry: mode !== "deny", triggerBtn },
+        );
+        showToast(
+          mode === "deny" ? `Deny failed: ${netMsg}` : `MCP execution failed: ${netMsg}`,
+          "error",
+        );
       }
     };
 

@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: security/trust_drawer.js
+import { fetchMemoryManagerEntries, setMemoryManagerScope } from "../chat/archiving.js";
 import {
   __set__agencyDirectoryRendered,
   agencyCatalog,
@@ -3479,24 +3480,16 @@ export function bindOfficeControlPlaneEvents() {
     }
   });
 
-  document.getElementById("btn-add-para")?.addEventListener("click", async (ev) => {
-    const addParaBtn = ev.currentTarget || document.getElementById("btn-add-para");
-    const cat = document.getElementById("para-new-cat")?.value || "daily";
-    const nameEl = document.getElementById("para-new-name");
-    const bodyEl = document.getElementById("para-new-content");
-    const content = (bodyEl?.value || "").trim();
-    if (!content) return;
-    const result = await runBridgeAction("/api/team/para_memory", {
-      body: { action: "save", category: cat, name: (nameEl?.value || "note").trim() || "note", content },
-      button: addParaBtn,
-      busyLabel: "Saving...",
-      errorTitle: "Team Memory Save Failed",
-      errorMessage: "Could not save to Team Memory (secret protection active).",
-    });
-    if (result.ok) {
-      if (bodyEl) bodyEl.value = "";
-      showToast("Saved note to Team Memory.", "success", "Team Memory");
-      await fetchOfficeControlPlane();
+  document.getElementById("btn-open-team-memory-hub")?.addEventListener("click", async () => {
+    const memoryTab = document.getElementById("cowork-tab-memory");
+    if (memoryTab) {
+      memoryTab.click();
+    }
+    if (typeof setMemoryManagerScope === "function") {
+      setMemoryManagerScope("team");
+    }
+    if (typeof fetchMemoryManagerEntries === "function") {
+      await fetchMemoryManagerEntries({ surface: "cowork" });
     }
   });
 }

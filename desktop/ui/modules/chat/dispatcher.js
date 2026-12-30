@@ -742,6 +742,7 @@ export function _createActiveMarkdownBlock(tailText) {
       type: "code",
       rawLang,
       rootEl: wrapper,
+      headerEl,
       codeEl,
       previewNode: null,
       blockStart,
@@ -877,6 +878,22 @@ export function _updateActiveMarkdownBlock(active, tailText, tailEl) {
         _trimCodeElementWhitespace(active.codeEl);
         active.consumedPos += closeRel + 3;
         active.closed = true;
+        const mdCore = typeof window !== "undefined" ? window.HugurMarkdownCore : null;
+        if (
+          mdCore &&
+          typeof mdCore._isRunnablePythonCodeBlock === "function" &&
+          mdCore._isRunnablePythonCodeBlock(active.rawLang)
+        ) {
+          active.rootEl.setAttribute("data-runnable", "true");
+          active.rootEl.setAttribute("data-run-lang", "python");
+          if (active.headerEl) {
+            active.headerEl.innerHTML = _buildCodeBlockHeaderInnerHtml(
+              escapeHtml(active.rawLang || "code"),
+              "",
+              true,
+            );
+          }
+        }
         if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.onStreamingCodeBlockClosed === "function") {
           const nextRoot = window.HugurRichRender.onStreamingCodeBlockClosed(active.rootEl, active.codeEl, active.rawLang);
           if (nextRoot) active.rootEl = nextRoot;

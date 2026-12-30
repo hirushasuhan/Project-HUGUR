@@ -1033,6 +1033,21 @@
       return wrapperEl;
     }
 
+    if (
+      core &&
+      typeof core._isRunnablePythonCodeBlock === "function" &&
+      core._isRunnablePythonCodeBlock(lang) &&
+      typeof core._buildCodeBlockHeaderInnerHtml === "function"
+    ) {
+      wrapperEl.setAttribute("data-runnable", "true");
+      wrapperEl.setAttribute("data-run-lang", "python");
+      const headerEl = wrapperEl.querySelector(".code-block-header");
+      if (headerEl && !headerEl.querySelector(".btn-run-code")) {
+        const safeLang = typeof core.escapeHtml === "function" ? core.escapeHtml(lang || "python") : "python";
+        headerEl.innerHTML = core._buildCodeBlockHeaderInnerHtml(safeLang, "", true);
+      }
+    }
+
     if (lang && lang.toLowerCase() !== "code" && core && typeof core.highlightCode === "function") {
       if (_getHljs()) {
         _applyHighlightToCodeEl(codeEl, lang);

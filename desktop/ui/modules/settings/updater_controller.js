@@ -61,7 +61,7 @@ import {
   switchTab,
   toggleSidebarCollapse,
 } from "../client/lifecycle.js";
-import { loadCoworkData, loadCoworkFolders, loadCoworkVoiceProfile } from "../cowork/cowork_controller.js";
+import { loadCoworkData, loadCoworkVoiceProfile } from "../cowork/cowork_controller.js";
 import { updateActiveVersionDisplay } from "../diagnostics/health_logs.js";
 import { shouldBlockGlobalShortcutForModal } from "../models/model_hub.js";
 import {
@@ -84,6 +84,7 @@ import {
 } from "../security/trust_drawer.js";
 import { currentColorMode, setColorMode } from "./preflight_runtime.js";
 import { API_BASE, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import { WorkspaceContextStore } from "../state/workspace_context_store.js";
 import {
   CHAT_CONTENT_SURFACE_SELECTOR,
   closeChatFindBar,
@@ -1391,8 +1392,8 @@ export function _splitTableCells(line) {
   return window.HugurMarkdownCore._splitTableCells(line);
 }
 
-export function _buildCodeBlockHeaderInnerHtml(language) {
-  return window.HugurMarkdownCore._buildCodeBlockHeaderInnerHtml(language);
+export function _buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython) {
+  return window.HugurMarkdownCore._buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython);
 }
 
 export function _buildCodeBlockHtml(lang, code) {
@@ -1457,6 +1458,38 @@ document.addEventListener("click", (e) => {
   if (previewBtn) {
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.openFromCodeBlockButton === "function") {
       window.HugurArtifactPreviewHost.openFromCodeBlockButton(previewBtn);
+    }
+    return;
+  }
+
+  const stopCodeBtn = e.target.closest("[data-action='stop-code-block']");
+  if (stopCodeBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.stopFromButton === "function") {
+      window.HugurPythonRunner.stopFromButton(stopCodeBtn);
+    }
+    return;
+  }
+
+  const runCodeBtn = e.target.closest("[data-action='run-code-block'], .btn-run-code");
+  if (runCodeBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.runFromButton === "function") {
+      window.HugurPythonRunner.runFromButton(runCodeBtn);
+    }
+    return;
+  }
+
+  const rerunCodeBtn = e.target.closest("[data-action='rerun-code-block']");
+  if (rerunCodeBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.rerunFromButton === "function") {
+      window.HugurPythonRunner.rerunFromButton(rerunCodeBtn);
+    }
+    return;
+  }
+
+  const clearCodeOutputBtn = e.target.closest("[data-action='clear-code-output']");
+  if (clearCodeOutputBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.clearFromButton === "function") {
+      window.HugurPythonRunner.clearFromButton(clearCodeOutputBtn);
     }
     return;
   }
@@ -2398,8 +2431,8 @@ export function setupDesktopContextMenu() {
     loadTeamRoster();
   });
 
-  document.getElementById("btn-cowork-mount-folder")?.addEventListener("click", async (e) => {
-    const mountBtn = e.currentTarget || e.target?.closest?.("button") || document.getElementById("btn-cowork-mount-folder");
+  async function handleMountCoworkFolderClick(e) {
+    const mountBtn = e.currentTarget || e.target?.closest?.("button");
     const pickRes = await fetchBridgeJson("/api/utils/select_folder", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2407,67 +2440,109 @@ export function setupDesktopContextMenu() {
       timeoutMs: 120000,
     });
     if (!pickRes.ok || !pickRes.data) {
-      showToast(pickRes.message || "Could not open folder picker.", "error", "Mount Failed");
+      const msg = pickRes.message || "Could not open folder picker.";
+      WorkspaceContextStore.setError(msg);
+      showToast(msg, "error", "Mount Failed");
       return;
     }
     const picked = pickRes.data;
     if (!picked.success || !picked.path) {
       if (picked.error && !picked.cancelled) {
+        WorkspaceContextStore.setError(picked.error);
         showToast(picked.error, "error", "Mount Failed");
       }
       return;
     }
     const folderName = picked.name || picked.path.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
-    const connectRes = await runBridgeAction("/api/cowork/folders/connect", {
-      body: { path: picked.path, name: folderName },
+    const connectRes = await WorkspaceContextStore.connectFolder({
+      path: picked.path,
+      name: folderName,
       button: mountBtn,
       busyLabel: "Mounting...",
-      errorTitle: "Mount Failed",
-      errorMessage: "Could not mount folder into Cowork.",
     });
     if (connectRes.ok) {
       showToast(`Mounted folder '${folderName}' into Cowork.`, "success", "Folder Connected");
-      await loadCoworkFolders();
     }
-  });
+  }
+
+  document.getElementById("btn-cowork-mount-folder")?.addEventListener("click", handleMountCoworkFolderClick);
+  document.getElementById("btn-cowork-hub-mount-folder")?.addEventListener("click", handleMountCoworkFolderClick);
 
   // Unified Run Composer Advanced Options: Folder & Model Selectors
   const coworkFolderSelect = document.getElementById("cowork-run-folder");
   const btnCoworkBrowseFolder = document.getElementById("btn-cowork-browse-folder");
   const coworkFolderHint = document.getElementById("cowork-run-folder-hint");
+  const coworkFolderError = document.getElementById("cowork-run-folder-error");
 
-  window.populateCoworkRunComposerSelectors = function populateCoworkRunComposerSelectors() {
-    if (coworkFolderSelect) {
-      const prevVal = coworkFolderSelect.value;
-      coworkFolderSelect.innerHTML = `<option value="">Use Active Project Directory</option>`;
-      if (activeProjectPath) {
-        const opt = document.createElement("option");
-        opt.value = activeProjectPath;
-        opt.textContent = `Active Project: ${activeProjectName || activeProjectPath}`;
-        opt.selected = !prevVal || pathsMatch(prevVal, activeProjectPath);
-        coworkFolderSelect.appendChild(opt);
-        if (coworkFolderHint) {
-          coworkFolderHint.textContent = `Active target: ${activeProjectPath}`;
+  function _setRunFolderError(msg) {
+    if (!coworkFolderError) return;
+    const text = String(msg || "").trim();
+    coworkFolderError.textContent = text;
+    coworkFolderError.classList.toggle("hidden", !text);
+  }
+
+  function _renderRunComposerFolderOptions(folders, { preferredValue = null } = {}) {
+    if (!coworkFolderSelect) return;
+    const prevVal = preferredValue !== null ? String(preferredValue) : coworkFolderSelect.value;
+    coworkFolderSelect.innerHTML = `<option value="">Use Active Project Directory</option>`;
+    let matched = false;
+    if (activeProjectPath) {
+      const opt = document.createElement("option");
+      opt.value = activeProjectPath;
+      opt.textContent = `Active Project: ${activeProjectName || activeProjectPath}`;
+      if (!prevVal || pathsMatch(prevVal, activeProjectPath)) {
+        opt.selected = true;
+        matched = true;
+      }
+      coworkFolderSelect.appendChild(opt);
+    }
+    if (Array.isArray(folders)) {
+      folders.forEach((f) => {
+        if (f && f.host_path && (!activeProjectPath || !pathsMatch(f.host_path, activeProjectPath))) {
+          const opt = document.createElement("option");
+          opt.value = f.host_path;
+          opt.textContent = `Mounted: ${f.name} (${f.host_path})`;
+          if (prevVal && pathsMatch(prevVal, f.host_path)) {
+            opt.selected = true;
+            matched = true;
+          }
+          coworkFolderSelect.appendChild(opt);
         }
-      } else if (coworkFolderHint) {
+      });
+    }
+    if (!matched) {
+      coworkFolderSelect.value = "";
+    }
+    const finalVal = coworkFolderSelect.value;
+    if (coworkFolderHint) {
+      if (finalVal && (!activeProjectPath || !pathsMatch(finalVal, activeProjectPath))) {
+        coworkFolderHint.textContent = `Target folder override: ${finalVal}`;
+      } else if (activeProjectPath) {
+        coworkFolderHint.textContent = `Active target: ${activeProjectPath}`;
+      } else {
         coworkFolderHint.textContent = "Defaults to the active project directory in the top bar.";
       }
-      fetch(`${API_BASE}/api/cowork/folders`)
-        .then((r) => r.json())
-        .then((d) => {
-          if (d.success && Array.isArray(d.folders)) {
-            d.folders.forEach((f) => {
-              if (f.host_path && f.host_path !== activeProjectPath) {
-                const opt = document.createElement("option");
-                opt.value = f.host_path;
-                opt.textContent = `Mounted: ${f.name} (${f.host_path})`;
-                if (prevVal && pathsMatch(prevVal, f.host_path)) opt.selected = true;
-                coworkFolderSelect.appendChild(opt);
-              }
-            });
-          }
-        })
-        .catch(() => {});
+    }
+    WorkspaceContextStore.setActiveRunFolder(finalVal || activeProjectPath || "");
+  }
+
+  window.populateCoworkRunComposerSelectors = function populateCoworkRunComposerSelectors(options = {}) {
+    if (coworkFolderSelect) {
+      if (options && Array.isArray(options.folders)) {
+        _renderRunComposerFolderOptions(options.folders, {
+          preferredValue: options.preferredValue !== undefined ? options.preferredValue : null,
+        });
+      } else {
+        const snap = WorkspaceContextStore.getSnapshot();
+        _renderRunComposerFolderOptions(snap.folders);
+        if (!snap.loaded) {
+          WorkspaceContextStore.refreshFolders().then((res) => {
+            if (res && res.ok) {
+              _renderRunComposerFolderOptions(res.folders);
+            }
+          });
+        }
+      }
     }
 
     const modelSel = document.getElementById("cowork-run-model");
@@ -2478,7 +2553,9 @@ export function setupDesktopContextMenu() {
   };
 
   coworkFolderSelect?.addEventListener("change", () => {
+    _setRunFolderError("");
     const val = coworkFolderSelect.value;
+    WorkspaceContextStore.setActiveRunFolder(val || activeProjectPath || "");
     if (coworkFolderHint) {
       coworkFolderHint.textContent = val
         ? `Target folder override: ${val}`
@@ -2496,8 +2573,8 @@ export function setupDesktopContextMenu() {
   });
 
   btnCoworkBrowseFolder?.addEventListener("click", async () => {
+    const origHtml = btnCoworkBrowseFolder.innerHTML;
     try {
-      const origHtml = btnCoworkBrowseFolder.innerHTML;
       btnCoworkBrowseFolder.disabled = true;
       btnCoworkBrowseFolder.innerHTML = "<span>Browsing...</span>";
       const picked = await openNativeFolderDialog("Select Cowork Workspace Folder", activeProjectPath || "");
@@ -2507,7 +2584,12 @@ export function setupDesktopContextMenu() {
       if (picked && picked.path) {
         const folderPath = picked.path;
         const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
+        const prevValue = coworkFolderSelect ? coworkFolderSelect.value : "";
+        const prevHint = coworkFolderHint ? coworkFolderHint.textContent : "";
+        const prevNote = teamTargetProjNote ? teamTargetProjNote.textContent : "";
+        let tempOption = null;
 
+        _setRunFolderError("");
         let found = false;
         if (coworkFolderSelect) {
           for (let i = 0; i < coworkFolderSelect.options.length; i++) {
@@ -2518,30 +2600,53 @@ export function setupDesktopContextMenu() {
             }
           }
           if (!found) {
-            const opt = document.createElement("option");
-            opt.value = folderPath;
-            opt.textContent = `Selected: ${folderName} (${folderPath})`;
-            opt.selected = true;
-            coworkFolderSelect.appendChild(opt);
+            tempOption = document.createElement("option");
+            tempOption.value = folderPath;
+            tempOption.textContent = `Connecting: ${folderName} (${folderPath})`;
+            tempOption.selected = true;
+            coworkFolderSelect.appendChild(tempOption);
           }
         }
+
+        const connectRes = await WorkspaceContextStore.connectFolder({
+          path: folderPath,
+          name: folderName,
+        });
+
+        if (!connectRes.ok) {
+          if (tempOption && tempOption.parentNode) {
+            tempOption.remove();
+          }
+          if (coworkFolderSelect) {
+            coworkFolderSelect.value = prevValue;
+          }
+          if (coworkFolderHint) coworkFolderHint.textContent = prevHint;
+          if (teamTargetProjNote) teamTargetProjNote.textContent = prevNote;
+          const errMsg = connectRes.error || `Could not connect folder '${folderName}'.`;
+          _setRunFolderError(errMsg);
+          showToast(errMsg, "error", "Mount Failed");
+          return;
+        }
+
+        _setRunFolderError("");
+        _renderRunComposerFolderOptions(connectRes.folders || WorkspaceContextStore.getSnapshot().folders, {
+          preferredValue: folderPath,
+        });
         if (coworkFolderHint) {
           coworkFolderHint.textContent = `Target folder override: ${folderPath}`;
         }
         if (teamTargetProjNote) {
           teamTargetProjNote.textContent = `Target: ${folderName} (${folderPath})`;
         }
-        showToast(`Workspace folder selected: ${folderName}`, "success", "Folder Selected");
-
-        fetch(`${API_BASE}/api/cowork/folders/connect`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: folderPath, name: folderName }),
-        }).then(() => loadCoworkData()).catch(() => {});
+        showToast(`Workspace folder connected: ${folderName}`, "success", "Folder Connected");
       }
     } catch (err) {
+      btnCoworkBrowseFolder.disabled = false;
+      btnCoworkBrowseFolder.innerHTML = origHtml;
       console.error("Browse folder error:", err);
-      showToast(`Error browsing folder: ${err}`, "error", "Browse Failed");
+      const errMsg = `Error browsing folder: ${err?.message || err}`;
+      _setRunFolderError(errMsg);
+      showToast(errMsg, "error", "Browse Failed");
     }
   });
 

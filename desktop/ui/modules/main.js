@@ -5,6 +5,7 @@
  */
 
 import "./state/store.js";
+import "./state/workspace_context_store.js";
 import "./client/bridge.js";
 import "./client/lifecycle.js";
 import "./chat/followups.js";
@@ -21,11 +22,13 @@ import "./chat/folders.js";
 import "./chat/generation.js";
 import "./chat/dispatcher.js";
 import "./chat/renderer.js";
+import "./chat/python_runner.js";
 import "./security/trust_drawer.js";
 import "./office/virtual_office.js";
 import "./models/hardware_fit.js";
 import "./projects/workspace_providers.js";
 import "./settings/preflight_runtime.js";
+import "./settings/web_search.js";
 import "./diagnostics/health_logs.js";
 import "./settings/updater_controller.js";
 import "./cowork/cowork_controller.js";
@@ -38,6 +41,7 @@ import "./models/load_settings_drawer.js";
 import "./chat/compare.js";
 
 import * as stateStoreMod from "./state/store.js";
+import * as stateWorkspaceContextStoreMod from "./state/workspace_context_store.js";
 import * as clientBridgeMod from "./client/bridge.js";
 import * as clientLifecycleMod from "./client/lifecycle.js";
 import * as chatFollowupsMod from "./chat/followups.js";
@@ -54,11 +58,13 @@ import * as chatFoldersMod from "./chat/folders.js";
 import * as chatGenerationMod from "./chat/generation.js";
 import * as chatDispatcherMod from "./chat/dispatcher.js";
 import * as chatRendererMod from "./chat/renderer.js";
+import * as chatPythonRunnerMod from "./chat/python_runner.js";
 import * as securityTrustDrawerMod from "./security/trust_drawer.js";
 import * as officeVirtualOfficeMod from "./office/virtual_office.js";
 import * as modelsHardwareFitMod from "./models/hardware_fit.js";
 import * as projectsWorkspaceProvidersMod from "./projects/workspace_providers.js";
 import * as settingsPreflightRuntimeMod from "./settings/preflight_runtime.js";
+import * as settingsWebSearchMod from "./settings/web_search.js";
 import * as diagnosticsHealthLogsMod from "./diagnostics/health_logs.js";
 import * as settingsUpdaterControllerMod from "./settings/updater_controller.js";
 import * as coworkControllerMod from "./cowork/cowork_controller.js";
@@ -73,6 +79,7 @@ import { registerLegacyScriptGlobals } from "./compat/globals.js";
 
 export const LOADED_UI_MODULES = Object.freeze([
   "state/store.js",
+  "state/workspace_context_store.js",
   "client/bridge.js",
   "client/lifecycle.js",
   "chat/followups.js",
@@ -89,11 +96,13 @@ export const LOADED_UI_MODULES = Object.freeze([
   "chat/generation.js",
   "chat/dispatcher.js",
   "chat/renderer.js",
+  "chat/python_runner.js",
   "security/trust_drawer.js",
   "office/virtual_office.js",
   "models/hardware_fit.js",
   "projects/workspace_providers.js",
   "settings/preflight_runtime.js",
+  "settings/web_search.js",
   "diagnostics/health_logs.js",
   "settings/updater_controller.js",
   "cowork/cowork_controller.js",
@@ -108,6 +117,7 @@ export const LOADED_UI_MODULES = Object.freeze([
 
 const DOMAIN_MODULE_NAMESPACES = [
   stateStoreMod,
+  stateWorkspaceContextStoreMod,
   clientBridgeMod,
   clientLifecycleMod,
   chatFollowupsMod,
@@ -124,11 +134,13 @@ const DOMAIN_MODULE_NAMESPACES = [
   chatGenerationMod,
   chatDispatcherMod,
   chatRendererMod,
+  chatPythonRunnerMod,
   securityTrustDrawerMod,
   officeVirtualOfficeMod,
   modelsHardwareFitMod,
   projectsWorkspaceProvidersMod,
   settingsPreflightRuntimeMod,
+  settingsWebSearchMod,
   diagnosticsHealthLogsMod,
   settingsUpdaterControllerMod,
   coworkControllerMod,

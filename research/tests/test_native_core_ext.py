@@ -55,7 +55,9 @@ class TestNativeCoreExt(unittest.TestCase):
                 raise RuntimeError(
                     f"Rust core required but pai-core or native extension unavailable: {exc}"
                 ) from exc
-            raise unittest.SkipTest(f"pai-core or native extension unavailable: {exc}")
+            raise unittest.SkipTest(
+                f"pai-core or native extension unavailable: {exc}"
+            ) from exc
         if cls.ext is None:
             msg = "pai_core_ext shared library not built; run `cargo build --release` in core/"
             if required:
