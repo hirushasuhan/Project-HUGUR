@@ -62,13 +62,9 @@ import { API_BASE } from "../state/store.js";
 import { isChatInputComposing } from "./folders.js";
 import { chatSessions } from "./history_db.js";
 
-export let _agencyDirectoryRendered = false;
 export let activeFollowupGhostText = "";
 export let activeRagCollectionIds = [];
 export let activeSlashIndex = 0;
-export let agencyCatalog = [];
-export let agencyCatalogLoaded = false;
-export let agencyDivisions = [];
 export let attachmentInspectorCollapsed = false;
 export let currentChatAttachments = [];
 export let pendingAttachmentParses = [];
@@ -926,9 +922,11 @@ export function setupSlashCommands() {
 }
 
 // 2b. @Agent Mentions Autocomplete & Agency Directory (283 Specialist Roles)
-
-
+export let agencyCatalog = [];
+export let agencyDivisions = [];
+export let agencyCatalogLoaded = false;
 let agencyCatalogInFlight = null;
+export let _agencyDirectoryRendered = false;
 
 let activeMentionDivision = "all";
 let currentMentionRange = null; // { start, end, query }
