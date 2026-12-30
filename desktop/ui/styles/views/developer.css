@@ -165,7 +165,7 @@
   }
 
   .dev-port-conflict-text strong {
-    color: var(--accent-red);
+    color: var(--status-danger-fg);
     font-size: var(--text-xs);
   }
 
