@@ -1323,7 +1323,7 @@
   input[type="search"] {
     width: 100%;
     background: var(--bg-input);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     padding: 8px 12px;
     color: var(--text-main);

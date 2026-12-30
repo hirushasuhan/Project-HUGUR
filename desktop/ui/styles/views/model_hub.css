@@ -123,15 +123,10 @@
     width: 100%;
     padding: 8px 12px 8px 36px;
     background: var(--bg-input);
-    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     color: var(--text-primary);
     font-size: var(--text-xs);
     transition: border-color var(--trans-fast);
-  }
-
-  .hub-search-input:focus {
-    border-color: var(--border-strong);
   }
 
   .hub-segmented {
@@ -177,15 +172,10 @@
     max-width: 100%;
     padding: 7px 28px 7px 11px;
     background: var(--bg-input);
-    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-md);
     color: var(--text-primary);
     font-size: var(--text-xs);
     cursor: pointer;
-  }
-
-  .hub-select:focus {
-    border-color: var(--border-strong);
   }
 
   .hub-switch-label {
