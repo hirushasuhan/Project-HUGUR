@@ -129,7 +129,10 @@ class HardwareProfile:
 def survey_ram_windows() -> tuple[float | None, float | None, str]:
     """Queries total and available physical RAM using HardwareTelemetry (Finding DR)."""
     try:
-        from hardware_telemetry import HardwareTelemetry
+        if __package__:
+            from .hardware_telemetry import HardwareTelemetry
+        else:
+            from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
 
         snap = HardwareTelemetry().get_system_snapshot()
         tot = snap.get("total_ram_gb")

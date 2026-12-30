@@ -24,23 +24,19 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from typing import Any
 
-if __package__ == "research":
-    from research import search_providers as _search_providers
-else:
-    import search_providers as _search_providers  # type: ignore[no-redef]
-
-try:
-    from data_verifier import DataVerifier
-    from ingest import (
+if __package__:
+    from . import search_providers as _search_providers
+    from .data_verifier import DataVerifier
+    from .ingest import (
         generate_envelope_nonce,
         sanitize_header,
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from net_guard import (
+    from .net_guard import (
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
-    from net_guard import (
+    from .net_guard import (
         GuardedRedirect,
         OfflineModeRejected,  # noqa: F401
         PinnedHTTPHandler,
@@ -51,27 +47,33 @@ try:
         is_internet_enabled,
         validate_url,
     )
-    from net_guard import (
+    from .net_guard import (
         read_bounded as _read_bounded,
     )
-except ModuleNotFoundError:
-    from research.data_verifier import DataVerifier
-    from research.ingest import (
+else:
+    import search_providers as _search_providers  # type: ignore[no-redef]
+    from data_verifier import DataVerifier  # type: ignore[no-redef]
+    from ingest import (  # type: ignore[no-redef]
         generate_envelope_nonce,
         sanitize_header,
         sanitize_text_content,
         wrap_untrusted_envelope,
     )
-    from research.net_guard import (
+    from net_guard import (  # type: ignore[no-redef]
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+    )
+    from net_guard import (  # type: ignore[no-redef]
         GuardedRedirect,
+        OfflineModeRejected,  # noqa: F401
         PinnedHTTPHandler,
         PinnedHTTPSHandler,
         UrlRejected,
+        build_safe_opener,  # noqa: F401
         guarded_urlopen,
         is_internet_enabled,
         validate_url,
     )
-    from research.net_guard import (
+    from net_guard import (  # type: ignore[no-redef]
         read_bounded as _read_bounded,
     )
 
