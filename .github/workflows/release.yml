@@ -104,7 +104,7 @@ jobs:
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
-          python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+          python tools/ci_gate_runner.py desktop-scripts
 
       - name: Verify Unsafe Isolation (ADR-009 allowlist)
         run: |

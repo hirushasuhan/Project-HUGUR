@@ -14,7 +14,10 @@ import hashlib
 import os
 import sys
 
-from updater import MANIFEST, SIGNATURE, build_manifest
+if __package__:
+    from .updater import MANIFEST, SIGNATURE, build_manifest
+else:
+    from updater import MANIFEST, SIGNATURE, build_manifest  # type: ignore[no-redef]
 
 
 def _crypto():
