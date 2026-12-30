@@ -22,6 +22,24 @@ class Wsb(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_wsb(SandboxSpec("a", "b", "c", memory_mb=8192))
 
+    def test_memory_lower_bound_enforced_at_generation(self):
+        for bad_mem in (0, -1, False, True, 1.5):
+            with self.assertRaises(ValueError, msg=repr(bad_mem)):
+                make_wsb(
+                    SandboxSpec(r"C:\work\in", r"C:\work\out", "cmd", memory_mb=bad_mem)
+                )
+
+    def test_memory_unicode_digits_and_zero_rejected_without_crash(self):
+        for bad_value in ("\u00b2", "\u0661", "0", "-5", "10.5"):
+            violations = self.mutated(
+                "<MemoryInMB>2048</MemoryInMB>",
+                f"<MemoryInMB>{bad_value}</MemoryInMB>",
+            )
+            self.assertTrue(
+                any("MemoryInMB" in x for x in violations),
+                f"expected MemoryInMB violation for {bad_value!r}, got {violations}",
+            )
+
     def mutated(self, old, new):
         xml = make_wsb(SPEC)
         self.assertIn(old, xml)
@@ -65,9 +83,39 @@ class Wsb(unittest.TestCase):
         self.assertTrue(any("writable" in x for x in validate_wsb(xml)))
 
     def test_drive_and_profile_roots_forbidden(self):
-        for host in ("C:\\", "C:", "C:\\Users\\hp", "C:\\Windows"):
+        for host in (
+            "C:\\",
+            "C:",
+            "C:foo",
+            "C:\\Users\\hp",
+            "C:\\Windows",
+            "C:\\Users\\alice\\..",
+            "C:\\Users\\alice\\docs\\..",
+            "C:/Users/alice/.",
+            "C:\\Windows\\Temp\\..",
+            "C:\\work\\..\\..",
+            "\\\\?\\C:\\",
+            "\\\\.\\C:\\",
+            "//?/C:/",
+            "\\\\server\\share",
+            "D:\\",
+            "D:",
+            "D:\\Users",
+            "D:\\Users\\bob",
+            "D:\\Windows",
+            "E:\\Program Files",
+            "E:\\Program Files (x86)",
+        ):
             xml = make_wsb(SandboxSpec(host, r"C:\work\out", "cmd"))
             self.assertTrue(any("root" in x for x in validate_wsb(xml)), host)
+
+    def test_valid_deep_profile_and_linux_staging_paths_allowed(self):
+        for host in (
+            r"C:\Users\alice\AppData\Local\Temp\pai_sandbox_smoke\input",
+            "/tmp/pai_sandbox_smoke/input",
+        ):
+            xml = make_wsb(SandboxSpec(host, r"C:\work\out", "cmd"))
+            self.assertEqual(validate_wsb(xml), [], host)
 
     def test_unknown_elements_fail_closed(self):
         xml = make_wsb(SPEC).replace(
@@ -149,6 +197,15 @@ class Results(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             read_sandbox_results(self.dir_with({"results.json": b"\xff\xfe not json"}))
+
+    def test_non_finite_json_numbers_rejected(self):
+        for raw_benchmark in ("NaN", "Infinity", "-Infinity", "1e500", "-1e500"):
+            payload = (
+                '{"tests_passed": 1, "tests_failed": 0, '
+                f'"benchmark_ms": {raw_benchmark}, "stdout_tail": "ok"}}'
+            ).encode()
+            with self.assertRaises(ValueError, msg=raw_benchmark):
+                read_sandbox_results(self.dir_with({"results.json": payload}))
 
     def test_stdout_tail_truncated(self):
         out = read_sandbox_results(

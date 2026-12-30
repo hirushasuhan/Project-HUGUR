@@ -21,11 +21,18 @@ repos:
         files: ^(research|desktop|tools)/.*\.py$
         pass_filenames: false
 
+      - id: check-import-boundaries
+        name: Python import boundary & sys.path hygiene guard (tools/check_import_boundaries.py)
+        entry: python tools/check_import_boundaries.py
+        language: system
+        files: ^(desktop|packaging|research|tests|tools)/.*\.py$
+        pass_filenames: false
+
       - id: check-mypy-ratchet
         name: Mypy baseline ratchet (tools/check_mypy_ratchet.py, mypy==2.4.1)
         entry: python tools/check_mypy_ratchet.py
         language: system
-        files: ^(research|desktop)/.*\.py$
+        files: ^((research|desktop)/.*\.py|tools/mypy_baseline\.json)$
         pass_filenames: false
 
       - id: cargo-fmt
@@ -67,7 +74,7 @@ repos:
         name: Tauri IPC parity validation (desktop/scripts/validate_tauri_ipc.py)
         entry: python desktop/scripts/validate_tauri_ipc.py
         language: system
-        files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash|modules/.+)\.js|scripts/validate_tauri_ipc\.py)$
+        files: ^desktop/(src-tauri/src/main\.rs|ui/(?!assets/(vendor|openui)/).+\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
       - id: check-unsafe-isolation
@@ -87,7 +94,7 @@ repos:
         name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
         entry: python tools/check_trust_root.py
         language: system
-        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|finalize_signed_release|sign_exact_manifest|publish_release|make_catalog_input|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|desktop/(asset_manifest|scripts/validate_tauri_(config|ipc))\.py|pyproject\.toml|\.stylelintrc\.json)$
+        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/((check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|import_boundaries|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|finalize_signed_release|sign_exact_manifest|publish_release|make_catalog_input|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|mypy_baseline\.json)|desktop/(asset_manifest|scripts/(validate_tauri_(config|ipc)|validate_csharp_helpers))\.py|pyproject\.toml|\.stylelintrc\.json|eslint\.config\.mjs)$
         pass_filenames: false
 
       - id: ui-stylelint

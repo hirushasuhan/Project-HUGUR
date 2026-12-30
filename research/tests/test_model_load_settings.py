@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 try:
@@ -852,6 +853,475 @@ class TestBridgeModelLoadConfigEndpoints(unittest.TestCase):
             self.assertTrue(data["fit"]["vram_spillover_risk"])
             self.assertGreater(data["fit"]["vram_used_est_gb"], 1.5)
             mock_preload.assert_not_called()
+
+
+def _pack_gguf_string(text: str) -> bytes:
+    raw = text.encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def _write_test_gguf(
+    path: Path,
+    kv_entries: list[tuple[str, int, Any]],
+    pad_bytes: int = 0,
+) -> Path:
+    """Writes a minimal valid GGUF v3 binary file with typed KV metadata."""
+    parts = [struct.pack("<4sIQQ", b"GGUF", 3, 0, len(kv_entries))]
+    for key, vtype, val in kv_entries:
+        parts.append(_pack_gguf_string(key))
+        parts.append(struct.pack("<I", vtype))
+        if vtype == 4:  # UINT32
+            parts.append(struct.pack("<I", int(val)))
+        elif vtype == 8:  # STRING
+            parts.append(_pack_gguf_string(str(val)))
+        elif vtype == 9:  # ARRAY of STRING
+            items = list(val)
+            parts.append(struct.pack("<IQ", 8, len(items)))
+            for item in items:
+                parts.append(_pack_gguf_string(str(item)))
+        else:
+            raise ValueError(f"Unsupported test GGUF vtype {vtype}")
+    if pad_bytes > 0:
+        parts.append(b"\x00" * pad_bytes)
+    path.write_bytes(b"".join(parts))
+    return path
+
+
+class TestSpeculativeDecodingBackend(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_cfg = os.environ.get("PAI_CONFIG_DIR")
+        os.environ["PAI_CONFIG_DIR"] = self._tmp.name
+        self._models_dir = Path(self._tmp.name) / "models"
+        self._models_dir.mkdir(parents=True, exist_ok=True)
+        model_resource_manager._GGUF_METADATA_CACHE.clear()
+
+    def tearDown(self):
+        if self._orig_cfg is None:
+            os.environ.pop("PAI_CONFIG_DIR", None)
+        else:
+            os.environ["PAI_CONFIG_DIR"] = self._orig_cfg
+        self._tmp.cleanup()
+
+    def _build_model_pair(self):
+        target_p = _write_test_gguf(
+            self._models_dir / "qwen2.5-14b-q4_k_m.gguf",
+            [
+                ("general.architecture", 8, "qwen2"),
+                ("general.name", 8, "Qwen2.5-14B-Instruct"),
+                ("qwen2.block_count", 4, 48),
+                ("qwen2.context_length", 4, 32768),
+                ("qwen2.attention.head_count", 4, 40),
+                ("qwen2.attention.head_count_kv", 4, 8),
+                ("qwen2.embedding_length", 4, 5120),
+                ("tokenizer.ggml.model", 8, "gpt2"),
+                ("tokenizer.ggml.pre", 8, "qwen2"),
+                ("tokenizer.ggml.bos_token_id", 4, 0),
+                ("tokenizer.ggml.eos_token_id", 4, 151645),
+                ("tokenizer.ggml.tokens", 9, [f"t{i}" for i in range(64)]),
+            ],
+            pad_bytes=8192,
+        )
+        draft_ok = _write_test_gguf(
+            self._models_dir / "qwen2.5-0.5b-q8_0.gguf",
+            [
+                ("general.architecture", 8, "qwen2"),
+                ("general.name", 8, "Qwen2.5-0.5B-Instruct"),
+                ("qwen2.block_count", 4, 24),
+                ("qwen2.context_length", 4, 32768),
+                ("qwen2.attention.head_count", 4, 14),
+                ("qwen2.attention.head_count_kv", 4, 2),
+                ("qwen2.embedding_length", 4, 896),
+                ("tokenizer.ggml.model", 8, "gpt2"),
+                ("tokenizer.ggml.pre", 8, "qwen2"),
+                ("tokenizer.ggml.bos_token_id", 4, 0),
+                ("tokenizer.ggml.eos_token_id", 4, 151645),
+                ("tokenizer.ggml.tokens", 9, [f"t{i}" for i in range(64)]),
+            ],
+            pad_bytes=1024,
+        )
+        draft_mismatch = _write_test_gguf(
+            self._models_dir / "llama-3.2-1b-q4_k_m.gguf",
+            [
+                ("general.architecture", 8, "llama"),
+                ("llama.block_count", 4, 16),
+                ("llama.context_length", 4, 8192),
+                ("llama.attention.head_count", 4, 32),
+                ("llama.attention.head_count_kv", 4, 8),
+                ("llama.embedding_length", 4, 2048),
+                ("tokenizer.ggml.model", 8, "llama"),
+                ("tokenizer.ggml.pre", 8, "llama-bpe"),
+                ("tokenizer.ggml.bos_token_id", 4, 128000),
+                ("tokenizer.ggml.eos_token_id", 4, 128001),
+                ("tokenizer.ggml.tokens", 9, [f"t{i}" for i in range(32)]),
+            ],
+            pad_bytes=1024,
+        )
+        draft_larger = _write_test_gguf(
+            self._models_dir / "qwen2.5-32b-q4_k_m.gguf",
+            [
+                ("general.architecture", 8, "qwen2"),
+                ("qwen2.block_count", 4, 64),
+                ("qwen2.context_length", 4, 32768),
+                ("qwen2.attention.head_count", 4, 40),
+                ("qwen2.attention.head_count_kv", 4, 8),
+                ("qwen2.embedding_length", 4, 5120),
+                ("tokenizer.ggml.model", 8, "gpt2"),
+                ("tokenizer.ggml.pre", 8, "qwen2"),
+                ("tokenizer.ggml.bos_token_id", 4, 0),
+                ("tokenizer.ggml.eos_token_id", 4, 151645),
+                ("tokenizer.ggml.tokens", 9, [f"t{i}" for i in range(64)]),
+            ],
+            pad_bytes=16384,
+        )
+        return target_p, draft_ok, draft_mismatch, draft_larger
+
+    def test_inspect_gguf_metadata_extracts_tokenizer_fingerprint_without_loading_tokens(
+        self,
+    ):
+        target_p, draft_ok, draft_mismatch, draft_larger = self._build_model_pair()
+        meta = model_resource_manager.inspect_gguf_metadata(target_p)
+        self.assertTrue(meta["valid"])
+        self.assertEqual(meta["tokenizer_model"], "gpt2")
+        self.assertEqual(meta["tokenizer_pre"], "qwen2")
+        self.assertEqual(meta["vocab_size"], 64)
+        self.assertEqual(meta["bos_token_id"], 0)
+        self.assertEqual(meta["eos_token_id"], 151645)
+        self.assertNotIn("tokenizer.ggml.tokens", meta["raw_keys"])
+
+        ok_match, label = model_resource_manager.check_draft_gguf_compatibility(
+            target_p, draft_ok
+        )
+        self.assertTrue(ok_match, label)
+        self.assertIn("Qwen2", label)
+
+        # Negative controls: self-pairing, larger draft, mismatched tokenizer
+        ok_self, msg_self = model_resource_manager.check_draft_gguf_compatibility(
+            target_p, target_p
+        )
+        self.assertFalse(ok_self)
+        self.assertIn("same", msg_self.lower())
+
+        ok_big, msg_big = model_resource_manager.check_draft_gguf_compatibility(
+            target_p, draft_larger
+        )
+        self.assertFalse(ok_big)
+        self.assertIn("smaller", msg_big.lower())
+
+        ok_mis, msg_mis = model_resource_manager.check_draft_gguf_compatibility(
+            target_p, draft_mismatch
+        )
+        self.assertFalse(ok_mis)
+        self.assertIn("mismatch", msg_mis.lower())
+
+    def test_solve_optimal_runtime_profile_combined_vram_and_spillover(self):
+        target_p, draft_ok, _, _ = self._build_model_pair()
+        hw_16g = _make_sample_hw(
+            vram_free_mb=16384, vram_total_mb=16384, ram_free_mb=32768
+        )
+        single = model_resource_manager.solve_optimal_runtime_profile(
+            model_name="qwen2.5-14b-q4_k_m.gguf",
+            weight_gb=9.0,
+            hw_snapshot=hw_16g,
+            gguf_path=target_p,
+            overrides={"ctx_size": 8192, "n_gpu_layers": 48},
+        )
+        combined = model_resource_manager.solve_optimal_runtime_profile(
+            model_name="qwen2.5-14b-q4_k_m.gguf",
+            weight_gb=9.0,
+            hw_snapshot=hw_16g,
+            gguf_path=target_p,
+            overrides={
+                "ctx_size": 8192,
+                "n_gpu_layers": 48,
+                "draft_max_tokens": 12,
+                "draft_p_min": 0.3,
+            },
+            draft_model_name="qwen2.5-0.5b-q8_0.gguf",
+            draft_weight_gb=0.64,
+            draft_gguf_path=draft_ok,
+        )
+        self.assertIsNone(single["draft_model"])
+        self.assertEqual(single["draft_vram_est_gb"], 0.0)
+        self.assertEqual(combined["draft_model"], "qwen2.5-0.5b-q8_0.gguf")
+        self.assertGreater(combined["draft_vram_est_gb"], 0.6)
+        self.assertGreater(combined["vram_used_est_gb"], single["vram_used_est_gb"])
+        self.assertEqual(combined["draft_max_tokens"], 12)
+        self.assertEqual(combined["draft_p_min"], 0.3)
+
+        # Tight VRAM triggers spillover when draft pushes total over free VRAM
+        hw_tight = _make_sample_hw(
+            vram_free_mb=10240, vram_total_mb=10240, ram_free_mb=32768
+        )
+        tight_combined = model_resource_manager.solve_optimal_runtime_profile(
+            model_name="qwen2.5-14b-q4_k_m.gguf",
+            weight_gb=9.0,
+            hw_snapshot=hw_tight,
+            gguf_path=target_p,
+            overrides={"ctx_size": 8192, "n_gpu_layers": 48},
+            draft_model_name="qwen2.5-0.5b-q8_0.gguf",
+            draft_weight_gb=1.2,
+            draft_gguf_path=draft_ok,
+        )
+        self.assertTrue(tight_combined["vram_spillover_risk"])
+
+    def test_config_validation_speculative_decoding_roundtrip_and_negative_controls(
+        self,
+    ):
+        cfg = {
+            "model_load_configs": {
+                "qwen2.5-14b-q4_k_m.gguf": {
+                    "ctx_size": 8192,
+                    "draft_model": "qwen2.5-0.5b-q8_0.gguf",
+                    "draft_max_tokens": 16,
+                    "draft_p_min": 0.25,
+                }
+            }
+        }
+        ok, msg = config.validate_user_config(cfg)
+        self.assertTrue(ok, msg)
+        config.save_user_config(cfg)
+        loaded = config.get_model_load_config("qwen2.5-14b-q4_k_m.gguf")
+        self.assertEqual(loaded["draft_model"], "qwen2.5-0.5b-q8_0.gguf")
+        self.assertEqual(loaded["draft_max_tokens"], 16)
+        self.assertEqual(loaded["draft_p_min"], 0.25)
+
+        bad_entries = [
+            {"draft_model": "../escape.gguf"},
+            {"draft_model": "sub/draft.gguf"},
+            {"draft_max_tokens": 0},
+            {"draft_max_tokens": 65},
+            {"draft_max_tokens": True},
+            {"draft_p_min": -0.1},
+            {"draft_p_min": 1.2},
+            {"draft_p_min": float("nan")},
+            {"api_token": "leak"},
+        ]
+        for bad in bad_entries:
+            ok_bad, _ = config.validate_user_config(
+                {"model_load_configs": {"qwen2.5-14b-q4_k_m.gguf": bad}}
+            )
+            self.assertFalse(ok_bad, f"Should reject {bad}")
+
+    def test_bridge_draft_candidates_validation_save_and_reset(self):
+        target_p, draft_ok, draft_mismatch, draft_larger = self._build_model_pair()
+        symlink_p = self._models_dir / "symlink-draft.gguf"
+        try:
+            symlink_p.symlink_to(draft_ok)
+            has_symlink = True
+        except OSError:
+            has_symlink = False
+
+        installed_entries = [
+            {"name": target_p.name, "path": str(target_p), "size_gb": 9.0},
+            {"name": draft_ok.name, "path": str(draft_ok), "size_gb": 0.64},
+            {"name": draft_mismatch.name, "path": str(draft_mismatch), "size_gb": 0.8},
+            {"name": draft_larger.name, "path": str(draft_larger), "size_gb": 18.0},
+        ]
+        if has_symlink:
+            installed_entries.append(
+                {"name": symlink_p.name, "path": str(symlink_p), "size_gb": 0.64}
+            )
+
+        lookup = {
+            e["name"]: (Path(e["path"]), float(e["size_gb"])) for e in installed_entries
+        }
+        fake_mgr = MagicMock()
+        fake_mgr.list_installed_gguf_models.return_value = installed_entries
+        fake_hw = _make_sample_hw(
+            vram_free_mb=16384, vram_total_mb=16384, ram_free_mb=32768
+        )
+
+        with (
+            patch.object(
+                bridge_server, "_get_active_sidecar_manager", return_value=fake_mgr
+            ),
+            patch.object(
+                bridge_server._gguf_indexer, "list_indexed_models", return_value=[]
+            ),
+            patch.object(
+                bridge_server,
+                "_resolve_gguf_model_metadata",
+                side_effect=lambda name: lookup.get(name, (None, 4.0)),
+            ),
+            patch.object(
+                bridge_server,
+                "_get_shared_deep_hardware_snapshot",
+                return_value=fake_hw,
+            ),
+            patch.object(
+                bridge_server, "_start_async_model_preload", return_value=True
+            ),
+            patch.object(bridge_server, "set_current_model"),
+            patch.object(
+                bridge_server,
+                "_resolve_local_model_runtime",
+                return_value=("llama.cpp", target_p),
+            ),
+        ):
+            st, resp = bridge_server._handle_get_model_load_config(
+                {"model": [target_p.name]}
+            )
+            self.assertEqual(st, 200, resp)
+            cand_names = [c["name"] for c in resp["compatible_draft_models"]]
+            self.assertEqual(cand_names, [draft_ok.name])
+            self.assertIsNone(resp["effective"]["draft_model"])
+
+            # Live preview with compatible draft
+            st_prev, resp_prev = bridge_server._handle_get_model_load_config(
+                {
+                    "model": [target_p.name],
+                    "draft_model": [draft_ok.name],
+                    "draft_max_tokens": ["12"],
+                    "draft_p_min": ["0.3"],
+                }
+            )
+            self.assertEqual(st_prev, 200, resp_prev)
+            self.assertEqual(resp_prev["effective"]["draft_model"], draft_ok.name)
+            self.assertEqual(resp_prev["effective"]["draft_max_tokens"], 12)
+            self.assertEqual(resp_prev["effective"]["draft_p_min"], 0.3)
+            self.assertGreater(resp_prev["fit"]["draft_vram_est_gb"], 0.0)
+
+            # Negative controls on POST: traversal, self-pairing, mismatch, larger, symlink
+            bad_drafts = [
+                "../evil.gguf",
+                target_p.name,
+                draft_mismatch.name,
+                draft_larger.name,
+            ]
+            if has_symlink:
+                bad_drafts.append(symlink_p.name)
+            for bad_d in bad_drafts:
+                st_bad, err_bad = bridge_server._handle_post_model_load_config(
+                    {
+                        "model": target_p.name,
+                        "config": {"draft_model": bad_d},
+                    }
+                )
+                self.assertEqual(st_bad, 400, (bad_d, err_bad))
+
+            # Persist valid draft override
+            st_save, resp_save = bridge_server._handle_post_model_load_config(
+                {
+                    "model": target_p.name,
+                    "config": {
+                        "ctx_size": 8192,
+                        "draft_model": draft_ok.name,
+                        "draft_max_tokens": 20,
+                        "draft_p_min": 0.2,
+                    },
+                    "load_now": True,
+                }
+            )
+            self.assertEqual(st_save, 200, resp_save)
+            self.assertTrue(resp_save["reloading"])
+            saved = config.get_model_load_config(target_p.name)
+            self.assertEqual(saved["draft_model"], draft_ok.name)
+            self.assertEqual(saved["draft_max_tokens"], 20)
+            self.assertEqual(saved["draft_p_min"], 0.2)
+
+            # Reset to Auto clears draft override
+            st_rst, resp_rst = bridge_server._handle_post_model_load_config(
+                {"model": target_p.name, "reset": True}
+            )
+            self.assertEqual(st_rst, 200, resp_rst)
+            self.assertIsNone(resp_rst["effective"]["draft_model"])
+            self.assertEqual(config.get_model_load_config(target_p.name), {})
+
+    def test_ensure_llama_server_passes_draft_flags_and_restarts_on_draft_change(self):
+        target_p, draft_ok, _, _ = self._build_model_pair()
+        fake_bin = Path(self._tmp.name) / "llama-server"
+        fake_bin.write_bytes(b"bin")
+
+        config.save_user_config(
+            {
+                "model_load_configs": {
+                    target_p.name: {
+                        "ctx_size": 8192,
+                        "draft_model": draft_ok.name,
+                        "draft_max_tokens": 18,
+                        "draft_p_min": 0.3,
+                    }
+                }
+            }
+        )
+
+        mgr = local_sidecars.SidecarRuntimeManager()
+        spawned_cmds = []
+
+        class _FakeProc:
+            def __init__(self, pid: int):
+                self.pid = pid
+                self._terminated = False
+
+            def poll(self):
+                return 0 if self._terminated else None
+
+            def terminate(self):
+                self._terminated = True
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self._terminated = True
+
+        pid_counter = {"n": 2000}
+
+        def _fake_popen(cmd, **kwargs):
+            spawned_cmds.append(list(cmd))
+            pid_counter["n"] += 1
+            return _FakeProc(pid_counter["n"])
+
+        with (
+            patch.object(
+                local_sidecars, "find_llama_server_binary", return_value=fake_bin
+            ),
+            patch.object(
+                local_sidecars.hardware_deep_probe,
+                "get_deep_hardware_snapshot",
+                return_value=_make_sample_hw(
+                    vram_free_mb=16384, vram_total_mb=16384, ram_free_mb=32768
+                ),
+            ),
+            patch.object(
+                memory_optimizer,
+                "prepare_memory_for_engine",
+                return_value={"ok": True, "auto_evict_skipped": False},
+            ),
+            patch.object(local_sidecars.subprocess, "Popen", side_effect=_fake_popen),
+            patch.object(
+                mgr,
+                "is_llama_server_running",
+                side_effect=lambda timeout=0.8: mgr._llama_proc is not None,
+            ),
+            patch.object(mgr, "_start_idle_reaper", return_value=None),
+        ):
+            ok1, msg1 = mgr.ensure_llama_server(model_path=target_p)
+            self.assertTrue(ok1, msg1)
+            self.assertEqual(len(spawned_cmds), 1)
+            cmd1 = spawned_cmds[0]
+            self.assertIn("--model-draft", cmd1)
+            self.assertEqual(cmd1[cmd1.index("--model-draft") + 1], str(draft_ok))
+            self.assertEqual(cmd1[cmd1.index("--draft-max") + 1], "18")
+            self.assertEqual(cmd1[cmd1.index("--draft-p-min") + 1], "0.3")
+
+            # Same config reuses existing llama-server process
+            ok2, _ = mgr.ensure_llama_server(model_path=target_p, force_restart=False)
+            self.assertTrue(ok2)
+            self.assertEqual(len(spawned_cmds), 1)
+
+            # Clearing draft override restarts llama-server without draft flags
+            config.save_user_config({"model_load_configs": {}})
+            ok3, msg3 = mgr.ensure_llama_server(
+                model_path=target_p, force_restart=False
+            )
+            self.assertTrue(ok3, msg3)
+            self.assertEqual(len(spawned_cmds), 2)
+            cmd2 = spawned_cmds[1]
+            self.assertNotIn("--model-draft", cmd2)
+            self.assertNotIn("--draft-max", cmd2)
+            self.assertNotIn("--draft-p-min", cmd2)
 
 
 if __name__ == "__main__":

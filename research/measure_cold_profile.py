@@ -10,7 +10,10 @@ import time
 import urllib.error
 import urllib.request
 
-from hardware_telemetry import HardwareTelemetry
+if __package__:
+    from .hardware_telemetry import HardwareTelemetry
+else:
+    from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
 
 try:
     from research.service_manager import evict_ollama_model, fetch_ollama_ps

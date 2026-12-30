@@ -9,7 +9,7 @@
   },
   "legacy_pins": {
     "expected_core_tree": "6fec881cce5e3cc9421c14bb19f0c9744e8d3138",
-    "expected_research_tree": "dc480a139dafc0ebe3feefc2d2e1fc03e54401e3",
+    "expected_research_tree": "3c525d7076259e1e33d1b08f5fca839f25ac1e9c",
     "expected_binary_sha256": "41fe4a3d8dd0e954148e1d48e8b95701373fe6f3993fc092fee4d6b6f69c4e17"
   },
   "python_embed": {
@@ -17,5 +17,11 @@
     "sha256": "8d4d3590c10449d78aa4375f534e6d5f3027d67fdc362dd1a882279db6f90fdf",
     "source_url": "https://www.python.org/ftp/python/3.14.0/python-3.14.0-embed-amd64.zip",
     "checked_on": "2026-10-27"
+  },
+  "inno_setup": {
+    "version": "6.7.4",
+    "sha256": "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c",
+    "source_url": "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe",
+    "checked_on": "2026-12-29"
   }
 }
