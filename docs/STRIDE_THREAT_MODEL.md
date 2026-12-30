@@ -1289,6 +1289,15 @@ Residual: authenticated local callers holding `X-PAI-Token` may still invoke `PO
 - **Elevation of privilege:** No new Tauri commands, CSP relaxations, or filesystem capabilities are added; Retry only re-invokes `loadProjectFiles(folderPath)` against the already-selected workspace path enforced by `desktop/bridge_server.py`.
 Residual: client-side UI escaping and layout containment apply to `desktop/ui/` on `B1` and act as defense in depth alongside backend workspace-boundary validation in `desktop/bridge_server.py`. Verified by `desktop/tests/browser/test_desktop_projects_workspace_drawer.py` (`test_07`–`test_09`, including XSS negative control).
 
+### T222 — Keyless Cloud Model Activation Gating, Unified Key Removal Confirmation & Custom Model Deletion Errors (`B1`/`B7`)
+
+- **Spoofing:** `POST /api/models/switch` previously accepted non-zero-key cloud model names with zero saved keys, making the UI display a green active state for an unauthenticated provider. `_check_cloud_model_key_requirement()` in `desktop/bridge/routes/models.py` now rejects keyless non-zero-key cloud provider models with HTTP 400 (`needs_api_key: true`) before mutating active model state, while `renderCloudProvidersHub` renders locked pills with padlock indicators and `data-needs-key="true"`.
+- **Tampering:** Clicking `.btn-del-key-chip` previously deleted a pooled API key immediately without confirmation. Both `.btn-del-key-chip` and `.btn-remove-key` now route through `#api-key-remove-modal` (`openRemoveKeyModal`) naming the masked key label, submitting the selected `key_index` only after explicit confirmation, and warning when removing the final key of the currently active model's provider.
+- **Repudiation:** `POST /api/cloud/delete_model` (`desktop/bridge/routes/cloud.py`) now returns explicit `error` strings and HTTP 400/404 statuses when deletion fails or `model_name` is missing, and `.btn-delete-cloud-model` checks `res.ok && d && d.success` and surfaces an error toast instead of failing silently.
+- **Information disclosure:** The confirmation modal and pending-activation banner render only masked key labels and model names via `textContent` (never raw secrets or unescaped HTML), and saving a key from a locked pill while offline still enforces `openOnlineConsentModal` inside `switchModel` before any outbound cloud activation.
+- **Denial of service:** Preventing keyless cloud models from entering the active state eliminates delayed chat failure loops, while preserving direct activation for zero-key public providers, local Ollama/GGUF models, and virtual presets (`auto`, `auto:fast`, `auto:smart`, `fusion`).
+- **Elevation of privilege:** No new HTTP routes, Tauri commands, or CSP relaxations are introduced; existing `X-PAI-Token` authentication (`B1`) and offline air-gap consent (`B7`) remain enforced.
+Residual: authenticated local callers holding `X-PAI-Token` can still call `/api/cloud/remove_key` directly, and remote API key validity is verified on ping or inference rather than during local key save. Verified by `tests/test_cloud_keyless_gating.py`.
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

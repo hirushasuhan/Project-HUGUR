@@ -232,9 +232,29 @@ def _post_route_117(self: Any, ctx: RouteContext) -> None:
 
 def _post_route_118(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
-    m_name = body.get("model_name", "").strip()
+    m_name = str(body.get("model_name") or "").strip()
+    if not m_name:
+        self._send_json(
+            {
+                "success": False,
+                "model_name": m_name,
+                "error": "Model name is required.",
+            },
+            status=400,
+        )
+        return
     ok_del = remove_configured_model(m_name)
-    self._send_json({"success": ok_del, "model_name": m_name})
+    if ok_del:
+        self._send_json({"success": True, "model_name": m_name})
+    else:
+        self._send_json(
+            {
+                "success": False,
+                "model_name": m_name,
+                "error": f"Configured model '{m_name}' was not found or could not be removed.",
+            },
+            status=404,
+        )
 
 
 def _post_route_119(self: Any, ctx: RouteContext) -> None:

@@ -391,6 +391,67 @@ def _post_route_111(self: Any, ctx: RouteContext) -> None:
     self._send_json(payload, status=status_code)
 
 
+def _check_cloud_model_key_requirement(
+    model_name: str,
+) -> tuple[bool, str | None, str | None]:
+    """Return (missing_key, provider_id, error_msg) for keyless non-zero-key cloud models."""
+    m_clean = (model_name or "").strip()
+    m_lower = m_clean.lower()
+    if not m_lower:
+        return False, None, None
+
+    # 1. Virtual routing models are unaffected
+    virtual_models = globals().get("VIRTUAL_MODELS") or ()
+    if m_lower in virtual_models or m_lower.startswith("auto:"):
+        return False, None, None
+
+    # 2. Local Ollama parameter-tagged models (e.g. llama3.2:3b, qwen2.5-coder:14b) are unaffected
+    if ":" in m_lower and not m_lower.endswith(":free") and "/" not in m_lower:
+        return False, None, None
+
+    cfg = load_cloud_config()
+
+    # 3. User-configured custom cloud models with a saved key are allowed
+    for cm in cfg.get("configured_models", []) or []:
+        if (
+            isinstance(cm, dict)
+            and str(cm.get("model_name") or "").strip().lower() == m_lower
+            and str(cm.get("api_key") or "").strip()
+        ):
+            return False, None, None
+
+    # 4. Check registered CLOUD_PROVIDERS
+    matched_providers: list[tuple[str, dict[str, Any]]] = []
+    for prov_id, meta in CLOUD_PROVIDERS.items():
+        if not isinstance(meta, dict):
+            continue
+        prov_models = [str(pm).strip().lower() for pm in (meta.get("models") or [])]
+        if m_lower in prov_models:
+            matched_providers.append((prov_id, meta))
+
+    if not matched_providers:
+        return False, None, None
+
+    for prov_id, meta in matched_providers:
+        if bool(meta.get("zero_key", False)):
+            return False, None, None
+        real_keys = [
+            str(k).strip()
+            for k in (get_provider_keys(prov_id, cfg=cfg) or [])
+            if k and str(k).strip() and str(k).strip() != "zero-key-open"
+        ]
+        if real_keys:
+            return False, None, None
+
+    first_prov_id, first_meta = matched_providers[0]
+    prov_display = str(first_meta.get("display_name") or first_prov_id.upper())
+    return (
+        True,
+        first_prov_id,
+        f"Add a {prov_display} API key before activating {m_clean}.",
+    )
+
+
 def _post_route_112(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     m = str(body.get("model") or "").strip()
@@ -402,6 +463,20 @@ def _post_route_112(self: Any, ctx: RouteContext) -> None:
         if not ok_m:
             self._send_json({"success": False, "error": err_m}, status=400)
         else:
+            missing_key, missing_prov, missing_err = _check_cloud_model_key_requirement(
+                m
+            )
+            if missing_key:
+                self._send_json(
+                    {
+                        "success": False,
+                        "needs_api_key": True,
+                        "provider": missing_prov,
+                        "error": missing_err,
+                    },
+                    status=400,
+                )
+                return
             prev_m = get_current_model()
             set_current_model(m)
             try:
