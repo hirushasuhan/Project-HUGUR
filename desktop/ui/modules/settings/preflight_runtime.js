@@ -1300,7 +1300,11 @@ export function applyHealthStatusPayload(data) {
   return bridgeOk;
 }
 
-export async function checkServerHealth({ manual = false } = {}) {
+export async function checkServerHealth({ manual = false, statusPayload = null } = {}) {
+  if (!manual && statusPayload && typeof statusPayload === "object") {
+    return applyHealthStatusPayload(statusPayload);
+  }
+
   const res = await fetchBridgeJson("/api/status", {
     timeoutMs: manual ? 3000 : 2500,
     skipHealthSync: true,
