@@ -3156,8 +3156,53 @@
     margin-top: 8px;
   }
   .skill-distill-modal-card {
-    max-width: 720px;
+    max-width: 768px;
     width: 94%;
+  }
+  .skill-dirty-indicator {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--status-warn-fg);
+  }
+  .skill-dirty-indicator.hidden {
+    display: none;
+  }
+  .skill-draft-error-banner {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 20px;
+    background-color: var(--status-warn-bg);
+    border-bottom: 1px solid var(--status-warn-border);
+    color: var(--status-warn-fg);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+  }
+  .skill-draft-error-banner.hidden {
+    display: none;
+  }
+  .skill-draft-error-icon {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+  .skill-field-hint {
+    margin-top: 4px;
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+  }
+  .skill-optimize-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .skill-optimize-hint {
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+  }
+  .skill-optimize-hint.hidden {
+    display: none;
   }
   .skill-md-textarea {
     min-height: 210px;

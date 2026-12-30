@@ -5584,12 +5584,19 @@
         <div class="flex-center-gap">
           <h3 class="modal-title" id="skill-distill-modal-title" style="margin: 0;">Save Workflow Skill</h3>
           <span class="mcp-policy-pill live" id="skill-draft-scan-badge">SCAN PENDING</span>
+          <span class="skill-dirty-indicator hidden" id="skill-draft-dirty-indicator" aria-live="polite">Unsaved changes</span>
         </div>
         <button type="button" class="btn-close-modal" id="btn-close-skill-modal" title="Close" aria-label="Close workflow skill dialog">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
       </div>
       <form id="form-skill-distill">
+        <div id="skill-draft-error-banner" class="skill-draft-error-banner hidden" role="alert">
+          <svg class="skill-draft-error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" stroke-linecap="round" stroke-linejoin="round"></path>
+          </svg>
+          <span id="skill-draft-error-text"></span>
+        </div>
         <div class="modal-body">
           <div id="skill-draft-loading" class="text-xs text-muted mb-2 hidden">Synthesizing reusable workflow steps and generalizing parameters...</div>
           <div class="form-row-grid mb-2">
@@ -5622,6 +5629,7 @@
           <div class="form-group mb-2">
             <label class="form-label" for="skill-draft-tags">Tags (comma-separated)</label>
             <input type="text" id="skill-draft-tags" class="form-input font-mono-target" placeholder="python, fastapi, workflow" />
+            <div class="skill-field-hint">Tags are saved with skill updates</div>
           </div>
           <div class="form-group mb-2">
             <label class="form-label" for="skill-draft-md">Canonical <code>SKILL.md</code> (YAML Frontmatter + Steps + Verification)</label>
@@ -5632,7 +5640,10 @@
           </div>
         </div>
         <div class="modal-footer flex-between">
-          <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-optimize-skill-modal" title="Run Karpathy AutoResearch mutation loop with fail-closed security scan">AutoResearch Optimize</button>
+          <div class="skill-optimize-group">
+            <button type="button" class="btn btn-secondary btn-sm hidden" id="btn-optimize-skill-modal" title="Run Karpathy AutoResearch mutation loop with fail-closed security scan">AutoResearch Optimize</button>
+            <span class="skill-optimize-hint hidden" id="skill-optimize-hint">Prompts to save or discard unsaved edits first</span>
+          </div>
           <div class="flex-center-gap" style="margin-left: auto;">
             <button type="button" class="btn btn-secondary" id="btn-cancel-skill-modal">Cancel</button>
             <button type="submit" class="btn btn-primary" id="btn-confirm-save-skill">Scan &amp; Save Skill</button>
