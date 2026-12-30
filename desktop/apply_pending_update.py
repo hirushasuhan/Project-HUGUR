@@ -1102,6 +1102,8 @@ def _build_relaunch_env(
 def apply_and_restart(grace_seconds: float = 1.8) -> bool:
     """Waits for previous app/bridge processes to exit, applies update atomically, and relaunches HUGUR Studio."""
     pai_dir = get_pai_install_dir()
+    if pai_dir is None:
+        return False
     bridge_pid: int | None = None
     app_pid: int | None = None
     launch_exe: str | None = None
