@@ -11,10 +11,18 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from research.eval_m1 import extract_python_code, run_single_task_eval
-from research.eval_m1_dataset import TASKS
-from research.hardware_telemetry import HardwareBudget
-from research.reasoner import (
+try:
+    import _bootstrap  # noqa: E402, F401
+except ImportError:
+    try:
+        from research.tests import _bootstrap  # noqa: E402, F401
+    except ImportError:
+        import tests._bootstrap  # noqa: E402, F401
+
+from research.eval_m1 import extract_python_code, run_single_task_eval  # noqa: E402
+from research.eval_m1_dataset import TASKS  # noqa: E402
+from research.hardware_telemetry import HardwareBudget  # noqa: E402
+from research.reasoner import (  # noqa: E402
     UNTRUSTED_CLOSE,
     UNTRUSTED_OPEN,
     LocalLLMReasoner,

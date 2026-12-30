@@ -391,8 +391,7 @@ def is_rust_core_required() -> bool:
 
 def is_core_binary_available() -> bool:
     """Checks whether a valid pai-core binary exists and passes handshake."""
-
-    if _CORE_BIN_NOT_FOUND:
+    if _br_worker._CORE_BIN_NOT_FOUND:
         return False
 
     try:
@@ -563,7 +562,7 @@ def call_core_bridge(op: str, **kwargs: Any) -> Any:
 
     # Use in-process native extension when available and find_core_binary returned a real cached binary
     # (preserves subprocess fallback when tests mock find_core_binary to a dummy path).
-    if binary == _CORE_BIN_CACHE:
+    if binary == _br_worker._CORE_BIN_CACHE:
         ext = _get_native_ext(binary_path=binary)
         if ext is not None:
             handled, fast_res = _try_native_fast_path(ext, op, kwargs)
@@ -1356,4 +1355,21 @@ def ingest_folder(
     return rust_report
 
 
-_enable_facade_sync(__name__, (_br_telemetry, _br_worker))
+_enable_facade_sync(
+    __name__,
+    (_br_telemetry, _br_worker),
+    live_attrs={
+        "_CORE_BIN_CACHE": _br_worker,
+        "_CORE_BIN_HASH_CACHE": _br_worker,
+        "_CORE_BIN_NOT_FOUND": _br_worker,
+        "_PINNED_BIN_VERIFIED_CACHE": _br_worker,
+        "_pai_core_ext": _br_worker,
+        "_CURRENT_TELEMETRY_DRIVER": _br_telemetry,
+        "_CURRENT_TELEMETRY_SOURCE": _br_telemetry,
+        "_DISCREPANCY_LOG_PATH_CACHE": _br_telemetry,
+        "_LOG_WRITE_FAILURES_COUNT": _br_telemetry,
+        "_SHADOW_COMPARISONS_COUNT": _br_telemetry,
+        "_SHADOW_DISCREPANCIES": _br_telemetry,
+        "_DISCREPANCY_WARNING_EMITTED": _br_telemetry,
+    },
+)

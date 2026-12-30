@@ -9,12 +9,13 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-_repo_root = str(Path(__file__).resolve().parent.parent)
-if _repo_root not in sys.path:
-    sys.path = [_repo_root, *sys.path]
-from research.pai import main as _direct_main
+if __name__ == "__main__" and not __package__:
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    if _repo_root not in sys.path:
+        sys.path = [_repo_root, *sys.path]
+    from research.pai import main as _direct_main
 
-sys.exit(_direct_main())
+    sys.exit(_direct_main())
 
 # ruff: noqa: E402
 from research._facade_utils import (

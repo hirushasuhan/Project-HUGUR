@@ -34,13 +34,8 @@ REQUIRED_SPAN_DAYS = 14.0
 REQUIRED_SPAN_SECONDS = REQUIRED_SPAN_DAYS * 86400.0
 
 # Immutable pins for the N+1 Evaluation Window (governed by ADR-004, ADR-005, PACKAGING_SPEC)
-<<<<<<< HEAD
 PINNED_CORE_TREE = "ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58"
 PINNED_RESEARCH_TREE = "0866b9d3f2b2d4c728db4d57453328d7243efea9"
-=======
-PINNED_CORE_TREE = "76744725d67a4dfde55beea1f587d1cc61f46d2e"
-PINNED_RESEARCH_TREE = "5520d64e9102ad29e35691eb49255363056369f3"
->>>>>>> 69fdc389 (fix(ci): bootstrap direct research scripts, unittest package, windows parity imports, and research tree pin)
 PINNED_BINARY_SHA256 = (
     "0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e"
 )
