@@ -419,6 +419,7 @@
     }
 
     return descEl;
+  }
 
   function resolveTargetElement(target) {
     if (!target) return null;
