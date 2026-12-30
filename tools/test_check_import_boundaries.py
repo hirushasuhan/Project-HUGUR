@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -155,6 +157,198 @@ class TestImportBoundariesVerifier(unittest.TestCase):
             self.assertEqual(called, [True])
         finally:
             desktop_hook.register_desktop_launcher_hook(prev)
+
+    def test_negative_control_rejects_unguarded_bare_sibling_imports(self) -> None:
+        with self._make_repo(
+            {
+                "research/config.py": "VALUE = 1\n",
+                "research/helper.py": "HELPER = 2\n",
+                "research/bad_top.py": "import config\nfrom helper import HELPER\n",
+                "research/bad_lazy.py": (
+                    "def fn():\n    from config import VALUE\n    return VALUE\n"
+                ),
+                "research/bad_backwards_try.py": (
+                    "try:\n"
+                    "    from config import VALUE\n"
+                    "except ImportError:\n"
+                    "    from research.config import VALUE\n"
+                ),
+                "research/bad_swallow_try.py": (
+                    "try:\n    import config\nexcept ImportError:\n    pass\n"
+                ),
+                "research/bad_truthy_pkg.py": (
+                    "if __package__:\n    import config\nelse:\n    import config\n"
+                ),
+                "research/bad_mismatched_except.py": (
+                    "try:\n"
+                    "    from .config import VALUE\n"
+                    "except ImportError:\n"
+                    "    import helper\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            self.assertEqual(check_import_boundaries.main(["--repo-root", tmp]), 1)
+            by_file: dict[str, list[check_import_boundaries.BoundaryViolation]] = {}
+            for v in violations:
+                self.assertEqual(v.rule, "NO_UNGUARDED_SIBLING_IMPORT")
+                by_file.setdefault(v.rel_path, []).append(v)
+
+            self.assertEqual(
+                sorted(by_file.keys()),
+                [
+                    "research/bad_backwards_try.py",
+                    "research/bad_lazy.py",
+                    "research/bad_mismatched_except.py",
+                    "research/bad_swallow_try.py",
+                    "research/bad_top.py",
+                    "research/bad_truthy_pkg.py",
+                ],
+            )
+            self.assertEqual([v.lineno for v in by_file["research/bad_top.py"]], [1, 2])
+            self.assertEqual([v.lineno for v in by_file["research/bad_lazy.py"]], [2])
+            self.assertEqual(
+                [v.lineno for v in by_file["research/bad_backwards_try.py"]], [2]
+            )
+            self.assertEqual(
+                [v.lineno for v in by_file["research/bad_swallow_try.py"]], [2]
+            )
+            self.assertEqual(
+                [v.lineno for v in by_file["research/bad_truthy_pkg.py"]], [2]
+            )
+            self.assertEqual(
+                [v.lineno for v in by_file["research/bad_mismatched_except.py"]], [4]
+            )
+
+    def test_allows_guarded_sibling_imports_and_exempt_subdirs(self) -> None:
+        with self._make_repo(
+            {
+                "research/config.py": "VALUE = 1\n",
+                "research/ok_if_pkg.py": (
+                    "if __package__:\n"
+                    "    from .config import VALUE\n"
+                    "else:\n"
+                    "    from config import VALUE\n"
+                ),
+                "research/ok_if_pkg_eq.py": (
+                    'if __package__ == "research":\n'
+                    "    from research import config\n"
+                    "else:\n"
+                    "    import config\n"
+                ),
+                "research/ok_if_not_pkg.py": (
+                    "if not __package__:\n"
+                    "    import config\n"
+                    "else:\n"
+                    "    from . import config\n"
+                ),
+                "research/ok_try_pkg_first.py": (
+                    "try:\n"
+                    "    from research.config import VALUE\n"
+                    "except ModuleNotFoundError:\n"
+                    "    from config import VALUE\n"
+                ),
+                "research/ok_try_rel_first.py": (
+                    "try:\n"
+                    "    from . import config\n"
+                    "except ImportError:\n"
+                    "    import config\n"
+                ),
+                "research/tests/test_exempt.py": "import config\n",
+                "research/eval_sets/frozen_exempt.py": "import config\n",
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertTrue(
+                passed,
+                "Unexpected violations:\n" + "\n".join(v.format() for v in violations),
+            )
+            self.assertEqual(violations, [])
+
+    def _run_clean_subprocess(
+        self, args: list[str], extra_env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, *args],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_clean_syspath_imports_and_direct_script_entrypoints(self) -> None:
+        with self.subTest("bridge_server_and_research_updater"):
+            proc = self._run_clean_subprocess(
+                [
+                    "-c",
+                    "import desktop.bridge_server; from research.updater import Updater",
+                ]
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Failed to import desktop.bridge_server + research.updater:\n{proc.stderr}",
+            )
+
+        with self.subTest("service_manager_ollama_consent_roundtrip"):
+            with tempfile.TemporaryDirectory(prefix="hugur-consent-test-") as td:
+                code = (
+                    "from research import service_manager; "
+                    f"assert service_manager.get_ollama_consent_mode({td!r}) == 'ask'; "
+                    f"service_manager.set_ollama_consent_mode('always', {td!r}); "
+                    f"assert service_manager.get_ollama_consent_mode({td!r}) == 'always'"
+                )
+                proc = self._run_clean_subprocess(["-c", code])
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Failed service_manager consent roundtrip:\n{proc.stderr}",
+                )
+
+        with self.subTest("research_pai_main_and_module_help"):
+            proc = self._run_clean_subprocess(
+                ["-c", "from research import pai; assert pai.main([]) == 0"]
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Failed research.pai.main([]):\n{proc.stderr}",
+            )
+            proc_mod = self._run_clean_subprocess(["-m", "research.pai", "--help"])
+            self.assertEqual(
+                proc_mod.returncode,
+                0,
+                f"Failed python -m research.pai --help:\n{proc_mod.stderr}",
+            )
+
+        with self.subTest("research_shell_and_verify_loop_with_rust_flag"):
+            proc = self._run_clean_subprocess(
+                ["-c", "from research import shell, verify_loop"],
+                extra_env={"PAI_USE_RUST_CORE": "1"},
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Failed importing research.shell and research.verify_loop:\n{proc.stderr}",
+            )
+
+        with self.subTest("direct_script_entrypoints"):
+            for script in ("research/pai.py", "research/hugur.py"):
+                proc = self._run_clean_subprocess([script, "--help"])
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Failed direct script {script} --help:\n{proc.stderr}",
+                )
 
 
 if __name__ == "__main__":

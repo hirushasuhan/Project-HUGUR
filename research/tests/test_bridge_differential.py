@@ -53,7 +53,7 @@ class TestBridgeDifferential(unittest.TestCase):
         except Exception as exc:
             raise unittest.SkipTest(
                 f"pai-core binary not available or incompatible for platform: {exc}"
-            )
+            ) from exc
 
     def test_default_wrappers_flag_off(self):
         """Tests that all wrappers work without error on default path (PAI_USE_RUST_CORE=False)."""

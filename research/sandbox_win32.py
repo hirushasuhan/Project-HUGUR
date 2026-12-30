@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Mapping
@@ -593,6 +594,25 @@ def ensure_sandbox_runtime() -> str:
     return target_exe
 
 
+def _is_path_within_dir(path: str, base_dir: str) -> bool:
+    """Return True iff canonicalized path resolves strictly inside base_dir."""
+    norm_base = os.path.normcase(os.path.realpath(base_dir))
+    norm_target = os.path.normcase(os.path.realpath(path))
+    try:
+        common = os.path.commonpath([norm_base, norm_target])
+    except ValueError:
+        return False
+    return common == norm_base and norm_target != norm_base
+
+
+def _build_win32_cmdline(argv: list[str]) -> str:
+    """Build a Windows CreateProcessW command line using CommandLineToArgvW escaping."""
+    for arg in argv:
+        if "\x00" in arg:
+            raise ValueError("Win32 command-line argument must not contain NUL bytes")
+    return subprocess.list2cmdline(argv)
+
+
 class Win32Sandbox:
     """
     Windows AppContainer + Job Object Restricted Execution Sandbox.
@@ -610,7 +630,7 @@ class Win32Sandbox:
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
-        self.timeout_sec = min(float(timeout_sec), 30.0)
+        self.timeout_sec = min(float(timeout_sec), 60.0)
         self.max_output_bytes = max_output_bytes
         self.max_processes = max(1, int(max_processes))
 
@@ -740,6 +760,7 @@ class Win32Sandbox:
         script_path: str,
         args: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the configured AppContainer + Job Object sandbox.
@@ -747,17 +768,24 @@ class Win32Sandbox:
         """
         if not self._is_setup:
             self.setup()
+        if not self.scratch_dir:
+            raise RuntimeError("Win32Sandbox scratch_dir is not initialized")
 
         runtime_py = ensure_sandbox_runtime()
         out_file = os.path.join(self.scratch_dir, "std_output.txt")
         err_file = os.path.join(self.scratch_dir, "std_error.txt")
 
-        # Copy the target script into scratch if it is outside
-        if not script_path.startswith(self.scratch_dir):
+        # Copy the target script into scratch if it is outside the canonical scratch_dir
+        if not _is_path_within_dir(script_path, self.scratch_dir):
             target_script = os.path.join(self.scratch_dir, "run_target.py")
             shutil.copy2(script_path, target_script)
         else:
             target_script = script_path
+
+        # Build Windows-escaped CreateProcessW command line up front (rejecting NUL bytes)
+        cmd = _build_win32_cmdline(
+            [runtime_py, "-I", "-B", "-s", "-S", target_script, *(args or [])]
+        )
 
         # Build per-call scrubbed UTF-16LE environment block up front (never mutating
         # os.environ and never inheriting arbitrary host variables into AppContainer)
@@ -785,6 +813,7 @@ class Win32Sandbox:
 
         pipe_output = bytearray()
         timed_out = False
+        cancelled = False
         exit_code = 0
         wall_time = 0.0
 
@@ -889,9 +918,6 @@ class Win32Sandbox:
             si.StartupInfo.hStdOutput = hWriteOut
             si.StartupInfo.hStdError = hWriteOut
 
-            cmd = f'"{runtime_py}" -I -B -s -S "{target_script}"'
-            if args:
-                cmd += " " + " ".join(f'"{a}"' for a in args)
             flags = (
                 EXTENDED_STARTUPINFO_PRESENT
                 | CREATE_SUSPENDED
@@ -962,16 +988,28 @@ class Win32Sandbox:
                             chunk.raw[: min(bytes_read.value, remaining)]
                         )
 
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+
                 wait_res = self.k32.WaitForSingleObject(pi.hProcess, 50)
                 if wait_res != WAIT_TIMEOUT:
                     timed_out = False
+                    break
+
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
                     break
 
                 if (time.time() - t0) >= self.timeout_sec:
                     timed_out = True
                     break
 
-            if timed_out:
+            if cancelled:
+                self.k32.TerminateJobObject(self.hJob, 98)
+                self.k32.WaitForSingleObject(pi.hProcess, 2000)
+                exit_code = 98
+            elif timed_out:
                 self.k32.TerminateJobObject(self.hJob, 99)
                 self.k32.WaitForSingleObject(pi.hProcess, 2000)
                 exit_code = 99
@@ -1047,7 +1085,9 @@ class Win32Sandbox:
             stderr_str = file_err
 
         # Determine status
-        if timed_out or exit_code in (1816, 0xC0000044):
+        if cancelled:
+            status = "terminated"
+        elif timed_out or exit_code in (1816, 0xC0000044):
             status = "timeout"
         elif exit_code == 0:
             status = "ok"

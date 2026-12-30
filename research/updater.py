@@ -33,15 +33,15 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any
 
-import ed25519_ref
-import pai_core_bridge
-
 if __package__:
+    from . import ed25519_ref, pai_core_bridge
     from .atomic_io import atomic_write_json
     from .hash_utils import sha256_file
 else:
-    from atomic_io import atomic_write_json
-    from hash_utils import sha256_file
+    import ed25519_ref  # type: ignore[no-redef]
+    import pai_core_bridge  # type: ignore[no-redef]
+    from atomic_io import atomic_write_json  # type: ignore[no-redef]
+    from hash_utils import sha256_file  # type: ignore[no-redef]
 
 MANIFEST = "manifest.json"
 SIGNATURE = "manifest.sig"
@@ -102,7 +102,7 @@ def _read_bounded_regular_file(path: str, max_bytes: int, label: str) -> bytes:
     try:
         pre_lst = os.lstat(path)
     except FileNotFoundError:
-        raise UpdateRejected("manifest or signature missing")
+        raise UpdateRejected("manifest or signature missing") from None
     except OSError as exc:
         raise UpdateRejected(f"cannot inspect {label}: {exc}") from exc
 
@@ -134,7 +134,7 @@ def _read_bounded_regular_file(path: str, max_bytes: int, label: str) -> bytes:
     except UpdateRejected:
         raise
     except FileNotFoundError:
-        raise UpdateRejected("manifest or signature missing")
+        raise UpdateRejected("manifest or signature missing") from None
     except OSError as exc:
         raise UpdateRejected(f"failed to read {label}: {exc}") from exc
 
@@ -293,7 +293,7 @@ class Updater:
                 m["constitution_sha256"],
             )
         except (ValueError, KeyError, TypeError):
-            raise UpdateRejected("malformed manifest")
+            raise UpdateRejected("malformed manifest") from None
         fmt = m.get("format")
         if type(fmt) is not int or fmt != 1 or product != self.product:
             raise UpdateRejected("wrong manifest format or product")
@@ -323,7 +323,7 @@ class Updater:
             try:
                 pre_lst = os.lstat(raw_path)
             except OSError:
-                raise UpdateRejected(f"listed file missing: {rel}")
+                raise UpdateRejected(f"listed file missing: {rel}") from None
             if stat.S_ISLNK(pre_lst.st_mode):
                 raise UpdateRejected(f"path escapes release directory: {rel!r}")
             full = os.path.realpath(raw_path)
@@ -361,7 +361,7 @@ class Updater:
             except UpdateRejected:
                 raise
             except OSError:
-                raise UpdateRejected(f"listed file missing: {rel}")
+                raise UpdateRejected(f"listed file missing: {rel}") from None
 
         listed = set(files) | {MANIFEST, SIGNATURE}
 

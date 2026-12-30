@@ -760,7 +760,9 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
                 dtype=lambda spec: spec,
                 asarray=lambda seq, dtype=None: _FakeNdArray(float(x) for x in seq),
                 frombuffer=_fake_frombuffer,
-                dot=lambda a, b: sum(float(x) * float(y) for x, y in zip(a, b)),
+                dot=lambda a, b: sum(
+                    float(x) * float(y) for x, y in zip(a, b, strict=True)
+                ),
                 linalg=fake_linalg,
             )
 
@@ -778,7 +780,9 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             [p["chunk_id"] for p in res_stdlib["passages"]],
             [p["chunk_id"] for p in res_numpy["passages"]],
         )
-        for p_std, p_np in zip(res_stdlib["passages"], res_numpy["passages"]):
+        for p_std, p_np in zip(
+            res_stdlib["passages"], res_numpy["passages"], strict=True
+        ):
             self.assertAlmostEqual(p_std["score"], p_np["score"], places=4)
 
     def test_big_endian_array_byteswap_roundtrip(self):
@@ -789,7 +793,7 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
             unpacked = _unpack_vector_array(swapped_blob, len(sample) * 4)
         self.assertIsNotNone(unpacked)
         assert unpacked is not None
-        for expected, actual in zip(sample, unpacked):
+        for expected, actual in zip(sample, unpacked, strict=True):
             self.assertAlmostEqual(expected, actual, places=6)
 
     def test_hybrid_rrf_mixed_unembedded_and_embedded_collection(self):
@@ -1940,6 +1944,481 @@ class TestLocalRAGStoreAndChunking(unittest.TestCase):
                 f"_connect() must not execute PRAGMA journal_mode in {op_name}(), saw: {traced_sql}",
             )
 
+    def test_covering_index_explain_query_plan_no_chunks_full_scan(self):
+        """EXPLAIN QUERY PLAN confirms idx_chunks_doc_embed covers exists_row and uncovered_row without SCAN chunks."""
+        col = self.store.create_collection("PlanCheck")
+        doc = self.store.index_document(
+            filename="plan.md",
+            text="# Plan\nCovering index avoids table scan on chunks.",
+            collection_id=col["id"],
+            embed_fn=lambda texts: (
+                [[0.8, 0.2, 0.0, 0.0] for _ in texts],
+                "nomic-embed-text",
+            ),
+        )
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            queries = [
+                (
+                    "exists_with_model",
+                    """
+                    SELECT 1
+                    FROM chunks c
+                    JOIN documents d ON d.id = c.doc_id
+                    WHERE (d.collection_id IN (?))
+                      AND c.embedding_dim > 0
+                      AND c.embedding_model = ?
+                    LIMIT 1
+                    """,
+                    (col["id"], "nomic-embed-text"),
+                ),
+                (
+                    "exists_without_model",
+                    """
+                    SELECT 1
+                    FROM chunks c
+                    JOIN documents d ON d.id = c.doc_id
+                    WHERE (d.id IN (?))
+                      AND c.embedding_dim > 0
+                    LIMIT 1
+                    """,
+                    (doc["id"],),
+                ),
+                (
+                    "uncovered_check",
+                    """
+                    SELECT 1
+                    FROM chunks c
+                    JOIN documents d ON d.id = c.doc_id
+                    WHERE (d.collection_id IN (?))
+                      AND (
+                          c.embedding_dim != ?
+                          OR c.embedding_model != ?
+                      )
+                    LIMIT 1
+                    """,
+                    (col["id"], 4, "nomic-embed-text"),
+                ),
+            ]
+            for label, sql, params in queries:
+                plan_lines = [
+                    str(row[3])
+                    for row in conn.execute(
+                        f"EXPLAIN QUERY PLAN {sql}", params
+                    ).fetchall()
+                ]
+                joined = " | ".join(plan_lines)
+                self.assertIn(
+                    "idx_chunks_doc_embed",
+                    joined,
+                    f"{label} did not use idx_chunks_doc_embed: {joined}",
+                )
+                self.assertIn(
+                    "COVERING INDEX idx_chunks_doc_embed",
+                    joined,
+                    f"{label} did not use COVERING INDEX idx_chunks_doc_embed: {joined}",
+                )
+                self.assertNotIn(
+                    "SCAN c",
+                    joined,
+                    f"{label} unexpectedly performed full table scan on chunks: {joined}",
+                )
+        finally:
+            conn.close()
+
+    def test_embedding_model_normalized_on_write_and_schema_init(self):
+        """embedding_model is trimmed on every write and normalized during schema initialization."""
+        col = self.store.create_collection("TrimCheck")
+        doc = self.store.index_document(
+            filename="trimmed.md",
+            text="# Trim\nWhitespace around model names is normalized before persistence.",
+            collection_id=col["id"],
+            embed_fn=lambda texts: (
+                [[0.9, 0.1, 0.0, 0.0] for _ in texts],
+                "  nomic-embed-text:latest  ",
+            ),
+        )
+        self.assertEqual(doc["embedding_model"], "nomic-embed-text:latest")
+
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            doc_model = conn.execute(
+                "SELECT embedding_model FROM documents WHERE id = ?", (doc["id"],)
+            ).fetchone()[0]
+            chunk_model = conn.execute(
+                "SELECT embedding_model FROM chunks WHERE doc_id = ?", (doc["id"],)
+            ).fetchone()[0]
+            self.assertEqual(doc_model, "nomic-embed-text:latest")
+            self.assertEqual(chunk_model, "nomic-embed-text:latest")
+
+            # Simulate legacy untrimmed rows on disk and reopen store to trigger _init_schema cleanup
+            conn.execute(
+                "UPDATE documents SET embedding_model = '  legacy-model  ' WHERE id = ?",
+                (doc["id"],),
+            )
+            conn.execute(
+                "UPDATE chunks SET embedding_model = '  legacy-model  ' WHERE doc_id = ?",
+                (doc["id"],),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        reopened = LocalRAGStore(db_path=self.db_path)
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            doc_model_after = conn.execute(
+                "SELECT embedding_model FROM documents WHERE id = ?", (doc["id"],)
+            ).fetchone()[0]
+            chunk_model_after = conn.execute(
+                "SELECT embedding_model FROM chunks WHERE doc_id = ?", (doc["id"],)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(doc_model_after, "legacy-model")
+        self.assertEqual(chunk_model_after, "legacy-model")
+
+        res = reopened.retrieve(
+            query="whitespace normalized",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=lambda texts: ([[0.9, 0.1, 0.0, 0.0]], "legacy-model"),
+        )
+        self.assertEqual(res["retrieval_mode"], "vector")
+        self.assertEqual(res["embedding_model"], "legacy-model")
+
+    def test_warm_cache_hit_skips_blob_streaming_and_preserves_exact_scores(self):
+        """Regression test: warm cache hit never streams c.embedding BLOBs and matches cold results."""
+        col = self.store.create_collection("WarmCacheHit")
+
+        def mock_embed(texts: list[str]):
+            vecs = []
+            for t in texts:
+                low = t.lower()
+                if "spiffe" in low:
+                    vecs.append([0.95, 0.10, 0.0, 0.0])
+                elif "quorum" in low:
+                    vecs.append([0.40, 0.85, 0.0, 0.0])
+                else:
+                    vecs.append([0.0, 0.0, 0.9, 0.1])
+            return vecs, "nomic-embed-text"
+
+        self.store.index_document(
+            filename="a.md",
+            text="# SPIFFE\nSPIFFE workload identity certificates rotate automatically.",
+            collection_id=col["id"],
+            embed_fn=mock_embed,
+        )
+        self.store.index_document(
+            filename="b.md",
+            text="# Quorum\nQuorum consensus requires a majority of replicas.",
+            collection_id=col["id"],
+            embed_fn=mock_embed,
+        )
+
+        # 1. Cold retrieval populates the in-memory vector cache
+        cold_res = self.store.retrieve(
+            query="SPIFFE workload identity",
+            collection_ids=[col["id"]],
+            top_k=2,
+            embed_fn=mock_embed,
+        )
+        self.assertEqual(cold_res["retrieval_mode"], "vector")
+        self.assertEqual(len(cold_res["passages"]), 2)
+
+        # 2. Warm retrieval must NOT query c.embedding BLOBs or call _score_vector_blob
+        traced_sql: list[str] = []
+        orig_connect = self.store._connect
+
+        def traced_connect():
+            conn = orig_connect()
+            conn.set_trace_callback(traced_sql.append)
+            return conn
+
+        with (
+            mock.patch.object(self.store, "_connect", side_effect=traced_connect),
+            mock.patch.object(
+                local_rag, "_score_vector_blob", wraps=local_rag._score_vector_blob
+            ) as score_spy,
+        ):
+            warm_res = self.store.retrieve(
+                query="SPIFFE workload identity",
+                collection_ids=[col["id"]],
+                top_k=2,
+                embed_fn=mock_embed,
+            )
+
+        self.assertEqual(warm_res, cold_res)
+        self.assertEqual(
+            score_spy.call_count,
+            0,
+            "Warm cache hit must not unpack/score raw SQLite BLOBs",
+        )
+        blob_selects = [
+            sql
+            for sql in traced_sql
+            if "select" in sql.lower() and "c.embedding," in sql.lower()
+        ]
+        self.assertEqual(
+            blob_selects,
+            [],
+            f"Warm cache hit must not stream c.embedding BLOBs from SQLite, saw: {blob_selects}",
+        )
+
+    def test_vector_cache_invalidation_on_insert_delete_and_external_sqlite_write(self):
+        """Cache invalidates cleanly after doc insert, doc delete, collection delete, and external SQLite edits."""
+        col = self.store.create_collection("InvalidationCol")
+
+        def embed_fn(texts: list[str]):
+            vecs = []
+            for t in texts:
+                low = t.lower()
+                if "alpha" in low:
+                    vecs.append([1.0, 0.0, 0.0, 0.0])
+                elif "beta" in low:
+                    vecs.append([0.0, 1.0, 0.0, 0.0])
+                else:
+                    vecs.append([0.0, 0.0, 1.0, 0.0])
+            return vecs, "inv-model"
+
+        doc_a = self.store.index_document(
+            filename="alpha.md",
+            text="# Alpha\nAlpha primary specification.",
+            collection_id=col["id"],
+            embed_fn=embed_fn,
+        )
+
+        # Warm cache with doc_a
+        res1 = self.store.retrieve(
+            query="alpha",
+            collection_ids=[col["id"]],
+            top_k=3,
+            embed_fn=embed_fn,
+        )
+        self.assertEqual([p["filename"] for p in res1["passages"]], ["alpha.md"])
+
+        # 1. Insert new document -> immediately returned without stale cache hiding it
+        doc_b = self.store.index_document(
+            filename="beta.md",
+            text="# Beta\nBeta secondary specification.",
+            collection_id=col["id"],
+            embed_fn=embed_fn,
+        )
+        res2 = self.store.retrieve(
+            query="beta",
+            collection_ids=[col["id"]],
+            top_k=3,
+            embed_fn=embed_fn,
+        )
+        self.assertEqual(res2["passages"][0]["filename"], "beta.md")
+        self.assertEqual(
+            {p["filename"] for p in res2["passages"]}, {"alpha.md", "beta.md"}
+        )
+
+        # 2. Delete document -> removed from cache and never returned as stale hit
+        self.assertTrue(self.store.delete_document(doc_b["id"]))
+        res3 = self.store.retrieve(
+            query="beta",
+            collection_ids=[col["id"]],
+            top_k=3,
+            embed_fn=embed_fn,
+        )
+        self.assertEqual([p["filename"] for p in res3["passages"]], ["alpha.md"])
+        self.assertNotIn((doc_b["id"], 4, "inv-model"), self.store._vector_cache)
+
+        # 3. External SQLite modification (separate connection updates doc_a's embedding)
+        # Flip doc_a's vector from [1, 0, 0, 0] to [-1, 0, 0, 0] externally
+        ext_conn = sqlite3.connect(str(self.db_path))
+        try:
+            ext_conn.execute(
+                "UPDATE chunks SET embedding = ?, embedding_norm = ? WHERE doc_id = ?",
+                (_pack_vector([-1.0, 0.0, 0.0, 0.0]), 1.0, doc_a["id"]),
+            )
+            ext_conn.commit()
+        finally:
+            ext_conn.close()
+
+        res_ext = self.store.retrieve(
+            query="alpha",
+            collection_ids=[col["id"]],
+            top_k=3,
+            embed_fn=lambda texts: ([[1.0, 0.0, 0.0, 0.0]], "inv-model"),
+        )
+        # Cosine of [1,0,0,0] vs [-1,0,0,0] is -1.0 -> mapped score 0.0 (+ small FTS boost <= 0.08)
+        self.assertEqual(res_ext["retrieval_mode"], "vector")
+        self.assertLess(
+            res_ext["passages"][0]["score"],
+            0.2,
+            f"External SQLite vector update was not reflected (stale cache hit): {res_ext}",
+        )
+
+        # 4. Collection delete invalidates cached entries for its documents
+        self.assertTrue(self.store.delete_collection(col["id"]))
+        self.assertNotIn((doc_a["id"], 4, "inv-model"), self.store._vector_cache)
+
+    def test_vector_cache_bounded_lru_eviction(self):
+        """Bounded byte limit evicts least-recently-used document entries without exceeding budget."""
+        # Each 4-dim float32 chunk is 16 bytes; limit to 32 bytes (fits 2 single-chunk docs)
+        bounded_store = LocalRAGStore(
+            db_path=Path(self._tmpdir.name) / "bounded" / "rag.db",
+            vector_cache_max_bytes=32,
+        )
+        col = bounded_store.create_collection("BoundedLRU")
+
+        def embed_fn(texts: list[str]):
+            return [[0.8, 0.2, 0.0, 0.0] for _ in texts], "lru-model"
+
+        d1 = bounded_store.index_document(
+            filename="d1.md",
+            text="Doc one alpha.",
+            collection_id=col["id"],
+            embed_fn=embed_fn,
+        )
+        d2 = bounded_store.index_document(
+            filename="d2.md",
+            text="Doc two beta.",
+            collection_id=col["id"],
+            embed_fn=embed_fn,
+        )
+        d3 = bounded_store.index_document(
+            filename="d3.md",
+            text="Doc three gamma.",
+            collection_id=col["id"],
+            embed_fn=embed_fn,
+        )
+
+        # Warm d1 and d2 (32 bytes total = full)
+        bounded_store.retrieve(
+            query="alpha", doc_ids=[d1["id"]], top_k=1, embed_fn=embed_fn
+        )
+        bounded_store.retrieve(
+            query="beta", doc_ids=[d2["id"]], top_k=1, embed_fn=embed_fn
+        )
+        self.assertLessEqual(bounded_store._vector_cache_bytes, 32)
+        self.assertIn((d1["id"], 4, "lru-model"), bounded_store._vector_cache)
+        self.assertIn((d2["id"], 4, "lru-model"), bounded_store._vector_cache)
+
+        # Touch d1 so d2 becomes LRU, then load d3 -> d2 must be evicted, d1 & d3 retained
+        bounded_store.retrieve(
+            query="alpha", doc_ids=[d1["id"]], top_k=1, embed_fn=embed_fn
+        )
+        bounded_store.retrieve(
+            query="gamma", doc_ids=[d3["id"]], top_k=1, embed_fn=embed_fn
+        )
+        self.assertLessEqual(bounded_store._vector_cache_bytes, 32)
+        self.assertIn((d1["id"], 4, "lru-model"), bounded_store._vector_cache)
+        self.assertNotIn((d2["id"], 4, "lru-model"), bounded_store._vector_cache)
+        self.assertIn((d3["id"], 4, "lru-model"), bounded_store._vector_cache)
+
+    def test_vectorized_numpy_matmul_warm_cache_scoring_parity(self):
+        """Vectorized NumPy matmul path scores cached 2D matrices and matches stdlib results."""
+        col = self.store.create_collection("VecNumpyMatmul")
+
+        def embed_fn(texts: list[str]):
+            vecs = []
+            for t in texts:
+                low = t.lower()
+                if "spiffe" in low:
+                    vecs.append([0.92, 0.25, -0.10, 0.05])
+                else:
+                    vecs.append([0.10, 0.88, 0.30, -0.15])
+            return vecs, "vec-np-model"
+
+        self.store.index_document(
+            filename="spiffe.md",
+            text="# SPIFFE\nSPIFFE identity rotation guide.",
+            collection_id=col["id"],
+            embed_fn=embed_fn,
+        )
+        self.store.index_document(
+            filename="billing.md",
+            text="# Billing\nBilling invoice ledger.",
+            collection_id=col["id"],
+            embed_fn=embed_fn,
+        )
+
+        # Baseline stdlib result
+        with mock.patch.object(local_rag, "_np", None):
+            res_stdlib = self.store.retrieve(
+                query="SPIFFE identity",
+                collection_ids=[col["id"]],
+                top_k=2,
+                embed_fn=embed_fn,
+            )
+
+        # Build a faithful vectorized-NumPy mock supporting empty/matmul/isfinite/all/frombuffer/ndarray
+        matmul_calls: list[int] = []
+
+        class _VecArray(list):
+            def __truediv__(self, scalar: float):
+                return _VecArray([x / scalar for x in self])
+
+            def astype(self, _dtype, copy: bool = False):
+                return _VecArray(self)
+
+            def tolist(self):
+                return list(self)
+
+        def _vec_empty(shape, dtype=None):
+            rows, cols = shape
+            return _VecArray([[0.0] * cols for _ in range(rows)])
+
+        def _vec_frombuffer(blob, dtype="<f4"):
+            arr = array.array("f")
+            arr.frombytes(blob)
+            if sys.byteorder == "big":
+                arr.byteswap()
+            return _VecArray(arr)
+
+        def _vec_matmul(mat, q_vec):
+            matmul_calls.append(len(mat))
+            return _VecArray(
+                [
+                    sum(float(a) * float(b) for a, b in zip(row, q_vec, strict=False))
+                    for row in mat
+                ]
+            )
+
+        vec_np = types.SimpleNamespace(
+            ndarray=_VecArray,
+            float32="f4",
+            float64="f8",
+            dtype=str,
+            asarray=lambda seq, dtype=None: _VecArray(float(x) for x in seq),
+            frombuffer=_vec_frombuffer,
+            empty=_vec_empty,
+            matmul=_vec_matmul,
+            dot=lambda a, b: sum(
+                float(x) * float(y) for x, y in zip(a, b, strict=False)
+            ),
+            isfinite=lambda seq: [math.isfinite(float(x)) for x in seq],
+            all=all,
+            linalg=types.SimpleNamespace(
+                norm=lambda arr: math.sqrt(sum(float(x) * float(x) for x in arr))
+            ),
+        )
+
+        # Warm cache hit with vectorized NumPy must upgrade cached arrays and invoke matmul
+        with mock.patch.object(local_rag, "_np", vec_np):
+            res_np = self.store.retrieve(
+                query="SPIFFE identity",
+                collection_ids=[col["id"]],
+                top_k=2,
+                embed_fn=embed_fn,
+            )
+
+        self.assertGreaterEqual(len(matmul_calls), 2)
+        self.assertEqual(res_np["retrieval_mode"], "vector")
+        self.assertEqual(
+            [p["chunk_id"] for p in res_np["passages"]],
+            [p["chunk_id"] for p in res_stdlib["passages"]],
+        )
+        for p_std, p_np in zip(
+            res_stdlib["passages"], res_np["passages"], strict=False
+        ):
+            self.assertAlmostEqual(p_std["score"], p_np["score"], places=4)
+
 
 class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
     @classmethod
@@ -3066,7 +3545,7 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
 
         def _traced_connect():
             conn = orig_connect()
-            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            conn.set_trace_callback(sql_queries.append)
             return conn
 
         try:
@@ -3396,7 +3875,7 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
 
                 def _traced_connect():
                     conn = orig_connect()
-                    conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+                    conn.set_trace_callback(sql_queries.append)
                     return conn
 
                 with mock.patch.object(
@@ -3475,7 +3954,7 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
 
         def _traced_connect():
             conn = orig_connect()
-            conn.set_trace_callback(lambda sql: sql_queries.append(sql))
+            conn.set_trace_callback(sql_queries.append)
             return conn
 
         with (
@@ -3571,6 +4050,125 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
         self.assertTrue(res["deduplicated"])
         self.assertEqual(res["embedding_model"], "model-v1")
         embed_spy.assert_not_called()
+
+    def test_rename_collection_preserves_id_documents_chunks_and_validates(self):
+        """rename_collection normalizes whitespace, enforces 80-char and case-insensitive uniqueness, and preserves rows."""
+        col_a = self.store.create_collection("API Specs", "Service contracts")
+        col_b = self.store.create_collection("Product Notes")
+        doc = self.store.index_document(
+            filename="openapi.yaml",
+            text="# Auth\nAll endpoints require bearer token verification.",
+            collection_id=col_a["id"],
+        )
+
+        # Rename with extra whitespace -> normalized, ID & docs/chunks preserved
+        renamed = self.store.rename_collection(col_a["id"], "  API   Specs   v2  ")
+        self.assertEqual(renamed["id"], col_a["id"])
+        self.assertEqual(renamed["name"], "API Specs v2")
+        self.assertEqual(renamed["file_count"], 1)
+        self.assertEqual(renamed["chunk_count"], doc["chunk_count"])
+        self.assertEqual(renamed["documents"][0]["id"], doc["id"])
+
+        # Retrieval still finds indexed chunks under the renamed collection
+        res = self.store.retrieve(
+            query="bearer token verification",
+            collection_ids=[col_a["id"]],
+            top_k=2,
+        )
+        self.assertTrue(res["passages"])
+        self.assertEqual(res["passages"][0]["collection_name"], "API Specs v2")
+
+        # Case-only self-rename is permitted
+        case_renamed = self.store.rename_collection(col_a["id"], "api specs v2")
+        self.assertEqual(case_renamed["name"], "api specs v2")
+
+        # Negative controls: empty, whitespace-only, >80 chars, duplicate, unknown id
+        with self.assertRaises(ValueError):
+            self.store.rename_collection(col_a["id"], "   ")
+        with self.assertRaises(ValueError):
+            self.store.rename_collection(col_a["id"], "x" * 81)
+        with self.assertRaises(ValueError):
+            self.store.rename_collection(col_a["id"], "product notes")
+        with self.assertRaises(ValueError):
+            self.store.rename_collection("col_nonexistent", "Valid Name")
+        with self.assertRaises(ValueError):
+            self.store.rename_collection("", "Valid Name")
+        self.assertEqual(
+            self.store.get_collection(col_b["id"])["name"], "Product Notes"
+        )
+
+    def test_bridge_rename_collection_route(self):
+        """POST /api/rag/collections/rename persists valid renames and rejects invalid/missing requests."""
+        col_a = self.store.create_collection("API Specs")
+        self.store.create_collection("Product Notes")
+        doc = self.store.index_document(
+            filename="auth.md",
+            text="Token rotation runs hourly.",
+            collection_id=col_a["id"],
+        )
+
+        token = bridge_server.PAI_BRIDGE_TOKEN
+        server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _post_rename(payload: dict) -> tuple[int, dict]:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/rag/collections/rename",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": token,
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            with mock.patch.object(bridge_server, "_local_rag_store", self.store):
+                status, data = _post_rename(
+                    {"collection_id": col_a["id"], "name": "  Core  API  Specs "}
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(data["success"])
+                self.assertEqual(data["collection"]["id"], col_a["id"])
+                self.assertEqual(data["collection"]["name"], "Core API Specs")
+                self.assertEqual(data["collection"]["file_count"], 1)
+                self.assertEqual(data["collection"]["documents"][0]["id"], doc["id"])
+
+                # Duplicate rejected with 400
+                status_dup, data_dup = _post_rename(
+                    {"collection_id": col_a["id"], "name": "product notes"}
+                )
+                self.assertEqual(status_dup, 400)
+                self.assertFalse(data_dup["success"])
+
+                # Empty name rejected with 400
+                status_empty, data_empty = _post_rename(
+                    {"collection_id": col_a["id"], "name": "   "}
+                )
+                self.assertEqual(status_empty, 400)
+                self.assertFalse(data_empty["success"])
+
+                # Missing collection_id rejected with 400
+                status_missing_id, data_missing_id = _post_rename({"name": "New Name"})
+                self.assertEqual(status_missing_id, 400)
+                self.assertFalse(data_missing_id["success"])
+
+                # Unknown collection_id rejected with 404
+                status_404, data_404 = _post_rename(
+                    {"collection_id": "col_does_not_exist", "name": "New Name"}
+                )
+                self.assertEqual(status_404, 404)
+                self.assertFalse(data_404["success"])
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

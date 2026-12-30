@@ -458,8 +458,11 @@ namespace PaiDesktopControl {
 
         private static int CmdMouseMove(string[] args) {
             if (args.Length < 3) { PrintError("Usage: mouse_move <x> <y>"); return 1; }
-            int x = int.Parse(args[1]);
-            int y = int.Parse(args[2]);
+            int x, y;
+            if (!int.TryParse(args[1], out x) || !int.TryParse(args[2], out y)) {
+                PrintError("Invalid integer argument for mouse_move: expected <x> <y>");
+                return 1;
+            }
             MoveCursorAbsolute(x, y);
             Console.WriteLine("{\"ok\":true,\"action\":\"mouse_move\",\"x\":" + x + ",\"y\":" + y + "}");
             return 0;
@@ -467,8 +470,11 @@ namespace PaiDesktopControl {
 
         private static int CmdMouseClick(string[] args) {
             if (args.Length < 3) { PrintError("Usage: mouse_click <x> <y>"); return 1; }
-            int x = int.Parse(args[1]);
-            int y = int.Parse(args[2]);
+            int x, y;
+            if (!int.TryParse(args[1], out x) || !int.TryParse(args[2], out y)) {
+                PrintError("Invalid integer argument for mouse_click: expected <x> <y>");
+                return 1;
+            }
             string button = GetArg(args, "--button", "left").ToLowerInvariant();
             int clicks = GetIntArg(args, "--clicks", 1);
             if (clicks < 1) clicks = 1;
@@ -497,10 +503,12 @@ namespace PaiDesktopControl {
 
         private static int CmdMouseDrag(string[] args) {
             if (args.Length < 5) { PrintError("Usage: mouse_drag <x1> <y1> <x2> <y2>"); return 1; }
-            int x1 = int.Parse(args[1]);
-            int y1 = int.Parse(args[2]);
-            int x2 = int.Parse(args[3]);
-            int y2 = int.Parse(args[4]);
+            int x1, y1, x2, y2;
+            if (!int.TryParse(args[1], out x1) || !int.TryParse(args[2], out y1) ||
+                !int.TryParse(args[3], out x2) || !int.TryParse(args[4], out y2)) {
+                PrintError("Invalid integer argument for mouse_drag: expected <x1> <y1> <x2> <y2>");
+                return 1;
+            }
 
             MoveCursorAbsolute(x1, y1);
             Thread.Sleep(30);
@@ -528,9 +536,12 @@ namespace PaiDesktopControl {
 
         private static int CmdMouseScroll(string[] args) {
             if (args.Length < 4) { PrintError("Usage: mouse_scroll <x> <y> <delta>"); return 1; }
-            int x = int.Parse(args[1]);
-            int y = int.Parse(args[2]);
-            int delta = int.Parse(args[3]);
+            int x, y, delta;
+            if (!int.TryParse(args[1], out x) || !int.TryParse(args[2], out y) ||
+                !int.TryParse(args[3], out delta)) {
+                PrintError("Invalid integer argument for mouse_scroll: expected <x> <y> <delta>");
+                return 1;
+            }
             MoveCursorAbsolute(x, y);
             Thread.Sleep(20);
             Native.INPUT[] inp = new Native.INPUT[1];

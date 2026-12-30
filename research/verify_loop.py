@@ -478,7 +478,7 @@ def _is_safe_literal(
             k is not None
             and _is_safe_literal(k, allowed_vars, allow_inexact_floats, depth + 1)
             and _is_safe_literal(v, allowed_vars, allow_inexact_floats, depth + 1)
-            for k, v in zip(node.keys, node.values)
+            for k, v in zip(node.keys, node.values, strict=True)
         )
 
     if (
@@ -897,7 +897,10 @@ def append_canonical_example_tests(
         return test_code
 
     if os.environ.get("PAI_USE_RUST_CORE", "0").lower() in ("1", "true", "yes"):
-        import pai_core_bridge
+        if __package__:
+            from . import pai_core_bridge
+        else:
+            import pai_core_bridge  # type: ignore[no-redef]
 
         stmts = pai_core_bridge.extract_example_assertions(task_prompt, entry_point=ep)
     else:
@@ -2051,7 +2054,10 @@ else:
                 )
 
             if os.environ.get("PAI_USE_RUST_CORE", "0").lower() in ("1", "true", "yes"):
-                import pai_core_bridge
+                if __package__:
+                    from . import pai_core_bridge
+                else:
+                    import pai_core_bridge  # type: ignore[no-redef]
 
                 bridge_verdict = pai_core_bridge.verify_verdict_frame(
                     comb_out=comb_out,
@@ -2509,7 +2515,7 @@ def _stage_single_file_atomic(
         except FileExistsError:
             raise FileExistsError(
                 f"Refusing to overwrite existing file '{dest_path}'. Use --overwrite to replace."
-            )
+            ) from None
     else:
         # Atomic replace via temporary file in target directory
         atomic_write_text(
