@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across twelve gate modes:
+structured pass (0) and fail (1) exit codes across thirteen gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -40,6 +40,9 @@ structured pass (0) and fail (1) exit codes across twelve gate modes:
   `test_desktop_security` under `research/` with zero-skip enforcement.
 - packaging-suite: Runs a named packaging test module under `tools/`
   (`--module`), emitting `::error` annotations and supporting `--allow-skip`.
+- dead-css: Runs the Desktop UI dead-CSS regression checker
+  (`tools/check_dead_css.py`) and exits 0 if clean or 1 if orphaned classes
+  are detected.
 """
 
 from __future__ import annotations
@@ -1917,13 +1920,46 @@ def run_packaging_suite(
     return 0 if passed else 1
 
 
+def run_dead_css_gate(*, repo_root: Path | None = None) -> int:
+    """Execute tools/check_dead_css.py via importlib (fails closed if missing)."""
+    script_path = TOOLS_DIR / "check_dead_css.py"
+    if not script_path.is_file():
+        print(
+            f"FATAL: Dead-CSS gate script not found (failing closed): {script_path}",
+            file=sys.stderr,
+        )
+        return 1
+    spec = importlib.util.spec_from_file_location("check_dead_css", script_path)
+    if spec is None or spec.loader is None:
+        print(
+            f"FATAL: Failed to load dead-CSS gate spec (failing closed): {script_path}",
+            file=sys.stderr,
+        )
+        return 1
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    entry = getattr(module, "main", None)
+    if not callable(entry):
+        print(
+            f"FATAL: Dead-CSS gate module has no callable main() (failing closed): {script_path}",
+            file=sys.stderr,
+        )
+        return 1
+    argv: list[str] = []
+    if repo_root is not None:
+        argv.extend(["--repo-root", str(repo_root)])
+    return int(entry(argv))
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
             "browser-suite, root-unit-suite, desktop-scripts, tools-suite, "
-            "tools-unit-suite, js-suite, terminal-security-suite, packaging-suite)."
+            "tools-unit-suite, js-suite, terminal-security-suite, "
+            "packaging-suite, dead-css)."
         )
     )
     parser.add_argument(
@@ -1941,6 +1977,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "js-suite",
             "terminal-security-suite",
             "packaging-suite",
+            "dead-css",
         ),
         help="CI gate mode to execute.",
     )
@@ -2085,6 +2122,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )
+    if args.mode == "dead-css":
+        return run_dead_css_gate()
 
     print(f"FATAL: Unknown gate mode: {args.mode}", file=sys.stderr)
     return 2

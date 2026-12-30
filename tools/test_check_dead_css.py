@@ -181,6 +181,17 @@ class TestCheckDeadCss(unittest.TestCase):
                 "desktop/ui/styles/broken.css:2: .stale-orphaned-widget",
                 proc_fail.stderr,
             )
+            self.assertEqual(
+                ci_gate_runner.run_dead_css_gate(repo_root=root),
+                1,
+                "Expected ci_gate_runner.run_dead_css_gate to fail on orphaned fixture",
+            )
+
+        self.assertEqual(
+            ci_gate_runner.main(["dead-css"]),
+            0,
+            "Expected ci_gate_runner.py dead-css to pass on live repository",
+        )
 
     def test_ci_wiring_runs_dead_css_check_and_unit_tests_in_ui_stylelint(self) -> None:
         self.assertIn(
@@ -197,9 +208,9 @@ class TestCheckDeadCss(unittest.TestCase):
         self.assertIsNotNone(job_match, "ui-stylelint job not found in windows-ci.yml")
         job_block = job_match.group(1)
         self.assertIn(
-            "python3 tools/check_dead_css.py",
+            "python3 tools/ci_gate_runner.py dead-css",
             job_block,
-            "ui-stylelint job must run python3 tools/check_dead_css.py",
+            "ui-stylelint job must run python3 tools/ci_gate_runner.py dead-css",
         )
         self.assertIn(
             "python3 tools/ci_gate_runner.py tools-suite --profile ui-stylelint",
