@@ -1,22 +1,23 @@
-//! Win32 and WebView2 FFI Isolation Module for HUGUR Studio Desktop Shell.
+//! Windows-specific Win32 and WebView2 FFI boundary for HUGUR Studio (ADR-009).
 //!
 //! # Safety Invariant Policy (ADR-009)
-//! This is the ONLY file in `desktop/src-tauri/` permitted to contain `unsafe` code.
-//! Every `unsafe` block or `unsafe impl` must state its safety justification in a
-//! `// SAFETY:` comment.
+//! This is the ONLY file in `desktop/src-tauri` permitted to contain `unsafe` code.
+//! Every `unsafe` block and `unsafe impl` must document its safety invariants with a
+//! `// SAFETY:` comment enforced by `-D clippy::undocumented_unsafe_blocks`.
 
 #![allow(unsafe_code)]
 
+use std::process::Child;
+
 #[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
-use std::process::Child;
 
 #[cfg(windows)]
 pub(crate) struct BridgeJobObject(*mut std::ffi::c_void);
 
 #[cfg(windows)]
-// SAFETY: Win32 Job Object HANDLEs are process-wide kernel handles that can safely
-// be transferred across threads and closed from any thread via `CloseHandle`.
+// SAFETY: A Win32 Job Object HANDLE is process-wide (not thread-affine), is uniquely owned by
+// `BridgeJobObject`, and is closed exactly once on `Drop`.
 unsafe impl Send for BridgeJobObject {}
 
 #[cfg(windows)]
@@ -27,9 +28,8 @@ impl Drop for BridgeJobObject {
             fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
         }
         if !self.0.is_null() {
-            // SAFETY: `self.0` is a valid, non-null Win32 Job Object HANDLE owned
-            // exclusively by this `BridgeJobObject`. Clearing `self.0` immediately
-            // after `CloseHandle` guarantees the handle is closed at most once.
+            // SAFETY: `self.0` was checked non-null, was created by `CreateJobObjectW` and
+            // uniquely owned by `self`, and is immediately nulled to prevent double-close.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -99,11 +99,12 @@ pub(crate) fn attach_child_to_kill_on_close_job(child: &Child) -> Option<BridgeJ
     const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 
-    // SAFETY: `CreateJobObjectW` accepts null security attributes and name pointers.
-    // `info` is a C-layout struct of primitive integers safely zero-initialized and
-    // passed with its exact byte size to `SetInformationJobObject`. `child.as_raw_handle()`
-    // returns a valid Win32 process handle for the borrowed `Child`. On any error path,
-    // `job` is closed via `CloseHandle` before returning `None`.
+    // SAFETY: `CreateJobObjectW` accepts null security attributes and name pointers;
+    // `JobObjectExtendedLimitInformation` is a `#[repr(C)]` plain-old-data Win32 struct where an
+    // all-zero bit pattern is valid; `SetInformationJobObject` receives a valid aligned pointer
+    // and exact byte length of `info`; `child.as_raw_handle()` is a live process HANDLE for the
+    // duration of the call; and on any failure `CloseHandle(job)` releases the handle once before
+    // returning `None`.
     unsafe {
         let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
         if job.is_null() {
@@ -145,39 +146,42 @@ pub(crate) fn configure_webview_microphone_permissions(window: &tauri::WebviewWi
     };
     use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
 
-    // SAFETY: `with_webview` invokes the closure on the WebView2 UI thread where the
-    // COM controller and `ICoreWebView2` interfaces are valid. All COM out-parameters
-    // point to stack-allocated values, and `take_pwstr` takes ownership of and frees
-    // the CoTaskMem-allocated URI string returned by `args.Uri`.
-    let _ = window.with_webview(|platform_webview| unsafe {
-        let Ok(core_webview) = platform_webview.controller().CoreWebView2() else {
-            return;
-        };
-        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
-            let Some(args) = args else {
-                return Ok(());
+    let _ = window.with_webview(|platform_webview| {
+        // SAFETY: `with_webview` runs on the WebView2 UI thread where `platform_webview.controller()`
+        // returns a valid COM interface; `PermissionRequestedEventHandler::create` constructs a valid
+        // COM delegate; `args` is checked `Some` before invoking COM methods; `uri_ptr` is initialized
+        // and released via `take_pwstr` only when `args.Uri` succeeds; and `&mut token` is a valid
+        // stack out-parameter for `add_PermissionRequested`.
+        unsafe {
+            let Ok(core_webview) = platform_webview.controller().CoreWebView2() else {
+                return;
             };
-            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-            if args.PermissionKind(&mut kind).is_ok()
-                && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-            {
-                let mut uri_ptr = webview2_com::pwstr_from_str("");
-                let uri = if args.Uri(&mut uri_ptr).is_ok() {
-                    take_pwstr(uri_ptr)
-                } else {
-                    String::new()
+            let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else {
+                    return Ok(());
                 };
-                let state = if crate::is_allowed_local_media_origin(&uri) {
-                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                } else {
-                    COREWEBVIEW2_PERMISSION_STATE_DENY
-                };
-                let _ = args.SetState(state);
-            }
-            Ok(())
-        }));
-        let mut token = 0i64;
-        let _ = core_webview.add_PermissionRequested(&handler, &mut token);
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                if args.PermissionKind(&mut kind).is_ok()
+                    && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                {
+                    let mut uri_ptr = webview2_com::pwstr_from_str("");
+                    let uri = if args.Uri(&mut uri_ptr).is_ok() {
+                        take_pwstr(uri_ptr)
+                    } else {
+                        String::new()
+                    };
+                    let state = if crate::is_allowed_local_media_origin(&uri) {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    };
+                    let _ = args.SetState(state);
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = core_webview.add_PermissionRequested(&handler, &mut token);
+        }
     });
 }
 
@@ -200,9 +204,9 @@ pub(crate) fn apply_native_titlebar_theme(window: &tauri::WebviewWindow, dark: b
         let text_color: u32 = if dark { 0x00FF_FFFF } else { 0x0000_0000 };
         let border_color: u32 = if dark { 0x0022_2222 } else { 0x00E5_E5E5 };
 
-        // SAFETY: `raw_hwnd` is obtained from a live Tauri `WebviewWindow`. Each
-        // `pv_attribute` pointer references a properly aligned stack-allocated `i32`
-        // or `u32` whose exact byte size is passed in `cb_attribute`.
+        // SAFETY: `raw_hwnd` is obtained from a live `tauri::WebviewWindow`, and each
+        // `DwmSetWindowAttribute` call passes a pointer to a properly aligned stack value
+        // (`i32` or `u32`) with its exact `size_of` byte length matching the Win32 DWM attribute.
         unsafe {
             let _ = DwmSetWindowAttribute(
                 raw_hwnd,

@@ -856,7 +856,7 @@ class TestWorkflowContracts(unittest.TestCase):
         steps = [b for b in step_blocks if re.match(r"^      - ", b)]
 
         expected_fmt = "cargo fmt --all --check"
-        expected_clippy = "cargo clippy --all-targets -- -D warnings"
+        expected_clippy = "cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks"
 
         fmt_pos: tuple[int, int] | None = None
         clippy_pos: tuple[int, int] | None = None
@@ -1035,7 +1035,7 @@ class TestWorkflowContracts(unittest.TestCase):
         missing_clippy = re.sub(
             r"      - name: Core Rust Clippy \(core\)\n"
             r"        working-directory: core\n"
-            r"        run: cargo clippy --all-targets -- -D warnings\n\n",
+            r"        run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks\n\n",
             "",
             verify_section,
         )
@@ -1053,9 +1053,8 @@ class TestWorkflowContracts(unittest.TestCase):
 
         # Weakening core/ cargo clippy by dropping -D warnings must fail
         weak_clippy = verify_section.replace(
-            "        working-directory: core\n"
-            "        run: cargo clippy --all-targets -- -D warnings",
-            "        working-directory: core\n        run: cargo clippy --all-targets",
+            "cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks",
+            "cargo clippy --all-targets -- -D clippy::undocumented_unsafe_blocks",
             1,
         )
         self.assertNotEqual(weak_clippy, verify_section)
@@ -1086,10 +1085,8 @@ class TestWorkflowContracts(unittest.TestCase):
 
         # Weakening core/ cargo clippy with || true must fail
         swallowed_clippy = verify_section.replace(
-            "        working-directory: core\n"
-            "        run: cargo clippy --all-targets -- -D warnings",
-            "        working-directory: core\n"
-            "        run: cargo clippy --all-targets -- -D warnings || true",
+            "run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks",
+            "run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks || true",
             1,
         )
         self.assertNotEqual(swallowed_clippy, verify_section)

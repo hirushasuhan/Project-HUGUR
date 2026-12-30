@@ -2,7 +2,7 @@
 import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
 
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
-export async function checkStartupPreflight(deferModal = true) {
+export async function checkStartupPreflight() {
   try {
     const data = await fetchSystemPreflight();
     if (data && data.success) {
@@ -137,7 +137,7 @@ export function showPreflightModal(data, forceOpen = false) {
       try {
         await navigator.clipboard.writeText(osGuidance.installCommand);
         showToast(`Copied ${osGuidance.label} Ollama install command.`, "success");
-      } catch (_) {
+      } catch {
         showToast(osGuidance.installCommand, "info", "Install Command");
       }
     });
@@ -161,7 +161,7 @@ export function showPreflightModal(data, forceOpen = false) {
         const res = await fetch(`${API_BASE}/api/system/preflight`);
         const updated = await res.json();
         if (updated.success) showPreflightModal(updated, true);
-      } catch (_) {}
+      } catch {}
     });
     startPreflightPolling();
   } else if (mdCount === 0) {
@@ -303,12 +303,12 @@ export function setupSettings() {
   });
 
   try {
-    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
+    window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
       if (currentColorMode === "auto") {
         setColorMode("auto", false);
       }
     });
-  } catch (_) {}
+  } catch {}
 
   try {
     window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => {
@@ -316,7 +316,7 @@ export function setupSettings() {
         setMotionMode("auto", false);
       }
     });
-  } catch (_) {}
+  } catch {}
 
   function persistTypographySettings(toastMessage) {
     const font = settingFontFamily ? settingFontFamily.value : "jetbrains";
@@ -324,7 +324,7 @@ export function setupSettings() {
     applySettings({ font, size });
     try {
       localStorage.setItem("pai_settings", JSON.stringify({ font, size }));
-    } catch (_) {}
+    } catch {}
     if (toastMessage) {
       showToast(toastMessage, "info", "Appearance");
     }
@@ -343,7 +343,7 @@ export function setupSettings() {
     const enabled = Boolean(e.target && e.target.checked);
     try {
       localStorage.setItem("pai_notify_complete", enabled ? "true" : "false");
-    } catch (_) {}
+    } catch {}
     showToast(
       enabled
         ? "Desktop notifications enabled for completed background tasks"
@@ -424,7 +424,7 @@ export function setupSettings() {
         localStorage.removeItem("pai_settings");
         localStorage.removeItem("pai_color_mode");
         localStorage.removeItem("pai_reduced_motion");
-      } catch (_) {}
+      } catch {}
       resetGroups.push("Appearance & Developer Fonts");
     }
 
@@ -437,7 +437,7 @@ export function setupSettings() {
     if (resetAudio) {
       try {
         localStorage.removeItem(AUDIO_SETTINGS_STORAGE_KEY);
-      } catch (_) {}
+      } catch {}
       syncAudioSettingsControls(DEFAULT_AUDIO_SETTINGS);
       resetGroups.push("Audio & Voice");
     }
@@ -447,7 +447,7 @@ export function setupSettings() {
         localStorage.setItem("pai_close_behavior", "tray");
         localStorage.setItem("pai_notify_complete", "true");
         localStorage.removeItem(TEMP_CHAT_DEFAULT_KEY);
-      } catch (_) {}
+      } catch {}
       const trayRadio = document.querySelector('input[name="setting-close-behavior"][value="tray"]');
       if (trayRadio) trayRadio.checked = true;
       invokeTauri("set_close_behavior", { toTray: true });
@@ -480,7 +480,7 @@ export function setupSettings() {
     const enabled = Boolean(e.target && e.target.checked);
     try {
       localStorage.setItem(TEMP_CHAT_DEFAULT_KEY, enabled ? "true" : "false");
-    } catch (_) {}
+    } catch {}
     showToast(
       enabled
         ? "New sessions will open in Temporary Chat mode by default"
@@ -1098,7 +1098,7 @@ function switchSettingsCategoryTab(categoryKey, opts = {}) {
   _settingsActiveCategory = normalized;
   try {
     sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, normalized);
-  } catch (_) {}
+  } catch {}
 
   const searchInput = document.getElementById("settings-search-input");
   if (searchInput && searchInput.value) {
@@ -1193,7 +1193,7 @@ function setupSettingsCategoryNavigation() {
     if (stored && SETTINGS_VALID_TABS.includes(stored)) {
       savedTab = stored;
     }
-  } catch (_) {}
+  } catch {}
   _settingsActiveCategory = savedTab;
 
   if (typeof AriaTabController !== "undefined" && AriaTabController && typeof AriaTabController.createTablist === "function") {
@@ -1209,7 +1209,7 @@ function setupSettingsCategoryNavigation() {
         _settingsActiveCategory = SETTINGS_VALID_TABS.includes(key) ? key : "general";
         try {
           sessionStorage.setItem(SETTINGS_ACTIVE_TAB_STORAGE_KEY, _settingsActiveCategory);
-        } catch (_) {}
+        } catch {}
         const searchInput = document.getElementById("settings-search-input");
         if (searchInput && searchInput.value) {
           searchInput.value = "";
@@ -1300,7 +1300,11 @@ export function applyHealthStatusPayload(data) {
   return bridgeOk;
 }
 
-export async function checkServerHealth({ manual = false } = {}) {
+export async function checkServerHealth({ manual = false, statusPayload = null } = {}) {
+  if (!manual && statusPayload && typeof statusPayload === "object") {
+    return applyHealthStatusPayload(statusPayload);
+  }
+
   const res = await fetchBridgeJson("/api/status", {
     timeoutMs: manual ? 3000 : 2500,
     skipHealthSync: true,

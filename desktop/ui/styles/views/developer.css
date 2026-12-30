@@ -165,7 +165,7 @@
   }
 
   .dev-port-conflict-text strong {
-    color: var(--accent-red);
+    color: var(--status-danger-fg);
     font-size: var(--text-xs);
   }
 
@@ -341,15 +341,10 @@
     padding: 7px 10px;
     border-radius: var(--radius-md);
     background: var(--bg-input);
-    border: 1px solid var(--border-frost);
     color: var(--text-main);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     transition: border-color var(--trans-fast);
-  }
-
-  .dev-mono-input:focus {
-    border-color: var(--text-main);
   }
 
   .dev-secondary-btn {

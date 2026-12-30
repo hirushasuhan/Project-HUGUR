@@ -1,6 +1,6 @@
-#![deny(unsafe_code)]
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 
 mod platform_win32;
 mod release_slots;

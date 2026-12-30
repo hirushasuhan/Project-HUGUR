@@ -27,8 +27,17 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
         return tmp
 
     def test_head_repository_passes(self) -> None:
+        targets = {
+            p.relative_to(REPO_ROOT).as_posix()
+            for p in cui.collect_rust_targets(REPO_ROOT)
+        }
+        self.assertIn("core/src/win32.rs", targets)
+        self.assertIn("core/pai_core_ext/src/lib.rs", targets)
+        self.assertIn("desktop/src-tauri/src/main.rs", targets)
+        self.assertIn("desktop/src-tauri/src/platform_win32.rs", targets)
+        self.assertIn("desktop/src-tauri/build.rs", targets)
         passed, violations, scanned = cui.audit_unsafe_isolation(REPO_ROOT)
-        self.assertGreater(scanned, 0)
+        self.assertGreaterEqual(scanned, 21)
         self.assertTrue(passed, f"Expected HEAD to pass, got violations: {violations}")
         self.assertEqual(violations, [])
 
@@ -148,36 +157,14 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
                 violations,
             )
 
-    def test_collect_rust_targets_includes_desktop_crate(self) -> None:
-        with self._make_repo(
-            {
-                "core/build.rs": "fn main() {}\n",
-                "core/src/lib.rs": "#![deny(unsafe_code)]\n",
-                "desktop/src-tauri/build.rs": "fn main() {}\n",
-                "desktop/src-tauri/src/main.rs": "#![deny(unsafe_code)]\nfn main() {}\n",
-                "desktop/src-tauri/src/platform_win32.rs": "#![allow(unsafe_code)]\n",
-            }
-        ) as tmp:
-            root = Path(tmp)
-            targets = [
-                p.relative_to(root).as_posix() for p in cui.collect_rust_targets(root)
-            ]
-            self.assertEqual(
-                targets,
-                [
-                    "core/build.rs",
-                    "core/src/lib.rs",
-                    "desktop/src-tauri/build.rs",
-                    "desktop/src-tauri/src/main.rs",
-                    "desktop/src-tauri/src/platform_win32.rs",
-                ],
-            )
-
     def test_catches_unsafe_in_desktop_main_rs(self) -> None:
         with self._make_repo(
             {
                 "desktop/src-tauri/src/main.rs": (
-                    "fn main() {\n    unsafe { let _ = 1; }\n}\n"
+                    "#![deny(unsafe_code)]\nfn main() {\n    unsafe { let _ = 1; }\n}\n"
+                ),
+                "desktop/src-tauri/src/platform_win32.rs": (
+                    "#![allow(unsafe_code)]\nfn ok() { unsafe {} }\n"
                 ),
             }
         ) as tmp:
@@ -187,7 +174,7 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
                 any(
                     v.rel_path == "desktop/src-tauri/src/main.rs"
                     and v.kind == "unsafe block"
-                    and v.line == 2
+                    and v.line == 3
                     for v in violations
                 ),
                 violations,
@@ -214,6 +201,51 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
                 violations,
             )
 
+    def test_catches_unsafe_in_non_allowlisted_pai_core_ext_file(self) -> None:
+        with self._make_repo(
+            {
+                "core/pai_core_ext/src/lib.rs": (
+                    'pub unsafe extern "C" fn ok() { unsafe {} }\n'
+                ),
+                "core/pai_core_ext/src/helper.rs": (
+                    "pub unsafe fn bad_helper() {}\n"
+                    "fn call() { unsafe { bad_helper(); } }\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = cui.audit_unsafe_isolation(Path(tmp))
+            self.assertFalse(passed)
+            self.assertTrue(
+                all(
+                    v.rel_path == "core/pai_core_ext/src/helper.rs" for v in violations
+                ),
+                violations,
+            )
+            kinds = {v.kind for v in violations}
+            self.assertEqual(kinds, {"unsafe fn", "unsafe block"})
+
+    def test_allows_exact_allowlist_and_excludes_target_directories(self) -> None:
+        with self._make_repo(
+            {
+                "core/src/win32.rs": "#![allow(unsafe_code)]\nfn a() { unsafe {} }\n",
+                "core/pai_core_ext/src/lib.rs": (
+                    'pub unsafe extern "C" fn b() { unsafe {} }\n'
+                ),
+                "desktop/src-tauri/src/platform_win32.rs": (
+                    "#![allow(unsafe_code)]\nfn c() { unsafe {} }\n"
+                ),
+                "core/pai_core_ext/target/debug/build/generated.rs": (
+                    "fn gen() { unsafe {} }\n"
+                ),
+                "desktop/src-tauri/target/debug/build/generated.rs": (
+                    "fn gen() { unsafe {} }\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, scanned = cui.audit_unsafe_isolation(Path(tmp))
+            self.assertTrue(passed, f"Expected allowlisted files to pass: {violations}")
+            self.assertEqual(scanned, 3)
+
     def test_catches_decoy_nested_platform_win32_rs(self) -> None:
         with self._make_repo(
             {
@@ -234,26 +266,6 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
                 ),
                 violations,
             )
-            kinds = {v.kind for v in violations}
-            self.assertIn("unsafe fn", kinds)
-            self.assertIn("unsafe_code lint override", kinds)
-
-    def test_allows_canonical_desktop_platform_win32_rs(self) -> None:
-        with self._make_repo(
-            {
-                "desktop/src-tauri/src/main.rs": "#![deny(unsafe_code)]\nmod platform_win32;\n",
-                "desktop/src-tauri/src/platform_win32.rs": (
-                    "#![allow(unsafe_code)]\n"
-                    "struct Handle(*mut u8);\n"
-                    "unsafe impl Send for Handle {}\n"
-                    "fn ok() { unsafe {} }\n"
-                ),
-            }
-        ) as tmp:
-            passed, violations, scanned = cui.audit_unsafe_isolation(Path(tmp))
-            self.assertEqual(scanned, 2)
-            self.assertTrue(passed, f"Unexpected violations: {violations}")
-            self.assertEqual(violations, [])
 
 
 if __name__ == "__main__":

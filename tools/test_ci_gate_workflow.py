@@ -1777,6 +1777,101 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         self.assertIn("desktop/rich_bundle", agents_text)
         self.assertIn("git diff --exit-code -- desktop/ui/assets/vendor", agents_text)
 
+    def test_dependabot_covers_all_npm_and_python_manifest_directories(self) -> None:
+        dependabot_text = DEPENDABOT_PATH.read_text(encoding="utf-8")
+        entries_by_key: dict[tuple[str, str], str] = {}
+        for raw_block in dependabot_text.split("  - package-ecosystem:")[1:]:
+            eco_match = re.match(r'\s*"([^"]+)"', raw_block)
+            dir_match = re.search(
+                r'^\s+directory:\s*"([^"]+)"', raw_block, re.MULTILINE
+            )
+            self.assertIsNotNone(
+                eco_match, f"Missing package-ecosystem in: {raw_block}"
+            )
+            self.assertIsNotNone(dir_match, f"Missing directory in: {raw_block}")
+            assert eco_match is not None and dir_match is not None
+            key = (eco_match.group(1), dir_match.group(1))
+            self.assertNotIn(
+                key,
+                entries_by_key,
+                f"Duplicate Dependabot update entry for {key}",
+            )
+            entries_by_key[key] = raw_block
+
+        tracked_files = subprocess.run(
+            ["git", "ls-files"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+
+        def _dependabot_dir(rel_path: str) -> str:
+            parent = Path(rel_path).parent.as_posix()
+            return "/" if parent == "." else f"/{parent}"
+
+        npm_dirs = {
+            _dependabot_dir(rel_path)
+            for rel_path in tracked_files
+            if Path(rel_path).name == "package-lock.json"
+        }
+        python_manifest_re = re.compile(
+            r"^(?:pyproject\.toml|requirements(?:-[^/]+)?\.txt)$"
+        )
+        pip_dirs = {
+            _dependabot_dir(rel_path)
+            for rel_path in tracked_files
+            if python_manifest_re.match(Path(rel_path).name)
+        }
+
+        self.assertEqual(
+            npm_dirs,
+            {
+                "/desktop/openui_bundle",
+                "/desktop/rich_bundle",
+                "/tools/stylelint",
+                "/tools/eslint",
+                "/tools/axe",
+            },
+        )
+        self.assertEqual(
+            pip_dirs,
+            {
+                "/",
+                "/desktop",
+                "/research",
+                "/tools",
+            },
+        )
+
+        for directory in sorted(npm_dirs):
+            block = entries_by_key.get(("npm", directory))
+            self.assertIsNotNone(
+                block,
+                f"Missing Dependabot npm entry for directory {directory!r}",
+            )
+            assert block is not None
+            self.assertIn('interval: "weekly"', block)
+            self.assertIn('- "dependencies"', block)
+            self.assertIn('- "javascript"', block)
+            self.assertIn("groups:", block)
+            self.assertIn('- "minor"', block)
+            self.assertIn('- "patch"', block)
+
+        for directory in sorted(pip_dirs):
+            block = entries_by_key.get(("pip", directory))
+            self.assertIsNotNone(
+                block,
+                f"Missing Dependabot pip entry for directory {directory!r}",
+            )
+            assert block is not None
+            self.assertIn('interval: "weekly"', block)
+            self.assertIn('- "dependencies"', block)
+            self.assertIn('- "python"', block)
+            self.assertIn("groups:", block)
+            self.assertIn('- "minor"', block)
+            self.assertIn('- "patch"', block)
+
     def test_desktop_frontend_builds_openui_bundle_and_checks_drift(self) -> None:
         frontend_block = extract_job_block(
             self.workflow_text, "desktop-frontend-and-config"

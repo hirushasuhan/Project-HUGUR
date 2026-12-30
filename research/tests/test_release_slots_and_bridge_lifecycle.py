@@ -1011,7 +1011,7 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         self.assertNotIn("spawn_bridge_daemon()", main_body[:single_inst_idx])
 
         # Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and JOB_OBJECT_LIMIT_BREAKAWAY_OK
-        # must be configured in isolated platform_win32.rs and wired from main.rs
+        # must be configured in the isolated platform_win32 module and invoked from main.rs
         platform_win32_rs = (
             REPO_ROOT / "desktop" / "src-tauri" / "src" / "platform_win32.rs"
         ).read_text(encoding="utf-8")
