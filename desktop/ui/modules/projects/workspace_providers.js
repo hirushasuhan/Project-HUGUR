@@ -2666,6 +2666,7 @@ export function setupZeroKeySetupBanner() {
 
   window.addEventListener("online", updateZeroKeySetupBanner);
   window.addEventListener("offline", updateZeroKeySetupBanner);
+  updateZeroKeySetupBanner();
 }
 
 let preflightRequestInFlight = null;
@@ -2936,7 +2937,11 @@ function setProjectFileTreeCollapsed(collapsed) {
   }
 }
 
+let _projectsSetupDone = false;
+
 export function setupProjects() {
+  if (_projectsSetupDone) return;
+  _projectsSetupDone = true;
   if (typeof DisclosureOverlayController !== "undefined") {
     DisclosureOverlayController.register("projects-workspaces-drawer", {
       panel: "#projects-workspaces-drawer",

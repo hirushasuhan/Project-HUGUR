@@ -687,31 +687,44 @@ export const TrustStateStore = {
 
 export function openMcpServerInStudio(serverName) {
   const targetName = String(serverName || "").trim();
-  if (targetName && typeof _mcpSelectedServerName !== "undefined") {
-    _mcpSelectedServerName = targetName;
-  }
+  const applySelectionAndFocus = () => {
+    if (targetName && typeof _mcpSelectedServerName !== "undefined") {
+      _mcpSelectedServerName = targetName;
+    }
+    if (typeof renderMcpInspector === "function") {
+      renderMcpInspector();
+    }
+    const focusTarget =
+      (targetName
+        ? Array.from(document.querySelectorAll("#mcp-inspector-server-strip .mcp-server-pill")).find(
+            (el) => el.dataset && el.dataset.server === targetName
+          )
+        : null) ||
+      document.querySelector('#mcp-inspector-server-badges [role="switch"]');
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      focusTarget.focus();
+    }
+  };
+  applySelectionAndFocus();
   if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
     TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
   }
   if (typeof switchTab === "function") {
     switchTab("skills");
   }
-  if (typeof renderMcpInspector === "function") {
-    renderMcpInspector();
-  }
+  const ensureAndSelect = async () => {
+    if (typeof ensureFeature === "function") {
+      await ensureFeature("virtual_office");
+    }
+    if (typeof loadMcpServers === "function") {
+      await loadMcpServers(true);
+    }
+    applySelectionAndFocus();
+  };
+  ensureAndSelect().catch(() => {});
   const splitEl = document.getElementById("mcp-studio-split");
   if (splitEl && typeof splitEl.scrollIntoView === "function") {
     splitEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }
-  const focusTarget =
-    (targetName
-      ? Array.from(document.querySelectorAll("#mcp-inspector-server-strip .mcp-server-pill")).find(
-          (el) => el.dataset && el.dataset.server === targetName
-        )
-      : null) ||
-    document.querySelector('#mcp-inspector-server-badges [role="switch"]');
-  if (focusTarget && typeof focusTarget.focus === "function") {
-    focusTarget.focus();
   }
 }
 

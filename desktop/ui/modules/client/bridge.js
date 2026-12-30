@@ -1251,6 +1251,9 @@ onDomReady( async () => {
   if (typeof setupCommandPaletteAndShortcuts === "function") {
     setupCommandPaletteAndShortcuts();
   }
+  if (typeof setupModalAccessibilityController === "function") {
+    setupModalAccessibilityController();
+  }
   if (typeof setupLazyFeatureTriggers === "function") {
     setupLazyFeatureTriggers();
   }
@@ -1285,7 +1288,18 @@ onDomReady( async () => {
     }
     if (typeof window === "undefined" || !window.__HUGUR_DISABLE_IDLE_PREFETCH__) {
       if (typeof checkStartupPreflight === "function") {
-        Promise.resolve(checkStartupPreflight(true)).catch(() => {});
+        Promise.resolve(checkStartupPreflight(true))
+          .then((pf) => {
+            if (typeof ensureZeroKeyFallbackOnStartup === "function") {
+              return ensureZeroKeyFallbackOnStartup(pf);
+            }
+          })
+          .then(() => {
+            if (typeof updateZeroKeySetupBanner === "function") {
+              updateZeroKeySetupBanner();
+            }
+          })
+          .catch(() => {});
       }
       if (typeof syncDynamicMcpPromptsToSlashCommands === "function") {
         Promise.resolve(syncDynamicMcpPromptsToSlashCommands()).catch(() => {});

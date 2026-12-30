@@ -250,6 +250,7 @@ export const FEATURE_REGISTRY = Object.freeze({
   workspace_providers: {
     module: "projects/workspace_providers.js",
     styles: [
+      "styles/views/projects.css?v=20261212",
       "styles/views/providers.css?v=20261212",
       "styles/views/onboarding.css?v=20261212",
       "styles/views/tools.css?v=20261212",
@@ -283,7 +284,7 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/models.css?v=20261212",
     ],
     init: () => {
-      _callGlobalIfFn("setupModalAccessibilityController");
+      _callGlobalIfFn("initModelHub");
     },
   },
   presets: {
@@ -585,16 +586,13 @@ export function scheduleIdleFeaturePrefetch(featureKeys = Object.keys(FEATURE_RE
   const runBatch = () => {
     const nonFinal = queue.filter((k) => k !== "virtual_office");
     const finalKeys = queue.filter((k) => k === "virtual_office");
-    Promise.all(nonFinal.map(loadOne)).then(() =>
-      Promise.all(finalKeys.map(loadOne))
-    );
+    Promise.all([
+      ...nonFinal.map(loadOne),
+      ensurePreviewHost("artifact_preview").catch(() => {}),
+    ]).then(() => Promise.all(finalKeys.map(loadOne)));
   };
 
-  if (typeof requestIdleCallback === "function") {
-    requestIdleCallback(runBatch, { timeout: 50 });
-  } else {
-    setTimeout(runBatch, 0);
-  }
+  setTimeout(runBatch, 0);
 }
 
 /**
@@ -641,6 +639,7 @@ const _LAZY_ASYNC_STUBS = [
   ["loadPromptTemplates", "compare"],
   ["dispatchCompareChatRequest", "compare"],
   ["openPresetEditorDrawer", "presets"],
+  ["fetchAssistantPresets", "presets"],
   ["syncDynamicMcpPromptsToSlashCommands", "virtual_office"],
   ["openDeliverableProjectFile", "trust_drawer"],
   ["loadProjectFiles", "trust_drawer"],
@@ -685,6 +684,73 @@ export function setupLazyFeatureTriggers() {
   for (const [fnName, featureKey] of _LAZY_ASYNC_STUBS) {
     registerLazyAsyncStub(fnName, featureKey);
   }
+  if (typeof globalThis.openDeveloperLogDrawer !== "function") {
+    const devLogOpenStub = function (opts = {}) {
+      const drawer = typeof document !== "undefined" ? document.getElementById("developer-log-drawer") : null;
+      if (drawer) {
+        const active = document.activeElement;
+        const prevFocus =
+          active && active instanceof HTMLElement && !drawer.contains(active)
+            ? active
+            : null;
+        if (typeof DisclosureOverlayController !== "undefined") {
+          if (!DisclosureOverlayController.has("developer-log-drawer")) {
+            DisclosureOverlayController.register("developer-log-drawer", {
+              panel: "#developer-log-drawer",
+              triggers: [],
+              hiddenClass: "hidden",
+              initialFocus: "#log-search-input",
+              restoreFocusFallback: "#engine-ready-btn",
+              closeOnOutsideClick: false,
+              closeOnEscape: true,
+              onClose: (_panel, closeOpts) => {
+                if (!closeOpts || !closeOpts._fromDevLogClose) {
+                  if (typeof globalThis.stopDeveloperLogStream === "function") {
+                    globalThis.stopDeveloperLogStream();
+                  }
+                }
+              },
+            });
+          }
+          DisclosureOverlayController.open("developer-log-drawer", {
+            ...opts,
+            trigger: opts.trigger || prevFocus || undefined,
+          });
+        } else {
+          drawer.classList.remove("hidden");
+          drawer.removeAttribute("inert");
+          try { drawer.inert = false; } catch (_) {}
+          drawer.setAttribute("aria-hidden", "false");
+          const focusTarget =
+            document.getElementById("log-search-input") ||
+            document.getElementById("log-close-btn");
+          if (focusTarget && typeof focusTarget.focus === "function") {
+            focusTarget.focus();
+          }
+        }
+      }
+      return ensureFeature("health_logs").then(() => {
+        if (typeof globalThis.renderDevLogDrawerBody === "function") {
+          globalThis.renderDevLogDrawerBody(true);
+        }
+        if (typeof globalThis.startDeveloperLogStream === "function") {
+          globalThis.startDeveloperLogStream();
+        }
+      });
+    };
+    devLogOpenStub.__hugurLazyStub = "health_logs";
+    try {
+      Object.defineProperty(globalThis, "openDeveloperLogDrawer", {
+        value: devLogOpenStub,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    } catch (_) {
+      globalThis.openDeveloperLogDrawer = devLogOpenStub;
+    }
+  }
+  registerLazyAsyncStub("closeDeveloperLogDrawer", "health_logs");
 
   if (_lazyTriggersWired || typeof document === "undefined" || typeof document.addEventListener !== "function") {
     return;
@@ -703,6 +769,7 @@ export function setupLazyFeatureTriggers() {
     { selector: "#btn-open-presets-drawer, #btn-manage-presets, [data-action='open-presets-drawer']", feature: "presets" },
     { selector: "#btn-compare-mode-toggle, #compare-mode-toggle", feature: "compare" },
     { selector: "#btn-zero-key-setup, [data-zero-key-preset]", feature: "workspace_providers" },
+    { selector: "#btn-toggle-projects-workspaces-drawer", feature: "workspace_providers" },
   ];
 
   document.addEventListener(
@@ -723,6 +790,21 @@ export function setupLazyFeatureTriggers() {
           })
           .catch((err) => {
             console.warn(`[feature_loader] failed to load ${trigger.feature}:`, err);
+          });
+        return;
+      }
+      const previewToggle = e.target.closest("#btn-toggle-preview-drawer");
+      if (previewToggle && !globalThis.HugurArtifactPreviewHost) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        ensurePreviewHost("artifact_preview")
+          .then(() => {
+            if (previewToggle.isConnected && typeof previewToggle.click === "function") {
+              previewToggle.click();
+            }
+          })
+          .catch((err) => {
+            console.warn("[feature_loader] failed to load artifact_preview host:", err);
           });
         return;
       }

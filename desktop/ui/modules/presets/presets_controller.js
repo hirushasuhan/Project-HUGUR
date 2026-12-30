@@ -351,6 +351,7 @@ export async function fetchAssistantPresets() {
     if (!res.ok) return;
     const data = await res.json();
     if (!data.success) return;
+    const hadPresets = assistantPresets.length > 0 || Boolean(activePresetId);
     assistantPresets = Array.isArray(data.presets) ? data.presets : [];
     const activeSession = typeof getActiveSessionObj === "function" ? getActiveSessionObj() : null;
     if (activeSession && typeof activeSession.presetId === "string" && activeSession.presetId.trim()) {
@@ -369,7 +370,7 @@ export async function fetchAssistantPresets() {
     }
     updateActivePresetBadge();
     validateActivePresetResources();
-    if (typeof populateModelSelectors === "function") {
+    if (typeof populateModelSelectors === "function" && (hadPresets || assistantPresets.length > 0 || activePresetId)) {
       populateModelSelectors(availableModels || []);
     }
   } catch (_) {}

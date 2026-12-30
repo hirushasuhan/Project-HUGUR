@@ -443,21 +443,23 @@ export function setupDeveloperLogsAndHealth() {
         refreshRuntimeDiagnosticsSummary();
       },
     });
-    DisclosureOverlayController.register("developer-log-drawer", {
-      panel: "#developer-log-drawer",
-      triggers: [],
-      hiddenClass: "hidden",
-      initialFocus: "#log-search-input",
-      restoreFocusFallback: "#engine-ready-btn",
-      closeOnOutsideClick: false,
-      closeOnEscape: true,
-      onClose: (_panel, opts) => {
-        devLogDrawerOpen = false;
-        if (!opts || !opts._fromDevLogClose) {
-          stopDeveloperLogStream();
-        }
-      },
-    });
+    if (!DisclosureOverlayController.has("developer-log-drawer")) {
+      DisclosureOverlayController.register("developer-log-drawer", {
+        panel: "#developer-log-drawer",
+        triggers: [],
+        hiddenClass: "hidden",
+        initialFocus: "#log-search-input",
+        restoreFocusFallback: "#engine-ready-btn",
+        closeOnOutsideClick: false,
+        closeOnEscape: true,
+        onClose: (_panel, opts) => {
+          devLogDrawerOpen = false;
+          if (!opts || !opts._fromDevLogClose) {
+            stopDeveloperLogStream();
+          }
+        },
+      });
+    }
   }
 
   const closePopover = (opts = {}) => {

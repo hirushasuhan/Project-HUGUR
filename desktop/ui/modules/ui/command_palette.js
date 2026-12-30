@@ -1534,8 +1534,6 @@ if (!("_modalA11yController" in globalThis)) {
   globalThis._modalA11yController = null;
 }
 
-let _globalShortcutsBound = false;
-
 export function shouldBlockGlobalShortcutForModal(e) {
   const modalController = globalThis._modalA11yController || null;
   const topModal = modalController
@@ -1638,8 +1636,8 @@ export function setupCommandPaletteAndShortcuts() {
   btnCloseShortcuts?.addEventListener("click", closeShortcutsHelpModal);
   btnDoneShortcuts?.addEventListener("click", closeShortcutsHelpModal);
 
-  if (_globalShortcutsBound) return;
-  _globalShortcutsBound = true;
+  if (setupCommandPaletteAndShortcuts._globalShortcutsBound) return;
+  setupCommandPaletteAndShortcuts._globalShortcutsBound = true;
 
   // Capture-phase Escape tracker: ensures open modals/popups take precedence over generation abort
   window.addEventListener("keydown", (e) => {

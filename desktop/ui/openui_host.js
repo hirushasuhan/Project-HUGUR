@@ -645,7 +645,11 @@
       if (_loadPromise) {
         return _loadPromise;
       }
-      _loadPromise = Promise.all([_loadOpenUIStylesheet(), _loadOpenUIBundleScript()]).then(
+      const tasks = [_loadOpenUIStylesheet(), _loadOpenUIBundleScript()];
+      if (typeof global.ensureStylesheet === "function") {
+        tasks.push(global.ensureStylesheet("openui_theme.css?v=20261212"));
+      }
+      _loadPromise = Promise.all(tasks).then(
         () => true,
         (err) => {
           _loadPromise = null;

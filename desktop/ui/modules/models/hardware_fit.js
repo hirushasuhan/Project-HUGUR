@@ -2224,6 +2224,15 @@ export async function openModelInstallModal(modelInfo, autoStart = false) {
 
   if (!modal) return;
 
+  const closeBtn = document.getElementById("btn-close-install-modal");
+  if (closeBtn && !closeBtn.dataset.installCloseFallbackBound) {
+    closeBtn.dataset.installCloseFallbackBound = "1";
+    closeBtn.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      modal.style.display = "none";
+    });
+  }
+
   // Unhide modal immediately for instant click response and ensure display is flex
   modal.classList.remove("hidden");
   modal.style.display = "flex";

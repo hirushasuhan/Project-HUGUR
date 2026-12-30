@@ -373,6 +373,9 @@
     background: var(--surface-elevated);
     animation: rag-skeleton-pulse 1.4s ease-in-out infinite;
   }
+  .collapsed .rag-skeleton-line {
+    animation: none;
+  }
   .rag-skeleton-line.is-title {
     width: 62%;
   }
@@ -1378,6 +1381,22 @@
   }
   .read-aloud-speed-select:hover {
     border-color: var(--border-glow);
+  }
+
+  .hugur-aux-drawer {
+    position: fixed;
+    top: 38px;
+    right: 0;
+    width: 460px;
+    max-width: 92vw;
+    bottom: 0;
+    z-index: var(--z-drawer);
+    background: var(--bg-surface);
+    color: var(--text-main);
+    border-left: 1px solid var(--border-frost);
+    display: none;
+    flex-direction: column;
+    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.18);
   }
 
 }
