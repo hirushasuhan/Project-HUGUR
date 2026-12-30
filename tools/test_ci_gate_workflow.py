@@ -62,6 +62,7 @@ DESKTOP_UPSTREAM_JOBS = (
     "changes",
     "desktop-build",
     "desktop-checks",
+    "desktop-checks-linux",
     "desktop-frontend-and-config",
 )
 
@@ -1467,6 +1468,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         desktop_changed: str = "true",
         build_result: str = "success",
         checks_result: str = "success",
+        checks_linux_result: str = "success",
         frontend_result: str = "success",
     ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
@@ -1474,6 +1476,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         env["DESKTOP_CHANGED"] = desktop_changed
         env["BUILD_RESULT"] = build_result
         env["CHECKS_RESULT"] = checks_result
+        env["CHECKS_LINUX_RESULT"] = checks_linux_result
         env["FRONTEND_RESULT"] = frontend_result
         return subprocess.run(
             [self.bash_bin, "-c", self.gate_script],
@@ -1517,6 +1520,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             desktop_changed="true",
             build_result="success",
             checks_result="success",
+            checks_linux_result="success",
             frontend_result="success",
         )
         self.assertEqual(
@@ -1534,6 +1538,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             desktop_changed="false",
             build_result="skipped",
             checks_result="skipped",
+            checks_linux_result="skipped",
             frontend_result="skipped",
         )
         self.assertEqual(
@@ -1557,6 +1562,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                         desktop_changed=desktop_changed,
                         build_result="success",
                         checks_result="success",
+                        checks_linux_result="success",
                         frontend_result="success",
                     )
                     self.assertNotEqual(
@@ -1566,7 +1572,12 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                     )
                     self.assertIn("changes job did not succeed", proc.stdout)
 
-        for field in ("build_result", "checks_result", "frontend_result"):
+        for field in (
+            "build_result",
+            "checks_result",
+            "checks_linux_result",
+            "frontend_result",
+        ):
             for bad_result in ("failure", "cancelled", "skipped", ""):
                 with self.subTest(field=field, bad_result=bad_result):
                     kwargs = {
@@ -1574,6 +1585,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                         "desktop_changed": "true",
                         "build_result": "success",
                         "checks_result": "success",
+                        "checks_linux_result": "success",
                         "frontend_result": "success",
                     }
                     kwargs[field] = bad_result
@@ -1586,6 +1598,47 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                     self.assertIn(
                         "One or more desktop verification jobs failed.", proc.stdout
                     )
+
+    def test_desktop_checks_linux_job_configuration(self) -> None:
+        linux_block = extract_job_block(self.workflow_text, "desktop-checks-linux")
+        self.assertIn("runs-on: ubuntu-latest", linux_block)
+        self.assertIn("needs: changes", linux_block)
+        self.assertIn("if: needs.changes.outputs.desktop == 'true'", linux_block)
+        self.assertIn("timeout-minutes: 30", linux_block)
+
+        for pkg in (
+            "pkg-config",
+            "libwebkit2gtk-4.1-dev",
+            "libgtk-3-dev",
+            "libappindicator3-dev",
+            "librsvg2-dev",
+            "libssl-dev",
+            "patchelf",
+        ):
+            self.assertIn(pkg, linux_block)
+
+        uses_refs = re.findall(r"uses:\s+([^\s#]+)", linux_block)
+        self.assertGreaterEqual(len(uses_refs), 3)
+        for ref in uses_refs:
+            self.assertRegex(
+                ref,
+                r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$",
+                f"Action must be pinned to a full 40-char commit SHA: {ref}",
+            )
+
+        self.assertIn(
+            "dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1",
+            linux_block,
+        )
+        self.assertIn("toolchain: 1.100.1", linux_block)
+        self.assertIn("clippy", linux_block)
+        self.assertIn("actions/cache@", linux_block)
+        self.assertIn("hashFiles('desktop/src-tauri/Cargo.lock')", linux_block)
+        self.assertIn("${{ runner.os }}", linux_block)
+        self.assertIn("working-directory: desktop/src-tauri", linux_block)
+        self.assertIn("cargo fmt --all --check", linux_block)
+        self.assertIn("cargo clippy --all-targets -- -D warnings", linux_block)
+        self.assertIn("cargo test", linux_block)
 
     def test_desktop_ci_concurrency_cancels_prs_and_preserves_protected_branches(
         self,
