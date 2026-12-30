@@ -450,6 +450,102 @@ class TestValidateTauriIpc(unittest.TestCase):
                 any("unknown payload key(s) progressPct" in e for e in errors), errors
             )
 
+    def test_repo_ipc_verifies_return_payload_contracts(self) -> None:
+        errors, stats = validate_tauri_ipc()
+        self.assertEqual(errors, [], f"Unexpected repo IPC errors: {errors}")
+        self.assertEqual(stats["verified_return_contracts"], 2)
+
+    def test_negative_control_bridge_config_missing_return_field_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main_rs = root / "main.rs"
+            main_rs.write_text(
+                """
+#[derive(serde::Serialize, Clone)]
+struct BridgeConfig {
+    port: u16,
+}
+
+#[tauri::command]
+fn get_bridge_config(state: tauri::State<AppState>) -> Result<BridgeConfig, String> {
+    Ok(BridgeConfig { port: 8765 })
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![get_bridge_config]);
+}
+""",
+                encoding="utf-8",
+            )
+            app_js = root / "app.js"
+            app_js.write_text(
+                'invokeTauri("get_bridge_config");\n',
+                encoding="utf-8",
+            )
+            errors, _ = validate_tauri_ipc(
+                main_rs_path=main_rs,
+                js_paths=(app_js,),
+                allowed_unused_commands={},
+            )
+            self.assertTrue(
+                any(
+                    "get_bridge_config" in e and "missing required key(s): token" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
+    def test_negative_control_engine_status_drifted_return_key_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main_rs = root / "main.rs"
+            main_rs.write_text(
+                """
+fn get_engine_status_core() -> Result<serde_json::Value, String> {
+    Ok(serde_json::json!({
+        "status": "ready",
+        "version": "1.0.0",
+        "framework": "Tauri 2.0 (Rust)",
+        "addr": "127.0.0.1:8765"
+    }))
+}
+
+#[tauri::command]
+fn get_engine_status(state: tauri::State<AppState>) -> Result<serde_json::Value, String> {
+    get_engine_status_core()
+}
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![get_engine_status]);
+}
+""",
+                encoding="utf-8",
+            )
+            app_js = root / "app.js"
+            app_js.write_text("", encoding="utf-8")
+            errors, _ = validate_tauri_ipc(
+                main_rs_path=main_rs,
+                js_paths=(app_js,),
+                allowed_unused_commands={"get_engine_status": "diagnostic"},
+            )
+            self.assertTrue(
+                any(
+                    "get_engine_status" in e
+                    and "missing required key(s): loopback" in e
+                    for e in errors
+                ),
+                errors,
+            )
+            self.assertTrue(
+                any(
+                    "get_engine_status" in e and "unexpected key(s): addr" in e
+                    for e in errors
+                ),
+                errors,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

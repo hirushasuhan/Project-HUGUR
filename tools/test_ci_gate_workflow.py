@@ -61,6 +61,7 @@ DESKTOP_UPSTREAM_JOBS = (
     "changes",
     "desktop-build",
     "desktop-checks",
+    "desktop-checks-linux",
     "desktop-frontend-and-config",
 )
 
@@ -1325,6 +1326,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         desktop_changed: str = "true",
         build_result: str = "success",
         checks_result: str = "success",
+        checks_linux_result: str = "success",
         frontend_result: str = "success",
     ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
@@ -1332,6 +1334,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         env["DESKTOP_CHANGED"] = desktop_changed
         env["BUILD_RESULT"] = build_result
         env["CHECKS_RESULT"] = checks_result
+        env["CHECKS_LINUX_RESULT"] = checks_linux_result
         env["FRONTEND_RESULT"] = frontend_result
         return subprocess.run(
             [self.bash_bin, "-c", self.gate_script],
@@ -1375,6 +1378,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             desktop_changed="true",
             build_result="success",
             checks_result="success",
+            checks_linux_result="success",
             frontend_result="success",
         )
         self.assertEqual(
@@ -1392,6 +1396,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             desktop_changed="false",
             build_result="skipped",
             checks_result="skipped",
+            checks_linux_result="skipped",
             frontend_result="skipped",
         )
         self.assertEqual(
@@ -1415,6 +1420,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                         desktop_changed=desktop_changed,
                         build_result="success",
                         checks_result="success",
+                        checks_linux_result="success",
                         frontend_result="success",
                     )
                     self.assertNotEqual(
@@ -1424,7 +1430,12 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                     )
                     self.assertIn("changes job did not succeed", proc.stdout)
 
-        for field in ("build_result", "checks_result", "frontend_result"):
+        for field in (
+            "build_result",
+            "checks_result",
+            "checks_linux_result",
+            "frontend_result",
+        ):
             for bad_result in ("failure", "cancelled", "skipped", ""):
                 with self.subTest(field=field, bad_result=bad_result):
                     kwargs = {
@@ -1432,6 +1443,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                         "desktop_changed": "true",
                         "build_result": "success",
                         "checks_result": "success",
+                        "checks_linux_result": "success",
                         "frontend_result": "success",
                     }
                     kwargs[field] = bad_result
@@ -1444,6 +1456,26 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                     self.assertIn(
                         "One or more desktop verification jobs failed.", proc.stdout
                     )
+
+    def test_desktop_checks_linux_job_and_bridge_route_validator_wiring(self) -> None:
+        linux_block = extract_job_block(self.workflow_text, "desktop-checks-linux")
+        self.assertIn("runs-on: ubuntu-latest", linux_block)
+        self.assertIn("if: needs.changes.outputs.desktop == 'true'", linux_block)
+        self.assertIn("libwebkit2gtk-4.1-dev", linux_block)
+        self.assertIn("actions/cache@", linux_block)
+        self.assertIn("cargo fmt --all --check", linux_block)
+        self.assertIn("cargo clippy --all-targets -- -D warnings", linux_block)
+        self.assertIn("cargo test", linux_block)
+
+        frontend_block = extract_job_block(
+            self.workflow_text, "desktop-frontend-and-config"
+        )
+        self.assertIn(
+            "python desktop/scripts/validate_bridge_routes.py", frontend_block
+        )
+        release_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+        verify_block = extract_job_block(release_text, "verify")
+        self.assertIn("python desktop/scripts/validate_bridge_routes.py", verify_block)
 
     def test_desktop_ci_concurrency_cancels_prs_and_preserves_protected_branches(
         self,

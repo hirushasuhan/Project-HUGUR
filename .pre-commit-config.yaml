@@ -70,11 +70,18 @@ repos:
         files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash)\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
+      - id: validate-bridge-routes
+        name: Desktop bridge HTTP route parity validation (desktop/scripts/validate_bridge_routes.py)
+        entry: python desktop/scripts/validate_bridge_routes.py
+        language: system
+        files: ^desktop/(bridge/.*\.py|ui/.*\.js|scripts/validate_bridge_routes\.py)$
+        pass_filenames: false
+
       - id: check-unsafe-isolation
         name: Rust unsafe isolation check (tools/check_unsafe_isolation.py)
         entry: python tools/check_unsafe_isolation.py
         language: system
-        files: ^(core/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation\.py)$
+        files: ^(core/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation.py)$
         pass_filenames: false
 
       - id: check-codeowners-parity
@@ -87,7 +94,7 @@ repos:
         name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
         entry: python tools/check_trust_root.py
         language: system
-        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|playwright_test_helper|windows_parity_run)\.py|desktop/scripts/validate_tauri_(config|ipc)\.py|pyproject\.toml|\.stylelintrc\.json)$
+        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|playwright_test_helper|windows_parity_run)\.py|desktop/scripts/validate_(tauri_(config|ipc)|bridge_routes)\.py|pyproject\.toml|\.stylelintrc\.json)$
         pass_filenames: false
 
       - id: ui-stylelint

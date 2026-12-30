@@ -194,6 +194,7 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/release_manifest.py",
     "desktop/scripts/validate_tauri_config.py",
     "desktop/scripts/validate_tauri_ipc.py",
+    "desktop/scripts/validate_bridge_routes.py",
     "pyproject.toml",
     ".stylelintrc.json",
 )
@@ -229,6 +230,7 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/windows_parity_run.py",
     "desktop/scripts/validate_tauri_config.py",
     "desktop/scripts/validate_tauri_ipc.py",
+    "desktop/scripts/validate_bridge_routes.py",
     "pyproject.toml",
     ".stylelintrc.json",
 )
