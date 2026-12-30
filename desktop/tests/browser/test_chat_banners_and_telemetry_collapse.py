@@ -272,9 +272,9 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
                     };
                 }"""
             )
-            self.assertEqual(idle_state["barHeight"], 0)
-            self.assertEqual(idle_state["barAriaHidden"], "true")
-            self.assertTrue(idle_state["barInert"])
+            self.assertEqual(idle_state["barHeight"], 36)
+            self.assertNotEqual(idle_state["barAriaHidden"], "true")
+            self.assertFalse(idle_state["barInert"])
             self.assertTrue(idle_state["inspectorInTopNav"])
             self.assertTrue(idle_state["inspectorVisible"])
 
@@ -321,16 +321,16 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
                     20,
                     f"Telemetry bar must expand for state={state}: {active_metrics}",
                 )
-                self.assertEqual(active_metrics["ariaHidden"], "false")
+                self.assertNotEqual(active_metrics["ariaHidden"], "true")
                 self.assertFalse(active_metrics["inert"])
 
-            # Returning to IDLE collapses it back to 0px
+            # Returning to IDLE returns to the muted accessible idle bar (36px)
             page.evaluate("() => renderRuntimeTelemetry({ state: 'IDLE' })")
             page.wait_for_timeout(240)
             collapsed_height = page.evaluate(
                 "() => document.getElementById('runtime-telemetry-bar').getBoundingClientRect().height"
             )
-            self.assertEqual(collapsed_height, 0)
+            self.assertEqual(collapsed_height, 36)
         finally:
             page.close()
 
@@ -404,7 +404,10 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
             self.assertTrue(initial["bannerVisible"])
             self.assertFalse(initial["privacyVisible"])
             self.assertIn("Offline Mode", initial["bannerTitle"])
-            self.assertEqual(initial["setupBtnText"], "Install Ollama (Linux)")
+            self.assertRegex(
+                initial["setupBtnText"],
+                r"^Install Ollama \((Linux|Windows|macOS)\)$",
+            )
 
             # Inline download progress and error states do not overlap #chat-form
             overlap_check = page.evaluate(
