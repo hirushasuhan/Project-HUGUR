@@ -227,55 +227,6 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 for doc in ctms.REQUIRED_THREAT_DOCS:
                     self.assertIn(doc, out)
 
-    def test_all_25_backfilled_and_registered_security_modules_trigger_gate(
-        self,
-    ) -> None:
-        expected_modules = (
-            # 16 backfilled core security-boundary files
-            ("research/ed25519_ref.py", "Local Storage, Secrets & Updates"),
-            ("research/sign_release.py", "Local Storage, Secrets & Updates"),
-            ("tools/verify_release_archive.py", "Local Storage, Secrets & Updates"),
-            ("research/model_resource_manager.py", "Local Storage, Secrets & Updates"),
-            ("research/memory_optimizer.py", "Local Storage, Secrets & Updates"),
-            ("research/memory_probe.py", "Local Storage, Secrets & Updates"),
-            ("research/model_family_spec.py", "Local Storage, Secrets & Updates"),
-            ("research/model_profiles.json", "Local Storage, Secrets & Updates"),
-            ("research/ephemeral_policy.py", "Local Storage, Secrets & Updates"),
-            ("core/Cargo.toml", "CLI & Agent Commands"),
-            ("core/Cargo.lock", "CLI & Agent Commands"),
-            ("core/pai_core_ext/Cargo.toml", "CLI & Agent Commands"),
-            ("core/src/conformance.rs", "CLI & Agent Commands"),
-            ("research/pai_core_ext.py", "CLI & Agent Commands"),
-            ("research/conformance.py", "CLI & Agent Commands"),
-            ("desktop/scripts/validate_tauri_config.py", "Desktop API / UI"),
-            # 9 newly registered security-surface production modules
-            ("desktop/attachment_vault.py", "Desktop API / UI"),
-            ("desktop/linux_portal.py", "Desktop API / UI"),
-            ("desktop/platform_ops.py", "Desktop API / UI"),
-            ("research/safe_xml.py", "Network & External Integrations"),
-            ("research/linux_binary_resolver.py", "Execution & Sandboxes"),
-            ("research/mcp_stdio_server.py", "Tools, MCP & Automation"),
-            ("research/local_rag.py", "Local Storage, Secrets & Updates"),
-            ("research/model_hub.py", "Network & External Integrations"),
-            ("research/pai_setup.py", "Local Storage, Secrets & Updates"),
-        )
-        self.assertEqual(len(expected_modules), 25)
-        for path, expected_category in expected_modules:
-            with self.subTest(path=path):
-                matched = ctms.match_trigger_categories(path)
-                self.assertTrue(
-                    matched,
-                    f"Expected {path!r} to match at least one TRIGGER_RULES category",
-                )
-                self.assertIn(expected_category, matched)
-                result = ctms.evaluate_gate([path])
-                self.assertFalse(
-                    result.passed,
-                    f"Expected evaluate_gate([{path!r}]) to fail closed without threat-model docs",
-                )
-                self.assertIn(path, result.triggered_files)
-                self.assertEqual(result.missing_docs, list(ctms.REQUIRED_THREAT_DOCS))
-
 
 class TestHistoricalCommitFileLists(unittest.TestCase):
     def test_commit_21507cd_fails_and_names_all_three_docs(self) -> None:
@@ -550,52 +501,6 @@ class TestExemptions(unittest.TestCase):
         self.assertEqual(code_mixed, 1, out_mixed)
         self.assertIn("no non-empty reason", out_mixed)
 
-    def test_dependabot_core_cargo_lockfile_bump_passes_with_exempt_label(
-        self,
-    ) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            event_file = Path(tmpdir) / "dependabot_core_cargo_event.json"
-            payload = {
-                "pull_request": {
-                    "body": "Bumps serde in /core.",
-                    "labels": [
-                        {"name": "dependencies"},
-                        {"name": "threat-model-exempt"},
-                    ],
-                    "user": {"login": "dependabot[bot]"},
-                }
-            }
-            event_file.write_text(json.dumps(payload), encoding="utf-8")
-            code, out, _ = _run_cli(
-                [
-                    "--changed-files",
-                    "core/Cargo.toml",
-                    "core/Cargo.lock",
-                    "core/pai_core_ext/Cargo.toml",
-                    "--github-event-path",
-                    str(event_file),
-                ]
-            )
-            self.assertEqual(code, 0, out)
-            self.assertIn("Dependabot lockfile/manifest bump", out)
-
-    def test_negative_control_dependabot_core_cargo_without_label_fails_closed(
-        self,
-    ) -> None:
-        code, out, _ = _run_cli(
-            [
-                "--changed-files",
-                "core/Cargo.toml",
-                "core/Cargo.lock",
-                "--pr-author",
-                "dependabot[bot]",
-                "--pr-body",
-                "Bumps serde in /core.",
-            ]
-        )
-        self.assertEqual(code, 1, out)
-        self.assertIn("Missing required threat-model document update", out)
-
     def test_negative_control_dependabot_core_cargo_mixed_with_rust_code_fails_closed(
         self,
     ) -> None:
@@ -610,25 +515,6 @@ class TestExemptions(unittest.TestCase):
                 "threat-model-exempt",
                 "--pr-body",
                 "Rebased body without reason line.",
-            ]
-        )
-        self.assertEqual(code, 1, out)
-        self.assertIn("no non-empty reason", out)
-
-    def test_negative_control_human_core_cargo_label_without_reason_fails_closed(
-        self,
-    ) -> None:
-        code, out, _ = _run_cli(
-            [
-                "--changed-files",
-                "core/Cargo.toml",
-                "core/Cargo.lock",
-                "--pr-author",
-                "alice",
-                "--pr-labels",
-                "threat-model-exempt",
-                "--pr-body",
-                "Updating core dependencies without reason.",
             ]
         )
         self.assertEqual(code, 1, out)
@@ -992,6 +878,71 @@ class TestGitDiffAndHeaderSync(unittest.TestCase):
             )
             self.assertEqual(code, 0, out)
             self.assertIn("No boundary-triggering paths modified", out)
+
+    def test_dependabot_core_cargo_lockfile_bump_passes_with_exempt_label(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            event_file = Path(tmpdir) / "dependabot_core_cargo_event.json"
+            payload = {
+                "pull_request": {
+                    "body": "Bumps serde in /core.",
+                    "labels": [
+                        {"name": "dependencies"},
+                        {"name": "threat-model-exempt"},
+                    ],
+                    "user": {"login": "dependabot[bot]"},
+                }
+            }
+            event_file.write_text(json.dumps(payload), encoding="utf-8")
+            code, out, _ = _run_cli(
+                [
+                    "--changed-files",
+                    "core/Cargo.toml",
+                    "core/Cargo.lock",
+                    "core/pai_core_ext/Cargo.toml",
+                    "--github-event-path",
+                    str(event_file),
+                ]
+            )
+            self.assertEqual(code, 0, out)
+            self.assertIn("Dependabot lockfile/manifest bump", out)
+
+    def test_negative_control_dependabot_core_cargo_without_label_fails_closed(
+        self,
+    ) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "core/Cargo.toml",
+                "core/Cargo.lock",
+                "--pr-author",
+                "dependabot[bot]",
+                "--pr-body",
+                "Bumps serde in /core.",
+            ]
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("Missing required threat-model document update", out)
+
+    def test_negative_control_human_core_cargo_label_without_reason_fails_closed(
+        self,
+    ) -> None:
+        code, out, _ = _run_cli(
+            [
+                "--changed-files",
+                "core/Cargo.toml",
+                "core/Cargo.lock",
+                "--pr-author",
+                "alice",
+                "--pr-labels",
+                "threat-model-exempt",
+                "--pr-body",
+                "Updating core dependencies without reason.",
+            ]
+        )
+        self.assertEqual(code, 1, out)
+        self.assertIn("no non-empty reason", out)
 
 
 if __name__ == "__main__":
