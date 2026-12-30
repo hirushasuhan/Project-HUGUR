@@ -1261,6 +1261,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can still select `tr
 - **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
 Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
 
+### T217 — Win32 Sandbox `CreateProcessW` Command-Line Escaping & Canonical Scratch Staging Paths (`B6`)
+
+- **Spoofing:** Prevents sibling-prefix paths (`<scratch_dir>_outside/evil.py`), `..` traversal paths, and symlinks inside `scratch_dir` pointing outside from masquerading as in-scratch scripts via raw `script_path.startswith(self.scratch_dir)` matching.
+- **Tampering:** `_build_win32_cmdline` validates every argument against embedded NUL bytes (`\x00`) and formats the `CreateProcessW` command line using `subprocess.list2cmdline`, eliminating raw-quote argument injection (embedded `"`) and adjacent-argument merging from odd trailing backslashes under Windows `CommandLineToArgvW` rules.
+- **Repudiation:** Malformed arguments containing NUL bytes fail closed immediately with `ValueError` before Win32 handle allocation or `CreateProcessW` invocation, rather than silently truncating the command line at the NUL terminator.
+- **Information disclosure:** Canonical containment checks via `os.path.normcase(os.path.realpath(...))` and `os.path.commonpath` ensure scripts resolving outside `self.scratch_dir` (including cross-drive `ValueError` cases and escaping symlinks) are staged into `run_target.py` inside the granted scratch directory rather than passing outside paths to AppContainer.
+- **Denial of service:** Rejecting NUL bytes before allocating Win32 security descriptors, pipes, or attribute lists avoids handle/resource churn on invalid inputs, and valid in-scratch scripts continue running in place without redundant copying.
+- **Elevation of privilege:** Blocks interpreter/script argument injection across the `B6` Win32 AppContainer launch boundary while preserving isolated Python flags (`-I -B -s -S`) and zero-capability AppContainer + Job Object enforcement.
+Residual: valid scripts inside `self.scratch_dir` continue to execute in place without copying, and Win32 AppContainer + Job Object containment remains sub-hypervisor defense in depth. Verified by `TestWin32SandboxHardening` in `research/tests/test_sandbox_win32.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
