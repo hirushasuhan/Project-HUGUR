@@ -1004,18 +1004,38 @@ export async function reportStartupProgress(stage, percent) {
   } catch (_) {}
 }
 
+function _markStartupPerf(name) {
+  if (typeof performance !== "undefined" && typeof performance.mark === "function") {
+    try {
+      performance.mark(name);
+    } catch (_) {}
+  }
+}
+
 export async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
   for (let i = 0; i < maxAttempts; i++) {
+    const controller = new AbortController();
+    const tId = setTimeout(() => controller.abort(), 1200);
     try {
-      const controller = new AbortController();
-      const tId = setTimeout(() => controller.abort(), 1200);
       const res = await fetch(`${API_BASE}/api/status`, { signal: controller.signal });
+      if (res && res.ok) {
+        let data = null;
+        if (typeof res.json === "function") {
+          try {
+            data = await res.json();
+          } catch (_) {
+            data = null;
+          }
+        }
+        return data && typeof data === "object" ? data : { bridge_ok: true };
+      }
+    } catch (_) {
+    } finally {
       clearTimeout(tId);
-      if (res && res.ok) return true;
-    } catch (_) {}
+    }
     await new Promise((r) => setTimeout(r, delayMs));
   }
-  return false;
+  return null;
 }
 
 // Runtime Accessibility Enhancer (WCAG 2.2 AA: H44, ARIA6, ARIA14, G131)
@@ -1051,6 +1071,20 @@ export const CONTROL_ACCESSIBLE_LABELS = Object.freeze({
 
 let _a11yGeneratedIdCounter = 0;
 let _a11yObserver = null;
+let _a11yVisibilityObserver = null;
+let _a11yEnhancedContainers = new WeakSet();
+let _a11yDeferredScheduled = false;
+
+const DEFERRED_A11Y_SELECTOR = [
+  ".tab-view:not(.active)",
+  ".modal-backdrop.hidden",
+  "#cowork-handoff-modal.hidden",
+  "#developer-log-drawer.hidden",
+  "#desktop-context-menu.hidden",
+  "#msg-selection-popover.hidden",
+  "#floating-download-widget.hidden",
+  "#floating-update-widget.hidden",
+].join(", ");
 
 export function _escapeCssIdent(value) {
   if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
@@ -1165,11 +1199,139 @@ export function enhanceControlAccessibility(root = document) {
   });
 }
 
+export function getStartupVisibleA11yRoots() {
+  const roots = [];
+  const seen = new Set();
+  const add = (el) => {
+    if (el && el.nodeType === 1 && !seen.has(el)) {
+      seen.add(el);
+      roots.push(el);
+    }
+  };
+  add(document.getElementById("startup-resource-overlay"));
+  add(document.getElementById("desktop-titlebar"));
+  add(document.getElementById("app-sidebar"));
+  add(document.querySelector(".top-nav"));
+  add(document.getElementById("runtime-telemetry-bar"));
+  add(document.getElementById("toast-container"));
+  const activeViews = document.querySelectorAll(".tab-view.active");
+  if (activeViews && activeViews.length > 0) {
+    activeViews.forEach(add);
+  } else {
+    add(document.getElementById("view-chat"));
+  }
+  document.querySelectorAll(".modal-backdrop:not(.hidden), #cowork-handoff-modal:not(.hidden)").forEach(add);
+  return roots;
+}
+
+export function getDeferredA11yRoots() {
+  const roots = [];
+  const seen = new Set();
+  document.querySelectorAll(DEFERRED_A11Y_SELECTOR).forEach((el) => {
+    if (el && el.nodeType === 1 && !seen.has(el) && !_a11yEnhancedContainers.has(el)) {
+      seen.add(el);
+      roots.push(el);
+    }
+  });
+  return roots;
+}
+
+export function ensureContainerAccessibilityEnhanced(container) {
+  if (!container || container.nodeType !== 1) return false;
+  if (_a11yEnhancedContainers.has(container)) return false;
+  enhanceControlAccessibility(container);
+  _a11yEnhancedContainers.add(container);
+  return true;
+}
+
+export function scheduleDeferredAccessibilityEnhancement() {
+  if (_a11yDeferredScheduled) return;
+  const queue = getDeferredA11yRoots();
+  if (queue.length === 0) {
+    _markStartupPerf("hugur:startup:a11y-deferred-complete");
+    return;
+  }
+  _a11yDeferredScheduled = true;
+  let index = 0;
+
+  const scheduleSlice = (cb) => {
+    if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(cb, { timeout: 1500 });
+    } else {
+      setTimeout(() => cb({ didTimeout: true, timeRemaining: () => 8 }), 50);
+    }
+  };
+
+  const processSlice = (deadline) => {
+    while (index < queue.length) {
+      const container = queue[index++];
+      ensureContainerAccessibilityEnhanced(container);
+      if (
+        deadline &&
+        !deadline.didTimeout &&
+        typeof deadline.timeRemaining === "function" &&
+        deadline.timeRemaining() <= 4
+      ) {
+        break;
+      }
+    }
+    if (index < queue.length) {
+      scheduleSlice(processSlice);
+    } else {
+      _a11yDeferredScheduled = false;
+      if (_a11yVisibilityObserver) {
+        _a11yVisibilityObserver.disconnect();
+        _a11yVisibilityObserver = null;
+      }
+      _markStartupPerf("hugur:startup:a11y-deferred-complete");
+    }
+  };
+
+  scheduleSlice(processSlice);
+}
+
 export function initAccessibilityEnhancer() {
-  enhanceControlAccessibility(document);
+  _a11yEnhancedContainers = new WeakSet();
+  _a11yDeferredScheduled = false;
+
+  const visibleRoots = getStartupVisibleA11yRoots();
+  if (visibleRoots.length > 0) {
+    visibleRoots.forEach((root) => {
+      ensureContainerAccessibilityEnhanced(root);
+    });
+  } else {
+    enhanceControlAccessibility(document);
+  }
 
   if (_a11yObserver) {
     _a11yObserver.disconnect();
+  }
+  if (_a11yVisibilityObserver) {
+    _a11yVisibilityObserver.disconnect();
+    _a11yVisibilityObserver = null;
+  }
+
+  if (typeof MutationObserver === "function") {
+    const deferredRoots = getDeferredA11yRoots();
+    if (deferredRoots.length > 0) {
+      _a11yVisibilityObserver = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          const target = mutation.target;
+          if (!target || target.nodeType !== 1 || _a11yEnhancedContainers.has(target)) continue;
+          const isTabView = target.classList && target.classList.contains("tab-view");
+          const isRevealed = isTabView
+            ? target.classList.contains("active")
+            : !(target.classList && target.classList.contains("hidden")) &&
+              !(target.style && target.style.display === "none");
+          if (isRevealed) {
+            ensureContainerAccessibilityEnhanced(target);
+          }
+        }
+      });
+      deferredRoots.forEach((el) => {
+        _a11yVisibilityObserver.observe(el, { attributes: true, attributeFilter: ["class", "style"] });
+      });
+    }
   }
 
   const excludedContainers = ["messages-list", "chat-messages"]
@@ -1217,15 +1379,29 @@ export function initAccessibilityEnhancer() {
 }
 
 window.enhanceControlAccessibility = enhanceControlAccessibility;
+window.ensureContainerAccessibilityEnhanced = ensureContainerAccessibilityEnhanced;
 
 // Initial Setup: Reveal main window immediately after bridge readiness & minimal model checks
 onDomReady( async () => {
+  _markStartupPerf("hugur:startup:a11y-visible-start");
   initAccessibilityEnhancer();
+  _markStartupPerf("hugur:startup:a11y-visible-end");
+
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
   const browserOverlay = document.getElementById("startup-resource-overlay");
   if (!isTauri && browserOverlay) {
     browserOverlay.style.display = "flex";
   }
+
+  // Start local IndexedDB chat history hydration immediately so it overlaps with bridge startup
+  _markStartupPerf("hugur:startup:chat-history-start");
+  const chatHistoryPromise = (
+    typeof ensureChatHistoryReady === "function"
+      ? Promise.resolve(ensureChatHistoryReady({ deferBackendReconcile: true }))
+      : Promise.resolve()
+  ).finally(() => {
+    _markStartupPerf("hugur:startup:chat-history-end");
+  });
 
   await reportStartupProgress("Connecting local HUGUR bridge server...", 24);
   await initBridgeConfig();
@@ -1238,7 +1414,10 @@ onDomReady( async () => {
     });
   }
 
-  const bridgeReady = await waitForBridgeReady(12, 220);
+  _markStartupPerf("hugur:startup:bridge-ready-start");
+  const bridgeStatus = await waitForBridgeReady(12, 220);
+  _markStartupPerf("hugur:startup:bridge-ready-end");
+  const bridgeReady = Boolean(bridgeStatus);
   if (!bridgeReady) {
     BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
   }
@@ -1261,7 +1440,7 @@ onDomReady( async () => {
   setupFineTuneLab();
   setupCloudKeys();
   setupHumanizerTool();
-  setupUpdateSystem();
+  setupUpdateSystem({ initialStatus: bridgeStatus, skipStatusFetch: true });
   setupMemoryOptimizer();
   setupModalAccessibilityController();
   setupDeveloperLocalServer();
@@ -1269,7 +1448,11 @@ onDomReady( async () => {
   setupMessageSelectionPopover();
   setupCommandPaletteAndShortcuts();
 
-  await checkServerHealth();
+  if (bridgeReady) {
+    await checkServerHealth({ initialStatus: bridgeStatus });
+  } else {
+    BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
+  }
 
   await reportStartupProgress(
     bridgeReady ? "Checking AI engine & cloud readiness..." : "Bridge offline — rendering recovery actions...",
@@ -1277,7 +1460,7 @@ onDomReady( async () => {
   );
   let startupPreflight = null;
   const minimalModelTasks = Promise.allSettled([
-    ensureChatHistoryReady(),
+    chatHistoryPromise,
     checkStartupPreflight(true).then((pf) => {
       startupPreflight = pf;
     }),
@@ -1286,6 +1469,14 @@ onDomReady( async () => {
     await ensureZeroKeyFallbackOnStartup(startupPreflight);
     updateZeroKeySetupBanner();
   });
+
+  if (bridgeReady) {
+    chatHistoryPromise.then(() => {
+      if (typeof reconcileBackendChatJobs === "function") {
+        reconcileBackendChatJobs();
+      }
+    });
+  }
 
   // Never block window reveal beyond 3000ms after bridge readiness (non-blocking preflight finishes in <200ms)
   await Promise.race([minimalModelTasks, new Promise((r) => setTimeout(r, 3000))]);
@@ -1299,6 +1490,10 @@ onDomReady( async () => {
     browserOverlay.style.display = "none";
   }
   await invokeTauri("app_window_ready");
+  _markStartupPerf("hugur:startup:window-ready");
+
+  // Enhance hidden tab views and closed modals during idle time after window reveal
+  scheduleDeferredAccessibilityEnhancement();
 
   // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state & prompt sync) until after reveal
   setTimeout(() => {
@@ -1320,7 +1515,7 @@ export function hydrateDeferredStartupCatalogs() {
 }
 
 
-registerCompatGlobals({ fetchBridgeJson, runBridgeAction, formatPerformativeLabel, formatPanelErrorMessage, renderPanelErrorState, createBoundedPoller, _scrollMessagesListToBottom, reportStartupProgress, waitForBridgeReady, _escapeCssIdent, _hasProgrammaticLabel, _isLabelableFormControl, _collectMatchingElements, enhanceControlAccessibility, initAccessibilityEnhancer, hydrateDeferredStartupCatalogs, BridgeConnectionStore, FIPA_PERFORMATIVE_LABELS, COMPARE_MIN_MODELS, COMPARE_MAX_MODELS, projectEditorState, SVG_ICONS, navItems, tabViews, serverStatusDot, serverStatusText, headerModelSelect, headerProjectSelect, btnHeaderBrowseFolder, toggleInternet, toggleFactcheck, messagesList, chatForm, chatInput, btnSend, chatProjectBanner, chatProjectName, chatProjectPath, btnClearChatProj, btnAttachFile, chatFileInput, chatAttachmentsTray, chatDropOverlay, chatHistorySidebar, btnNewChat, chatHistorySearchInput, btnClearChatSearch, chatTagFilterBar, chatHistoryList, btnExportAllHistory, btnClearAllHistory, btnToggleChatHistory, chatSessionIndicator, currentChatTitle, btnChatHeaderTags, chatHeaderTagsLabel, btnExportCurrentChat, chatHeaderExportMenu, CHAT_TAG_MAX_LEN, CHAT_TAGS_MAX_PER_SESSION, CHAT_TAG_UNTAGGED_FILTER, activeChatTagFilters, createProjectForm, projNameInput, projPathInput, btnBrowseProjFolder, btnEmptyBrowseFolder, projectsListContainer, savedProjectsCount, currentOpenFilename, editorDirtyBadge, editorStatusLive, btnRefreshFiles, btnNewFile, btnSaveFile, btnSaveFileLabel, fileTreeContainer, editorLoadErrorBanner, editorLoadErrorText, btnRetryOpenFile, codeEditorTextarea, teamRosterCards, teamSprintForm, teamTaskInput, btnRunTeam, teamTargetProjNote, teamActivityFeed, teamDeliverableView, delivTabBtns, btnCopyDeliverable, AriaTabController, skillsCatalogGrid, installedModelsList, recommendedModelsGrid, btnRefreshModels, pullModelNameInput, btnPullModel, pullProgressContainer, pullProgressBar, pullStatusText, pullPercentText, cloudForm, cfgModelName, cfgProviderUrl, cfgApiKey, btnToggleKeyVis, antigravityLog, toggleAgTeamMode, toastContainer, btnResetSettings, settingFontFamily, settingFontSize, slashCommandsPopup, slashCommandsList, mentionAgentsPopup, mentionAgentsList, mentionDivisionPills, mentionPopupTitle, contextMentionsPopup, contextMentionsList, contextPopupTitle, chatAutocompleteStatus, mcpStudioSplit, mcpJsonEditor, mcpJsonStatusBadge, mcpJsonErrorBar, mcpSecretWarningBanner, mcpSecretWarningText, btnMcpMoveToVault, btnMcpImportFile, mcpJsonFileInput, btnMcpFormatJson, btnMcpVaultSecret, btnMcpProbeChanges, btnMcpValidateApply, mcpInspectorSummary, mcpInspectorServerStrip, mcpInspectorServerBar, mcpInspectorServerBadges, btnMcpInspectorConnect, mcpProbeStatusBanner, mcpProbeStatusContent, btnMcpDismissProbe, mcpToolFilterInput, mcpInspectorToolsList, mcpServersCount, formAddPlugin, pluginNameInput, pluginCatInput, pluginDescInput, preflightModal, btnClosePreflight, btnDismissPreflight, preflightStatusItems, preflightActionBox, preflightActionText, preflightActionButtons, CONTROL_ACCESSIBLE_LABELS, projectsWorkspacesDrawer, projectsWorkspacesDrawerBackdrop, btnToggleProjectsWorkspacesDrawer, btnToggleProjectsWorkspacesLabel, btnCloseProjectsWorkspacesDrawer, btnToggleFileTree, editorSplitBody }, "api/bridge.js");
+registerCompatGlobals({ fetchBridgeJson, runBridgeAction, formatPerformativeLabel, formatPanelErrorMessage, renderPanelErrorState, createBoundedPoller, _scrollMessagesListToBottom, reportStartupProgress, waitForBridgeReady, _escapeCssIdent, _hasProgrammaticLabel, _isLabelableFormControl, _collectMatchingElements, enhanceControlAccessibility, getStartupVisibleA11yRoots, getDeferredA11yRoots, ensureContainerAccessibilityEnhanced, scheduleDeferredAccessibilityEnhancement, initAccessibilityEnhancer, hydrateDeferredStartupCatalogs, BridgeConnectionStore, FIPA_PERFORMATIVE_LABELS, COMPARE_MIN_MODELS, COMPARE_MAX_MODELS, projectEditorState, SVG_ICONS, navItems, tabViews, serverStatusDot, serverStatusText, headerModelSelect, headerProjectSelect, btnHeaderBrowseFolder, toggleInternet, toggleFactcheck, messagesList, chatForm, chatInput, btnSend, chatProjectBanner, chatProjectName, chatProjectPath, btnClearChatProj, btnAttachFile, chatFileInput, chatAttachmentsTray, chatDropOverlay, chatHistorySidebar, btnNewChat, chatHistorySearchInput, btnClearChatSearch, chatTagFilterBar, chatHistoryList, btnExportAllHistory, btnClearAllHistory, btnToggleChatHistory, chatSessionIndicator, currentChatTitle, btnChatHeaderTags, chatHeaderTagsLabel, btnExportCurrentChat, chatHeaderExportMenu, CHAT_TAG_MAX_LEN, CHAT_TAGS_MAX_PER_SESSION, CHAT_TAG_UNTAGGED_FILTER, activeChatTagFilters, createProjectForm, projNameInput, projPathInput, btnBrowseProjFolder, btnEmptyBrowseFolder, projectsListContainer, savedProjectsCount, currentOpenFilename, editorDirtyBadge, editorStatusLive, btnRefreshFiles, btnNewFile, btnSaveFile, btnSaveFileLabel, fileTreeContainer, editorLoadErrorBanner, editorLoadErrorText, btnRetryOpenFile, codeEditorTextarea, teamRosterCards, teamSprintForm, teamTaskInput, btnRunTeam, teamTargetProjNote, teamActivityFeed, teamDeliverableView, delivTabBtns, btnCopyDeliverable, AriaTabController, skillsCatalogGrid, installedModelsList, recommendedModelsGrid, btnRefreshModels, pullModelNameInput, btnPullModel, pullProgressContainer, pullProgressBar, pullStatusText, pullPercentText, cloudForm, cfgModelName, cfgProviderUrl, cfgApiKey, btnToggleKeyVis, antigravityLog, toggleAgTeamMode, toastContainer, btnResetSettings, settingFontFamily, settingFontSize, slashCommandsPopup, slashCommandsList, mentionAgentsPopup, mentionAgentsList, mentionDivisionPills, mentionPopupTitle, contextMentionsPopup, contextMentionsList, contextPopupTitle, chatAutocompleteStatus, mcpStudioSplit, mcpJsonEditor, mcpJsonStatusBadge, mcpJsonErrorBar, mcpSecretWarningBanner, mcpSecretWarningText, btnMcpMoveToVault, btnMcpImportFile, mcpJsonFileInput, btnMcpFormatJson, btnMcpVaultSecret, btnMcpProbeChanges, btnMcpValidateApply, mcpInspectorSummary, mcpInspectorServerStrip, mcpInspectorServerBar, mcpInspectorServerBadges, btnMcpInspectorConnect, mcpProbeStatusBanner, mcpProbeStatusContent, btnMcpDismissProbe, mcpToolFilterInput, mcpInspectorToolsList, mcpServersCount, formAddPlugin, pluginNameInput, pluginCatInput, pluginDescInput, preflightModal, btnClosePreflight, btnDismissPreflight, preflightStatusItems, preflightActionBox, preflightActionText, preflightActionButtons, CONTROL_ACCESSIBLE_LABELS, projectsWorkspacesDrawer, projectsWorkspacesDrawerBackdrop, btnToggleProjectsWorkspacesDrawer, btnToggleProjectsWorkspacesLabel, btnCloseProjectsWorkspacesDrawer, btnToggleFileTree, editorSplitBody }, "api/bridge.js");
 defineGlobalState("currentTab", () => currentTab, (__v) => { currentTab = __v; });
 defineGlobalState("activeModel", () => activeModel, (__v) => { activeModel = __v; });
 defineGlobalState("compareMode", () => compareMode, (__v) => { compareMode = __v; });

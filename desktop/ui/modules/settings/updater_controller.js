@@ -7,7 +7,7 @@ import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/
 let currentCachedUpdate = null;
 let updatePollingTimer = null;
 
-export function setupUpdateSystem() {
+export function setupUpdateSystem({ initialStatus = null, skipStatusFetch = false } = {}) {
   const btnCheckUpdate = document.getElementById("btn-check-update");
   const btnDownloadUpdate = document.getElementById("btn-download-update");
   const btnOpenUpdateModal = document.getElementById("btn-open-update-modal");
@@ -166,19 +166,25 @@ export function setupUpdateSystem() {
     }, 3500);
   }
 
-  // Immediately query status to synchronize version badge & beta channel default on startup
-  fetch(`${API_BASE}/api/status`)
-    .then(r => r.json())
-    .then(data => {
-      if (data && data.version) {
-        updateActiveVersionDisplay(data.version);
-        if (selectChannel && !localStorage.getItem("pai_update_channel") && /-(?:beta|alpha|rc|dev|preview)\b/i.test(data.version)) {
-          selectChannel.value = "beta";
-          syncTestFlowVisibility();
-        }
+  const applyStartupVersionStatus = (data) => {
+    if (data && data.version) {
+      updateActiveVersionDisplay(data.version);
+      if (selectChannel && !localStorage.getItem("pai_update_channel") && /-(?:beta|alpha|rc|dev|preview)\b/i.test(data.version)) {
+        selectChannel.value = "beta";
+        syncTestFlowVisibility();
       }
-    })
-    .catch(() => {});
+    }
+  };
+
+  // Reuse readiness status payload when available; only fetch /api/status standalone
+  if (initialStatus && typeof initialStatus === "object") {
+    applyStartupVersionStatus(initialStatus);
+  } else if (!skipStatusFetch) {
+    fetch(`${API_BASE}/api/status`)
+      .then(r => r.json())
+      .then(applyStartupVersionStatus)
+      .catch(() => {});
+  }
 }
 
 export async function checkSoftwareUpdates(interactive = false) {

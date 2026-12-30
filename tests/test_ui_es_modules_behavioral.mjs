@@ -245,3 +245,67 @@ describe("11. Inline multi-model compare helpers (modules/chat/compare.js)", () 
     assert.ok(text.length > 0);
   });
 });
+
+describe("12. Startup readiness status reuse & scoped accessibility (modules/client/bridge.js, settings/preflight_runtime.js)", () => {
+  it("waitForBridgeReady parses and returns the /api/status JSON payload on success and null on failure", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      const payload = {
+        bridge_ok: true,
+        ollama_online: true,
+        status: "ready",
+        version: "1.9.0",
+      };
+      let fetchCalls = 0;
+      globalThis.fetch = async (url) => {
+        fetchCalls += 1;
+        assert.match(String(url), /\/api\/status$/);
+        return {
+          ok: true,
+          json: async () => payload,
+        };
+      };
+      const result = await bridgeMod.waitForBridgeReady(3, 5);
+      assert.deepEqual(result, payload);
+      assert.equal(fetchCalls, 1);
+
+      let failCalls = 0;
+      globalThis.fetch = async () => {
+        failCalls += 1;
+        return { ok: false, status: 503 };
+      };
+      const failResult = await bridgeMod.waitForBridgeReady(2, 1);
+      assert.equal(failResult, null);
+      assert.equal(failCalls, 2);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("checkServerHealth reuses initialStatus without fetching /api/status and falls back to fetch when omitted", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      let fetchCount = 0;
+      globalThis.fetch = async () => {
+        fetchCount += 1;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ bridge_ok: true, ollama_online: true, status: "ready" }),
+        };
+      };
+
+      const okReused = await globalThis.checkServerHealth({
+        initialStatus: { bridge_ok: true, ollama_online: true, status: "ready" },
+      });
+      assert.equal(okReused, true);
+      assert.equal(fetchCount, 0, "checkServerHealth must skip fetch when initialStatus is provided");
+
+      const okFetched = await globalThis.checkServerHealth();
+      assert.equal(okFetched, true);
+      assert.equal(fetchCount, 1, "checkServerHealth must still fetch /api/status when initialStatus is omitted");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+});
