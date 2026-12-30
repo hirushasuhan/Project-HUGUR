@@ -104,7 +104,7 @@ jobs:
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
-          python desktop/scripts/validate_bridge_routes.py
+          python -m desktop.scripts.validate_bridge_routes
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
       - name: Verify Unsafe Isolation (win32.rs only per ADR-009)

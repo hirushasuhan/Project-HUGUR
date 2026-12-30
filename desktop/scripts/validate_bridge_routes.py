@@ -20,12 +20,10 @@ import re
 import sys
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
+from desktop.bridge.router import RouteRegistry
+from desktop.bridge.routes import BRIDGE_ROUTER
 
-from desktop.bridge.router import RouteRegistry  # noqa: E402
-from desktop.bridge.routes import BRIDGE_ROUTER  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 DEFAULT_UI_DIR = REPO_ROOT / "desktop" / "ui"
 HTTP_METHODS: tuple[str, ...] = ("GET", "POST", "PUT", "PATCH", "DELETE")

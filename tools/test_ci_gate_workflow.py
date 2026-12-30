@@ -1471,11 +1471,11 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             self.workflow_text, "desktop-frontend-and-config"
         )
         self.assertIn(
-            "python desktop/scripts/validate_bridge_routes.py", frontend_block
+            "python -m desktop.scripts.validate_bridge_routes", frontend_block
         )
         release_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
         verify_block = extract_job_block(release_text, "verify")
-        self.assertIn("python desktop/scripts/validate_bridge_routes.py", verify_block)
+        self.assertIn("python -m desktop.scripts.validate_bridge_routes", verify_block)
 
     def test_desktop_ci_concurrency_cancels_prs_and_preserves_protected_branches(
         self,

@@ -72,7 +72,7 @@ repos:
 
       - id: validate-bridge-routes
         name: Desktop bridge HTTP route parity validation (desktop/scripts/validate_bridge_routes.py)
-        entry: python desktop/scripts/validate_bridge_routes.py
+        entry: python -m desktop.scripts.validate_bridge_routes
         language: system
         files: ^desktop/(bridge/.*\.py|ui/.*\.js|scripts/validate_bridge_routes\.py)$
         pass_filenames: false

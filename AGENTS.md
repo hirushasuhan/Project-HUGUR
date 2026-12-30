@@ -122,7 +122,7 @@ git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui resear
 # then verify with `python tools/check_pins.py --ref HEAD`.
 python desktop/scripts/validate_tauri_config.py
 python desktop/scripts/validate_tauri_ipc.py
-python desktop/scripts/validate_bridge_routes.py
+python -m desktop.scripts.validate_bridge_routes
 python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
 # UI Stylelint Design-Token Governance (locked toolchain, run from repo root)
