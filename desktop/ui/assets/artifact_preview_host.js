@@ -1095,7 +1095,13 @@ html, body {
         '.modal-backdrop:not(.hidden), [role="dialog"][aria-modal="true"]:not(.hidden)'
       );
       for (const el of candidates) {
-        if (el !== drawer && (!el.style || el.style.display !== "none")) {
+        if (
+          el !== drawer &&
+          !el.classList.contains("collapsed") &&
+          !el.hasAttribute("hidden") &&
+          el.getAttribute("aria-hidden") !== "true" &&
+          (!el.style || el.style.display !== "none")
+        ) {
           return true;
         }
       }
