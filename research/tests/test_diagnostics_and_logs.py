@@ -221,25 +221,30 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         status, all_data = self._get_json("/api/logs?limit=10")
         self.assertEqual(status, 200)
         self.assertTrue(all_data["success"])
-        self.assertEqual(len(all_data["logs"]), 4)
-        first_seq = all_data["logs"][0]["seq"]
+        self.assertNotIn("logs", all_data)
+        self.assertEqual(len(all_data["entries"]), 4)
+        first_seq = all_data["entries"][0]["seq"]
 
         _, err_data = self._get_json("/api/logs?level=ERROR")
-        self.assertEqual(len(err_data["logs"]), 1)
-        self.assertEqual(err_data["logs"][0]["level"], "ERROR")
-        self.assertEqual(err_data["logs"][0]["source"], "mcp")
+        self.assertNotIn("logs", err_data)
+        self.assertEqual(len(err_data["entries"]), 1)
+        self.assertEqual(err_data["entries"][0]["level"], "ERROR")
+        self.assertEqual(err_data["entries"][0]["source"], "mcp")
 
         _, src_data = self._get_json("/api/logs?source=sidecar")
-        self.assertEqual(len(src_data["logs"]), 1)
-        self.assertIn("Heartbeat nominal", src_data["logs"][0]["message"])
+        self.assertNotIn("logs", src_data)
+        self.assertEqual(len(src_data["entries"]), 1)
+        self.assertIn("Heartbeat nominal", src_data["entries"][0]["message"])
 
         _, q_data = self._get_json("/api/logs?q=schema")
-        self.assertEqual(len(q_data["logs"]), 1)
-        self.assertEqual(q_data["logs"][0]["level"], "WARN")
+        self.assertNotIn("logs", q_data)
+        self.assertEqual(len(q_data["entries"]), 1)
+        self.assertEqual(q_data["entries"][0]["level"], "WARN")
 
         _, seq_data = self._get_json(f"/api/logs?since_seq={first_seq}&limit=2")
-        self.assertEqual(len(seq_data["logs"]), 2)
-        self.assertTrue(all(item["seq"] > first_seq for item in seq_data["logs"]))
+        self.assertNotIn("logs", seq_data)
+        self.assertEqual(len(seq_data["entries"]), 2)
+        self.assertTrue(all(item["seq"] > first_seq for item in seq_data["entries"]))
 
     def test_diagnostics_export_combines_sections_and_redacts_secrets_and_home_paths(
         self,
@@ -428,9 +433,10 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         _, control_data = self._get_json(
             f"/api/logs?q={urllib.parse.quote(non_secret_tag)}"
         )
-        self.assertEqual(len(control_data["logs"]), 1)
-        self.assertNotIn(canary_secret, control_data["logs"][0]["message"])
-        self.assertNotIn(match_prefix, control_data["logs"][0]["message"])
+        self.assertNotIn("logs", control_data)
+        self.assertEqual(len(control_data["entries"]), 1)
+        self.assertNotIn(canary_secret, control_data["entries"][0]["message"])
+        self.assertNotIn(match_prefix, control_data["entries"][0]["message"])
 
         control_sse = self._read_sse_tail(
             f"q={urllib.parse.quote(non_secret_tag)}&tail=20"
@@ -442,7 +448,8 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
         _, probe_data = self._get_json(
             f"/api/logs?q={urllib.parse.quote(match_prefix)}"
         )
-        self.assertEqual(len(probe_data["logs"]), 0)
+        self.assertNotIn("logs", probe_data)
+        self.assertEqual(len(probe_data["entries"]), 0)
 
         probe_sse = self._read_sse_tail(f"q={urllib.parse.quote(match_prefix)}&tail=20")
         self.assertEqual(len(probe_sse), 0)
@@ -474,17 +481,115 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
             return_value=[late_secret],
         ):
             _, late_q = self._get_json(f"/api/logs?q={urllib.parse.quote(late_prefix)}")
-            self.assertEqual(len(late_q["logs"]), 0)
+            self.assertNotIn("logs", late_q)
+            self.assertEqual(len(late_q["entries"]), 0)
 
             _, late_src = self._get_json(
                 f"/api/logs?source={urllib.parse.quote(late_prefix)}"
             )
-            self.assertEqual(len(late_src["logs"]), 0)
+            self.assertNotIn("logs", late_src)
+            self.assertEqual(len(late_src["entries"]), 0)
 
             late_sse = self._read_sse_tail(
                 f"q={urllib.parse.quote(late_prefix)}&tail=20"
             )
             self.assertEqual(len(late_sse), 0)
+
+    def test_logs_query_slices_before_redaction_and_skips_redundant_passes(self):
+        # Populate the full 2,000-entry ring buffer via record() so write-time
+        # redaction signatures are recorded for every entry.
+        for idx in range(2000):
+            _BRIDGE_LOG_STORE.record(
+                f"buffered-entry-{idx:04d} status=ok",
+                level="INFO" if idx % 2 == 0 else "WARN",
+                source="worker-a" if idx % 3 == 0 else "worker-b",
+            )
+
+        with patch.object(
+            bridge_server,
+            "redact_diagnostics_text",
+            wraps=bridge_server.redact_diagnostics_text,
+        ) as redact_spy:
+            status, data = self._get_json("/api/logs?limit=300")
+            self.assertEqual(status, 200)
+            self.assertTrue(data["success"])
+            self.assertNotIn("logs", data)
+            self.assertEqual(data["total_buffered"], 2000)
+            self.assertEqual(len(data["entries"]), 300)
+            self.assertEqual(
+                data["entries"][0]["message"], "buffered-entry-1700 status=ok"
+            )
+            self.assertEqual(
+                data["entries"][-1]["message"], "buffered-entry-1999 status=ok"
+            )
+            self.assertEqual(redact_spy.call_count, 0)
+
+            # Filtered queries slice newest-first, restore chronological order,
+            # and also skip redundant redaction when secrets are unchanged.
+            _, filtered = self._get_json(
+                "/api/logs?source=worker-a&q=buffered-entry-19&limit=5"
+            )
+            self.assertNotIn("logs", filtered)
+            self.assertEqual(len(filtered["entries"]), 5)
+            ids = [item["id"] for item in filtered["entries"]]
+            self.assertEqual(ids, sorted(ids))
+            self.assertTrue(
+                all(item["source"] == "worker-a" for item in filtered["entries"])
+            )
+            self.assertEqual(redact_spy.call_count, 0)
+
+        # Late-added runtime secret recorded via record() before the secret was
+        # registered must still be redacted before source/q filtering.
+        late_secret = "".join(["late-", "recorded-", "RuntimeSecret123456"])
+        late_prefix = late_secret[:18]
+        late_tag = f"late-sig-mismatch-{time.time_ns()}"
+        _BRIDGE_LOG_STORE.record(
+            f"{late_tag} leaked={late_secret}",
+            level="ERROR",
+            source=f"svc-{late_secret}",
+        )
+
+        # Also verify re-entrant in_redact=True omits the signature so reads
+        # always re-apply extra_secrets.
+        reentrant_secret = "".join(["reentrant-", "runtime-", "Secret987654321"])
+        reentrant_tag = f"reentrant-tag-{time.time_ns()}"
+        _BRIDGE_LOG_STORE._tls.in_redact = True
+        try:
+            _BRIDGE_LOG_STORE.record(
+                f"{reentrant_tag} tok={reentrant_secret}",
+                level="ERROR",
+                source="reentrant-src",
+            )
+        finally:
+            _BRIDGE_LOG_STORE._tls.in_redact = False
+
+        with patch.object(
+            bridge_server,
+            "_collect_known_runtime_secrets",
+            return_value=[late_secret, reentrant_secret],
+        ):
+            _, late_q = self._get_json(f"/api/logs?q={urllib.parse.quote(late_prefix)}")
+            self.assertNotIn("logs", late_q)
+            self.assertEqual(len(late_q["entries"]), 0)
+
+            _, late_src = self._get_json(
+                f"/api/logs?source={urllib.parse.quote(late_prefix)}"
+            )
+            self.assertNotIn("logs", late_src)
+            self.assertEqual(len(late_src["entries"]), 0)
+
+            _, late_pos = self._get_json(f"/api/logs?q={urllib.parse.quote(late_tag)}")
+            self.assertEqual(len(late_pos["entries"]), 1)
+            self.assertNotIn(late_secret, late_pos["entries"][0]["message"])
+            self.assertNotIn(late_secret, late_pos["entries"][0]["source"])
+            self.assertIn("[REDACTED_TOKEN]", late_pos["entries"][0]["message"])
+
+            _, reentrant_pos = self._get_json(
+                f"/api/logs?q={urllib.parse.quote(reentrant_tag)}"
+            )
+            self.assertEqual(len(reentrant_pos["entries"]), 1)
+            self.assertNotIn(reentrant_secret, reentrant_pos["entries"][0]["message"])
+            self.assertIn("[REDACTED_TOKEN]", reentrant_pos["entries"][0]["message"])
 
 
 if __name__ == "__main__":
