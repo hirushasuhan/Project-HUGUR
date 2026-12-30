@@ -151,8 +151,8 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 390,
     },
     "root-unit-suite": {
-        "win32": 200,
-        "linux": 200,
+        "win32": 230,
+        "linux": 230,
     },
     "tools-unit-suite": {
         "win32": 200,
