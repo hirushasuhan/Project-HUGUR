@@ -408,6 +408,20 @@ export const chatHistoryStore = (() => {
     } else {
       meta.presetId = "";
     }
+    if (session && session.splitOrigin && typeof session.splitOrigin === "object") {
+      meta.splitOrigin = {
+        sourceSessionId: String(session.splitOrigin.sourceSessionId || ""),
+        sourceTitle: String(session.splitOrigin.sourceTitle || "Conversation"),
+        messageCount: Number.isFinite(Number(session.splitOrigin.messageCount))
+          ? Math.max(0, Math.floor(Number(session.splitOrigin.messageCount)))
+          : 0,
+        attachmentCount: Number.isFinite(Number(session.splitOrigin.attachmentCount))
+          ? Math.max(0, Math.floor(Number(session.splitOrigin.attachmentCount)))
+          : 0,
+        historySource: session.splitOrigin.historySource === "synced" ? "synced" : "local",
+        dismissed: Boolean(session.splitOrigin.dismissed),
+      };
+    }
     return meta;
   }
 
@@ -1828,6 +1842,31 @@ export function initChatHistory() {
     await ensureChatHistoryReady();
     if (activeSessionId) {
       await unarchiveChatSession(activeSessionId);
+    }
+  });
+
+  document.getElementById("btn-split-origin-view-source")?.addEventListener("click", async (e) => {
+    await ensureChatHistoryReady();
+    const btn = e.currentTarget;
+    const sourceId = btn && btn.dataset ? String(btn.dataset.sourceSessionId || "").trim() : "";
+    if (sourceId && typeof switchChatSession === "function") {
+      await switchChatSession(sourceId);
+    }
+  });
+
+  document.getElementById("btn-split-origin-dismiss")?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    const activeSes = Array.isArray(chatSessions)
+      ? chatSessions.find((s) => s && s.id === activeSessionId)
+      : null;
+    if (activeSes && activeSes.splitOrigin && typeof activeSes.splitOrigin === "object") {
+      activeSes.splitOrigin.dismissed = true;
+      if (typeof syncSplitOriginUi === "function") {
+        syncSplitOriginUi(activeSes);
+      }
+      await saveChatSessions(activeSes.id);
+    } else {
+      document.getElementById("split-origin-banner")?.classList.add("hidden");
     }
   });
   const btnNewFolder = document.getElementById("btn-new-folder");

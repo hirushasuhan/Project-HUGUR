@@ -1261,6 +1261,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can still select `tr
 - **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
 Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
 
+### T217 — Strict Split-Mode Validation, Deterministic Turn/Message ID Routing & Split-Origin Banner (`B1`)
+
+- **Spoofing:** Rendering untrusted source session titles into `#split-origin-banner-text` uses `document.createTextNode` and `element.textContent` rather than `innerHTML`, preventing HTML/script injection from spoofing UI controls or executing scripts in the desktop webview.
+- **Tampering:** `_handle_session_clone` (`desktop/bridge/handler.py`) validates the optional `mode` field against `{"split", "clone"}` and fails closed with HTTP 400 if `mode == "split"` omits or blanks `up_to_turn_id`. On the client (`desktop/ui/modules/chat/dag_branches.js`), removing `messagesList.querySelectorAll(".message")` DOM tail indexing prevents chunked histories from slicing at an unrelated message index, and matching attachments by `source_turn_id`/`turn_id`/`id` prevents positional attachment drift across client-only error records.
+- **Repudiation:** Split chats persist structured `splitOrigin` metadata (`sourceSessionId`, `sourceTitle`, `messageCount`, `attachmentCount`, `historySource`) and display a verifiable inline confirmation banner with a `View source` navigation action so users can audit exact split provenance.
+- **Information disclosure:** Preventing silent full-session clone fallbacks when a split target lacks a backend `turn_id` ensures later turns beyond the chosen split point are not inadvertently copied into a new session.
+- **Denial of service:** Unresolvable split targets (missing both `turn_id` and local message record match) fail fast with an actionable error toast without issuing redundant bridge requests or mutating `chatSessions`.
+- **Elevation of privilege:** No new HTTP routes, Tauri commands, or CSP relaxations are introduced; existing `X-PAI-Token` authentication, session-ID validation, and turn-ID traversal checks on `/api/sessions/{id}/clone` remain enforced.
+Residual: authenticated local callers holding `X-PAI-Token` may still invoke `POST /api/sessions/{id}/clone` with `mode: "clone"` (or omitted `mode`) for full-session cloning within existing `B1` authorization. Verified by `desktop/tests/browser/test_chat_clone_and_split.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

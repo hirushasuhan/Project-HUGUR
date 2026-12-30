@@ -833,10 +833,36 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             return
         payload = body if isinstance(body, dict) else {}
+        raw_mode = payload.get("mode")
+        mode = "clone"
+        if raw_mode is not None:
+            if not isinstance(raw_mode, str) or raw_mode.strip().lower() not in {
+                "split",
+                "clone",
+            }:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Field 'mode' must be 'split' or 'clone'.",
+                    },
+                    status=400,
+                )
+                return
+            mode = raw_mode.strip().lower()
         raw_turn_id = payload.get("up_to_turn_id")
         if raw_turn_id is not None and not isinstance(raw_turn_id, str):
             self._send_json(
                 {"success": False, "error": "Field 'up_to_turn_id' must be a string."},
+                status=400,
+            )
+            return
+        clean_turn_id = raw_turn_id.strip() if isinstance(raw_turn_id, str) else ""
+        if mode == "split" and not clean_turn_id:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Field 'up_to_turn_id' is required when mode is 'split'.",
+                },
                 status=400,
             )
             return
@@ -850,7 +876,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         try:
             res = _chat_job_manager.clone_session(
                 session_id,
-                up_to_turn_id=raw_turn_id,
+                up_to_turn_id=clean_turn_id or None,
                 title=raw_title,
             )
         except KeyError as exc:

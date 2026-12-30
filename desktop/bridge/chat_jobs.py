@@ -1715,7 +1715,7 @@ class ChatJobManager:
             copied_nodes: list[tuple[str, str, dict[str, Any]]] = []
             for node in source_turns:
                 src_meta = flat_by_turn.get(node.turn_id, {})
-                extra_rec: dict[str, Any] = {}
+                extra_rec: dict[str, Any] = {"source_turn_id": node.turn_id}
                 for keep_key in ("thinking", "model", "sources", "timestamp"):
                     if src_meta.get(keep_key) is not None:
                         extra_rec[keep_key] = src_meta[keep_key]

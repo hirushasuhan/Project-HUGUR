@@ -4035,7 +4035,7 @@ export function setupChat() {
       }
     }
 
-    appendUserMessage(promptToSend, sentAttachments);
+    const userMsgEl = appendUserMessage(promptToSend, sentAttachments);
 
     const userMsgRecord = {
       role: "user",
@@ -4043,6 +4043,12 @@ export function setupChat() {
       attachments: sentAttachments,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     };
+    if (typeof ensureMessageId === "function") {
+      ensureMessageId(userMsgRecord);
+    }
+    if (userMsgEl && userMsgRecord.id) {
+      userMsgEl.dataset.sessionMsgId = userMsgRecord.id;
+    }
 
     // Save user message immediately to session so switching chats retains it
     let currentSession = chatSessions.find(s => s.id === activeSessionId);
