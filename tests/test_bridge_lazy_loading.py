@@ -245,6 +245,49 @@ print(json.dumps({
         self.assertTrue(data["presets_route_loaded"])
         self.assertEqual(data["unrelated_routes"], [])
 
+    def test_lazy_webbrowser_export_remains_unloaded_at_boot_and_patchable(
+        self,
+    ) -> None:
+        script = """
+import json, sys
+from unittest.mock import patch
+import desktop.bridge_server as bs
+
+loaded_at_boot = "webbrowser" in sys.modules
+in_dir = "webbrowser" in dir(bs)
+wb = bs.webbrowser
+import webbrowser as real_wb
+same_module = wb is real_wb
+with patch.object(bs.webbrowser, "open", return_value="patched") as mock_open:
+    patched_ret = real_wb.open("https://example.com")
+    called = mock_open.called
+
+print(json.dumps({
+    "loaded_at_boot": loaded_at_boot,
+    "in_dir": in_dir,
+    "same_module": same_module,
+    "patched_ret": patched_ret,
+    "called": called,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertFalse(data["loaded_at_boot"])
+        self.assertTrue(data["in_dir"])
+        self.assertTrue(data["same_module"])
+        self.assertEqual(data["patched_ret"], "patched")
+        self.assertTrue(data["called"])
+
 
 if __name__ == "__main__":
     unittest.main()

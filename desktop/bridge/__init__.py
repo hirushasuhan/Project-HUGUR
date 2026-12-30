@@ -966,6 +966,10 @@ def __getattr__(name: str) -> Any:
         return _PATCHED_ATTRS[name]
     if name == "VaultSecurityError":
         return lazy._attachment_vault_mod.VaultSecurityError
+    if name == "webbrowser":
+        import webbrowser as _webbrowser
+
+        return _webbrowser
     if name in _LAZY_MODULE_NAMES:
         return load_domain_module(name)
     owner = _SYMBOL_TO_MODULE.get(name)
@@ -993,7 +997,7 @@ def __dir__() -> list[str]:
         set(globals().keys())
         | set(_LAZY_MODULE_NAMES)
         | set(_SYMBOL_TO_MODULE.keys())
-        | {"VaultSecurityError", "DOMAIN_MODULES", "ALL_BRIDGE_MODULES"}
+        | {"VaultSecurityError", "webbrowser", "DOMAIN_MODULES", "ALL_BRIDGE_MODULES"}
     )
 
 
