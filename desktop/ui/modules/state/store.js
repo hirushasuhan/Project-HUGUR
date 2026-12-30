@@ -16,7 +16,7 @@ export function resolveLoopbackApiBase(port = 8765) {
     if (locHost === "localhost") {
       host = "localhost";
     }
-  } catch (_) {}
+  } catch {}
   return `http://${host}:${parsedPort}`;
 }
 
@@ -27,7 +27,7 @@ try {
   } else {
     API_BASE = resolveLoopbackApiBase(8765);
   }
-} catch (_) {}
+} catch {}
 
 // Keep loopback bridge token in private IIFE closure scope (never exposed on window)
 // and wrap window.fetch to inject X-PAI-Token only for API_BASE origin and rewrite default bridge port if bound port changes.
@@ -43,7 +43,7 @@ export const _bridgeAuth = (() => {
     try {
       const parsed = new URL(API_BASE);
       return parsed.origin && parsed.origin !== "null" ? parsed.origin : null;
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -68,7 +68,7 @@ export const _bridgeAuth = (() => {
           ? window.location.href
           : undefined;
       return base ? new URL(raw, base) : new URL(raw);
-    } catch (_) {
+    } catch {
       return null;
     }
   }
@@ -83,7 +83,7 @@ export const _bridgeAuth = (() => {
       if (DEFAULT_BRIDGE_ORIGINS.has(parsed.origin) && parsed.origin !== bridgeOrigin) {
         return `${bridgeOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`;
       }
-    } catch (_) {
+    } catch {
       return rawUrl;
     }
     return rawUrl;
@@ -211,13 +211,13 @@ export async function hugurOpenExternalUrl(rawUrl) {
         showToast(data.error, "warning");
         return false;
       }
-    } catch (_) {}
+    } catch {}
   }
   if (_originalWindowOpen) {
     try {
       _originalWindowOpen(safe, "_blank", "noopener,noreferrer");
       return true;
-    } catch (_) {}
+    } catch {}
   }
   return false;
 }
@@ -255,7 +255,7 @@ export async function initBridgeConfig() {
       if (hashToken) _bridgeAuth.setToken(hashToken);
       if (hashPort) API_BASE = resolveLoopbackApiBase(hashPort);
     }
-  } catch (_) {}
+  } catch {}
 
   // 2. Try Tauri IPC command get_bridge_config
   try {
@@ -264,7 +264,7 @@ export async function initBridgeConfig() {
       if (cfg.port) API_BASE = resolveLoopbackApiBase(cfg.port);
       if (cfg.token) _bridgeAuth.setToken(cfg.token);
     }
-  } catch (_) {}
+  } catch {}
 
   window.__HUGUR_API_BASE__ = API_BASE;
 }

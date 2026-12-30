@@ -37,3 +37,20 @@ Call the Python reader through IPC and keep the Rust crate free of `unsafe` code
 4. **FFI safety rules:** Every `unsafe` block in `core/pai_core_ext/src/lib.rs` carries a `// SAFETY:` comment stating pointer/slice/lifetime invariants; every `extern "C"` entrypoint wraps execution in `std::panic::catch_unwind` so Rust panics never unwind across FFI; heap buffers transfer ownership via `Box<[u8]>` and are released via `pai_ext_free_buffer`.
 5. **Kill-switch & fallback:** Setting `HUGUR_DISABLE_NATIVE_EXT=1` (or `PAI_DISABLE_NATIVE_EXT=1`) disables in-process loading and restores `--bridge` subprocess process isolation.
 
+---
+
+## Amendment (2026-12-29) — Desktop Win32/WebView2 Boundary (`desktop/src-tauri/src/platform_win32.rs`) and Repo-Wide CI Enforcement
+
+### Context
+* `desktop/src-tauri/src/main.rs` previously held five Windows `unsafe` constructs (`BridgeJobObject` `Send` impl, `CloseHandle` drop, Win32 Job Object attachment, WebView2 COM microphone permission callback, and `DwmSetWindowAttribute` titlebar theming) alongside three `extern "system"` blocks without `#![deny(unsafe_code)]` or `// SAFETY:` comments.
+* `tools/check_unsafe_isolation.py` previously scanned only `core/build.rs` and `core/src/**/*.rs`, leaving `core/pai_core_ext/` and `desktop/src-tauri/` outside automated isolation enforcement, and Clippy CI jobs did not enable `-D clippy::undocumented_unsafe_blocks`.
+
+### Decision
+1. **Authorized desktop Win32 and WebView2 boundary (`desktop/src-tauri/src/platform_win32.rs`):** All Windows `unsafe` constructs and `extern "system"` declarations in the Tauri desktop shell are isolated into `desktop/src-tauri/src/platform_win32.rs` with `#![allow(unsafe_code)]`. `desktop/src-tauri/src/main.rs` enforces `#![deny(unsafe_code)]`.
+2. **Exact repository-wide `unsafe` allowlist:** Across the entire repository, `unsafe` code is permitted exclusively in three non-symlink files:
+   * `core/src/win32.rs` (Win32 telemetry and process hardening)
+   * `core/pai_core_ext/src/lib.rs` (in-process C-ABI native extension FFI boundary)
+   * `desktop/src-tauri/src/platform_win32.rs` (desktop Win32 Job Object, WebView2 COM, and DWM titlebar boundary)
+3. **Automated repo-wide CI & Clippy gates:** `tools/check_unsafe_isolation.py` audits `core/build.rs`, `core/src/**/*.rs`, `core/pai_core_ext/**/*.rs`, and `desktop/src-tauri/**/*.rs` (excluding `target/` directories) in `windows-ci.yml`, `desktop-ci.yml`, and `release.yml`. Every `unsafe` block across all crates must carry an explicit `// SAFETY:` comment enforced via `-D clippy::undocumented_unsafe_blocks`.
+
+

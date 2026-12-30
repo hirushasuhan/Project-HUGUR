@@ -11,6 +11,7 @@ Verifies that:
 
 from __future__ import annotations
 
+import ast
 import os
 import sys
 import types
@@ -23,7 +24,7 @@ TOOLS_DIR = REPO_ROOT / "tools"
 
 import _bootstrap  # noqa: E402, F401
 
-from tools import ci_gate_runner  # noqa: E402
+from tools import ci_gate_runner, detect_desktop_ci_changes  # noqa: E402
 
 
 def _make_result(
@@ -552,24 +553,73 @@ class TestCIGateRunnerModes(unittest.TestCase):
 
 
 class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
+    @staticmethod
+    def _scan_playwright_imports(repo_root: Path) -> set[str]:
+        """Independently scan test trees for AST imports of playwright or playwright_test_helper."""
+        found: set[str] = set()
+        for rel_dir in ("research/tests", "tests", "desktop/tests/browser"):
+            base = repo_root / rel_dir
+            if not base.is_dir():
+                continue
+            for candidate in sorted(base.rglob("test_*.py")):
+                if not candidate.is_file() or "__pycache__" in candidate.parts:
+                    continue
+                tree = ast.parse(
+                    candidate.read_text(encoding="utf-8"), filename=str(candidate)
+                )
+                imports_pw = False
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        for alias in node.names:
+                            if (
+                                alias.name == "playwright"
+                                or alias.name.startswith("playwright.")
+                                or alias.name
+                                in (
+                                    "playwright_test_helper",
+                                    "tools.playwright_test_helper",
+                                )
+                            ):
+                                imports_pw = True
+                                break
+                    elif isinstance(node, ast.ImportFrom):
+                        mod = node.module or ""
+                        if (
+                            mod == "playwright"
+                            or mod.startswith("playwright.")
+                            or mod
+                            in (
+                                "playwright_test_helper",
+                                "tools.playwright_test_helper",
+                            )
+                            or (
+                                mod == "tools"
+                                and any(
+                                    alias.name == "playwright_test_helper"
+                                    for alias in node.names
+                                )
+                            )
+                        ):
+                            imports_pw = True
+                    if imports_pw:
+                        found.add(candidate.relative_to(repo_root).as_posix())
+                        break
+        return found
+
     def test_discover_browser_test_files_finds_all_playwright_suites_only(self):
         discovered = ci_gate_runner.discover_browser_test_files()
         rel_paths = {
             p.relative_to(ci_gate_runner.REPO_ROOT).as_posix() for p in discovered
         }
-        expected = {
-            "research/tests/test_desktop_accessibility.py",
-            "research/tests/test_desktop_command_palette.py",
-            "research/tests/test_desktop_dag_reconciliation.py",
-            "research/tests/test_modular_css_browser_regression.py",
-            "desktop/tests/browser/test_desktop_context_menu_a11y.py",
-            "desktop/tests/browser/test_desktop_modal_a11y.py",
-        }
-        self.assertTrue(
-            expected.issubset(rel_paths),
-            f"Missing expected Playwright suites: {expected - rel_paths}",
+        expected_from_ast = self._scan_playwright_imports(ci_gate_runner.REPO_ROOT)
+        self.assertEqual(
+            rel_paths,
+            expected_from_ast,
+            f"Browser discovery drift! Missing: {sorted(expected_from_ast - rel_paths)}, "
+            f"Unexpected: {sorted(rel_paths - expected_from_ast)}",
         )
-        # Non-browser suites that merely mention "playwright" in strings must not be discovered.
+        self.assertIn("research/tests/test_chat_followups.py", rel_paths)
+        # Non-browser suites that merely mention "playwright" in strings/mocks must not be discovered.
         for non_browser in (
             "research/tests/test_autonomy_and_skill_eval.py",
             "research/tests/test_ci_gate_runner.py",
@@ -584,9 +634,21 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             root = Path(tmp)
             (root / "research" / "tests").mkdir(parents=True)
             (root / "desktop" / "tests" / "browser").mkdir(parents=True)
-            pw_file = root / "research" / "tests" / "test_desktop_accessibility.py"
+            pw_file = root / "research" / "tests" / "test_synthetic_pw_browser.py"
             pw_file.write_text(
-                "import unittest\n",
+                "from playwright.sync_api import sync_playwright\n",
+                encoding="utf-8",
+            )
+            helper_file = root / "research" / "tests" / "test_synthetic_helper.py"
+            helper_file.write_text(
+                "from tools.playwright_test_helper import start_playwright_chromium\n",
+                encoding="utf-8",
+            )
+            from_tools_file = (
+                root / "research" / "tests" / "test_synthetic_tools_import.py"
+            )
+            from_tools_file.write_text(
+                "from tools import playwright_test_helper\n",
                 encoding="utf-8",
             )
             desktop_browser_file = (
@@ -598,11 +660,51 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             )
             plain_file = root / "research" / "tests" / "test_plain_unit.py"
             plain_file.write_text(
-                "MSG = 'playwright is not installed'\n",
+                "import sys\n"
+                "from unittest import mock\n"
+                "MSG = 'playwright is not installed'\n"
+                "PATCH = mock.patch.dict(sys.modules, {'playwright': None})\n",
                 encoding="utf-8",
             )
             discovered = ci_gate_runner.discover_browser_test_files(repo_root=root)
-            self.assertEqual(discovered, [pw_file, desktop_browser_file])
+            self.assertEqual(
+                discovered,
+                [
+                    helper_file,
+                    pw_file,
+                    from_tools_file,
+                    desktop_browser_file,
+                ],
+            )
+
+    def test_is_playwright_test_file_fails_closed_on_syntax_error(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "research" / "tests").mkdir(parents=True)
+            broken = root / "research" / "tests" / "test_broken_syntax.py"
+            broken.write_text("def broken(:\n    pass\n", encoding="utf-8")
+            with self.assertRaises(SyntaxError):
+                ci_gate_runner.is_playwright_test_file(broken)
+            with self.assertRaises(SyntaxError):
+                ci_gate_runner.discover_browser_test_files(repo_root=root)
+
+    def test_detect_desktop_ci_changes_marks_chat_followups_desktop_true(self):
+        result = detect_desktop_ci_changes.evaluate_changed_files(
+            ["research/tests/test_chat_followups.py"]
+        )
+        self.assertTrue(result.desktop)
+        self.assertFalse(result.fail_open)
+        self.assertEqual(
+            result.matches,
+            (
+                (
+                    "research/tests/test_chat_followups.py",
+                    "browser_suite:discover_browser_test_files",
+                ),
+            ),
+        )
 
     def test_browser_suite_sets_require_env_and_enforces_zero_skips_and_floor(self):
         browser_floor = ci_gate_runner.DEFAULT_MIN_TESTS["browser-suite"]["linux"]
@@ -1284,9 +1386,9 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
     def test_js_suite_enforces_floor_zero_skips_and_failures(self):
         import subprocess
 
-        fake_mjs = [ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(5)]
+        fake_mjs = [ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(6)]
         fake_tools = [
-            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js" for i in range(12)
+            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js" for i in range(14)
         ]
         ok_tap = (
             "# tests 10\n# pass 10\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n"
@@ -1300,7 +1402,7 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
                 args=["node"], returncode=rc, stdout=stdout, stderr=""
             )
 
-        # Passing run with exact floor (17 suites) succeeds.
+        # Passing run with exact floor (20 suites) succeeds.
         with (
             mock.patch.object(
                 ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs
@@ -1321,7 +1423,7 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
             )
         self.assertEqual(rc_ok, 0)
 
-        # Sub-floor (< 17 suites) fails closed.
+        # Sub-floor (< 20 suites) fails closed.
         with (
             mock.patch.object(
                 ci_gate_runner, "discover_mjs_test_files", return_value=fake_mjs

@@ -315,7 +315,7 @@
             doc.doctype && doc.doctype.name ? "<!DOCTYPE " + doc.doctype.name + ">\n" : "";
           return doctypePrefix + doc.documentElement.outerHTML;
         }
-      } catch (_) {
+      } catch {
         // Fall through to tokenizer
       }
     }
