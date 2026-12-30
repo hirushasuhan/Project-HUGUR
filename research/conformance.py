@@ -23,9 +23,13 @@ import subprocess
 import sys
 from typing import Any
 
-from research import ed25519_ref
-from research.hardware_telemetry import HardwareTelemetry
-from research.ingest import (
+if __name__ == "__main__" and not __package__:
+    _r = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sys.path = [_r, *sys.path] if _r not in sys.path else sys.path
+
+from research import ed25519_ref  # noqa: E402
+from research.hardware_telemetry import HardwareTelemetry  # noqa: E402
+from research.ingest import (  # noqa: E402
     defang_envelope_markers,
     get_ingest_limits,
     is_junk_dir,
@@ -36,8 +40,8 @@ from research.ingest import (
     scan_secret_content,
     wrap_untrusted_envelope,
 )
-from research.net_guard import UrlRejected, validate_url
-from research.value_codec import (
+from research.net_guard import UrlRejected, validate_url  # noqa: E402
+from research.value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
     MAX_RECURSION_DEPTH,
@@ -48,7 +52,7 @@ from research.value_codec import (
     encode_value,
     get_codec_policy,
 )
-from research.verify_loop import (
+from research.verify_loop import (  # noqa: E402
     extract_example_assertions,
     format_authenticated_verdict_frame,
     verify_verdict_frame,

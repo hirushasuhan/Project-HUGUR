@@ -18,7 +18,16 @@ import time
 import uuid
 from typing import Any
 
-from .sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
+if __name__ == "__main__" and not __package__:
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path = [_repo_root, *sys.path]
+
+from research.sandbox import (  # noqa: E402
+    get_sandbox,
+    is_sandbox_supported,
+    probe_system_boundary,
+)
 
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 

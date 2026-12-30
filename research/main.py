@@ -12,9 +12,15 @@ Scriptable:    python main.py --telemetry [--json]
 import argparse
 import json
 import logging
+import os
 import sys
 from dataclasses import asdict
 from typing import Any, cast
+
+if __name__ == "__main__" and not __package__:
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path = [_repo_root, *sys.path]
 
 _log = logging.getLogger(__name__)
 
