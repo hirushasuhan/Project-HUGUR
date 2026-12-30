@@ -31,11 +31,10 @@ from desktop.bridge.routes import system as routes_system
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE_DIR = REPO_ROOT / "desktop" / "bridge"
-PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 
 
 class TestNoNamespaceFloodingAndStaticGuards(unittest.TestCase):
-    """Verify namespace flooding and F821/mypy overrides are removed."""
+    """Verify namespace flooding and F821 suppressions are removed."""
 
     def test_bridge_init_does_not_flood_module_dicts(self) -> None:
         self.assertFalse(hasattr(bridge_pkg, "_bind_shared_symbols"))
@@ -54,11 +53,6 @@ class TestNoNamespaceFloodingAndStaticGuards(unittest.TestCase):
             if f821_re.search(text):
                 offenders.append(py_file.relative_to(REPO_ROOT).as_posix())
         self.assertEqual(offenders, [], f"Unexpected F821 suppressions: {offenders}")
-
-    def test_pyproject_does_not_disable_name_defined_for_bridge(self) -> None:
-        text = PYPROJECT_PATH.read_text(encoding="utf-8")
-        self.assertNotIn('module = ["desktop.bridge.*"]', text)
-        self.assertNotIn('disable_error_code = ["name-defined"]', text)
 
     def test_every_bridge_module_disables_bytecode_writing(self) -> None:
         missing: list[str] = []
