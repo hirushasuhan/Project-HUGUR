@@ -209,15 +209,26 @@ class TestLiveRepositoryParity(unittest.TestCase):
             "tools/check_ruleset_drift.py",
             "tools/apply_ruleset.py",
             "tools/check_subprocess_win32.py",
+            "tools/check_import_boundaries.py",
+            "tools/check_mypy_ratchet.py",
+            "tools/mypy_baseline.json",
             "tools/check_release_version.py",
             "tools/playwright_test_helper.py",
             "tools/windows_parity_run.py",
+            "eslint.config.mjs",
         ):
             with self.subTest(gate_script=gate_script):
                 self.assertEqual(
                     parity.resolve_owners(rules, gate_script),
                     ("@hirushasuhan",),
                 )
+
+        # Confirm desktop-ci.yml ESLint invocation extracts eslint.config.mjs.
+        desktop_wf_text = (
+            REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
+        ).read_text(encoding="utf-8")
+        desktop_refs = parity.extract_workflow_gate_references(desktop_wf_text)
+        self.assertIn("eslint.config.mjs", desktop_refs)
 
         rich_bundle_files = [
             f for f in tracked_files if f.startswith("desktop/rich_bundle/")
@@ -250,10 +261,14 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             "tools/detect_desktop_ci_changes.py",
             "tools/check_ruleset_drift.py",
             "tools/check_subprocess_win32.py",
+            "tools/check_import_boundaries.py",
+            "tools/check_mypy_ratchet.py",
+            "tools/mypy_baseline.json",
             "tools/check_release_version.py",
             "desktop/scripts/validate_tauri_config.py",
             "pyproject.toml",
             ".stylelintrc.json",
+            "eslint.config.mjs",
         )
         for gate_file in gate_files:
             with self.subTest(gate_file=gate_file):
@@ -324,6 +339,7 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
                 "    steps:",
                 "      - run: ruff check .",
                 "      - run: ./tools/stylelint/node_modules/.bin/stylelint 'desktop/ui/**/*.css'",
+                "      - run: ./tools/eslint/node_modules/.bin/eslint desktop/ui",
                 "      - run: python -m unittest tools/test_unlisted_unit_suite.py -v",
                 "      - run: node tools/test_unlisted_js_suite.js",
             ]
@@ -335,15 +351,15 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
             workflow_contents={"lint-and-test.yml": synthetic_workflow},
         )
         self.assertTrue(report_pass.passed, report_pass.errors)
-        self.assertEqual(report_pass.workflow_gates_total, 2)
-        self.assertEqual(report_pass.workflow_gates_protected, 2)
+        self.assertEqual(report_pass.workflow_gates_total, 3)
+        self.assertEqual(report_pass.workflow_gates_protected, 3)
         self.assertEqual(report_pass.unprotected_workflow_gates, {})
 
-        # Negative control: omitting pyproject.toml and .stylelintrc.json from protected files fails closed.
+        # Negative control: omitting pyproject.toml, .stylelintrc.json, and eslint.config.mjs fails closed.
         reduced_protected = tuple(
             p
             for p in parity.check_trust_root.PROTECTED_TRUST_ROOT_FILES
-            if p not in ("pyproject.toml", ".stylelintrc.json")
+            if p not in ("pyproject.toml", ".stylelintrc.json", "eslint.config.mjs")
         )
         report_fail = parity.evaluate_parity(
             self.codeowners_text,
@@ -354,6 +370,55 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
         self.assertFalse(report_fail.passed)
         self.assertIn("pyproject.toml", report_fail.unprotected_workflow_gates)
         self.assertIn(".stylelintrc.json", report_fail.unprotected_workflow_gates)
+        self.assertIn("eslint.config.mjs", report_fail.unprotected_workflow_gates)
+
+    def test_eslint_config_flag_and_live_desktop_ci_negative_control(self) -> None:
+        custom_workflow = "\n".join(
+            [
+                "name: Custom ESLint",
+                "on: [pull_request]",
+                "jobs:",
+                "  lint:",
+                "    runs-on: ubuntu-latest",
+                "    steps:",
+                "      - run: ./tools/eslint/node_modules/.bin/eslint --config custom/eslint.config.mjs desktop/ui",
+            ]
+        )
+        self.assertIn(
+            "custom/eslint.config.mjs",
+            parity.extract_workflow_gate_references(custom_workflow),
+        )
+        report_custom = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            workflow_contents={"custom-eslint.yml": custom_workflow},
+        )
+        self.assertFalse(report_custom.passed)
+        self.assertIn(
+            "custom/eslint.config.mjs", report_custom.unprotected_workflow_gates
+        )
+
+        # Negative control against live workflows: removing eslint.config.mjs from
+        # PROTECTED_TRUST_ROOT_FILES fails check_codeowners_parity.py.
+        reduced_protected = tuple(
+            p
+            for p in parity.check_trust_root.PROTECTED_TRUST_ROOT_FILES
+            if p != "eslint.config.mjs"
+        )
+        report_live_fail = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            protected_trust_root_files=reduced_protected,
+        )
+        self.assertFalse(
+            report_live_fail.passed,
+            "Removing eslint.config.mjs from PROTECTED_TRUST_ROOT_FILES must fail parity",
+        )
+        self.assertIn("eslint.config.mjs", report_live_fail.unprotected_workflow_gates)
+        self.assertIn(
+            "desktop-ci.yml",
+            report_live_fail.unprotected_workflow_gates["eslint.config.mjs"],
+        )
 
     def test_empty_workflows_map_fails_closed(self) -> None:
         report = parity.evaluate_parity(
