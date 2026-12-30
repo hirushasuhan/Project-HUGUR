@@ -262,10 +262,10 @@ mod tests {
 
     #[test]
     fn test_lexical_normalize_and_descendant_containment() {
-        let base = Path::new("/tmp/root_boundary");
-        let inside = lexical_normalize(Path::new("/tmp/root_boundary/sub/../file.txt"));
-        let outside = lexical_normalize(Path::new("/tmp/root_boundary/../escape.txt"));
-        assert!(is_same_or_descendant(&inside, base));
-        assert!(!is_same_or_descendant(&outside, base));
+        let base = lexical_normalize(&std::env::temp_dir().join("root_boundary"));
+        let inside = lexical_normalize(&base.join("sub").join("..").join("file.txt"));
+        let outside = lexical_normalize(&base.join("..").join("escape.txt"));
+        assert!(is_same_or_descendant(&inside, &base));
+        assert!(!is_same_or_descendant(&outside, &base));
     }
 }

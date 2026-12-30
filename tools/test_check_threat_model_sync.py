@@ -112,6 +112,8 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 "research/internet_service.py",
                 "research/network_pipeline.py",
                 "research/graphql_agent.py",
+                "core/src/ingest/mod.rs",
+                "core/src/ingest/walker.rs",
             ],
             "Tools, MCP & Automation": [
                 "research/mcp_client.py",
@@ -127,7 +129,8 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 "research/sandbox_policy.py",
                 "research/verify_loop.py",
                 "research/eval_harness.py",
-                "core/src/verify_loop.rs",
+                "core/src/verify_loop/mod.rs",
+                "core/src/verify_loop/verdict.rs",
             ],
             "Local Storage, Secrets & Updates": [
                 "research/auto_memory.py",
