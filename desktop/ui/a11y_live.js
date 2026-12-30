@@ -22,6 +22,7 @@
   const DEFAULT_ASSERTIVE_DEDUPE_MS = 1000;
   const CLEAR_DELAY_MS = 30;
   const MILESTONES = [25, 50, 75];
+  const DEFAULT_BANNER_FALLBACKS = Object.freeze(["#chat-input"]);
 
   const SR_ONLY_STYLE =
     "position:fixed;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;" +
@@ -351,6 +352,307 @@
     return false;
   }
 
+  /**
+   * Create or update a visually hidden `.sr-only` description element and link
+   * it to `el` via `aria-describedby` (WCAG 2.2 Technique ARIA1).
+   *
+   * @param {Element|null} el - Target control element.
+   * @param {string} text - Description text (whitespace-normalized).
+   * @param {object} [opts]
+   * @param {string} [opts.id] - Explicit ID for the description node (defaults to `${el.id}-desc`).
+   * @returns {Element|null} The description element, or null if unavailable.
+   */
+  function setAccessibleDescription(el, text, opts) {
+    if (!el || typeof el.setAttribute !== "function" || typeof document === "undefined") {
+      return null;
+    }
+    const options = opts && typeof opts === "object" ? opts : {};
+    const descId = normalizeText(options.id || (el.id ? `${el.id}-desc` : ""));
+    if (!descId) return null;
+
+    const normalized = normalizeText(text);
+    const existingTokens = String(el.getAttribute("aria-describedby") || "")
+      .split(/\s+/)
+      .filter(Boolean);
+
+    if (!normalized) {
+      const existing = document.getElementById(descId);
+      if (existing) {
+        existing.textContent = "";
+      }
+      const remaining = existingTokens.filter((tok) => tok !== descId);
+      if (remaining.length > 0) {
+        el.setAttribute("aria-describedby", remaining.join(" "));
+      } else {
+        el.removeAttribute("aria-describedby");
+      }
+      return existing || null;
+    }
+
+    let descEl = document.getElementById(descId);
+    if (!descEl) {
+      descEl = document.createElement("span");
+      descEl.id = descId;
+      descEl.className = "sr-only";
+      if (el.parentNode && typeof el.parentNode.insertBefore === "function") {
+        el.parentNode.insertBefore(descEl, el.nextSibling || null);
+      } else if (el.parentNode && typeof el.parentNode.appendChild === "function") {
+        el.parentNode.appendChild(descEl);
+      } else if (document.body && typeof document.body.appendChild === "function") {
+        document.body.appendChild(descEl);
+      } else {
+        return null;
+      }
+    } else if (descEl.classList && typeof descEl.classList.contains === "function") {
+      if (!descEl.classList.contains("sr-only")) {
+        descEl.classList.add("sr-only");
+      }
+    } else if (!String(descEl.className || "").split(/\s+/).includes("sr-only")) {
+      descEl.className = `${descEl.className ? `${descEl.className} ` : ""}sr-only`;
+    }
+
+    descEl.textContent = normalized;
+
+    if (!existingTokens.includes(descId)) {
+      existingTokens.push(descId);
+      el.setAttribute("aria-describedby", existingTokens.join(" "));
+    }
+
+    return descEl;
+  }
+
+  function resolveTargetElement(target) {
+    if (!target) return null;
+    if (typeof target === "function") {
+      try {
+        return resolveTargetElement(target());
+      } catch {
+        return null;
+      }
+    }
+    if (typeof target === "string") {
+      if (typeof document === "undefined") return null;
+      const trimmed = target.trim();
+      if (!trimmed) return null;
+      if (trimmed.startsWith("#")) {
+        const byId = document.getElementById ? document.getElementById(trimmed.slice(1)) : null;
+        if (byId) return byId;
+      } else if (document.getElementById) {
+        const byId = document.getElementById(trimmed);
+        if (byId) return byId;
+      }
+      if (typeof document.querySelector === "function") {
+        try {
+          return document.querySelector(trimmed);
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+    if (typeof target === "object") {
+      return target;
+    }
+    return null;
+  }
+
+  function isElementInside(container, node) {
+    if (!container || !node) return false;
+    if (container === node) return true;
+    if (typeof container.contains === "function") {
+      return Boolean(container.contains(node));
+    }
+    let cur = node.parentNode || null;
+    while (cur) {
+      if (cur === container) return true;
+      cur = cur.parentNode || null;
+    }
+    return false;
+  }
+
+  function isElementVisibleAndEnabled(el) {
+    if (!el || typeof el.focus !== "function") return false;
+    if (typeof el.isConnected === "boolean" && !el.isConnected) return false;
+    if (el.disabled === true) return false;
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") {
+      return false;
+    }
+
+    let cur = el;
+    let depth = 0;
+    while (cur && depth < 64) {
+      if (cur.hidden === true) return false;
+      if (cur.inert === true) return false;
+      if (typeof cur.hasAttribute === "function" && cur.hasAttribute("inert")) return false;
+      if (cur.classList && typeof cur.classList.contains === "function" && cur.classList.contains("hidden")) {
+        return false;
+      }
+      if (typeof cur.getAttribute === "function" && cur.getAttribute("aria-hidden") === "true") {
+        return false;
+      }
+      if (cur.style && (cur.style.display === "none" || cur.style.visibility === "hidden")) {
+        return false;
+      }
+      if (typeof global.getComputedStyle === "function" && cur.nodeType === 1) {
+        try {
+          const cs = global.getComputedStyle(cur);
+          if (cs && (cs.display === "none" || cs.visibility === "hidden")) {
+            return false;
+          }
+        } catch {
+          // Ignore environments where getComputedStyle cannot inspect mock nodes.
+        }
+      }
+      cur = cur.parentNode || null;
+      depth += 1;
+    }
+    return true;
+  }
+
+  function isNativelyFocusable(el) {
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return true;
+    if (tag === "A" && typeof el.hasAttribute === "function" && el.hasAttribute("href")) return true;
+    if (typeof el.hasAttribute === "function" && el.hasAttribute("tabindex")) return true;
+    if (typeof el.tabIndex === "number" && el.tabIndex >= 0) return true;
+    return false;
+  }
+
+  function normalizeControlList(controls) {
+    if (!controls) return [];
+    const list = Array.isArray(controls) ? controls : [controls];
+    const resolved = [];
+    for (let i = 0; i < list.length; i++) {
+      const el = resolveTargetElement(list[i]);
+      if (el) resolved.push(el);
+    }
+    return resolved;
+  }
+
+  /**
+   * Recover keyboard focus when an interactive banner is about to hide or disable
+   * its controls (WCAG 2.2 SC 2.4.3 Focus Order).
+   *
+   * Only moves focus when document.activeElement is currently inside `bannerEl`
+   * (unless `opts.force === true`). Defaults the fallback chain to `#chat-input`,
+   * followed by any caller-supplied `fallback` / `fallbacks`.
+   */
+  function recoverBannerFocus(bannerEl, opts) {
+    const banner = resolveTargetElement(bannerEl);
+    if (!banner || typeof document === "undefined") return null;
+    const options = opts && typeof opts === "object" ? opts : {};
+    const active = document.activeElement || null;
+    if (!options.force && !isElementInside(banner, active)) {
+      return null;
+    }
+
+    const rawCandidates = [];
+    if (options.includeDefaultFallback !== false) {
+      for (let i = 0; i < DEFAULT_BANNER_FALLBACKS.length; i++) {
+        rawCandidates.push(DEFAULT_BANNER_FALLBACKS[i]);
+      }
+    }
+    if (options.fallback) {
+      rawCandidates.push(options.fallback);
+    }
+    if (Array.isArray(options.fallbacks)) {
+      for (let i = 0; i < options.fallbacks.length; i++) {
+        rawCandidates.push(options.fallbacks[i]);
+      }
+    }
+
+    const seen = [];
+    for (let i = 0; i < rawCandidates.length; i++) {
+      const candidate = resolveTargetElement(rawCandidates[i]);
+      if (!candidate || seen.indexOf(candidate) !== -1) continue;
+      seen.push(candidate);
+      if (isElementInside(banner, candidate)) continue;
+      if (!isElementVisibleAndEnabled(candidate)) continue;
+      if (!isNativelyFocusable(candidate) && typeof candidate.setAttribute === "function") {
+        candidate.setAttribute("tabindex", "-1");
+      }
+      try {
+        candidate.focus({ preventScroll: true });
+      } catch {
+        candidate.focus();
+      }
+      return candidate;
+    }
+    return null;
+  }
+
+  /**
+   * Hide a chat status banner safely: recover keyboard focus first, then hide
+   * the container, disable any banner controls, and optionally announce via
+   * persistent live regions.
+   */
+  function hideBanner(bannerEl, opts) {
+    const banner = resolveTargetElement(bannerEl);
+    if (!banner) return null;
+    const options = opts && typeof opts === "object" ? opts : {};
+    const hiddenClass = typeof options.hiddenClass === "string" && options.hiddenClass ? options.hiddenClass : "hidden";
+
+    const focusTarget = recoverBannerFocus(banner, options);
+
+    if (banner.classList && typeof banner.classList.add === "function") {
+      banner.classList.add(hiddenClass);
+    }
+
+    const controls = normalizeControlList(options.disableControls);
+    for (let i = 0; i < controls.length; i++) {
+      controls[i].disabled = true;
+    }
+
+    let announced = false;
+    if (options.announce) {
+      const isAssertive = Boolean(options.assertive) || options.severity === "danger";
+      announced = isAssertive
+        ? announceAlert(options.announce, options.announceOpts)
+        : announceStatus(options.announce, options.announceOpts);
+    }
+
+    return { hidden: true, focusTarget, announced };
+  }
+
+  /**
+   * Synchronize a chat banner's visibility, control disabled state, focus recovery,
+   * and persistent live-region announcement without toggling ARIA live attributes
+   * on the hidden container itself.
+   */
+  function syncBannerVisibility(bannerEl, visible, opts) {
+    const banner = resolveTargetElement(bannerEl);
+    if (!banner) return null;
+    const options = opts && typeof opts === "object" ? opts : {};
+    if (!visible) {
+      return hideBanner(banner, options);
+    }
+
+    const hiddenClass = typeof options.hiddenClass === "string" && options.hiddenClass ? options.hiddenClass : "hidden";
+    const wasHidden =
+      banner.classList && typeof banner.classList.contains === "function"
+        ? banner.classList.contains(hiddenClass)
+        : false;
+
+    if (banner.classList && typeof banner.classList.remove === "function") {
+      banner.classList.remove(hiddenClass);
+    }
+
+    const controls = normalizeControlList(options.disableControls);
+    for (let i = 0; i < controls.length; i++) {
+      controls[i].disabled = false;
+    }
+
+    let announced = false;
+    if (options.announce && (wasHidden || options.announceWhenVisible)) {
+      const isAssertive = Boolean(options.assertive) || options.severity === "danger";
+      announced = isAssertive
+        ? announceAlert(options.announce, options.announceOpts)
+        : announceStatus(options.announce, options.announceOpts);
+    }
+
+    return { hidden: false, focusTarget: null, announced };
+  }
+
   // Mount persistent live regions eagerly so screen readers register them before first announcement.
   if (typeof document !== "undefined") {
     if (document.body) {
@@ -364,17 +666,23 @@
     POLITE_ID,
     ASSERTIVE_ID,
     INERT_EXEMPT_ATTR,
+    DEFAULT_BANNER_FALLBACKS,
     ensureRegions,
     announceStatus,
     announceAlert,
     setProgressBar,
     setStatusBanner,
+    setAccessibleDescription,
     announceProgressMilestone,
     resetProgressMilestones,
+    recoverBannerFocus,
+    hideBanner,
+    syncBannerVisibility,
   };
 
   global.HugurA11y = HugurA11y;
   global.announceStatus = announceStatus;
   global.announceAlert = announceAlert;
   global.setProgressBar = setProgressBar;
+  global.setAccessibleDescription = setAccessibleDescription;
 })(typeof window !== "undefined" ? window : globalThis);

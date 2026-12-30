@@ -7,6 +7,8 @@ import hmac
 import json
 import os
 import sys
+import types
+from collections import deque
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
@@ -122,9 +124,15 @@ _DEFERRED_HANDLER_METHODS: tuple[str, ...] = (
 )
 
 _DEFERRED_HANDLER_STATICMETHODS: tuple[str, ...] = (
+    "_get_ecc_skills_state_path",
     "_parse_session_dag_path",
     "_parse_protected_terms",
     "_pick_humanizer_local_model",
+)
+
+_DEFERRED_HANDLER_CLASSMETHODS: tuple[str, ...] = (
+    "_load_ecc_skills_state",
+    "_save_ecc_skills_state",
 )
 
 
@@ -162,6 +170,20 @@ def _make_lazy_mixin_staticmethod(
     _forward.__name__ = method_name
     _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
     return staticmethod(_forward)
+
+
+def _make_lazy_mixin_classmethod(
+    mod_name: str, cls_name: str, method_name: str
+) -> classmethod[Any, Any, Any]:
+    def _forward(cls: type[Any], *args: Any, **kwargs: Any) -> Any:
+        mixin = _load_mixin(mod_name, cls_name)
+        raw = mixin.__dict__[method_name]
+        fn = raw.__func__ if isinstance(raw, classmethod) else raw
+        return fn(cls, *args, **kwargs)
+
+    _forward.__name__ = method_name
+    _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
+    return classmethod(_forward)
 
 
 class PAIBridgeHandler(BaseHTTPRequestHandler):
@@ -690,3 +712,78 @@ for _handler_static_name in _DEFERRED_HANDLER_STATICMETHODS:
             "handler_methods", "_BridgeDomainHandlerMixin", _handler_static_name
         ),
     )
+
+for _handler_class_name in _DEFERRED_HANDLER_CLASSMETHODS:
+    setattr(
+        PAIBridgeHandler,
+        _handler_class_name,
+        _make_lazy_mixin_classmethod(
+            "handler_methods", "_BridgeDomainHandlerMixin", _handler_class_name
+        ),
+    )
+
+
+_HANDLER_PATCH_HISTORY: dict[str, deque[Any]] = {}
+
+
+def _get_loaded_handler_methods_module() -> types.ModuleType | None:
+    bridge_pkg = sys.modules.get(__package__ or "")
+    if bridge_pkg is not None:
+        get_loaded = getattr(bridge_pkg, "get_loaded_module", None)
+        if callable(get_loaded):
+            mod = get_loaded("handler_methods")
+            if isinstance(mod, types.ModuleType):
+                return mod
+    mod = sys.modules.get(f"{__package__}.handler_methods")
+    return mod if isinstance(mod, types.ModuleType) else None
+
+
+def _load_handler_methods_module() -> types.ModuleType:
+    bridge_pkg = sys.modules.get(__package__ or "")
+    if bridge_pkg is not None:
+        load_fn = getattr(bridge_pkg, "load_domain_module", None)
+        if callable(load_fn):
+            mod = load_fn("handler_methods")
+            if isinstance(mod, types.ModuleType):
+                return mod
+    import importlib
+
+    return importlib.import_module(".handler_methods", __package__)
+
+
+class _HandlerModule(types.ModuleType):
+    """Module subclass forwarding deferred handler_methods lookups and test patches."""
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+        mod = _load_handler_methods_module()
+        if hasattr(mod, name):
+            return getattr(mod, name)
+        raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        super().__setattr__(name, value)
+        if name.startswith("__") and name.endswith("__"):
+            return
+        mod = _get_loaded_handler_methods_module()
+        if mod is not None and name in mod.__dict__:
+            stack = _HANDLER_PATCH_HISTORY.setdefault(name, deque())
+            stack.append(mod.__dict__[name])
+            mod.__dict__[name] = value
+
+    def __delattr__(self, name: str) -> None:
+        super().__delattr__(name)
+        mod = _get_loaded_handler_methods_module()
+        stack = _HANDLER_PATCH_HISTORY.get(name)
+        if stack:
+            orig = stack.pop()
+            if not stack:
+                _HANDLER_PATCH_HISTORY.pop(name, None)
+            if mod is not None:
+                mod.__dict__[name] = orig
+
+
+_self_mod = sys.modules.get(__name__)
+if _self_mod is not None and not isinstance(_self_mod, _HandlerModule):
+    _self_mod.__class__ = _HandlerModule

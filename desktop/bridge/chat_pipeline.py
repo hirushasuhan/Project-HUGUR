@@ -2400,17 +2400,43 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
+def _load_apply_pending_update_from_file(mod_name: str = "apply_pending_update") -> Any:
+    import importlib.util
+
+    existing = sys.modules.get(mod_name)
+    if existing is not None:
+        return existing
+    apu_path = CURR_DIR / "apply_pending_update.py"
+    spec = importlib.util.spec_from_file_location(mod_name, apu_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load apply_pending_update from {apu_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(mod_name, None)
+        raise
+    return mod
+
+
 # Release slots ship the updater helper flat. Prefer that exact slot module over
 # an older desktop package in the legacy install root.
 def _load_apply_pending_update(_module_name: str) -> Any:
     import importlib
 
     if (CURR_DIR / "research").is_dir():
-        return importlib.import_module("apply_pending_update")
+        try:
+            return importlib.import_module("apply_pending_update")
+        except ImportError:
+            return _load_apply_pending_update_from_file("apply_pending_update")
     try:
         return importlib.import_module("desktop.apply_pending_update")
     except ImportError:
-        return importlib.import_module("apply_pending_update")
+        try:
+            return importlib.import_module("apply_pending_update")
+        except ImportError:
+            return _load_apply_pending_update_from_file("apply_pending_update")
 
 
 _apu = _LazyModuleProxy("apply_pending_update", loader=_load_apply_pending_update)

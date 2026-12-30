@@ -1,8 +1,13 @@
 // Prevents additional console window on Windows in release
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![deny(unsafe_code)]
 
+mod platform_win32;
 mod release_slots;
 
+use platform_win32::{
+    apply_native_titlebar_theme, attach_child_to_kill_on_close_job, BridgeJobObject,
+};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -14,125 +19,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Emitter, Manager};
 
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
-#[cfg(windows)]
 use std::os::windows::process::CommandExt;
-
-#[cfg(windows)]
-struct BridgeJobObject(*mut std::ffi::c_void);
-
-#[cfg(windows)]
-unsafe impl Send for BridgeJobObject {}
-
-#[cfg(windows)]
-impl Drop for BridgeJobObject {
-    fn drop(&mut self) {
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
-        }
-        if !self.0.is_null() {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-            self.0 = std::ptr::null_mut();
-        }
-    }
-}
-
-#[cfg(not(windows))]
-struct BridgeJobObject;
-
-#[cfg(windows)]
-fn attach_child_to_kill_on_close_job(child: &Child) -> Option<BridgeJobObject> {
-    #[repr(C)]
-    struct JobObjectBasicLimitInformation {
-        per_process_user_time_limit: i64,
-        per_job_user_time_limit: i64,
-        limit_flags: u32,
-        minimum_working_set_size: usize,
-        maximum_working_set_size: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    }
-
-    #[repr(C)]
-    struct IoCounters {
-        read_operation_count: u64,
-        write_operation_count: u64,
-        other_operation_count: u64,
-        read_transfer_count: u64,
-        write_transfer_count: u64,
-        other_transfer_count: u64,
-    }
-
-    #[repr(C)]
-    struct JobObjectExtendedLimitInformation {
-        basic_limit_information: JobObjectBasicLimitInformation,
-        io_info: IoCounters,
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process_memory_used: usize,
-        peak_job_memory_used: usize,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn CreateJobObjectW(
-            lp_job_attributes: *mut std::ffi::c_void,
-            lp_name: *const u16,
-        ) -> *mut std::ffi::c_void;
-        fn SetInformationJobObject(
-            h_job: *mut std::ffi::c_void,
-            job_object_information_class: u32,
-            lp_job_object_information: *const std::ffi::c_void,
-            cb_job_object_information_length: u32,
-        ) -> i32;
-        fn AssignProcessToJobObject(
-            h_job: *mut std::ffi::c_void,
-            h_process: *mut std::ffi::c_void,
-        ) -> i32;
-        fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
-    }
-
-    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
-    const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
-    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
-
-    unsafe {
-        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
-        if job.is_null() {
-            return None;
-        }
-        let mut info: JobObjectExtendedLimitInformation = std::mem::zeroed();
-        info.basic_limit_information.limit_flags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
-        let ok_info = SetInformationJobObject(
-            job,
-            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
-            &info as *const _ as *const std::ffi::c_void,
-            std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
-        );
-        if ok_info == 0 {
-            let _ = CloseHandle(job);
-            return None;
-        }
-        let proc_handle = child.as_raw_handle();
-        let ok_assign = AssignProcessToJobObject(job, proc_handle);
-        if ok_assign == 0 {
-            let _ = CloseHandle(job);
-            return None;
-        }
-        Some(BridgeJobObject(job))
-    }
-}
-
-#[cfg(not(windows))]
-fn attach_child_to_kill_on_close_job(_child: &Child) -> Option<BridgeJobObject> {
-    None
-}
 
 #[derive(serde::Serialize, Clone)]
 struct BridgeConfig {
@@ -153,7 +40,7 @@ const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
 const EVENT_WINDOW_SHOWN: &str = "hugur://window-shown";
 
 /// Returns true only for trusted local HUGUR Studio origins permitted to request microphone capture.
-fn is_allowed_local_media_origin(uri: &str) -> bool {
+pub(crate) fn is_allowed_local_media_origin(uri: &str) -> bool {
     let trimmed = uri.trim();
     if trimmed.is_empty() {
         return false;
@@ -185,42 +72,7 @@ fn is_allowed_local_media_origin(uri: &str) -> bool {
 
 #[cfg(windows)]
 fn configure_webview_microphone_permissions(window: &tauri::WebviewWindow) {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
-    };
-    use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
-
-    let _ = window.with_webview(|platform_webview| unsafe {
-        let Ok(core_webview) = platform_webview.controller().CoreWebView2() else {
-            return;
-        };
-        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
-            let Some(args) = args else {
-                return Ok(());
-            };
-            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-            if args.PermissionKind(&mut kind).is_ok()
-                && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-            {
-                let mut uri_ptr = webview2_com::pwstr_from_str("");
-                let uri = if args.Uri(&mut uri_ptr).is_ok() {
-                    take_pwstr(uri_ptr)
-                } else {
-                    String::new()
-                };
-                let state = if is_allowed_local_media_origin(&uri) {
-                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                } else {
-                    COREWEBVIEW2_PERMISSION_STATE_DENY
-                };
-                let _ = args.SetState(state);
-            }
-            Ok(())
-        }));
-        let mut token = 0i64;
-        let _ = core_webview.add_PermissionRequested(&handler, &mut token);
-    });
+    platform_win32::configure_webview_microphone_permissions(window);
 }
 
 #[cfg(target_os = "linux")]
@@ -381,57 +233,6 @@ fn set_close_behavior(to_tray: bool, state: tauri::State<AppState>) {
         *lock = to_tray;
     }
 }
-
-#[cfg(windows)]
-fn apply_native_titlebar_theme(window: &tauri::WebviewWindow, dark: bool) {
-    #[link(name = "dwmapi")]
-    extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: *mut std::ffi::c_void,
-            dw_attribute: u32,
-            pv_attribute: *const std::ffi::c_void,
-            cb_attribute: u32,
-        ) -> i32;
-    }
-
-    if let Ok(hwnd) = window.hwnd() {
-        let raw_hwnd = hwnd.0;
-        let dark_val: i32 = if dark { 1 } else { 0 };
-        let caption_color: u32 = if dark { 0x0000_0000 } else { 0x00FF_FFFF };
-        let text_color: u32 = if dark { 0x00FF_FFFF } else { 0x0000_0000 };
-        let border_color: u32 = if dark { 0x0022_2222 } else { 0x00E5_E5E5 };
-
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                raw_hwnd,
-                20, // DWMWA_USE_IMMERSIVE_DARK_MODE
-                &dark_val as *const i32 as *const std::ffi::c_void,
-                std::mem::size_of::<i32>() as u32,
-            );
-            let _ = DwmSetWindowAttribute(
-                raw_hwnd,
-                34, // DWMWA_BORDER_COLOR
-                &border_color as *const u32 as *const std::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-            let _ = DwmSetWindowAttribute(
-                raw_hwnd,
-                35, // DWMWA_CAPTION_COLOR
-                &caption_color as *const u32 as *const std::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-            let _ = DwmSetWindowAttribute(
-                raw_hwnd,
-                36, // DWMWA_TEXT_COLOR
-                &text_color as *const u32 as *const std::ffi::c_void,
-                std::mem::size_of::<u32>() as u32,
-            );
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn apply_native_titlebar_theme(_window: &tauri::WebviewWindow, _dark: bool) {}
 
 #[tauri::command]
 fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
@@ -801,6 +602,53 @@ fn wait_for_bridge_ready_port<R: Read + Send + 'static>(
     rx.recv_timeout(timeout).ok().flatten()
 }
 
+fn build_bridge_pythonpath(
+    resolved_script: &Path,
+    active_release_dir: Option<&Path>,
+    existing_pythonpath: Option<&std::ffi::OsStr>,
+) -> Option<std::ffi::OsString> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |candidate: PathBuf| {
+        if candidate.as_os_str().is_empty() {
+            return;
+        }
+        if !entries.iter().any(|existing| existing == &candidate) {
+            entries.push(candidate);
+        }
+    };
+
+    if let Some(rel_dir) = active_release_dir {
+        push_unique(rel_dir.to_path_buf());
+    }
+
+    if let Some(script_dir) = script_working_dir(resolved_script) {
+        push_unique(script_dir.to_path_buf());
+        let is_desktop_dir = script_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("desktop"))
+            .unwrap_or(false);
+        if is_desktop_dir {
+            if let Some(repo_root) = script_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                push_unique(repo_root.to_path_buf());
+            }
+        }
+    }
+
+    if let Some(existing) = existing_pythonpath {
+        if !existing.is_empty() {
+            for path in std::env::split_paths(existing) {
+                push_unique(path);
+            }
+        }
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+    std::env::join_paths(entries).ok()
+}
+
 // Pass package root and script path strictly via sys.argv (no code interpolation).
 // Works identically on standard Python and Windows embeddable Python (where ._pth ignores PYTHONPATH).
 const BRIDGE_BOOTSTRAP_CODE: &str = "import runpy, sys; root, script = sys.argv[1], sys.argv[2]; sys.argv = [script] + sys.argv[3:]; sys.path.insert(0, root); runpy.run_path(script, run_name='__main__')";
@@ -863,6 +711,14 @@ fn spawn_bridge_once(
         cmd.env_remove("PAI_ACTIVE_RELEASE_DIR");
     }
 
+    let existing_pythonpath = std::env::var_os("PYTHONPATH");
+    if let Some(pythonpath) = build_bridge_pythonpath(
+        &resolved_script,
+        active_release_dir,
+        existing_pythonpath.as_deref(),
+    ) {
+        cmd.env("PYTHONPATH", pythonpath);
+    }
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     cmd.stdout(std::process::Stdio::piped());
@@ -1702,5 +1558,59 @@ mod tests {
                 "emit_window_shown:single_instance".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn build_bridge_pythonpath_orders_repository_desktop_layout_ahead_of_existing() {
+        let repo = PathBuf::from("/workspace/Project-HUGUR");
+        let desktop_dir = repo.join("desktop");
+        let script = desktop_dir.join("bridge_server.py");
+        let existing = std::env::join_paths([
+            PathBuf::from("/custom/site-packages"),
+            repo.clone(),
+            PathBuf::from("/extra/lib"),
+        ])
+        .expect("join existing paths");
+
+        let built = build_bridge_pythonpath(&script, None, Some(existing.as_os_str()))
+            .expect("PYTHONPATH should be built");
+        let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(
+            parts,
+            vec![
+                desktop_dir,
+                repo,
+                PathBuf::from("/custom/site-packages"),
+                PathBuf::from("/extra/lib"),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_bridge_pythonpath_places_flat_release_slot_first_without_parent_leak() {
+        let slot = PathBuf::from("/install/HUGUR/releases/1.5.4");
+        let script = slot.join("bridge_server.py");
+        let existing =
+            std::env::join_paths([PathBuf::from("/install/HUGUR")]).expect("join existing paths");
+
+        let built = build_bridge_pythonpath(&script, Some(&slot), Some(existing.as_os_str()))
+            .expect("PYTHONPATH should be built");
+        let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(parts, vec![slot, PathBuf::from("/install/HUGUR")]);
+    }
+
+    #[test]
+    fn build_bridge_pythonpath_places_nested_desktop_release_slot_first() {
+        let slot = PathBuf::from("/install/HUGUR/releases/1.5.4");
+        let script_dir = slot.join("desktop");
+        let script = script_dir.join("bridge_server.py");
+
+        let built =
+            build_bridge_pythonpath(&script, Some(&slot), None).expect("PYTHONPATH should build");
+        let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(parts, vec![slot, script_dir]);
     }
 }
