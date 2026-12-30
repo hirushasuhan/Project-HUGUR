@@ -16,7 +16,10 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
 
-from hardware_telemetry import HardwareBudget
+if __package__:
+    from .hardware_telemetry import HardwareBudget
+else:
+    from hardware_telemetry import HardwareBudget  # type: ignore[no-redef]
 
 
 class IntentKind(Enum):

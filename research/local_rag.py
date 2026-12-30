@@ -37,14 +37,14 @@ try:
 except ImportError:
     _np = None
 
-try:
-    import ephemeral_policy
-    from data_verifier import DataVerifier
-    from ingest import wrap_untrusted_envelope
-except ModuleNotFoundError:
-    from research import ephemeral_policy
-    from research.data_verifier import DataVerifier
-    from research.ingest import wrap_untrusted_envelope
+if __package__:
+    from . import ephemeral_policy
+    from .data_verifier import DataVerifier
+    from .ingest import wrap_untrusted_envelope
+else:
+    import ephemeral_policy  # type: ignore[no-redef]
+    from data_verifier import DataVerifier  # type: ignore[no-redef]
+    from ingest import wrap_untrusted_envelope  # type: ignore[no-redef]
 
 _log = logging.getLogger(__name__)
 

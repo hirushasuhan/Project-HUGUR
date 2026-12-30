@@ -45,8 +45,8 @@ from urllib.parse import urlsplit
 
 _log = logging.getLogger(__name__)
 
-try:
-    from credential_store import (
+if __package__:
+    from .credential_store import (
         CredentialStoreError,
         harden_secret_file,
         is_dpapi_protected,
@@ -54,13 +54,13 @@ try:
         unprotect_secret,
         write_secret_file,
     )
-    from net_guard import (
+    from .net_guard import (
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
-    from net_guard import (
+    from .net_guard import (
         NoRedirect as _NoRedirect,  # noqa: F401
     )
-    from net_guard import (
+    from .net_guard import (
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -69,12 +69,12 @@ try:
         is_loopback_url,
         validate_url,
     )
-    from net_guard import (
+    from .net_guard import (
         read_bounded as _read_bounded,
     )
-    from quota_engine import QuotaLedger
-except ImportError:
-    from research.credential_store import (  # type: ignore[no-redef]
+    from .quota_engine import QuotaLedger
+else:
+    from credential_store import (  # type: ignore[no-redef]
         CredentialStoreError,
         harden_secret_file,
         is_dpapi_protected,
@@ -82,13 +82,13 @@ except ImportError:
         unprotect_secret,
         write_secret_file,
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         NoRedirect as _NoRedirect,  # noqa: F401
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -97,21 +97,21 @@ except ImportError:
         is_loopback_url,
         validate_url,
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         read_bounded as _read_bounded,
     )
-    from research.quota_engine import QuotaLedger  # type: ignore[no-redef]
+    from quota_engine import QuotaLedger  # type: ignore[no-redef]
 
 try:
-    from internet_service import is_internet_enabled
+    if __package__:
+        from .internet_service import is_internet_enabled
+    else:
+        from internet_service import is_internet_enabled  # type: ignore[no-redef]
 except ImportError:
-    try:
-        from research.internet_service import is_internet_enabled
-    except ImportError:
 
-        def is_internet_enabled() -> bool:
-            flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
-            return flag not in ("0", "false", "no", "off")
+    def is_internet_enabled() -> bool:
+        flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
+        return flag not in ("0", "false", "no", "off")
 
 
 USER_AGENT = "PersonalAgenticAI/1.2 (Universal Cloud LLM Pool; Windows x64)"
