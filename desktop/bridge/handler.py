@@ -1790,6 +1790,11 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
 
         src_q = source.lower()
         text_q = q_text.lower()
+        compact = (query_params.get("compact", [""])[0] or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
         capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
         has_text_filter = bool(src_q or text_q)
 
@@ -1839,15 +1844,16 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                         self._redact_log_entry(entry, extra_secrets=extra_secrets)
                     )
 
-        self._send_json(
-            {
-                "success": True,
-                "entries": safe_entries,
-                "latest_seq": _bridge_log_store.latest_seq,
-                "total_buffered": total,
-                "log_file": "~/.pai/logs/bridge.log",
-            }
-        )
+        payload: dict[str, Any] = {
+            "success": True,
+            "entries": safe_entries,
+            "latest_seq": _bridge_log_store.latest_seq,
+            "total_buffered": total,
+            "log_file": "~/.pai/logs/bridge.log",
+        }
+        if not compact:
+            payload["logs"] = safe_entries
+        self._send_json(payload)
 
     def _handle_diagnostics_export(self) -> None:
         doctor_data = self._collect_doctor_payload()
