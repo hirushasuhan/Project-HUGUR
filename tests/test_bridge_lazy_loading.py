@@ -336,6 +336,41 @@ print(json.dumps({
         self.assertTrue(data["restored_in_models"])
         self.assertTrue(data["restored_in_handler"])
 
+    def test_all_lazy_module_exports_resolve_on_owning_module(self) -> None:
+        script = """
+import json
+import desktop.bridge as bridge_pkg
+import desktop.bridge_server as bs
+
+missing = []
+for mod_name, symbols in bridge_pkg._LAZY_MODULE_EXPORTS.items():
+    mod = bridge_pkg.load_domain_module(mod_name)
+    for sym in symbols:
+        if not hasattr(mod, sym):
+            missing.append([mod_name, sym])
+
+max_status_sse = bs._MAX_STATUS_SSE_CLIENTS
+print(json.dumps({
+    "missing": missing,
+    "max_status_sse": max_status_sse,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["missing"], [])
+        self.assertIsInstance(data["max_status_sse"], int)
+        self.assertGreater(data["max_status_sse"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
