@@ -230,7 +230,10 @@ def get_ollama_consent_mode(config_dir: str | Path | None = None) -> str:
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
-    from config import get_user_config_path, load_user_config
+    if __package__:
+        from .config import get_user_config_path, load_user_config
+    else:
+        from config import get_user_config_path, load_user_config
 
     try:
         cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
@@ -251,7 +254,10 @@ def set_ollama_consent_mode(mode: str, config_dir: str | Path | None = None) -> 
         raise ValueError(
             f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}"
         )
-    from config import get_user_config_path, load_user_config, save_user_config
+    if __package__:
+        from .config import get_user_config_path, load_user_config, save_user_config
+    else:
+        from config import get_user_config_path, load_user_config, save_user_config
 
     cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
     cfg = load_user_config(cfg_path)
@@ -878,7 +884,10 @@ class OllamaServiceManager:
             if self.verify_authenticode and (
                 sys.platform == "win32" or target_exe.suffix.lower() == ".exe"
             ):
-                from pai_setup import verify_authenticode_publisher
+                if __package__:
+                    from .pai_setup import verify_authenticode_publisher
+                else:
+                    from pai_setup import verify_authenticode_publisher
 
                 verify_authenticode_publisher(target_exe)
 
