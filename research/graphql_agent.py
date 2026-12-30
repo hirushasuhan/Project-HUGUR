@@ -13,26 +13,30 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-try:
-    from net_guard import (
+if __package__:
+    from .net_guard import (
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
-    from net_guard import (
+    from .net_guard import (
         OfflineModeRejected,  # noqa: F401
         UrlRejected,
         guarded_urlopen,
         validate_url,
     )
-    from net_guard import (
+    from .net_guard import (
         read_bounded as _read_bounded,
     )
-except ModuleNotFoundError:
-    from research.net_guard import (
+else:
+    from net_guard import (  # type: ignore[no-redef]
+        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+    )
+    from net_guard import (  # type: ignore[no-redef]
+        OfflineModeRejected,  # noqa: F401
         UrlRejected,
         guarded_urlopen,
         validate_url,
     )
-    from research.net_guard import (
+    from net_guard import (  # type: ignore[no-redef]
         read_bounded as _read_bounded,
     )
 
