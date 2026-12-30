@@ -365,7 +365,6 @@
     box-sizing: border-box;
   }
   .rag-setting-input:focus {
-    outline: none;
     border-color: var(--border-strong);
   }
   .rag-mode-toggle {
