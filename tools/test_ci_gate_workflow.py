@@ -2763,8 +2763,10 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 "import unittest\n",
                 encoding="utf-8",
             )
-            (root / "research" / "tests" / "test_desktop_accessibility.py").write_text(
-                "import unittest\n",
+            (
+                root / "research" / "tests" / "test_synthetic_research_browser.py"
+            ).write_text(
+                "from tools.playwright_test_helper import start_playwright_chromium\n",
                 encoding="utf-8",
             )
             (root / "tests" / "test_synthetic_unit_only.py").write_text(
@@ -2793,7 +2795,7 @@ class TestDesktopCiPathFilter(unittest.TestCase):
 
             for browser_path in (
                 "desktop/tests/browser/test_synthetic_browser_suite.py",
-                "research/tests/test_desktop_accessibility.py",
+                "research/tests/test_synthetic_research_browser.py",
             ):
                 with self.subTest(browser_path=browser_path):
                     res = self.helper.evaluate_changed_files(
