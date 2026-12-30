@@ -351,6 +351,75 @@
     return false;
   }
 
+  /**
+   * Create or update a visually hidden `.sr-only` description element and link
+   * it to `el` via `aria-describedby` (WCAG 2.2 Technique ARIA1).
+   *
+   * @param {Element|null} el - Target control element.
+   * @param {string} text - Description text (whitespace-normalized).
+   * @param {object} [opts]
+   * @param {string} [opts.id] - Explicit ID for the description node (defaults to `${el.id}-desc`).
+   * @returns {Element|null} The description element, or null if unavailable.
+   */
+  function setAccessibleDescription(el, text, opts) {
+    if (!el || typeof el.setAttribute !== "function" || typeof document === "undefined") {
+      return null;
+    }
+    const options = opts && typeof opts === "object" ? opts : {};
+    const descId = normalizeText(options.id || (el.id ? `${el.id}-desc` : ""));
+    if (!descId) return null;
+
+    const normalized = normalizeText(text);
+    const existingTokens = String(el.getAttribute("aria-describedby") || "")
+      .split(/\s+/)
+      .filter(Boolean);
+
+    if (!normalized) {
+      const existing = document.getElementById(descId);
+      if (existing) {
+        existing.textContent = "";
+      }
+      const remaining = existingTokens.filter((tok) => tok !== descId);
+      if (remaining.length > 0) {
+        el.setAttribute("aria-describedby", remaining.join(" "));
+      } else {
+        el.removeAttribute("aria-describedby");
+      }
+      return existing || null;
+    }
+
+    let descEl = document.getElementById(descId);
+    if (!descEl) {
+      descEl = document.createElement("span");
+      descEl.id = descId;
+      descEl.className = "sr-only";
+      if (el.parentNode && typeof el.parentNode.insertBefore === "function") {
+        el.parentNode.insertBefore(descEl, el.nextSibling || null);
+      } else if (el.parentNode && typeof el.parentNode.appendChild === "function") {
+        el.parentNode.appendChild(descEl);
+      } else if (document.body && typeof document.body.appendChild === "function") {
+        document.body.appendChild(descEl);
+      } else {
+        return null;
+      }
+    } else if (descEl.classList && typeof descEl.classList.contains === "function") {
+      if (!descEl.classList.contains("sr-only")) {
+        descEl.classList.add("sr-only");
+      }
+    } else if (!String(descEl.className || "").split(/\s+/).includes("sr-only")) {
+      descEl.className = `${descEl.className ? `${descEl.className} ` : ""}sr-only`;
+    }
+
+    descEl.textContent = normalized;
+
+    if (!existingTokens.includes(descId)) {
+      existingTokens.push(descId);
+      el.setAttribute("aria-describedby", existingTokens.join(" "));
+    }
+
+    return descEl;
+  }
+
   // Mount persistent live regions eagerly so screen readers register them before first announcement.
   if (typeof document !== "undefined") {
     if (document.body) {
@@ -369,6 +438,7 @@
     announceAlert,
     setProgressBar,
     setStatusBanner,
+    setAccessibleDescription,
     announceProgressMilestone,
     resetProgressMilestones,
   };
@@ -377,4 +447,5 @@
   global.announceStatus = announceStatus;
   global.announceAlert = announceAlert;
   global.setProgressBar = setProgressBar;
+  global.setAccessibleDescription = setAccessibleDescription;
 })(typeof window !== "undefined" ? window : globalThis);
