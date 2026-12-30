@@ -178,7 +178,7 @@ def _parse_literal_ip(
         try:
             return ipaddress.IPv6Address(host_str)
         except ValueError as e:
-            raise UrlRejected(f"invalid IPv6 literal: {e}")
+            raise UrlRejected(f"invalid IPv6 literal: {e}") from e
     octets = host_str.split(".")
     if len(octets) == 4 and all(o and o.isascii() and o.isdigit() for o in octets):
         if any(len(o) > 1 and o.startswith("0") for o in octets):
@@ -373,7 +373,7 @@ def validate_url(
     try:
         infos = socket.getaddrinfo(host_str, port, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
-        raise UrlRejected(f"DNS resolution failed: {e}")
+        raise UrlRejected(f"DNS resolution failed: {e}") from e
 
     raw_ips: list[str] = [info[4][0].split("%")[0] for info in infos]
     validated_ips = validate_resolved_ips(

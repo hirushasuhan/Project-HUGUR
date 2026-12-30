@@ -50,6 +50,7 @@ ALLOWED_EXACT_CLASSES: frozenset[str] = frozenset(
     {
         "hljs",  # highlight.js root class
         "in_progress",  # dynamic ticket status in desktop/ui/modules/security/trust_drawer.js
+        "is-ok",  # dynamic code-exec status modifier (`is-${statusKind}`) in desktop/ui/modules/chat/python_runner.js
         "interactive-target-min",  # WCAG 2.2 SC 2.5.8 target-size utility contract
         "target-size-exempt",  # WCAG 2.2 SC 2.5.8 exemption hook
         "assistant-text",  # inline-code contrast contract verified by browser a11y tests

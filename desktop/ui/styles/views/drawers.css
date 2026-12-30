@@ -267,6 +267,15 @@
     justify-content: flex-end;
     gap: 6px;
   }
+  .rag-form-error {
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    color: var(--status-danger-fg);
+  }
+  .rag-new-collection-form .form-input[aria-invalid="true"],
+  .rag-collection-rename-input[aria-invalid="true"] {
+    border-color: var(--status-danger-border);
+  }
   .rag-embedding-notice {
     padding: 10px 11px;
     border: 1px solid var(--border-subtle);
@@ -431,6 +440,20 @@
     justify-content: space-between;
     gap: 6px;
   }
+  .rag-collection-rename-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rag-collection-rename-input {
+    flex: 1;
+    min-width: 0;
+  }
+  .rag-rename-save-btn,
+  .rag-rename-cancel-btn {
+    flex-shrink: 0;
+    min-height: var(--target-min-size);
+  }
   .rag-collection-name {
     font-size: var(--text-sm);
     font-weight: 500;
@@ -457,7 +480,7 @@
   .rag-collection-actions {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 6px;
     padding-top: 6px;
     border-top: 1px solid var(--border-subtle);
@@ -572,6 +595,55 @@
   }
   .rag-dropzone.is-busy .rag-dropzone-target {
     color: var(--text-secondary);
+  }
+  .rag-dropzone.is-muted {
+    opacity: 0.72;
+    border-color: var(--border-subtle);
+  }
+  .rag-dropzone.is-muted:hover {
+    opacity: 0.92;
+    border-color: var(--border-strong);
+  }
+  .rag-dropzone-target-row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 8px;
+    margin-bottom: 2px;
+    border-bottom: 1px solid var(--border-subtle);
+    text-align: left;
+  }
+  .rag-dropzone-target-label {
+    font-size: var(--text-2xs);
+    color: var(--text-secondary);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .rag-dropzone-select-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .rag-dropzone-target-select {
+    width: 100%;
+    min-height: var(--target-min-size);
+    padding: 3px 8px;
+    font-size: var(--text-xs);
+    color: var(--text-main);
+    background: var(--bg-base);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-xs);
+    cursor: pointer;
+    transition: border-color var(--trans-fast), background var(--trans-fast);
+  }
+  .rag-dropzone-target-select:hover:not(:disabled),
+  .rag-dropzone-target-select:focus-visible {
+    border-color: var(--border-strong);
+  }
+  .rag-dropzone-target-select:disabled {
+    opacity: 0.65;
+    cursor: not-allowed;
   }
   @media (prefers-reduced-motion: reduce) {
     .rag-skeleton-line,
