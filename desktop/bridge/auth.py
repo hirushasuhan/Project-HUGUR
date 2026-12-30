@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Bridge workspace route policies, origin/token auth, and boundary guards."""
 
 from __future__ import annotations
@@ -15,12 +15,27 @@ from .lazy import (
     _MAX_PARSE_FILE_BODY,
     _MAX_REQUEST_BODY,
     _MAX_SESSION_IMPORT_BODY,
+    HardwareTelemetry,
+    McpAppsHostManager,
+    WorkspaceGraphBridge,
+    _connected_folders_mgr,
     _LazySingletonProxy,
     agent_trace_otel,
+    compute_adaptive_context_budget,
+    memory_optimizer,
+    model_resource_manager,
+    workspace_guard,
 )
+from .logging_store import _log
 
 
 def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
+    from .events import _get_shared_deep_hardware_snapshot
+    from .models_service import (
+        _get_active_sidecar_manager,
+        get_all_installed_local_models,
+    )
+
     fresh = bool((_args or {}).get("fresh"))
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
     mgr = _get_active_sidecar_manager()
@@ -37,6 +52,11 @@ def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mcp_tool_reclaim_mem(_args: dict[str, Any]) -> dict[str, Any]:
+    from .models_service import (
+        _get_active_sidecar_manager,
+        _invalidate_deep_hardware_snapshot_cache,
+    )
+
     try:
         return memory_optimizer.prepare_memory_for_engine(
             "manual", sidecar_mgr=_get_active_sidecar_manager()
@@ -75,6 +95,8 @@ def _resolve_registered_workspace(
     require_existing_dir: bool = True,
 ) -> tuple[Path | None, int, str | None]:
     """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
+    from .models_service import load_projects_data
+
     return workspace_guard.resolve_registered_workspace(
         candidate_path,
         load_projects_fn=load_projects_data,
@@ -792,6 +814,8 @@ def _get_workspace_graph_bridge(project_path: str) -> WorkspaceGraphBridge | Non
             ws_err
             or "Access denied: path is outside registered project workspaces and connected folders.",
         )
+    from .events import _GRAPH_BRIDGE_CACHE, _GRAPH_BRIDGE_LOCK
+
     key = workspace_guard._norm_key(resolved)
     with _GRAPH_BRIDGE_LOCK:
         bridge = _GRAPH_BRIDGE_CACHE.get(key)

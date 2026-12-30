@@ -1,7 +1,8 @@
 """HUGUR Desktop Loopback API Bridge Package.
 
 Decomposes the HUGUR Studio loopback backend into domain-focused Python modules
-with a centralized declarative ``RouteRegistry`` and per-namespace route modules.
+with a centralized declarative ``RouteRegistry``, a shared ``BridgeRuntimeState``
+container, and explicit static imports across all domain and route modules.
 
 Every package entrypoint enforces ``sys.dont_write_bytecode = True`` so Python
 never writes unlisted ``__pycache__`` artifacts into Ed25519-signed release slots.
@@ -31,10 +32,17 @@ from . import (  # noqa: E402
     router,
     routes,
     server,
+    state,
+)
+from .state import (  # noqa: E402
+    RUNTIME_STATE_ATTR_MAP,
+    BridgeRuntimeState,
+    runtime_state,
 )
 
 # Boot-critical modules loaded synchronously at import time.
 BOOT_MODULES: tuple[ModuleType, ...] = (
+    state,
     logging_store,
     lazy,
     auth,
@@ -59,21 +67,7 @@ LAZY_DOMAIN_MODULE_NAMES: tuple[str, ...] = (
 )
 _LAZY_DOMAIN_MODULE_SET = frozenset(LAZY_DOMAIN_MODULE_NAMES)
 
-_SKIP_EXPORT_NAMES = frozenset(
-    {
-        "__builtins__",
-        "__cached__",
-        "__doc__",
-        "__file__",
-        "__loader__",
-        "__name__",
-        "__package__",
-        "__path__",
-        "__spec__",
-        "register_routes",
-        "ROUTE_MODULES",
-    }
-)
+_MISSING = object()
 
 # Static symbol-to-module ownership map for lazy domain modules.
 _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
@@ -595,143 +589,6 @@ for _mod_name, _sym_names in _LAZY_MODULE_EXPORTS.items():
     for _sym in _sym_names:
         _LAZY_SYMBOL_TO_MODULE[_sym] = _mod_name
 
-
-class _LazyDomainSymbolProxy:
-    """Placeholder injected into loaded bridge/route globals for unloaded lazy domain symbols.
-
-    On first operation, loads the owning domain module via ``ensure_module_loaded``,
-    replaces all placeholders for that module across loaded bridge modules with the
-    real (or patched) objects, and delegates the operation.
-    """
-
-    __slots__ = ("_mod_name", "_sym_name")
-
-    def __init__(self, mod_name: str, sym_name: str) -> None:
-        object.__setattr__(self, "_mod_name", mod_name)
-        object.__setattr__(self, "_sym_name", sym_name)
-
-    def _lazy_resolve(self) -> Any:
-        mod_name = object.__getattribute__(self, "_mod_name")
-        sym_name = object.__getattribute__(self, "_sym_name")
-        if sym_name in _PENDING_PATCHES:
-            return _PENDING_PATCHES[sym_name]
-        mod = ensure_module_loaded(mod_name)
-        if sym_name in _PENDING_PATCHES:
-            return _PENDING_PATCHES[sym_name]
-        return getattr(mod, sym_name)
-
-    def __call__(self, *args: Any, **kwargs: Any) -> Any:
-        return self._lazy_resolve()(*args, **kwargs)
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._lazy_resolve(), name)
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        setattr(self._lazy_resolve(), name, value)
-
-    def __delattr__(self, name: str) -> None:
-        delattr(self._lazy_resolve(), name)
-
-    def __dir__(self) -> list[str]:
-        return dir(self._lazy_resolve())
-
-    def __instancecheck__(self, instance: Any) -> bool:
-        return isinstance(instance, self._lazy_resolve())
-
-    def __subclasscheck__(self, subclass: Any) -> bool:
-        return issubclass(subclass, self._lazy_resolve())
-
-    def __getitem__(self, key: Any) -> Any:
-        return self._lazy_resolve()[key]
-
-    def __setitem__(self, key: Any, value: Any) -> None:
-        self._lazy_resolve()[key] = value
-
-    def __delitem__(self, key: Any) -> None:
-        del self._lazy_resolve()[key]
-
-    def __iter__(self) -> Any:
-        return iter(self._lazy_resolve())
-
-    def __len__(self) -> int:
-        return len(self._lazy_resolve())
-
-    def __contains__(self, item: Any) -> bool:
-        return item in self._lazy_resolve()
-
-    def __bool__(self) -> bool:
-        return bool(self._lazy_resolve())
-
-    def __eq__(self, other: Any) -> bool:
-        if isinstance(other, _LazyDomainSymbolProxy):
-            other = other._lazy_resolve()
-        return self._lazy_resolve() == other
-
-    def __ne__(self, other: Any) -> bool:
-        return not self.__eq__(other)
-
-    def __hash__(self) -> int:
-        return hash(self._lazy_resolve())
-
-    def __str__(self) -> str:
-        return str(self._lazy_resolve())
-
-    def __int__(self) -> int:
-        return int(self._lazy_resolve())
-
-    def __float__(self) -> float:
-        return float(self._lazy_resolve())
-
-    def __add__(self, other: Any) -> Any:
-        return self._lazy_resolve() + other
-
-    def __radd__(self, other: Any) -> Any:
-        return other + self._lazy_resolve()
-
-    def __sub__(self, other: Any) -> Any:
-        return self._lazy_resolve() - other
-
-    def __rsub__(self, other: Any) -> Any:
-        return other - self._lazy_resolve()
-
-    def __mul__(self, other: Any) -> Any:
-        return self._lazy_resolve() * other
-
-    def __rmul__(self, other: Any) -> Any:
-        return other * self._lazy_resolve()
-
-    def __lt__(self, other: Any) -> bool:
-        if isinstance(other, _LazyDomainSymbolProxy):
-            other = other._lazy_resolve()
-        return self._lazy_resolve() < other
-
-    def __le__(self, other: Any) -> bool:
-        if isinstance(other, _LazyDomainSymbolProxy):
-            other = other._lazy_resolve()
-        return self._lazy_resolve() <= other
-
-    def __gt__(self, other: Any) -> bool:
-        if isinstance(other, _LazyDomainSymbolProxy):
-            other = other._lazy_resolve()
-        return self._lazy_resolve() > other
-
-    def __ge__(self, other: Any) -> bool:
-        if isinstance(other, _LazyDomainSymbolProxy):
-            other = other._lazy_resolve()
-        return self._lazy_resolve() >= other
-
-    def __enter__(self) -> Any:
-        return self._lazy_resolve().__enter__()
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
-        return self._lazy_resolve().__exit__(exc_type, exc_val, exc_tb)
-
-    def __repr__(self) -> str:
-        mod_name = object.__getattribute__(self, "_mod_name")
-        sym_name = object.__getattribute__(self, "_sym_name")
-        return f"<_LazyDomainSymbolProxy {mod_name}.{sym_name}>"
-
-
 _LOAD_LOCK = threading.RLock()
 _LOADED_DOMAIN_MODULES: dict[str, ModuleType] = {
     mod.__name__.rsplit(".", 1)[-1]: mod for mod in BOOT_MODULES
@@ -739,13 +596,8 @@ _LOADED_DOMAIN_MODULES: dict[str, ModuleType] = {
 _LOADED_ALL_MODULES: list[ModuleType] = list(BOOT_MODULES)
 _LOADED_ALL_MODULE_IDS: set[int] = {id(m) for m in BOOT_MODULES}
 
-_EXPORTED_SYMBOLS: dict[str, Any] = {}
-_ORIGINAL_SYMBOLS: dict[str, Any] = {}
 _PENDING_PATCHES: dict[str, Any] = {}
-_LAZY_PROXIES: dict[str, _LazyDomainSymbolProxy] = {
-    sym: _LazyDomainSymbolProxy(mod_name, sym)
-    for sym, mod_name in _LAZY_SYMBOL_TO_MODULE.items()
-}
+_PATCH_ORIGINALS: dict[str, dict[ModuleType, Any]] = {}
 
 
 def _track_loaded_module(mod: ModuleType) -> None:
@@ -755,90 +607,43 @@ def _track_loaded_module(mod: ModuleType) -> None:
         _LOADED_ALL_MODULES.append(mod)
 
 
-def _bind_boot_symbols() -> None:
-    """Collect boot exports and bind boot globals + lazy placeholders across boot modules."""
-    for mod in BOOT_MODULES:
-        for name, val in vars(mod).items():
-            if name in _SKIP_EXPORT_NAMES:
-                continue
-            if name not in _EXPORTED_SYMBOLS:
-                _EXPORTED_SYMBOLS[name] = val
-                _ORIGINAL_SYMBOLS[name] = val
-
-    for mod in BOOT_MODULES:
-        mod_dict = mod.__dict__
-        for name, val in _EXPORTED_SYMBOLS.items():
-            if name not in mod_dict:
-                mod_dict[name] = val
-        for name, proxy in _LAZY_PROXIES.items():
-            if name not in mod_dict:
-                mod_dict[name] = proxy
-
-    pkg_globals = globals()
-    for sym_name, sym_val in _EXPORTED_SYMBOLS.items():
-        if sym_name not in pkg_globals:
-            pkg_globals[sym_name] = sym_val
-
-
-_bind_boot_symbols()
-
-
-def _bind_newly_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
-    """Bind cross-module globals into a newly loaded lazy domain module and replace proxies."""
-    _track_loaded_module(mod)
+def _replay_pending_patches(mod: ModuleType) -> None:
+    """Replay active monkeypatches onto a newly loaded module without namespace flooding."""
     mod_dict = mod.__dict__
-    pkg_globals = globals()
-
-    # 1. Collect newly owned symbols from this module and replace lazy placeholders
-    # across all already-loaded bridge and route modules.
-    newly_owned: dict[str, Any] = {}
-    for name, val in list(mod_dict.items()):
-        if name in _SKIP_EXPORT_NAMES or isinstance(val, _LazyDomainSymbolProxy):
-            continue
-        if name not in _ORIGINAL_SYMBOLS:
-            _ORIGINAL_SYMBOLS[name] = val
-        if (
-            name not in _EXPORTED_SYMBOLS
-            or _LAZY_SYMBOL_TO_MODULE.get(name) == mod_name
-        ):
-            effective = _PENDING_PATCHES.get(name, val)
-            _EXPORTED_SYMBOLS[name] = effective
-            newly_owned[name] = effective
-            if name not in _LAZY_DOMAIN_MODULE_SET:
-                pkg_globals[name] = effective
-
-    # 2. Populate cross-domain globals into the newly loaded module.
-    for name, val in _EXPORTED_SYMBOLS.items():
-        if name not in mod_dict:
-            mod_dict[name] = val
-    for name, proxy in _LAZY_PROXIES.items():
-        if name not in mod_dict and name not in _EXPORTED_SYMBOLS:
-            mod_dict[name] = proxy
-
-    # 3. Replace proxies (and fill missing names) across all other loaded modules.
-    if newly_owned:
-        for other_mod in _LOADED_ALL_MODULES:
-            if other_mod is mod:
-                continue
-            other_dict = other_mod.__dict__
-            for name, effective in newly_owned.items():
-                existing = other_dict.get(name)
-                if name not in other_dict or isinstance(
-                    existing, _LazyDomainSymbolProxy
-                ):
-                    other_dict[name] = effective
-
-    # 4. Replay active test/runtime monkeypatches onto the newly loaded module.
     for patch_name, patch_val in _PENDING_PATCHES.items():
-        if patch_name in mod_dict or patch_name in _EXPORTED_SYMBOLS:
+        if patch_name in mod_dict:
+            orig_map = _PATCH_ORIGINALS.setdefault(patch_name, {})
+            if mod not in orig_map:
+                orig_map[mod] = mod_dict[patch_name]
             mod_dict[patch_name] = patch_val
 
-    # Publish to unlocked fast-path lookup only after binding and patch replay finish.
+
+def _register_newly_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
+    """Track a newly loaded lazy domain module and replay any pending test patches."""
+    _track_loaded_module(mod)
+    _replay_pending_patches(mod)
+    # Publish to unlocked fast-path lookup only after tracking and patch replay finish.
     _LOADED_DOMAIN_MODULES[mod_name] = mod
 
 
+def _sync_loaded_modules_locked() -> None:
+    """Track any lazy domain or route modules imported directly via Python import."""
+    for sibling in LAZY_DOMAIN_MODULE_NAMES:
+        if sibling in _LOADED_DOMAIN_MODULES:
+            continue
+        sib_mod = sys.modules.get(f"{__name__}.{sibling}")
+        if sib_mod is not None:
+            _register_newly_loaded_domain_module(sibling, sib_mod)
+    routes_prefix = f"{__name__}.routes."
+    for mod_name, mod in list(sys.modules.items()):
+        if mod is not None and mod_name.startswith(routes_prefix):
+            if id(mod) not in _LOADED_ALL_MODULE_IDS:
+                _track_loaded_module(mod)
+                _replay_pending_patches(mod)
+
+
 def ensure_module_loaded(mod_name: str) -> ModuleType:
-    """Thread-safely import and bind a lazy bridge domain module on first access."""
+    """Thread-safely import a lazy bridge domain module on first access."""
     existing = _LOADED_DOMAIN_MODULES.get(mod_name)
     if existing is not None:
         return existing
@@ -850,17 +655,8 @@ def ensure_module_loaded(mod_name: str) -> ModuleType:
         if existing is not None:
             return existing
         mod = importlib.import_module(f".{mod_name}", __name__)
-        _bind_newly_loaded_domain_module(mod_name, mod)
-
-        # Also bind any sibling lazy domain modules imported transitively during
-        # top-level execution (e.g. updater -> chat_pipeline, events -> system_service).
-        for sibling in LAZY_DOMAIN_MODULE_NAMES:
-            if sibling in _LOADED_DOMAIN_MODULES:
-                continue
-            sib_mod = sys.modules.get(f"{__name__}.{sibling}")
-            if sib_mod is not None:
-                _bind_newly_loaded_domain_module(sibling, sib_mod)
-
+        _register_newly_loaded_domain_module(mod_name, mod)
+        _sync_loaded_modules_locked()
         return mod
 
 
@@ -870,61 +666,25 @@ def get_loaded_module(mod_name: str) -> ModuleType | None:
 
 
 def register_loaded_route_module(mod: ModuleType) -> None:
-    """Bind shared bridge exports, lazy proxies, and active patches into a newly loaded route module."""
+    """Track a newly loaded route module and replay active test patches."""
     with _LOAD_LOCK:
         _track_loaded_module(mod)
-        mod_dict = mod.__dict__
-        for name, val in _EXPORTED_SYMBOLS.items():
-            if name not in mod_dict:
-                mod_dict[name] = val
-        for name, proxy in _LAZY_PROXIES.items():
-            if name not in mod_dict and name not in _EXPORTED_SYMBOLS:
-                mod_dict[name] = proxy
-        for patch_name, patch_val in _PENDING_PATCHES.items():
-            if patch_name in mod_dict or patch_name in _EXPORTED_SYMBOLS:
-                mod_dict[patch_name] = patch_val
+        _replay_pending_patches(mod)
+        _sync_loaded_modules_locked()
 
 
-def propagate_attr(name: str, value: Any) -> None:
-    """Propagate a patched attribute across loaded bridge modules and queue replay for unloaded modules."""
-    with _LOAD_LOCK:
-        _PENDING_PATCHES[name] = value
-        _EXPORTED_SYMBOLS[name] = value
-        globals()[name] = value
-        for mod in _LOADED_ALL_MODULES:
-            if name in mod.__dict__:
-                mod.__dict__[name] = value
-
-
-def delete_propagated_attr(name: str) -> None:
-    """Undo a propagated attribute patch, restoring the original symbol when one exists."""
-    with _LOAD_LOCK:
-        _PENDING_PATCHES.pop(name, None)
-        if name in _ORIGINAL_SYMBOLS:
-            orig = _ORIGINAL_SYMBOLS[name]
-            _EXPORTED_SYMBOLS[name] = orig
-            globals()[name] = orig
-            for mod in _LOADED_ALL_MODULES:
-                if name in mod.__dict__:
-                    mod.__dict__[name] = orig
-        else:
-            _EXPORTED_SYMBOLS.pop(name, None)
-            globals().pop(name, None)
-            for mod in _LOADED_ALL_MODULES:
-                mod.__dict__.pop(name, None)
-
-
-def __getattr__(name: str) -> Any:
+def resolve_attr(name: str) -> Any:
+    """Resolve a bridge symbol from ``BridgeRuntimeState`` or its owning domain module."""
+    state_attr = RUNTIME_STATE_ATTR_MAP.get(name)
+    if state_attr is not None:
+        return getattr(runtime_state, state_attr)
     if name in _LAZY_DOMAIN_MODULE_SET:
         return ensure_module_loaded(name)
     if name == "VaultSecurityError":
-        cls = lazy.VaultSecurityError
-        globals()[name] = cls
-        return cls
+        return lazy.VaultSecurityError
     if name == "webbrowser":
         import webbrowser as _webbrowser
 
-        globals()[name] = _webbrowser
         return _webbrowser
     if name == "DOMAIN_MODULES":
         return (
@@ -933,18 +693,134 @@ def __getattr__(name: str) -> Any:
         )
     if name == "ALL_BRIDGE_MODULES":
         return (
-            *__getattr__("DOMAIN_MODULES"),
+            *resolve_attr("DOMAIN_MODULES"),
             *routes.ROUTE_MODULES,
         )
+    if name in _PENDING_PATCHES:
+        return _PENDING_PATCHES[name]
+    for mod in BOOT_MODULES:
+        val = mod.__dict__.get(name, _MISSING)
+        if val is not _MISSING:
+            return val
     owner = _LAZY_SYMBOL_TO_MODULE.get(name)
     if owner is not None:
-        if name in _PENDING_PATCHES:
-            return _PENDING_PATCHES[name]
         mod = ensure_module_loaded(owner)
-        val = _PENDING_PATCHES.get(name, getattr(mod, name))
-        globals()[name] = val
-        return val
+        val = mod.__dict__.get(name, _MISSING)
+        if val is not _MISSING:
+            return val
+        return getattr(mod, name)
+    for mod in list(_LOADED_DOMAIN_MODULES.values()):
+        val = mod.__dict__.get(name, _MISSING)
+        if val is not _MISSING:
+            return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def snapshot_attr_bindings(name: str) -> list[tuple[ModuleType, Any]]:
+    """Capture current per-module bindings of ``name`` across loaded bridge modules."""
+    with _LOAD_LOCK:
+        _sync_loaded_modules_locked()
+        bindings: list[tuple[ModuleType, Any]] = []
+        for mod in _LOADED_ALL_MODULES:
+            if name in mod.__dict__:
+                bindings.append((mod, mod.__dict__[name]))
+        return bindings
+
+
+def restore_attr_bindings(name: str, bindings: list[tuple[ModuleType, Any]]) -> None:
+    """Restore previously snapshotted bindings of ``name`` across bridge modules."""
+    with _LOAD_LOCK:
+        _sync_loaded_modules_locked()
+        patch_val = _PENDING_PATCHES.pop(name, _MISSING)
+        orig_map = _PATCH_ORIGINALS.pop(name, {})
+        restored_mods = {mod for mod, _ in bindings}
+        for mod, orig_val in bindings:
+            mod.__dict__[name] = orig_val
+        fallback_orig = bindings[0][1] if bindings else _MISSING
+        for mod in _LOADED_ALL_MODULES:
+            if mod in restored_mods:
+                continue
+            if mod in orig_map and orig_map[mod] is not patch_val:
+                mod.__dict__[name] = orig_map[mod]
+            elif (
+                name in mod.__dict__
+                and patch_val is not _MISSING
+                and mod.__dict__[name] is patch_val
+            ):
+                if fallback_orig is not _MISSING:
+                    mod.__dict__[name] = fallback_orig
+                else:
+                    mod.__dict__.pop(name, None)
+            elif name in mod.__dict__ and not bindings:
+                mod.__dict__.pop(name, None)
+        if name in globals():
+            if bindings:
+                globals()[name] = bindings[0][1]
+            else:
+                globals().pop(name, None)
+
+
+def propagate_attr(name: str, value: Any) -> None:
+    """Propagate a patched attribute across loaded bridge modules and queue replay for unloaded modules."""
+    state_attr = RUNTIME_STATE_ATTR_MAP.get(name)
+    if state_attr is not None:
+        setattr(runtime_state, state_attr, value)
+        return
+    with _LOAD_LOCK:
+        _sync_loaded_modules_locked()
+        _PENDING_PATCHES[name] = value
+        if name in globals():
+            globals()[name] = value
+        orig_map = _PATCH_ORIGINALS.setdefault(name, {})
+        for mod in _LOADED_ALL_MODULES:
+            if name in mod.__dict__:
+                if mod not in orig_map:
+                    orig_map[mod] = mod.__dict__[name]
+                mod.__dict__[name] = value
+
+
+def delete_propagated_attr(name: str) -> None:
+    """Remove a dynamically added attribute or restore original bindings when a patch is undone."""
+    if name in RUNTIME_STATE_ATTR_MAP:
+        return
+    with _LOAD_LOCK:
+        _sync_loaded_modules_locked()
+        patch_val = _PENDING_PATCHES.pop(name, _MISSING)
+        orig_map = _PATCH_ORIGINALS.pop(name, {})
+        fallback_orig = next(
+            (v for v in orig_map.values() if v is not patch_val), _MISSING
+        )
+        if orig_map:
+            for mod, orig_val in orig_map.items():
+                if orig_val is not patch_val:
+                    mod.__dict__[name] = orig_val
+                elif fallback_orig is not _MISSING:
+                    mod.__dict__[name] = fallback_orig
+                else:
+                    mod.__dict__.pop(name, None)
+            if name in globals():
+                if fallback_orig is not _MISSING:
+                    globals()[name] = fallback_orig
+                else:
+                    globals().pop(name, None)
+        else:
+            globals().pop(name, None)
+        for mod in _LOADED_ALL_MODULES:
+            if mod not in orig_map:
+                if (
+                    name in mod.__dict__
+                    and patch_val is not _MISSING
+                    and mod.__dict__[name] is patch_val
+                    and fallback_orig is not _MISSING
+                ):
+                    mod.__dict__[name] = fallback_orig
+                else:
+                    mod.__dict__.pop(name, None)
+
+
+def __getattr__(name: str) -> Any:
+    """Support backward-compatible lazy attribute lookups on ``desktop.bridge``."""
+    return resolve_attr(name)
 
 
 def __dir__() -> list[str]:
@@ -952,13 +828,13 @@ def __dir__() -> list[str]:
         set(globals().keys())
         | _LAZY_DOMAIN_MODULE_SET
         | set(_LAZY_SYMBOL_TO_MODULE.keys())
+        | set(RUNTIME_STATE_ATTR_MAP.keys())
         | {"VaultSecurityError", "webbrowser", "DOMAIN_MODULES", "ALL_BRIDGE_MODULES"}
     )
 
 
 # Explicit boot-critical public surface re-exports (no lazy domain imports).
 HOST = lazy.HOST
-PORT = lazy.PORT
 PAI_BRIDGE_TOKEN = lazy.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = handler.PAIBridgeHandler
 BRIDGE_ROUTER = routes.BRIDGE_ROUTER
@@ -966,3 +842,31 @@ RouteRegistry = router.RouteRegistry
 RouteContext = router.RouteContext
 RouteSpec = router.RouteSpec
 run_bridge_server = server.run_bridge_server
+
+__all__ = [
+    "ALL_BRIDGE_MODULES",
+    "BRIDGE_ROUTER",
+    "DOMAIN_MODULES",
+    "HOST",
+    "PAI_BRIDGE_TOKEN",
+    "AssistantPresetStore",
+    "BridgeEventBus",
+    "BridgeRuntimeState",
+    "ChatJobManager",
+    "OpenAILocalHandler",
+    "OpenAILocalServer",
+    "PAIBridgeHandler",
+    "PAIUpdateManager",
+    "PromptTemplateStore",
+    "RouteContext",
+    "RouteRegistry",
+    "RouteSpec",
+    "RuntimeTelemetryBroadcaster",
+    "delete_propagated_attr",
+    "propagate_attr",
+    "resolve_attr",
+    "restore_attr_bindings",
+    "run_bridge_server",
+    "runtime_state",
+    "snapshot_attr_bindings",
+]

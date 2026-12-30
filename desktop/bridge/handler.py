@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """PAIBridgeHandler lightweight boot shell wired to the declarative RouteRegistry."""
 
 from __future__ import annotations
@@ -13,7 +13,24 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from .auth import (
+    _DEFAULT_WORKSPACE_PARAM_NAMES,
+    WorkspaceRoutePolicy,
+    _resolve_registered_workspace,
+    get_bridge_route_workspace_policy,
+)
+from .lazy import (
+    _MAX_REQUEST_BODY,
+    PAI_BRIDGE_TOKEN,
+    _is_valid_host,
+    _is_valid_origin,
+    _json_default,
+    ingest,
+    workspace_guard,
+)
+from .logging_store import _log
 from .routes import BRIDGE_ROUTER
+from .state import runtime_state
 
 _CHAT_PIPELINE_METHODS: tuple[str, ...] = (
     "_compact_and_align_conversation_history",
@@ -218,7 +235,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
     def _send_cors_headers(self, extra_vary: tuple[str, ...] = ()) -> None:
         """FINDING-01: Echo validated Origin (never wildcard) with Vary: Origin."""
         origin = self.headers.get("Origin", "")
-        bound_port = self.server.server_address[1]
+        addr = self.server.server_address
+        bound_port = int(addr[1]) if isinstance(addr, tuple) else runtime_state.port
         if origin and _is_valid_origin(origin, bound_port):
             self.send_header("Access-Control-Allow-Origin", origin)
         elif not origin:
@@ -247,6 +265,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
         allow_immutable: bool = True,
     ) -> bool:
         """Serve a static UI asset with ETag revalidation, Cache-Control, and mtime-keyed gzip."""
+        from .system_service import (
+            _STATIC_COMPRESSIBLE_MEDIA_TYPES,
+            _STATIC_IMMUTABLE_CACHE_CONTROL,
+            _accepts_gzip,
+            _etag_matches,
+            _get_cached_gzip_bytes,
+        )
+
         try:
             resolved = file_path.resolve()
             st = os.stat(resolved)
@@ -310,7 +336,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
 
     def _validate_request(self) -> bool:
         """FINDING-01: Validate Host, Origin, and X-HUGUR-Token/X-PAI-Token. Returns False and sends 403 on failure."""
-        bound_port = self.server.server_address[1]
+        addr = self.server.server_address
+        bound_port = int(addr[1]) if isinstance(addr, tuple) else runtime_state.port
         host_hdr = self.headers.get("Host", "")
         if not _is_valid_host(host_hdr, bound_port):
             self._send_error_response(403, "Forbidden: invalid Host header")
@@ -507,6 +534,8 @@ class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
                 )
             )
         elif policy.mode == "model_root":
+            from .presets import _gguf_indexer, _hub_download_mgr
+
             ok_dir, dir_err, resolved_dir = _hub_download_mgr.validate_target_dir(
                 stripped
             )
