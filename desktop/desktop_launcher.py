@@ -242,17 +242,149 @@ def resolve_active_version(pai_dir: Path | None = None) -> str:
     return ""
 
 
+def _collect_release_slot_search_paths(
+    script_path: Path, release_dir: Path | None = None
+) -> tuple[str, ...]:
+    """Collect deduplicated existing search roots for a release slot."""
+    candidates: list[Path] = [script_path.resolve().parent]
+    if release_dir is not None:
+        resolved_release = release_dir.resolve()
+        candidates.append(resolved_release)
+        candidates.append(resolved_release / "research")
+
+    seen: set[str] = set()
+    search_paths: list[str] = []
+    for cand in candidates:
+        if not cand.is_dir():
+            continue
+        key = str(cand)
+        if key not in seen:
+            seen.add(key)
+            search_paths.append(key)
+    return tuple(search_paths)
+
+
+def _module_originates_in_roots(module: Any, roots: tuple[Path, ...]) -> bool:
+    """Return True if a loaded module's file or package paths reside under roots."""
+    if not roots:
+        return False
+
+    raw_paths: list[str] = []
+    mod_file = getattr(module, "__file__", None)
+    if isinstance(mod_file, str) and mod_file:
+        raw_paths.append(mod_file)
+    mod_path = getattr(module, "__path__", None)
+    if mod_path is not None:
+        try:
+            for entry in mod_path:
+                if isinstance(entry, str) and entry:
+                    raw_paths.append(entry)
+        except TypeError:
+            pass
+
+    for raw in raw_paths:
+        try:
+            resolved = Path(raw).resolve()
+        except OSError:
+            continue
+        for root in roots:
+            try:
+                resolved.relative_to(root)
+                return True
+            except ValueError:
+                continue
+    return False
+
+
+def _make_release_slot_finder(search_paths: tuple[str, ...]) -> Any:
+    """Create a scoped MetaPathFinder backed by PathFinder.find_spec."""
+    import importlib.abc
+    import importlib.machinery
+
+    class _ReleaseSlotMetaPathFinder(importlib.abc.MetaPathFinder):
+        _is_hugur_release_slot_finder = True
+
+        def __init__(self, paths: tuple[str, ...]) -> None:
+            self.search_paths = paths
+
+        def find_spec(
+            self,
+            fullname: str,
+            path: Any,
+            target: Any = None,
+        ) -> Any:
+            if path is not None:
+                return None
+            return importlib.machinery.PathFinder.find_spec(
+                fullname, list(self.search_paths), target
+            )
+
+    return _ReleaseSlotMetaPathFinder(search_paths)
+
+
 def _load_bridge_module_from_script(script_path: Path, release_dir: Path | None = None):
-    """Load bridge_server.py from a specific release slot path."""
+    """Load bridge_server.py from a specific release slot path without mutating sys.path."""
+    import importlib.machinery
     import importlib.util
 
-    _ = release_dir
-    mod_name = f"hugur_bridge_slot_{abs(hash(str(script_path.resolve())))}"
-    spec = importlib.util.spec_from_file_location(mod_name, str(script_path))
+    # Enforce no bytecode emission inside signed release slots even if toggled by caller.
+    sys.dont_write_bytecode = True
+
+    resolved_script = script_path.resolve()
+    search_paths = _collect_release_slot_search_paths(resolved_script, release_dir)
+    search_roots = tuple(Path(p).resolve() for p in search_paths)
+
+    mod_name = f"hugur_bridge_slot_{abs(hash(str(resolved_script)))}"
+    spec = importlib.util.spec_from_file_location(mod_name, str(resolved_script))
     if spec is None or spec.loader is None:
         raise ImportError(f"Could not create module spec for {script_path}")
+
+    finder = _make_release_slot_finder(search_paths) if search_paths else None
+    before_modules = set(sys.modules.keys())
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[mod_name] = module
+
+    if finder is not None:
+        insert_idx = len(sys.meta_path)
+        for idx, existing in enumerate(sys.meta_path):
+            if existing is importlib.machinery.PathFinder or getattr(
+                existing, "_is_hugur_release_slot_finder", False
+            ):
+                insert_idx = idx
+                break
+        sys.meta_path.insert(insert_idx, finder)
+
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        if finder is not None:
+            try:
+                sys.meta_path.remove(finder)
+            except ValueError:
+                pass
+        bridge_prefix = f"{mod_name}__bridge"
+        for key in list(sys.modules.keys()):
+            if (
+                key == mod_name
+                or key == bridge_prefix
+                or key.startswith(f"{bridge_prefix}.")
+            ):
+                sys.modules.pop(key, None)
+                continue
+            if key not in before_modules and _module_originates_in_roots(
+                sys.modules.get(key), search_roots
+            ):
+                sys.modules.pop(key, None)
+        raise
+
+    if finder is not None:
+        sys.meta_path[:] = [
+            entry
+            for entry in sys.meta_path
+            if entry is finder
+            or not getattr(entry, "_is_hugur_release_slot_finder", False)
+        ]
+
     return module
 
 
