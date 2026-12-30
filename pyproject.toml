@@ -9,6 +9,9 @@ description = "HUGUR AI (PAI) local-first privacy-first agentic workstation"
 requires-python = ">=3.12"
 dependencies = []
 
+[project.scripts]
+hugur = "research.hugur:main"
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["research*", "desktop*", "packaging*"]

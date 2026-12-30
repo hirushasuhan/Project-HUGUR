@@ -54,9 +54,19 @@ else:
     from router import ModelRouter  # type: ignore[no-redef]
 
 if __package__:
+    from .cli_server import (
+        LIFECYCLE_SUBCOMMANDS,
+        dispatch_lifecycle_command,
+        register_lifecycle_subparsers,
+    )
     from .code_extraction import extract_python_code
     from .subprocess_win32 import no_window_kwargs
 else:
+    from cli_server import (  # type: ignore[no-redef]
+        LIFECYCLE_SUBCOMMANDS,
+        dispatch_lifecycle_command,
+        register_lifecycle_subparsers,
+    )
     from code_extraction import extract_python_code  # type: ignore[no-redef]
     from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
 
@@ -1763,6 +1773,9 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     p_models_list.add_argument(
         "--json", action="store_true", help="Output in JSON format"
     )
+
+    # Bridge-backed server & model lifecycle commands (server, load, unload, ps, ls, get, log)
+    register_lifecycle_subparsers(subparsers)
 
     # route
     p_route = subparsers.add_parser("route", help="Adaptive Model Router CLI")
@@ -5070,6 +5083,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
                 return cmd_models_list(args)
             parser.print_help()
             return 1
+        elif args.subcommand in LIFECYCLE_SUBCOMMANDS:
+            cli_prog = prog or os.environ.get("HUGUR_CLI_PROG") or "hugur"
+            return dispatch_lifecycle_command(args, prog=cli_prog)
         elif args.subcommand == "route":
             return cmd_route(args)
         elif args.subcommand == "setup":
