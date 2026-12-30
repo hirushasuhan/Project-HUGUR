@@ -900,7 +900,8 @@ def _build_responses_output_items(
     for tc in tool_calls:
         if not isinstance(tc, dict):
             continue
-        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        raw_fn = tc.get("function")
+        fn: dict[str, Any] = raw_fn if isinstance(raw_fn, dict) else {}
         fn_name = str(fn.get("name") or "").strip()
         if not fn_name:
             continue
@@ -937,7 +938,8 @@ def _append_assistant_turn_to_history(
     for tc in tool_calls:
         if not isinstance(tc, dict):
             continue
-        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        raw_fn = tc.get("function")
+        fn: dict[str, Any] = raw_fn if isinstance(raw_fn, dict) else {}
         fn_name = str(fn.get("name") or "").strip()
         if not fn_name:
             continue
@@ -3420,9 +3422,10 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         temperature = max(0.0, min(2.0, temperature))
 
         top_p: float | None = None
-        if body.get("top_p") is not None:
+        raw_top_p = body.get("top_p")
+        if raw_top_p is not None:
             try:
-                top_p = max(0.0, min(1.0, float(body.get("top_p"))))
+                top_p = max(0.0, min(1.0, float(raw_top_p)))
             except (TypeError, ValueError):
                 _log.debug("_handle_responses: ignoring invalid top_p")
 
@@ -3972,10 +3975,9 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                         fc_id = f"fc_{uuid.uuid4().hex[:24]}"
                         out_idx = output_index_counter[0]
                         output_index_counter[0] += 1
-                        fn_delta = (
-                            tc_delta.get("function")
-                            if isinstance(tc_delta.get("function"), dict)
-                            else {}
+                        raw_fn_delta = tc_delta.get("function")
+                        fn_delta: dict[str, Any] = (
+                            raw_fn_delta if isinstance(raw_fn_delta, dict) else {}
                         )
                         fn_name = str(fn_delta.get("name") or "")
                         slot = {
@@ -4005,11 +4007,14 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                     else:
                         if isinstance(tc_delta.get("id"), str) and tc_delta["id"]:
                             slot["call_id"] = tc_delta["id"]
-                    fn_delta = tc_delta.get("function")
-                    if isinstance(fn_delta, dict):
-                        if isinstance(fn_delta.get("name"), str) and fn_delta["name"]:
-                            slot["name"] = fn_delta["name"]
-                        arg_part = fn_delta.get("arguments")
+                    raw_fn_chunk = tc_delta.get("function")
+                    if isinstance(raw_fn_chunk, dict):
+                        if (
+                            isinstance(raw_fn_chunk.get("name"), str)
+                            and raw_fn_chunk["name"]
+                        ):
+                            slot["name"] = raw_fn_chunk["name"]
+                        arg_part = raw_fn_chunk.get("arguments")
                         if isinstance(arg_part, dict):
                             arg_part = json.dumps(arg_part, ensure_ascii=False)
                         if isinstance(arg_part, str) and arg_part:
@@ -4448,7 +4453,7 @@ class OpenAILocalServer:
         rid = str(response_id or "").strip()
         if not rid:
             return False
-        record_payload = {
+        record_payload: dict[str, Any] = {
             "response": copy.deepcopy(response_obj),
             "ollama_messages": copy.deepcopy(ollama_messages),
             "passthrough_messages": copy.deepcopy(passthrough_messages),
