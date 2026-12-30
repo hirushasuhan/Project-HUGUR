@@ -265,6 +265,7 @@ jobs:
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
+          python desktop/scripts/validate_csharp_helpers.py
           python tools/ci_gate_runner.py desktop-scripts
 
       - name: Run Unified Node.js Test Suites (Zero Skips)

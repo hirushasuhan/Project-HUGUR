@@ -105,6 +105,7 @@
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
 /desktop/scripts/validate_tauri_config.py @hirushasuhan
 /desktop/scripts/validate_tauri_ipc.py @hirushasuhan
+/desktop/scripts/validate_csharp_helpers.py @hirushasuhan
 /desktop/ui/index.html @hirushasuhan
 /desktop/ui/app.js @hirushasuhan
 /desktop/ui/csp_sanitizer.js @hirushasuhan
