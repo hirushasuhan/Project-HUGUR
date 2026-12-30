@@ -22,6 +22,9 @@ export const _hubState = {
   detectedFolders: [],
   indexedModels: [],
   queueJobs: [],
+  knownCompletedJobIds: new Set(),
+  queueHydrated: false,
+  enqueueInFlight: false,
   searchTimer: null,
   queuePoller: null,
   searchRequestSeq: 0,
@@ -195,6 +198,11 @@ export function initModelHub() {
   const btnRefreshQueue = document.getElementById("btn-hub-refresh-queue");
   if (btnRefreshQueue) {
     btnRefreshQueue.addEventListener("click", () => loadHubQueue());
+  }
+
+  const queueBadge = document.getElementById("hub-queue-count-badge");
+  if (queueBadge && (queueBadge.textContent || "").trim() === "0") {
+    queueBadge.classList.add("hub-tab-count-muted");
   }
 
   loadHubSearch();
@@ -580,6 +588,122 @@ export function updateHubInspectorQuantFit(detail, insp) {
   }
 }
 
+const ACTIVE_QUEUE_STATUSES = new Set(["queued", "downloading", "verifying"]);
+
+function _getHubQueueJobKey(job) {
+  if (!job || typeof job !== "object") return "";
+  if (job.job_id !== undefined && job.job_id !== null && String(job.job_id).trim()) {
+    return String(job.job_id).trim();
+  }
+  return `${String(job.model_id || "").trim()}|${String(job.quantization || "").trim()}|${String(job.runtime || "").trim()}`;
+}
+
+function _getInspectorCtaLabel(detail, runtime) {
+  if (detail && detail.registry === "ollama") return "Pull with Ollama";
+  return runtime === "ollama" ? "Queue Download (Ollama)" : "Queue Download (llama.cpp)";
+}
+
+export function hasActiveQueueJobForSelection(
+  detail,
+  quantIdx = _hubState.selectedQuantIdx,
+  runtime = _hubState.targetRuntime,
+) {
+  if (!detail || detail.registry === "ollama") return false;
+  const jobs = Array.isArray(_hubState.queueJobs) ? _hubState.queueJobs : [];
+  if (jobs.length === 0) return false;
+
+  const quants = detail.quantizations || [];
+  const chosen = quants[quantIdx] || quants[0] || null;
+  const targetModelId = String(detail.id || "").trim().toLowerCase();
+  const targetQuant = String((chosen && chosen.quant) || "GGUF").trim().toLowerCase();
+  const targetRuntime = (runtime === "ollama" ? "ollama" : "llama.cpp").toLowerCase();
+
+  if (!targetModelId) return false;
+
+  return jobs.some((job) => {
+    if (!job || !ACTIVE_QUEUE_STATUSES.has(String(job.status || "").trim().toLowerCase())) {
+      return false;
+    }
+    const jobModelId = String(job.model_id || "").trim().toLowerCase();
+    const jobQuant = String(job.quantization || "GGUF").trim().toLowerCase();
+    const jobRuntime = String(job.runtime || "").trim().toLowerCase();
+    return (
+      jobModelId === targetModelId &&
+      jobQuant === targetQuant &&
+      jobRuntime === targetRuntime
+    );
+  });
+}
+
+export function syncHubInspectorQueueButton(detailOverride = null) {
+  const btnQueue = document.getElementById("btn-hub-queue-download");
+  if (!btnQueue) return;
+
+  const detail = detailOverride || _hubState.selectedDetail;
+  if (_hubState.enqueueInFlight) {
+    btnQueue.disabled = true;
+    btnQueue.setAttribute("aria-busy", "true");
+    btnQueue.textContent = "Queueing download...";
+    btnQueue.dataset.queueState = "enqueueing";
+    return;
+  }
+
+  btnQueue.removeAttribute("aria-busy");
+  if (detail && hasActiveQueueJobForSelection(detail, _hubState.selectedQuantIdx, _hubState.targetRuntime)) {
+    btnQueue.disabled = true;
+    btnQueue.textContent = "Already in Queue";
+    btnQueue.dataset.queueState = "already-queued";
+    return;
+  }
+
+  btnQueue.disabled = false;
+  btnQueue.textContent = _getInspectorCtaLabel(detail, _hubState.targetRuntime);
+  delete btnQueue.dataset.queueState;
+}
+
+export function _resolveCompletedQueueModelName(job) {
+  if (!job || typeof job !== "object") return "";
+  const files = Array.isArray(job.files) ? job.files : [];
+  const primaryFile = files.find((f) => f && !f.is_mmproj && f.filename) || files[0] || null;
+  const primaryFilename = primaryFile && primaryFile.filename ? String(primaryFile.filename).trim() : "";
+  const primaryFinalPath = primaryFile && primaryFile.final_path ? String(primaryFile.final_path).trim().toLowerCase() : "";
+  const primaryStem = primaryFilename.replace(/\.gguf$/i, "").toLowerCase();
+
+  const indexed = Array.isArray(_hubState.indexedModels) ? _hubState.indexedModels : [];
+  if (indexed.length > 0 && (primaryFilename || primaryFinalPath)) {
+    const matched = indexed.find((m) => {
+      if (!m || !m.name) return false;
+      const mPath = String(m.path || "").trim().toLowerCase();
+      const mName = String(m.name || "").trim().toLowerCase();
+      if (primaryFinalPath && mPath === primaryFinalPath) return true;
+      if (primaryFilename) {
+        const lowerFile = primaryFilename.toLowerCase();
+        if (mPath.endsWith(`/${lowerFile}`) || mPath.endsWith(`\\${lowerFile}`)) return true;
+        if (mName === lowerFile || mName === primaryStem) return true;
+      }
+      return false;
+    });
+    if (matched && matched.name) return matched.name;
+  }
+
+  return primaryFilename || String(job.model_id || "").trim();
+}
+
+export async function _useCompletedQueueJobInChat(job) {
+  const modelName = _resolveCompletedQueueModelName(job);
+  if (!modelName) return { ok: false, reason: "missing_model" };
+  let switchResult = { ok: true };
+  if (typeof switchModel === "function") {
+    switchResult = await switchModel(modelName);
+  }
+  if (!switchResult || switchResult.ok !== false) {
+    if (typeof switchTab === "function") {
+      switchTab("chat");
+    }
+  }
+  return switchResult;
+}
+
 export function renderHubInspector(detail) {
   const insp = document.getElementById("hub-model-inspector");
   if (!insp) return;
@@ -635,11 +759,14 @@ export function renderHubInspector(detail) {
     _hubState.targetRuntime = "llama.cpp";
   }
 
-  const getInspectorCtaLabel = (runtime) => {
-    if (isOllamaRegistry) return "Pull with Ollama";
-    return runtime === "ollama" ? "Queue Download (Ollama)" : "Queue Download (llama.cpp)";
-  };
-  const ctaLabel = getInspectorCtaLabel(_hubState.targetRuntime);
+  const ctaLabel =
+    typeof _getInspectorCtaLabel === "function"
+      ? _getInspectorCtaLabel(detail, _hubState.targetRuntime)
+      : isOllamaRegistry
+        ? "Pull with Ollama"
+        : _hubState.targetRuntime === "ollama"
+          ? "Queue Download (Ollama)"
+          : "Queue Download (llama.cpp)";
 
   const runtimeControlHtml = isOllamaRegistry
     ? `<div>
@@ -693,6 +820,9 @@ export function renderHubInspector(detail) {
     radio.addEventListener("change", () => {
       _hubState.selectedQuantIdx = Number(radio.value) || 0;
       updateHubInspectorQuantFit(detail, insp);
+      if (typeof syncHubInspectorQueueButton === "function") {
+        syncHubInspectorQueueButton(detail);
+      }
     });
   });
 
@@ -708,13 +838,21 @@ export function renderHubInspector(detail) {
   if (rtSel) {
     rtSel.addEventListener("change", () => {
       _hubState.targetRuntime = rtSel.value === "ollama" ? "ollama" : "llama.cpp";
-      if (btnQueue) {
-        btnQueue.textContent = getInspectorCtaLabel(_hubState.targetRuntime);
+      if (typeof syncHubInspectorQueueButton === "function") {
+        syncHubInspectorQueueButton(detail);
+      } else if (btnQueue) {
+        btnQueue.textContent =
+          _hubState.targetRuntime === "ollama"
+            ? "Queue Download (Ollama)"
+            : "Queue Download (llama.cpp)";
       }
     });
   }
 
   if (btnQueue) {
+    if (typeof syncHubInspectorQueueButton === "function") {
+      syncHubInspectorQueueButton(detail);
+    }
     btnQueue.addEventListener("click", () => handleHubQueueAction(detail));
   }
 }
@@ -734,12 +872,21 @@ export async function handleHubQueueAction(detail) {
     return;
   }
 
+  if (_hubState.enqueueInFlight) {
+    return;
+  }
+
   if (!chosen || !Array.isArray(chosen.shards) || chosen.shards.length === 0) {
     showToast("No downloadable GGUF shards found for this variant.", "warning");
     return;
   }
 
   const targetRuntime = _hubState.targetRuntime === "ollama" ? "ollama" : "llama.cpp";
+  if (hasActiveQueueJobForSelection(detail, _hubState.selectedQuantIdx, targetRuntime)) {
+    syncHubInspectorQueueButton(detail);
+    return;
+  }
+
   const files = chosen.shards.map((s) => ({
     filename: s.filename,
     url: s.url,
@@ -758,6 +905,9 @@ export async function handleHubQueueAction(detail) {
       is_mmproj: true,
     });
   }
+
+  _hubState.enqueueInFlight = true;
+  syncHubInspectorQueueButton(detail);
 
   try {
     const res = await fetch(`${API_BASE}/api/hub/queue`, {
@@ -787,6 +937,9 @@ export async function handleHubQueueAction(detail) {
   } catch (err) {
     const errMsg = _sanitizeHubErrorMessage(err, "Could not queue download.");
     showToast(errMsg, "error");
+  } finally {
+    _hubState.enqueueInFlight = false;
+    syncHubInspectorQueueButton(detail);
   }
 }
 
@@ -1058,12 +1211,77 @@ export async function loadHubQueue() {
       renderHubQueueError(_sanitizeHubErrorMessage(data.error, fallbackMsg));
       return data;
     }
-    _hubState.queueJobs = data.jobs || [];
-    renderHubQueue(_hubState.queueJobs);
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    _hubState.queueJobs = jobs;
 
-    const activeCount = _hubState.queueJobs.filter((j) => ["queued", "downloading", "verifying"].includes(j.status)).length;
+    if (!(_hubState.knownCompletedJobIds instanceof Set)) {
+      _hubState.knownCompletedJobIds = new Set();
+    }
+
+    const newlyCompleted = [];
+    if (!_hubState.queueHydrated) {
+      jobs.forEach((job) => {
+        if (job && job.status === "completed") {
+          const key = _getHubQueueJobKey(job);
+          if (key) _hubState.knownCompletedJobIds.add(key);
+        }
+      });
+      _hubState.queueHydrated = true;
+    } else {
+      jobs.forEach((job) => {
+        const key = _getHubQueueJobKey(job);
+        if (!key) return;
+        if (job.status === "completed") {
+          if (!_hubState.knownCompletedJobIds.has(key)) {
+            _hubState.knownCompletedJobIds.add(key);
+            newlyCompleted.push(job);
+          }
+        } else if (_hubState.knownCompletedJobIds.has(key)) {
+          _hubState.knownCompletedJobIds.delete(key);
+        }
+      });
+    }
+
+    renderHubQueue(_hubState.queueJobs);
+    syncHubInspectorQueueButton();
+
+    const activeCount = _hubState.queueJobs.filter((j) =>
+      ACTIVE_QUEUE_STATUSES.has(String((j && j.status) || "").trim().toLowerCase()),
+    ).length;
     const badge = document.getElementById("hub-queue-count-badge");
-    if (badge) badge.textContent = String(activeCount || _hubState.queueJobs.length);
+    if (badge) {
+      badge.textContent = String(activeCount);
+      badge.classList.toggle("hub-tab-count-muted", activeCount === 0);
+    }
+
+    if (newlyCompleted.length > 0) {
+      const refreshTasks = [Promise.resolve().then(() => loadHubWatchFolders())];
+      if (typeof loadInstalledModels === "function") {
+        refreshTasks.push(Promise.resolve().then(() => loadInstalledModels()));
+      }
+      await Promise.allSettled(refreshTasks);
+
+      if (typeof showToast === "function") {
+        const primaryJob = newlyCompleted[0];
+        const shortName = String(primaryJob.model_id || "").split("/").pop() || primaryJob.model_id || "Model";
+        const toastMsg =
+          newlyCompleted.length === 1
+            ? `${shortName} is now available in Chat`
+            : `${newlyCompleted.length} downloaded models are now available in Chat`;
+        showToast(
+          toastMsg,
+          "success",
+          newlyCompleted.length === 1 ? "Model Ready" : "Models Ready",
+          null,
+          {
+            actionLabel: "Open Chat",
+            onAction: () => {
+              _useCompletedQueueJobInChat(primaryJob);
+            },
+          },
+        );
+      }
+    }
 
     if (!_hubState.queuePoller) {
       _hubState.queuePoller = createSingleFlightPoller(() => loadHubQueue(), 1200);
@@ -1092,13 +1310,16 @@ export function renderHubQueue(jobs) {
 
   jobs.forEach((job) => {
     const card = document.createElement("div");
-    card.className = "hub-queue-card";
+    const isCompleted = job.status === "completed";
+    card.className = `hub-queue-card${isCompleted ? " hub-queue-card-completed" : ""}`;
     const pct = Math.min(100, Math.max(0, Number(job.progress_pct || 0)));
-    const statusBadgeClass = job.status === "completed" ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
+    const statusBadgeClass = isCompleted ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
 
     const filesHtml = (job.files || []).map((f) => {
-      const shaTag = f.sha256_verified ? " · SHA-256 OK" : (f.status === "verifying" ? " · Verifying SHA-256..." : "");
-      return `<div>${escapeHtml(f.filename)} — ${escapeHtml(_formatBytesShort(f.downloaded_bytes))} / ${escapeHtml(_formatBytesShort(f.size_bytes))}${escapeHtml(shaTag)}</div>`;
+      const shaHtml = f.sha256_verified
+        ? ` · <span class="hub-queue-sha-ok">SHA-256 OK</span>`
+        : (f.status === "verifying" ? " · Verifying SHA-256..." : "");
+      return `<div>${escapeHtml(f.filename)} — ${escapeHtml(_formatBytesShort(f.downloaded_bytes))} / ${escapeHtml(_formatBytesShort(f.size_bytes))}${shaHtml}</div>`;
     }).join("");
 
     const actionButtons = [];
@@ -1108,31 +1329,61 @@ export function renderHubQueue(jobs) {
     if (job.status === "paused" || job.status === "error") {
       actionButtons.push(`<button type="button" class="btn btn-primary btn-xs btn-q-action" data-action="resume">Resume</button>`);
     }
-    if (job.status !== "completed" && job.status !== "cancelled") {
+    if (!isCompleted && job.status !== "cancelled") {
       actionButtons.push(`<button type="button" class="btn btn-secondary btn-xs text-danger btn-q-action" data-action="cancel">Cancel</button>`);
+    }
+    if (isCompleted) {
+      actionButtons.push(`<button type="button" class="btn btn-primary btn-xs btn-q-use-chat">Use in Chat</button>`);
     }
     if (["completed", "cancelled", "error"].includes(job.status)) {
       actionButtons.push(`<button type="button" class="btn btn-secondary btn-xs btn-q-action" data-action="remove">Dismiss</button>`);
     }
 
+    const completedFooterHtml = isCompleted
+      ? `<div class="hub-queue-completed-footer">
+          <div class="hub-queue-ready-note">
+            <svg class="hub-queue-ready-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span>Added to Local Libraries and ready in Chat</span>
+          </div>
+          <div class="hub-queue-card-actions">
+            ${actionButtons.join("")}
+          </div>
+        </div>`
+      : "";
+
     card.innerHTML = `
       <div class="hub-queue-top">
         <div>
-          <strong class="font-mono" style="font-size:13px;">${escapeHtml(job.model_id)}</strong>
+          <strong class="font-mono hub-queue-model-id">${escapeHtml(job.model_id)}</strong>
           <span class="hub-pill mono" style="margin-left:6px;">${escapeHtml(job.quantization || "GGUF")}</span>
           <span class="hub-fit-badge ${statusBadgeClass}" style="margin-left:6px;">${escapeHtml(job.status)}</span>
         </div>
         <div class="flex-center-gap">
-          <span class="font-mono text-xs">${pct.toFixed(1)}%</span>
-          ${actionButtons.join("")}
+          <span class="font-mono text-xs${isCompleted ? " hub-queue-pct-completed" : ""}">${pct.toFixed(1)}%</span>
+          ${isCompleted ? "" : actionButtons.join("")}
         </div>
       </div>
       <div class="hub-queue-progress-track">
-        <div class="hub-queue-progress-fill" style="width:${pct}%"></div>
+        <div class="hub-queue-progress-fill${isCompleted ? " completed" : ""}" style="width:${pct}%"></div>
       </div>
       <div class="hub-queue-files">${filesHtml}</div>
+      ${completedFooterHtml}
       ${job.error ? `<div class="text-xs text-danger">${escapeHtml(job.error)}</div>` : ""}
     `;
+
+    const useChatBtn = card.querySelector(".btn-q-use-chat");
+    if (useChatBtn) {
+      useChatBtn.addEventListener("click", async () => {
+        useChatBtn.disabled = true;
+        try {
+          await _useCompletedQueueJobInChat(job);
+        } finally {
+          if (useChatBtn.isConnected) {
+            useChatBtn.disabled = false;
+          }
+        }
+      });
+    }
 
     const cardActionButtons = Array.from(card.querySelectorAll(".btn-q-action"));
     cardActionButtons.forEach((btn) => {
@@ -2282,6 +2533,6 @@ export function shouldBlockGlobalShortcutForModal(e) {
 }
 
 
-registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
+registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, hasActiveQueueJobForSelection, syncHubInspectorQueueButton, _resolveCompletedQueueModelName, _useCompletedQueueJobInChat, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
 defineGlobalState("_modalA11yInitialized", () => _modalA11yInitialized, (__v) => { _modalA11yInitialized = __v; });
 defineGlobalState("_modalA11yController", () => _modalA11yController, (__v) => { _modalA11yController = __v; });
