@@ -1467,8 +1467,9 @@
             </div>
             <div class="documents-drawer-body">
               <button type="button" class="btn btn-primary btn-sm btn-new-rag-collection" id="btn-new-rag-collection">+ New Collection</button>
-              <form id="rag-new-collection-form" class="rag-new-collection-form hidden">
-                <input type="text" id="rag-new-collection-name" class="form-input form-input-sm" placeholder="Collection name (e.g. API Specs)" maxlength="80" autocomplete="off" aria-label="New collection name" />
+              <form id="rag-new-collection-form" class="rag-new-collection-form hidden" novalidate>
+                <input type="text" id="rag-new-collection-name" class="form-input form-input-sm" placeholder="Collection name (e.g. API Specs)" maxlength="80" autocomplete="off" aria-label="New collection name" aria-describedby="rag-new-collection-error" aria-invalid="false" />
+                <div id="rag-new-collection-error" class="rag-form-error hidden" role="alert"></div>
                 <div class="rag-new-collection-actions">
                   <button type="submit" id="btn-submit-rag-collection" class="btn btn-primary btn-xs">Create</button>
                   <button type="button" id="btn-cancel-rag-collection" class="btn btn-xs">Cancel</button>
@@ -1481,13 +1482,21 @@
               <div class="rag-collections-section">
                 <span class="rag-section-label">SAVED COLLECTIONS</span>
                 <div class="rag-collections-list" id="rag-collections-list" tabindex="0" role="region" aria-label="Saved document collections">
-                  <div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>
+                  <div class="rag-collections-empty">No saved collections yet. Create a collection above to index files locally.</div>
                 </div>
               </div>
-              <div class="rag-dropzone" id="rag-dropzone" role="button" tabindex="0" aria-labelledby="rag-dropzone-text rag-dropzone-target" aria-describedby="rag-dropzone-target">
+              <div class="rag-dropzone is-muted" id="rag-dropzone" role="button" tabindex="0" aria-labelledby="rag-dropzone-text rag-dropzone-target" aria-describedby="rag-dropzone-target">
+                <div class="rag-dropzone-target-row" id="rag-dropzone-target-row">
+                  <label class="rag-dropzone-target-label" for="rag-dropzone-target-select">Upload target</label>
+                  <div class="rag-dropzone-select-wrap">
+                    <select id="rag-dropzone-target-select" class="rag-dropzone-target-select" disabled>
+                      <option value="">Create a collection first</option>
+                    </select>
+                  </div>
+                </div>
                 <svg class="rag-dropzone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
                 <p class="rag-dropzone-text" id="rag-dropzone-text">Drop PDF, MD, or TXT files to index locally</p>
-                <span class="rag-dropzone-target" id="rag-dropzone-target">Select a collection above to index files</span>
+                <span class="rag-dropzone-target" id="rag-dropzone-target">Create a collection above to index files</span>
                 <input type="file" id="rag-file-input" class="hidden" aria-label="Upload document to local RAG collection" multiple accept=".txt,.md,.pdf,.doc,.docx,.xls,.xlsx,.csv,.json,.py,.js,.ts,.html,.css,.xml,.yaml,.yml,.log" />
               </div>
             </div>

@@ -80,6 +80,8 @@ class _MockRagState:
         self.upload_release_event.set()
         self.upload_started_event = threading.Event()
         self.deleted_doc_ids: list[str] = []
+        self.uploaded_targets: list[tuple[str, str]] = []
+        self.rename_calls: list[tuple[str, str]] = []
         self.parsed_attachment_calls = 0
         self.embedding_status: dict[str, Any] = {
             "available": False,
@@ -207,20 +209,117 @@ def _make_handler(state: _MockRagState):
             except Exception:
                 payload = {}
 
+            if path == "/api/rag/collections":
+                raw_name = " ".join(str(payload.get("name") or "").strip().split())
+                if not raw_name:
+                    self._send_json(
+                        {"success": False, "error": "Collection name cannot be empty."},
+                        status=400,
+                    )
+                    return
+                if len(raw_name) > 80:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Collection name must be 80 characters or fewer.",
+                        },
+                        status=400,
+                    )
+                    return
+                if any(
+                    c["name"].lower() == raw_name.lower() for c in state.collections
+                ):
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"A collection named '{raw_name}' already exists.",
+                        },
+                        status=400,
+                    )
+                    return
+                new_col = {
+                    "id": f"col-created-{len(state.collections) + 1}",
+                    "name": raw_name,
+                    "file_count": 0,
+                    "documents": [],
+                }
+                state.collections.insert(0, new_col)
+                self._send_json({"success": True, "collection": new_col}, status=201)
+                return
+
+            if path == "/api/rag/collections/rename":
+                col_id = str(payload.get("collection_id") or "").strip()
+                raw_name = " ".join(str(payload.get("name") or "").strip().split())
+                if not col_id:
+                    self._send_json(
+                        {"success": False, "error": "collection_id is required."},
+                        status=400,
+                    )
+                    return
+                if not raw_name:
+                    self._send_json(
+                        {"success": False, "error": "Collection name cannot be empty."},
+                        status=400,
+                    )
+                    return
+                if len(raw_name) > 80:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": "Collection name must be 80 characters or fewer.",
+                        },
+                        status=400,
+                    )
+                    return
+                target_col = next(
+                    (c for c in state.collections if c["id"] == col_id), None
+                )
+                if target_col is None:
+                    self._send_json(
+                        {"success": False, "error": f"Collection not found: {col_id}"},
+                        status=404,
+                    )
+                    return
+                conflict = next(
+                    (
+                        c
+                        for c in state.collections
+                        if c["id"] != col_id and c["name"].lower() == raw_name.lower()
+                    ),
+                    None,
+                )
+                if conflict is not None:
+                    self._send_json(
+                        {
+                            "success": False,
+                            "error": f"A collection named '{conflict['name']}' already exists.",
+                        },
+                        status=400,
+                    )
+                    return
+                target_col["name"] = raw_name
+                state.rename_calls.append((col_id, raw_name))
+                self._send_json({"success": True, "collection": target_col}, status=200)
+                return
+
             if path == "/api/rag/collections/upload":
                 state.upload_started_event.set()
                 state.upload_release_event.wait(timeout=10)
-                col_id = payload.get("collection_id")
-                fname = payload.get("name", "uploaded.txt")
+                col_id = str(payload.get("collection_id") or "")
+                fname = str(payload.get("name", "uploaded.txt"))
+                state.uploaded_targets.append((col_id, fname))
+                target_col = next(
+                    (c for c in state.collections if c["id"] == col_id), None
+                )
+                doc_count = len(target_col["documents"]) if target_col else 0
                 new_doc = {
-                    "id": f"doc-{len(state.collections[0]['documents']) + 1}",
+                    "id": f"doc-{col_id}-{doc_count + 1}",
                     "filename": fname,
                     "chunk_count": 24,
                 }
-                for col in state.collections:
-                    if col["id"] == col_id:
-                        col["documents"].append(new_doc)
-                        col["file_count"] = len(col["documents"])
+                if target_col is not None:
+                    target_col["documents"].append(new_doc)
+                    target_col["file_count"] = len(target_col["documents"])
                 self._send_json({"success": True, "document": new_doc}, status=201)
                 return
 
@@ -298,6 +397,19 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
               localStorage.setItem('hugur_active_rag_collections', JSON.stringify(['col-api-specs']));
               localStorage.setItem('hugur_pinned_chat_attachments', JSON.stringify([]));
               if (typeof loadPersistedRagState === 'function') loadPersistedRagState();
+              if (typeof ragDropzoneTargetId !== 'undefined') ragDropzoneTargetId = '';
+              const newForm = document.getElementById('rag-new-collection-form');
+              if (newForm) newForm.classList.add('hidden');
+              const newInput = document.getElementById('rag-new-collection-name');
+              if (newInput) {
+                newInput.value = '';
+                newInput.setAttribute('aria-invalid', 'false');
+              }
+              const newErr = document.getElementById('rag-new-collection-error');
+              if (newErr) {
+                newErr.textContent = '';
+                newErr.classList.add('hidden');
+              }
               const installModal = document.getElementById('model-install-modal');
               if (installModal && !installModal.classList.contains('hidden')) {
                 const closeBtn = document.getElementById('btn-close-install-modal');
@@ -482,6 +594,355 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
             timeout=5000,
         )
         self.assertEqual(self.state.deleted_doc_ids, ["doc-auth-guide"])
+
+    def test_dropzone_target_matches_display_order_when_lower_checked_first(
+        self,
+    ) -> None:
+        self.state.collections = [
+            {
+                "id": "col-api-specs",
+                "name": "API Specs",
+                "file_count": 1,
+                "documents": [
+                    {"id": "doc-auth", "filename": "auth-guide.md", "chunk_count": 12}
+                ],
+            },
+            {
+                "id": "col-product-notes",
+                "name": "Product Notes",
+                "file_count": 1,
+                "documents": [
+                    {"id": "doc-road", "filename": "roadmap.md", "chunk_count": 6}
+                ],
+            },
+        ]
+        self.page.evaluate(
+            """() => {
+              activeRagCollectionIds = [];
+              ragDropzoneTargetId = '';
+              saveActiveRagCollections();
+              return fetchRagCollections();
+            }"""
+        )
+        self.page.wait_for_selector(
+            ".rag-collection-card[data-col-id='col-product-notes']", timeout=5000
+        )
+
+        # Check lower collection first, then upper collection second
+        self.page.locator(
+            ".rag-collection-checkbox[data-col-id='col-product-notes']"
+        ).check()
+        self.page.locator(
+            ".rag-collection-checkbox[data-col-id='col-api-specs']"
+        ).check()
+
+        # Display order puts API Specs first, so selector and drop target must both be API Specs
+        self.assertEqual(
+            self.page.locator("#rag-dropzone-target-select").input_value(),
+            "col-api-specs",
+        )
+        self.assertEqual(
+            self.page.locator("#rag-dropzone-target").inner_text().strip(),
+            "Uploads into API Specs",
+        )
+
+        # Drop a file onto #rag-dropzone and verify it routes to col-api-specs
+        self.page.evaluate(
+            """() => {
+              const dz = document.getElementById('rag-dropzone');
+              const dt = new DataTransfer();
+              dt.items.add(new File(['spec body'], 'openapi.yaml', { type: 'text/yaml' }));
+              dz.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+            }"""
+        )
+        self.page.wait_for_function(
+            """() => {
+              const card = document.querySelector(".rag-collection-card[data-col-id='col-api-specs']");
+              return card && card.textContent.includes('openapi.yaml');
+            }""",
+            timeout=5000,
+        )
+        self.assertEqual(
+            self.state.uploaded_targets[-1], ("col-api-specs", "openapi.yaml")
+        )
+
+    def test_changing_dropzone_target_dropdown_routes_click_and_drop_uploads(
+        self,
+    ) -> None:
+        self.state.collections = [
+            {
+                "id": "col-api-specs",
+                "name": "API Specs",
+                "file_count": 1,
+                "documents": [
+                    {"id": "doc-auth", "filename": "auth-guide.md", "chunk_count": 12}
+                ],
+            },
+            {
+                "id": "col-product-notes",
+                "name": "Product Notes",
+                "file_count": 1,
+                "documents": [
+                    {"id": "doc-road", "filename": "roadmap.md", "chunk_count": 6}
+                ],
+            },
+        ]
+        self.page.evaluate(
+            """() => {
+              activeRagCollectionIds = ['col-api-specs', 'col-product-notes'];
+              ragDropzoneTargetId = '';
+              saveActiveRagCollections();
+              return fetchRagCollections();
+            }"""
+        )
+        self.page.wait_for_selector(
+            ".rag-collection-card[data-col-id='col-product-notes']", timeout=5000
+        )
+
+        # Explicitly choose Product Notes in the dropzone dropdown
+        self.page.locator("#rag-dropzone-target-select").select_option(
+            "col-product-notes"
+        )
+        self.assertEqual(
+            self.page.locator("#rag-dropzone-target").inner_text().strip(),
+            "Uploads into Product Notes",
+        )
+        # Active chat checkboxes remain unchanged
+        self.assertTrue(
+            self.page.locator(
+                ".rag-collection-checkbox[data-col-id='col-api-specs']"
+            ).is_checked()
+        )
+        self.assertTrue(
+            self.page.locator(
+                ".rag-collection-checkbox[data-col-id='col-product-notes']"
+            ).is_checked()
+        )
+
+        # Drag-and-drop routes to Product Notes
+        self.page.evaluate(
+            """() => {
+              const dz = document.getElementById('rag-dropzone');
+              const dt = new DataTransfer();
+              dt.items.add(new File(['notes'], 'release-notes.md', { type: 'text/markdown' }));
+              dz.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+            }"""
+        )
+        self.page.wait_for_function(
+            """() => {
+              const card = document.querySelector(".rag-collection-card[data-col-id='col-product-notes']");
+              return card && card.textContent.includes('release-notes.md');
+            }""",
+            timeout=5000,
+        )
+        self.assertEqual(
+            self.state.uploaded_targets[-1], ("col-product-notes", "release-notes.md")
+        )
+
+        # Click-picker routes to Product Notes even if Product Notes checkbox is unchecked
+        self.page.locator(
+            ".rag-collection-checkbox[data-col-id='col-product-notes']"
+        ).uncheck()
+        self.assertEqual(
+            self.page.locator("#rag-dropzone-target-select").input_value(),
+            "col-product-notes",
+        )
+        self.page.locator("#rag-file-input").set_input_files(
+            {
+                "name": "picked-spec.txt",
+                "mimeType": "text/plain",
+                "buffer": b"picked content",
+            }
+        )
+        self.page.wait_for_function(
+            """() => {
+              const card = document.querySelector(".rag-collection-card[data-col-id='col-product-notes']");
+              return card && card.textContent.includes('picked-spec.txt');
+            }""",
+            timeout=5000,
+        )
+        self.assertEqual(
+            self.state.uploaded_targets[-1], ("col-product-notes", "picked-spec.txt")
+        )
+
+    def test_empty_drawer_mutes_dropzone_and_focuses_new_collection_form(self) -> None:
+        self.state.collections = []
+        self.page.evaluate(
+            """() => {
+              activeRagCollectionIds = [];
+              ragDropzoneTargetId = '';
+              saveActiveRagCollections();
+              return fetchRagCollections();
+            }"""
+        )
+        empty_el = self.page.locator("#rag-collections-list .rag-collections-empty")
+        empty_el.wait_for(state="visible", timeout=5000)
+        self.assertEqual(
+            empty_el.inner_text().strip(),
+            "No saved collections yet. Create a collection above to index files locally.",
+        )
+        self.assertEqual(
+            self.page.locator("#rag-dropzone-target").inner_text().strip(),
+            "Create a collection above to index files",
+        )
+        self.assertTrue(
+            self.page.locator("#rag-dropzone").evaluate(
+                "el => el.classList.contains('is-muted')"
+            )
+        )
+        self.assertTrue(self.page.locator("#rag-dropzone-target-select").is_disabled())
+
+        # Clicking the muted dropzone focuses #rag-new-collection-name instead of opening a dialog
+        self.page.locator("#rag-dropzone-text").click()
+        self.page.locator("#rag-new-collection-form").wait_for(
+            state="visible", timeout=5000
+        )
+        focused_id = self.page.evaluate("() => document.activeElement?.id || ''")
+        self.assertEqual(focused_id, "rag-new-collection-name")
+        self.assertTrue(
+            self.page.locator("#pai-dialog-modal").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
+        )
+
+    def test_new_collection_form_inline_validation_and_focus_retention(self) -> None:
+        self.page.locator("#btn-new-rag-collection").click()
+        self.page.locator("#rag-new-collection-form").wait_for(
+            state="visible", timeout=5000
+        )
+
+        # Submit blank text
+        self.page.locator("#rag-new-collection-name").fill("   ")
+        self.page.locator("#btn-submit-rag-collection").click()
+        err = self.page.locator("#rag-new-collection-error")
+        err.wait_for(state="visible", timeout=5000)
+        self.assertEqual(err.get_attribute("role"), "alert")
+        self.assertIn("cannot be empty", err.inner_text().lower())
+        self.assertEqual(
+            self.page.locator("#rag-new-collection-name").get_attribute("aria-invalid"),
+            "true",
+        )
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id || ''"),
+            "rag-new-collection-name",
+        )
+
+        if CAPTURE_SCREENSHOTS:
+            self.page.screenshot(path="/tmp/hugur_docs_drawer_validation.png")
+
+        # Submit case-insensitive duplicate
+        self.page.locator("#rag-new-collection-name").fill("api specs")
+        self.page.locator("#btn-submit-rag-collection").click()
+        self.assertIn("already exists", err.inner_text().lower())
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id || ''"),
+            "rag-new-collection-name",
+        )
+
+        # Typing clears validation error
+        self.page.locator("#rag-new-collection-name").fill("Design Docs")
+        self.assertTrue(err.evaluate("el => el.classList.contains('hidden')"))
+        self.assertEqual(
+            self.page.locator("#rag-new-collection-name").get_attribute("aria-invalid"),
+            "false",
+        )
+
+    def test_inline_collection_rename_flow_persists_and_updates_selector(self) -> None:
+        self.state.collections = [
+            {
+                "id": "col-api-specs",
+                "name": "API Specs",
+                "file_count": 2,
+                "documents": [
+                    {"id": "doc-open", "filename": "openapi.yaml", "chunk_count": 10},
+                    {"id": "doc-auth", "filename": "auth-guide.md", "chunk_count": 12},
+                ],
+            },
+            {
+                "id": "col-product-notes",
+                "name": "Product Notes",
+                "file_count": 1,
+                "documents": [
+                    {"id": "doc-road", "filename": "roadmap.md", "chunk_count": 6}
+                ],
+            },
+        ]
+        self.page.evaluate(
+            """() => {
+              activeRagCollectionIds = ['col-api-specs', 'col-product-notes'];
+              ragDropzoneTargetId = '';
+              saveActiveRagCollections();
+              return fetchRagCollections();
+            }"""
+        )
+        self.page.wait_for_selector(
+            ".rag-collection-card[data-col-id='col-product-notes']", timeout=5000
+        )
+
+        # Open inline rename on API Specs
+        self.page.locator(
+            "[data-action='rename-rag-collection'][data-col-id='col-api-specs']"
+        ).click()
+        rename_input = self.page.locator(
+            ".rag-collection-rename-input[data-col-id='col-api-specs']"
+        )
+        rename_input.wait_for(state="visible", timeout=5000)
+
+        if CAPTURE_SCREENSHOTS:
+            self.page.screenshot(path="/tmp/hugur_docs_drawer_inline_rename.png")
+
+        # Pressing Escape cancels rename without closing drawer
+        rename_input.press("Escape")
+        self.assertEqual(rename_input.count(), 0)
+        self.assertFalse(
+            self.page.locator("#documents-drawer").evaluate(
+                "el => el.classList.contains('collapsed')"
+            )
+        )
+
+        # Reopen rename, submit blank -> inline alert shown
+        self.page.locator(
+            "[data-action='rename-rag-collection'][data-col-id='col-api-specs']"
+        ).click()
+        rename_input.fill("   ")
+        self.page.locator(
+            "[data-action='save-rag-collection-rename'][data-col-id='col-api-specs']"
+        ).click()
+        rename_err = self.page.locator("#rag-rename-error-col-api-specs")
+        rename_err.wait_for(state="visible", timeout=5000)
+        self.assertEqual(rename_err.get_attribute("role"), "alert")
+
+        # Enter valid name and press Enter to save
+        rename_input.fill("Core API Specs")
+        rename_input.press("Enter")
+        self.page.wait_for_function(
+            """() => {
+              const card = document.querySelector(".rag-collection-card[data-col-id='col-api-specs']");
+              return card && card.querySelector('.rag-collection-name')?.textContent === 'Core API Specs';
+            }""",
+            timeout=5000,
+        )
+        self.assertEqual(self.state.rename_calls, [("col-api-specs", "Core API Specs")])
+        # Active checkbox & files preserved, dropzone selector & hint updated
+        self.assertTrue(
+            self.page.locator(
+                ".rag-collection-checkbox[data-col-id='col-api-specs']"
+            ).is_checked()
+        )
+        self.assertIn(
+            "openapi.yaml",
+            self.page.locator(
+                ".rag-collection-card[data-col-id='col-api-specs']"
+            ).inner_text(),
+        )
+        self.assertEqual(
+            self.page.locator("#rag-dropzone-target").inner_text().strip(),
+            "Uploads into Core API Specs",
+        )
+        selected_label = self.page.locator("#rag-dropzone-target-select").evaluate(
+            "el => el.options[el.selectedIndex]?.textContent || ''"
+        )
+        self.assertEqual(selected_label, "Core API Specs")
 
 
 if __name__ == "__main__":

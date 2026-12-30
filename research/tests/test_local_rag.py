@@ -3572,6 +3572,125 @@ class TestLocalRAGIndexingPreflightHoisting(unittest.TestCase):
         self.assertEqual(res["embedding_model"], "model-v1")
         embed_spy.assert_not_called()
 
+    def test_rename_collection_preserves_id_documents_chunks_and_validates(self):
+        """rename_collection normalizes whitespace, enforces 80-char and case-insensitive uniqueness, and preserves rows."""
+        col_a = self.store.create_collection("API Specs", "Service contracts")
+        col_b = self.store.create_collection("Product Notes")
+        doc = self.store.index_document(
+            filename="openapi.yaml",
+            text="# Auth\nAll endpoints require bearer token verification.",
+            collection_id=col_a["id"],
+        )
+
+        # Rename with extra whitespace -> normalized, ID & docs/chunks preserved
+        renamed = self.store.rename_collection(col_a["id"], "  API   Specs   v2  ")
+        self.assertEqual(renamed["id"], col_a["id"])
+        self.assertEqual(renamed["name"], "API Specs v2")
+        self.assertEqual(renamed["file_count"], 1)
+        self.assertEqual(renamed["chunk_count"], doc["chunk_count"])
+        self.assertEqual(renamed["documents"][0]["id"], doc["id"])
+
+        # Retrieval still finds indexed chunks under the renamed collection
+        res = self.store.retrieve(
+            query="bearer token verification",
+            collection_ids=[col_a["id"]],
+            top_k=2,
+        )
+        self.assertTrue(res["passages"])
+        self.assertEqual(res["passages"][0]["collection_name"], "API Specs v2")
+
+        # Case-only self-rename is permitted
+        case_renamed = self.store.rename_collection(col_a["id"], "api specs v2")
+        self.assertEqual(case_renamed["name"], "api specs v2")
+
+        # Negative controls: empty, whitespace-only, >80 chars, duplicate, unknown id
+        with self.assertRaises(ValueError):
+            self.store.rename_collection(col_a["id"], "   ")
+        with self.assertRaises(ValueError):
+            self.store.rename_collection(col_a["id"], "x" * 81)
+        with self.assertRaises(ValueError):
+            self.store.rename_collection(col_a["id"], "product notes")
+        with self.assertRaises(ValueError):
+            self.store.rename_collection("col_nonexistent", "Valid Name")
+        with self.assertRaises(ValueError):
+            self.store.rename_collection("", "Valid Name")
+        self.assertEqual(
+            self.store.get_collection(col_b["id"])["name"], "Product Notes"
+        )
+
+    def test_bridge_rename_collection_route(self):
+        """POST /api/rag/collections/rename persists valid renames and rejects invalid/missing requests."""
+        col_a = self.store.create_collection("API Specs")
+        self.store.create_collection("Product Notes")
+        doc = self.store.index_document(
+            filename="auth.md",
+            text="Token rotation runs hourly.",
+            collection_id=col_a["id"],
+        )
+
+        token = bridge_server.PAI_BRIDGE_TOKEN
+        server = ThreadingHTTPServer(("127.0.0.1", 0), bridge_server.PAIBridgeHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def _post_rename(payload: dict) -> tuple[int, dict]:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/rag/collections/rename",
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-PAI-Token": token,
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return err.code, json.loads(err.read().decode("utf-8"))
+
+        try:
+            with mock.patch.object(bridge_server, "_local_rag_store", self.store):
+                status, data = _post_rename(
+                    {"collection_id": col_a["id"], "name": "  Core  API  Specs "}
+                )
+                self.assertEqual(status, 200)
+                self.assertTrue(data["success"])
+                self.assertEqual(data["collection"]["id"], col_a["id"])
+                self.assertEqual(data["collection"]["name"], "Core API Specs")
+                self.assertEqual(data["collection"]["file_count"], 1)
+                self.assertEqual(data["collection"]["documents"][0]["id"], doc["id"])
+
+                # Duplicate rejected with 400
+                status_dup, data_dup = _post_rename(
+                    {"collection_id": col_a["id"], "name": "product notes"}
+                )
+                self.assertEqual(status_dup, 400)
+                self.assertFalse(data_dup["success"])
+
+                # Empty name rejected with 400
+                status_empty, data_empty = _post_rename(
+                    {"collection_id": col_a["id"], "name": "   "}
+                )
+                self.assertEqual(status_empty, 400)
+                self.assertFalse(data_empty["success"])
+
+                # Missing collection_id rejected with 400
+                status_missing_id, data_missing_id = _post_rename({"name": "New Name"})
+                self.assertEqual(status_missing_id, 400)
+                self.assertFalse(data_missing_id["success"])
+
+                # Unknown collection_id rejected with 404
+                status_404, data_404 = _post_rename(
+                    {"collection_id": "col_does_not_exist", "name": "New Name"}
+                )
+                self.assertEqual(status_404, 404)
+                self.assertFalse(data_404["success"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

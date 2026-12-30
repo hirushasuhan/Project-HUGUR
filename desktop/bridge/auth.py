@@ -424,6 +424,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/local-server/config"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/local-server/logs/clear"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/rag/collections/rename"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections/upload"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/documents/delete"): _WORKSPACE_FREE_POLICY,

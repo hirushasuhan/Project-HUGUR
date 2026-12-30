@@ -229,6 +229,28 @@ def _post_route_225(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(exc)}, status=400)
 
 
+def _post_route_rag_rename_collection(self: Any, ctx: RouteContext) -> None:
+    path = ctx.path
+    query_params = ctx.query_params
+    body = ctx.body
+    col_id = str(body.get("collection_id") or body.get("id") or "").strip()
+    col_name = str(body.get("name") or "")
+    if not col_id:
+        self._send_json(
+            {"success": False, "error": "collection_id is required."},
+            status=400,
+        )
+        return
+    try:
+        renamed = _local_rag_store.rename_collection(
+            collection_id=col_id, name=col_name
+        )
+        self._send_json({"success": True, "collection": renamed}, status=200)
+    except ValueError as exc:
+        status = 404 if "not found" in str(exc).lower() else 400
+        self._send_json({"success": False, "error": str(exc)}, status=status)
+
+
 def _post_route_229(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
@@ -367,6 +389,12 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register("POST", "/api/graph/reflect", _post_route_142, namespace="rag")
     registry.register("POST", "/api/factcheck", _post_route_145, namespace="rag")
     registry.register("POST", "/api/rag/collections", _post_route_225, namespace="rag")
+    registry.register(
+        "POST",
+        "/api/rag/collections/rename",
+        _post_route_rag_rename_collection,
+        namespace="rag",
+    )
     registry.register(
         "POST", "/api/rag/collections/delete", _post_route_229, namespace="rag"
     )
