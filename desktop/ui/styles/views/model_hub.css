@@ -83,6 +83,7 @@
 
   .hub-tab-panel.active {
     display: block;
+    margin-bottom: 16px;
   }
 
   /* Search & Facet Bar */
@@ -267,6 +268,13 @@
     max-height: 540px;
     overflow-y: auto;
     padding-right: 4px;
+    padding-bottom: 8px;
+  }
+
+  #finetune-lab-card {
+    margin-top: 20px;
+    position: relative;
+    z-index: 1;
   }
 
   .hub-model-card {

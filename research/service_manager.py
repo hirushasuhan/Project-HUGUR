@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import importlib
 import ipaddress
 import json
 import logging
@@ -31,13 +32,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs
+_subprocess_win32 = importlib.import_module(
+    ".subprocess_win32" if __package__ else "subprocess_win32", __package__ or None
+)
+_no_window_kwargs = _subprocess_win32.no_window_kwargs
 
 logger = logging.getLogger("pai.service_manager")
 
@@ -231,11 +233,15 @@ def get_ollama_consent_mode(config_dir: str | Path | None = None) -> str:
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
-    from config import get_user_config_path, load_user_config
+    config_module = importlib.import_module(
+        ".config" if __package__ else "config", __package__ or None
+    )
 
     try:
-        cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
-        cfg = load_user_config(cfg_path)
+        cfg_path = config_module.get_user_config_path(
+            str(config_dir) if config_dir else None
+        )
+        cfg = config_module.load_user_config(cfg_path)
         mode = cfg.get("ollama_start_consent", DEFAULT_CONSENT_MODE)
         if mode in ALLOWED_CONSENT_MODES:
             return mode
@@ -252,12 +258,16 @@ def set_ollama_consent_mode(mode: str, config_dir: str | Path | None = None) -> 
         raise ValueError(
             f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}"
         )
-    from config import get_user_config_path, load_user_config, save_user_config
+    config_module = importlib.import_module(
+        ".config" if __package__ else "config", __package__ or None
+    )
 
-    cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
-    cfg = load_user_config(cfg_path)
+    cfg_path = config_module.get_user_config_path(
+        str(config_dir) if config_dir else None
+    )
+    cfg = config_module.load_user_config(cfg_path)
     cfg["ollama_start_consent"] = mode
-    save_user_config(cfg, cfg_path)
+    config_module.save_user_config(cfg, cfg_path)
 
 
 def validate_ollama_loopback_endpoint(endpoint: str) -> str:
@@ -325,7 +335,7 @@ def ollama_loopback_request(
         status = getattr(resp, "status", None)
         if isinstance(status, int) and status != 200:
             raise urllib.error.HTTPError(
-                url, status, f"Unexpected HTTP status {status}", {}, None
+                url, status, f"Unexpected HTTP status {status}", HTTPMessage(), None
             )
         raw = _read_bounded_response(resp, max_bytes=max_bytes)
 
@@ -880,9 +890,10 @@ class OllamaServiceManager:
             if self.verify_authenticode and (
                 sys.platform == "win32" or target_exe.suffix.lower() == ".exe"
             ):
-                from pai_setup import verify_authenticode_publisher
-
-                verify_authenticode_publisher(target_exe)
+                setup_module = importlib.import_module(
+                    ".pai_setup" if __package__ else "pai_setup", __package__ or None
+                )
+                setup_module.verify_authenticode_publisher(target_exe)
 
             # Step 4: Launch 'ollama serve' as child process (own POSIX process group on Linux)
             cmd = [str(target_exe), "serve"]
@@ -895,7 +906,7 @@ class OllamaServiceManager:
                 popen_kwargs["start_new_session"] = True
 
             try:
-                proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
+                proc = subprocess.Popen(cmd, **_no_window_kwargs(popen_kwargs))
                 self.child_process = proc
                 self.child_pid = proc.pid
 
@@ -953,7 +964,7 @@ class OllamaServiceManager:
                 if taskkill.is_file():
                     subprocess.run(
                         [str(taskkill), "/F", "/T", "/PID", str(target_pid)],
-                        **no_window_kwargs(
+                        **_no_window_kwargs(
                             {
                                 "stdout": subprocess.DEVNULL,
                                 "stderr": subprocess.DEVNULL,
