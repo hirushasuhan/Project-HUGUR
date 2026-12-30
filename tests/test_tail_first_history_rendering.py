@@ -570,21 +570,30 @@ function createHarness(opts = {}) {
 
   // Measure upfront full-session baseline (parsing all 100 assistant messages synchronously)
   hWorker.sandbox.loadSessionMessages(makeTechnicalSession("warm", 10));
-  const baselineT0 = performance.now();
-  for (const m of s200.messages) {
-    if (m.role === "assistant") {
-      hWorker.sandbox.HugurMarkdownCore.formatMarkdown(m.text);
+  const measureBaseline = () => {
+    const started = performance.now();
+    for (const m of s200.messages) {
+      if (m.role === "assistant") {
+        hWorker.sandbox.HugurMarkdownCore.formatMarkdown(m.text);
+      }
     }
-  }
-  const baselineMs = performance.now() - baselineT0;
+    return performance.now() - started;
+  };
+  measureBaseline();
+  const baselineSamples = Array.from({ length: 5 }, measureBaseline).sort((a, b) => a - b);
+  const baselineMs = baselineSamples[2];
 
   hWorker.metrics.hydrateCalls = 0;
   hWorker.metrics.formatMarkdownCalls = 0;
   hWorker.WorkerCtor.postedMessages.length = 0;
 
-  const t0 = performance.now();
-  hWorker.sandbox.loadSessionMessages(s200);
-  const tailMs = performance.now() - t0;
+  const measureTail = () => {
+    const started = performance.now();
+    hWorker.sandbox.loadSessionMessages(s200);
+    return performance.now() - started;
+  };
+  const tailSamples = Array.from({ length: 5 }, measureTail).sort((a, b) => a - b);
+  const tailMs = tailSamples[2];
 
   assert.equal(hWorker.messagesList.children.length, 16, "Must render only the 16-message tail window synchronously");
   assert.equal(hWorker.metrics.hydrateCalls, 0, "Zero off-screen messages may hydrate before viewport intersection");
@@ -597,10 +606,8 @@ function createHarness(opts = {}) {
 
   const reductionPct = ((baselineMs - tailMs) / Math.max(baselineMs, 0.001)) * 100;
   assert.ok(
-    // performance.now() has millisecond-scale jitter on some Windows runners;
-    // allow 0.2 percentage points of measurement noise while retaining the 75% target.
-    reductionPct >= 74.8,
-    `Expected >= 75% synchronous blocking reduction on 200 messages, got ${reductionPct.toFixed(1)}% (baseline=${baselineMs.toFixed(2)}ms, tail=${tailMs.toFixed(2)}ms)`
+    reductionPct >= 75,
+    `Expected >= 75% median synchronous blocking reduction on 200 messages, got ${reductionPct.toFixed(1)}% (baseline=${baselineMs.toFixed(2)}ms, tail=${tailMs.toFixed(2)}ms)`
   );
 
   // Also verify 50 and 500 messages render bounded tail window (16) within 1 frame budget (<16.6ms)
