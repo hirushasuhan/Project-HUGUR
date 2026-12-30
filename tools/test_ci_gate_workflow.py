@@ -10,6 +10,7 @@ empty, malformed).
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -2368,6 +2369,12 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "desktop/tests/browser/test_desktop_context_menu_a11y.py",
             "tools/test_header_model_memory_popover_js.js",
             "tools/test_chat_find_bar_js.js",
+            # Shared UI test loaders and test bootstrap helpers
+            "tests/_ui_modules.py",
+            "tests/_ui_module_loader.mjs",
+            "tools/_ui_module_loader.cjs",
+            "research/tests/_desktop_sources.py",
+            "research/tests/_bootstrap.py",
         )
         for path in audited_paths:
             with self.subTest(path=path):
@@ -2868,6 +2875,239 @@ class TestDesktopCiPathFilter(unittest.TestCase):
         self.assertTrue(res.desktop)
         self.assertTrue(res.fail_open)
         self.assertIn("synthetic discovery failure", res.reason)
+
+    def test_shared_ui_test_loaders_trigger_desktop_ci(self) -> None:
+        expected_loaders = (
+            ("tests/_ui_modules.py", "explicit:desktop-ui-test-loader"),
+            ("tests/_ui_module_loader.mjs", "explicit:desktop-ui-test-loader"),
+            ("tools/_ui_module_loader.cjs", "explicit:desktop-ui-test-loader"),
+            ("research/tests/_desktop_sources.py", "explicit:desktop-ui-test-loader"),
+            ("research/tests/_bootstrap.py", "explicit:desktop-test-bootstrap"),
+        )
+        for loader_path, expected_reason in expected_loaders:
+            with self.subTest(loader_path=loader_path):
+                res = self.helper.evaluate_changed_files(
+                    [loader_path], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertTrue(
+                    res.desktop,
+                    f"Shared UI test loader {loader_path!r} must trigger Desktop CI",
+                )
+                self.assertFalse(res.fail_open)
+                self.assertEqual(res.matches, ((loader_path, expected_reason),))
+
+        # Exact path rules must also match when a registered loader is deleted/renamed
+        # and no longer exists on disk at HEAD.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._create_synthetic_repo(root)
+            for loader_path, expected_reason in expected_loaders:
+                with self.subTest(deleted_loader_path=loader_path):
+                    self.assertFalse((root / loader_path).exists())
+                    res = self.helper.evaluate_changed_files(
+                        [loader_path], repo_root=root
+                    )
+                    self.assertTrue(res.desktop)
+                    self.assertFalse(res.fail_open)
+                    self.assertEqual(res.matches, ((loader_path, expected_reason),))
+
+    @staticmethod
+    def _collect_local_helper_imports(test_file: Path, repo_root: Path) -> set[str]:
+        """Resolve local helper imports for Python, ESM .mjs, and CommonJS .js test files."""
+        repo_root_resolved = repo_root.resolve()
+        rel_posix = test_file.resolve().relative_to(repo_root_resolved).as_posix()
+        source = test_file.read_text(encoding="utf-8")
+        resolved: set[str] = set()
+
+        def _maybe_add_py(candidate: Path) -> None:
+            if not candidate.is_file() or "__pycache__" in candidate.parts:
+                return
+            try:
+                cand_rel = (
+                    candidate.resolve().relative_to(repo_root_resolved).as_posix()
+                )
+            except ValueError:
+                return
+            if cand_rel == rel_posix:
+                return
+            if cand_rel.startswith(("tests/", "research/tests/", "tools/")):
+                resolved.add(cand_rel)
+
+        def _maybe_add_js(candidates: Sequence[Path]) -> None:
+            for candidate in candidates:
+                if not candidate.is_file() or "node_modules" in candidate.parts:
+                    continue
+                try:
+                    cand_rel = (
+                        candidate.resolve().relative_to(repo_root_resolved).as_posix()
+                    )
+                except ValueError:
+                    continue
+                if cand_rel != rel_posix:
+                    resolved.add(cand_rel)
+                return
+
+        if test_file.suffix == ".py":
+            tree = ast.parse(source, filename=rel_posix)
+            abs_roots = (
+                repo_root,
+                test_file.parent,
+                repo_root / "tests",
+                repo_root / "research" / "tests",
+                repo_root / "tools",
+            )
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        parts = alias.name.split(".")
+                        for root in abs_roots:
+                            target = root.joinpath(*parts)
+                            _maybe_add_py(target.with_suffix(".py"))
+                            _maybe_add_py(target / "__init__.py")
+                elif isinstance(node, ast.ImportFrom):
+                    parts = node.module.split(".") if node.module else []
+                    imported_names = [
+                        alias.name for alias in node.names if alias.name != "*"
+                    ]
+                    if node.level > 0:
+                        base = test_file.parent
+                        for _ in range(node.level - 1):
+                            base = base.parent
+                        roots: tuple[Path, ...] = (base,)
+                    else:
+                        roots = abs_roots
+                    for root in roots:
+                        target = root.joinpath(*parts)
+                        if parts:
+                            _maybe_add_py(target.with_suffix(".py"))
+                            _maybe_add_py(target / "__init__.py")
+                        for name in imported_names:
+                            subtarget = target / name
+                            _maybe_add_py(subtarget.with_suffix(".py"))
+                            _maybe_add_py(subtarget / "__init__.py")
+        elif test_file.suffix == ".mjs":
+            esm_patterns = (
+                re.compile(r"""(?m)^\s*import\s+["'](\.\.?/[^"']+)["']"""),
+                re.compile(
+                    r"""(?m)^\s*(?:import|export)\s+[^;"']+\s+from\s+["'](\.\.?/[^"']+)["']"""
+                ),
+            )
+            for pattern in esm_patterns:
+                for match in pattern.finditer(source):
+                    spec = match.group(1)
+                    base_target = test_file.parent / spec
+                    _maybe_add_js(
+                        (
+                            base_target,
+                            base_target.with_suffix(".mjs"),
+                            base_target.with_suffix(".js"),
+                            base_target.with_suffix(".cjs"),
+                            base_target / "index.mjs",
+                            base_target / "index.js",
+                        )
+                    )
+        elif test_file.suffix == ".js":
+            cjs_pattern = re.compile(
+                r"""\brequire\s*\(\s*["'](\.\.?/[^"']+)["']\s*\)"""
+            )
+            for match in cjs_pattern.finditer(source):
+                spec = match.group(1)
+                base_target = test_file.parent / spec
+                _maybe_add_js(
+                    (
+                        base_target,
+                        base_target.with_suffix(".js"),
+                        base_target.with_suffix(".cjs"),
+                        base_target.with_suffix(".mjs"),
+                        base_target / "index.js",
+                        base_target / "index.cjs",
+                    )
+                )
+
+        return resolved
+
+    def _find_untracked_desktop_test_helpers(
+        self, repo_root: Path, rules: object
+    ) -> dict[str, list[str]]:
+        import ci_gate_runner
+
+        repo_root_resolved = repo_root.resolve()
+        discovered_files = (
+            ci_gate_runner.discover_browser_test_files(repo_root)
+            + ci_gate_runner.discover_root_unit_test_files(repo_root)
+            + ci_gate_runner.discover_js_test_files(repo_root)
+        )
+        untracked: dict[str, set[str]] = {}
+        for test_file in discovered_files:
+            test_rel = test_file.resolve().relative_to(repo_root_resolved).as_posix()
+            for helper_rel in self._collect_local_helper_imports(test_file, repo_root):
+                if self.helper.match_path(helper_rel, rules) is None:
+                    untracked.setdefault(helper_rel, set()).add(test_rel)
+        return {
+            helper_rel: sorted(importers)
+            for helper_rel, importers in sorted(untracked.items())
+        }
+
+    def test_desktop_ci_test_helper_imports_are_tracked(self) -> None:
+        untracked = self._find_untracked_desktop_test_helpers(REPO_ROOT, self.rules)
+        if untracked:
+            details = "\n".join(
+                f"  - {helper_rel} (imported by {', '.join(importers)})"
+                for helper_rel, importers in untracked.items()
+            )
+            self.fail(
+                "Desktop CI test suites import local helper module(s) not matched by "
+                "tools/detect_desktop_ci_changes.py. Register each missing path in "
+                f"EXPLICIT_EXACT_RULES:\n{details}"
+            )
+
+    def test_untracked_helper_import_fails_import_parity_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._create_synthetic_repo(root)
+            (root / "tests").mkdir(parents=True, exist_ok=True)
+            (root / "tools").mkdir(parents=True, exist_ok=True)
+
+            # Synthetic unregistered Python, ESM, and CommonJS helper modules
+            (root / "tests" / "_untracked_py_helper.py").write_text(
+                "VALUE = 1\n", encoding="utf-8"
+            )
+            (root / "tests" / "test_synthetic_py_importer.py").write_text(
+                "import _untracked_py_helper\n", encoding="utf-8"
+            )
+
+            (root / "tests" / "_untracked_esm_helper.mjs").write_text(
+                "export const VALUE = 1;\n", encoding="utf-8"
+            )
+            (root / "tests" / "test_synthetic_esm_importer.mjs").write_text(
+                'import { VALUE } from "./_untracked_esm_helper.mjs";\n',
+                encoding="utf-8",
+            )
+
+            (root / "tools" / "_untracked_cjs_helper.cjs").write_text(
+                "module.exports = { VALUE: 1 };\n", encoding="utf-8"
+            )
+            (root / "tools" / "test_synthetic_cjs_importer_js.js").write_text(
+                'const helper = require("./_untracked_cjs_helper.cjs");\n',
+                encoding="utf-8",
+            )
+
+            synthetic_rules = self.helper.build_desktop_dependency_rules(root)
+            untracked = self._find_untracked_desktop_test_helpers(root, synthetic_rules)
+            self.assertEqual(
+                untracked,
+                {
+                    "tests/_untracked_esm_helper.mjs": [
+                        "tests/test_synthetic_esm_importer.mjs"
+                    ],
+                    "tests/_untracked_py_helper.py": [
+                        "tests/test_synthetic_py_importer.py"
+                    ],
+                    "tools/_untracked_cjs_helper.cjs": [
+                        "tools/test_synthetic_cjs_importer_js.js"
+                    ],
+                },
+            )
 
 
 class TestMasterRulesetAndDocs(unittest.TestCase):
