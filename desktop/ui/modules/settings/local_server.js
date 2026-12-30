@@ -81,6 +81,11 @@ export function _devBuildQuickConnectSnippet({ includeLiveKey = false } = {}) {
       authLine +
       `  -H "Content-Type: application/json" \\\n` +
       `  -d '{"model":"${model}","stream":true,"messages":[{"role":"user","content":"Hello"}]}'\n\n` +
+      `# Responses API\n` +
+      `curl ${baseUrl}/responses \\\n` +
+      authLine +
+      `  -H "Content-Type: application/json" \\\n` +
+      `  -d '{"model":"${model}","stream":true,"input":"Hello"}'\n\n` +
       `# Embeddings\n` +
       `curl ${baseUrl}/embeddings \\\n` +
       authLine +
@@ -94,6 +99,13 @@ export function _devBuildQuickConnectSnippet({ includeLiveKey = false } = {}) {
       `export ANTHROPIC_BASE_URL="${anthropicBaseUrl}"\n` +
       `export ANTHROPIC_AUTH_TOKEN="${keyValue}"\n` +
       `claude --model ${model}`
+    );
+  }
+  if (_devServerState.snippetTab === "codex") {
+    return (
+      `export OPENAI_BASE_URL="${baseUrl}"\n` +
+      `export OPENAI_API_KEY="${keyValue}"\n` +
+      `codex --model ${model}`
     );
   }
   return JSON.stringify(
@@ -425,19 +437,34 @@ export function _devExtractToolsView(detail) {
   let returnedToolCalls = [];
   if (resp && Array.isArray(resp.choices) && resp.choices[0]?.message?.tool_calls) {
     returnedToolCalls = resp.choices[0].message.tool_calls;
+  } else if (resp && Array.isArray(resp.output)) {
+    returnedToolCalls = resp.output.filter(
+      (item) => item && item.type === "function_call"
+    );
   } else if (resp && Array.isArray(resp.content)) {
     returnedToolCalls = resp.content.filter((blk) => blk && blk.type === "tool_use");
   }
+  const prevResponseId =
+    (typeof req?.previous_response_id === "string" && req.previous_response_id) ||
+    (typeof resp?.previous_response_id === "string" && resp.previous_response_id) ||
+    null;
   const count = returnedToolCalls.length > 0
     ? returnedToolCalls.length
     : (Number(detail.tool_call_count || 0) || declaredTools.length);
+  const payload = {
+    tool_choice: toolChoice,
+    tools: declaredTools,
+    tool_calls: returnedToolCalls,
+  };
+  if (prevResponseId) {
+    payload.previous_response_id = prevResponseId;
+  }
+  if (resp && resp.object === "response" && typeof resp.id === "string" && resp.id) {
+    payload.response_id = resp.id;
+  }
   return {
     count,
-    payload: {
-      tool_choice: toolChoice,
-      tools: declaredTools,
-      tool_calls: returnedToolCalls,
-    },
+    payload,
   };
 }
 
@@ -463,7 +490,15 @@ export function _devBuildReplayCurl(detail) {
   const path = String(detail.path || "/v1/chat/completions");
   const url = `${origin}${path.startsWith("/") ? path : `/${path}`}`;
   const lines = [`curl -X ${method} "${url}"`];
-  lines.push(`  -H "Content-Type: application/json"`);
+  const hasBody =
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "DELETE" &&
+    detail.request_payload !== null &&
+    detail.request_payload !== undefined;
+  if (hasBody || method === "POST" || method === "PUT" || method === "PATCH") {
+    lines.push(`  -H "Content-Type: application/json"`);
+  }
   if (path.startsWith("/v1/messages")) {
     lines.push(`  -H "anthropic-version: 2023-06-01"`);
     if (
@@ -472,10 +507,13 @@ export function _devBuildReplayCurl(detail) {
     ) {
       lines.push(`  -H "x-api-key: <YOUR_HUGUR_API_KEY>"`);
     }
-  } else if (_devServerState.requireAuth || (detail.headers && detail.headers.Authorization)) {
+  } else if (
+    _devServerState.requireAuth ||
+    (detail.headers && (detail.headers.Authorization || detail.headers["x-api-key"]))
+  ) {
     lines.push(`  -H "Authorization: Bearer <YOUR_HUGUR_API_KEY>"`);
   }
-  if (method !== "GET" && method !== "HEAD" && detail.request_payload !== null && detail.request_payload !== undefined) {
+  if (hasBody) {
     let bodyStr = "";
     if (typeof detail.request_payload === "string") {
       bodyStr = _devScrubSecretsText(detail.request_payload);
@@ -572,10 +610,13 @@ export function _devRenderInspectorDetail(detail) {
   const completionEl = document.getElementById("dev-inspector-completion-tok");
   const totalEl = document.getElementById("dev-inspector-total-tok");
   const finishEl = document.getElementById("dev-inspector-finish-reason");
+  const chainMetaEl = document.getElementById("dev-inspector-chain-meta");
+  const prevIdEl = document.getElementById("dev-inspector-prev-id");
   const toolsTabBtn = document.getElementById("dev-inspector-tab-tools");
 
   if (!detail) {
     if (endpointEl) endpointEl.textContent = "Loading...";
+    if (chainMetaEl) chainMetaEl.classList.add("hidden");
     _devRenderInspectorTabContent();
     return;
   }
@@ -599,6 +640,26 @@ export function _devRenderInspectorDetail(detail) {
   if (completionEl) completionEl.textContent = cTok.toLocaleString();
   if (totalEl) totalEl.textContent = tTok.toLocaleString();
   if (finishEl) finishEl.textContent = detail.finish_reason || "--";
+
+  if (chainMetaEl && prevIdEl) {
+    const reqObj = detail.request_payload && typeof detail.request_payload === "object"
+      ? detail.request_payload
+      : null;
+    const respObj = detail.response_payload && typeof detail.response_payload === "object"
+      ? detail.response_payload
+      : null;
+    const prevId =
+      (typeof reqObj?.previous_response_id === "string" && reqObj.previous_response_id) ||
+      (typeof respObj?.previous_response_id === "string" && respObj.previous_response_id) ||
+      "";
+    if (prevId) {
+      prevIdEl.textContent = prevId;
+      chainMetaEl.classList.remove("hidden");
+    } else {
+      prevIdEl.textContent = "--";
+      chainMetaEl.classList.add("hidden");
+    }
+  }
 
   if (toolsTabBtn) {
     const toolsInfo = _devExtractToolsView(detail);

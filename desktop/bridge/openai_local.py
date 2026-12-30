@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import errno
 import hmac
 import json
@@ -28,6 +29,10 @@ sys.dont_write_bytecode = True
 
 from .chat_pipeline import _OPENAI_PAYLOAD_CACHE_MAX, _OPENAI_PAYLOAD_MAX_BYTES
 from .lazy import _LazySingletonProxy
+
+_OPENAI_RESPONSES_STORE_MAX = 200
+_OPENAI_RESPONSES_STORE_MAX_BYTES = 16 * 1024 * 1024
+_OPENAI_RESPONSES_STORE_TTL_SECONDS = 3600.0
 
 
 def _sanitize_openai_payload_value(value: Any, _depth: int = 0) -> Any:
@@ -557,8 +562,434 @@ def _map_finish_reason_to_anthropic(finish_reason: str, has_tool_calls: bool) ->
     return "end_turn"
 
 
+def _extract_responses_image_url(item: dict[str, Any]) -> tuple[str, str]:
+    """Validate an OpenAI Responses input_image / image_url block (base64 data URI only, SSRF guard)."""
+    raw_url = item.get("image_url")
+    if isinstance(raw_url, dict):
+        raw_url = raw_url.get("url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise ValueError(
+            "Responses 'input_image' item requires a non-empty base64 data URI in 'image_url'."
+        )
+    data_uri = raw_url.strip()
+    b64_clean = _extract_and_validate_base64_image(data_uri)
+    return data_uri, b64_clean
+
+
+def _prepare_responses_input(
+    raw_input: Any,
+    instructions: str | None = None,
+    prior_ollama_msgs: list[dict[str, Any]] | None = None,
+    prior_passthrough_msgs: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Translate OpenAI Responses API input + instructions + prior history into Ollama & passthrough message lists.
+
+    Raises ValueError on malformed items or disallowed remote image URLs (SSRF guard).
+    """
+    ollama_msgs: list[dict[str, Any]] = copy.deepcopy(prior_ollama_msgs or [])
+    passthrough_msgs: list[dict[str, Any]] = copy.deepcopy(prior_passthrough_msgs or [])
+
+    if instructions is not None:
+        if not isinstance(instructions, str):
+            raise ValueError("Invalid parameter: 'instructions' must be a string.")
+        inst_text = instructions.strip()
+        if inst_text:
+            sys_msg = {"role": "system", "content": inst_text}
+            if ollama_msgs and ollama_msgs[0].get("role") == "system":
+                ollama_msgs[0] = dict(sys_msg)
+            else:
+                ollama_msgs.insert(0, dict(sys_msg))
+            if passthrough_msgs and passthrough_msgs[0].get("role") == "system":
+                passthrough_msgs[0] = dict(sys_msg)
+            else:
+                passthrough_msgs.insert(0, dict(sys_msg))
+
+    if raw_input is None:
+        if not ollama_msgs:
+            raise ValueError("Missing required parameter: 'input'.")
+        return ollama_msgs, passthrough_msgs
+
+    if isinstance(raw_input, str):
+        ollama_msgs.append({"role": "user", "content": raw_input})
+        passthrough_msgs.append({"role": "user", "content": raw_input})
+        return ollama_msgs, passthrough_msgs
+
+    if not isinstance(raw_input, list):
+        raise ValueError(
+            "Invalid parameter: 'input' must be a string or a list of input items."
+        )
+
+    for item in raw_input:
+        if isinstance(item, str):
+            ollama_msgs.append({"role": "user", "content": item})
+            passthrough_msgs.append({"role": "user", "content": item})
+            continue
+        if not isinstance(item, dict):
+            raise ValueError("Each item in 'input' must be a string or a JSON object.")
+
+        item_type = str(item.get("type") or "").strip().lower()
+
+        if item_type == "reasoning":
+            continue
+
+        if item_type == "function_call_output":
+            call_id = str(item.get("call_id") or "").strip()
+            if not call_id:
+                raise ValueError(
+                    "Responses 'function_call_output' item requires a non-empty 'call_id'."
+                )
+            raw_out = item.get("output", "")
+            if isinstance(raw_out, str):
+                out_str = raw_out
+            elif raw_out is None:
+                out_str = ""
+            else:
+                out_str = json.dumps(raw_out, ensure_ascii=False)
+            tool_msg = {
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": out_str,
+            }
+            ollama_msgs.append(dict(tool_msg))
+            passthrough_msgs.append(dict(tool_msg))
+            continue
+
+        if item_type == "function_call":
+            fn_name = str(item.get("name") or "").strip()
+            if not fn_name:
+                raise ValueError(
+                    "Responses 'function_call' item requires a non-empty 'name'."
+                )
+            call_id = (
+                str(item.get("call_id") or item.get("id") or "").strip()
+                or f"call_{uuid.uuid4().hex[:24]}"
+            )
+            raw_args = item.get("arguments", "{}")
+            if isinstance(raw_args, dict):
+                parsed_args = raw_args
+                args_str = json.dumps(raw_args, ensure_ascii=False)
+            elif isinstance(raw_args, str):
+                args_str = raw_args
+                try:
+                    decoded = json.loads(raw_args) if raw_args.strip() else {}
+                    parsed_args = (
+                        decoded if isinstance(decoded, dict) else {"value": decoded}
+                    )
+                except Exception:
+                    parsed_args = {"raw": raw_args}
+            else:
+                parsed_args = {}
+                args_str = "{}"
+            ollama_msgs.append(
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": fn_name, "arguments": parsed_args},
+                        }
+                    ],
+                }
+            )
+            passthrough_msgs.append(
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call_id,
+                            "type": "function",
+                            "function": {"name": fn_name, "arguments": args_str},
+                        }
+                    ],
+                }
+            )
+            continue
+
+        # Standard message item (type == "message" or role-bearing dict)
+        raw_role = str(item.get("role") or "user").strip().lower()
+        if raw_role == "developer":
+            role = "system"
+        elif raw_role in ("system", "user", "assistant", "tool"):
+            role = raw_role
+        else:
+            raise ValueError(
+                f"Unsupported message role in Responses 'input': {raw_role!r}."
+            )
+
+        raw_content = item.get("content", "")
+        if isinstance(raw_content, str):
+            ollama_msgs.append({"role": role, "content": raw_content})
+            passthrough_msgs.append({"role": role, "content": raw_content})
+            continue
+        if not isinstance(raw_content, list):
+            raise ValueError(
+                "Responses message 'content' must be a string or a list of content parts."
+            )
+
+        text_parts: list[str] = []
+        image_b64s: list[str] = []
+        passthrough_parts: list[dict[str, Any]] = []
+
+        for part in raw_content:
+            if isinstance(part, str):
+                text_parts.append(part)
+                passthrough_parts.append({"type": "text", "text": part})
+                continue
+            if not isinstance(part, dict):
+                raise ValueError(
+                    "Responses message content parts must be strings or objects."
+                )
+            ptype = str(part.get("type") or "").strip().lower()
+            if ptype in ("input_text", "output_text", "text"):
+                txt = str(part.get("text") or "")
+                text_parts.append(txt)
+                passthrough_parts.append({"type": "text", "text": txt})
+            elif ptype in ("input_image", "image_url"):
+                data_uri, b64_clean = _extract_responses_image_url(part)
+                image_b64s.append(b64_clean)
+                passthrough_parts.append(
+                    {"type": "image_url", "image_url": {"url": data_uri}}
+                )
+            elif ptype == "refusal":
+                ref = str(part.get("refusal") or "")
+                if ref:
+                    text_parts.append(ref)
+                    passthrough_parts.append({"type": "text", "text": ref})
+
+        joined_text = "\n".join(p for p in text_parts if p)
+        o_msg: dict[str, Any] = {"role": role, "content": joined_text}
+        if image_b64s:
+            o_msg["images"] = image_b64s
+        ollama_msgs.append(o_msg)
+        passthrough_msgs.append(
+            {
+                "role": role,
+                "content": passthrough_parts if image_b64s else joined_text,
+            }
+        )
+
+    if not ollama_msgs:
+        raise ValueError("Invalid parameter: 'input' produced no messages.")
+    return ollama_msgs, passthrough_msgs
+
+
+def _translate_responses_tools(raw_tools: Any) -> list[dict[str, Any]] | None:
+    """Convert Responses API tools array (flat or nested function defs) to OpenAI/Ollama tools."""
+    if not isinstance(raw_tools, list) or not raw_tools:
+        return None
+    out: list[dict[str, Any]] = []
+    for item in raw_tools:
+        if not isinstance(item, dict):
+            continue
+        ttype = str(item.get("type") or "function").strip().lower()
+        if ttype != "function":
+            continue
+        fn_block = item.get("function")
+        if isinstance(fn_block, dict):
+            name = str(fn_block.get("name") or "").strip()
+            if not name:
+                continue
+            fn_def: dict[str, Any] = {
+                "name": name,
+                "parameters": fn_block.get("parameters")
+                if isinstance(fn_block.get("parameters"), dict)
+                else {"type": "object", "properties": {}},
+            }
+            if isinstance(fn_block.get("description"), str) and fn_block["description"]:
+                fn_def["description"] = fn_block["description"]
+            out.append({"type": "function", "function": fn_def})
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        params = (
+            item.get("parameters")
+            if isinstance(item.get("parameters"), dict)
+            else {"type": "object", "properties": {}}
+        )
+        fn_def = {"name": name, "parameters": params}
+        desc = item.get("description")
+        if isinstance(desc, str) and desc:
+            fn_def["description"] = desc
+        out.append({"type": "function", "function": fn_def})
+    return out or None
+
+
+def _translate_responses_tool_choice(raw_choice: Any) -> Any | None:
+    """Convert Responses API tool_choice to OpenAI/Ollama tool_choice value."""
+    if raw_choice is None:
+        return None
+    if isinstance(raw_choice, str):
+        norm = raw_choice.strip().lower()
+        if norm in ("auto", "none", "required"):
+            return norm
+        return None
+    if isinstance(raw_choice, dict):
+        ctype = str(raw_choice.get("type") or "").strip().lower()
+        if ctype == "function":
+            if isinstance(raw_choice.get("function"), dict):
+                name = str(raw_choice["function"].get("name") or "").strip()
+            else:
+                name = str(raw_choice.get("name") or "").strip()
+            if name:
+                return {"type": "function", "function": {"name": name}}
+        elif ctype in ("auto", "none", "required"):
+            return ctype
+    return None
+
+
+def _translate_responses_text_format(raw_text: Any) -> dict[str, Any] | None:
+    """Convert Responses API text.format to Chat Completions response_format."""
+    if not isinstance(raw_text, dict):
+        return None
+    fmt = raw_text.get("format")
+    if not isinstance(fmt, dict):
+        return None
+    ftype = str(fmt.get("type") or "").strip().lower()
+    if ftype == "json_object":
+        return {"type": "json_object"}
+    if ftype == "json_schema":
+        schema = fmt.get("schema")
+        if isinstance(schema, dict):
+            js_obj: dict[str, Any] = {
+                "name": str(fmt.get("name") or "response_schema"),
+                "schema": schema,
+            }
+            if isinstance(fmt.get("strict"), bool):
+                js_obj["strict"] = fmt["strict"]
+            return {"type": "json_schema", "json_schema": js_obj}
+        return {"type": "json_object"}
+    return None
+
+
+def _build_responses_output_items(
+    reply_text: str,
+    reasoning_text: str,
+    tool_calls: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build spec-compliant Responses API output items for reasoning, message, and function_call."""
+    output_items: list[dict[str, Any]] = []
+    if reasoning_text:
+        output_items.append(
+            {
+                "id": f"rs_{uuid.uuid4().hex[:24]}",
+                "type": "reasoning",
+                "status": "completed",
+                "summary": [{"type": "summary_text", "text": reasoning_text}],
+            }
+        )
+    if reply_text or (not tool_calls and not reasoning_text):
+        output_items.append(
+            {
+                "id": f"msg_{uuid.uuid4().hex[:24]}",
+                "type": "message",
+                "status": "completed",
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "output_text",
+                        "text": reply_text,
+                        "annotations": [],
+                    }
+                ],
+            }
+        )
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        fn_name = str(fn.get("name") or "").strip()
+        if not fn_name:
+            continue
+        call_id = str(tc.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:24]}"
+        raw_args = fn.get("arguments", "{}")
+        if isinstance(raw_args, str):
+            args_str = raw_args
+        else:
+            args_str = json.dumps(raw_args, ensure_ascii=False)
+        output_items.append(
+            {
+                "id": f"fc_{uuid.uuid4().hex[:24]}",
+                "type": "function_call",
+                "status": "completed",
+                "call_id": call_id,
+                "name": fn_name,
+                "arguments": args_str,
+            }
+        )
+    return output_items
+
+
+def _append_assistant_turn_to_history(
+    ollama_msgs: list[dict[str, Any]],
+    passthrough_msgs: list[dict[str, Any]],
+    reply_text: str,
+    tool_calls: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return new message histories with the assistant turn appended (non-mutating)."""
+    next_ollama = copy.deepcopy(ollama_msgs)
+    next_passthrough = copy.deepcopy(passthrough_msgs)
+    o_tcs: list[dict[str, Any]] = []
+    p_tcs: list[dict[str, Any]] = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+        fn_name = str(fn.get("name") or "").strip()
+        if not fn_name:
+            continue
+        call_id = str(tc.get("id") or "").strip() or f"call_{uuid.uuid4().hex[:24]}"
+        raw_args = fn.get("arguments", "{}")
+        if isinstance(raw_args, dict):
+            parsed_args = raw_args
+            args_str = json.dumps(raw_args, ensure_ascii=False)
+        elif isinstance(raw_args, str):
+            args_str = raw_args
+            try:
+                decoded = json.loads(raw_args) if raw_args.strip() else {}
+                parsed_args = (
+                    decoded if isinstance(decoded, dict) else {"value": decoded}
+                )
+            except Exception:
+                parsed_args = {"raw": raw_args}
+        else:
+            parsed_args = {}
+            args_str = "{}"
+        o_tcs.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": fn_name, "arguments": parsed_args},
+            }
+        )
+        p_tcs.append(
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": fn_name, "arguments": args_str},
+            }
+        )
+
+    o_msg: dict[str, Any] = {"role": "assistant", "content": reply_text}
+    if o_tcs:
+        o_msg["tool_calls"] = o_tcs
+    next_ollama.append(o_msg)
+
+    p_msg: dict[str, Any] = {
+        "role": "assistant",
+        "content": reply_text if reply_text else (None if p_tcs else ""),
+    }
+    if p_tcs:
+        p_msg["tool_calls"] = p_tcs
+    next_passthrough.append(p_msg)
+    return next_ollama, next_passthrough
+
+
 class OpenAILocalHandler(BaseHTTPRequestHandler):
-    """Isolated HTTP handler serving /v1/models, /v1/chat/completions, /v1/embeddings, and /v1/messages.
+    """Isolated HTTP handler serving /v1/models, /v1/chat/completions, /v1/responses, /v1/embeddings, and /v1/messages.
 
     Never exposes internal /api/* routes, PAI_BRIDGE_TOKEN, or desktop filesystem actions.
     """
@@ -579,7 +1010,7 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
         ):
             return
         self.send_header("Access-Control-Allow-Origin", origin)
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         self.send_header(
             "Access-Control-Allow-Headers",
             "Authorization, Content-Type, X-Requested-With, x-api-key, anthropic-version",
@@ -977,10 +1408,118 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
                 )
                 self._send_openai_error(404, msg, code="model_not_found")
             return
+        if path.startswith("/v1/responses/"):
+            raw_id = path[len("/v1/responses/") :].rstrip("/")
+            response_id = urllib.parse.unquote(raw_id).strip()
+            if response_id and "/" not in response_id:
+                if not self._validate_bearer_auth(started, "GET", path):
+                    return
+                if not self._validate_origin(started, "GET", path):
+                    return
+                stored = self._owner.get_stored_response(response_id)
+                if stored is not None:
+                    resp_obj = stored["response"]
+                    self._owner.record_log(
+                        method="GET",
+                        path=path,
+                        model=str(resp_obj.get("model") or ""),
+                        status=200,
+                        latency_ms=(time.perf_counter() - started) * 1000.0,
+                        headers=self.headers,
+                        response_payload=resp_obj,
+                    )
+                    self._send_openai_json(resp_obj, status=200)
+                else:
+                    msg = f"Response '{response_id}' not found."
+                    err_payload = {
+                        "error": {
+                            "message": msg,
+                            "type": "invalid_request_error",
+                            "param": "response_id",
+                            "code": "response_not_found",
+                        }
+                    }
+                    self._owner.record_log(
+                        method="GET",
+                        path=path,
+                        status=404,
+                        latency_ms=(time.perf_counter() - started) * 1000.0,
+                        error=msg,
+                        headers=self.headers,
+                        response_payload=err_payload,
+                    )
+                    self._send_openai_error(
+                        404, msg, param="response_id", code="response_not_found"
+                    )
+                return
 
         msg = f"Unknown endpoint: {path}"
         self._owner.record_log(
             method="GET",
+            path=path,
+            status=404,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            error=msg,
+            headers=self.headers,
+        )
+        self._send_openai_error(404, msg, code="not_found")
+
+    def do_DELETE(self) -> None:
+        started = time.perf_counter()
+        path = urllib.parse.urlparse(self.path).path
+        if not self._validate_host(started, "DELETE", path):
+            return
+        if path.startswith("/v1/responses/"):
+            raw_id = path[len("/v1/responses/") :].rstrip("/")
+            response_id = urllib.parse.unquote(raw_id).strip()
+            if response_id and "/" not in response_id:
+                if not self._validate_bearer_auth(started, "DELETE", path):
+                    return
+                if not self._validate_origin(started, "DELETE", path):
+                    return
+                deleted = self._owner.delete_stored_response(response_id)
+                if deleted:
+                    del_payload = {
+                        "id": response_id,
+                        "object": "response.deleted",
+                        "deleted": True,
+                    }
+                    self._owner.record_log(
+                        method="DELETE",
+                        path=path,
+                        status=200,
+                        latency_ms=(time.perf_counter() - started) * 1000.0,
+                        headers=self.headers,
+                        response_payload=del_payload,
+                    )
+                    self._send_openai_json(del_payload, status=200)
+                else:
+                    msg = f"Response '{response_id}' not found."
+                    err_payload = {
+                        "error": {
+                            "message": msg,
+                            "type": "invalid_request_error",
+                            "param": "response_id",
+                            "code": "response_not_found",
+                        }
+                    }
+                    self._owner.record_log(
+                        method="DELETE",
+                        path=path,
+                        status=404,
+                        latency_ms=(time.perf_counter() - started) * 1000.0,
+                        error=msg,
+                        headers=self.headers,
+                        response_payload=err_payload,
+                    )
+                    self._send_openai_error(
+                        404, msg, param="response_id", code="response_not_found"
+                    )
+                return
+
+        msg = f"Unknown endpoint: {path}"
+        self._owner.record_log(
+            method="DELETE",
             path=path,
             status=404,
             latency_ms=(time.perf_counter() - started) * 1000.0,
@@ -996,6 +1535,8 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if path in ("/v1/chat/completions", "/v1/chat/completions/"):
             norm_path = "/v1/chat/completions"
+        elif path in ("/v1/responses", "/v1/responses/"):
+            norm_path = "/v1/responses"
         elif path in ("/v1/embeddings", "/v1/embeddings/"):
             norm_path = "/v1/embeddings"
         elif path in ("/v1/messages", "/v1/messages/"):
@@ -1067,6 +1608,9 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             return
         if norm_path == "/v1/messages":
             self._handle_anthropic_messages(started, body)
+            return
+        if norm_path == "/v1/responses":
+            self._handle_responses(started, body)
             return
         self._handle_chat_completions(started, body)
 
@@ -2705,6 +3249,1029 @@ class OpenAILocalHandler(BaseHTTPRequestHandler):
             )
             _write_anthropic_sse("message_stop", {"type": "message_stop"})
 
+    def _handle_responses(self, started: float, body: dict[str, Any]) -> None:
+        model_name = str(body.get("model") or "").strip()
+        if not model_name:
+            msg = "Missing required parameter: 'model'."
+            err_body = {
+                "error": {
+                    "message": msg,
+                    "type": "invalid_request_error",
+                    "param": "model",
+                    "code": "missing_model",
+                }
+            }
+            self._owner.record_log(
+                method="POST",
+                path="/v1/responses",
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg,
+                headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
+            )
+            self._send_openai_error(400, msg, param="model", code="missing_model")
+            return
+
+        prev_response_id: str | None = None
+        prior_ollama_msgs: list[dict[str, Any]] | None = None
+        prior_passthrough_msgs: list[dict[str, Any]] | None = None
+        if (
+            "previous_response_id" in body
+            and body.get("previous_response_id") is not None
+        ):
+            raw_prev = body.get("previous_response_id")
+            if not isinstance(raw_prev, str) or not raw_prev.strip():
+                msg = "Invalid parameter: 'previous_response_id' must be a non-empty string."
+                err_body = {
+                    "error": {
+                        "message": msg,
+                        "type": "invalid_request_error",
+                        "param": "previous_response_id",
+                        "code": "invalid_previous_response_id",
+                    }
+                }
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/responses",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                    request_payload=body,
+                    response_payload=err_body,
+                )
+                self._send_openai_error(
+                    400,
+                    msg,
+                    param="previous_response_id",
+                    code="invalid_previous_response_id",
+                )
+                return
+            prev_response_id = raw_prev.strip()
+            stored_prev = self._owner.get_stored_response(prev_response_id)
+            if stored_prev is None:
+                msg = f"Previous response '{prev_response_id}' not found or expired."
+                err_body = {
+                    "error": {
+                        "message": msg,
+                        "type": "invalid_request_error",
+                        "param": "previous_response_id",
+                        "code": "response_not_found",
+                    }
+                }
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/responses",
+                    model=model_name,
+                    status=404,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                    request_payload=body,
+                    response_payload=err_body,
+                )
+                self._send_openai_error(
+                    404,
+                    msg,
+                    param="previous_response_id",
+                    code="response_not_found",
+                )
+                return
+            prior_ollama_msgs = stored_prev.get("ollama_messages") or []
+            prior_passthrough_msgs = stored_prev.get("passthrough_messages") or []
+
+        instructions = body.get("instructions")
+        try:
+            ollama_messages, passthrough_messages = _prepare_responses_input(
+                raw_input=body.get("input"),
+                instructions=instructions,
+                prior_ollama_msgs=prior_ollama_msgs,
+                prior_passthrough_msgs=prior_passthrough_msgs,
+            )
+        except ValueError as exc:
+            msg = str(exc)
+            err_body = {
+                "error": {
+                    "message": msg,
+                    "type": "invalid_request_error",
+                    "param": "input",
+                    "code": "invalid_input",
+                }
+            }
+            self._owner.record_log(
+                method="POST",
+                path="/v1/responses",
+                model=model_name,
+                status=400,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                error=msg[:240],
+                headers=self.headers,
+                request_payload=body,
+                response_payload=err_body,
+            )
+            self._send_openai_error(400, msg, param="input", code="invalid_input")
+            return
+
+        max_tokens: int | None = None
+        num_ctx = 4096
+        if "max_output_tokens" in body and body.get("max_output_tokens") is not None:
+            raw_mt = body.get("max_output_tokens")
+            if isinstance(raw_mt, bool) or not isinstance(raw_mt, int) or raw_mt <= 0:
+                msg = (
+                    "Invalid parameter: 'max_output_tokens' must be a positive integer."
+                )
+                err_body = {
+                    "error": {
+                        "message": msg,
+                        "type": "invalid_request_error",
+                        "param": "max_output_tokens",
+                        "code": "invalid_max_output_tokens",
+                    }
+                }
+                self._owner.record_log(
+                    method="POST",
+                    path="/v1/responses",
+                    model=model_name,
+                    status=400,
+                    latency_ms=(time.perf_counter() - started) * 1000.0,
+                    error=msg,
+                    headers=self.headers,
+                    request_payload=body,
+                    response_payload=err_body,
+                )
+                self._send_openai_error(
+                    400,
+                    msg,
+                    param="max_output_tokens",
+                    code="invalid_max_output_tokens",
+                )
+                return
+            req_max = max(1, min(32768, int(raw_mt)))
+            max_tokens = req_max
+            num_ctx = max(num_ctx, min(32768, req_max * 2))
+
+        try:
+            temperature = float(body.get("temperature", 0.7))
+        except (TypeError, ValueError):
+            temperature = 0.7
+        temperature = max(0.0, min(2.0, temperature))
+
+        top_p: float | None = None
+        if body.get("top_p") is not None:
+            try:
+                top_p = max(0.0, min(1.0, float(body.get("top_p"))))
+            except (TypeError, ValueError):
+                _log.debug("_handle_responses: ignoring invalid top_p")
+
+        raw_reasoning = body.get("reasoning")
+        raw_effort = (
+            raw_reasoning.get("effort")
+            if isinstance(raw_reasoning, dict)
+            else body.get("reasoning_effort")
+        )
+        if isinstance(raw_effort, str) and raw_effort.strip().lower() == "none":
+            reasoning_effort = "off"
+        else:
+            reasoning_effort = _sanitize_reasoning_effort(raw_effort, default="auto")
+
+        tools = _translate_responses_tools(body.get("tools"))
+        tool_choice = _translate_responses_tool_choice(body.get("tool_choice"))
+        response_format = _translate_responses_text_format(body.get("text"))
+        stream = bool(body.get("stream", False))
+        store = bool(body.get("store", True))
+
+        prompt_text = _format_openai_messages_to_prompt(ollama_messages)
+        est_input_tokens = max(1, len(prompt_text) // 4)
+        response_id = f"resp_{uuid.uuid4().hex[:24]}"
+        created_at = int(time.time())
+
+        if stream:
+            self._handle_responses_streaming(
+                started=started,
+                response_id=response_id,
+                created_at=created_at,
+                model_name=model_name,
+                prompt_text=prompt_text,
+                est_input_tokens=est_input_tokens,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort,
+                previous_response_id=prev_response_id,
+                instructions=instructions if isinstance(instructions, str) else None,
+                store=store,
+                request_body=body,
+            )
+            return
+
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, reply_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if not ok:
+                err_msg = str(
+                    reply_text or "Local inference backend returned an error."
+                )
+                status_code = (
+                    404
+                    if "not found" in err_msg.lower()
+                    or "not installed" in err_msg.lower()
+                    else 502
+                )
+                res_obj: dict[str, Any] = {"error": err_msg, "status": status_code}
+            else:
+                res_obj = {
+                    "content": str(reply_text or ""),
+                    "reasoning": "",
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort,
+                stream=False,
+                include_usage=False,
+            )
+
+        if not ok:
+            err_msg = str(
+                res_obj.get("error") or "Local inference backend returned an error."
+            )
+            status_code = int(
+                res_obj.get("status")
+                or (
+                    404
+                    if "not found" in err_msg.lower()
+                    or "not installed" in err_msg.lower()
+                    else 502
+                )
+            )
+            err_type = "server_error" if status_code >= 500 else "invalid_request_error"
+            err_code = "model_not_found" if status_code == 404 else "backend_error"
+            err_payload = {
+                "error": {
+                    "message": err_msg,
+                    "type": err_type,
+                    "param": None,
+                    "code": err_code,
+                }
+            }
+            self._owner.record_log(
+                method="POST",
+                path="/v1/responses",
+                model=model_name,
+                stream=False,
+                status=status_code,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                token_estimate=est_input_tokens,
+                prompt_tokens=est_input_tokens,
+                completion_tokens=0,
+                total_tokens=est_input_tokens,
+                error=err_msg[:240],
+                headers=self.headers,
+                request_payload=body,
+                response_payload=err_payload,
+            )
+            self._send_openai_error(
+                status_code,
+                err_msg,
+                err_type=err_type,
+                code=err_code,
+            )
+            return
+
+        reply_text = str(res_obj.get("content") or "")
+        reasoning_text = str(
+            res_obj.get("reasoning") or res_obj.get("reasoning_content") or ""
+        )
+        tool_calls = res_obj.get("tool_calls") or []
+        finish_reason = str(
+            res_obj.get("finish_reason") or ("tool_calls" if tool_calls else "stop")
+        )
+        resp_status = "incomplete" if finish_reason == "length" else "completed"
+
+        output_items = _build_responses_output_items(
+            reply_text=reply_text,
+            reasoning_text=reasoning_text,
+            tool_calls=tool_calls,
+        )
+
+        backend_usage = res_obj.get("usage")
+        if isinstance(backend_usage, dict):
+            input_tokens = int(backend_usage.get("prompt_tokens", est_input_tokens))
+            output_tokens = int(backend_usage.get("completion_tokens", 0))
+            total_tokens = int(
+                backend_usage.get("total_tokens", input_tokens + output_tokens)
+            )
+        else:
+            input_tokens = est_input_tokens
+            output_tokens = (
+                max(1, (len(reply_text) + len(reasoning_text)) // 4)
+                if (reply_text or reasoning_text)
+                else 0
+            )
+            total_tokens = input_tokens + output_tokens
+
+        resp_payload: dict[str, Any] = {
+            "id": response_id,
+            "object": "response",
+            "created_at": created_at,
+            "status": resp_status,
+            "model": model_name,
+            "previous_response_id": prev_response_id,
+            "instructions": instructions if isinstance(instructions, str) else None,
+            "output": output_items,
+            "output_text": reply_text,
+            "usage": {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+            },
+            "store": store,
+            "error": None,
+            "incomplete_details": (
+                {"reason": "max_output_tokens"} if resp_status == "incomplete" else None
+            ),
+        }
+
+        if store:
+            next_ollama, next_passthrough = _append_assistant_turn_to_history(
+                ollama_messages, passthrough_messages, reply_text, tool_calls
+            )
+            self._owner.store_response(
+                response_id=response_id,
+                response_obj=resp_payload,
+                ollama_messages=next_ollama,
+                passthrough_messages=next_passthrough,
+            )
+
+        self._owner.record_log(
+            method="POST",
+            path="/v1/responses",
+            model=model_name,
+            stream=False,
+            status=200,
+            latency_ms=(time.perf_counter() - started) * 1000.0,
+            token_estimate=total_tokens,
+            prompt_tokens=input_tokens,
+            completion_tokens=output_tokens,
+            total_tokens=total_tokens,
+            finish_reason=finish_reason,
+            tool_call_count=len(tool_calls),
+            headers=self.headers,
+            request_payload=body,
+            response_payload=resp_payload,
+        )
+        self._send_openai_json(resp_payload, status=200)
+
+    def _handle_responses_streaming(
+        self,
+        started: float,
+        response_id: str,
+        created_at: int,
+        model_name: str,
+        prompt_text: str,
+        est_input_tokens: int,
+        temperature: float,
+        num_ctx: int,
+        ollama_messages: list[dict[str, Any]],
+        passthrough_messages: list[dict[str, Any]],
+        max_tokens: int | None = None,
+        top_p: float | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: Any | None = None,
+        response_format: dict[str, Any] | None = None,
+        reasoning_effort: str | None = None,
+        previous_response_id: str | None = None,
+        instructions: str | None = None,
+        store: bool = True,
+        request_body: dict[str, Any] | None = None,
+    ) -> None:
+        disconnected = [False]
+        emitted_chars = [0]
+        seq_counter = [0]
+        payload_byte_cap = max(
+            256,
+            int(getattr(self._owner, "_payload_max_bytes", _OPENAI_PAYLOAD_MAX_BYTES)),
+        )
+        acc_content_parts: list[str] = []
+        acc_content_bytes = [0]
+        acc_reasoning_parts: list[str] = []
+        acc_tool_calls: dict[int, dict[str, Any]] = {}
+        stream_truncated = [False]
+
+        output_index_counter = [0]
+        reasoning_item_id: list[str | None] = [None]
+        reasoning_output_index: list[int | None] = [None]
+        reasoning_closed = [False]
+        message_item_id: list[str | None] = [None]
+        message_output_index: list[int | None] = [None]
+        message_closed = [False]
+        open_tool_items: dict[int, dict[str, Any]] = {}
+
+        def _base_response_skeleton(
+            status: str,
+            output: list[dict[str, Any]],
+            usage: dict[str, int] | None = None,
+            output_text: str = "",
+            error_obj: dict[str, Any] | None = None,
+        ) -> dict[str, Any]:
+            return {
+                "id": response_id,
+                "object": "response",
+                "created_at": created_at,
+                "status": status,
+                "model": model_name,
+                "previous_response_id": previous_response_id,
+                "instructions": instructions,
+                "output": output,
+                "output_text": output_text,
+                "usage": usage,
+                "store": store,
+                "error": error_obj,
+                "incomplete_details": (
+                    {"reason": "max_output_tokens"} if status == "incomplete" else None
+                ),
+            }
+
+        def _write_responses_sse(event_name: str, payload: dict[str, Any]) -> None:
+            if disconnected[0]:
+                return
+            try:
+                out_payload = dict(payload)
+                out_payload["sequence_number"] = seq_counter[0]
+                seq_counter[0] += 1
+                frame = (
+                    f"event: {event_name}\n"
+                    f"data: {json.dumps(out_payload, ensure_ascii=False)}\n\n"
+                ).encode()
+                self.wfile.write(frame)
+                self.wfile.flush()
+            except (
+                BrokenPipeError,
+                ConnectionResetError,
+                ConnectionAbortedError,
+                OSError,
+            ):
+                disconnected[0] = True
+
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self._emit_cors_headers()
+            self.end_headers()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            disconnected[0] = True
+            return
+
+        _write_responses_sse(
+            "response.created",
+            {
+                "type": "response.created",
+                "response": _base_response_skeleton("in_progress", []),
+            },
+        )
+        _write_responses_sse(
+            "response.in_progress",
+            {
+                "type": "response.in_progress",
+                "response": _base_response_skeleton("in_progress", []),
+            },
+        )
+
+        def _close_reasoning_item() -> None:
+            if reasoning_item_id[0] is None or reasoning_closed[0]:
+                return
+            reasoning_closed[0] = True
+            full_r = "".join(acc_reasoning_parts)
+            r_idx = reasoning_output_index[0] or 0
+            r_item = {
+                "id": reasoning_item_id[0],
+                "type": "reasoning",
+                "status": "completed",
+                "summary": [{"type": "summary_text", "text": full_r}],
+            }
+            _write_responses_sse(
+                "response.reasoning_summary_text.done",
+                {
+                    "type": "response.reasoning_summary_text.done",
+                    "item_id": reasoning_item_id[0],
+                    "output_index": r_idx,
+                    "summary_index": 0,
+                    "text": full_r,
+                },
+            )
+            _write_responses_sse(
+                "response.output_item.done",
+                {
+                    "type": "response.output_item.done",
+                    "output_index": r_idx,
+                    "item": r_item,
+                },
+            )
+
+        def _close_message_item() -> None:
+            if message_item_id[0] is None or message_closed[0]:
+                return
+            message_closed[0] = True
+            full_txt = "".join(acc_content_parts)
+            m_idx = message_output_index[0] or 0
+            part_obj = {
+                "type": "output_text",
+                "text": full_txt,
+                "annotations": [],
+            }
+            _write_responses_sse(
+                "response.output_text.done",
+                {
+                    "type": "response.output_text.done",
+                    "item_id": message_item_id[0],
+                    "output_index": m_idx,
+                    "content_index": 0,
+                    "text": full_txt,
+                },
+            )
+            _write_responses_sse(
+                "response.content_part.done",
+                {
+                    "type": "response.content_part.done",
+                    "item_id": message_item_id[0],
+                    "output_index": m_idx,
+                    "content_index": 0,
+                    "part": part_obj,
+                },
+            )
+            _write_responses_sse(
+                "response.output_item.done",
+                {
+                    "type": "response.output_item.done",
+                    "output_index": m_idx,
+                    "item": {
+                        "id": message_item_id[0],
+                        "type": "message",
+                        "status": "completed",
+                        "role": "assistant",
+                        "content": [part_obj],
+                    },
+                },
+            )
+
+        def _on_reasoning(tok: str) -> None:
+            if not tok or disconnected[0]:
+                return
+            emitted_chars[0] += len(tok)
+            acc_reasoning_parts.append(tok)
+            if reasoning_item_id[0] is None:
+                r_id = f"rs_{uuid.uuid4().hex[:24]}"
+                r_idx = output_index_counter[0]
+                output_index_counter[0] += 1
+                reasoning_item_id[0] = r_id
+                reasoning_output_index[0] = r_idx
+                _write_responses_sse(
+                    "response.output_item.added",
+                    {
+                        "type": "response.output_item.added",
+                        "output_index": r_idx,
+                        "item": {
+                            "id": r_id,
+                            "type": "reasoning",
+                            "status": "in_progress",
+                            "summary": [],
+                        },
+                    },
+                )
+            _write_responses_sse(
+                "response.reasoning_summary_text.delta",
+                {
+                    "type": "response.reasoning_summary_text.delta",
+                    "item_id": reasoning_item_id[0],
+                    "output_index": reasoning_output_index[0] or 0,
+                    "summary_index": 0,
+                    "delta": tok,
+                },
+            )
+
+        def _on_token(tok: str) -> None:
+            if not tok or disconnected[0]:
+                return
+            _close_reasoning_item()
+            emitted_chars[0] += len(tok)
+            if acc_content_bytes[0] < payload_byte_cap:
+                tok_bytes = tok.encode("utf-8", errors="ignore")
+                remaining = payload_byte_cap - acc_content_bytes[0]
+                if len(tok_bytes) <= remaining:
+                    acc_content_parts.append(tok)
+                    acc_content_bytes[0] += len(tok_bytes)
+                else:
+                    acc_content_parts.append(
+                        tok_bytes[:remaining].decode("utf-8", errors="ignore")
+                    )
+                    acc_content_bytes[0] = payload_byte_cap
+                    stream_truncated[0] = True
+            else:
+                stream_truncated[0] = True
+
+            if message_item_id[0] is None:
+                m_id = f"msg_{uuid.uuid4().hex[:24]}"
+                m_idx = output_index_counter[0]
+                output_index_counter[0] += 1
+                message_item_id[0] = m_id
+                message_output_index[0] = m_idx
+                _write_responses_sse(
+                    "response.output_item.added",
+                    {
+                        "type": "response.output_item.added",
+                        "output_index": m_idx,
+                        "item": {
+                            "id": m_id,
+                            "type": "message",
+                            "status": "in_progress",
+                            "role": "assistant",
+                            "content": [],
+                        },
+                    },
+                )
+                _write_responses_sse(
+                    "response.content_part.added",
+                    {
+                        "type": "response.content_part.added",
+                        "item_id": m_id,
+                        "output_index": m_idx,
+                        "content_index": 0,
+                        "part": {
+                            "type": "output_text",
+                            "text": "",
+                            "annotations": [],
+                        },
+                    },
+                )
+            _write_responses_sse(
+                "response.output_text.delta",
+                {
+                    "type": "response.output_text.delta",
+                    "item_id": message_item_id[0],
+                    "output_index": message_output_index[0] or 0,
+                    "content_index": 0,
+                    "delta": tok,
+                },
+            )
+
+        def _on_delta(delta_obj: dict[str, Any]) -> None:
+            if disconnected[0] or not isinstance(delta_obj, dict):
+                return
+            r_tok = delta_obj.get("reasoning") or delta_obj.get("reasoning_content")
+            if isinstance(r_tok, str) and r_tok:
+                _on_reasoning(r_tok)
+            tok = delta_obj.get("content")
+            if isinstance(tok, str) and tok:
+                _on_token(tok)
+            tc_deltas = delta_obj.get("tool_calls")
+            if isinstance(tc_deltas, list) and tc_deltas:
+                _close_reasoning_item()
+                _close_message_item()
+                for pos, tc_delta in enumerate(tc_deltas):
+                    if not isinstance(tc_delta, dict):
+                        continue
+                    raw_idx = tc_delta.get("index", pos)
+                    try:
+                        tc_idx = int(raw_idx)
+                    except (TypeError, ValueError):
+                        tc_idx = pos
+                    slot = acc_tool_calls.get(tc_idx)
+                    if slot is None:
+                        call_id = (
+                            str(tc_delta.get("id") or "").strip()
+                            or f"call_{uuid.uuid4().hex[:24]}"
+                        )
+                        fc_id = f"fc_{uuid.uuid4().hex[:24]}"
+                        out_idx = output_index_counter[0]
+                        output_index_counter[0] += 1
+                        fn_delta = (
+                            tc_delta.get("function")
+                            if isinstance(tc_delta.get("function"), dict)
+                            else {}
+                        )
+                        fn_name = str(fn_delta.get("name") or "")
+                        slot = {
+                            "item_id": fc_id,
+                            "output_index": out_idx,
+                            "call_id": call_id,
+                            "name": fn_name,
+                            "arguments": "",
+                        }
+                        acc_tool_calls[tc_idx] = slot
+                        open_tool_items[tc_idx] = slot
+                        _write_responses_sse(
+                            "response.output_item.added",
+                            {
+                                "type": "response.output_item.added",
+                                "output_index": out_idx,
+                                "item": {
+                                    "id": fc_id,
+                                    "type": "function_call",
+                                    "status": "in_progress",
+                                    "call_id": call_id,
+                                    "name": fn_name,
+                                    "arguments": "",
+                                },
+                            },
+                        )
+                    else:
+                        if isinstance(tc_delta.get("id"), str) and tc_delta["id"]:
+                            slot["call_id"] = tc_delta["id"]
+                    fn_delta = tc_delta.get("function")
+                    if isinstance(fn_delta, dict):
+                        if isinstance(fn_delta.get("name"), str) and fn_delta["name"]:
+                            slot["name"] = fn_delta["name"]
+                        arg_part = fn_delta.get("arguments")
+                        if isinstance(arg_part, dict):
+                            arg_part = json.dumps(arg_part, ensure_ascii=False)
+                        if isinstance(arg_part, str) and arg_part:
+                            slot["arguments"] += arg_part
+                            emitted_chars[0] += len(arg_part)
+                            _write_responses_sse(
+                                "response.function_call_arguments.delta",
+                                {
+                                    "type": "response.function_call_arguments.delta",
+                                    "item_id": slot["item_id"],
+                                    "output_index": slot["output_index"],
+                                    "delta": arg_part,
+                                },
+                            )
+
+        if _execute_local_ollama_query is not _ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY:
+            ok, reply_text = _execute_local_ollama_query(
+                model_name=model_name,
+                prompt=prompt_text,
+                temperature=temperature,
+                num_ctx=num_ctx,
+            )
+            if ok:
+                _on_token(str(reply_text or ""))
+                res_obj: dict[str, Any] = {
+                    "content": str(reply_text or ""),
+                    "reasoning": "",
+                    "tool_calls": [],
+                    "finish_reason": "stop",
+                    "usage": None,
+                }
+            else:
+                res_obj = {
+                    "error": str(
+                        reply_text or "Local inference backend returned an error."
+                    ),
+                    "status": 502,
+                }
+        else:
+            ok, res_obj = _execute_local_ollama_chat(
+                model_name=model_name,
+                ollama_messages=ollama_messages,
+                passthrough_messages=passthrough_messages,
+                temperature=temperature,
+                num_ctx=num_ctx,
+                max_tokens=max_tokens,
+                top_p=top_p,
+                tools=tools,
+                tool_choice=tool_choice,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort,
+                stream=True,
+                include_usage=True,
+                on_delta=_on_delta,
+                abort_fn=lambda: disconnected[0],
+            )
+
+        err_msg = ""
+        finish_reason = "stop"
+        if not ok:
+            err_msg = str(
+                res_obj.get("error") or "Local inference backend returned an error."
+            )
+        else:
+            finish_reason = str(
+                res_obj.get("finish_reason")
+                or ("tool_calls" if acc_tool_calls else "stop")
+            )
+
+        backend_usage = res_obj.get("usage") if ok else None
+        if isinstance(backend_usage, dict):
+            final_input_tokens = int(
+                backend_usage.get("prompt_tokens", est_input_tokens)
+            )
+            final_output_tokens = int(backend_usage.get("completion_tokens", 0))
+            final_total_tokens = int(
+                backend_usage.get(
+                    "total_tokens", final_input_tokens + final_output_tokens
+                )
+            )
+        else:
+            final_input_tokens = est_input_tokens
+            final_output_tokens = (
+                max(1, emitted_chars[0] // 4) if emitted_chars[0] > 0 else 0
+            )
+            final_total_tokens = final_input_tokens + final_output_tokens
+
+        usage_obj = {
+            "input_tokens": final_input_tokens,
+            "output_tokens": final_output_tokens,
+            "total_tokens": final_total_tokens,
+        }
+
+        acc_text = "".join(acc_content_parts)
+        acc_reasoning = "".join(acc_reasoning_parts)
+        reconstructed_output: list[dict[str, Any]] = []
+        history_tool_calls: list[dict[str, Any]] = []
+
+        if ok:
+            if not disconnected[0]:
+                _close_reasoning_item()
+                _close_message_item()
+                for tc_idx in sorted(open_tool_items.keys()):
+                    slot = open_tool_items[tc_idx]
+                    _write_responses_sse(
+                        "response.function_call_arguments.done",
+                        {
+                            "type": "response.function_call_arguments.done",
+                            "item_id": slot["item_id"],
+                            "output_index": slot["output_index"],
+                            "arguments": slot["arguments"],
+                        },
+                    )
+                    _write_responses_sse(
+                        "response.output_item.done",
+                        {
+                            "type": "response.output_item.done",
+                            "output_index": slot["output_index"],
+                            "item": {
+                                "id": slot["item_id"],
+                                "type": "function_call",
+                                "status": "completed",
+                                "call_id": slot["call_id"],
+                                "name": slot["name"],
+                                "arguments": slot["arguments"],
+                            },
+                        },
+                    )
+                open_tool_items.clear()
+
+            if reasoning_item_id[0] is not None:
+                reconstructed_output.append(
+                    {
+                        "id": reasoning_item_id[0],
+                        "type": "reasoning",
+                        "status": "completed",
+                        "summary": [{"type": "summary_text", "text": acc_reasoning}],
+                    }
+                )
+            if message_item_id[0] is not None:
+                reconstructed_output.append(
+                    {
+                        "id": message_item_id[0],
+                        "type": "message",
+                        "status": "completed",
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": acc_text,
+                                "annotations": [],
+                            }
+                        ],
+                    }
+                )
+            for tc_idx in sorted(acc_tool_calls.keys()):
+                slot = acc_tool_calls[tc_idx]
+                reconstructed_output.append(
+                    {
+                        "id": slot["item_id"],
+                        "type": "function_call",
+                        "status": "completed",
+                        "call_id": slot["call_id"],
+                        "name": slot["name"],
+                        "arguments": slot["arguments"],
+                    }
+                )
+                history_tool_calls.append(
+                    {
+                        "id": slot["call_id"],
+                        "type": "function",
+                        "function": {
+                            "name": slot["name"],
+                            "arguments": slot["arguments"],
+                        },
+                    }
+                )
+
+            final_status = "incomplete" if finish_reason == "length" else "completed"
+            final_resp_payload = _base_response_skeleton(
+                status=final_status,
+                output=reconstructed_output,
+                usage=usage_obj,
+                output_text=acc_text,
+            )
+
+            if store:
+                next_ollama, next_passthrough = _append_assistant_turn_to_history(
+                    ollama_messages,
+                    passthrough_messages,
+                    acc_text,
+                    history_tool_calls,
+                )
+                self._owner.store_response(
+                    response_id=response_id,
+                    response_obj=final_resp_payload,
+                    ollama_messages=next_ollama,
+                    passthrough_messages=next_passthrough,
+                )
+
+            self._owner.record_log(
+                method="POST",
+                path="/v1/responses",
+                model=model_name,
+                stream=True,
+                status=200,
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                token_estimate=final_total_tokens,
+                prompt_tokens=final_input_tokens,
+                completion_tokens=final_output_tokens,
+                total_tokens=final_total_tokens,
+                finish_reason=finish_reason,
+                tool_call_count=len(acc_tool_calls),
+                headers=self.headers,
+                request_payload=request_body,
+                response_payload=final_resp_payload,
+                response_truncated_hint=stream_truncated[0],
+            )
+
+            if not disconnected[0]:
+                _write_responses_sse(
+                    "response.completed",
+                    {
+                        "type": "response.completed",
+                        "response": final_resp_payload,
+                    },
+                )
+        else:
+            err_obj = {"code": "backend_error", "message": err_msg}
+            failed_resp = _base_response_skeleton(
+                status="failed",
+                output=reconstructed_output,
+                usage=usage_obj,
+                output_text=acc_text,
+                error_obj=err_obj,
+            )
+            self._owner.record_log(
+                method="POST",
+                path="/v1/responses",
+                model=model_name,
+                stream=True,
+                status=int(res_obj.get("status") or 502),
+                latency_ms=(time.perf_counter() - started) * 1000.0,
+                token_estimate=final_total_tokens,
+                prompt_tokens=final_input_tokens,
+                completion_tokens=final_output_tokens,
+                total_tokens=final_total_tokens,
+                error=err_msg[:240],
+                headers=self.headers,
+                request_payload=request_body,
+                response_payload=failed_resp,
+                response_truncated_hint=stream_truncated[0],
+            )
+            if not disconnected[0]:
+                _write_responses_sse(
+                    "response.failed",
+                    {
+                        "type": "response.failed",
+                        "response": failed_resp,
+                    },
+                )
+
 
 class OpenAILocalServer:
     """Lifecycle-managed loopback OpenAI-compatible HTTP server (127.0.0.1)."""
@@ -2714,9 +4281,13 @@ class OpenAILocalServer:
         config_path: Path | None = None,
         payload_cache_max: int = _OPENAI_PAYLOAD_CACHE_MAX,
         payload_max_bytes: int = _OPENAI_PAYLOAD_MAX_BYTES,
+        responses_store_max: int = _OPENAI_RESPONSES_STORE_MAX,
+        responses_store_max_bytes: int = _OPENAI_RESPONSES_STORE_MAX_BYTES,
+        responses_store_ttl: float = _OPENAI_RESPONSES_STORE_TTL_SECONDS,
     ) -> None:
         self._lock = threading.Lock()
         self._logs_lock = threading.Lock()
+        self._responses_lock = threading.Lock()
         self._config_path = config_path or (
             Path.home() / ".pai" / "local_server_config.json"
         )
@@ -2724,6 +4295,11 @@ class OpenAILocalServer:
         self._payloads: OrderedDict[int, dict[str, Any]] = OrderedDict()
         self._payload_cache_max: int = max(1, int(payload_cache_max))
         self._payload_max_bytes: int = max(256, int(payload_max_bytes))
+        self._responses_store: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._responses_store_max: int = max(1, int(responses_store_max))
+        self._responses_store_max_bytes: int = max(1024, int(responses_store_max_bytes))
+        self._responses_store_ttl: float = max(0.05, float(responses_store_ttl))
+        self._responses_store_bytes: int = 0
         self._log_seq: int = 0
         self._cleared_at_seq: int = 0
         self._httpd: _LoopbackOpenAIHTTPServer | None = None
@@ -2846,6 +4422,104 @@ class OpenAILocalServer:
             )
 
         return {"object": "list", "data": items}
+
+    def _evict_expired_responses_locked(self, now: float) -> None:
+        """Evict expired entries from the in-memory Responses store (caller holds _responses_lock)."""
+        expired_ids = [
+            rid
+            for rid, rec in self._responses_store.items()
+            if rec.get("expires_at", 0.0) <= now
+        ]
+        for rid in expired_ids:
+            removed = self._responses_store.pop(rid, None)
+            if removed is not None:
+                self._responses_store_bytes = max(
+                    0, self._responses_store_bytes - int(removed.get("size_bytes", 0))
+                )
+
+    def store_response(
+        self,
+        response_id: str,
+        response_obj: dict[str, Any],
+        ollama_messages: list[dict[str, Any]],
+        passthrough_messages: list[dict[str, Any]],
+    ) -> bool:
+        """Store a Responses API turn strictly in memory with LRU, entry-count, byte-cap, and TTL bounds."""
+        rid = str(response_id or "").strip()
+        if not rid:
+            return False
+        record_payload = {
+            "response": copy.deepcopy(response_obj),
+            "ollama_messages": copy.deepcopy(ollama_messages),
+            "passthrough_messages": copy.deepcopy(passthrough_messages),
+        }
+        try:
+            entry_bytes = len(
+                json.dumps(record_payload, ensure_ascii=False).encode("utf-8")
+            )
+        except (TypeError, ValueError):
+            return False
+        if entry_bytes > self._responses_store_max_bytes:
+            return False
+
+        now = time.monotonic()
+        with self._responses_lock:
+            self._evict_expired_responses_locked(now)
+            existing = self._responses_store.pop(rid, None)
+            if existing is not None:
+                self._responses_store_bytes = max(
+                    0, self._responses_store_bytes - int(existing.get("size_bytes", 0))
+                )
+            while self._responses_store and (
+                len(self._responses_store) >= self._responses_store_max
+                or self._responses_store_bytes + entry_bytes
+                > self._responses_store_max_bytes
+            ):
+                _evicted_id, evicted_rec = self._responses_store.popitem(last=False)
+                self._responses_store_bytes = max(
+                    0,
+                    self._responses_store_bytes - int(evicted_rec.get("size_bytes", 0)),
+                )
+            record_payload["expires_at"] = now + self._responses_store_ttl
+            record_payload["size_bytes"] = entry_bytes
+            self._responses_store[rid] = record_payload
+            self._responses_store.move_to_end(rid)
+            self._responses_store_bytes += entry_bytes
+            return True
+
+    def get_stored_response(self, response_id: str) -> dict[str, Any] | None:
+        """Retrieve a non-expired response record by ID, touching LRU order."""
+        rid = str(response_id or "").strip()
+        if not rid:
+            return None
+        now = time.monotonic()
+        with self._responses_lock:
+            self._evict_expired_responses_locked(now)
+            rec = self._responses_store.get(rid)
+            if rec is None:
+                return None
+            self._responses_store.move_to_end(rid)
+            return {
+                "response": copy.deepcopy(rec["response"]),
+                "ollama_messages": copy.deepcopy(rec["ollama_messages"]),
+                "passthrough_messages": copy.deepcopy(rec["passthrough_messages"]),
+            }
+
+    def delete_stored_response(self, response_id: str) -> bool:
+        """Delete a stored response record by ID, returning True if it existed."""
+        rid = str(response_id or "").strip()
+        if not rid:
+            return False
+        now = time.monotonic()
+        with self._responses_lock:
+            self._evict_expired_responses_locked(now)
+            removed = self._responses_store.pop(rid, None)
+            if removed is None:
+                return False
+            self._responses_store_bytes = max(
+                0, self._responses_store_bytes - int(removed.get("size_bytes", 0))
+            )
+            return True
 
     def record_log(
         self,

@@ -3808,7 +3808,7 @@
             <div class="dev-header-row">
               <div class="dev-header-title">
                 <h1>Developer &middot; Local OpenAI Server</h1>
-                <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI and Anthropic-compatible loopback API.</p>
+                <p class="dev-subtitle">Expose local HUGUR models over an isolated OpenAI, Responses, and Anthropic-compatible loopback API.</p>
               </div>
               <div class="dev-header-controls">
                 <button type="button" id="dev-server-toggle-btn" class="dev-server-toggle-btn" aria-pressed="false" title="Start or stop the local OpenAI-compatible server">
@@ -3914,6 +3914,7 @@
                       <button type="button" id="dev-tab-continue" class="dev-seg-btn" data-dev-snippet="continue" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Continue</button>
                       <button type="button" id="dev-tab-curl" class="dev-seg-btn" data-dev-snippet="curl" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">cURL</button>
                       <button type="button" id="dev-tab-claude-code" class="dev-seg-btn" data-dev-snippet="claude-code" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Claude Code</button>
+                      <button type="button" id="dev-tab-codex" class="dev-seg-btn" data-dev-snippet="codex" role="tab" aria-selected="false" aria-controls="dev-quick-connect-code" tabindex="-1">Codex CLI</button>
                     </div>
                   </div>
                   <pre class="dev-code-block" id="dev-quick-connect-code" role="tabpanel" aria-labelledby="dev-tab-cursor" tabindex="0"></pre>
@@ -4001,6 +4002,11 @@
               Total <strong id="dev-inspector-total-tok">0</strong>
               <span class="dev-inspector-sep" aria-hidden="true">&middot;</span>
               Finish: <strong id="dev-inspector-finish-reason">--</strong>
+            </div>
+
+            <div id="dev-inspector-chain-meta" class="dev-inspector-chain-meta hidden">
+              <span class="dev-inspector-chain-label">previous_response_id:</span>
+              <strong id="dev-inspector-prev-id" class="dev-inspector-chain-val">--</strong>
             </div>
 
             <div id="dev-inspector-notice" class="dev-inspector-notice hidden" role="status"></div>
