@@ -81,6 +81,9 @@
     line-height: 1.3;
     transition: border-color 0.15s ease, background-color 0.15s ease;
   }
+  .composer-privacy-bar.hidden {
+    display: none;
+  }
   .composer-privacy-bar.is-online {
     border-color: var(--border-strong);
     border-left: 2px solid var(--text-main);

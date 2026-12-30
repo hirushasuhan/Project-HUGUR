@@ -1163,6 +1163,18 @@ export function setupNavigation() {
     }
   });
 
+  const btnHeaderClearProj = document.getElementById("btn-header-clear-project");
+  if (btnHeaderClearProj) {
+    btnHeaderClearProj.addEventListener("click", async () => {
+      btnHeaderClearProj.disabled = true;
+      try {
+        await activateProject("");
+      } finally {
+        btnHeaderClearProj.disabled = false;
+      }
+    });
+  }
+
   btnHeaderBrowseFolder.addEventListener("click", async () => {
     btnHeaderBrowseFolder.disabled = true;
     try {
@@ -1443,6 +1455,10 @@ export function updateComposerPrivacyBar(isOnline, isFactcheck) {
   if (bar) {
     bar.classList.toggle("is-local-only", !online);
     bar.classList.toggle("is-online", online);
+    const setupBanner = document.getElementById("zero-key-setup-banner");
+    const setupVisible = Boolean(setupBanner && !setupBanner.classList.contains("hidden"));
+    bar.classList.toggle("hidden", setupVisible);
+    bar.setAttribute("aria-hidden", setupVisible ? "true" : "false");
   }
   if (iconLocal) iconLocal.classList.toggle("hidden", online);
   if (iconOnline) iconOnline.classList.toggle("hidden", !online);

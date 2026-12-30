@@ -196,9 +196,22 @@ export function renderRuntimeTelemetry(data) {
   const hasResidentEngine = engines.some((e) => e && e.status === "resident")
     || (Array.isArray(data.active_engines) && data.active_engines.length > 0);
 
+  const isActiveTelemetryState =
+    state === "LOADING" ||
+    state === "RESIDENT" ||
+    state === "EVICTING" ||
+    state === "ERROR";
+
   if (bar) {
     bar.classList.remove("state-idle", "state-loading", "state-resident", "state-evicting", "state-error");
-    bar.classList.add(`state-${state.toLowerCase()}`);
+    bar.classList.add(isActiveTelemetryState ? `state-${state.toLowerCase()}` : "state-idle");
+    bar.setAttribute("aria-hidden", isActiveTelemetryState ? "false" : "true");
+    try { bar.inert = !isActiveTelemetryState; } catch (_) {}
+    if (isActiveTelemetryState) {
+      bar.removeAttribute("inert");
+    } else {
+      bar.setAttribute("inert", "");
+    }
   }
   if (badge && statusText) {
     badge.classList.remove("rt-badge-idle", "rt-badge-loading", "rt-badge-resident", "rt-badge-evicting", "rt-badge-error");
