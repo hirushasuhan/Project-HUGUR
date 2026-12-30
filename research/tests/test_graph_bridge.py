@@ -10,11 +10,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import graph_bridge
-import memory_reflector
-import office_control_plane
-import reasoning_engine
-import thought_graph
+from research import (
+    graph_bridge,
+    memory_reflector,
+    office_control_plane,
+    reasoning_engine,
+    thought_graph,
+)
 
 
 def _fake_secret_key() -> str:

@@ -13,10 +13,7 @@ import sys
 from collections.abc import Callable
 from pathlib import Path
 
-if __package__:
-    from .subprocess_win32 import no_window_kwargs
-else:
-    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+from .subprocess_win32 import no_window_kwargs
 
 DesktopLauncherHook = Callable[[bool], tuple[bool, str]]
 

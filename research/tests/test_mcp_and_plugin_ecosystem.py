@@ -9,14 +9,16 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-import capabilities
-import context_engine
-import cowork
-import mcp_client
-import mcp_hub
-import multi_agent
-import plugin_manager
-import thinking_engine
+from research import (
+    capabilities,
+    context_engine,
+    cowork,
+    mcp_client,
+    mcp_hub,
+    multi_agent,
+    plugin_manager,
+    thinking_engine,
+)
 
 
 def _synth_ghp_token() -> str:
@@ -159,7 +161,7 @@ class TestMCPPolicyAndTransports(unittest.TestCase):
         import socketserver
         import threading
 
-        import net_guard
+        from research import net_guard
 
         second_server_hits = []
 
@@ -1363,7 +1365,7 @@ class TestMCPForbiddenLoopbackPortEnforcement(unittest.TestCase):
         import os
         from unittest import mock
 
-        import net_guard
+        from research import net_guard
 
         forbidden_urls = [
             "http://127.0.0.1:80/mcp",
@@ -1458,7 +1460,7 @@ class TestMCPForbiddenLoopbackPortEnforcement(unittest.TestCase):
         import urllib.request
         from unittest import mock
 
-        import net_guard
+        from research import net_guard
 
         forbidden_hits: list[dict] = []
 

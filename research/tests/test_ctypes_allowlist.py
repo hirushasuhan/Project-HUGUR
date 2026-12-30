@@ -31,6 +31,7 @@ APPROVED_CTYPES_MODULES = {
     "secure_buffer.py",
     "sandbox_win32.py",
     "shell.py",
+    "_shell_pkg/terminal.py",
     "credential_store.py",
     "pai_core_ext.py",
 }
@@ -81,7 +82,12 @@ def _scan_ctypes_imports(root_dir: str) -> tuple[list[str], list[str]]:
                         has_ctypes = True
                         break
 
-            if has_ctypes and fname not in APPROVED_CTYPES_MODULES:
+            rel_norm = rel_path.replace("\\", "/")
+            if (
+                has_ctypes
+                and rel_norm not in APPROVED_CTYPES_MODULES
+                and fname not in APPROVED_CTYPES_MODULES
+            ):
                 offending_modules.append(rel_path)
 
     return offending_modules, scan_errors

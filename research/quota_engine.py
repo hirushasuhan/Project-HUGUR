@@ -18,10 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-try:
-    from credential_store import harden_secret_file, write_secret_file
-except ModuleNotFoundError:
-    from research.credential_store import harden_secret_file, write_secret_file
+from research.credential_store import harden_secret_file, write_secret_file
 
 COOLDOWN_LADDER_SECONDS = [30.0, 60.0, 300.0, 900.0, 1800.0]
 MAX_LEASE_AGE_SECONDS = 120.0

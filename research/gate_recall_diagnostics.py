@@ -14,12 +14,9 @@ import json
 import os
 from typing import Any
 
-_DIR = os.path.dirname(os.path.abspath(__file__))
+from .verify_loop import FrozenTestSuite, VerifyLoop
 
-if __package__:
-    from .verify_loop import FrozenTestSuite, VerifyLoop
-else:
-    from verify_loop import FrozenTestSuite, VerifyLoop  # type: ignore[no-redef]
+_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def load_jsonl(path: str) -> list[dict[str, Any]]:

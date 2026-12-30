@@ -14,6 +14,7 @@ import json
 import logging
 import sys
 from dataclasses import asdict
+from typing import Any, cast
 
 _log = logging.getLogger(__name__)
 
@@ -24,14 +25,14 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-from agent_core import StatelessAgentCore  # noqa: E402
-from ast_guard import check_source  # noqa: E402
-from benchmark import OfflineNetwork, run_purge_benchmark  # noqa: E402
-from hardware_telemetry import HardwareTelemetry, format_snapshot  # noqa: E402
-from local_knowledge import CompositeKnowledge, LocalKnowledge  # noqa: E402
-from network_pipeline import NetworkPipeline  # noqa: E402
-from outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy  # noqa: E402
-from reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner  # noqa: E402
+from research.agent_core import StatelessAgentCore  # noqa: E402
+from research.ast_guard import check_source  # noqa: E402
+from research.benchmark import OfflineNetwork, run_purge_benchmark  # noqa: E402
+from research.hardware_telemetry import HardwareTelemetry, format_snapshot  # noqa: E402
+from research.local_knowledge import CompositeKnowledge, LocalKnowledge  # noqa: E402
+from research.network_pipeline import NetworkPipeline  # noqa: E402
+from research.outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy  # noqa: E402
+from research.reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner  # noqa: E402
 
 BANNER = """
 ========================================================================
@@ -56,7 +57,10 @@ def show_hardware_status(telemetry: HardwareTelemetry, as_json: bool = False) ->
 
 
 def run_task(
-    agent: StatelessAgentCore, query: str, as_json: bool = False, topic: str = None
+    agent: StatelessAgentCore,
+    query: str,
+    as_json: bool = False,
+    topic: str | None = None,
 ) -> int:
     result = agent.execute_task(query, topic_hint=topic)
     if as_json:
@@ -136,7 +140,7 @@ def interactive(telemetry, agent_factory, lang, transport) -> None:
             elif choice == "3":
                 run_benchmark(
                     lambda: StatelessAgentCore(
-                        telemetry=telemetry, network=OfflineNetwork()
+                        telemetry=telemetry, network=cast(Any, OfflineNetwork())
                     ),
                     8,
                     online=False,
@@ -227,7 +231,7 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
-    from net_guard import is_internet_enabled as _is_internet_enabled
+    from research.net_guard import is_internet_enabled as _is_internet_enabled
 
     telemetry = HardwareTelemetry()
     policy = OutboundPolicy(
@@ -236,6 +240,7 @@ def main(argv=None) -> int:
     )
 
     def agent_factory(offline: bool = False) -> StatelessAgentCore:
+        net: Any
         if offline:
             net = OfflineNetwork()
         else:
@@ -243,6 +248,7 @@ def main(argv=None) -> int:
             if args.knowledge_dir:
                 net = CompositeKnowledge([LocalKnowledge(args.knowledge_dir), net])
 
+        reasoner: Any
         if args.model_url or args.reasoner == "local":
             reasoner = LocalLLMReasoner(
                 args.model_url or "http://127.0.0.1:11434/v1", args.model

@@ -34,10 +34,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs
+from research import linux_binary_resolver
+from research.subprocess_win32 import no_window_kwargs
 
 logger = logging.getLogger("pai.service_manager")
 
@@ -92,12 +90,6 @@ _LINUX_TRUSTED_BIN_ROOTS: tuple[str, ...] = (
     "/usr/lib",
     "/usr/libexec",
 )
-
-
-if __package__:
-    from . import linux_binary_resolver
-else:
-    import linux_binary_resolver  # type: ignore[no-redef]
 
 
 def _get_linux_systemctl_path() -> Path | None:
@@ -230,7 +222,7 @@ def get_ollama_consent_mode(config_dir: str | Path | None = None) -> str:
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
-    from config import get_user_config_path, load_user_config
+    from research.config import get_user_config_path, load_user_config
 
     try:
         cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
@@ -251,7 +243,7 @@ def set_ollama_consent_mode(mode: str, config_dir: str | Path | None = None) -> 
         raise ValueError(
             f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}"
         )
-    from config import get_user_config_path, load_user_config, save_user_config
+    from research.config import get_user_config_path, load_user_config, save_user_config
 
     cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
     cfg = load_user_config(cfg_path)
@@ -878,7 +870,7 @@ class OllamaServiceManager:
             if self.verify_authenticode and (
                 sys.platform == "win32" or target_exe.suffix.lower() == ".exe"
             ):
-                from pai_setup import verify_authenticode_publisher
+                from research.authenticode_verifier import verify_authenticode_publisher
 
                 verify_authenticode_publisher(target_exe)
 

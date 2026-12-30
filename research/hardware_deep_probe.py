@@ -25,15 +25,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import hardware_telemetry, ingest, memory_probe
-    from research.subprocess_win32 import no_window_kwargs
-except ModuleNotFoundError:
-    import hardware_telemetry
-    import ingest
-    import memory_probe
-    from subprocess_win32 import no_window_kwargs
-
+from research import hardware_telemetry, ingest, memory_probe
+from research.subprocess_win32 import no_window_kwargs
 
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 MiB = 1024 * 1024

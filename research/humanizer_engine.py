@@ -271,10 +271,8 @@ class OllamaLogprobScorer:
     def pick_fast_model(cls, timeout: float = 0.8) -> str | None:
         """Return a fast local Ollama model name if Ollama is online, else None."""
         try:
-            try:
-                from research.service_manager import fetch_ollama_tags
-            except ImportError:
-                from service_manager import fetch_ollama_tags
+            from research.service_manager import fetch_ollama_tags
+
             data = fetch_ollama_tags(cls.BASE_URL, timeout=timeout)
         except Exception:
             return None

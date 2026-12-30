@@ -18,42 +18,22 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-if __package__:
-    from . import automation, ingest
-    from .capabilities import PermissionDenied, ToolRequest
-    from .desktop_control import (
-        DesktopControlError,
-        DesktopController,
-        FailSafeTriggered,
-    )
-    from .desktop_verifier import (
-        ActionDeltaVerifier,
-        CredentialGuard,
-        StuckPivotController,
-        compute_roi_dhash,
-        crop_zoom_from_screenshot,
-        needs_visual_grounding,
-        screenshot_to_screen_coords,
-    )
-else:
-    import automation
-    import ingest
-    from capabilities import PermissionDenied, ToolRequest
-    from desktop_control import (
-        DesktopControlError,
-        DesktopController,
-        FailSafeTriggered,
-    )
-    from desktop_verifier import (
-        ActionDeltaVerifier,
-        CredentialGuard,
-        StuckPivotController,
-        compute_roi_dhash,
-        crop_zoom_from_screenshot,
-        needs_visual_grounding,
-        screenshot_to_screen_coords,
-    )
-
+from . import automation, ingest
+from .capabilities import PermissionDenied, ToolRequest
+from .desktop_control import (
+    DesktopControlError,
+    DesktopController,
+    FailSafeTriggered,
+)
+from .desktop_verifier import (
+    ActionDeltaVerifier,
+    CredentialGuard,
+    StuckPivotController,
+    compute_roi_dhash,
+    crop_zoom_from_screenshot,
+    needs_visual_grounding,
+    screenshot_to_screen_coords,
+)
 
 MAX_STEPS = 40
 DEFAULT_GOAL_STEPS = 24

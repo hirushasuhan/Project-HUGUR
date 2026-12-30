@@ -40,23 +40,13 @@ else:
     except ImportError:  # pragma: no cover
         fcntl = None
 
-if __package__:
-    from .atomic_io import atomic_write_json
-else:
-    from atomic_io import atomic_write_json
+from research.ingest import (
+    sanitize_text_content,
+    scan_secret_content,
+    wrap_untrusted_envelope,
+)
 
-try:
-    from ingest import (
-        sanitize_text_content,
-        scan_secret_content,
-        wrap_untrusted_envelope,
-    )
-except ModuleNotFoundError:
-    from research.ingest import (
-        sanitize_text_content,
-        scan_secret_content,
-        wrap_untrusted_envelope,
-    )
+from .atomic_io import atomic_write_json
 
 VALID_MEMORY_TYPES = ("user", "feedback", "project", "reference")
 

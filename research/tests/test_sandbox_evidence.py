@@ -19,7 +19,7 @@ import unittest
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-from run_m2a_matrix import get_platform_metadata  # noqa: E402
+from research.run_m2a_matrix import get_platform_metadata  # noqa: E402
 
 
 class TestSandboxEvidenceSchema(unittest.TestCase):

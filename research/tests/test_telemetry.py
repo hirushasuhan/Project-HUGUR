@@ -5,7 +5,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from hardware_telemetry import (
+from research.hardware_telemetry import (
     CONTEXT_BYTES,
     MEMORYSTATUSEX,
     SYSTEM_POWER_STATUS,

@@ -20,20 +20,15 @@ from dataclasses import dataclass, field
 from typing import Any
 
 try:
-    from hardware_telemetry import HardwareTelemetry
+    from research.hardware_telemetry import HardwareTelemetry
 except ImportError:  # pragma: no cover
     HardwareTelemetry = None  # type: ignore
 
-try:
-    from thinking_engine import extract_structured_verdict, format_role_cognitive_prompt
-    from thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
-except ImportError:  # pragma: no cover
-    from research.thinking_engine import (
-        extract_structured_verdict,
-        format_role_cognitive_prompt,
-    )
-    from research.thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
-
+from research.thinking_engine import (
+    extract_structured_verdict,
+    format_role_cognitive_prompt,
+)
+from research.thought_graph import ThoughtGraph, ThoughtNode, sanitize_thought_text
 
 # Signature: (system_prompt, user_prompt) -> (ok, reply_text)
 LLMCallable = Callable[[str, str], tuple[bool, str]]
@@ -757,7 +752,12 @@ class RadialExplorer:
             if HardwareTelemetry is not None:
                 try:
                     budget = HardwareTelemetry(cpu_sample_ms=10).get_system_snapshot()
-                    workers = max(1, min(4, int(budget.thread_pool_limit)))
+                    limit_val = (
+                        budget.get("thread_pool_limit", 2)
+                        if isinstance(budget, dict)
+                        else getattr(budget, "thread_pool_limit", 2)
+                    )
+                    workers = max(1, min(4, int(limit_val)))
                 except Exception:
                     workers = 2
 

@@ -14,11 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import ingest
-except ImportError:
-    import ingest
-
+from research import ingest
 
 _SPEC_PATH = Path(__file__).resolve().parent / "openui_spec.json"
 _SPEC_CACHE: dict[str, Any] | None = None

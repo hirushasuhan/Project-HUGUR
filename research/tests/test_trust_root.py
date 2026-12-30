@@ -27,7 +27,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import ed25519_ref  # noqa: E402
+from research import ed25519_ref  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -281,6 +281,13 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         # Copy live trust-root, updater modules, and guard script into a standalone git repo.
         for py_file in (REPO_ROOT / "research").glob("*.py"):
             shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        for pkg_dir in (REPO_ROOT / "research").glob("_*_pkg"):
+            if pkg_dir.is_dir():
+                shutil.copytree(
+                    pkg_dir,
+                    fake_repo / "research" / pkg_dir.name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
         shutil.copyfile(
             REPO_ROOT / "research" / "trust.json",
             fake_repo / "research" / "trust.json",
@@ -380,6 +387,13 @@ class TestTrustRootNegativeControls(unittest.TestCase):
 
         for py_file in (REPO_ROOT / "research").glob("*.py"):
             shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        for pkg_dir in (REPO_ROOT / "research").glob("_*_pkg"):
+            if pkg_dir.is_dir():
+                shutil.copytree(
+                    pkg_dir,
+                    fake_repo / "research" / pkg_dir.name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
         shutil.copyfile(
             REPO_ROOT / "research" / "trust.json",
             fake_repo / "research" / "trust.json",
@@ -480,6 +494,13 @@ class TestTrustRootNegativeControls(unittest.TestCase):
 
         for py_file in (REPO_ROOT / "research").glob("*.py"):
             shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        for pkg_dir in (REPO_ROOT / "research").glob("_*_pkg"):
+            if pkg_dir.is_dir():
+                shutil.copytree(
+                    pkg_dir,
+                    fake_repo / "research" / pkg_dir.name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
         shutil.copyfile(
             REPO_ROOT / "research" / "trust.json",
             fake_repo / "research" / "trust.json",

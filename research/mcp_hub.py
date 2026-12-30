@@ -28,10 +28,8 @@ if __package__ == "research":
     from research import credential_store, ingest, mcp_client
     from research.capabilities import Risk, ToolRequest
 else:
-    import credential_store
-    import ingest
-    import mcp_client
-    from capabilities import Risk, ToolRequest
+    from research import credential_store, ingest, mcp_client
+    from research.capabilities import Risk, ToolRequest
 
 
 _VALID_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,127}$")
@@ -2895,7 +2893,7 @@ class MCPHubManager:
         if __package__ == "research":
             from research import internet_service
         else:
-            import internet_service
+            from research import internet_service
 
         if not internet_service.is_internet_enabled():
             return (

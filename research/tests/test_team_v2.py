@@ -12,10 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-try:
-    from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
-except ImportError:
-    from multi_agent import MultiAgentTeam, TeamRoleModelRegistry
+from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
 
 
 class TestTeamV2Roster(unittest.TestCase):

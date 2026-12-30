@@ -14,7 +14,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import atomic_io
+from research import atomic_io
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 

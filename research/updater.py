@@ -33,15 +33,10 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any
 
-import ed25519_ref
-import pai_core_bridge
-
-if __package__:
-    from .atomic_io import atomic_write_json
-    from .hash_utils import sha256_file
-else:
-    from atomic_io import atomic_write_json
-    from hash_utils import sha256_file
+from research import ed25519_ref, pai_core_bridge
+from research.atomic_io import atomic_write_json
+from research.hash_utils import sha256_file
+from research.updater_errors import UpdateRejected
 
 MANIFEST = "manifest.json"
 SIGNATURE = "manifest.sig"
@@ -54,10 +49,6 @@ _VERSION_RE = re.compile(
     rf"(?:-{_PRERELEASE_IDENT_RE}(?:\.{_PRERELEASE_IDENT_RE})*)?\Z"
 )
 _SHA_RE = re.compile(r"^[0-9a-f]{64}$")
-
-
-class UpdateRejected(Exception):
-    """A release failed verification; nothing was installed."""
 
 
 @dataclass

@@ -14,7 +14,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import pc_diagnostics
+from research import pc_diagnostics
 
 _PROC_NET_DEV = (
     "Inter-|   Receive                                                |  Transmit\n"

@@ -12,15 +12,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-try:
-    from research import hardware_deep_probe, ingest, pc_diagnostics
-    from research.capabilities import PermissionDenied
-except ImportError:
-    import hardware_deep_probe
-    import ingest
-    import pc_diagnostics
-    from capabilities import PermissionDenied
-
+from research import hardware_deep_probe, ingest, pc_diagnostics
+from research.capabilities import PermissionDenied
 
 READONLY_BUILTIN_TOOLS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "hugur_disk_report": lambda _args: pc_diagnostics.get_disk_storage_report(),

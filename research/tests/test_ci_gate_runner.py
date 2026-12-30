@@ -529,7 +529,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
 
     def test_differential_restores_bridge_flags_after_early_failure(self):
         ci_gate_runner.ensure_research_paths()
-        import pai_core_bridge
+        from research import pai_core_bridge
 
         fake_res = _make_result(tests_run=10)
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):

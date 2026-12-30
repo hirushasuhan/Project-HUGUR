@@ -24,13 +24,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import ingest
-import pai_core_bridge
-from ingest import (
-    IngestedItem,
-    IngestionRejection,
-    IngestionReport,
-)
+from research import ingest, pai_core_bridge
+from research.ingest import IngestedItem, IngestionRejection, IngestionReport
 
 
 class IngestTreeGenerator:
@@ -417,7 +412,7 @@ class TestIngestDifferential(unittest.TestCase):
         """Verifies pai analyze and pai docs with PAI_USE_RUST_CORE=1 increment shadow comparison counters."""
         from unittest import mock
 
-        import pai
+        from research import pai
 
         # Create a valid test repository folder
         repo_dir = os.path.join(self.test_dir, "test_repo")
@@ -448,14 +443,14 @@ class TestIngestDifferential(unittest.TestCase):
                 )
 
                 with mock.patch(
-                    "sandbox.probe_system_boundary", return_value=(True, "OK")
+                    "research.sandbox.probe_system_boundary", return_value=(True, "OK")
                 ):
                     with mock.patch(
-                        "pai.probe_ollama_server",
+                        "research.pai.probe_ollama_server",
                         return_value={"reachable": True, "version": "0.1.0"},
                     ):
                         with mock.patch(
-                            "pai.call_model_generate",
+                            "research.pai.call_model_generate",
                             return_value="Objective analysis response",
                         ):
                             # Execute pai analyze
@@ -924,10 +919,11 @@ class TestIngestDifferential(unittest.TestCase):
                 )
 
             with mock.patch(
-                "pai_core_bridge.py_ingest_file", side_effect=_py_ref_called
+                "research.pai_core_bridge.py_ingest_file", side_effect=_py_ref_called
             ):
                 with mock.patch(
-                    "pai_core_bridge.py_ingest_folder", side_effect=_py_ref_called
+                    "research.pai_core_bridge.py_ingest_folder",
+                    side_effect=_py_ref_called,
                 ):
                     # Valid file via real Rust binary
                     item, rej = pai_core_bridge.ingest_file(valid_file)
@@ -975,10 +971,11 @@ class TestIngestDifferential(unittest.TestCase):
                 )
 
             with mock.patch(
-                "pai_core_bridge.find_core_binary", side_effect=_rust_called
+                "research.pai_core_bridge.find_core_binary", side_effect=_rust_called
             ):
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge", side_effect=_rust_called
+                    "research.pai_core_bridge.call_core_bridge",
+                    side_effect=_rust_called,
                 ):
                     item, rej = pai_core_bridge.ingest_file(f_path)
                     self.assertIsNone(rej)
@@ -1007,7 +1004,7 @@ class TestIngestDifferential(unittest.TestCase):
                 f.write("y = 20\n")
 
             with mock.patch(
-                "pai_core_bridge.call_core_bridge",
+                "research.pai_core_bridge.call_core_bridge",
                 side_effect=RuntimeError("Simulated IPC failure"),
             ):
                 with self.assertRaises(pai_core_bridge.CoreBridgeUnavailableError):
@@ -1031,7 +1028,7 @@ class TestIngestDifferential(unittest.TestCase):
         import json
         from unittest import mock
 
-        import pai
+        from research import pai
 
         args = argparse.Namespace(
             skip_smoke=True, clear_shadow=False, reset_shadow=False, json=True
@@ -1042,9 +1039,12 @@ class TestIngestDifferential(unittest.TestCase):
             use_rust_core=True,
             fallback_python=True,
         ):
-            with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
+            with mock.patch(
+                "research.sandbox.probe_system_boundary", return_value=(True, "OK")
+            ):
                 with mock.patch(
-                    "pai.probe_ollama_server", return_value={"reachable": False}
+                    "research.pai.probe_ollama_server",
+                    return_value={"reachable": False},
                 ):
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
@@ -1063,9 +1063,12 @@ class TestIngestDifferential(unittest.TestCase):
             fallback_python=False,
             shadow_compare=False,
         ):
-            with mock.patch("sandbox.probe_system_boundary", return_value=(True, "OK")):
+            with mock.patch(
+                "research.sandbox.probe_system_boundary", return_value=(True, "OK")
+            ):
                 with mock.patch(
-                    "pai.probe_ollama_server", return_value={"reachable": False}
+                    "research.pai.probe_ollama_server",
+                    return_value={"reachable": False},
                 ):
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
@@ -1152,7 +1155,7 @@ class TestIngestDifferential(unittest.TestCase):
 
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             with mock.patch(
-                "pai_core_bridge.find_core_binary", return_value="dummy_bin"
+                "research.pai_core_bridge.find_core_binary", return_value="dummy_bin"
             ):
                 with mock.patch("subprocess.run") as mock_proc:
                     mock_proc.return_value = mock.Mock(
@@ -1179,7 +1182,7 @@ class TestIngestDifferential(unittest.TestCase):
 
             if has_bin:
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge",
+                    "research.pai_core_bridge.call_core_bridge",
                     wraps=pai_core_bridge.call_core_bridge,
                 ) as spy:
                     res = pai_core_bridge.scan_secret_content(

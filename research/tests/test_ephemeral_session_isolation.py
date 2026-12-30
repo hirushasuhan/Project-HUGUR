@@ -50,11 +50,6 @@ except ImportError:
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import ephemeral_policy  # noqa: E402
-from local_rag import LocalRAGStore  # noqa: E402
-from plugin_manager import PluginBundleManager  # noqa: E402
-from skill_learner import SkillDistiller  # noqa: E402
-
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.attachment_vault import AttachmentVault, VaultSecurityError  # noqa: E402
 from desktop.bridge_server import (  # noqa: E402
@@ -63,7 +58,11 @@ from desktop.bridge_server import (  # noqa: E402
     ChatJobManager,
     PAIBridgeHandler,
 )
+from research import ephemeral_policy  # noqa: E402
 from research import ephemeral_policy as research_ephemeral_policy  # noqa: E402
+from research.local_rag import LocalRAGStore  # noqa: E402
+from research.plugin_manager import PluginBundleManager  # noqa: E402
+from research.skill_learner import SkillDistiller  # noqa: E402
 
 
 def _make_minimal_png(width: int = 2, height: int = 2) -> bytes:

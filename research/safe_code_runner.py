@@ -23,20 +23,12 @@ import tempfile
 import threading
 from typing import Any
 
-try:
-    from research.ast_guard import check_source
-except ImportError:
-    from ast_guard import check_source
-
-try:
-    from research.sandbox import (
-        get_sandbox,
-        is_sandbox_supported,
-        probe_system_boundary,
-    )
-except ImportError:
-    from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
-
+from research.ast_guard import check_source
+from research.sandbox import (
+    get_sandbox,
+    is_sandbox_supported,
+    probe_system_boundary,
+)
 
 _SANDBOX_PROBE_LOCK = threading.Lock()
 _SANDBOX_PROBE_CACHE: tuple[bool, str] | None = None

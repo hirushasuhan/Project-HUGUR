@@ -28,23 +28,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import ingest
-    from research.atomic_io import (
-        atomic_write_json as _shared_atomic_write_json,
-    )
-    from research.atomic_io import (
-        atomic_write_text as _shared_atomic_write_text,
-    )
-except ModuleNotFoundError:
-    import ingest
-    from atomic_io import (
-        atomic_write_json as _shared_atomic_write_json,
-    )
-    from atomic_io import (
-        atomic_write_text as _shared_atomic_write_text,
-    )
-
+from research import ingest
+from research.atomic_io import (
+    atomic_write_json as _shared_atomic_write_json,
+)
+from research.atomic_io import (
+    atomic_write_text as _shared_atomic_write_text,
+)
 
 _LOCK = threading.RLock()
 

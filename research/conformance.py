@@ -23,9 +23,9 @@ import subprocess
 import sys
 from typing import Any
 
-import ed25519_ref
-from hardware_telemetry import HardwareTelemetry
-from ingest import (
+from research import ed25519_ref
+from research.hardware_telemetry import HardwareTelemetry
+from research.ingest import (
     defang_envelope_markers,
     get_ingest_limits,
     is_junk_dir,
@@ -36,8 +36,8 @@ from ingest import (
     scan_secret_content,
     wrap_untrusted_envelope,
 )
-from net_guard import UrlRejected, validate_url
-from value_codec import (
+from research.net_guard import UrlRejected, validate_url
+from research.value_codec import (
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
     MAX_RECURSION_DEPTH,
@@ -48,7 +48,7 @@ from value_codec import (
     encode_value,
     get_codec_policy,
 )
-from verify_loop import (
+from research.verify_loop import (
     extract_example_assertions,
     format_authenticated_verdict_frame,
     verify_verdict_frame,

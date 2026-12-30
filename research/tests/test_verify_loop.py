@@ -12,7 +12,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from verify_loop import (
+from research.verify_loop import (
     FrozenTestSuite,
     TestExecutionResult,
     TestMutationError,
@@ -1424,7 +1424,7 @@ def compact_number_formatter(n):
     def test_stage_unverified_artifact_isolated_and_collision_safe(self):
         import shutil
 
-        from verify_loop import stage_unverified_artifact
+        from research.verify_loop import stage_unverified_artifact
 
         out_dir = tempfile.mkdtemp(prefix="pai_unverified_test_")
         try:
@@ -1605,7 +1605,7 @@ def compact_number_formatter(n):
     def test_decode_envelope_json_strict_policy_and_canonical_set_order(self):
         import json
 
-        from value_codec import (
+        from research.value_codec import (
             CodecError,
             decode_envelope_json,
             decode_value,
@@ -1665,7 +1665,10 @@ def compact_number_formatter(n):
             )
 
     def test_verify_verdict_frame_hardened_rejections(self):
-        from verify_loop import format_authenticated_verdict_frame, verify_verdict_frame
+        from research.verify_loop import (
+            format_authenticated_verdict_frame,
+            verify_verdict_frame,
+        )
 
         nonce = "nonce123"
         key = "key456"
@@ -1729,7 +1732,7 @@ def compact_number_formatter(n):
         self.assertEqual(res_bt["error_type"], "VerdictParseError")
 
     def test_extract_example_assertions_i64_and_depth_bounds(self):
-        from verify_loop import extract_example_assertions
+        from research.verify_loop import extract_example_assertions
 
         prompt = (
             "Examples:\n"

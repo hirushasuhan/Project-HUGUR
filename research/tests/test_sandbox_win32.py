@@ -22,7 +22,7 @@ import unittest
 import uuid
 
 if sys.platform == "win32":
-    from sandbox_win32 import Win32Sandbox, _get_pai_dir, probe_win32_boundary
+    from research.sandbox_win32 import Win32Sandbox, _get_pai_dir, probe_win32_boundary
 else:
     Win32Sandbox = None
     probe_win32_boundary = None
@@ -452,7 +452,7 @@ with open("std_output.txt", "w", encoding="utf-8") as f:
         ):
             with (
                 mock.patch.object(sb_self.k32, "CreateProcessW", return_value=0),
-                mock.patch("sandbox_win32._get_last_error", return_value=203),
+                mock.patch("research.sandbox_win32._get_last_error", return_value=203),
             ):
                 return orig_execute(
                     sb_self,
@@ -474,7 +474,7 @@ class TestPaiDirResolution(unittest.TestCase):
     def test_pai_dir_default_fail_closed_when_inaccessible(self):
         from unittest import mock
 
-        from sandbox_win32 import _get_pai_dir
+        from research.sandbox_win32 import _get_pai_dir
 
         env_copy = os.environ.copy()
         env_copy.pop("PAI_DIR", None)
@@ -487,7 +487,7 @@ class TestPaiDirResolution(unittest.TestCase):
     def test_pai_dir_override_valid(self):
         from unittest import mock
 
-        from sandbox_win32 import _get_pai_dir
+        from research.sandbox_win32 import _get_pai_dir
 
         with tempfile.TemporaryDirectory(prefix="pai_dir_test_") as tmp:
             with mock.patch.dict(os.environ, {"PAI_DIR": tmp}):
@@ -497,7 +497,7 @@ class TestPaiDirResolution(unittest.TestCase):
     def test_pai_dir_override_unwritable_fail_closed(self):
         from unittest import mock
 
-        from sandbox_win32 import _get_pai_dir
+        from research.sandbox_win32 import _get_pai_dir
 
         with mock.patch.dict(
             os.environ, {"PAI_DIR": "/invalid/nonexistent/read_only_root/pai"}
@@ -522,14 +522,16 @@ class TestWin32PipeDraining(unittest.TestCase):
     ):
         from unittest import mock
 
-        from sandbox_win32 import Win32Sandbox
+        from research.sandbox_win32 import Win32Sandbox
 
         fake_adv = mock.MagicMock()
         fake_adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.return_value = 1
         with (
-            mock.patch("sandbox_win32._get_k32", return_value=fake_k32),
-            mock.patch("sandbox_win32._get_uenv", return_value=mock.MagicMock()),
-            mock.patch("sandbox_win32._get_adv", return_value=fake_adv),
+            mock.patch("research.sandbox_win32._get_k32", return_value=fake_k32),
+            mock.patch(
+                "research.sandbox_win32._get_uenv", return_value=mock.MagicMock()
+            ),
+            mock.patch("research.sandbox_win32._get_adv", return_value=fake_adv),
         ):
             sb = Win32Sandbox(
                 memory_mb=512.0,
@@ -658,7 +660,8 @@ class TestWin32PipeDraining(unittest.TestCase):
                 td, FakeK32(), timeout_sec=0.25, max_output_bytes=65536
             )
             with mock.patch(
-                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                "research.sandbox_win32.ensure_sandbox_runtime",
+                return_value="python.exe",
             ):
                 res = sb.execute(script_path)
 
@@ -758,7 +761,8 @@ class TestWin32PipeDraining(unittest.TestCase):
             )
             t_start = time.monotonic()
             with mock.patch(
-                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                "research.sandbox_win32.ensure_sandbox_runtime",
+                return_value="python.exe",
             ):
                 res = sb.execute(script_path)
             elapsed = time.monotonic() - t_start
@@ -844,7 +848,8 @@ class TestWin32PipeDraining(unittest.TestCase):
                 td, CpuQuotaK32(), timeout_sec=1.0, max_output_bytes=65536
             )
             with mock.patch(
-                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                "research.sandbox_win32.ensure_sandbox_runtime",
+                return_value="python.exe",
             ):
                 res = sb.execute(script_path)
 
@@ -860,7 +865,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
         import ctypes
         from unittest import mock
 
-        import sandbox_win32
+        from research import sandbox_win32
 
         class FakeFunc:
             def __init__(self):
@@ -1045,12 +1050,14 @@ class TestWin32SandboxHardening(unittest.TestCase):
     def _build_sandbox(self, td: str, k32, adv):
         from unittest import mock
 
-        from sandbox_win32 import Win32Sandbox
+        from research.sandbox_win32 import Win32Sandbox
 
         with (
-            mock.patch("sandbox_win32._get_k32", return_value=k32),
-            mock.patch("sandbox_win32._get_uenv", return_value=mock.MagicMock()),
-            mock.patch("sandbox_win32._get_adv", return_value=adv),
+            mock.patch("research.sandbox_win32._get_k32", return_value=k32),
+            mock.patch(
+                "research.sandbox_win32._get_uenv", return_value=mock.MagicMock()
+            ),
+            mock.patch("research.sandbox_win32._get_adv", return_value=adv),
         ):
             sb = Win32Sandbox(memory_mb=512.0, timeout_sec=1.0, max_output_bytes=4096)
         sb.scratch_dir = td
@@ -1075,7 +1082,8 @@ class TestWin32SandboxHardening(unittest.TestCase):
             k32, adv, events = self._make_tracking_harness()
             sb = self._build_sandbox(td, k32, adv)
             with mock.patch(
-                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                "research.sandbox_win32.ensure_sandbox_runtime",
+                return_value="python.exe",
             ):
                 res = sb.execute(script)
 
@@ -1117,7 +1125,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
                     k32, adv, events = self._make_tracking_harness(fail_at=fail_at)
                     sb = self._build_sandbox(td, k32, adv)
                     with mock.patch(
-                        "sandbox_win32.ensure_sandbox_runtime",
+                        "research.sandbox_win32.ensure_sandbox_runtime",
                         return_value="python.exe",
                     ):
                         with self.assertRaises(OSError):
@@ -1173,13 +1181,14 @@ class TestWin32SandboxHardening(unittest.TestCase):
             k32, adv, _ = self._make_tracking_harness()
             sb = self._build_sandbox(scratch_dir, k32, adv)
             lstat_ctx = (
-                mock.patch("sandbox_win32.os.lstat", side_effect=_fake_lstat)
+                mock.patch("research.sandbox_win32.os.lstat", side_effect=_fake_lstat)
                 if mocked_reparse
-                else mock.patch("sandbox_win32.os.lstat", wraps=real_lstat)
+                else mock.patch("research.sandbox_win32.os.lstat", wraps=real_lstat)
             )
             with (
                 mock.patch(
-                    "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                    "research.sandbox_win32.ensure_sandbox_runtime",
+                    return_value="python.exe",
                 ),
                 lstat_ctx,
             ):
@@ -1209,7 +1218,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
         import ctypes
         from unittest import mock
 
-        from sandbox_win32 import Win32Sandbox
+        from research.sandbox_win32 import Win32Sandbox
 
         captured = []
 
@@ -1308,9 +1317,11 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
         k32 = CapturingK32()
         adv = CapturingAdv()
         with (
-            mock.patch("sandbox_win32._get_k32", return_value=k32),
-            mock.patch("sandbox_win32._get_uenv", return_value=mock.MagicMock()),
-            mock.patch("sandbox_win32._get_adv", return_value=adv),
+            mock.patch("research.sandbox_win32._get_k32", return_value=k32),
+            mock.patch(
+                "research.sandbox_win32._get_uenv", return_value=mock.MagicMock()
+            ),
+            mock.patch("research.sandbox_win32._get_adv", return_value=adv),
         ):
             sb = Win32Sandbox(memory_mb=512.0, timeout_sec=1.0, max_output_bytes=4096)
         sb.scratch_dir = td
@@ -1326,7 +1337,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
         self,
     ):
         """Helper must deduplicate case-insensitively, sort by uppercase key, and encode double-NUL UTF-16LE."""
-        from sandbox_win32 import _build_win32_unicode_env_block
+        from research.sandbox_win32 import _build_win32_unicode_env_block
 
         base_env = {
             "z_key": "last",
@@ -1359,7 +1370,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
 
     def test_build_env_block_preserves_windows_drive_vars_in_base_env(self):
         """Windows hidden drive-directory entries like '=C:' in base_env must be preserved."""
-        from sandbox_win32 import _build_win32_unicode_env_block
+        from research.sandbox_win32 import _build_win32_unicode_env_block
 
         buf = _build_win32_unicode_env_block(
             {"PAI_SESSION_NONCE": "nonce-1"},
@@ -1377,7 +1388,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
 
     def test_build_env_block_rejects_malformed_extra_env(self):
         """Negative controls: empty keys, '=' in keys, and NUL bytes in keys/values must raise ValueError."""
-        from sandbox_win32 import _build_win32_unicode_env_block
+        from research.sandbox_win32 import _build_win32_unicode_env_block
 
         invalid_cases = [
             {"": "empty-key"},
@@ -1394,7 +1405,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
         """Win32Sandbox.execute must pass lpEnvironment + CREATE_UNICODE_ENVIRONMENT without touching os.environ."""
         from unittest import mock
 
-        from sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
+        from research.sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
 
         sentinel_key = "PAI_TEST_WIN32_ENV_BLOCK_KEY"
         nonce_key = "PAI_TEST_WIN32_ENV_BLOCK_NONCE"
@@ -1408,7 +1419,8 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
 
             sb, captured = self._make_capturing_sandbox(td)
             with mock.patch(
-                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                "research.sandbox_win32.ensure_sandbox_runtime",
+                return_value="python.exe",
             ):
                 res = sb.execute(
                     script,
@@ -1436,7 +1448,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
         """Calls with extra_env=None or {} must pass a scrubbed UTF-16LE env block with CREATE_UNICODE_ENVIRONMENT."""
         from unittest import mock
 
-        from sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
+        from research.sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
 
         canary_key = "HUGUR_ENV_CANARY"
         canary_val = "dummy_secret_value"
@@ -1452,7 +1464,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
                     with (
                         mock.patch.dict(os.environ, {canary_key: canary_val}),
                         mock.patch(
-                            "sandbox_win32.ensure_sandbox_runtime",
+                            "research.sandbox_win32.ensure_sandbox_runtime",
                             return_value="python.exe",
                         ),
                     ):
@@ -1487,7 +1499,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
         """Both default helper calls and Win32Sandbox.execute must strip host secrets while keeping allowlisted keys and extra_env."""
         from unittest import mock
 
-        from sandbox_win32 import (
+        from research.sandbox_win32 import (
             CREATE_UNICODE_ENVIRONMENT,
             _build_win32_unicode_env_block,
         )
@@ -1547,7 +1559,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
                     with (
                         mock.patch.dict(os.environ, host_patch, clear=True),
                         mock.patch(
-                            "sandbox_win32.ensure_sandbox_runtime",
+                            "research.sandbox_win32.ensure_sandbox_runtime",
                             return_value=r"C:\ProgramData\PAI\sandbox_runtime\python.exe",
                         ),
                     ):
@@ -1601,7 +1613,7 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
         import threading
         from unittest import mock
 
-        from sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
+        from research.sandbox_win32 import CREATE_UNICODE_ENVIRONMENT
 
         race_key = "PAI_TEST_CONCURRENT_HMAC_KEY"
         os.environ.pop(race_key, None)
@@ -1640,7 +1652,8 @@ class TestWin32UnicodeEnvBlock(unittest.TestCase):
                     errors.append((label, exc))
 
             with mock.patch(
-                "sandbox_win32.ensure_sandbox_runtime", return_value="python.exe"
+                "research.sandbox_win32.ensure_sandbox_runtime",
+                return_value="python.exe",
             ):
                 t_a = threading.Thread(
                     target=_run, args=("A", sb_a, script_a, "RUN_SECRET_ALPHA")
@@ -1689,7 +1702,7 @@ class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
         from types import SimpleNamespace
         from unittest import mock
 
-        from sandbox_win32 import SandboxResult, probe_win32_boundary
+        from research.sandbox_win32 import SandboxResult, probe_win32_boundary
 
         class _FakeWin32Sandbox:
             def __init__(
@@ -1736,8 +1749,10 @@ class TestWin32BoundaryProbeFailClosed(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="pai_win32_probe_dir_") as tmp_pai_dir:
             with (
                 mock.patch.dict(os.environ, {"PAI_DIR": tmp_pai_dir}),
-                mock.patch("sandbox_win32.Win32Sandbox", _FakeWin32Sandbox),
-                mock.patch("sandbox_win32.subprocess.run", _fake_pos_control_run),
+                mock.patch("research.sandbox_win32.Win32Sandbox", _FakeWin32Sandbox),
+                mock.patch(
+                    "research.sandbox_win32.subprocess.run", _fake_pos_control_run
+                ),
             ):
                 return probe_win32_boundary()
 

@@ -11,10 +11,10 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from eval_m1 import extract_python_code, run_single_task_eval
-from eval_m1_dataset import TASKS
-from hardware_telemetry import HardwareBudget
-from reasoner import (
+from research.eval_m1 import extract_python_code, run_single_task_eval
+from research.eval_m1_dataset import TASKS
+from research.hardware_telemetry import HardwareBudget
+from research.reasoner import (
     UNTRUSTED_CLOSE,
     UNTRUSTED_OPEN,
     LocalLLMReasoner,

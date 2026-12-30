@@ -13,7 +13,7 @@ import unittest
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_DIR)
 
-from value_codec import (  # noqa: E402
+from research.value_codec import (  # noqa: E402
     MAX_COLLECTION_LENGTH,
     MAX_INT64,
     MAX_RECURSION_DEPTH,
@@ -24,7 +24,10 @@ from value_codec import (  # noqa: E402
     encode_value,
     get_codec_policy,
 )
-from verify_loop import format_authenticated_verdict_frame, verify_verdict_frame  # noqa: E402
+from research.verify_loop import (  # noqa: E402
+    format_authenticated_verdict_frame,
+    verify_verdict_frame,
+)
 
 
 class TestValueCodecPositiveControls(unittest.TestCase):

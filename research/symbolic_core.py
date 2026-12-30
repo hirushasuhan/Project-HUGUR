@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Any
 
-from hardware_telemetry import HardwareBudget
+from research.hardware_telemetry import HardwareBudget
 
 
 class IntentKind(Enum):

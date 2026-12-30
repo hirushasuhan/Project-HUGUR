@@ -41,9 +41,8 @@ if __package__ == "research":
     from research import ingest, net_guard
     from research.subprocess_win32 import no_window_kwargs
 else:
-    import ingest
-    import net_guard
-    from subprocess_win32 import no_window_kwargs
+    from research import ingest, net_guard
+    from research.subprocess_win32 import no_window_kwargs
 
 _CHAIN_TOKENS = (
     "&&",

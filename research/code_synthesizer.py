@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import re
 
-from ast_guard import check_source
-from symbolic_core import EvidenceAtom, GroundingValidator, IntentKind
+from research.ast_guard import check_source
+from research.symbolic_core import EvidenceAtom, GroundingValidator, IntentKind
 
 
 class CodeSynthesizer:

@@ -18,16 +18,9 @@ import time
 import uuid
 from typing import Any
 
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+from .sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
 
-if __package__:
-    from .sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
-else:
-    from sandbox import (  # type: ignore[no-redef]
-        get_sandbox,
-        is_sandbox_supported,
-        probe_system_boundary,
-    )
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def get_platform_metadata() -> dict[str, Any]:

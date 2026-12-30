@@ -20,8 +20,8 @@ if __package__ == "research":
     from research import ingest
     from research.plugin_manager import PluginBundleManager, PluginScanner
 else:
-    import ingest
-    from plugin_manager import PluginBundleManager, PluginScanner
+    from research import ingest
+    from research.plugin_manager import PluginBundleManager, PluginScanner
 
 
 _MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.])@([A-Za-z0-9][A-Za-z0-9_-]{1,64})")

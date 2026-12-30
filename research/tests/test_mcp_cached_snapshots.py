@@ -25,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
 
-import mcp_client  # noqa: E402
+from research import mcp_client  # noqa: E402
 
 
 class _TimedMockTransport(mcp_client.MCPTransport):

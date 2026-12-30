@@ -27,9 +27,8 @@ if __package__ == "research":
     from research import hardware_telemetry, ingest
     from research.subprocess_win32 import no_window_kwargs
 else:
-    import hardware_telemetry
-    import ingest
-    from subprocess_win32 import no_window_kwargs
+    from research import hardware_telemetry, ingest
+    from research.subprocess_win32 import no_window_kwargs
 
 _CODE_OR_EDIT_GUARD = (
     "write a python",

@@ -25,8 +25,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import local_rag
-from local_rag import (
+from research import local_rag
+from research.local_rag import (
     LocalRAGStore,
     _cosine_similarity,
     _dot_product_fallback,

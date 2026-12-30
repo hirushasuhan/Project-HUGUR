@@ -18,30 +18,16 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import automation, ingest
-    from .capabilities import (
-        Grant,
-        PermissionDenied,
-        Risk,
-        Tool,
-        ToolBroker,
-        ToolRequest,
-    )
-    from .subprocess_win32 import no_window_kwargs
-else:
-    import automation
-    import ingest
-    from capabilities import (
-        Grant,
-        PermissionDenied,
-        Risk,
-        Tool,
-        ToolBroker,
-        ToolRequest,
-    )
-    from subprocess_win32 import no_window_kwargs
-
+from . import automation, ingest
+from .capabilities import (
+    Grant,
+    PermissionDenied,
+    Risk,
+    Tool,
+    ToolBroker,
+    ToolRequest,
+)
+from .subprocess_win32 import no_window_kwargs
 
 _DEFAULT_TIMEOUT_SEC = 12.0
 _MAX_UIA_NODES = 120

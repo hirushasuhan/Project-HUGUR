@@ -25,24 +25,16 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import local_sidecars, memory_probe
-    from research.service_manager import (
-        OLLAMA_LOOPBACK_ENDPOINT,
-        evict_ollama_model,
-        fetch_ollama_ps,
-    )
-    from research.subprocess_win32 import no_window_kwargs
-except ModuleNotFoundError:
-    import local_sidecars
-    import memory_probe
-    from service_manager import (
-        OLLAMA_LOOPBACK_ENDPOINT,
-        evict_ollama_model,
-        fetch_ollama_ps,
-    )
-    from subprocess_win32 import no_window_kwargs
-
+from research import local_sidecars, memory_probe
+from research.service_manager import (
+    OLLAMA_LOOPBACK_ENDPOINT,
+    evict_ollama_model,
+    fetch_ollama_ps,
+)
+from research.sidecar_memory_hooks import (
+    register_memory_prepare_hook as _register_memory_prepare_hook,
+)
+from research.subprocess_win32 import no_window_kwargs
 
 RUNTIME_STATES = ("IDLE", "LOADING", "RESIDENT", "EVICTING", "ERROR")
 VALID_EJECT_ENGINES = frozenset(
@@ -113,10 +105,8 @@ def get_host_ram_stats() -> dict[str, float]:
         if isinstance(linux_stats, dict):
             return linux_stats
         try:
-            try:
-                from research import hardware_deep_probe
-            except ModuleNotFoundError:
-                import hardware_deep_probe
+            from research import hardware_deep_probe
+
             mem_info = hardware_deep_probe.read_memory_commit_info()
             if (
                 isinstance(mem_info, dict)
@@ -131,10 +121,8 @@ def get_host_ram_stats() -> dict[str, float]:
                 }
         except Exception:
             pass
-    try:
-        from research.hardware_telemetry import HardwareTelemetry
-    except ModuleNotFoundError:
-        from hardware_telemetry import HardwareTelemetry
+    from research.hardware_telemetry import HardwareTelemetry
+
     snap = HardwareTelemetry().get_system_snapshot()
     tot = float(snap.get("total_ram_mb") or 0.0)
     avail = float(snap.get("avail_ram_mb") or 0.0)
@@ -608,10 +596,8 @@ def prepare_memory_for_engine(
         effective_auto_evict = bool(auto_evict)
     else:
         try:
-            try:
-                from research import config as _cfg_mod
-            except ModuleNotFoundError:
-                import config as _cfg_mod
+            from research import config as _cfg_mod
+
             effective_auto_evict = bool(
                 _cfg_mod.get_effective_auto_evict(target_model or None)
             )
@@ -1360,3 +1346,19 @@ def get_memory_optimizer_status(
         sidecar_mgr=sidecar_mgr,
         include_top_apps=include_top_apps,
     )
+
+
+def _dispatch_prepare_memory_for_engine(
+    engine: str,
+    *,
+    sidecar_mgr: Any = None,
+    target_model: str | None = None,
+) -> Any:
+    return prepare_memory_for_engine(
+        engine,
+        sidecar_mgr=sidecar_mgr,
+        target_model=target_model,
+    )
+
+
+_register_memory_prepare_hook(_dispatch_prepare_memory_for_engine)

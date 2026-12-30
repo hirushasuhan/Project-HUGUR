@@ -39,10 +39,9 @@ if __package__ == "research":
         sanitize_skill_slug,
     )
 else:
-    import ephemeral_policy
-    import ingest
-    from atomic_io import atomic_write_json
-    from plugin_manager import (
+    from research import ephemeral_policy, ingest
+    from research.atomic_io import atomic_write_json
+    from research.plugin_manager import (
         PluginBundleManager,
         PluginScanner,
         parse_skill_md_frontmatter,

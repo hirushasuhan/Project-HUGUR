@@ -6,10 +6,7 @@ Entrypoint for `hugur` CLI commands, forwarding cleanly to `pai.py`
 while preserving full module & test compatibility.
 """
 
-if __package__:
-    from . import pai
-else:
-    import pai  # type: ignore[no-redef]
+from . import pai
 
 
 def main(argv=None) -> int:

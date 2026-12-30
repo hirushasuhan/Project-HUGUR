@@ -15,7 +15,7 @@ import subprocess
 import sys
 import unittest
 
-from hardware_telemetry import HardwareTelemetry
+from research.hardware_telemetry import HardwareTelemetry
 
 
 def _is_rust_core_required() -> bool:

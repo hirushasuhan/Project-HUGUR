@@ -35,13 +35,15 @@ if __package__ == "research":
     from research.capabilities import PermissionDenied, ToolRequest
     from research.thinking_engine import ContextBudget
 else:
-    import crash_reasoning_mcp
-    import ingest
-    import mcp_hub
-    import model_resource_manager
-    import prompt_optimizer
-    from capabilities import PermissionDenied, ToolRequest
-    from thinking_engine import ContextBudget
+    from research import (
+        crash_reasoning_mcp,
+        ingest,
+        mcp_hub,
+        model_resource_manager,
+        prompt_optimizer,
+    )
+    from research.capabilities import PermissionDenied, ToolRequest
+    from research.thinking_engine import ContextBudget
 
 
 def estimate_tokens(text: str) -> int:

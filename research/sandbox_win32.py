@@ -30,12 +30,9 @@ from collections.abc import Mapping
 from ctypes import wintypes
 from dataclasses import dataclass
 
-_log = logging.getLogger(__name__)
+from research.subprocess_win32 import no_window_kwargs
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs
+_log = logging.getLogger(__name__)
 
 # ---- Win32 Struct Definitions -----------------------------------------------
 

@@ -25,11 +25,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-try:
-    from research.subprocess_win32 import no_window_kwargs
-except ImportError:
-    from subprocess_win32 import no_window_kwargs
-
+from research.subprocess_win32 import no_window_kwargs
 
 _EMAIL_RE = re.compile(r"\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b")
 _URL_RE = re.compile(r"\b((?:https?://|www\.)[^\s<>'\"]+)\b", re.IGNORECASE)
@@ -1594,30 +1590,24 @@ def execute_automation_task(
 
     kind = intent["kind"]
     if kind == "weather":
-        try:
-            from research.internet_service import fetch_live_weather
-        except ModuleNotFoundError:
-            from internet_service import fetch_live_weather
+        from research.internet_service import fetch_live_weather
+
         _emit(stream, "🌤️ Fetching real-time weather from Open-Meteo...")
         ok, msg, _ = fetch_live_weather(intent["query"])
         _emit(stream, msg)
         return ok, msg
 
     if kind == "web_knowledge":
-        try:
-            from research.internet_service import search_web
-        except ModuleNotFoundError:
-            from internet_service import search_web
+        from research.internet_service import search_web
+
         _emit(stream, f"🔍 Searching online knowledge for '{intent['query']}'...")
         ok, msg, _ = search_web(intent["query"])
         _emit(stream, msg)
         return ok, msg
 
     if kind == "antigravity":
-        try:
-            from research.antigravity_driver import run_antigravity_continuous_task
-        except ModuleNotFoundError:
-            from antigravity_driver import run_antigravity_continuous_task
+        from research.antigravity_driver import run_antigravity_continuous_task
+
         clean_prompt = intent["prompt"]
         clean_prompt = re.sub(
             r"^/(?:antigravity|agy)\b\s*", "", clean_prompt, flags=re.IGNORECASE

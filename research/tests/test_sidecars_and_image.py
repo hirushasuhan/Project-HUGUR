@@ -10,10 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import cloud_ai
-import local_sidecars
-import multi_agent
-import sidecar_installer
+from research import cloud_ai, local_sidecars, multi_agent, sidecar_installer
 
 
 class _FakeHTTPResp:
@@ -204,9 +201,15 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             tempfile.TemporaryDirectory() as td,
             patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}),
             patch("pathlib.Path.home", return_value=Path(td)),
-            patch("cloud_ai.get_provider_key", return_value=None),
-            patch("cloud_ai.load_cloud_config", return_value={"configured_models": []}),
-            patch("cloud_ai._guarded_urlopen", return_value=_FakeHTTPResp(png_bytes)),
+            patch("research.cloud_ai.get_provider_key", return_value=None),
+            patch(
+                "research.cloud_ai.load_cloud_config",
+                return_value={"configured_models": []},
+            ),
+            patch(
+                "research.cloud_ai._guarded_urlopen",
+                return_value=_FakeHTTPResp(png_bytes),
+            ),
         ):
             ok, uri, out_path, fname = cloud_ai.generate_image_cloud(
                 "A serene Sri Lankan sunset", model="pollinations-flux"
@@ -221,10 +224,13 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             tempfile.TemporaryDirectory() as td,
             patch.dict(os.environ, {"PAI_INTERNET_ENABLED": "1"}),
             patch("pathlib.Path.home", return_value=Path(td)),
-            patch("cloud_ai.get_provider_key", return_value=None),
-            patch("cloud_ai.load_cloud_config", return_value={"configured_models": []}),
+            patch("research.cloud_ai.get_provider_key", return_value=None),
             patch(
-                "cloud_ai._guarded_urlopen",
+                "research.cloud_ai.load_cloud_config",
+                return_value={"configured_models": []},
+            ),
+            patch(
+                "research.cloud_ai._guarded_urlopen",
                 return_value=_FakeHTTPResp(b"<html>not an image</html>"),
             ),
         ):
@@ -824,7 +830,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
             self.assertEqual(called_models, ["ternary-bonsai-2.5-27b-q2_0"])
 
     def test_memory_optimizer_mutual_exclusion_64_layer_and_sse_streaming(self) -> None:
-        import memory_optimizer
+        from research import memory_optimizer
 
         # 1. Mutual exclusion: prepare_memory_for_engine stops running llama-server & evicts idle Ollama before sd.cpp
         mgr = local_sidecars.SidecarRuntimeManager()
@@ -2105,7 +2111,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
     ) -> None:
         from unittest.mock import MagicMock
 
-        import memory_optimizer
+        from research import memory_optimizer
 
         with (
             tempfile.TemporaryDirectory() as td,
@@ -2590,7 +2596,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
     ) -> None:
         import time as _time
 
-        import memory_optimizer
+        from research import memory_optimizer
 
         mgr = local_sidecars.SidecarRuntimeManager()
         fake_ram = {
@@ -2896,7 +2902,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         import threading
         from unittest.mock import MagicMock
 
-        import memory_optimizer
+        from research import memory_optimizer
 
         with (
             tempfile.TemporaryDirectory() as td,
@@ -2986,7 +2992,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         import threading
         from unittest.mock import MagicMock
 
-        import memory_optimizer
+        from research import memory_optimizer
 
         with (
             tempfile.TemporaryDirectory() as td,
@@ -3073,7 +3079,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
 
     @staticmethod
     def _patch_prepare_memory_for_engine(stack, **patch_kwargs):
-        import memory_optimizer
+        from research import memory_optimizer
 
         stack.enter_context(
             patch.object(memory_optimizer, "prepare_memory_for_engine", **patch_kwargs)
@@ -3547,7 +3553,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         import json
         from unittest.mock import MagicMock
 
-        import memory_optimizer
+        from research import memory_optimizer
 
         with (
             tempfile.TemporaryDirectory() as td,
@@ -3738,7 +3744,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
     ) -> None:
         import struct
 
-        import model_hub
+        from research import model_hub
 
         def _make_gguf(name: str) -> bytes:
             def _wstr(s: str) -> bytes:
@@ -3808,7 +3814,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
     def test_multishard_gguf_discovery_mmproj_pairing_and_deduplication(self) -> None:
         import struct
 
-        import model_hub
+        from research import model_hub
 
         def _make_gguf(name: str) -> bytes:
             def _wstr(s: str) -> bytes:

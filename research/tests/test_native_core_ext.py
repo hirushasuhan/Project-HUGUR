@@ -23,12 +23,14 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import ed25519_ref
-import ingest
-import pai_core_bridge
-import pai_core_ext
-import updater
-import value_codec
+from research import (
+    ed25519_ref,
+    ingest,
+    pai_core_bridge,
+    pai_core_ext,
+    updater,
+    value_codec,
+)
 
 
 def _is_rust_core_required() -> bool:

@@ -417,8 +417,8 @@ class TestUpdaterSecurity(unittest.TestCase):
         import hashlib
         import zipfile
 
-        import ed25519_ref
-        from updater import MANIFEST, SIGNATURE, build_manifest
+        from research import ed25519_ref
+        from research.updater import MANIFEST, SIGNATURE, build_manifest
 
         seed = bytes(range(32))  # TEST-ONLY key
         pub = ed25519_ref.secret_to_public(seed)
@@ -1236,9 +1236,8 @@ class TestUpdaterSecurity(unittest.TestCase):
             self.assertEqual(state_after["highest_seen"], "1.5.1")
 
     def test_signed_release_slot_remains_immutable_and_verifies_after_promotion(self):
-        from updater import Updater
-
         import desktop.apply_pending_update as apu
+        from research.updater import Updater
 
         with tempfile.TemporaryDirectory() as td:
             pai_dir = Path(td) / "Programs" / "HUGUR"

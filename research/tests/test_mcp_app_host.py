@@ -17,10 +17,9 @@ from unittest.mock import patch
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import mcp_apps_host  # noqa: E402
-
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
+from research import mcp_apps_host  # noqa: E402
 
 
 def _fake_token() -> str:

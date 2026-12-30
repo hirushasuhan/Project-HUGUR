@@ -14,7 +14,7 @@ import hashlib
 import os
 import sys
 
-from updater import MANIFEST, SIGNATURE, build_manifest
+from research.updater import MANIFEST, SIGNATURE, build_manifest
 
 
 def _crypto():

@@ -12,8 +12,8 @@ from __future__ import annotations
 import tracemalloc
 from dataclasses import dataclass, field
 
-from agent_core import StatelessAgentCore
-from data_verifier import VerifiedPayload
+from research.agent_core import StatelessAgentCore
+from research.data_verifier import VerifiedPayload
 
 DEFAULT_QUERIES = [
     "Explain Rust borrow checker",

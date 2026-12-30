@@ -16,15 +16,17 @@ REPO_ROOT = RESEARCH_DIR.parent
 TOOLS_DIR = REPO_ROOT / "tools"
 
 import _bootstrap  # noqa: E402, F401
-import local_rag  # noqa: E402
-import local_sidecars  # noqa: E402
-import mcp_apps_host  # noqa: E402
-import model_hub  # noqa: E402
-import plugin_manager  # noqa: E402
-import safe_code_runner  # noqa: E402
-import terminal_executor  # noqa: E402
 
 from desktop import bridge_server, linux_portal, workspace_guard  # noqa: E402
+from research import (  # noqa: E402
+    local_rag,
+    local_sidecars,
+    mcp_apps_host,
+    model_hub,
+    plugin_manager,
+    safe_code_runner,
+    terminal_executor,
+)
 from tools import ci_gate_runner  # noqa: E402
 
 REMOVED_PRIVATE_HELPERS: tuple[str, ...] = (

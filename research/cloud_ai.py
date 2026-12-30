@@ -43,67 +43,38 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from research.credential_store import (
+    CredentialStoreError,
+    harden_secret_file,
+    is_dpapi_protected,
+    protect_secret,
+    unprotect_secret,
+    write_secret_file,
+)
+from research.net_guard import (
+    SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+)
+from research.net_guard import (
+    NoRedirect as _NoRedirect,  # noqa: F401
+)
+from research.net_guard import (
+    OfflineModeRejected,
+    UrlRejected,
+    _get_blocked_bridge_port,  # noqa: F401
+    guarded_urlopen,
+    is_forbidden_loopback_port,
+    is_loopback_url,
+    validate_url,
+)
+from research.net_guard import (
+    read_bounded as _read_bounded,
+)
+from research.quota_engine import QuotaLedger
+
 _log = logging.getLogger(__name__)
 
 try:
-    from credential_store import (
-        CredentialStoreError,
-        harden_secret_file,
-        is_dpapi_protected,
-        protect_secret,
-        unprotect_secret,
-        write_secret_file,
-    )
-    from net_guard import (
-        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
-    )
-    from net_guard import (
-        NoRedirect as _NoRedirect,  # noqa: F401
-    )
-    from net_guard import (
-        OfflineModeRejected,
-        UrlRejected,
-        _get_blocked_bridge_port,  # noqa: F401
-        guarded_urlopen,
-        is_forbidden_loopback_port,
-        is_loopback_url,
-        validate_url,
-    )
-    from net_guard import (
-        read_bounded as _read_bounded,
-    )
-    from quota_engine import QuotaLedger
-except ImportError:
-    from research.credential_store import (  # type: ignore[no-redef]
-        CredentialStoreError,
-        harden_secret_file,
-        is_dpapi_protected,
-        protect_secret,
-        unprotect_secret,
-        write_secret_file,
-    )
-    from research.net_guard import (  # type: ignore[no-redef]
-        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
-    )
-    from research.net_guard import (  # type: ignore[no-redef]
-        NoRedirect as _NoRedirect,  # noqa: F401
-    )
-    from research.net_guard import (  # type: ignore[no-redef]
-        OfflineModeRejected,
-        UrlRejected,
-        _get_blocked_bridge_port,  # noqa: F401
-        guarded_urlopen,
-        is_forbidden_loopback_port,
-        is_loopback_url,
-        validate_url,
-    )
-    from research.net_guard import (  # type: ignore[no-redef]
-        read_bounded as _read_bounded,
-    )
-    from research.quota_engine import QuotaLedger  # type: ignore[no-redef]
-
-try:
-    from internet_service import is_internet_enabled
+    from research.internet_service import is_internet_enabled
 except ImportError:
     try:
         from research.internet_service import is_internet_enabled

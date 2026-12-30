@@ -43,9 +43,9 @@ if __package__ == "research":
     from research.atomic_io import atomic_write_bytes
     from research.memory_reflector import ReflectionStore
 else:
-    import ingest
-    from atomic_io import atomic_write_bytes
-    from memory_reflector import ReflectionStore
+    from research import ingest
+    from research.atomic_io import atomic_write_bytes
+    from research.memory_reflector import ReflectionStore
 
 
 DEFAULT_MAX_GRAPH_BYTES = 64 * 1024 * 1024
@@ -2165,7 +2165,7 @@ class WorkspaceGraphBridge:
                             graph_path=str(self.graph_path),
                         )
 
-            stat_refreshed: dict[str, Any] = {}
+            stat_refreshed = {}
             if incremental and use_delta_path:
                 deletes = set(file_cache.keys()) - seen_rels
                 for rel, entry in new_cache.items():
