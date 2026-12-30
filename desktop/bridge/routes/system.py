@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `system` domain namespace."""
 
 from __future__ import annotations
@@ -13,7 +13,64 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..events import (
+    _bridge_event_bus,
+    _get_shared_deep_hardware_snapshot,
+    _runtime_lifecycle_mgr,
+)
+from ..lazy import (
+    DesktopController,
+    DesktopOrchestrator,
+    _desktop_abort_event,
+    _LazySingletonProxy,
+    _pending_hitl_actions,
+    _pending_hitl_lock,
+    _resolved_hitl_actions,
+    _safe_asdict,
+    find_ui_agent_binary,
+    get_user_config_path,
+    github_tools,
+    is_cloud_model,
+    is_factcheck_enabled,
+    is_internet_enabled,
+    load_user_config,
+    memory_optimizer,
+    model_resource_manager,
+    net_guard,
+    save_user_config,
+    set_factcheck_enabled,
+    set_internet_enabled,
+    terminal_executor,
+    webapp_verifier,
+)
+from ..logging_store import _log
+from ..models_service import (
+    _ALLOWED_HW_RESOURCE_PROFILES,
+    _build_memory_status_payload_dict,
+    _get_active_sidecar_manager,
+    _get_loading_model,
+    _get_preload_error,
+    _invalidate_deep_hardware_snapshot_cache,
+    _is_truthy_query_flag,
+    _persist_privacy_preferences,
+    _resolve_hw_resource_profile,
+    _save_desktop_config,
+    get_all_installed_local_models,
+    get_current_model,
+    is_memory_enabled,
+    set_current_model,
+    set_memory_enabled,
+)
+from ..openai_local import _openai_local_server
 from ..router import RouteContext, RouteRegistry
+from ..state import runtime_state
+from ..system_service import (
+    _build_desktop_model_callbacks,
+    _record_resolved_hitl,
+    _start_or_reuse_static_preview,
+    _store_pending_hitl,
+    get_system_capabilities,
+)
 
 
 def _get_route_1(self: Any, ctx: RouteContext) -> None:
@@ -40,7 +97,7 @@ def _get_route_30(self: Any, ctx: RouteContext) -> None:
         {
             "success": True,
             "ui_agent_available": bool(ui_bin and ui_bin.is_file()),
-            "control_enabled": _desktop_control_enabled,
+            "control_enabled": runtime_state.desktop_control_enabled,
             "vision_mode": v_mode,
             "vision_model": v_model,
         }
@@ -204,7 +261,7 @@ def _post_route_144(self: Any, ctx: RouteContext) -> None:
                     m.get("name") for m in installed_local if m.get("name")
                 ]
                 if installed_names:
-                    new_model = installed_names[0]
+                    new_model = str(installed_names[0])
                 else:
                     new_model = "llama3.2:3b"
                 set_current_model(new_model)
@@ -302,7 +359,6 @@ def _post_route_149(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
     body = ctx.body
-    global _desktop_control_enabled
     target_enabled = bool(body.get("enabled", False))
     if target_enabled and not body.get("confirm") and not body.get("confirmed"):
         self._send_json(
@@ -313,19 +369,21 @@ def _post_route_149(self: Any, ctx: RouteContext) -> None:
             status=403,
         )
         return
-    _desktop_control_enabled = target_enabled
+    runtime_state.desktop_control_enabled = target_enabled
     if not target_enabled:
         _desktop_abort_event.set()
     else:
         _desktop_abort_event.clear()
-    self._send_json({"success": True, "control_enabled": _desktop_control_enabled})
+    self._send_json(
+        {"success": True, "control_enabled": runtime_state.desktop_control_enabled}
+    )
 
 
 def _post_route_150(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
     body = ctx.body
-    if not _desktop_control_enabled and not body.get("confirm"):
+    if not runtime_state.desktop_control_enabled and not body.get("confirm"):
         self._send_json(
             {"success": False, "error": "PC Control Mode is disabled."},
             status=403,
