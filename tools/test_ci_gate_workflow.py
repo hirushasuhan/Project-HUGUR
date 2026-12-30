@@ -339,6 +339,92 @@ def find_pre_commit_static_guard_violations(
     return violations
 
 
+AGENTS_MD_REQUIRED_PRE_COMMIT_HOOKS = (
+    "ruff-check",
+    "ruff-format",
+    "check-secrets",
+    "check-subprocess-win32",
+    "check-mypy-ratchet",
+    "check-codeowners-parity",
+    "check-trust-root",
+    "ui-stylelint",
+    "ui-eslint",
+    "check-unsafe-isolation",
+    "validate-tauri-config",
+    "validate-tauri-ipc",
+)
+
+AGENTS_MD_REQUIRED_RUFF_RULES = (
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "PLE",
+    "PLW",
+    "S314",
+)
+
+AGENTS_MD_REQUIRED_DOC_TOKENS = (
+    "check_codeowners_parity.py",
+    "test_check_codeowners_parity.py",
+    "check_trust_root.py",
+    "test_ci_gate_workflow.py",
+    "test_check_ruleset_drift.py",
+    "npm ci --prefix tools/stylelint",
+    "desktop/ui/**/*.css",
+    "test_ui_stylelint_gate.py",
+    "pip install --require-hashes -r tools/requirements-mypy.txt",
+    "python tools/check_mypy_ratchet.py",
+    "python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v",
+    "npm ci --prefix tools/eslint",
+    "./tools/eslint/node_modules/.bin/eslint desktop/ui",
+    "python -m unittest tools/test_ui_eslint_gate.py -v",
+    "python desktop/scripts/validate_tauri_ipc.py",
+    "npm ci --prefix tools/axe",
+    "python tools/ci_gate_runner.py browser-suite",
+    "python tools/check_unsafe_isolation.py",
+    "python tools/test_check_unsafe_isolation.py -v",
+    "python tools/check_import_boundaries.py",
+)
+
+
+def find_agents_md_lint_parity_violations(agents_text: str) -> list[str]:
+    """Verify AGENTS.md documents required pre-commit hooks, Ruff scope, and CI lint commands."""
+    violations: list[str] = []
+
+    pre_commit_line_match = re.search(
+        r"^pre-commit run --all-files.*$", agents_text, flags=re.MULTILINE
+    )
+    if pre_commit_line_match is None:
+        violations.append("AGENTS.md must document `pre-commit run --all-files`")
+    else:
+        pre_commit_line = pre_commit_line_match.group(0)
+        for hook_id in AGENTS_MD_REQUIRED_PRE_COMMIT_HOOKS:
+            if not re.search(rf"\b{re.escape(hook_id)}\b", pre_commit_line):
+                violations.append(
+                    f"AGENTS.md pre-commit summary must mention {hook_id}"
+                )
+
+    ruff_line_match = re.search(r"^ruff check \..*$", agents_text, flags=re.MULTILINE)
+    if ruff_line_match is None:
+        violations.append("AGENTS.md must document `ruff check .`")
+    else:
+        ruff_line = ruff_line_match.group(0)
+        for rule in AGENTS_MD_REQUIRED_RUFF_RULES:
+            if not re.search(rf"\b{re.escape(rule)}\b", ruff_line):
+                violations.append(
+                    f"AGENTS.md `ruff check .` summary must mention rule `{rule}`"
+                )
+
+    for required_doc_token in AGENTS_MD_REQUIRED_DOC_TOKENS:
+        if required_doc_token not in agents_text:
+            violations.append(f"AGENTS.md must document `{required_doc_token}`")
+
+    return violations
+
+
 class TestCiGateWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -671,39 +757,94 @@ class TestCiGateWorkflow(unittest.TestCase):
             f"ui-stylelint failure must instruct contributors to install locked Stylelint; got: {combined_output!r}",
         )
 
-        # AGENTS.md must document all three guards and companion test suites.
+        # AGENTS.md must document all required pre-commit hooks, Ruff scope, and CI lint commands.
         agents_text = AGENTS_PATH.read_text(encoding="utf-8")
-        pre_commit_line_match = re.search(
-            r"^pre-commit run --all-files.*$", agents_text, flags=re.MULTILINE
+        self.assertEqual(
+            find_agents_md_lint_parity_violations(agents_text),
+            [],
+            "AGENTS.md lint & pre-commit parity check failed",
         )
-        self.assertIsNotNone(
-            pre_commit_line_match,
-            "AGENTS.md must document `pre-commit run --all-files`",
-        )
-        assert pre_commit_line_match is not None
-        pre_commit_line = pre_commit_line_match.group(0)
-        for hook_id in ("check-codeowners-parity", "check-trust-root", "ui-stylelint"):
-            self.assertIn(
-                hook_id,
-                pre_commit_line,
-                f"AGENTS.md pre-commit summary must mention {hook_id}",
+
+    def test_agents_md_lint_parity_validator_negative_controls(self) -> None:
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        self.assertEqual(find_agents_md_lint_parity_violations(agents_text), [])
+
+        with self.subTest(case="missing_pre_commit_line"):
+            mutated = re.sub(
+                r"^pre-commit run --all-files.*\n?",
+                "",
+                agents_text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            self.assertNotEqual(mutated, agents_text)
+            violations = find_agents_md_lint_parity_violations(mutated)
+            self.assertTrue(
+                any("pre-commit run --all-files" in v for v in violations),
+                f"Removing pre-commit line must trigger a violation; got {violations}",
             )
 
-        for required_doc_token in (
-            "check_codeowners_parity.py",
-            "test_check_codeowners_parity.py",
-            "check_trust_root.py",
-            "test_ci_gate_workflow.py",
-            "test_check_ruleset_drift.py",
-            "npm ci --prefix tools/stylelint",
-            "desktop/ui/**/*.css",
-            "test_ui_stylelint_gate.py",
+        for hook_id in (
+            "check-mypy-ratchet",
+            "validate-tauri-ipc",
+            "ui-eslint",
+            "check-codeowners-parity",
+            "check-trust-root",
+            "ui-stylelint",
         ):
-            self.assertIn(
-                required_doc_token,
-                agents_text,
-                f"AGENTS.md must document `{required_doc_token}`",
-            )
+            with self.subTest(removed_hook=hook_id):
+                mutated = re.sub(
+                    r"^pre-commit run --all-files.*$",
+                    lambda m, h=hook_id: re.sub(rf"\b{re.escape(h)}\b", "", m.group(0)),
+                    agents_text,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                self.assertNotEqual(mutated, agents_text)
+                violations = find_agents_md_lint_parity_violations(mutated)
+                self.assertTrue(
+                    any(hook_id in v for v in violations),
+                    f"Removing {hook_id} from AGENTS.md must trigger a violation; got {violations}",
+                )
+
+        for rule in ("UP", "B", "PLE", "PLW", "S314"):
+            with self.subTest(removed_ruff_rule=rule):
+                mutated = re.sub(
+                    r"^ruff check \..*$",
+                    lambda m, r=rule: re.sub(rf"\b{re.escape(r)}\b", "", m.group(0)),
+                    agents_text,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                self.assertNotEqual(mutated, agents_text)
+                violations = find_agents_md_lint_parity_violations(mutated)
+                self.assertTrue(
+                    any(f"`{rule}`" in v for v in violations),
+                    f"Removing Ruff rule {rule} from AGENTS.md must trigger a violation; got {violations}",
+                )
+
+        for command in (
+            "pip install --require-hashes -r tools/requirements-mypy.txt",
+            "python tools/check_mypy_ratchet.py",
+            "python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v",
+            "npm ci --prefix tools/eslint",
+            "./tools/eslint/node_modules/.bin/eslint desktop/ui",
+            "python -m unittest tools/test_ui_eslint_gate.py -v",
+            "python desktop/scripts/validate_tauri_ipc.py",
+            "npm ci --prefix tools/axe",
+            "python tools/ci_gate_runner.py browser-suite",
+            "python tools/check_unsafe_isolation.py",
+            "python tools/test_check_unsafe_isolation.py -v",
+            "python tools/check_import_boundaries.py",
+        ):
+            with self.subTest(removed_command=command):
+                mutated = agents_text.replace(command, "", 1)
+                self.assertNotEqual(mutated, agents_text)
+                violations = find_agents_md_lint_parity_violations(mutated)
+                self.assertTrue(
+                    any(command in v for v in violations),
+                    f"Removing `{command}` from AGENTS.md must trigger a violation; got {violations}",
+                )
 
     def test_pre_commit_static_guard_validator_negative_controls(self) -> None:
         pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
