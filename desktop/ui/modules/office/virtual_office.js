@@ -1952,18 +1952,22 @@ export function renderEccSkillCategoryOptions() {
   catSelect.value = counts.has(currentVal) ? currentVal : "all";
   if (!catSelect._wired) {
     catSelect._wired = true;
-    catSelect.addEventListener("change", () => renderEccSkillsLibrary(undefined, { reset: true }));
+    catSelect.addEventListener("change", () => {
+      _catalogPagination.ecc.reset();
+      const searchInput = document.getElementById("ecc-skills-search-input");
+      renderEccSkillsLibrary(searchInput ? searchInput.value : "");
+    });
   }
 }
 
-export function renderEccSkillsLibrary(query = undefined, opts = {}) {
+export function renderEccSkillsLibrary(query = "") {
   const grid = document.getElementById("ecc-skills-grid");
   _updateEccCountBadge();
   if (!grid) return;
 
   const searchEl = document.getElementById("ecc-skills-search-input");
   const catEl = document.getElementById("ecc-skills-category-filter");
-  const rawQuery = query !== undefined ? query : (searchEl ? searchEl.value : "");
+  const rawQuery = query !== "" ? query : (searchEl ? searchEl.value : "");
   const q = String(rawQuery || "").trim().toLowerCase();
   const cat = catEl ? String(catEl.value || "all") : "all";
 
@@ -1976,7 +1980,7 @@ export function renderEccSkillsLibrary(query = undefined, opts = {}) {
       .includes(q);
   });
 
-  const limit = _catalogPagination.ecc.syncFilter(`${cat}\0${q}`, opts);
+  const limit = _catalogPagination.ecc.syncFilter(`${cat}\0${q}`);
   const shown = matched.slice(0, limit);
 
   const loadMoreBtn = document.getElementById("btn-ecc-skills-load-more");
@@ -1984,7 +1988,8 @@ export function renderEccSkillsLibrary(query = undefined, opts = {}) {
     loadMoreBtn._wired = true;
     loadMoreBtn.addEventListener("click", () => {
       _catalogPagination.ecc.loadMore();
-      renderEccSkillsLibrary(undefined, { fromLoadMore: true });
+      const curSearch = document.getElementById("ecc-skills-search-input");
+      renderEccSkillsLibrary(curSearch ? curSearch.value : "");
     });
   }
 
@@ -2060,12 +2065,21 @@ export function _renderSkillsPayload(data, cacheKey) {
   renderSkillsList(Array.isArray(data.skills) ? data.skills : []);
   if (Array.isArray(data.ecc_skills)) {
     eccSkillsCatalog = data.ecc_skills;
-    initEccSkillDetailDrawer();
-    renderEccSkillCategoryOptions();
+    if (typeof initEccSkillDetailDrawer === "function") {
+      initEccSkillDetailDrawer();
+    }
+    if (typeof renderEccSkillCategoryOptions === "function") {
+      renderEccSkillCategoryOptions();
+    }
     const searchEl = document.getElementById("ecc-skills-search-input");
     if (searchEl && !searchEl._wired) {
       searchEl._wired = true;
-      searchEl.addEventListener("input", () => renderEccSkillsLibrary(searchEl.value, { reset: true }));
+      searchEl.addEventListener("input", () => {
+        if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.ecc) {
+          _catalogPagination.ecc.reset();
+        }
+        renderEccSkillsLibrary(searchEl.value);
+      });
     }
     renderEccSkillsLibrary(searchEl ? searchEl.value : "");
   }
@@ -2197,12 +2211,22 @@ export function renderAgencyDivisionOptions() {
   divSelect.value = currentVal;
   if (!divSelect._wired) {
     divSelect._wired = true;
-    divSelect.addEventListener("change", () => renderAgencyDirectory({ reset: true }));
+    divSelect.addEventListener("change", () => {
+      if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
+        _catalogPagination.agency.reset();
+      }
+      renderAgencyDirectory();
+    });
   }
   const searchEl = document.getElementById("agency-search-input");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
-    searchEl.addEventListener("input", () => renderAgencyDirectory({ reset: true }));
+    searchEl.addEventListener("input", () => {
+      if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
+        _catalogPagination.agency.reset();
+      }
+      renderAgencyDirectory();
+    });
   }
 }
 
@@ -2377,7 +2401,7 @@ export function createAgencyDirectoryCard(ag) {
   return card;
 }
 
-export function renderAgencyDirectory(opts = {}) {
+export function renderAgencyDirectory() {
   const grid = document.getElementById("agency-catalog-grid");
   if (!grid) return;
   const searchEl = document.getElementById("agency-search-input");
@@ -2386,7 +2410,7 @@ export function renderAgencyDirectory(opts = {}) {
   const div = divEl ? divEl.value : "all";
   const pageSize = typeof AGENCY_DIRECTORY_PAGE_SIZE === "number" ? AGENCY_DIRECTORY_PAGE_SIZE : 24;
   const agencyPager = typeof _catalogPagination !== "undefined" && _catalogPagination ? _catalogPagination.agency : null;
-  const limit = agencyPager ? agencyPager.syncFilter(`${div}\0${q}`, opts) : pageSize;
+  const limit = agencyPager ? agencyPager.syncFilter(`${div}\0${q}`) : pageSize;
 
   const filtered = typeof getFilteredAgencyAgentsWithTotal === "function"
     ? getFilteredAgencyAgentsWithTotal(q, div, limit)
@@ -2402,7 +2426,7 @@ export function renderAgencyDirectory(opts = {}) {
     loadMoreBtn._wired = true;
     loadMoreBtn.addEventListener("click", () => {
       if (agencyPager) agencyPager.loadMore();
-      renderAgencyDirectory({ fromLoadMore: true });
+      renderAgencyDirectory();
     });
   }
 
