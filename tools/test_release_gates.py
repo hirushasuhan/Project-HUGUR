@@ -856,9 +856,7 @@ class TestWorkflowContracts(unittest.TestCase):
         steps = [b for b in step_blocks if re.match(r"^      - ", b)]
 
         expected_fmt = "cargo fmt --all --check"
-        expected_clippy = (
-            "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks"
-        )
+        expected_clippy = "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks"
 
         fmt_pos: tuple[int, int] | None = None
         clippy_pos: tuple[int, int] | None = None
