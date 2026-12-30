@@ -2367,6 +2367,42 @@ function updateProjectsWorkspaceToggleLabel(projects, activePath) {
   }
 }
 
+const PROJECTS_WORKSPACES_DRAWER_INERT_TARGETS = [
+  "#view-projects > .panel-header",
+  "#view-projects > .projects-layout",
+];
+const projectsWorkspacesFallbackInertState = new Map();
+
+function syncProjectsWorkspacesFallbackInert(open) {
+  if (open) {
+    for (const selector of PROJECTS_WORKSPACES_DRAWER_INERT_TARGETS) {
+      const el = document.querySelector(selector);
+      if (!el || projectsWorkspacesFallbackInertState.has(el)) continue;
+      const alreadyInert = Boolean(el.inert) || el.hasAttribute("inert");
+      if (alreadyInert) continue;
+      projectsWorkspacesFallbackInertState.set(el, {
+        prevAriaHidden: el.getAttribute("aria-hidden"),
+      });
+      try { el.inert = true; } catch (_) {}
+      el.setAttribute("inert", "");
+      el.setAttribute("aria-hidden", "true");
+    }
+    return;
+  }
+
+  for (const [el, prev] of projectsWorkspacesFallbackInertState.entries()) {
+    if (!el) continue;
+    try { el.inert = false; } catch (_) {}
+    el.removeAttribute("inert");
+    if (prev && prev.prevAriaHidden !== null) {
+      el.setAttribute("aria-hidden", prev.prevAriaHidden);
+    } else {
+      el.removeAttribute("aria-hidden");
+    }
+  }
+  projectsWorkspacesFallbackInertState.clear();
+}
+
 function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   const shouldOpen = Boolean(open);
   const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
@@ -2402,6 +2438,7 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
     } else {
       drawer.setAttribute("inert", "");
     }
+    syncProjectsWorkspacesFallbackInert(shouldOpen);
     if (toggleBtn) {
       toggleBtn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
       toggleBtn.classList.toggle("active", shouldOpen);
@@ -2450,6 +2487,8 @@ export function setupProjects() {
       initialFocus: "#proj-name-input",
       closeOnOutsideClick: false,
       closeOnEscape: true,
+      trapFocus: true,
+      inertTargets: PROJECTS_WORKSPACES_DRAWER_INERT_TARGETS,
       onOpen: () => {
         const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
         if (backdrop) backdrop.classList.remove("hidden");
