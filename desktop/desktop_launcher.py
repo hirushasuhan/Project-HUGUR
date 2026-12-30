@@ -24,10 +24,45 @@ sys.dont_write_bytecode = True
 _CURR_DIR = Path(__file__).resolve().parent
 _INSTALL_ROOT = _CURR_DIR.parent
 
+
+def _load_subprocess_win32_no_window_kwargs() -> Any:
+    """Load no_window_kwargs from release-slot or install-root research/ via importlib.util."""
+    import importlib.util
+
+    existing = sys.modules.get("subprocess_win32")
+    if existing is not None and hasattr(existing, "no_window_kwargs"):
+        return existing.no_window_kwargs
+
+    candidates = (
+        _CURR_DIR / "research" / "subprocess_win32.py",
+        _INSTALL_ROOT / "research" / "subprocess_win32.py",
+    )
+    for candidate in candidates:
+        if candidate.is_file():
+            spec = importlib.util.spec_from_file_location("subprocess_win32", candidate)
+            if spec is None or spec.loader is None:
+                continue
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["subprocess_win32"] = mod
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:
+                sys.modules.pop("subprocess_win32", None)
+                raise
+            return mod.no_window_kwargs
+    raise ImportError(
+        "Unable to locate research/subprocess_win32.py from "
+        f"{_CURR_DIR / 'research'} or {_INSTALL_ROOT / 'research'}"
+    )
+
+
 try:
     from research.subprocess_win32 import no_window_kwargs
 except ImportError:
-    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+    try:
+        from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+    except ImportError:
+        no_window_kwargs = _load_subprocess_win32_no_window_kwargs()
 
 # Guard against None stdio when running under pythonw.exe on Windows
 if sys.stdout is None:
@@ -782,6 +817,12 @@ def launch_desktop_app(wait_for_exit: bool = False) -> tuple[bool, str]:
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="HUGUR Studio Desktop Application Native Launcher."
+    )
+    parser.parse_known_args()
     ok, msg = launch_desktop_app(wait_for_exit=True)
     if not ok:
         print(f"Error: {msg}", file=sys.stderr)
