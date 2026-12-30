@@ -498,6 +498,15 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
             "Workspaces (0)",
             self.page.locator("#btn-toggle-projects-workspaces-drawer").text_content(),
         )
+        # Passive empty-workspace auto-open must not inert #view-projects > .projects-layout
+        # so background keyboard/file-tree controls remain reachable until explicitly opened as modal.
+        auto_open_layout_inert = self.page.evaluate(
+            """() => {
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                return Boolean(layout && (layout.hasAttribute('inert') || layout.inert));
+            }"""
+        )
+        self.assertFalse(auto_open_layout_inert)
 
     def test_04_files_toggle_collapses_and_restores_file_tree(self):
         self._open_projects_view()
@@ -905,6 +914,195 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
         self.assertFalse(xss_check["probe"])
         self.assertEqual(xss_check["imgCount"], 0)
         self.assertEqual(xss_check["text"], xss_payload)
+
+    def test_10_modal_dialog_semantics_focus_trap_inert_background_and_modal_yield(
+        self,
+    ):
+        self._open_projects_view()
+
+        # 1. Verify dialog semantics and heading association on #projects-workspaces-drawer.
+        semantics = self.page.evaluate(
+            """() => {
+                const drawer = document.getElementById('projects-workspaces-drawer');
+                const heading = document.getElementById('projects-workspaces-drawer-title');
+                const header = document.querySelector('#view-projects > .panel-header');
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                return {
+                    role: drawer.getAttribute('role'),
+                    ariaModal: drawer.getAttribute('aria-modal'),
+                    ariaLabelledby: drawer.getAttribute('aria-labelledby'),
+                    ariaLabel: drawer.getAttribute('aria-label'),
+                    tabindex: drawer.getAttribute('tabindex'),
+                    headingText: heading ? heading.textContent.trim() : '',
+                    headerInertBefore: header.hasAttribute('inert'),
+                    headerAriaHiddenBefore: header.getAttribute('aria-hidden'),
+                    layoutInertBefore: layout.hasAttribute('inert'),
+                    layoutAriaHiddenBefore: layout.getAttribute('aria-hidden'),
+                };
+            }"""
+        )
+        self.assertEqual(semantics["role"], "dialog")
+        self.assertEqual(semantics["ariaModal"], "true")
+        self.assertEqual(
+            semantics["ariaLabelledby"], "projects-workspaces-drawer-title"
+        )
+        self.assertIsNone(semantics["ariaLabel"])
+        self.assertEqual(semantics["tabindex"], "-1")
+        self.assertEqual(semantics["headingText"], "Project Workspaces")
+        self.assertFalse(semantics["headerInertBefore"])
+        self.assertIsNone(semantics["headerAriaHiddenBefore"])
+        self.assertFalse(semantics["layoutInertBefore"])
+        self.assertIsNone(semantics["layoutAriaHiddenBefore"])
+
+        # Collapse file tree first so we can verify its independent inert state survives drawer open/close.
+        self.page.click("#btn-toggle-file-tree")
+        self.assertTrue(
+            self.page.evaluate(
+                "() => document.getElementById('file-tree-container').hasAttribute('inert')"
+            )
+        )
+
+        # 2. Open drawer -> obscured #view-projects siblings become inert + aria-hidden, sidebar stays interactive.
+        self.page.click("#btn-toggle-projects-workspaces-drawer")
+        self.page.wait_for_selector("#projects-workspaces-drawer:not(.collapsed)")
+
+        open_inert_state = self.page.evaluate(
+            """() => {
+                const header = document.querySelector('#view-projects > .panel-header');
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                const engineBtn = document.getElementById('engine-ready-btn');
+                return {
+                    headerInert: header.hasAttribute('inert') && Boolean(header.inert),
+                    headerAriaHidden: header.getAttribute('aria-hidden'),
+                    layoutInert: layout.hasAttribute('inert') && Boolean(layout.inert),
+                    layoutAriaHidden: layout.getAttribute('aria-hidden'),
+                    sidebarInert: Boolean(engineBtn && engineBtn.closest('[inert]')),
+                };
+            }"""
+        )
+        self.assertTrue(open_inert_state["headerInert"])
+        self.assertEqual(open_inert_state["headerAriaHidden"], "true")
+        self.assertTrue(open_inert_state["layoutInert"])
+        self.assertEqual(open_inert_state["layoutAriaHidden"], "true")
+        self.assertFalse(open_inert_state["sidebarInert"])
+
+        # Sidebar remains clickable while drawer is open.
+        self.page.click("#engine-ready-btn")
+        self.assertFalse(
+            self.page.locator("#engine-health-popover").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
+        )
+        self.page.click("#engine-ready-btn")
+        self.assertTrue(
+            self.page.locator("#engine-health-popover").evaluate(
+                "el => el.classList.contains('hidden')"
+            )
+        )
+
+        # 3. Shift+Tab from first focusable wraps to last focusable inside drawer (never escapes to #code-editor-textarea).
+        self.page.focus("#btn-close-projects-workspaces-drawer")
+        self.page.keyboard.press("Shift+Tab")
+        after_shift_tab = self.page.evaluate(
+            """() => {
+                const drawer = document.getElementById('projects-workspaces-drawer');
+                const active = document.activeElement;
+                const focusables = Array.from(drawer.querySelectorAll(
+                    'a[href], area[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+                )).filter(el => !el.closest('.hidden, [hidden], [inert]') && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden');
+                return {
+                    inDrawer: drawer.contains(active),
+                    activeId: active ? active.id : '',
+                    isLast: focusables.length > 0 && active === focusables[focusables.length - 1],
+                };
+            }"""
+        )
+        self.assertTrue(after_shift_tab["inDrawer"])
+        self.assertNotEqual(after_shift_tab["activeId"], "code-editor-textarea")
+        self.assertTrue(after_shift_tab["isLast"])
+
+        # 4. Tab from last focusable wraps back to #btn-close-projects-workspaces-drawer.
+        self.page.keyboard.press("Tab")
+        after_wrap_tab = self.page.evaluate(
+            """() => {
+                const drawer = document.getElementById('projects-workspaces-drawer');
+                const active = document.activeElement;
+                return {
+                    inDrawer: drawer.contains(active),
+                    activeId: active ? active.id : '',
+                };
+            }"""
+        )
+        self.assertTrue(after_wrap_tab["inDrawer"])
+        self.assertEqual(
+            after_wrap_tab["activeId"], "btn-close-projects-workspaces-drawer"
+        )
+
+        # 5. Live focusable query adapts when saved workspaces are removed.
+        self.page.evaluate(
+            """() => {
+                const list = document.getElementById('projects-list-container');
+                if (list) list.innerHTML = '';
+                const submitBtn = document.querySelector('#create-project-form button[type="submit"]');
+                if (submitBtn) submitBtn.focus();
+            }"""
+        )
+        self.page.keyboard.press("Tab")
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id || ''"),
+            "btn-close-projects-workspaces-drawer",
+        )
+
+        # 6. Yield Tab and Escape to a higher-priority app-wide modal (#command-palette-modal).
+        self.page.evaluate(
+            """() => {
+                const modal = document.getElementById('command-palette-modal');
+                if (modal) modal.classList.remove('hidden');
+            }"""
+        )
+        self.page.wait_for_selector("#command-palette-modal:not(.hidden)")
+        self.page.keyboard.press("Tab")
+        in_palette_after_tab = self.page.evaluate(
+            """() => {
+                const modal = document.getElementById('command-palette-modal');
+                return Boolean(modal && modal.contains(document.activeElement));
+            }"""
+        )
+        self.assertTrue(in_palette_after_tab)
+
+        # Pressing Escape closes #command-palette-modal first, keeping #projects-workspaces-drawer open.
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector("#command-palette-modal.hidden", state="attached")
+        self.assertFalse(
+            self.page.locator("#projects-workspaces-drawer").evaluate(
+                "el => el.classList.contains('collapsed')"
+            )
+        )
+
+        # 7. Closing the drawer restores .panel-header and .projects-layout without clearing #file-tree-container's inert state.
+        self.page.keyboard.press("Escape")
+        self.page.wait_for_selector(
+            "#projects-workspaces-drawer.collapsed", state="attached"
+        )
+        after_close_inert = self.page.evaluate(
+            """() => {
+                const header = document.querySelector('#view-projects > .panel-header');
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                const tree = document.getElementById('file-tree-container');
+                return {
+                    headerInert: header.hasAttribute('inert') || Boolean(header.inert),
+                    headerAriaHidden: header.getAttribute('aria-hidden'),
+                    layoutInert: layout.hasAttribute('inert') || Boolean(layout.inert),
+                    layoutAriaHidden: layout.getAttribute('aria-hidden'),
+                    treeStillInert: tree.hasAttribute('inert') && Boolean(tree.inert),
+                };
+            }"""
+        )
+        self.assertFalse(after_close_inert["headerInert"])
+        self.assertIsNone(after_close_inert["headerAriaHidden"])
+        self.assertFalse(after_close_inert["layoutInert"])
+        self.assertIsNone(after_close_inert["layoutAriaHidden"])
+        self.assertTrue(after_close_inert["treeStillInert"])
 
 
 if __name__ == "__main__":
