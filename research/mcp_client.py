@@ -971,9 +971,12 @@ class StreamableHttpMCPTransport(MCPTransport):
                 "allow_loopback=True only permits explicit localhost/127.0.0.1 MCP endpoints"
             )
 
+        allow_local = bool(allow_loopback and is_loopback)
         try:
             validate_mcp_http_url(
-                clean_url, allow_private=bool(allow_loopback and is_loopback)
+                clean_url,
+                allow_private=allow_local,
+                allow_loopback=allow_local,
             )
         except net_guard.UrlRejected as exc:
             raise net_guard.UrlRejected(
@@ -1049,7 +1052,11 @@ class StreamableHttpMCPTransport(MCPTransport):
                 "Offline air-gap active: blocking outbound MCP HTTP call."
             )
         allow_private = bool(self.allow_loopback and self.is_loopback)
-        validate_mcp_http_url(self.url, allow_private=allow_private)
+        validate_mcp_http_url(
+            self.url,
+            allow_private=allow_private,
+            allow_loopback=allow_private,
+        )
 
         with self._lock:
             self._req_id += 1
@@ -1080,6 +1087,7 @@ class StreamableHttpMCPTransport(MCPTransport):
         opener = net_guard.build_safe_opener(
             allow_private=allow_private,
             allow_cross_origin=not allow_private,
+            allow_loopback=allow_private,
             validator=validate_mcp_http_url,
         )
         try:

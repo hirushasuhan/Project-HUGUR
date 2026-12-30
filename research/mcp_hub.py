@@ -233,7 +233,9 @@ def parse_mcp_json_config(
                     raise ValueError("HTTP/SSE MCP server requires a non-empty 'url'.")
                 is_loopback = mcp_client._is_loopback_http_url(endpoint_url)
                 mcp_client.validate_mcp_http_url(
-                    endpoint_url, allow_private=is_loopback
+                    endpoint_url,
+                    allow_private=is_loopback,
+                    allow_loopback=is_loopback,
                 )
                 safe_headers, secret_headers = split_mcp_header_secrets(
                     raw_cfg.get("headers")
@@ -1333,7 +1335,11 @@ def mcp_json_to_servers_list(
                 else "sse"
             )
             is_loopback = mcp_client._is_loopback_http_url(endpoint)
-            mcp_client.validate_mcp_http_url(endpoint, allow_private=is_loopback)
+            mcp_client.validate_mcp_http_url(
+                endpoint,
+                allow_private=is_loopback,
+                allow_loopback=is_loopback,
+            )
 
             raw_headers = raw_cfg.get("headers")
             if raw_headers is not None:
