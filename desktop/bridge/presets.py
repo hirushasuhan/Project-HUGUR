@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Custom assistant presets persistence store."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from .lazy import (
+    _PRESET_ID_RE,
     MCPHubManager,
     MCPVaultManager,
     ModelCouncilRunner,
@@ -27,9 +28,10 @@ from .lazy import (
     TicketBoard,
     _LazySingletonProxy,
     _model_hub_mod,
+    _office_control_plane_mod,
     is_internet_enabled,
 )
-from .models_service import get_model_storage_path
+from .logging_store import _log
 
 
 class AssistantPresetStore:
@@ -149,7 +151,7 @@ class AssistantPresetStore:
             "max_tokens": int(row["max_tokens"])
             if row["max_tokens"] is not None
             else None,
-            "reasoning_effort": _sanitize_reasoning_effort(
+            "reasoning_effort": cls._sanitize_reasoning_effort(
                 row["reasoning_effort"] if "reasoning_effort" in row.keys() else "auto",
                 default="auto",
             ),
@@ -160,6 +162,12 @@ class AssistantPresetStore:
             "updated_at": float(row["updated_at"]),
         }
 
+    @staticmethod
+    def _sanitize_reasoning_effort(value: Any, *, default: str = "auto") -> str:
+        from . import chat_pipeline as _chat_pipeline
+
+        return _chat_pipeline._sanitize_reasoning_effort(value, default=default)
+
     @classmethod
     def _normalize_fields(
         cls,
@@ -167,6 +175,9 @@ class AssistantPresetStore:
         *,
         existing: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        from . import chat_pipeline as _chat_pipeline
+        from . import system_service as _system_service
+
         if not isinstance(payload, dict):
             raise ValueError("Preset payload must be a JSON object.")
         base = existing or {}
@@ -201,12 +212,12 @@ class AssistantPresetStore:
             if "temperature" in payload
             else base.get("temperature", 0.3)
         )
-        temperature = _sanitize_temperature(raw_temp, default=0.3)
+        temperature = _chat_pipeline._sanitize_temperature(raw_temp, default=0.3)
 
         raw_top_p = (
             payload.get("top_p") if "top_p" in payload else base.get("top_p", 0.9)
         )
-        top_p = _sanitize_top_p(raw_top_p, default=0.9)
+        top_p = _chat_pipeline._sanitize_top_p(raw_top_p, default=0.9)
         if top_p is None:
             top_p = 0.9
 
@@ -215,14 +226,16 @@ class AssistantPresetStore:
             if "max_tokens" in payload
             else base.get("max_tokens", None)
         )
-        max_tokens = _sanitize_bounded_int(raw_max_tokens, cap=131072, default=None)
+        max_tokens = _system_service._sanitize_bounded_int(
+            raw_max_tokens, cap=131072, default=None
+        )
 
         raw_reasoning_effort = (
             payload.get("reasoning_effort")
             if "reasoning_effort" in payload
             else base.get("reasoning_effort", "auto")
         )
-        reasoning_effort = _sanitize_reasoning_effort(
+        reasoning_effort = _chat_pipeline._sanitize_reasoning_effort(
             raw_reasoning_effort, default="auto"
         )
 
@@ -393,6 +406,9 @@ class AssistantPresetStore:
     @classmethod
     def export_preset_dict(cls, preset: dict[str, Any]) -> dict[str, Any]:
         """Serialize a preset to its portable schema (no internal IDs, timestamps, keys, or paths)."""
+        from . import chat_pipeline as _chat_pipeline
+        from . import system_service as _system_service
+
         return {
             "name": str(preset.get("name") or "").strip()[: cls.MAX_NAME_LEN],
             "description": str(preset.get("description") or "").strip()[
@@ -405,14 +421,15 @@ class AssistantPresetStore:
             "system_prompt": str(preset.get("system_prompt") or "").strip()[
                 : cls.MAX_PROMPT_LEN
             ],
-            "temperature": _sanitize_temperature(
+            "temperature": _chat_pipeline._sanitize_temperature(
                 preset.get("temperature"), default=0.3
             ),
-            "top_p": _sanitize_top_p(preset.get("top_p"), default=0.9) or 0.9,
-            "max_tokens": _sanitize_bounded_int(
+            "top_p": _chat_pipeline._sanitize_top_p(preset.get("top_p"), default=0.9)
+            or 0.9,
+            "max_tokens": _system_service._sanitize_bounded_int(
                 preset.get("max_tokens"), cap=131072, default=None
             ),
-            "reasoning_effort": _sanitize_reasoning_effort(
+            "reasoning_effort": _chat_pipeline._sanitize_reasoning_effort(
                 preset.get("reasoning_effort"), default="auto"
             ),
             "collection_ids": cls._clean_str_list(preset.get("collection_ids")),
@@ -858,12 +875,18 @@ class _DynamicGGUFIndexerProxy:
         return getattr(_gguf_indexer, name)
 
 
+def _resolve_model_storage_root() -> Path:
+    from . import models_service as _models_service
+
+    return Path(_models_service.get_model_storage_path())
+
+
 _gguf_indexer = _LazySingletonProxy(
     lambda: _model_hub_mod.LocalGGUFIndexer()  # noqa: PLW0108  # Late lookup preserves lazy module proxy and monkeypatching
 )
 _hub_download_mgr = _LazySingletonProxy(
     lambda: _model_hub_mod.HubDownloadManager(
-        storage_root_fn=lambda: Path(get_model_storage_path()),
+        storage_root_fn=_resolve_model_storage_root,
         internet_enabled_fn=lambda: is_internet_enabled(),  # noqa: PLW0108  # Late lookup preserves test monkeypatching of is_internet_enabled
         indexer=_DynamicGGUFIndexerProxy(),
     )
@@ -899,11 +922,9 @@ _chat_abort_event = _sync_chat_abort_event
 _TEAM_RUNS_LOCK = threading.Lock()
 _TEAM_RUNS: dict[str, dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
-_TEAM_LATEST_RUN_ID: str = ""
 _SUPERVISOR_RUNS_LOCK = threading.Lock()
 _SUPERVISOR_RUNS: dict[str, dict[str, Any]] = {}
 _SUPERVISOR_CANCEL_EVENTS: dict[str, threading.Event] = {}
-_SUPERVISOR_LATEST_RUN_ID: str = ""
 _SUPERVISOR_MAX_LOG_LINES = 200
 _SUPERVISOR_MAX_RUNS = 50
 _SUPERVISOR_MAX_LINE_CHARS = 500

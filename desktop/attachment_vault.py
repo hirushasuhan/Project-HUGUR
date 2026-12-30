@@ -23,6 +23,8 @@ import time
 import uuid
 import zipfile
 import zlib
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -1804,12 +1806,200 @@ def build_document_chunks(
     return chunks
 
 
+_SPECIAL_PHRASE_RE = re.compile(
+    r"\b(?:sheet|page|appendix|section|chapter|table)\s+[a-z0-9]+\b"
+)
+
+DEFAULT_BM25_CACHE_MAX_ENTRIES = 32
+DEFAULT_BM25_CACHE_MAX_BYTES = 64 * 1024 * 1024  # 64 MiB approximate budget
+
+
+@dataclass(frozen=True, slots=True)
+class _PrecomputedBM25Index:
+    """Immutable precomputed BM25 index and inverted term postings for an attachment."""
+
+    chunks: tuple[dict[str, Any], ...]
+    n_docs: int
+    avgdl: float
+    doc_lengths: tuple[int, ...]
+    doc_norm: tuple[float, ...]
+    df: dict[str, int]
+    postings: dict[str, tuple[tuple[int, int], ...]]
+    sec_lower: tuple[str, ...]
+    chunk_tokens: tuple[int, ...]
+    approx_bytes: int
+
+
+@dataclass(frozen=True, slots=True)
+class _CachedBM25Entry:
+    """Bounded LRU cache entry binding a precomputed index to chunks.json stat signature."""
+
+    index: _PrecomputedBM25Index
+    file_sig: tuple[int, int]  # (st_mtime_ns, st_size)
+    approx_bytes: int
+
+
 def _tokenize_for_bm25(text: str) -> list[str]:
     return [
         w.lower()
         for w in _TOKEN_WORD_RE.findall(text or "")
         if len(w) >= 2 and w.lower() not in _STOPWORDS
     ]
+
+
+def _build_bm25_index(chunks: list[dict[str, Any]]) -> _PrecomputedBM25Index:
+    """Precompute BM25 corpus statistics, inverted term postings, and lowercased section titles."""
+    chunks_tuple = tuple(chunks)
+    n_docs = len(chunks_tuple)
+    doc_lengths_list: list[int] = []
+    sec_lower_list: list[str] = []
+    chunk_tokens_list: list[int] = []
+    df: dict[str, int] = {}
+    postings_lists: dict[str, list[tuple[int, int]]] = {}
+    total_len = 0
+    approx_bytes = 256
+
+    for idx, ch in enumerate(chunks_tuple):
+        sec_str = str(ch.get("section") or "")
+        text_str = str(ch.get("text") or "")
+        sec_low = sec_str.lower()
+        sec_lower_list.append(sec_low)
+        chunk_tokens_list.append(int(ch.get("tokens") or estimate_tokens(text_str)))
+
+        combined = f"{sec_str} {text_str}"
+        toks = _tokenize_for_bm25(combined)
+        total_len += len(toks)
+        doc_lengths_list.append(max(1, len(toks)))
+
+        tf_map: dict[str, int] = {}
+        for t in toks:
+            tf_map[t] = tf_map.get(t, 0) + 1
+        for t, tf in tf_map.items():
+            df[t] = df.get(t, 0) + 1
+            plist = postings_lists.get(t)
+            if plist is None:
+                postings_lists[t] = [(idx, tf)]
+            else:
+                plist.append((idx, tf))
+
+        # Approximate in-memory footprint: chunk strings, lowercased section, dict overhead
+        approx_bytes += (len(text_str) + len(sec_str) * 2) * 2 + 256
+
+    avgdl = max(1.0, total_len / max(1, n_docs))
+    k1 = 1.5
+    b = 0.75
+    doc_norm = tuple(k1 * (1.0 - b + b * (dl / avgdl)) for dl in doc_lengths_list)
+    postings: dict[str, tuple[tuple[int, int], ...]] = {}
+    for term, plist in postings_lists.items():
+        postings[term] = tuple(plist)
+        approx_bytes += len(term) + 64 + len(plist) * 32
+
+    return _PrecomputedBM25Index(
+        chunks=chunks_tuple,
+        n_docs=n_docs,
+        avgdl=avgdl,
+        doc_lengths=tuple(doc_lengths_list),
+        doc_norm=doc_norm,
+        df=df,
+        postings=postings,
+        sec_lower=tuple(sec_lower_list),
+        chunk_tokens=tuple(chunk_tokens_list),
+        approx_bytes=approx_bytes,
+    )
+
+
+def _score_and_select_from_index(
+    index: _PrecomputedBM25Index,
+    query: str,
+    token_budget: int = 4000,
+    top_k: int = 8,
+) -> list[dict[str, Any]]:
+    """Score and select top-k chunks directly against a precomputed BM25 inverted index."""
+    if not index.chunks:
+        return []
+
+    query_terms = _tokenize_for_bm25(query)
+    raw_query_lower = (query or "").lower()
+    special_phrases = _SPECIAL_PHRASE_RE.findall(raw_query_lower)
+
+    if not query_terms and not special_phrases:
+        indices = sorted(
+            set(
+                [0, index.n_docs // 2, index.n_docs - 1]
+                + list(range(min(top_k, index.n_docs)))
+            )
+        )
+        selected: list[dict[str, Any]] = []
+        used_tokens = 0
+        for idx in indices:
+            ch_toks = index.chunk_tokens[idx]
+            if selected and used_tokens + ch_toks > token_budget:
+                continue
+            selected.append(dict(index.chunks[idx]))
+            used_tokens += ch_toks
+            if len(selected) >= top_k:
+                break
+        return selected
+
+    n_docs = index.n_docs
+    doc_norm = index.doc_norm
+    df = index.df
+    postings = index.postings
+    k1_plus_1 = 2.5
+
+    scores = [0.0] * n_docs
+    for qt in query_terms:
+        term_postings = postings.get(qt)
+        if not term_postings:
+            continue
+        doc_freq = df[qt]
+        idf = math.log(1.0 + (n_docs - doc_freq + 0.5) / (doc_freq + 0.5))
+        for idx, tf in term_postings:
+            scores[idx] += idf * ((tf * k1_plus_1) / (tf + doc_norm[idx]))
+
+    sec_lower_tuple = index.sec_lower
+    if special_phrases:
+        chunks = index.chunks
+        for idx in range(n_docs):
+            sec_lower = sec_lower_tuple[idx]
+            text_lower: str | None = None
+            for phrase in special_phrases:
+                if phrase in sec_lower:
+                    scores[idx] += 12.0
+                else:
+                    if text_lower is None:
+                        text_lower = str(chunks[idx].get("text") or "").lower()
+                    if phrase in text_lower:
+                        scores[idx] += 6.0
+
+    # Section title term overlap boost
+    for qt in query_terms:
+        for idx, sec_lower in enumerate(sec_lower_tuple):
+            if qt in sec_lower:
+                scores[idx] += 2.5
+
+    positive_scored = [(sc, idx) for idx, sc in enumerate(scores) if sc > 0.0]
+    positive_scored.sort(key=lambda item: (-item[0], item[1]))
+
+    chosen: list[tuple[int, dict[str, Any]]] = []
+    used_tokens = 0
+    chunks = index.chunks
+    chunk_tokens = index.chunk_tokens
+    for _sc, idx in positive_scored:
+        if len(chosen) >= top_k:
+            break
+        ch_toks = chunk_tokens[idx]
+        if chosen and used_tokens + ch_toks > token_budget:
+            continue
+        chosen.append((idx, chunks[idx]))
+        used_tokens += ch_toks
+
+    if not chosen:
+        chosen.append((0, chunks[0]))
+
+    # Preserve document reading order among selected top-k chunks
+    chosen.sort(key=lambda item: item[0])
+    return [dict(ch) for _, ch in chosen]
 
 
 def score_and_select_chunks(
@@ -1972,6 +2162,8 @@ class AttachmentVault:
         max_file_bytes: int = MAX_ATTACHMENT_FILE_BYTES,
         max_session_bytes: int = MAX_SESSION_VAULT_BYTES,
         ephemeral_ttl_seconds: float | None = None,
+        max_bm25_cache_entries: int = DEFAULT_BM25_CACHE_MAX_ENTRIES,
+        max_bm25_cache_bytes: int = DEFAULT_BM25_CACHE_MAX_BYTES,
     ) -> None:
         if root_dir is not None:
             self.root_dir = Path(root_dir)
@@ -1985,6 +2177,11 @@ class AttachmentVault:
         self._mem_lock = threading.RLock()
         self._mem_sessions: dict[str, dict[str, dict[str, Any]]] = {}
         self._mem_session_timestamps: dict[str, float] = {}
+        self._bm25_cache_lock = threading.RLock()
+        self._bm25_cache: OrderedDict[tuple[str, str], _CachedBM25Entry] = OrderedDict()
+        self._bm25_cache_bytes: int = 0
+        self._max_bm25_cache_entries: int = max(0, int(max_bm25_cache_entries))
+        self._max_bm25_cache_bytes: int = max(0, int(max_bm25_cache_bytes))
         ep = _get_ephemeral_policy()
         self._ephemeral_ttl_seconds: float = (
             float(ephemeral_ttl_seconds)
@@ -1998,6 +2195,86 @@ class AttachmentVault:
         if ep is not None:
             ep.register_expire_callback(self.clear_ephemeral_session, weak=True)
 
+    def _get_cached_bm25_index(
+        self, key: tuple[str, str], file_sig: tuple[int, int]
+    ) -> _PrecomputedBM25Index | None:
+        with self._bm25_cache_lock:
+            entry = self._bm25_cache.get(key)
+            if entry is None:
+                return None
+            if entry.file_sig != file_sig:
+                self._bm25_cache.pop(key, None)
+                self._bm25_cache_bytes = max(
+                    0, self._bm25_cache_bytes - entry.approx_bytes
+                )
+                return None
+            self._bm25_cache.move_to_end(key)
+            return entry.index
+
+    def _put_cached_bm25_index(
+        self,
+        key: tuple[str, str],
+        index: _PrecomputedBM25Index,
+        file_sig: tuple[int, int],
+    ) -> None:
+        with self._bm25_cache_lock:
+            old = self._bm25_cache.pop(key, None)
+            if old is not None:
+                self._bm25_cache_bytes = max(
+                    0, self._bm25_cache_bytes - old.approx_bytes
+                )
+            if (
+                self._max_bm25_cache_entries <= 0
+                or self._max_bm25_cache_bytes <= 0
+                or index.approx_bytes > self._max_bm25_cache_bytes
+            ):
+                return
+            entry = _CachedBM25Entry(
+                index=index, file_sig=file_sig, approx_bytes=index.approx_bytes
+            )
+            self._bm25_cache[key] = entry
+            self._bm25_cache_bytes += entry.approx_bytes
+            while (
+                len(self._bm25_cache) > self._max_bm25_cache_entries
+                or self._bm25_cache_bytes > self._max_bm25_cache_bytes
+            ):
+                _, evicted = self._bm25_cache.popitem(last=False)
+                self._bm25_cache_bytes = max(
+                    0, self._bm25_cache_bytes - evicted.approx_bytes
+                )
+
+    def _invalidate_bm25_cache_entry(self, clean_sid: str, clean_aid: str) -> None:
+        with self._bm25_cache_lock:
+            evicted = self._bm25_cache.pop((clean_sid, clean_aid), None)
+            if evicted is not None:
+                self._bm25_cache_bytes = max(
+                    0, self._bm25_cache_bytes - evicted.approx_bytes
+                )
+
+    def _invalidate_bm25_cache_session(self, clean_sid: str) -> None:
+        with self._bm25_cache_lock:
+            for key in [k for k in self._bm25_cache if k[0] == clean_sid]:
+                evicted = self._bm25_cache.pop(key, None)
+                if evicted is not None:
+                    self._bm25_cache_bytes = max(
+                        0, self._bm25_cache_bytes - evicted.approx_bytes
+                    )
+
+    def _invalidate_bm25_cache_all(
+        self, keep_session_ids: set[str] | None = None
+    ) -> None:
+        with self._bm25_cache_lock:
+            if not keep_session_ids:
+                self._bm25_cache.clear()
+                self._bm25_cache_bytes = 0
+                return
+            for key in [k for k in self._bm25_cache if k[0] not in keep_session_ids]:
+                evicted = self._bm25_cache.pop(key, None)
+                if evicted is not None:
+                    self._bm25_cache_bytes = max(
+                        0, self._bm25_cache_bytes - evicted.approx_bytes
+                    )
+
     def purge_expired_ephemeral_sessions(self, now: float | None = None) -> list[str]:
         """Drop memory-only ephemeral session attachments whose TTL has elapsed."""
         ts_now = time.monotonic() if now is None else float(now)
@@ -2009,6 +2286,8 @@ class AttachmentVault:
                     self._mem_session_timestamps.pop(sid, None)
                     self._mem_sessions.pop(sid, None)
                     expired.append(sid)
+        for sid in expired:
+            self._invalidate_bm25_cache_session(sid)
         return expired
 
     def clear_ephemeral_session(self, session_id: str) -> int:
@@ -2020,7 +2299,8 @@ class AttachmentVault:
         with self._mem_lock:
             removed_map = self._mem_sessions.pop(clean_sid, None)
             self._mem_session_timestamps.pop(clean_sid, None)
-            return len(removed_map) if removed_map else 0
+        self._invalidate_bm25_cache_session(clean_sid)
+        return len(removed_map) if removed_map else 0
 
     def has_ephemeral_attachments(self, session_id: str) -> bool:
         """Return True if ``session_id`` currently holds memory-only attachments."""
@@ -2101,6 +2381,7 @@ class AttachmentVault:
         with self._mem_lock:
             self._mem_sessions.pop(clean_sid, None)
             self._mem_session_timestamps.pop(clean_sid, None)
+        self._invalidate_bm25_cache_session(clean_sid)
         return promoted
 
     def _ensure_root(self) -> Path:
@@ -2569,34 +2850,65 @@ class AttachmentVault:
         top_k: int = 8,
     ) -> list[dict[str, Any]]:
         """Retrieve top-k relevant document chunks locally for query-time context injection."""
-        mem_entry = self._get_mem_entry(session_id, attachment_id)
+        clean_sid = sanitize_session_id(session_id)
+        clean_aid = validate_attachment_id(attachment_id)
+        mem_entry = self._get_mem_entry(clean_sid, clean_aid)
         if mem_entry is not None:
-            chunks = mem_entry.get("chunks") or []
-            if not chunks:
-                text = str(mem_entry.get("parsed_text") or "")
-                if not text:
+            index = mem_entry.get("bm25_index")
+            if not isinstance(index, _PrecomputedBM25Index):
+                chunks = mem_entry.get("chunks") or []
+                if not chunks:
+                    text = str(mem_entry.get("parsed_text") or "")
+                    if not text:
+                        return []
+                    chunks = build_document_chunks([], fallback_text=text)
+                if not chunks:
                     return []
-                chunks = build_document_chunks([], fallback_text=text)
-            return score_and_select_chunks(
-                chunks, query=query, token_budget=token_budget, top_k=top_k
+                index = _build_bm25_index(chunks)
+                with self._mem_lock:
+                    mem_entry["bm25_index"] = index
+            return _score_and_select_from_index(
+                index, query=query, token_budget=token_budget, top_k=top_k
             )
         if not self.root_dir.exists():
             return []
-        att_dir = self._safe_attachment_dir(session_id, attachment_id, create=False)
+        att_dir = self._safe_attachment_dir(clean_sid, clean_aid, create=False)
         chunks_path = self._safe_attachment_file(att_dir, "chunks.json")
         if chunks_path is None:
-            text = self.load_document_text(session_id, attachment_id) or ""
+            self._invalidate_bm25_cache_entry(clean_sid, clean_aid)
+            text = self.load_document_text(clean_sid, clean_aid) or ""
             if not text:
                 return []
             chunks = build_document_chunks([], fallback_text=text)
-        else:
+            return score_and_select_chunks(
+                chunks, query=query, token_budget=token_budget, top_k=top_k
+            )
+
+        try:
+            st = os.lstat(chunks_path)
+            if not stat.S_ISREG(st.st_mode):
+                self._invalidate_bm25_cache_entry(clean_sid, clean_aid)
+                return []
+            file_sig = (int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            self._invalidate_bm25_cache_entry(clean_sid, clean_aid)
+            return []
+
+        cache_key = (clean_sid, clean_aid)
+        index = self._get_cached_bm25_index(cache_key, file_sig)
+        if index is None:
             try:
                 data = json.loads(chunks_path.read_text(encoding="utf-8"))
-                chunks = data.get("chunks", []) if isinstance(data, dict) else []
+                raw_chunks = data.get("chunks", []) if isinstance(data, dict) else []
             except Exception:
-                chunks = []
-        return score_and_select_chunks(
-            chunks, query=query, token_budget=token_budget, top_k=top_k
+                raw_chunks = []
+            if not isinstance(raw_chunks, list) or not raw_chunks:
+                self._invalidate_bm25_cache_entry(clean_sid, clean_aid)
+                return []
+            index = _build_bm25_index(raw_chunks)
+            self._put_cached_bm25_index(cache_key, index, file_sig)
+        return _score_and_select_from_index(
+            index, query=query, token_budget=token_budget, top_k=top_k
         )
 
     def delete_attachment(self, session_id: str, attachment_id: str) -> bool:
@@ -2606,6 +2918,7 @@ class AttachmentVault:
             clean_aid = validate_attachment_id(attachment_id)
         except VaultSecurityError:
             return False
+        self._invalidate_bm25_cache_entry(clean_sid, clean_aid)
         with self._mem_lock:
             ses_map = self._mem_sessions.get(clean_sid)
             if ses_map and clean_aid in ses_map:
@@ -2635,10 +2948,15 @@ class AttachmentVault:
     def delete_session(self, session_id: str) -> int:
         """Delete all vault attachments for a given session. Returns count of removed attachments."""
         mem_removed = self.clear_ephemeral_session(session_id)
+        try:
+            clean_sid = sanitize_session_id(session_id)
+        except VaultSecurityError:
+            return mem_removed
+        self._invalidate_bm25_cache_session(clean_sid)
         if not self.root_dir.exists():
             return mem_removed
         try:
-            ses_dir = self._safe_session_dir(session_id, create=False)
+            ses_dir = self._safe_session_dir(clean_sid, create=False)
         except VaultSecurityError:
             return mem_removed
         if not ses_dir.is_dir():
@@ -2656,6 +2974,7 @@ class AttachmentVault:
                     keep_set.add(sanitize_session_id(sid))
                 except VaultSecurityError:
                     continue
+        self._invalidate_bm25_cache_all(keep_session_ids=keep_set)
         removed = 0
         with self._mem_lock:
             for sid in list(self._mem_sessions.keys()):

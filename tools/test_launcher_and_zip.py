@@ -1251,7 +1251,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         import winreg
 
         root_install_bat = self.repo_root / "install.bat"
+        update_path_ps1 = self.repo_root / "packaging" / "update_path.ps1"
         self.assertTrue(root_install_bat.is_file())
+        self.assertTrue(update_path_ps1.is_file())
 
         # Directory with single quote and PowerShell command injection payload
         canary_file = Path(self.tmp_dir) / "pwned.txt"
@@ -1259,6 +1261,9 @@ class TestLauncherAndZipP2(unittest.TestCase):
         tricky_dir.mkdir(parents=True, exist_ok=True)
         copied_bat = tricky_dir / "install.bat"
         shutil.copy2(root_install_bat, copied_bat)
+        packaging_dir = tricky_dir / "packaging"
+        packaging_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(update_path_ps1, packaging_dir / "update_path.ps1")
 
         test_reg_subkey = "PAI_TEST_Root_Install_Bat"
         key_init = winreg.CreateKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
@@ -1302,6 +1307,61 @@ class TestLauncherAndZipP2(unittest.TestCase):
             )
             self.assertIn(
                 str(tricky_dir), val, "Must register tricky directory verbatim in PATH"
+            )
+        finally:
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
+            except OSError:
+                pass
+
+    def test_26_root_install_bat_missing_update_path_fails_closed(self) -> None:
+        """Hostile: root install.bat fails closed with exit code 1 when packaging/update_path.ps1 is missing."""
+        import winreg
+
+        root_install_bat = self.repo_root / "install.bat"
+        self.assertTrue(root_install_bat.is_file())
+
+        standalone_dir = Path(self.tmp_dir) / "standalone_root_install"
+        standalone_dir.mkdir(parents=True, exist_ok=True)
+        copied_bat = standalone_dir / "install.bat"
+        shutil.copy2(root_install_bat, copied_bat)
+
+        test_reg_subkey = "PAI_TEST_Root_Install_Bat_Missing_Helper"
+        initial_path = r"%USERPROFILE%\bin"
+        key_init = winreg.CreateKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
+        winreg.SetValueEx(key_init, "Path", 0, winreg.REG_EXPAND_SZ, initial_path)
+        winreg.CloseKey(key_init)
+
+        try:
+            env = os.environ.copy()
+            env["PAI_NONINTERACTIVE"] = "1"
+            env["PAI_REG_SUBKEY"] = test_reg_subkey
+
+            proc = subprocess.run(
+                ["cmd.exe", "/c", str(copied_bat)],
+                cwd=str(standalone_dir),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(
+                proc.returncode,
+                1,
+                f"Root install.bat must exit 1 when helper is missing:\n{proc.stdout}\n{proc.stderr}",
+            )
+            self.assertIn(
+                "update_path.ps1",
+                proc.stdout + proc.stderr,
+                "Missing helper error must reference update_path.ps1",
+            )
+
+            key_read = winreg.OpenKey(winreg.HKEY_CURRENT_USER, test_reg_subkey)
+            val, vtype = winreg.QueryValueEx(key_read, "Path")
+            winreg.CloseKey(key_read)
+
+            self.assertEqual(vtype, winreg.REG_EXPAND_SZ)
+            self.assertEqual(
+                val, initial_path, "Registry PATH must not be mutated on missing helper"
             )
         finally:
             try:

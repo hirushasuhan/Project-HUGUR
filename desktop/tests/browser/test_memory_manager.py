@@ -618,6 +618,242 @@ class TestMemoryManagerBrowserE2E(unittest.TestCase):
         finally:
             context.close()
 
+    def test_memory_manager_aria_list_roles_and_focus_restoration(self) -> None:
+        context, page = self._open_studio_page()
+        try:
+
+            def get_list_semantics() -> dict:
+                return page.evaluate(
+                    """() => {
+                        const list = document.getElementById('memory-manager-list');
+                        const children = list ? Array.from(list.children) : [];
+                        return {
+                            role: list ? list.getAttribute('role') : null,
+                            ariaLabel: list ? list.getAttribute('aria-label') : null,
+                            childRoles: children.map((el) => el.getAttribute('role')),
+                            childTags: children.map((el) => el.tagName),
+                            childClasses: children.map((el) => el.className),
+                        };
+                    }"""
+                )
+
+            def get_focus_info() -> dict:
+                return page.evaluate(
+                    """() => {
+                        const modal = document.getElementById('memory-manager-modal');
+                        const active = document.activeElement;
+                        const row = active && typeof active.closest === 'function'
+                            ? active.closest('.memory-manager-row')
+                            : null;
+                        return {
+                            tag: active ? active.tagName : null,
+                            id: active ? active.id : '',
+                            className: active ? String(active.className || '') : '',
+                            inModal: Boolean(modal && active && modal.contains(active)),
+                            rowKey: row ? (row.dataset.key || '') : '',
+                            rowCat: row ? (row.dataset.cat || '') : '',
+                        };
+                    }"""
+                )
+
+            # Open Memory Manager modal with 4 seeded entries
+            page.evaluate("() => switchTab('settings')")
+            page.wait_for_function(
+                "() => document.getElementById('settings-memory-count')?.textContent?.includes('4 entries')",
+                timeout=10000,
+            )
+            page.click("#btn-settings-manage-memories")
+            page.wait_for_selector("#memory-manager-modal:not(.hidden)", timeout=5000)
+            page.wait_for_selector(".memory-manager-row", timeout=5000)
+
+            # Populated list has role="list", aria-label, and all direct children are role="listitem"
+            sem = get_list_semantics()
+            self.assertEqual(sem["role"], "list")
+            self.assertEqual(sem["ariaLabel"], "Saved memories")
+            self.assertEqual(sem["childRoles"], ["listitem"] * 4)
+
+            # Search typing keeps focus on #memory-manager-search and removes role="list" when 0 matches
+            page.focus("#memory-manager-search")
+            page.fill("#memory-manager-search", "no-such-memory-entry-xyz")
+            page.wait_for_selector(".memory-manager-empty", timeout=5000)
+            sem = get_list_semantics()
+            self.assertIsNone(sem["role"])
+            self.assertIsNone(sem["ariaLabel"])
+            self.assertEqual(sem["childRoles"], ["status"])
+            focus = get_focus_info()
+            self.assertEqual(focus["id"], "memory-manager-search")
+            self.assertTrue(focus["inModal"])
+
+            # Clear search restores list role and children
+            page.fill("#memory-manager-search", "")
+            page.wait_for_selector(".memory-manager-row", timeout=5000)
+            sem = get_list_semantics()
+            self.assertEqual(sem["role"], "list")
+            self.assertEqual(sem["childRoles"], ["listitem"] * 4)
+
+            # Category filter click keeps focus on the clicked filter button
+            cat_btn = page.locator(
+                '#memory-manager-category-filters button[data-memory-cat="project"]'
+            )
+            cat_btn.click()
+            focus = get_focus_info()
+            self.assertIn("memory-cat-filter-btn", focus["className"])
+            self.assertTrue(focus["inModal"])
+            page.click('#memory-manager-category-filters button[data-memory-cat=""]')
+
+            # Inline edit wraps form in role="listitem" and Cancel restores focus to row's edit button
+            page.click(
+                '.memory-manager-row[data-key="response_style"] .btn-memory-edit'
+            )
+            page.wait_for_selector(
+                'form.memory-manager-inline-form[data-form-mode="edit"]', timeout=5000
+            )
+            sem = get_list_semantics()
+            self.assertEqual(sem["role"], "list")
+            self.assertEqual(sem["childRoles"], ["listitem"] * 4)
+            self.assertIn("memory-manager-form-item", sem["childClasses"])
+
+            page.click(
+                'form.memory-manager-inline-form[data-form-mode="edit"] button[type="button"]'
+            )
+            page.wait_for_selector(
+                '.memory-manager-row[data-key="response_style"] .btn-memory-edit',
+                timeout=5000,
+            )
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertNotEqual(focus["tag"], "BODY")
+            self.assertIn("btn-memory-edit", focus["className"])
+            self.assertEqual(focus["rowKey"], "response_style")
+
+            # Inline add with existing entries wraps form in role="listitem" and Cancel focuses #btn-memory-manager-add
+            page.click("#btn-memory-manager-add")
+            page.wait_for_selector(
+                'form.memory-manager-inline-form[data-form-mode="add"]', timeout=5000
+            )
+            sem = get_list_semantics()
+            self.assertEqual(sem["role"], "list")
+            self.assertEqual(sem["childRoles"], ["listitem"] * 5)
+            self.assertEqual(sem["childClasses"][0], "memory-manager-form-item")
+
+            page.click(
+                'form.memory-manager-inline-form[data-form-mode="add"] button[type="button"]'
+            )
+            page.wait_for_selector(
+                'form.memory-manager-inline-form[data-form-mode="add"]',
+                state="detached",
+                timeout=5000,
+            )
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertEqual(focus["id"], "btn-memory-manager-add")
+
+            # Client-side validation error focuses invalid key input, then invalid content input
+            page.click("#btn-memory-manager-add")
+            page.wait_for_selector(
+                'form.memory-manager-inline-form[data-form-mode="add"]', timeout=5000
+            )
+            page.click(
+                'form.memory-manager-inline-form[data-form-mode="add"] button[type="submit"]'
+            )
+            page.wait_for_selector(".memory-manager-form-error", timeout=5000)
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertEqual(focus["id"], "memory-form-key-add")
+
+            page.fill("#memory-form-key-add", "focus_test_key")
+            page.click(
+                'form.memory-manager-inline-form[data-form-mode="add"] button[type="submit"]'
+            )
+            page.wait_for_selector(".memory-manager-form-error", timeout=5000)
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertEqual(focus["id"], "memory-form-content-add")
+
+            # Server-side save failure (secret rejection) focuses content input inside modal
+            page.fill("#memory-form-content-add", f"Token: {_build_synthetic_secret()}")
+            page.click(
+                'form.memory-manager-inline-form[data-form-mode="add"] button[type="submit"]'
+            )
+            page.wait_for_selector(".memory-manager-form-error", timeout=5000)
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertEqual(focus["id"], "memory-form-content-add")
+
+            # Successful save restores focus to the saved entry's .btn-memory-edit
+            page.fill("#memory-form-content-add", "Verify focus restoration after save")
+            page.click(
+                'form.memory-manager-inline-form[data-form-mode="add"] button[type="submit"]'
+            )
+            page.wait_for_selector(
+                '.memory-manager-row[data-key="focus_test_key"]', timeout=5000
+            )
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertNotEqual(focus["tag"], "BODY")
+            self.assertIn("btn-memory-edit", focus["className"])
+            self.assertEqual(focus["rowKey"], "focus_test_key")
+
+            # Deleting an entry restores focus to the adjacent row's .btn-memory-delete
+            page.click(
+                '.memory-manager-row[data-key="focus_test_key"] .btn-memory-delete'
+            )
+            page.wait_for_selector("#pai-dialog-modal:not(.hidden)", timeout=5000)
+            page.click("#pai-dialog-confirm")
+            page.wait_for_selector(
+                '.memory-manager-row[data-key="focus_test_key"]',
+                state="detached",
+                timeout=5000,
+            )
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertNotEqual(focus["tag"], "BODY")
+            self.assertIn("btn-memory-delete", focus["className"])
+
+            # Clear All disables #btn-memory-manager-clear-all, removes role="list", and moves focus to #btn-memory-manager-add
+            page.click("#btn-memory-manager-clear-all")
+            page.wait_for_selector("#pai-dialog-modal:not(.hidden)", timeout=5000)
+            page.click("#pai-dialog-confirm")
+            page.wait_for_selector(".memory-manager-empty", timeout=5000)
+            self.assertTrue(page.is_disabled("#btn-memory-manager-clear-all"))
+            sem = get_list_semantics()
+            self.assertIsNone(sem["role"])
+            self.assertIsNone(sem["ariaLabel"])
+            self.assertEqual(sem["childRoles"], ["status"])
+            focus = get_focus_info()
+            self.assertTrue(focus["inModal"])
+            self.assertEqual(focus["id"], "btn-memory-manager-add")
+
+            # Standalone add form with zero entries has no role="list" and no role="listitem" wrapper
+            page.click("#btn-memory-manager-add")
+            page.wait_for_selector(
+                'form.memory-manager-inline-form[data-form-mode="add"]', timeout=5000
+            )
+            sem = get_list_semantics()
+            self.assertIsNone(sem["role"])
+            self.assertIsNone(sem["ariaLabel"])
+            self.assertEqual(sem["childTags"], ["FORM"])
+            self.assertEqual(sem["childRoles"], [None])
+
+            # Fetch error state removes role="list" and renders role="alert" outside any list role
+            page.route(
+                "**/api/cowork/memory",
+                lambda route: route.fulfill(
+                    status=500,
+                    content_type="application/json",
+                    body='{"success": false, "error": "Simulated fetch failure"}',
+                ),
+            )
+            page.evaluate("() => fetchMemoryManagerEntries()")
+            page.wait_for_selector('#memory-manager-list [role="alert"]', timeout=5000)
+            sem = get_list_semantics()
+            self.assertIsNone(sem["role"])
+            self.assertIsNone(sem["ariaLabel"])
+            self.assertEqual(sem["childRoles"], ["alert"])
+            page.unroute("**/api/cowork/memory")
+        finally:
+            context.close()
+
 
 if __name__ == "__main__":
     unittest.main()

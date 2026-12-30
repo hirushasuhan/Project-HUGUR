@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `projects` domain namespace."""
 
 from __future__ import annotations
@@ -10,6 +10,10 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..auth import _get_adaptive_budget
+from ..lazy import asdict, is_cloud_model
+from ..logging_store import _log
+from ..models_service import get_current_model
 from ..router import RouteContext, RouteRegistry
 
 

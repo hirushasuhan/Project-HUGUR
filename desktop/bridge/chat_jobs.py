@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Background chat job manager and bounded session cache."""
 
 from __future__ import annotations
@@ -16,7 +16,25 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .lazy import _DAG_UNSET, _create_thread_pool, _LazySingletonProxy
+from .auth import _trace_collector
+from .events import _bridge_event_bus
+from .lazy import (
+    _DAG_UNSET,
+    ConversationDAG,
+    SemanticTopicRouter,
+    _atomic_io_mod,
+    _conversation_dag_mod,
+    _cowork_orchestrator,
+    _create_thread_pool,
+    _LazySingletonProxy,
+    agent_trace_otel,
+    append_log,
+    asdict,
+    ephemeral_policy,
+    extract_distilled_conclusion,
+    get_attachment_vault,
+)
+from .logging_store import _log
 
 
 def _extract_cowork_str(
@@ -892,8 +910,12 @@ class ChatJobManager:
                 "",
             )
             if first_user:
-                data["title"] = _build_heuristic_chat_title(
-                    first_user, max_len=_TITLE_MAX_LEN, default="Conversation"
+                from . import system_service as _system_service
+
+                data["title"] = _system_service._build_heuristic_chat_title(
+                    first_user,
+                    max_len=_system_service._TITLE_MAX_LEN,
+                    default="Conversation",
                 )
         return data
 
@@ -1076,8 +1098,12 @@ class ChatJobManager:
                     "",
                 )
                 if first_user:
-                    title_update = _build_heuristic_chat_title(
-                        first_user, max_len=_TITLE_MAX_LEN, default="Conversation"
+                    from . import system_service as _system_service
+
+                    title_update = _system_service._build_heuristic_chat_title(
+                        first_user,
+                        max_len=_system_service._TITLE_MAX_LEN,
+                        default="Conversation",
                     )
 
             wal_file, written_bytes = dag.append_wal_delta(
@@ -1715,7 +1741,7 @@ class ChatJobManager:
             copied_nodes: list[tuple[str, str, dict[str, Any]]] = []
             for node in source_turns:
                 src_meta = flat_by_turn.get(node.turn_id, {})
-                extra_rec: dict[str, Any] = {}
+                extra_rec: dict[str, Any] = {"source_turn_id": node.turn_id}
                 for keep_key in ("thinking", "model", "sources", "timestamp"):
                     if src_meta.get(keep_key) is not None:
                         extra_rec[keep_key] = src_meta[keep_key]
@@ -1723,11 +1749,13 @@ class ChatJobManager:
                     extra_rec["timestamp"] = node.timestamp
                 copied_nodes.append((node.role, node.content, extra_rec))
 
+        from . import system_service as _system_service
+
         suffix = " (Split)" if clean_turn_id is not None else " (Copy)"
         if isinstance(title, str) and title.strip():
-            new_title = title.strip()[:_TITLE_MAX_LEN]
+            new_title = title.strip()[: _system_service._TITLE_MAX_LEN]
         else:
-            max_base = max(1, _TITLE_MAX_LEN - len(suffix))
+            max_base = max(1, _system_service._TITLE_MAX_LEN - len(suffix))
             new_title = f"{src_title[:max_base].rstrip()}{suffix}"
 
         target_sid = self._allocate_unique_session_id(clean_src)
@@ -2366,9 +2394,13 @@ class ChatJobManager:
                             data.get("title") in ("Conversation", "New Conversation")
                             or len(msgs) <= 2
                         ):
+                            from . import system_service as _system_service
+
                             raw_u = user_record.get("text", "")
-                            data["title"] = _build_heuristic_chat_title(
-                                raw_u, max_len=_TITLE_MAX_LEN, default="Conversation"
+                            data["title"] = _system_service._build_heuristic_chat_title(
+                                raw_u,
+                                max_len=_system_service._TITLE_MAX_LEN,
+                                default="Conversation",
                             )
                         self._atomic_write_json(sess_file, data)
         except Exception as e:
@@ -2472,9 +2504,11 @@ class ChatJobManager:
                     "",
                 )
                 if first_user_txt:
-                    resolved_title = _build_heuristic_chat_title(
+                    from . import system_service as _system_service
+
+                    resolved_title = _system_service._build_heuristic_chat_title(
                         first_user_txt,
-                        max_len=_TITLE_MAX_LEN,
+                        max_len=_system_service._TITLE_MAX_LEN,
                         default="Conversation",
                     )
                 else:
@@ -2565,8 +2599,12 @@ class ChatJobManager:
         Respects ``titleEdited`` when ``force`` is False so user-entered titles are never
         overwritten by background auto-titling.
         """
+        from . import system_service as _system_service
+
         clean_sid = self._validate_session_id(session_id)
-        sanitized = _sanitize_generated_title(new_title, max_len=_TITLE_MAX_LEN)
+        sanitized = _system_service._sanitize_generated_title(
+            new_title, max_len=_system_service._TITLE_MAX_LEN
+        )
         if not sanitized:
             return {"updated": False, "skipped_edited": False, "title": ""}
 
