@@ -111,7 +111,8 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
       const lockIconHtml = needsKey
         ? `<svg class="phub-lock-icon" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>`
         : "";
-      return `<button type="button" class="phub-model-pill ${isMActive ? 'active' : ''} ${needsKey ? 'phub-model-pill-locked' : ''}" data-model="${escapeHtml(m)}"${needsKey ? ' data-needs-key="true"' : ''} aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${lockIconHtml}<span>${escapeHtml(m)}</span></button>`;
+      const extraPillClasses = `${isMActive ? " active" : ""}${needsKey ? " phub-model-pill-locked" : ""}`;
+      return `<button type="button" class="phub-model-pill${extraPillClasses}" data-model="${escapeHtml(m)}"${needsKey ? ' data-needs-key="true"' : ''} aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${lockIconHtml}<span>${escapeHtml(m)}</span></button>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
