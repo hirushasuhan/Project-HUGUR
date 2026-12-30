@@ -10,8 +10,6 @@ import unittest
 from typing import Any
 from unittest.mock import patch
 
-import pytest
-
 from desktop import bridge as bridge_pkg
 from desktop import bridge_server
 from desktop.bridge import (
@@ -251,14 +249,17 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
         self.assertIs(chat_jobs._chat_job_manager, orig_mgr)
         self.assertIs(chat_pipeline._chat_job_manager, orig_mgr)
 
-
-def test_pytest_monkeypatch_on_bridge_server_propagates_and_restores(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    orig_flag = state.runtime_state.desktop_control_enabled
-    monkeypatch.setattr(bridge_server, "_desktop_control_enabled", not orig_flag)
-    assert chat_pipeline.runtime_state.desktop_control_enabled is (not orig_flag)
-    assert bridge_server._desktop_control_enabled is (not orig_flag)
-    monkeypatch.undo()
-    assert chat_pipeline.runtime_state.desktop_control_enabled is orig_flag
-    assert bridge_server._desktop_control_enabled is orig_flag
+    def test_setattr_monkeypatch_on_bridge_server_propagates_and_restores(
+        self,
+    ) -> None:
+        orig_flag = getattr(bridge_server, "_desktop_control_enabled")
+        try:
+            setattr(bridge_server, "_desktop_control_enabled", not orig_flag)
+            self.assertIs(
+                chat_pipeline.runtime_state.desktop_control_enabled, not orig_flag
+            )
+            self.assertIs(bridge_server._desktop_control_enabled, not orig_flag)
+        finally:
+            setattr(bridge_server, "_desktop_control_enabled", orig_flag)
+        self.assertIs(chat_pipeline.runtime_state.desktop_control_enabled, orig_flag)
+        self.assertIs(bridge_server._desktop_control_enabled, orig_flag)
