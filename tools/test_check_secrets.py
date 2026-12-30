@@ -143,7 +143,10 @@ class TestCheckSecrets(unittest.TestCase):
                     f"Forbidden filename {rel_path!r} must fail closed",
                 )
                 self.assertTrue(
-                    any("[FORBIDDEN FILE]" in v and rel_path in v for v in violations),
+                    any(
+                        "[FORBIDDEN FILE]" in v and rel_path in v.replace("\\", "/")
+                        for v in violations
+                    ),
                     f"Expected [FORBIDDEN FILE] violation for {rel_path!r}, got {violations}",
                 )
 
