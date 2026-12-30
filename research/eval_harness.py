@@ -809,7 +809,10 @@ def run_single_task_evaluation(
     # Measure RAM before
     ram_before: float | None = None
     try:
-        from hardware_telemetry import HardwareTelemetry
+        if __package__:
+            from .hardware_telemetry import HardwareTelemetry
+        else:
+            from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
 
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
@@ -1033,7 +1036,10 @@ def run_single_task_evaluation_gate_off(
     # Measure RAM before
     ram_before: float | None = None
     try:
-        from hardware_telemetry import HardwareTelemetry
+        if __package__:
+            from .hardware_telemetry import HardwareTelemetry
+        else:
+            from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
 
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
@@ -1069,7 +1075,10 @@ def run_single_task_evaluation_gate_off(
         )
         sol_code = pai.extract_python_code(raw_sol)
 
-        from ast_guard import check_source
+        if __package__:
+            from .ast_guard import check_source
+        else:
+            from ast_guard import check_source  # type: ignore[no-redef]
 
         guard_rep = check_source(sol_code)
         if not guard_rep.ok:
@@ -1373,8 +1382,8 @@ def compute_eval_metrics_from_jsonl(jsonl_path: str) -> dict[str, Any]:
     """Reads raw JSONL run records and computes aggregated metrics grouped by (arm, model)."""
     records = []
     with open(jsonl_path, encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
+        for raw_line in f:
+            line = raw_line.strip()
             if not line:
                 continue
             data = json.loads(line)

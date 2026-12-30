@@ -559,6 +559,16 @@ is_internet_enabled = _LazySymbolProxy(_internet_service_mod, "is_internet_enabl
 search_web = _LazySymbolProxy(_internet_service_mod, "search_web")
 set_internet_enabled = _LazySymbolProxy(_internet_service_mod, "set_internet_enabled")
 
+_search_providers_mod = _LazyModuleProxy("search_providers")
+get_public_search_config = _LazySymbolProxy(
+    _search_providers_mod, "get_public_search_config"
+)
+list_search_providers = _LazySymbolProxy(_search_providers_mod, "list_search_providers")
+save_web_search_config = _LazySymbolProxy(
+    _search_providers_mod, "save_web_search_config"
+)
+test_search_provider = _LazySymbolProxy(_search_providers_mod, "test_search_provider")
+
 _humanizer_engine_mod = _LazyModuleProxy("humanizer_engine")
 AIDetector = _LazySymbolProxy(_humanizer_engine_mod, "AIDetector")
 GrammarChecker = _LazySymbolProxy(_humanizer_engine_mod, "GrammarChecker")
@@ -1029,10 +1039,10 @@ def _is_valid_host(host_header: str, bound_port: int) -> bool:
 
 
 # Cowork, Thinking & MCP/Plugin Global Managers (lazily constructed on first use)
-_cowork_orchestrator = _LazySingletonProxy(lambda: CoworkOrchestrator())
-_connected_folders_mgr = _LazySingletonProxy(lambda: ConnectedFoldersManager())
-_auto_memory_mgr = _LazySingletonProxy(lambda: AutoMemoryManager())
-_local_rag_store = _LazySingletonProxy(lambda: LocalRAGStore())
+_cowork_orchestrator = _LazySingletonProxy(CoworkOrchestrator)
+_connected_folders_mgr = _LazySingletonProxy(ConnectedFoldersManager)
+_auto_memory_mgr = _LazySingletonProxy(AutoMemoryManager)
+_local_rag_store = _LazySingletonProxy(LocalRAGStore)
 
 
 _PRESET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")

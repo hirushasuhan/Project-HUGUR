@@ -21,16 +21,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from data_verifier import DataVerifier, VerifiedPayload
-from net_guard import (
-    GuardedRedirect,
-    UrlRejected,
-    _attach_pinned_ips,
-    build_safe_opener,
-    validate_url,
-)
-from outbound_policy import OutboundPolicy
-from raw_http import RawHttpClient, RawHttpError
+if __package__:
+    from .data_verifier import DataVerifier, VerifiedPayload
+    from .net_guard import (
+        GuardedRedirect,
+        UrlRejected,
+        _attach_pinned_ips,
+        build_safe_opener,
+        validate_url,
+    )
+    from .outbound_policy import OutboundPolicy
+    from .raw_http import RawHttpClient, RawHttpError
+else:
+    from data_verifier import DataVerifier, VerifiedPayload  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
+        GuardedRedirect,
+        UrlRejected,
+        _attach_pinned_ips,
+        build_safe_opener,
+        validate_url,
+    )
+    from outbound_policy import OutboundPolicy  # type: ignore[no-redef]
+    from raw_http import RawHttpClient, RawHttpError  # type: ignore[no-redef]
 
 USER_AGENT = "PersonalAgenticAI/1.1 (Direct Socket Ingestion; Stateless Core)"
 _LANG_RE = re.compile(r"^[a-z]{2,3}(-[a-z]{2,8})?$")
@@ -210,13 +222,13 @@ class NetworkPipeline:
                     len(body) > max_bytes,
                 )
         except UrlRejected as e:
-            raise NetworkError(f"URL rejected by outbound policy: {e}")
+            raise NetworkError(f"URL rejected by outbound policy: {e}") from e
         except urllib.error.HTTPError as e:
-            raise NetworkError(f"HTTP {e.code} {e.reason}")
+            raise NetworkError(f"HTTP {e.code} {e.reason}") from e
         except urllib.error.URLError as e:
-            raise NetworkError(f"connection failed: {e.reason}")
+            raise NetworkError(f"connection failed: {e.reason}") from e
         except (TimeoutError, OSError) as e:
-            raise NetworkError(f"{type(e).__name__}: {e}")
+            raise NetworkError(f"{type(e).__name__}: {e}") from e
 
     def _raw_get(
         self, url: str, max_bytes: int, accept: str | None
@@ -229,7 +241,7 @@ class NetworkPipeline:
                     max_bytes=max_bytes,
                 )
             except RawHttpError as e:
-                raise NetworkError(str(e))
+                raise NetworkError(str(e)) from e
             if r.status in (301, 302, 303, 307, 308) and "location" in r.headers:
                 url = urllib.parse.urljoin(url, r.headers["location"])
                 self.policy.check(url, "redirect")
