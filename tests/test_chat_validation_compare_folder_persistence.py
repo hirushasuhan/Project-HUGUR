@@ -404,19 +404,29 @@ const activeDagState = {{ activeTopicId: "topic_1" }};
 const activeChatJobs = new Map();
 const messagesList = makeEl("messages-list");
 
+let mockPresetObj = {{
+  id: "preset_analyst",
+  name: "Analyst",
+  temperature: 0.15,
+  top_p: 0.85,
+  max_tokens: 1024,
+  reasoning_effort: "low",
+}};
+let mockSessionInferenceParams = {{
+  temperature: 0.3,
+  top_p: 0.9,
+  max_tokens: null,
+  num_ctx: 8192,
+  reasoning_effort: "auto",
+  custom_system_prompt: "Be concise.",
+  structured_output: {{ enabled: true, mode: "json_object" }},
+  response_format: {{ type: "json_object" }},
+}};
 function getActivePresetObject() {{
-  return {{ id: "preset_analyst", name: "Analyst", temperature: 0.15, top_p: 0.85, max_tokens: 1024 }};
+  return mockPresetObj;
 }}
 function getActiveSessionInferenceParams() {{
-  return {{
-    temperature: 0.3,
-    top_p: 0.9,
-    max_tokens: null,
-    num_ctx: 8192,
-    custom_system_prompt: "Be concise.",
-    structured_output: {{ enabled: true, mode: "json_object" }},
-    response_format: {{ type: "json_object" }},
-  }};
+  return {{ ...mockSessionInferenceParams }};
 }}
 function isTemporarySession() {{ return false; }}
 function buildCleanHistoryFromMessages() {{ return []; }}
@@ -473,7 +483,7 @@ async function fetch(url, opts) {{
   assert.ok(chipTexts.some((t) => t.includes("Model Council") && t.includes("Paused")));
   assert.ok(chipTexts.some((t) => t.includes("PC Control") && t.includes("Paused")));
 
-  // 2. Initial compare send forwards preset_id + overrides, response_format, is_deep_think, forces council/pc false
+  // 2. Initial compare send forwards preset_id + overrides, reasoning_effort preset fallback, response_format, is_deep_think, forces council/pc false
   await dispatchCompareChatRequest("Compare these", [{{ name: "doc.txt" }}], {{ role: "user", text: "Compare these" }});
   assert.strictEqual(postedPayloads.length, 1);
   const initial = postedPayloads[0].body;
@@ -481,12 +491,13 @@ async function fetch(url, opts) {{
   assert.strictEqual(initial.temperature, 0.15);
   assert.strictEqual(initial.top_p, 0.85);
   assert.strictEqual(initial.max_tokens, 1024);
+  assert.strictEqual(initial.reasoning_effort, "low");
   assert.deepStrictEqual(initial.response_format, {{ type: "json_object" }});
   assert.strictEqual(initial.is_deep_think, true);
   assert.strictEqual(initial.is_council_mode, false);
   assert.strictEqual(initial.pc_control_mode, false);
 
-  // 3. Column retry also forwards preset_id + overrides, response_format, is_deep_think, forces council/pc false
+  // 3. Column retry also forwards preset_id + overrides, reasoning_effort preset fallback, response_format, is_deep_think, forces council/pc false
   const cardEl = messagesList.children[0];
   await retryCompareColumn(cardEl, 1);
   assert.strictEqual(postedPayloads.length, 2);
@@ -496,6 +507,7 @@ async function fetch(url, opts) {{
   assert.strictEqual(retry.temperature, 0.15);
   assert.strictEqual(retry.top_p, 0.85);
   assert.strictEqual(retry.max_tokens, 1024);
+  assert.strictEqual(retry.reasoning_effort, "low");
   assert.deepStrictEqual(retry.response_format, {{ type: "json_object" }});
   assert.strictEqual(retry.is_deep_think, true);
   assert.strictEqual(retry.is_council_mode, false);
@@ -503,6 +515,55 @@ async function fetch(url, opts) {{
   assert.strictEqual(retry.parent_turn_id, "turn_u_1");
   assert.strictEqual(retry.compare_group_id, "cmp_grp_1");
   assert.strictEqual(retry.regenerate, true);
+
+  // 3b. Explicit session reasoning_effort overrides preset value on initial compare send and column retry
+  mockSessionInferenceParams.reasoning_effort = "high";
+  await dispatchCompareChatRequest("Override high", [], {{ role: "user", text: "Override high" }});
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "high");
+  const overrideHighCard = messagesList.children[messagesList.children.length - 1];
+  await retryCompareColumn(overrideHighCard, 0);
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "high");
+
+  mockSessionInferenceParams.reasoning_effort = "off";
+  await dispatchCompareChatRequest("Override off", [], {{ role: "user", text: "Override off" }});
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "off");
+  const overrideOffCard = messagesList.children[messagesList.children.length - 1];
+  await retryCompareColumn(overrideOffCard, 1);
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "off");
+
+  // 3c. Explicit reasoning_effort without active preset forwards normalized value on initial send and retry
+  activePresetId = "";
+  mockPresetObj = null;
+  mockSessionInferenceParams.reasoning_effort = "  Medium ";
+  await dispatchCompareChatRequest("Explicit medium", [], {{ role: "user", text: "Explicit medium" }});
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "medium");
+  const explicitMedCard = messagesList.children[messagesList.children.length - 1];
+  await retryCompareColumn(explicitMedCard, 0);
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "medium");
+
+  // 3d. Invalid reasoning_effort values normalize to "auto" on initial send and column retry
+  mockSessionInferenceParams.reasoning_effort = "turbo-max";
+  await dispatchCompareChatRequest("Invalid effort", [], {{ role: "user", text: "Invalid effort" }});
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "auto");
+  const invalidCard = messagesList.children[messagesList.children.length - 1];
+  await retryCompareColumn(invalidCard, 1);
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "auto");
+
+  activePresetId = "preset_analyst";
+  mockPresetObj = {{
+    id: "preset_analyst",
+    name: "Analyst",
+    temperature: 0.15,
+    top_p: 0.85,
+    max_tokens: 1024,
+    reasoning_effort: "invalid-preset-effort",
+  }};
+  mockSessionInferenceParams.reasoning_effort = "not-valid";
+  await dispatchCompareChatRequest("Invalid both", [], {{ role: "user", text: "Invalid both" }});
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "auto");
+  const invalidBothCard = messagesList.children[messagesList.children.length - 1];
+  await retryCompareColumn(invalidBothCard, 0);
+  assert.strictEqual(postedPayloads[postedPayloads.length - 1].body.reasoning_effort, "auto");
 
   // 4. Exiting Compare Mode re-enables toggles and restores default titles
   compareMode = false;
