@@ -460,9 +460,11 @@
   }
 
   .dev-seg-group {
-    display: inline-flex;
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
+    max-width: 100%;
     padding: 2px;
     border-radius: var(--radius-md);
     background: var(--bg-code);
@@ -1270,6 +1272,26 @@
     .msg-footer-telemetry {
       margin-left: 0;
       width: 100%;
+    }
+  }
+
+  @media (max-width: 540px) {
+    .dev-card {
+      padding: 12px;
+    }
+
+    .dev-logs-card {
+      padding: 0;
+    }
+
+    .dev-logs-header {
+      padding: 12px;
+    }
+
+    .dev-seg-btn {
+      min-height: var(--target-min-size);
+      white-space: normal;
+      max-width: 100%;
     }
   }
 
