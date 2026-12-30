@@ -1261,6 +1261,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can still select `tr
 - **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
 Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
 
+### T217 — Base-Ref CI Gate Isolation, Pinned Inno Setup Installer & Complete Desktop UI IPC Scanning (`B1`/`B8`)
+
+- **Spoofing:** Pinning Inno Setup (`6.7.4`) in `packaging/release_pins.json` with an explicit HTTPS GitHub release URL and SHA-256 digest removes unpinned `choco install innosetup` package resolution from `packaging-ci`, preventing unverified third-party package substitution.
+- **Tampering:** `threat-model-sync` and `codeowners-parity` in `.github/workflows/windows-ci.yml` extract `tools/check_threat_model_sync.py`, `tools/check_codeowners_parity.py`, and `tools/check_trust_root.py` from `$BASE_REF` via `git show` into isolated temporary directories with `PYTHONPATH` scoped to those directories and `--repo-root "$PWD"`, ensuring PR-head edits to governance scripts or their imported modules cannot weaken the gate; `packaging-ci` verifies the Inno Setup installer SHA-256 before execution and deletes tampered downloads on mismatch.
+- **Repudiation:** All three hardened gates emit explicit fail-closed diagnostics (`::error` annotations for invalid/missing `$BASE_REF` or empty extractions, expected vs. actual SHA-256 digests on installer mismatch, and `desktop/ui/`-relative paths such as `assets/artifact_preview_host.js:<line>` in `desktop/scripts/validate_tauri_ipc.py`).
+- **Information disclosure:** No new secrets, tokens, or network origins are exposed; `packaging-ci` downloads only the pinned Inno Setup release artifact when `ISCC.exe` is absent and deletes the temporary installer in `finally:`.
+- **Denial of service:** Expanding `desktop/scripts/validate_tauri_ipc.py` to scan all non-vendor `*.js` files under `desktop/ui/` while excluding `desktop/ui/assets/vendor/` and `desktop/ui/assets/openui/` catches broken Tauri IPC calls or event listeners across top-level and `assets/` scripts without false positives from minified vendor bundles.
+- **Elevation of privilege:** Base-ref isolation prevents an unprivileged PR from silently weakening `threat-model-sync` or `codeowners-parity` even on labeled PRs, reinforcing `trust-root-guard` and CODEOWNERS protection over `B8`.
+Residual: GitHub Actions still loads workflow YAML from the PR merge commit on `pull_request` events (mitigated by CODEOWNERS review and `trust-root-approved` ruleset controls), and `packaging-ci` reuses preinstalled `ISCC.exe` when present on the runner image. Verified by `tools/test_ci_gate_workflow.py` and `desktop/scripts/test_validate_tauri_config.py`.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
