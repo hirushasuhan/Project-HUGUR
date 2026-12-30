@@ -17,21 +17,62 @@ This module is a thin backward-compatible facade over the modularized
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import types
 from collections import deque
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 # Imported bridge modules live inside signed release slots. Bytecode caches
 # would create unlisted files there and make later release verification fail.
 sys.dont_write_bytecode = True
 
+
+def _load_bridge_package() -> Any:
+    """Resolve the bridge package for canonical repo imports and release-slot loads."""
+    if __package__ == "desktop":
+        from desktop import bridge as pkg
+
+        return pkg
+
+    bridge_dir = Path(__file__).resolve().parent / "bridge"
+    bridge_init = bridge_dir / "__init__.py"
+    if bridge_init.is_file():
+        pkg_name = f"{__name__}__bridge"
+        spec = importlib.util.spec_from_file_location(
+            pkg_name,
+            str(bridge_init),
+            submodule_search_locations=[str(bridge_dir)],
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Could not create package spec for {bridge_init}")
+        pkg_module = importlib.util.module_from_spec(spec)
+        sys.modules[pkg_name] = pkg_module
+        try:
+            spec.loader.exec_module(pkg_module)
+        except BaseException:
+            prefix = f"{pkg_name}."
+            for key in [
+                k for k in sys.modules if k == pkg_name or k.startswith(prefix)
+            ]:
+                sys.modules.pop(key, None)
+            raise
+        return pkg_module
+
+    try:
+        from desktop import bridge as pkg
+
+        return pkg
+    except ImportError:
+        import bridge as pkg  # type: ignore[no-redef]
+
+        return pkg
+
+
 # Support loading both as ``desktop.bridge_server`` (repo layout) and as a
 # top-level script ``bridge_server.py`` inside an Ed25519-signed release slot.
-try:
-    from desktop import bridge as _bridge_pkg
-except ImportError:
-    import bridge as _bridge_pkg  # type: ignore[no-redef]
+_bridge_pkg = _load_bridge_package()
 
 from http.server import ThreadingHTTPServer  # noqa: E402, F401
 

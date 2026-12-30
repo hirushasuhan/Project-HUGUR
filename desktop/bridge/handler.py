@@ -70,6 +70,7 @@ from .lazy import (
     OllamaLogprobScorer,
     PlagiarismChecker,
     TextHumanizer,
+    _atomic_io_mod,
     _bridge_log_store,
     _connected_folders_mgr,
     _cowork_orchestrator,
@@ -4326,6 +4327,43 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             },
         )
 
+    @staticmethod
+    def _get_ecc_skills_state_path() -> Path:
+        return get_plugins_config_path().parent / "ecc_skills_state.json"
+
+    @classmethod
+    def _load_ecc_skills_state(cls) -> dict[str, bool]:
+        state_path = cls._get_ecc_skills_state_path()
+        try:
+            if state_path.is_symlink() or not state_path.is_file():
+                return {}
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return {}
+            return {str(k): bool(v) for k, v in raw.items() if isinstance(k, str) and k}
+        except Exception:
+            _log.debug(
+                "PAIBridgeHandler._load_ecc_skills_state suppressed exception",
+                exc_info=True,
+            )
+            return {}
+
+    @classmethod
+    def _save_ecc_skills_state(cls, state: dict[str, bool]) -> bool:
+        state_path = cls._get_ecc_skills_state_path()
+        try:
+            if state_path.is_symlink() or state_path.parent.is_symlink():
+                return False
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_io_mod.atomic_write_json(state_path, state, indent=2)
+            return True
+        except Exception:
+            _log.debug(
+                "PAIBridgeHandler._save_ecc_skills_state failed",
+                exc_info=True,
+            )
+            return False
+
     def _handle_skills_list(
         self, query_params: dict[str, list[str]] | None = None
     ) -> None:
@@ -4337,20 +4375,27 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             "yes",
         )
         ecc_raw = load_ecc_skills_catalog()
-        ecc_compact = [
-            {
-                "id": s.get("id"),
-                "slug": s.get("slug"),
-                "name": s.get("name"),
-                "category": s.get("category"),
-                "description": s.get("description"),
-                "tags": s.get("tags", [])[:6],
-                "enabled": bool(s.get("enabled", True)),
-                "trust_score": s.get("trust_score", 95),
-                "trust_badge": s.get("trust_badge", "VERIFIED"),
-            }
-            for s in ecc_raw
-        ]
+        ecc_state = self._load_ecc_skills_state()
+        ecc_compact = []
+        for s in ecc_raw:
+            sid = str(s.get("id") or "")
+            enabled_val = (
+                ecc_state[sid] if sid in ecc_state else bool(s.get("enabled", True))
+            )
+            ecc_compact.append(
+                {
+                    "id": s.get("id"),
+                    "slug": s.get("slug"),
+                    "name": s.get("name"),
+                    "category": s.get("category"),
+                    "description": s.get("description"),
+                    "tags": s.get("tags", [])[:6],
+                    "enabled": enabled_val,
+                    "trust_score": s.get("trust_score", 95),
+                    "trust_badge": s.get("trust_badge", "VERIFIED"),
+                    "skill_prompt": s.get("skill_prompt", ""),
+                }
+            )
         self._send_json(
             {
                 "success": True,
@@ -4401,7 +4446,13 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         return {"success": False, "error": f"Unknown diagnostic kind: {kind}"}
 
     def _handle_skill_toggle(self, body: dict[str, Any]) -> None:
-        s_id = body.get("skill", "").strip()
+        s_id = str(body.get("skill") or "").strip()
+        if not s_id:
+            self._send_json(
+                {"success": False, "error": "Skill identifier is required."},
+                status=400,
+            )
+            return
         val = bool(body.get("enabled", True))
         if s_id == "internet":
             set_internet_enabled(val)
@@ -4439,6 +4490,23 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 s["enabled"] = val
         if s_id in ("internet", "factcheck"):
             _sync_privacy_skills_catalog()
+        # Update ECC curated skill state if applicable
+        ecc_raw = load_ecc_skills_catalog()
+        matched_ecc = [s for s in ecc_raw if str(s.get("id") or "") == s_id]
+        if matched_ecc:
+            ecc_state = self._load_ecc_skills_state()
+            ecc_state[s_id] = val
+            if not self._save_ecc_skills_state(ecc_state):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Failed to persist ECC skill toggle state.",
+                    },
+                    status=500,
+                )
+                return
+            for s in matched_ecc:
+                s["enabled"] = val
         # Update custom plugins config if applicable
         p_cfg = get_plugins_config_path()
         if p_cfg.is_file():
