@@ -1559,7 +1559,7 @@ export const DisclosureOverlayController = (() => {
         el.id === "branches-drawer" ||
         el.id === "documents-drawer" ||
         el.id === "prompts-drawer" ||
-        el.id === "artifact-preview-drawer" ||
+        (el.id === "artifact-preview-drawer" && !el.classList.contains("fullscreen")) ||
         el.id === "projects-workspaces-drawer"
       ) {
         continue;
@@ -1803,7 +1803,7 @@ export const DisclosureOverlayController = (() => {
     registry.set(id, entry);
     // Synchronize initial DOM state without moving focus
     const currentlyOpen = isPanelOpen(entry);
-    applyPanelState(entry, currentlyOpen);
+    applyPanelState(entry, currentlyOpen, { inertBackground: false });
     if (currentlyOpen) {
       pushToStack(id);
     }
