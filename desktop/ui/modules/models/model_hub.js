@@ -315,6 +315,91 @@ export async function _parseJsonResponseSafe(res) {
   }
 }
 
+const _hubInlineRetryState = new WeakMap();
+
+const HUB_INLINE_FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+function _getHubA11y() {
+  if (typeof globalThis !== "undefined" && globalThis.HugurA11y) {
+    return globalThis.HugurA11y;
+  }
+  if (typeof window !== "undefined" && window.HugurA11y) {
+    return window.HugurA11y;
+  }
+  return null;
+}
+
+function _isHubContainerVisible(containerEl) {
+  if (!containerEl || containerEl.isConnected === false) return false;
+  if (containerEl.hidden) return false;
+  if (containerEl.classList && containerEl.classList.contains("hidden")) return false;
+  if (typeof containerEl.closest === "function") {
+    if (containerEl.closest("[inert]")) return false;
+    const tabPanel = containerEl.closest(".hub-tab-panel");
+    if (tabPanel && tabPanel.classList && !tabPanel.classList.contains("active")) {
+      return false;
+    }
+    const viewSection = containerEl.closest(".view-section");
+    if (viewSection && viewSection.classList && !viewSection.classList.contains("active")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function _findFirstHubFocusable(containerEl) {
+  if (!containerEl || typeof containerEl.querySelectorAll !== "function") return null;
+  const candidates = containerEl.querySelectorAll(HUB_INLINE_FOCUSABLE_SELECTOR);
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (!el || typeof el.focus !== "function") continue;
+    if (el.hidden) continue;
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") {
+      continue;
+    }
+    if (typeof el.closest === "function" && el.closest("[hidden], .hidden, [inert]")) {
+      continue;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const style = window.getComputedStyle(el);
+        if (style && (style.display === "none" || style.visibility === "hidden")) {
+          continue;
+        }
+      } catch {
+        // Ignore getComputedStyle errors in minimal DOM environments.
+      }
+    }
+    return el;
+  }
+  return null;
+}
+
+function _announceHubStatus(message, opts) {
+  const a11y = _getHubA11y();
+  if (a11y && typeof a11y.announceStatus === "function") {
+    a11y.announceStatus(message, opts);
+  }
+}
+
+function _announceHubAlert(message, opts) {
+  const a11y = _getHubA11y();
+  if (a11y && typeof a11y.announceAlert === "function") {
+    a11y.announceAlert(message, opts);
+  } else if (a11y && typeof a11y.announceStatus === "function") {
+    a11y.announceStatus(message, opts);
+  }
+}
+
 function renderHubInlineErrorState(
   containerEl,
   {
@@ -326,6 +411,9 @@ function renderHubInlineErrorState(
     secondaryButtonId = "",
     secondaryLabel = "",
     onSecondary = null,
+    sectionLabel = "",
+    retryingMessage = "",
+    recoveryMessage = "",
   } = {},
 ) {
   if (!containerEl) return;
@@ -336,7 +424,7 @@ function renderHubInlineErrorState(
     : "";
 
   containerEl.innerHTML = `
-    <div class="hub-empty-state hub-offline-recovery" role="status" aria-live="polite">
+    <div class="hub-empty-state hub-offline-recovery">
       <div class="hub-offline-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"></path>
@@ -351,20 +439,133 @@ function renderHubInlineErrorState(
     </div>
   `;
 
+  const activeRetry = _hubInlineRetryState.get(containerEl);
+  const isRetryFailure = Boolean(activeRetry && activeRetry.inFlight);
+  if (isRetryFailure) {
+    activeRetry.renderedError = true;
+  }
+
+  const errorAnnouncement = message ? `${title}. ${message}` : title;
+  if (_isHubContainerVisible(containerEl)) {
+    if (isRetryFailure) {
+      _announceHubAlert(errorAnnouncement, { force: true });
+    } else {
+      _announceHubStatus(errorAnnouncement);
+    }
+  }
+
   const retryBtn = retryButtonId
     ? containerEl.querySelector(`#${retryButtonId}`)
     : containerEl.querySelector(".hub-inline-retry-btn");
   if (retryBtn && typeof onRetry === "function") {
+    let isRetrying = false;
+    const startAnnouncement =
+      retryingMessage || (sectionLabel ? `Retrying ${sectionLabel}...` : "Retrying...");
+    const doneAnnouncement =
+      recoveryMessage || (sectionLabel ? `${sectionLabel} loaded.` : "Content loaded.");
+
     retryBtn.addEventListener("click", async () => {
-      retryBtn.disabled = true;
+      if (isRetrying || retryBtn.getAttribute("aria-disabled") === "true") {
+        return;
+      }
+      isRetrying = true;
+      retryBtn.setAttribute("aria-disabled", "true");
+      retryBtn.setAttribute("aria-busy", "true");
       retryBtn.textContent = "Retrying...";
+
+      const activeBefore = typeof document !== "undefined" ? document.activeElement : null;
+      const startedFromRetry =
+        activeBefore === retryBtn ||
+        activeBefore === null ||
+        (typeof document !== "undefined" &&
+          (activeBefore === document.body || activeBefore === document.documentElement));
+
+      let userMovedFocusAway = false;
+      const onFocusIn = (ev) => {
+        const target = ev && ev.target;
+        if (
+          target &&
+          target !== retryBtn &&
+          typeof containerEl.contains === "function" &&
+          !containerEl.contains(target)
+        ) {
+          userMovedFocusAway = true;
+        }
+      };
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("focusin", onFocusIn, true);
+      }
+
+      const retryState = { inFlight: true, renderedError: false };
+      _hubInlineRetryState.set(containerEl, retryState);
+
+      if (_isHubContainerVisible(containerEl)) {
+        _announceHubStatus(startAnnouncement, { force: true });
+      }
+
       try {
         await onRetry();
+
+        const stillShowingError =
+          retryState.renderedError ||
+          Boolean(
+            typeof containerEl.querySelector === "function" &&
+              containerEl.querySelector(".hub-offline-recovery"),
+          );
+
+        if (!stillShowingError && !retryBtn.isConnected && _isHubContainerVisible(containerEl)) {
+          _announceHubStatus(doneAnnouncement, { force: true });
+        }
+
+        const activeAfter = typeof document !== "undefined" ? document.activeElement : null;
+        const focusStillOwned =
+          startedFromRetry &&
+          !userMovedFocusAway &&
+          (activeAfter === retryBtn ||
+            activeAfter === null ||
+            (typeof document !== "undefined" &&
+              (activeAfter === document.body || activeAfter === document.documentElement)));
+
+        if (focusStillOwned && _isHubContainerVisible(containerEl)) {
+          if (stillShowingError) {
+            const refreshedRetryBtn =
+              (retryButtonId && typeof containerEl.querySelector === "function"
+                ? containerEl.querySelector(`#${retryButtonId}`)
+                : null) ||
+              (typeof containerEl.querySelector === "function"
+                ? containerEl.querySelector(".hub-inline-retry-btn")
+                : null);
+            if (refreshedRetryBtn && typeof refreshedRetryBtn.focus === "function") {
+              refreshedRetryBtn.focus();
+            }
+          } else {
+            const firstFocusable = _findFirstHubFocusable(containerEl);
+            if (firstFocusable) {
+              firstFocusable.focus();
+            } else if (typeof containerEl.focus === "function") {
+              if (
+                typeof containerEl.hasAttribute === "function" &&
+                !containerEl.hasAttribute("tabindex")
+              ) {
+                containerEl.setAttribute("tabindex", "-1");
+              }
+              containerEl.focus();
+            }
+          }
+        }
       } finally {
+        if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+          document.removeEventListener("focusin", onFocusIn, true);
+        }
+        if (_hubInlineRetryState.get(containerEl) === retryState) {
+          _hubInlineRetryState.delete(containerEl);
+        }
         if (retryBtn.isConnected) {
-          retryBtn.disabled = false;
+          retryBtn.removeAttribute("aria-disabled");
+          retryBtn.removeAttribute("aria-busy");
           retryBtn.textContent = retryLabel;
         }
+        isRetrying = false;
       }
     });
   }
@@ -391,6 +592,7 @@ function renderHubDiscoverOfflineState(
     message,
     retryButtonId: "btn-hub-discover-retry",
     retryLabel: "Retry",
+    sectionLabel: "Model Hub catalog",
     onRetry: () => loadHubSearch({ forceRefresh: true }),
     secondaryButtonId: "btn-hub-open-local",
     secondaryLabel: "Open Local Libraries",
@@ -990,6 +1192,7 @@ function renderHubWatchFoldersError(message) {
       message,
       retryButtonId: "btn-hub-local-retry",
       retryLabel: "Retry",
+      sectionLabel: "Local Libraries",
       onRetry: () => loadHubWatchFolders(),
     });
   }
@@ -1214,6 +1417,7 @@ function renderHubQueueError(message) {
     message,
     retryButtonId: "btn-hub-queue-retry",
     retryLabel: "Retry",
+    sectionLabel: "Download Queue",
     onRetry: () => loadHubQueue(),
   });
 }
@@ -1325,6 +1529,23 @@ export async function loadHubQueue() {
 export function renderHubQueue(jobs) {
   const listEl = document.getElementById("hub-queue-list");
   if (!listEl) return;
+
+  let restoreFocusTarget = null;
+  if (typeof document !== "undefined") {
+    const active = document.activeElement;
+    if (active && listEl.contains(active) && typeof active.closest === "function") {
+      const activeCard = active.closest(".hub-queue-card");
+      const activeJobId = activeCard && activeCard.dataset ? activeCard.dataset.jobId || "" : "";
+      if (activeJobId) {
+        if (active.dataset && active.dataset.action) {
+          restoreFocusTarget = { jobId: activeJobId, action: active.dataset.action, useChat: false };
+        } else if (active.classList && active.classList.contains("btn-q-use-chat")) {
+          restoreFocusTarget = { jobId: activeJobId, action: "", useChat: true };
+        }
+      }
+    }
+  }
+
   listEl.innerHTML = "";
 
   if (!jobs || jobs.length === 0) {
@@ -1332,10 +1553,13 @@ export function renderHubQueue(jobs) {
     return;
   }
 
+  let matchedFocusEl = null;
   jobs.forEach((job) => {
     const card = document.createElement("div");
     const isCompleted = job.status === "completed";
+    const jobKey = String(job.job_id || job.model_id || "");
     card.className = `hub-queue-card${isCompleted ? " hub-queue-card-completed" : ""}`;
+    card.dataset.jobId = jobKey;
     const pct = Math.min(100, Math.max(0, Number(job.progress_pct || 0)));
     const statusBadgeClass = isCompleted ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
 
@@ -1450,8 +1674,21 @@ export function renderHubQueue(jobs) {
       });
     });
 
+    if (restoreFocusTarget && restoreFocusTarget.jobId === jobKey) {
+      if (restoreFocusTarget.useChat && useChatBtn) {
+        matchedFocusEl = useChatBtn;
+      } else if (restoreFocusTarget.action) {
+        matchedFocusEl =
+          cardActionButtons.find((b) => b.dataset.action === restoreFocusTarget.action) || null;
+      }
+    }
+
     listEl.appendChild(card);
   });
+
+  if (matchedFocusEl && typeof matchedFocusEl.focus === "function") {
+    matchedFocusEl.focus();
+  }
 }
 
 /**

@@ -485,7 +485,7 @@ export const TrustStateStore = {
       const data = await res.json();
       if (data.success) {
         showToast(`Updated MCP policy for "${serverName}" (${changes.join(", ")})`, "success", "MCP Policy Saved");
-        await loadMcpServers();
+        await loadMcpServers({ reason: `${serverName} policy changed` });
         await this.syncFromServer();
       } else {
         showToast(`Failed to update MCP policy: ${data.error || "Forbidden"}`, "error");
@@ -504,7 +504,20 @@ export const TrustStateStore = {
     const srv =
       (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
       studioList.find((s) => s.name === serverName);
-    if (!srv || !toolName) return false;
+    if (!srv || !toolName) {
+      const detail = !srv
+        ? `Server "${serverName || "unknown"}" is no longer available.`
+        : "Tool name is missing.";
+      showToast(`Failed to update tool policy: ${detail}`, "error");
+      const inspectorRender =
+        typeof navigator !== "undefined" &&
+        navigator.webdriver === true &&
+        typeof globalThis.renderMcpInspector === "function"
+          ? globalThis.renderMcpInspector
+          : renderMcpInspector;
+      if (typeof inspectorRender === "function") inspectorRender();
+      return false;
+    }
 
     const currentExcluded = Array.isArray(srv.excluded_tools)
       ? srv.excluded_tools.map((t) => String(t).trim()).filter(Boolean)
@@ -556,7 +569,7 @@ export const TrustStateStore = {
           "success",
           "Tool Policy Updated",
         );
-        await loadMcpServers();
+        await loadMcpServers({ reason: `${serverName} tool policy changed` });
         await this.syncFromServer();
         return true;
       }

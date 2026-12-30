@@ -83,6 +83,51 @@ jobs:
           & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Smoke-Test Compiled Win32 Helpers
+        shell: pwsh
+        run: |
+          $uiAgent = "desktop\bin\pai_ui_agent.exe"
+          $folderPicker = "desktop\bin\pai_folder_picker.exe"
+          if (-not (Test-Path $uiAgent) -or (Get-Item $uiAgent).Length -eq 0) {
+            Write-Error "Compiled helper missing or empty: $uiAgent"
+            exit 1
+          }
+          if (-not (Test-Path $folderPicker) -or (Get-Item $folderPicker).Length -eq 0) {
+            Write-Error "Compiled helper missing or empty: $folderPicker"
+            exit 1
+          }
+
+          $cases = @(
+            @{ Name = "no-args"; Args = @(); ExpectError = "Missing command" },
+            @{ Name = "unknown-command"; Args = @("__smoke_invalid_cmd__", "--no-failsafe"); ExpectError = "Unknown command" },
+            @{ Name = "invalid-int-arg"; Args = @("mouse_move", "notanint", "10", "--no-failsafe"); ExpectError = "Invalid integer" }
+          )
+          foreach ($tc in $cases) {
+            $raw = & $uiAgent @($tc.Args) 2>&1 | Out-String
+            $rc = $LASTEXITCODE
+            if ($rc -ne 1) {
+              Write-Error "Smoke check '$($tc.Name)' expected exit code 1, got $rc. Output: $raw"
+              exit 1
+            }
+            $line = ($raw.Trim() -split "`r?`n")[-1]
+            try {
+              $json = $line | ConvertFrom-Json
+            } catch {
+              Write-Error "Smoke check '$($tc.Name)' produced invalid JSON: $raw"
+              exit 1
+            }
+            if ($json.ok -ne $false) {
+              Write-Error "Smoke check '$($tc.Name)' expected ok=false, got: $line"
+              exit 1
+            }
+            if (-not $json.error -or ($json.error -notlike "*$($tc.ExpectError)*")) {
+              Write-Error "Smoke check '$($tc.Name)' expected error containing '$($tc.ExpectError)', got: $line"
+              exit 1
+            }
+          }
+          Write-Host "Win32 helper smoke checks passed ($($cases.Count) cases)."
+          exit 0
+
       - name: Upload Desktop Build Artifacts
         if: ${{ inputs.upload-artifacts }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
