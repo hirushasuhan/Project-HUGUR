@@ -319,7 +319,7 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         bad_route = MagicMock()
         bad_route.request.url = "http://169.254.169.254/latest/meta-data/"
         bad_route.request.is_navigation_request.return_value = False
-        bad_route.abort.side_effect = lambda code: aborted_calls.append(code)
+        bad_route.abort.side_effect = aborted_calls.append
         route_guard(bad_route)
         self.assertEqual(aborted_calls, ["blockedbyclient"])
 
@@ -332,7 +332,7 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         cross_route.fetch.return_value = MagicMock(
             status=302, headers={"location": "http://127.0.0.1:9090/other"}
         )
-        cross_route.abort.side_effect = lambda code: cross_port_aborts.append(code)
+        cross_route.abort.side_effect = cross_port_aborts.append
         route_guard(cross_route)
         self.assertEqual(cross_port_aborts, ["blockedbyclient"])
         cross_route.fulfill.assert_not_called()
@@ -525,7 +525,7 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
             sub_route.request.url = "http://127.0.0.1:9090/canary-subresource"
             sub_route.request.method = "GET"
             sub_route.request.is_navigation_request.return_value = False
-            sub_route.abort.side_effect = lambda code: subresource_aborts.append(code)
+            sub_route.abort.side_effect = subresource_aborts.append
             guard(sub_route)
             sub_route.fetch.assert_not_called()
             sub_route.fulfill.assert_not_called()
@@ -564,7 +564,7 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         host_route.request.url = "http://localhost:8080/api/data"
         host_route.request.method = "POST"
         host_route.request.is_navigation_request.return_value = False
-        host_route.abort.side_effect = lambda code: host_aborts.append(code)
+        host_route.abort.side_effect = host_aborts.append
         route_guard(host_route)
         self.assertEqual(host_aborts, ["blockedbyclient"])
         host_route.fetch.assert_not_called()
@@ -578,7 +578,7 @@ class TestAutonomousDesktopAndWebVerifiers(unittest.TestCase):
         redir_route.fetch.return_value = MagicMock(
             status=302, headers={"location": "http://127.0.0.1:9090/secret"}
         )
-        redir_route.abort.side_effect = lambda code: redir_aborts.append(code)
+        redir_route.abort.side_effect = redir_aborts.append
         route_guard(redir_route)
         self.assertEqual(redir_aborts, ["blockedbyclient"])
         redir_route.fulfill.assert_not_called()

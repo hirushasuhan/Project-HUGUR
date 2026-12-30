@@ -482,5 +482,234 @@
     padding: 5px 10px; border-radius: var(--radius-xs); font-size: var(--text-xs); font-weight: 600;
   }
 
+  /* ==========================================================================
+     Cowork Context Hub (Memory & Folders Two-Column Layout)
+     ========================================================================== */
+  .cowork-context-hub-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 65fr) minmax(0, 35fr);
+    gap: 20px;
+    align-items: start;
+  }
+  @media (max-width: 980px) {
+    .cowork-context-hub-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .cowork-hub-memory-card,
+  .cowork-hub-folders-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+  .cowork-hub-folders-card {
+    justify-content: space-between;
+    gap: 18px;
+  }
+  .cowork-hub-folders-top {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+  .cowork-hub-card-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .cowork-hub-folders-header {
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border-subtle);
+  }
+  .cowork-hub-title-group {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .cowork-hub-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .cowork-hub-toggle-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .cowork-hub-toggle-label {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+  }
+  .cowork-hub-paused-banner {
+    border: 1px solid var(--status-warn-border);
+    border-radius: var(--radius-sm);
+    padding: 10px 14px;
+  }
+  .cowork-hub-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .cowork-hub-controls-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .cowork-hub-search-wrap {
+    max-width: 280px;
+  }
+  .cowork-hub-memory-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .cowork-hub-memory-list .cowork-memory-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--bg-base);
+    padding: 12px 14px;
+    transition: border-color 140ms ease, background 140ms ease;
+  }
+  .cowork-hub-memory-list .cowork-memory-row:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-card-hover);
+  }
+  .cowork-hub-memory-list .cowork-memory-empty {
+    text-align: center;
+    padding: 36px 20px;
+    color: var(--text-muted);
+    font-size: 0.8125rem;
+    background: var(--bg-base);
+    border: 1px dashed var(--border-subtle);
+    border-radius: var(--radius-sm);
+  }
+  .cowork-hub-memory-list .memory-manager-inline-form {
+    border: 1px solid var(--border-frost);
+    border-radius: var(--radius-sm);
+    padding: 14px;
+  }
+  .cowork-hub-folders-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .cowork-hub-folder-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 14px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    min-width: 0;
+  }
+  .cowork-hub-folder-row:hover {
+    border-color: var(--border-strong);
+  }
+  .cowork-hub-folder-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+  }
+  .cowork-hub-folder-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .cowork-hub-folder-name {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--text-main);
+  }
+  .cowork-active-target-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
+    background: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .cowork-hub-folder-path {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cowork-folder-error-alert {
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--status-danger-border);
+    background: var(--status-danger-bg);
+    color: var(--status-danger-fg);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    margin-top: 6px;
+  }
+  .cowork-folder-error-alert.hidden {
+    display: none;
+  }
+  .cowork-hub-style-footer {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .cowork-hub-style-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1;
+  }
+  .cowork-hub-style-title {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--text-main);
+  }
+  .cowork-hub-voice-summary {
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    min-width: 0;
+  }
+  .office-para-summary-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    background: var(--bg-base);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+  }
 
 }

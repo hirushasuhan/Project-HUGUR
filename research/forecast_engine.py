@@ -265,7 +265,7 @@ def parse_csv_series(
         except ValueError:
             raise MalformedDataError(
                 f"Row {row_num}: non-numeric value in target column: '{raw_v}'"
-            )
+            ) from None
 
         # Validate calendar dates (Finding 1)
         looks_like_date, is_valid_date, dt = _match_and_validate_date(d_val)
@@ -305,7 +305,9 @@ def parse_csv_series(
             warnings.append(
                 "Timestamps were unsorted; series has been chronologically sorted."
             )
-            paired = sorted(zip(non_null_dts, dates, values), key=lambda x: x[0])
+            paired = sorted(
+                zip(non_null_dts, dates, values, strict=True), key=lambda x: x[0]
+            )
             non_null_dts = [p[0] for p in paired]
             parsed_dts = list(non_null_dts)
             dates = [p[1] for p in paired]
@@ -478,10 +480,12 @@ def evaluate_metrics(
     if k == 0:
         return 0.0, 0.0, None
 
-    mae = sum(abs(a - p) for a, p in zip(actuals, preds)) / k
-    rmse = math.sqrt(sum((a - p) ** 2 for a, p in zip(actuals, preds)) / k)
+    mae = sum(abs(a - p) for a, p in zip(actuals, preds, strict=False)) / k
+    rmse = math.sqrt(
+        sum((a - p) ** 2 for a, p in zip(actuals, preds, strict=False)) / k
+    )
 
-    non_zeros = [(a, p) for a, p in zip(actuals, preds) if abs(a) > 1e-6]
+    non_zeros = [(a, p) for a, p in zip(actuals, preds, strict=False) if abs(a) > 1e-6]
     mape = (
         (sum(abs((a - p) / a) for a, p in non_zeros) / len(non_zeros) * 100.0)
         if non_zeros
@@ -544,17 +548,20 @@ def run_forecast_pipeline(
 
         # Naive candidate
         candidate_sse["naive"] += sum(
-            (a - p) ** 2 for a, p in zip(v_val, forecast_naive(v_train, h_val))
+            (a - p) ** 2
+            for a, p in zip(v_val, forecast_naive(v_train, h_val), strict=False)
         )
 
         # SES candidate
         candidate_sse["ses"] += sum(
-            (a - p) ** 2 for a, p in zip(v_val, forecast_ses(v_train, h_val)[0])
+            (a - p) ** 2
+            for a, p in zip(v_val, forecast_ses(v_train, h_val)[0], strict=False)
         )
 
         # Holt candidate
         candidate_sse["holt"] += sum(
-            (a - p) ** 2 for a, p in zip(v_val, forecast_holt(v_train, h_val)[0])
+            (a - p) ** 2
+            for a, p in zip(v_val, forecast_holt(v_train, h_val)[0], strict=False)
         )
 
         # Seasonal Naive
@@ -562,7 +569,9 @@ def run_forecast_pipeline(
             candidate_sse["snaive"] += sum(
                 (a - p) ** 2
                 for a, p in zip(
-                    v_val, forecast_seasonal_naive(v_train, h_val, season_cand)
+                    v_val,
+                    forecast_seasonal_naive(v_train, h_val, season_cand),
+                    strict=False,
                 )
             )
 
@@ -603,7 +612,7 @@ def run_forecast_pipeline(
     # 6. Residual Variance Across Rolling Origins & Holdout (Finding 5)
     residuals: list[float] = []
     # Holdout residuals
-    for a, pred in zip(test_actuals, best_preds):
+    for a, pred in zip(test_actuals, best_preds, strict=True):
         residuals.append(a - pred)
     # Rolling origin residuals for selected method
     for orig_idx in range(num_origins):
@@ -619,7 +628,7 @@ def run_forecast_pipeline(
             val_preds = forecast_seasonal_naive(v_train, h_val, season_cand)
         else:
             val_preds = forecast_naive(v_train, h_val)
-        for a, pred_val in zip(v_val, val_preds):
+        for a, pred_val in zip(v_val, val_preds, strict=False):
             residuals.append(a - pred_val)
 
     res_sample_size = len(residuals)
@@ -691,7 +700,9 @@ def run_forecast_pipeline(
 
     # 9. Compute Prediction Intervals
     forecast_points: list[ForecastPoint] = []
-    for step, (f_date, pt) in enumerate(zip(future_dates, full_preds), start=1):
+    for step, (f_date, pt) in enumerate(
+        zip(future_dates, full_preds, strict=True), start=1
+    ):
         step_sigma = res_std * math.sqrt(step)
         pt_round = round(pt, 2)
         l80 = round(pt - 1.282 * step_sigma, 2)
