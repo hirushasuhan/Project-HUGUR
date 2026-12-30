@@ -3038,7 +3038,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
 
     @staticmethod
     def _para_sanitize_content(content: str) -> tuple[bool, str, str]:
-        _ocp = None
+        _ocp: Any = None
         try:
             from research import office_control_plane as _ocp
         except Exception:
@@ -3274,7 +3274,9 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 new_lines.append(ln)
             if not removed:
                 return False, 404, f"Tacit Team Memory '{name}' not found."
-            para.tacit_file.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
+            para.tacit_file.write_text(
+                "\n".join(new_lines).rstrip() + "\n", encoding="utf-8"
+            )
             return True, 200, ""
 
         return False, 400, f"Invalid PARA category '{category}'."
@@ -3423,7 +3425,14 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 )
                 return
 
-            valid_cats = ("projects", "areas", "resources", "archives", "tacit", "daily")
+            valid_cats = (
+                "projects",
+                "areas",
+                "resources",
+                "archives",
+                "tacit",
+                "daily",
+            )
             if category not in valid_cats:
                 self._send_json(
                     {
@@ -3437,7 +3446,10 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             overwrite = bool(body.get("overwrite", False)) or action == "update"
             old_category = str(body.get("old_category") or category).strip().lower()
             old_name = str(
-                body.get("old_name") or body.get("old_key") or body.get("old_slug") or ""
+                body.get("old_name")
+                or body.get("old_key")
+                or body.get("old_slug")
+                or ""
             ).strip()
             old_raw_line = str(body.get("old_raw_line") or "").strip()
 
@@ -3511,7 +3523,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                         else f"# Office Daily Timeline - {slug}\n\n"
                     )
                     target.write_text(
-                        prev.rstrip() + f"\n- [{stamp}] ({author_role}) {safe_content}\n",
+                        prev.rstrip()
+                        + f"\n- [{stamp}] ({author_role}) {safe_content}\n",
                         encoding="utf-8",
                     )
                 if (
@@ -3553,7 +3566,11 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 else ["# Organizational Tacit Knowledge (HUGUR AI Office)", ""]
             )
             if overwrite:
-                match_key = self._para_safe_slug(old_name) if (action == "update" and old_category == "tacit" and old_name) else slug
+                match_key = (
+                    self._para_safe_slug(old_name)
+                    if (action == "update" and old_category == "tacit" and old_name)
+                    else slug
+                )
                 replaced = False
                 out_lines: list[str] = []
                 t_idx = 0
