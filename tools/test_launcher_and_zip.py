@@ -100,7 +100,7 @@ def extract_pe_imports(pe_path: Path) -> list[str]:
         sections.append((vaddr, vsize, raddr, rsize))
 
     def rva_to_offset(rva: int) -> int | None:
-        for va, vs, ra, rs in sections:
+        for va, vs, ra, _rs in sections:
             if va <= rva < va + vs:
                 return rva - va + ra
         return None

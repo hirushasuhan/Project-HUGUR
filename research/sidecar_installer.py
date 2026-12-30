@@ -476,7 +476,7 @@ def _stream_download_resumable(
             if isinstance(exc, net_guard.UrlRejected):
                 raise
             if abort_event is not None and abort_event.is_set():
-                raise InterruptedError("Download cancelled by user.")
+                raise InterruptedError("Download cancelled by user.") from exc
             if attempt >= max_retries:
                 raise
             wait_s = min(2**attempt, 8)

@@ -252,14 +252,14 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
     def test_setattr_monkeypatch_on_bridge_server_propagates_and_restores(
         self,
     ) -> None:
-        orig_flag = getattr(bridge_server, "_desktop_control_enabled")
+        orig_flag = bridge_server._desktop_control_enabled
         try:
-            setattr(bridge_server, "_desktop_control_enabled", not orig_flag)
+            bridge_server._desktop_control_enabled = not orig_flag
             self.assertIs(
                 chat_pipeline.runtime_state.desktop_control_enabled, not orig_flag
             )
             self.assertIs(bridge_server._desktop_control_enabled, not orig_flag)
         finally:
-            setattr(bridge_server, "_desktop_control_enabled", orig_flag)
+            bridge_server._desktop_control_enabled = orig_flag
         self.assertIs(chat_pipeline.runtime_state.desktop_control_enabled, orig_flag)
         self.assertIs(bridge_server._desktop_control_enabled, orig_flag)

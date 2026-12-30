@@ -260,6 +260,96 @@ class TestWindowsNativeFolderDialog(unittest.TestCase):
                     self.assertFalse(result.cancelled)
                     self.assertFalse(os.path.exists(captured["out_txt"]))
 
+    def test_primary_win32_picker_exit_code_1_logs_and_cleans_err_sidecar_before_fallback(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as td:
+            fake_picker = os.path.join(td, "pai_folder_picker.exe")
+            Path(fake_picker).write_bytes(b"MZ")
+            fallback_dir = os.path.join(td, "fallback_workspace")
+            os.makedirs(fallback_dir, exist_ok=True)
+
+            captured: dict[str, object] = {}
+
+            def _fake_run(cmd, *args, **kwargs):
+                if cmd[0] == fake_picker:
+                    out_txt = cmd[2]
+                    err_txt = out_txt + ".err"
+                    captured["win32_out_txt"] = out_txt
+                    captured["win32_err_txt"] = err_txt
+                    Path(out_txt).write_text("stale partial output", encoding="utf-8")
+                    Path(err_txt).write_text(
+                        "System.Runtime.InteropServices.COMException: E_FAIL",
+                        encoding="utf-8",
+                    )
+                    return _make_completed(returncode=1)
+
+                # PowerShell fallback must observe both Win32 temp files already deleted.
+                self.assertEqual(cmd[0], "powershell")
+                captured["out_exists_at_fallback"] = os.path.exists(
+                    str(captured["win32_out_txt"])
+                )
+                captured["err_exists_at_fallback"] = os.path.exists(
+                    str(captured["win32_err_txt"])
+                )
+                ps_out = cmd[cmd.index("-File") + 3]
+                Path(ps_out).write_bytes(fallback_dir.encode("utf-8"))
+                return _make_completed(returncode=0)
+
+            with (
+                mock.patch.object(
+                    platform_ops.subprocess, "run", side_effect=_fake_run
+                ),
+                self.assertLogs("hugur.platform_ops", level="WARNING") as logs,
+            ):
+                result = platform_ops._open_windows_folder_dialog(
+                    "Select Workspace",
+                    picker_exe_resolver=lambda: fake_picker,
+                )
+
+            self.assertEqual(result.path, os.path.normpath(fallback_dir))
+            self.assertFalse(result.cancelled)
+            self.assertFalse(captured["out_exists_at_fallback"])
+            self.assertFalse(captured["err_exists_at_fallback"])
+            self.assertFalse(os.path.exists(str(captured["win32_out_txt"])))
+            self.assertFalse(os.path.exists(str(captured["win32_err_txt"])))
+            self.assertTrue(
+                any("COMException: E_FAIL" in line for line in logs.output),
+                logs.output,
+            )
+
+    def test_primary_win32_picker_exit_code_1_without_err_sidecar_falls_back(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_picker = os.path.join(td, "pai_folder_picker.exe")
+            Path(fake_picker).write_bytes(b"MZ")
+            captured: dict[str, str] = {}
+
+            def _fake_run(cmd, *args, **kwargs):
+                if cmd[0] == fake_picker:
+                    out_txt = cmd[2]
+                    captured["win32_out_txt"] = out_txt
+                    Path(out_txt).write_text("stale", encoding="utf-8")
+                    return _make_completed(returncode=1)
+                return _make_completed(returncode=2)
+
+            with (
+                mock.patch.object(
+                    platform_ops.subprocess, "run", side_effect=_fake_run
+                ),
+                self.assertLogs("hugur.platform_ops", level="WARNING") as logs,
+            ):
+                result = platform_ops._open_windows_folder_dialog(
+                    "Select Workspace",
+                    picker_exe_resolver=lambda: fake_picker,
+                )
+
+            self.assertTrue(result.cancelled)
+            self.assertFalse(os.path.exists(captured["win32_out_txt"]))
+            self.assertTrue(
+                any("exited with code 1" in line for line in logs.output),
+                logs.output,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

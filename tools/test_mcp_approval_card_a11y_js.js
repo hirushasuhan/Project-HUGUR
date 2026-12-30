@@ -45,7 +45,7 @@ function extractBlock(src, startMarker, endMarker) {
 
 const MARKUP_BLOCK_SRC = extractBlock(
   RENDERER_SRC,
-  "if (extra && extra.pending_mcp_confirmation) {",
+  "const mcpResolution = extra && extra.mcp_confirmation_resolution",
   "\n  if (extra && extra.thought_graph_mermaid"
 );
 
@@ -320,7 +320,7 @@ function createHarness({ fetchImpl, useRealA11y = false } = {}) {
     API_BASE: "http://127.0.0.1:8765",
     SVG_ICONS: { check: "", alert: "", info: "" },
     renderAccessibleIconButtonHtml: () => "<button></button>",
-    fetch: fetchImpl || (async () => ({ json: async () => ({ success: true, result: "OK" }) })),
+    fetch: fetchImpl || (async () => ({ ok: true, status: 200, json: async () => ({ success: true, result: "OK" }) })),
     setTimeout,
     clearTimeout,
     localStorage: { getItem: () => null },
@@ -332,6 +332,7 @@ function createHarness({ fetchImpl, useRealA11y = false } = {}) {
     Boolean,
     Number,
     Map,
+    Set,
   });
 
   vm.runInContext(`${ESCAPE_HTML_SRC}\n${TOAST_BLOCK_SRC}`, ctx);
@@ -437,15 +438,19 @@ async function runTests() {
     {
       name: "deny",
       btnKey: "btnDeny",
-      response: { denied: true },
+      ok: true,
+      status: 200,
+      response: { success: true, denied: true },
       expectedBadge: "Denied",
       expectedChannel: "status",
     },
     {
       name: "blocked_error",
       btnKey: "btnAllowOnce",
+      ok: false,
+      status: 403,
       response: { success: false, error: "Policy blocked write" },
-      expectedBadge: "Blocked / Error",
+      expectedBadge: "Blocked by Policy",
       expectedChannel: "alert",
     },
   ]) {
@@ -471,7 +476,11 @@ async function runTests() {
     );
     assert.equal(triggerBtn.disabled, true);
 
-    deferred.resolve({ json: async () => scenario.response });
+    deferred.resolve({
+      ok: scenario.ok !== undefined ? scenario.ok : true,
+      status: scenario.status !== undefined ? scenario.status : 200,
+      json: async () => scenario.response,
+    });
     await clickPromise;
 
     assert.equal(harness.doc.activeElement, card.hitlCard);
@@ -541,7 +550,7 @@ async function runTests() {
     otherControl.focus();
     assert.equal(harness.doc.activeElement, otherControl);
 
-    deferred.resolve({ json: async () => ({ success: true, result: "Done" }) });
+    deferred.resolve({ ok: true, status: 200, json: async () => ({ success: true, result: "Done" }) });
     await clickPromise;
 
     assert.equal(
@@ -607,7 +616,7 @@ async function runTests() {
   {
     const harness = createHarness({
       useRealA11y: true,
-      fetchImpl: async () => ({ json: async () => ({ denied: true }) }),
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ success: true, denied: true }) }),
     });
     const card1 = harness.mountCard();
     const card2 = harness.mountCard();
