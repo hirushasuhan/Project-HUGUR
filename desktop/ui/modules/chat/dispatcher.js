@@ -152,7 +152,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             attachments: sentAttachments,
             inferenceParams: activeInfParams,
             collectionIds: [...activeRagCollectionIds],
-            presetId: activePresetId,
+            presetId: typeof activePresetId !== "undefined" ? activePresetId : null,
             presetObj: typeof getActivePresetObject === "function" ? getActivePresetObject() : null,
             includeHistory: !omitClientHistory,
             history: effectiveHistory,
@@ -191,7 +191,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (activeInfParams.stop !== undefined) payload.stop = activeInfParams.stop;
     if (activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
-      if (activePresetId) {
+      if (typeof activePresetId !== "undefined" && activePresetId) {
         const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
         if (
           presetObj &&
@@ -1197,7 +1197,20 @@ export function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
 
   const hasOpenUIInput = preParsedSegments
     ? preParsedSegments.some((s) => s && s.type === "openui")
-    : !!(host && host.hasOpenUISegments(raw));
+    : Boolean(
+        (window.HugurMarkdownCore && typeof window.HugurMarkdownCore.hasOpenUISegments === "function" && window.HugurMarkdownCore.hasOpenUISegments(raw)) ||
+        (host && typeof host.hasOpenUISegments === "function" && host.hasOpenUISegments(raw))
+      );
+
+  if (hasOpenUIInput && !host && typeof ensurePreviewHost === "function") {
+    ensurePreviewHost("openui")
+      .then((loadedHost) => {
+        if (loadedHost && containerEl.isConnected) {
+          renderHybridContentIntoContainer(containerEl, text, opts);
+        }
+      })
+      .catch(() => {});
+  }
 
   if (!host || !hasOpenUIInput) {
     if (containerState && containerState.mode === "hybrid") {

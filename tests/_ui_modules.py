@@ -13,7 +13,7 @@ _EXPORT_PREFIX_RE = re.compile(
     re.MULTILINE,
 )
 _IMPORT_COMPAT_RE = re.compile(
-    r'^import\s+.*from\s+["\']\.\./compat/globals\.js["\'];\s*$',
+    r'^(?:import\s+.*from\s+["\']\.[^"\']+["\']|export\s+\{[^}]+\});\s*$',
     re.MULTILINE,
 )
 _COMPAT_CALL_RE = re.compile(
@@ -25,10 +25,20 @@ _COMPAT_CALL_RE = re.compile(
 def _ordered_module_paths() -> list[Path]:
     main_js = (UI_MODULES_DIR / "main.js").read_text(encoding="utf-8")
     ordered: list[Path] = []
-    for match in re.finditer(r'import\s+"\.\/([^"]+\.js)";', main_js):
-        cand = UI_MODULES_DIR / match.group(1)
+    seen: set[str] = set()
+
+    def _add(rel: str) -> None:
+        if rel in seen:
+            return
+        cand = UI_MODULES_DIR / rel
         if cand.is_file():
+            seen.add(rel)
             ordered.append(cand)
+
+    for match in re.finditer(r'import\s+"\.\/([^"]+\.js)";', main_js):
+        _add(match.group(1))
+    for match in re.finditer(r'"([a-z0-9_]+/[a-z0-9_]+\.js)"', main_js):
+        _add(match.group(1))
     return ordered
 
 

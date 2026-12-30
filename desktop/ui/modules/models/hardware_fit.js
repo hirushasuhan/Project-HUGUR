@@ -222,6 +222,14 @@ export function setupHardwareReadinessControls() {
     btnOpenHw._boundHw = true;
     btnOpenHw.addEventListener("click", async () => {
       window.__HUGUR_API_BASE__ = API_BASE;
+      if (!window.HugurMcpAppHost && typeof ensurePreviewHost === "function") {
+        try {
+          await ensurePreviewHost("mcp_app");
+        } catch (err) {
+          showToast(`Failed to load MCP App Host: ${err.message}`, "error");
+          return;
+        }
+      }
       if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
         try {
           const profSelEl = document.getElementById("setting-hw-profile");

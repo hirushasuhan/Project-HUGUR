@@ -1933,7 +1933,9 @@ export function initChatHistory() {
   });
 
   initBranchesDrawer();
-  initDocumentsDrawer();
+  if (typeof initDocumentsDrawer === "function") {
+    initDocumentsDrawer();
+  }
   if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.init === "function") {
     window.HugurArtifactPreviewHost.init();
   }

@@ -3645,11 +3645,11 @@ export function setupChat() {
   initLocalVoiceDictation();
   initAudioSettings();
   setupSlashCommands();
-  setupPromptsDrawer();
+  if (typeof setupPromptsDrawer === "function") setupPromptsDrawer();
   setupMentionAutocomplete();
   setupContextAutocomplete();
   setupPcControlBar();
-  initSkillDistillModal();
+  if (typeof initSkillDistillModal === "function") initSkillDistillModal();
   updateChatPlaceholderForActiveModel();
   updateAttachmentCapabilities();
 

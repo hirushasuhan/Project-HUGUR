@@ -115,14 +115,16 @@ export const _officeFallbackPoller = (() => {
           if (!_activeOfficeSubscription || isAppWindowHidden()) {
             return true;
           }
-          if (data && data.success) {
+          if (data && data.success && typeof applyOfficeStatusSnapshot === "function") {
             applyOfficeStatusSnapshot(data, { fromFullFetch: true });
           }
           return !_activeOfficeSubscription;
         },
         onError: (errInfo) => {
           _poller = null;
-          handleOfficePollingError(errInfo, runId, taskId);
+          if (typeof handleOfficePollingError === "function") {
+            handleOfficePollingError(errInfo, runId, taskId);
+          }
         },
       });
     },
@@ -142,7 +144,9 @@ export const _updateFallbackPoller = createSingleFlightPoller(async () => {
     _updateFallbackPoller.stop();
     return;
   }
-  await pollSoftwareUpdateProgress();
+  if (typeof pollSoftwareUpdateProgress === "function") {
+    await pollSoftwareUpdateProgress();
+  }
 }, 1000);
 export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
   if (_trackedSoloCoworkTasks.size === 0) {
@@ -168,7 +172,9 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
   } catch (_) {}
 }, 2000, { allowWhileHidden: true });
 const _supervisorPoller = createSingleFlightPoller(async () => {
-  await loadSupervisorRuns({ fromPoller: true });
+  if (typeof loadSupervisorRuns === "function") {
+    await loadSupervisorRuns({ fromPoller: true });
+  }
 }, 1500);
 
 export function stopForegroundFallbackPollers() {
@@ -229,12 +235,12 @@ export function handleMultiplexedSseEvent(evName, rawData) {
 
   if (evName === "snapshot") {
     _lastStatusSnapshotAt = Date.now();
-    if (payload.health) applyHealthStatusPayload(payload.health);
+    if (payload.health && typeof applyHealthStatusPayload === "function") applyHealthStatusPayload(payload.health);
     if (payload.memory) applyMemoryStatusPayload(payload.memory);
-    if (payload.office) applyOfficeStatusSnapshot(payload.office);
+    if (payload.office && typeof applyOfficeStatusSnapshot === "function") applyOfficeStatusSnapshot(payload.office);
     if (payload.update && payload.update.download_state) {
       const ds = payload.update.download_state;
-      if (_isSoftwareUpdateActive || (ds.status && ds.status !== "idle")) {
+      if ((_isSoftwareUpdateActive || (ds.status && ds.status !== "idle")) && typeof applySoftwareUpdateState === "function") {
         applySoftwareUpdateState(ds);
       }
     }
@@ -249,14 +255,14 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   }
 
   if (evName === "health") {
-    applyHealthStatusPayload(payload);
+    if (typeof applyHealthStatusPayload === "function") applyHealthStatusPayload(payload);
   } else if (evName === "memory") {
     applyMemoryStatusPayload(payload);
   } else if (evName === "office") {
-    applyOfficeStatusSnapshot(payload);
+    if (typeof applyOfficeStatusSnapshot === "function") applyOfficeStatusSnapshot(payload);
   } else if (evName === "update") {
     const ds = payload.download_state || payload;
-    if (ds && typeof ds === "object") {
+    if (ds && typeof ds === "object" && typeof applySoftwareUpdateState === "function") {
       applySoftwareUpdateState(ds);
     }
   } else if (evName === "cowork") {
@@ -1112,7 +1118,9 @@ export function setupNavigation() {
         }
         if (typeof updateTriggerLabel === "function") updateTriggerLabel(selected);
         updateChatPlaceholderForActiveModel();
-        updateVirtualModelsBarActive(selected);
+        if (typeof updateVirtualModelsBarActive === "function") {
+          updateVirtualModelsBarActive(selected);
+        }
         if (data.lifecycle && typeof applyRuntimeLifecyclePatch === "function") {
           applyRuntimeLifecyclePatch(data.lifecycle);
         }
@@ -1325,7 +1333,7 @@ export function handleOnlineConsentCancel() {
 export async function handleOnlineConsentConfirm() {
   const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
-  const presetToActivate = pendingZeroKeyPreset;
+  const presetToActivate = typeof pendingZeroKeyPreset !== "undefined" ? pendingZeroKeyPreset : null;
   closeOnlineConsentModal();
   let confirmedOk = false;
   if (mode === "internet") {
@@ -1351,7 +1359,7 @@ export async function handleOnlineConsentConfirm() {
 export function initOnlineConsentModal() {
   if (_onlineConsentModalBound) return;
   _onlineConsentModalBound = true;
-  openOnlineConsentModalFn = openOnlineConsentModal;
+  globalThis.openOnlineConsentModalFn = openOnlineConsentModal;
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
   const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
@@ -1541,7 +1549,9 @@ export function isLabEnabled(labKey) {
 }
 
 export function switchTab(tab) {
-  closeChatOptionsPopover();
+  if (typeof closeChatOptionsPopover === "function") {
+    closeChatOptionsPopover();
+  }
   let requestedSupervisorMode = false;
   if (tab === "search") {
     tab = "chat";
@@ -1596,75 +1606,102 @@ export function switchTab(tab) {
     }
   });
 
-  if (tab === "models") {
-    loadInstalledModels();
-    if (typeof loadHubSearch === "function") loadHubSearch();
-    if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
-    if (typeof loadHubQueue === "function") loadHubQueue();
-  }
-  if (tab === "cloud") loadCloudModels();
   if (tab !== "projects" && typeof setProjectsWorkspacesDrawerOpen === "function") {
     setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
   }
-  if (tab === "projects") {
-    loadProjects().then(() => {
-      const viewProjects = document.getElementById("view-projects");
-      if (!viewProjects || !viewProjects.classList.contains("active")) return;
-      const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
-      if (!activeProjectPath && savedList.length === 0) {
-        if (typeof setProjectsWorkspacesDrawerOpen === "function") {
-          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+  if (tab !== "developer" && typeof onLeaveDeveloperTab === "function") {
+    onLeaveDeveloperTab();
+  }
+
+  const runTabActivation = () => {
+    if (currentTab !== tab) return;
+    if (tab === "models") {
+      if (typeof loadInstalledModels === "function") loadInstalledModels();
+      if (typeof loadHubSearch === "function") loadHubSearch();
+      if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
+      if (typeof loadHubQueue === "function") loadHubQueue();
+    }
+    if (tab === "cloud" && typeof loadCloudModels === "function") {
+      loadCloudModels();
+    }
+    if (tab === "projects") {
+      if (typeof setupProjects === "function") setupProjects();
+      loadProjects().then(() => {
+        const viewProjects = document.getElementById("view-projects");
+        if (!viewProjects || !viewProjects.classList.contains("active")) return;
+        const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
+        if (!activeProjectPath && savedList.length === 0) {
+          if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+            setProjectsWorkspacesDrawerOpen(true, { focus: false });
+          }
+          showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
         }
-        showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
+      });
+    }
+    if (tab === "team" || tab === "cowork") {
+      if (typeof loadCoworkData === "function") loadCoworkData();
+      if (typeof loadTeamRoster === "function") loadTeamRoster();
+      if (typeof window.populateCoworkRunComposerSelectors === "function") {
+        window.populateCoworkRunComposerSelectors();
       }
-    });
-  }
-  if (tab === "team" || tab === "cowork") {
-    loadCoworkData();
-    loadTeamRoster();
-    if (typeof window.populateCoworkRunComposerSelectors === "function") {
-      window.populateCoworkRunComposerSelectors();
-    }
-    if (requestedSupervisorMode && typeof window.setCoworkRunMode === "function") {
-      window.switchCoworkSubnav?.("sessions");
-      window.setCoworkRunMode("supervisor");
-    }
-    if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
-      flushVirtualOfficeRender({ forceWires: true });
-    }
-  }
-  if (tab === "skills") {
-    loadSkills(false);
-    loadAgencyCatalog(false).then(() => {
-      if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
-        renderAgencyDivisionOptions();
-        renderAgencyDirectory();
-        _agencyDirectoryRendered = true;
+      if (requestedSupervisorMode && typeof window.setCoworkRunMode === "function") {
+        window.switchCoworkSubnav?.("sessions");
+        window.setCoworkRunMode("supervisor");
       }
-    });
-    loadMcpServers();
-  }
-  if (tab === "tools") {
-    if (typeof window._refreshHumanizerStatus === "function") {
-      window._refreshHumanizerStatus();
+      if (
+        typeof _officeRenderDirty !== "undefined" &&
+        _officeRenderDirty &&
+        typeof _lastOfficeState !== "undefined" &&
+        _lastOfficeState &&
+        typeof isVirtualOfficeVisible === "function" &&
+        isVirtualOfficeVisible() &&
+        typeof flushVirtualOfficeRender === "function"
+      ) {
+        flushVirtualOfficeRender({ forceWires: true });
+      }
     }
-    setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
-  }
-  if (tab === "settings") {
-    loadSystemCapabilities();
-    loadDoctorTelemetry();
-    if (typeof refreshMemorySummaryCount === "function") {
-      refreshMemorySummaryCount();
+    if (tab === "skills") {
+      if (typeof loadSkills === "function") loadSkills(false);
+      loadAgencyCatalog(false).then(() => {
+        if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
+          if (typeof renderAgencyDivisionOptions === "function") renderAgencyDivisionOptions();
+          if (typeof renderAgencyDirectory === "function") renderAgencyDirectory();
+          _agencyDirectoryRendered = true;
+        }
+      });
+      if (typeof loadMcpServers === "function") loadMcpServers();
     }
-    if (typeof initRuntimeDiagnosticsConsole === "function") {
-      initRuntimeDiagnosticsConsole();
-      refreshRuntimeDiagnostics({ includeCounts: true });
+    if (tab === "tools") {
+      if (typeof window._refreshHumanizerStatus === "function") {
+        window._refreshHumanizerStatus();
+      }
+      setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
     }
-  }
-  if (tab === "developer") {
-    if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
+    if (tab === "settings") {
+      if (typeof loadSystemCapabilities === "function") loadSystemCapabilities();
+      if (typeof loadDoctorTelemetry === "function") loadDoctorTelemetry();
+      if (typeof refreshMemorySummaryCount === "function") {
+        refreshMemorySummaryCount();
+      }
+      if (typeof initRuntimeDiagnosticsConsole === "function") {
+        initRuntimeDiagnosticsConsole();
+        refreshRuntimeDiagnostics({ includeCounts: true });
+      }
+    }
+    if (tab === "developer") {
+      if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
+    }
+  };
+
+  if (tab === "chat" || typeof ensureTabFeatures !== "function") {
+    runTabActivation();
   } else {
-    if (typeof onLeaveDeveloperTab === "function") onLeaveDeveloperTab();
+    ensureTabFeatures(tab)
+      .then(runTabActivation)
+      .catch((err) => {
+        console.warn(`[switchTab] lazy feature load failed for ${tab}:`, err);
+        runTabActivation();
+      });
   }
 }
 

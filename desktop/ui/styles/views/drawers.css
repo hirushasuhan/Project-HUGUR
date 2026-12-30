@@ -1,4 +1,18 @@
 @layer views {
+  /* Keep deferred right-side drawers collapsed before lazy view CSS loads on demand */
+  .prompts-drawer.collapsed,
+  .preset-editor-drawer.collapsed,
+  .security-drawer.collapsed {
+    width: 0;
+    min-width: 0;
+    max-width: 0;
+    overflow: hidden;
+    border-left: none;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   /* ==========================================================================
      ConversationDAG: Version Switcher, Footer Actions & Right-Side Branches Drawer
      ========================================================================== */

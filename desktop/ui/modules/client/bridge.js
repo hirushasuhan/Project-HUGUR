@@ -1245,52 +1245,26 @@ onDomReady( async () => {
 
   setupDesktopTitlebar();
   applyStoredSettings();
-  setupSettings();
-  setupDeveloperLogsAndHealth();
   setupNavigation();
-  setupCustomModelDropdown();
   setupChat();
-  setupChatToolsMenu();
-  setupChatOptionsPopover();
-  setupZeroKeySetupBanner();
-  setupProjects();
-  setupTeam();
-  setupSkills();
-  setupModels();
-  setupHardwareReadinessControls();
-  setupFineTuneLab();
-  setupCloudKeys();
-  setupHumanizerTool();
-  setupUpdateSystem();
   setupMemoryOptimizer();
-  setupModalAccessibilityController();
-  setupDeveloperLocalServer();
-  setupDesktopContextMenu();
-  setupMessageSelectionPopover();
-  setupCommandPaletteAndShortcuts();
+  if (typeof setupLazyFeatureTriggers === "function") {
+    setupLazyFeatureTriggers();
+  }
 
   await checkServerHealth();
 
   await reportStartupProgress(
-    bridgeReady ? "Checking AI engine & cloud readiness..." : "Bridge offline — rendering recovery actions...",
+    bridgeReady ? "Checking AI engine & chat workspace readiness..." : "Bridge offline — rendering recovery actions...",
     62
   );
-  let startupPreflight = null;
   const minimalModelTasks = Promise.allSettled([
     ensureChatHistoryReady(),
-    checkStartupPreflight(true).then((pf) => {
-      startupPreflight = pf;
-    }),
-    loadCloudModels(),
-  ]).then(async () => {
-    await ensureZeroKeyFallbackOnStartup(startupPreflight);
-    updateZeroKeySetupBanner();
-  });
+  ]);
 
-  // Never block window reveal beyond 3000ms after bridge readiness (non-blocking preflight finishes in <200ms)
+  // Never block window reveal beyond 3000ms after bridge readiness
   await Promise.race([minimalModelTasks, new Promise((r) => setTimeout(r, 3000))]);
 
-  initSecurityDrawer();
   await reportStartupProgress(bridgeReady ? "Workstation ready." : "Workstation opened (bridge offline).", 100);
 
   // Allow browser/WebView one paint frame so chat & banner render cleanly before window reveal
@@ -1300,27 +1274,224 @@ onDomReady( async () => {
   }
   await invokeTauri("app_window_ready");
 
-  // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state & prompt sync) until after reveal
+  // Defer background hydration and low-priority idle prefetch until after reveal
   setTimeout(() => {
     hydrateDeferredStartupCatalogs();
-    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands());
+    if (typeof scheduleIdleFeaturePrefetch === "function") {
+      scheduleIdleFeaturePrefetch();
+    }
   }, 0);
 
   setupWindowLifecycleCoordinator();
 });
 
 export function hydrateDeferredStartupCatalogs() {
-  Promise.allSettled([
-    loadModelStoragePath(),
-    refreshMemoryOptimizerPill(false),
-    loadProjects(),
-    loadTeamRoster(),
-    TrustStateStore.syncFromServer(),
-  ]);
+  const tasks = [];
+  if (typeof refreshMemoryOptimizerPill === "function") {
+    tasks.push(refreshMemoryOptimizerPill(false));
+  }
+  if (typeof loadProjects === "function" && typeof isFeatureLoaded === "function" && isFeatureLoaded("trust_drawer")) {
+    tasks.push(loadProjects());
+  }
+  if (typeof isFeatureLoaded === "function" && isFeatureLoaded("virtual_office")) {
+    if (typeof loadModelStoragePath === "function") tasks.push(loadModelStoragePath());
+    if (typeof loadTeamRoster === "function") tasks.push(loadTeamRoster());
+    if (typeof loadMcpServers === "function") {
+      tasks.push(
+        Promise.resolve(loadMcpServers()).then(() => {
+          if (typeof syncDynamicMcpPromptsToSlashCommands === "function") {
+            syncDynamicMcpPromptsToSlashCommands();
+          }
+        })
+      );
+    }
+  }
+  if (typeof TrustStateStore !== "undefined" && TrustStateStore && typeof TrustStateStore.syncFromServer === "function") {
+    tasks.push(TrustStateStore.syncFromServer());
+  }
+  return Promise.allSettled(tasks);
 }
 
 
-registerCompatGlobals({ fetchBridgeJson, runBridgeAction, formatPerformativeLabel, formatPanelErrorMessage, renderPanelErrorState, createBoundedPoller, _scrollMessagesListToBottom, reportStartupProgress, waitForBridgeReady, _escapeCssIdent, _hasProgrammaticLabel, _isLabelableFormControl, _collectMatchingElements, enhanceControlAccessibility, initAccessibilityEnhancer, hydrateDeferredStartupCatalogs, BridgeConnectionStore, FIPA_PERFORMATIVE_LABELS, COMPARE_MIN_MODELS, COMPARE_MAX_MODELS, projectEditorState, SVG_ICONS, navItems, tabViews, serverStatusDot, serverStatusText, headerModelSelect, headerProjectSelect, btnHeaderBrowseFolder, toggleInternet, toggleFactcheck, messagesList, chatForm, chatInput, btnSend, chatProjectBanner, chatProjectName, chatProjectPath, btnClearChatProj, btnAttachFile, chatFileInput, chatAttachmentsTray, chatDropOverlay, chatHistorySidebar, btnNewChat, chatHistorySearchInput, btnClearChatSearch, chatTagFilterBar, chatHistoryList, btnExportAllHistory, btnClearAllHistory, btnToggleChatHistory, chatSessionIndicator, currentChatTitle, btnChatHeaderTags, chatHeaderTagsLabel, btnExportCurrentChat, chatHeaderExportMenu, CHAT_TAG_MAX_LEN, CHAT_TAGS_MAX_PER_SESSION, CHAT_TAG_UNTAGGED_FILTER, activeChatTagFilters, createProjectForm, projNameInput, projPathInput, btnBrowseProjFolder, btnEmptyBrowseFolder, projectsListContainer, savedProjectsCount, currentOpenFilename, editorDirtyBadge, editorStatusLive, btnRefreshFiles, btnNewFile, btnSaveFile, btnSaveFileLabel, fileTreeContainer, editorLoadErrorBanner, editorLoadErrorText, btnRetryOpenFile, codeEditorTextarea, teamRosterCards, teamSprintForm, teamTaskInput, btnRunTeam, teamTargetProjNote, teamActivityFeed, teamDeliverableView, delivTabBtns, btnCopyDeliverable, AriaTabController, skillsCatalogGrid, installedModelsList, recommendedModelsGrid, btnRefreshModels, pullModelNameInput, btnPullModel, pullProgressContainer, pullProgressBar, pullStatusText, pullPercentText, cloudForm, cfgModelName, cfgProviderUrl, cfgApiKey, btnToggleKeyVis, antigravityLog, toggleAgTeamMode, toastContainer, btnResetSettings, settingFontFamily, settingFontSize, slashCommandsPopup, slashCommandsList, mentionAgentsPopup, mentionAgentsList, mentionDivisionPills, mentionPopupTitle, contextMentionsPopup, contextMentionsList, contextPopupTitle, chatAutocompleteStatus, mcpStudioSplit, mcpJsonEditor, mcpJsonStatusBadge, mcpJsonErrorBar, mcpSecretWarningBanner, mcpSecretWarningText, btnMcpMoveToVault, btnMcpImportFile, mcpJsonFileInput, btnMcpFormatJson, btnMcpVaultSecret, btnMcpProbeChanges, btnMcpValidateApply, mcpInspectorSummary, mcpInspectorServerStrip, mcpInspectorServerBar, mcpInspectorServerBadges, btnMcpInspectorConnect, mcpProbeStatusBanner, mcpProbeStatusContent, btnMcpDismissProbe, mcpToolFilterInput, mcpInspectorToolsList, mcpServersCount, formAddPlugin, pluginNameInput, pluginCatInput, pluginDescInput, preflightModal, btnClosePreflight, btnDismissPreflight, preflightStatusItems, preflightActionBox, preflightActionText, preflightActionButtons, CONTROL_ACCESSIBLE_LABELS, projectsWorkspacesDrawer, projectsWorkspacesDrawerBackdrop, btnToggleProjectsWorkspacesDrawer, btnToggleProjectsWorkspacesLabel, btnCloseProjectsWorkspacesDrawer, btnToggleFileTree, editorSplitBody }, "api/bridge.js");
+
+let currentColorMode = "dark"; // "dark" | "light" | "auto"
+
+export function setColorMode(mode, save = true) {
+  currentColorMode = mode;
+  let effectiveMode = mode;
+  if (mode === "auto") {
+    effectiveMode = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (effectiveMode === "light") {
+    document.documentElement.setAttribute("data-theme", "light");
+    if (themeMeta) themeMeta.setAttribute("content", "#ffffff");
+    const iconMoon = document.querySelector(".theme-icon.icon-moon");
+    const iconSun = document.querySelector(".theme-icon.icon-sun");
+    const text = document.getElementById("theme-mode-text");
+    if (iconMoon) iconMoon.classList.add("hidden");
+    if (iconSun) iconSun.classList.remove("hidden");
+    if (text) text.textContent = "Light";
+  } else {
+    document.documentElement.setAttribute("data-theme", "dark");
+    if (themeMeta) themeMeta.setAttribute("content", "#000000");
+    const iconMoon = document.querySelector(".theme-icon.icon-moon");
+    const iconSun = document.querySelector(".theme-icon.icon-sun");
+    const text = document.getElementById("theme-mode-text");
+    if (iconMoon) iconMoon.classList.remove("hidden");
+    if (iconSun) iconSun.classList.add("hidden");
+    if (text) text.textContent = "Dark";
+  }
+
+  const radio = document.querySelector(`input[name="setting-color-mode"][value="${mode}"]`);
+  if (radio) radio.checked = true;
+
+  invokeTauri("set_window_theme", { dark: effectiveMode !== "light" });
+
+  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.rehydrateForTheme === "function") {
+    window.HugurRichRender.rehydrateForTheme(document);
+  }
+
+  if (save) {
+    localStorage.setItem("pai_color_mode", mode);
+  }
+}
+
+let currentMotionMode = "auto"; // "auto" | "reduce" | "full"
+
+export function setMotionMode(mode, save = true) {
+  const normalized = (mode === "reduce" || mode === "full" || mode === "auto") ? mode : "auto";
+  currentMotionMode = normalized;
+  let reduced = false;
+  if (normalized === "reduce") {
+    reduced = true;
+  } else if (normalized === "auto") {
+    reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  document.documentElement.setAttribute("data-reduced-motion", reduced ? "true" : "false");
+
+  const radio = document.querySelector(`input[name="setting-motion-mode"][value="${normalized}"]`);
+  if (radio) radio.checked = true;
+
+  if (save) {
+    localStorage.setItem("pai_reduced_motion", normalized);
+  }
+}
+
+
+export function applySettings(cfg) {
+  // Fonts
+  document.body.classList.remove("font-jetbrains", "font-fira", "font-cascadia", "font-consolas", "font-inter");
+  document.body.classList.add(`font-${cfg.font || 'jetbrains'}`);
+
+  if (cfg.size) {
+    document.documentElement.style.setProperty("--font-mono-size", cfg.size);
+    if (codeEditorTextarea) codeEditorTextarea.style.fontSize = cfg.size;
+  }
+
+  // Strip any legacy multi-color themes; only pure monochrome Dark/Light mode applies
+  document.body.classList.remove("theme-pai-cyber", "theme-electric-cyan", "theme-neon-purple", "theme-monokai-matrix");
+}
+
+export function applyStoredSettings() {
+  try {
+    document.body.classList.remove("theme-pai-cyber", "theme-electric-cyan", "theme-neon-purple", "theme-monokai-matrix");
+    const savedColorMode = localStorage.getItem("pai_color_mode") || "dark";
+    setColorMode(savedColorMode, false);
+
+    const savedMotionMode = localStorage.getItem("pai_reduced_motion") || "auto";
+    setMotionMode(savedMotionMode, false);
+
+    const stored = localStorage.getItem("pai_settings");
+    if (stored) {
+      const cfg = JSON.parse(stored);
+      applySettings(cfg);
+      if (settingFontFamily) settingFontFamily.value = cfg.font || "jetbrains";
+      if (settingFontSize) settingFontSize.value = cfg.size || "13px";
+    }
+
+    const savedCloseBehavior = localStorage.getItem("pai_close_behavior") || "tray";
+    const radioClose = document.querySelector(`input[name="setting-close-behavior"][value="${savedCloseBehavior}"]`);
+    if (radioClose) radioClose.checked = true;
+    invokeTauri("set_close_behavior", { toTray: savedCloseBehavior === "tray" });
+
+    const savedNotify = localStorage.getItem("pai_notify_complete") !== "false";
+    const chkNotify = document.getElementById("setting-notify-complete");
+    if (chkNotify) chkNotify.checked = savedNotify;
+
+    const savedTempDefault = localStorage.getItem(TEMP_CHAT_DEFAULT_KEY) === "true";
+    const chkTempDefault = document.getElementById("setting-temp-chat-default");
+    if (chkTempDefault) chkTempDefault.checked = savedTempDefault;
+
+    setAutoTitleEnabled(isAutoTitleEnabled());
+    populateTitleGenerationModelSelectors(typeof availableModels !== "undefined" ? availableModels : []);
+    setTitleGenerationModel(getTitleGenerationModel());
+  } catch (e) {
+    console.warn("Could not read stored settings:", e);
+  }
+}
+
+
+// Server Health Heartbeat
+export function applyHealthStatusPayload(data) {
+  if (!data || typeof data !== "object") return false;
+  const bridgeOk = data.bridge_ok !== false;
+  const ollamaOnline = data.ollama_online !== undefined
+    ? Boolean(data.ollama_online)
+    : undefined;
+  const effectiveStatus = data.engine_status || data.status || (ollamaOnline ? "ready" : "degraded");
+
+  BridgeConnectionStore.setStatus({
+    bridgeOk,
+    ollamaOnline,
+    status: effectiveStatus,
+  });
+
+  if (data.version && typeof updateActiveVersionDisplay === "function") {
+    updateActiveVersionDisplay(data.version);
+  }
+  if (data.internet_enabled !== undefined || data.factcheck_enabled !== undefined) {
+    const isOnline = data.internet_enabled !== undefined
+      ? Boolean(data.internet_enabled)
+      : Boolean(toggleInternet && toggleInternet.checked);
+    const isFactcheck = data.factcheck_enabled !== undefined
+      ? Boolean(isOnline && data.factcheck_enabled)
+      : Boolean(isOnline && toggleFactcheck && toggleFactcheck.checked);
+    const internetChanged = Boolean(toggleInternet && toggleInternet.checked !== isOnline);
+    const factcheckChanged = Boolean(toggleFactcheck && toggleFactcheck.checked !== isFactcheck);
+    if (toggleInternet) toggleInternet.checked = isOnline;
+    if (toggleFactcheck) toggleFactcheck.checked = isFactcheck;
+    if (internetChanged || factcheckChanged) {
+      updateInternetUIState(isOnline, data.active_model, isFactcheck);
+    } else {
+      updateComposerPrivacyBar(isOnline, isFactcheck);
+    }
+  }
+  if (data.memory_enabled !== undefined && typeof syncMemoryToggleUI === "function") {
+    syncMemoryToggleUI(Boolean(data.memory_enabled));
+  }
+  return bridgeOk;
+}
+
+export async function checkServerHealth({ manual = false } = {}) {
+  const res = await fetchBridgeJson("/api/status", {
+    timeoutMs: manual ? 3000 : 2500,
+    skipHealthSync: true,
+  });
+
+  if (!res.ok || !res.data) {
+    BridgeConnectionStore.markOffline(res.message || "The local HUGUR bridge is unreachable.");
+    return false;
+  }
+
+  return applyHealthStatusPayload(res.data);
+}
+
+
+
+registerCompatGlobals({ setColorMode, setMotionMode, applySettings, applyStoredSettings, applyHealthStatusPayload, checkServerHealth, fetchBridgeJson, runBridgeAction, formatPerformativeLabel, formatPanelErrorMessage, renderPanelErrorState, createBoundedPoller, _scrollMessagesListToBottom, reportStartupProgress, waitForBridgeReady, _escapeCssIdent, _hasProgrammaticLabel, _isLabelableFormControl, _collectMatchingElements, enhanceControlAccessibility, initAccessibilityEnhancer, hydrateDeferredStartupCatalogs, BridgeConnectionStore, FIPA_PERFORMATIVE_LABELS, COMPARE_MIN_MODELS, COMPARE_MAX_MODELS, projectEditorState, SVG_ICONS, navItems, tabViews, serverStatusDot, serverStatusText, headerModelSelect, headerProjectSelect, btnHeaderBrowseFolder, toggleInternet, toggleFactcheck, messagesList, chatForm, chatInput, btnSend, chatProjectBanner, chatProjectName, chatProjectPath, btnClearChatProj, btnAttachFile, chatFileInput, chatAttachmentsTray, chatDropOverlay, chatHistorySidebar, btnNewChat, chatHistorySearchInput, btnClearChatSearch, chatTagFilterBar, chatHistoryList, btnExportAllHistory, btnClearAllHistory, btnToggleChatHistory, chatSessionIndicator, currentChatTitle, btnChatHeaderTags, chatHeaderTagsLabel, btnExportCurrentChat, chatHeaderExportMenu, CHAT_TAG_MAX_LEN, CHAT_TAGS_MAX_PER_SESSION, CHAT_TAG_UNTAGGED_FILTER, activeChatTagFilters, createProjectForm, projNameInput, projPathInput, btnBrowseProjFolder, btnEmptyBrowseFolder, projectsListContainer, savedProjectsCount, currentOpenFilename, editorDirtyBadge, editorStatusLive, btnRefreshFiles, btnNewFile, btnSaveFile, btnSaveFileLabel, fileTreeContainer, editorLoadErrorBanner, editorLoadErrorText, btnRetryOpenFile, codeEditorTextarea, teamRosterCards, teamSprintForm, teamTaskInput, btnRunTeam, teamTargetProjNote, teamActivityFeed, teamDeliverableView, delivTabBtns, btnCopyDeliverable, AriaTabController, skillsCatalogGrid, installedModelsList, recommendedModelsGrid, btnRefreshModels, pullModelNameInput, btnPullModel, pullProgressContainer, pullProgressBar, pullStatusText, pullPercentText, cloudForm, cfgModelName, cfgProviderUrl, cfgApiKey, btnToggleKeyVis, antigravityLog, toggleAgTeamMode, toastContainer, btnResetSettings, settingFontFamily, settingFontSize, slashCommandsPopup, slashCommandsList, mentionAgentsPopup, mentionAgentsList, mentionDivisionPills, mentionPopupTitle, contextMentionsPopup, contextMentionsList, contextPopupTitle, chatAutocompleteStatus, mcpStudioSplit, mcpJsonEditor, mcpJsonStatusBadge, mcpJsonErrorBar, mcpSecretWarningBanner, mcpSecretWarningText, btnMcpMoveToVault, btnMcpImportFile, mcpJsonFileInput, btnMcpFormatJson, btnMcpVaultSecret, btnMcpProbeChanges, btnMcpValidateApply, mcpInspectorSummary, mcpInspectorServerStrip, mcpInspectorServerBar, mcpInspectorServerBadges, btnMcpInspectorConnect, mcpProbeStatusBanner, mcpProbeStatusContent, btnMcpDismissProbe, mcpToolFilterInput, mcpInspectorToolsList, mcpServersCount, formAddPlugin, pluginNameInput, pluginCatInput, pluginDescInput, preflightModal, btnClosePreflight, btnDismissPreflight, preflightStatusItems, preflightActionBox, preflightActionText, preflightActionButtons, CONTROL_ACCESSIBLE_LABELS, projectsWorkspacesDrawer, projectsWorkspacesDrawerBackdrop, btnToggleProjectsWorkspacesDrawer, btnToggleProjectsWorkspacesLabel, btnCloseProjectsWorkspacesDrawer, btnToggleFileTree, editorSplitBody }, "api/bridge.js");
 defineGlobalState("currentTab", () => currentTab, (__v) => { currentTab = __v; });
 defineGlobalState("activeModel", () => activeModel, (__v) => { activeModel = __v; });
 defineGlobalState("compareMode", () => compareMode, (__v) => { compareMode = __v; });
@@ -1356,3 +1527,5 @@ defineGlobalState("lastSidebarClickAt", () => lastSidebarClickAt, (__v) => { las
 defineGlobalState("deliverablesTabController", () => deliverablesTabController, (__v) => { deliverablesTabController = __v; });
 defineGlobalState("_a11yGeneratedIdCounter", () => _a11yGeneratedIdCounter, (__v) => { _a11yGeneratedIdCounter = __v; });
 defineGlobalState("_a11yObserver", () => _a11yObserver, (__v) => { _a11yObserver = __v; });
+defineGlobalState("currentColorMode", () => currentColorMode, (__v) => { currentColorMode = __v; });
+defineGlobalState("currentMotionMode", () => currentMotionMode, (__v) => { currentMotionMode = __v; });

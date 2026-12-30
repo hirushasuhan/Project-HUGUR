@@ -665,7 +665,40 @@ export async function connectRuntimeTelemetryStream() {
 }
 
 
-registerCompatGlobals({ _formatGbFromMb, updateRuntimeStreamBadge, setVramInspectorDrawerOpen, applyRuntimeLifecyclePatch, _rtModelNamesMatch, _isLocalRuntimeModelName, _getResidentEngineForModel, _getRuntimeResidencySignature, renderRuntimeTelemetry, ejectLocalEngine, _isRuntimeWindowHidden, clearRuntimeSseReconnectTimer, stopRuntimePollingFallback, disconnectRuntimeTelemetryStream, pauseRuntimeTelemetryStream, resumeRuntimeTelemetryStream, bindRuntimeTelemetryVisibility, startRuntimePollingFallback, scheduleRuntimeSseReconnect, connectRuntimeTelemetryStream }, "diagnostics/telemetry_bar.js");
+export function buildDiagnosticsPlainTextSummary(exportData) {
+  const doc = (exportData && exportData.doctor) || {};
+  const hw = doc.hardware || {};
+  const ram = doc.ram || {};
+  const sidecars = (exportData && exportData.sidecars) || {};
+  const traces = Array.isArray(exportData && exportData.traces) ? exportData.traces : [];
+  const logs = Array.isArray(exportData && exportData.logs) ? exportData.logs : [];
+  const errCount = logs.filter((l) => String(l.level || "").toUpperCase() === "ERROR").length;
+  const warnCount = logs.filter((l) => String(l.level || "").toUpperCase() === "WARN").length;
+  const recentErrors = logs
+    .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
+    .slice(-3)
+    .map((l) => `  - [${l.ts || l.ts_iso || l.time || ""}] (${l.source || "bridge-server"}) ${l.message || ""}`);
+
+  const lines = [
+    "HUGUR Studio Diagnostics Summary (Redacted)",
+    `Generated: ${(exportData && (exportData.generated_at || exportData.exported_at)) || new Date().toISOString()}`,
+    `Version: ${(exportData && exportData.app_version) || "unknown"}`,
+    `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
+    `CPU: ${hw.cpu || "unknown"}`,
+    `RAM: ${ram.total_gb ?? hw.ram_total_gb ?? "?"} GB Total (${ram.available_gb ?? "?"} GB Free)`,
+    `Active Model: ${doc.active_model || "none"} | Internet: ${doc.internet_enabled ? "ON" : "OFF"}`,
+    `Sidecars: llama-server=${sidecars.llama_cpp_running ? "running" : sidecars.llama_cpp_available ? "ready" : "missing"}, sd-cli=${sidecars.sd_cpp_available ? "ready" : "missing"}`,
+    `Recent Traces: ${traces.length} | Buffered Logs: ${logs.length} (${errCount} ERROR, ${warnCount} WARN)`,
+  ];
+  if (recentErrors.length > 0) {
+    lines.push("Recent Errors:");
+    lines.push(...recentErrors);
+  }
+  return lines.join("\n");
+}
+
+
+registerCompatGlobals({ buildDiagnosticsPlainTextSummary, _formatGbFromMb, updateRuntimeStreamBadge, setVramInspectorDrawerOpen, applyRuntimeLifecyclePatch, _rtModelNamesMatch, _isLocalRuntimeModelName, _getResidentEngineForModel, _getRuntimeResidencySignature, renderRuntimeTelemetry, ejectLocalEngine, _isRuntimeWindowHidden, clearRuntimeSseReconnectTimer, stopRuntimePollingFallback, disconnectRuntimeTelemetryStream, pauseRuntimeTelemetryStream, resumeRuntimeTelemetryStream, bindRuntimeTelemetryVisibility, startRuntimePollingFallback, scheduleRuntimeSseReconnect, connectRuntimeTelemetryStream }, "diagnostics/telemetry_bar.js");
 defineGlobalState("_memOptTimer", () => _memOptTimer, (__v) => { _memOptTimer = __v; });
 defineGlobalState("_runtimeSseController", () => _runtimeSseController, (__v) => { _runtimeSseController = __v; });
 defineGlobalState("_runtimeSseConnected", () => _runtimeSseConnected, (__v) => { _runtimeSseConnected = __v; });

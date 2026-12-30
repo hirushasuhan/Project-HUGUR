@@ -1,0 +1,786 @@
+/**
+ * HUGUR Studio Native Lazy Feature Loader.
+ *
+ * Deduplicates dynamic ES module `import()` calls, injects non-initial
+ * `<link rel="stylesheet">` tags once per href, loads on-demand classic
+ * preview host scripts once per src, and runs deferred `setup*()` / `init*()`
+ * hooks idempotently on first use.
+ *
+ * Zero build step, strictly local assets, `script-src 'self'` CSP compliant.
+ */
+
+import { registerCompatGlobals } from "../compat/globals.js";
+
+const _inFlightModules = new Map();
+const _loadedModules = new Map();
+const _inFlightStylesheets = new Map();
+const _loadedStylesheets = new Set();
+const _inFlightScripts = new Map();
+const _loadedScripts = new Set();
+const _inFlightFeatures = new Map();
+const _initializedFeatures = new Set();
+const _inFlightPreviewHosts = new Map();
+
+function _normalizeAssetPath(rawPath) {
+  return String(rawPath || "")
+    .trim()
+    .replace(/^\.\//, "")
+    .replace(/^\//, "")
+    .split("?")[0]
+    .split("#")[0];
+}
+
+function _isBrowserDomAvailable() {
+  return (
+    typeof document !== "undefined" &&
+    typeof document.createElement === "function" &&
+    Boolean(document.head)
+  );
+}
+
+/**
+ * Inject a `<link rel="stylesheet">` tag once per normalized href.
+ * @param {string} href
+ * @returns {Promise<void>}
+ */
+export function ensureStylesheet(href) {
+  const norm = _normalizeAssetPath(href);
+  if (!norm) return Promise.resolve();
+  if (_loadedStylesheets.has(norm)) return Promise.resolve();
+  if (_inFlightStylesheets.has(norm)) return _inFlightStylesheets.get(norm);
+  if (!_isBrowserDomAvailable()) {
+    _loadedStylesheets.add(norm);
+    return Promise.resolve();
+  }
+
+  const existingLinks = document.querySelectorAll
+    ? document.querySelectorAll('link[rel="stylesheet"]')
+    : [];
+  for (const link of existingLinks) {
+    const existingHref = link.getAttribute ? link.getAttribute("href") : "";
+    if (_normalizeAssetPath(existingHref) === norm) {
+      _loadedStylesheets.add(norm);
+      return Promise.resolve();
+    }
+  }
+
+  const promise = new Promise((resolve) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    link.dataset.hugurLazyCss = norm;
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      _inFlightStylesheets.delete(norm);
+      if (ok) _loadedStylesheets.add(norm);
+      resolve();
+    };
+    link.addEventListener("load", () => done(true), { once: true });
+    link.addEventListener("error", () => done(false), { once: true });
+    // Safety timeout so broken/offline CSS never blocks feature rendering
+    setTimeout(() => done(true), 4000);
+    document.head.appendChild(link);
+  });
+
+  _inFlightStylesheets.set(norm, promise);
+  return promise;
+}
+
+/**
+ * Load multiple stylesheets in parallel.
+ * @param {string[]} hrefs
+ * @returns {Promise<void>}
+ */
+export function ensureStylesheets(hrefs) {
+  if (!Array.isArray(hrefs) || hrefs.length === 0) return Promise.resolve();
+  return Promise.all(hrefs.map((href) => ensureStylesheet(href))).then(() => undefined);
+}
+
+/**
+ * Inject a classic `<script src="...">` tag once per normalized src.
+ * @param {string} src
+ * @returns {Promise<void>}
+ */
+export function ensureClassicScript(src) {
+  const norm = _normalizeAssetPath(src);
+  if (!norm) return Promise.resolve();
+  if (_loadedScripts.has(norm)) return Promise.resolve();
+  if (_inFlightScripts.has(norm)) return _inFlightScripts.get(norm);
+  if (!_isBrowserDomAvailable()) {
+    _loadedScripts.add(norm);
+    return Promise.resolve();
+  }
+
+  const existingScripts = document.querySelectorAll
+    ? document.querySelectorAll("script[src]")
+    : [];
+  for (const script of existingScripts) {
+    const existingSrc = script.getAttribute ? script.getAttribute("src") : "";
+    if (_normalizeAssetPath(existingSrc) === norm) {
+      _loadedScripts.add(norm);
+      return Promise.resolve();
+    }
+  }
+
+  const promise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = false;
+    script.dataset.hugurLazyScript = norm;
+    script.addEventListener(
+      "load",
+      () => {
+        _inFlightScripts.delete(norm);
+        _loadedScripts.add(norm);
+        resolve();
+      },
+      { once: true }
+    );
+    script.addEventListener(
+      "error",
+      () => {
+        _inFlightScripts.delete(norm);
+        script.remove();
+        reject(new Error(`Failed to load script: ${src}`));
+      },
+      { once: true }
+    );
+    (document.body || document.head).appendChild(script);
+  });
+
+  _inFlightScripts.set(norm, promise);
+  return promise;
+}
+
+/**
+ * Dynamically import a desktop UI ES module relative to `desktop/ui/modules/` once.
+ * @param {string} relPath
+ * @returns {Promise<Record<string, unknown>>}
+ */
+export function ensureModule(relPath) {
+  const norm = _normalizeAssetPath(relPath);
+  if (!norm) return Promise.resolve({});
+  if (_loadedModules.has(norm)) return Promise.resolve(_loadedModules.get(norm));
+  if (_inFlightModules.has(norm)) return _inFlightModules.get(norm);
+
+  const promise = import(`../${norm}`)
+    .then((mod) => {
+      _inFlightModules.delete(norm);
+      _loadedModules.set(norm, mod);
+      return mod;
+    })
+    .catch((err) => {
+      _inFlightModules.delete(norm);
+      throw err;
+    });
+
+  _inFlightModules.set(norm, promise);
+  return promise;
+}
+
+function _callGlobalIfFn(name) {
+  const fn = globalThis[name];
+  if (typeof fn === "function") {
+    fn();
+  }
+}
+
+export const LAZY_FEATURE_MODULES = Object.freeze([
+  "office/virtual_office.js",
+  "models/hardware_fit.js",
+  "security/trust_drawer.js",
+  "projects/workspace_providers.js",
+  "chat/compare.js",
+  "settings/updater_controller.js",
+  "models/model_hub.js",
+  "presets/presets_controller.js",
+  "ui/command_palette.js",
+  "settings/preflight_runtime.js",
+  "settings/local_server.js",
+  "chat/import_modal.js",
+  "models/load_settings_drawer.js",
+  "diagnostics/health_logs.js",
+  "rag/documents_drawer.js",
+  "cowork/cowork_controller.js",
+]);
+
+export const FEATURE_REGISTRY = Object.freeze({
+  virtual_office: {
+    module: "office/virtual_office.js",
+    styles: [
+      "styles/views/office.css?v=20261212",
+      "styles/views/tools.css?v=20261212",
+      "styles/views/models.css?v=20261212",
+    ],
+    init: () => {
+      _callGlobalIfFn("setupSkills");
+      _callGlobalIfFn("setupModels");
+      _callGlobalIfFn("setupFineTuneLab");
+      _callGlobalIfFn("initSkillDistillModal");
+    },
+  },
+  hardware_fit: {
+    module: "models/hardware_fit.js",
+    styles: [
+      "styles/views/models.css?v=20261212",
+      "styles/views/providers.css?v=20261212",
+    ],
+    init: () => {
+      _callGlobalIfFn("setupCustomModelDropdown");
+      _callGlobalIfFn("setupChatToolsMenu");
+      _callGlobalIfFn("setupChatOptionsPopover");
+      _callGlobalIfFn("setupHardwareReadinessControls");
+      _callGlobalIfFn("setupCloudKeys");
+    },
+  },
+  trust_drawer: {
+    module: "security/trust_drawer.js",
+    styles: [
+      "styles/views/security_diagnostics.css?v=20261212",
+      "styles/views/projects.css?v=20261212",
+    ],
+    init: () => {
+      _callGlobalIfFn("initSecurityDrawer");
+      _callGlobalIfFn("setupTeam");
+    },
+  },
+  workspace_providers: {
+    module: "projects/workspace_providers.js",
+    styles: [
+      "styles/views/providers.css?v=20261212",
+      "styles/views/onboarding.css?v=20261212",
+      "styles/views/tools.css?v=20261212",
+    ],
+    init: () => {
+      _callGlobalIfFn("setupProjects");
+      _callGlobalIfFn("setupZeroKeySetupBanner");
+      _callGlobalIfFn("setupHumanizerTool");
+    },
+  },
+  compare: {
+    module: "chat/compare.js",
+    styles: ["styles/views/prompts_presets.css?v=20261212"],
+    init: () => {
+      _callGlobalIfFn("setupPromptsDrawer");
+    },
+  },
+  updater_controller: {
+    module: "settings/updater_controller.js",
+    styles: [],
+    init: () => {
+      _callGlobalIfFn("setupUpdateSystem");
+      _callGlobalIfFn("setupDesktopContextMenu");
+      _callGlobalIfFn("setupMessageSelectionPopover");
+    },
+  },
+  model_hub: {
+    module: "models/model_hub.js",
+    styles: [
+      "styles/views/model_hub.css?v=20261212",
+      "styles/views/models.css?v=20261212",
+    ],
+    init: () => {
+      _callGlobalIfFn("setupModalAccessibilityController");
+    },
+  },
+  presets: {
+    module: "presets/presets_controller.js",
+    styles: ["styles/views/prompts_presets.css?v=20261212"],
+    init: () => {},
+  },
+  command_palette: {
+    module: "ui/command_palette.js",
+    styles: [],
+    init: () => {
+      _callGlobalIfFn("setupCommandPaletteAndShortcuts");
+    },
+  },
+  preflight_runtime: {
+    module: "settings/preflight_runtime.js",
+    styles: [
+      "styles/views/diagnostics_shell.css?v=20261212",
+      "styles/views/onboarding.css?v=20261212",
+      "styles/views/security_diagnostics.css?v=20261212",
+    ],
+    init: () => {
+      _callGlobalIfFn("setupSettings");
+    },
+  },
+  local_server: {
+    module: "settings/local_server.js",
+    styles: ["styles/views/developer.css?v=20261212"],
+    init: () => {
+      _callGlobalIfFn("setupDeveloperLocalServer");
+    },
+  },
+  import_modal: {
+    module: "chat/import_modal.js",
+    styles: [],
+    init: () => {
+      _callGlobalIfFn("initChatImportUi");
+    },
+  },
+  load_settings_drawer: {
+    module: "models/load_settings_drawer.js",
+    styles: ["styles/views/models.css?v=20261212"],
+    init: () => {},
+  },
+  health_logs: {
+    module: "diagnostics/health_logs.js",
+    styles: ["styles/views/diagnostics_shell.css?v=20261212"],
+    init: () => {
+      _callGlobalIfFn("setupDeveloperLogsAndHealth");
+    },
+  },
+  documents_drawer: {
+    module: "rag/documents_drawer.js",
+    styles: [],
+    init: () => {
+      _callGlobalIfFn("initDocumentsDrawer");
+    },
+  },
+  cowork: {
+    module: "cowork/cowork_controller.js",
+    styles: [
+      "styles/views/cowork.css?v=20261212",
+      "styles/views/cowork_composer.css?v=20261212",
+    ],
+    init: () => {},
+  },
+});
+
+export const TAB_FEATURE_MAP = Object.freeze({
+  chat: { features: [], styles: [] },
+  projects: {
+    features: ["workspace_providers", "trust_drawer"],
+    styles: ["styles/views/projects.css?v=20261212"],
+  },
+  cowork: {
+    features: ["cowork", "virtual_office", "trust_drawer", "workspace_providers"],
+    styles: [
+      "styles/views/cowork.css?v=20261212",
+      "styles/views/cowork_composer.css?v=20261212",
+      "styles/views/office.css?v=20261212",
+    ],
+  },
+  team: {
+    features: ["cowork", "virtual_office", "trust_drawer", "workspace_providers"],
+    styles: [
+      "styles/views/cowork.css?v=20261212",
+      "styles/views/cowork_composer.css?v=20261212",
+      "styles/views/office.css?v=20261212",
+    ],
+  },
+  skills: {
+    features: ["virtual_office", "presets"],
+    styles: [
+      "styles/views/tools.css?v=20261212",
+      "styles/views/prompts_presets.css?v=20261212",
+    ],
+  },
+  models: {
+    features: ["hardware_fit", "model_hub", "virtual_office", "load_settings_drawer"],
+    styles: [
+      "styles/views/models.css?v=20261212",
+      "styles/views/model_hub.css?v=20261212",
+    ],
+  },
+  cloud: {
+    features: ["workspace_providers", "hardware_fit"],
+    styles: [
+      "styles/views/providers.css?v=20261212",
+      "styles/views/onboarding.css?v=20261212",
+    ],
+  },
+  tools: {
+    features: ["workspace_providers"],
+    styles: ["styles/views/tools.css?v=20261212"],
+  },
+  developer: {
+    features: ["local_server", "health_logs"],
+    styles: [
+      "styles/views/developer.css?v=20261212",
+      "styles/views/diagnostics_shell.css?v=20261212",
+    ],
+  },
+  settings: {
+    features: ["preflight_runtime", "workspace_providers", "updater_controller", "health_logs", "trust_drawer"],
+    styles: [
+      "styles/views/providers.css?v=20261212",
+      "styles/views/diagnostics_shell.css?v=20261212",
+      "styles/views/security_diagnostics.css?v=20261212",
+      "styles/views/onboarding.css?v=20261212",
+    ],
+  },
+});
+
+export const PREVIEW_HOSTS = Object.freeze({
+  openui: {
+    globalName: "HugurOpenUIHost",
+    script: "openui_host.js?v=20261210",
+    styles: ["openui_theme.css?v=20261212"],
+  },
+  mcp_app: {
+    globalName: "HugurMcpAppHost",
+    script: "mcp_app_host.js?v=20261209b",
+    styles: [],
+  },
+  artifact_preview: {
+    globalName: "HugurArtifactPreviewHost",
+    script: "assets/artifact_preview_host.js?v=20261221",
+    styles: [],
+    afterLoad: () => {
+      if (
+        typeof window !== "undefined" &&
+        window.HugurArtifactPreviewHost &&
+        typeof window.HugurArtifactPreviewHost.init === "function"
+      ) {
+        window.HugurArtifactPreviewHost.init();
+      }
+    },
+  },
+});
+
+/**
+ * Load a registered lazy feature (CSS + ES module) and run its one-time initializer.
+ * @param {string} featureKey
+ * @returns {Promise<Record<string, unknown>>}
+ */
+export function ensureFeature(featureKey) {
+  const entry = FEATURE_REGISTRY[featureKey];
+  if (!entry) return Promise.resolve({});
+  if (_initializedFeatures.has(featureKey)) {
+    return ensureStylesheets(entry.styles).then(
+      () => _loadedModules.get(entry.module) || {}
+    );
+  }
+  if (_inFlightFeatures.has(featureKey)) {
+    return _inFlightFeatures.get(featureKey);
+  }
+
+  const promise = Promise.all([
+    ensureStylesheets(entry.styles),
+    ensureModule(entry.module),
+  ])
+    .then(([, mod]) => {
+      if (!_initializedFeatures.has(featureKey)) {
+        _initializedFeatures.add(featureKey);
+        if (typeof entry.init === "function") {
+          try {
+            entry.init(mod);
+          } catch (err) {
+            console.warn(`[feature_loader] init failed for ${featureKey}:`, err);
+          }
+        }
+      }
+      _inFlightFeatures.delete(featureKey);
+      return mod;
+    })
+    .catch((err) => {
+      _inFlightFeatures.delete(featureKey);
+      throw err;
+    });
+
+  _inFlightFeatures.set(featureKey, promise);
+  return promise;
+}
+
+/**
+ * Load all stylesheets and lazy feature modules required for a given tab.
+ * @param {string} tab
+ * @returns {Promise<void>}
+ */
+export function ensureTabFeatures(tab) {
+  const spec = TAB_FEATURE_MAP[tab];
+  if (!spec) return Promise.resolve();
+  return Promise.all([
+    ensureStylesheets(spec.styles),
+    ...spec.features.map((key) => ensureFeature(key)),
+  ]).then(() => undefined);
+}
+
+/**
+ * Load an on-demand preview host classic script (and any associated stylesheet).
+ * @param {"openui" | "mcp_app" | "artifact_preview"} kind
+ * @returns {Promise<unknown>}
+ */
+export function ensurePreviewHost(kind) {
+  const spec = PREVIEW_HOSTS[kind];
+  if (!spec) return Promise.resolve(null);
+  if (typeof window !== "undefined" && window[spec.globalName]) {
+    return Promise.resolve(window[spec.globalName]);
+  }
+  if (_inFlightPreviewHosts.has(kind)) {
+    return _inFlightPreviewHosts.get(kind);
+  }
+
+  const promise = Promise.all([
+    ensureStylesheets(spec.styles),
+    ensureClassicScript(spec.script),
+  ])
+    .then(() => {
+      if (typeof spec.afterLoad === "function") {
+        spec.afterLoad();
+      }
+      _inFlightPreviewHosts.delete(kind);
+      return typeof window !== "undefined" ? window[spec.globalName] || null : null;
+    })
+    .catch((err) => {
+      _inFlightPreviewHosts.delete(kind);
+      throw err;
+    });
+
+  _inFlightPreviewHosts.set(kind, promise);
+  return promise;
+}
+
+export function isFeatureLoaded(featureKey) {
+  return _initializedFeatures.has(featureKey);
+}
+
+export function getLoadedFeatures() {
+  return Array.from(_initializedFeatures);
+}
+
+export function loadAllLazyFeatures() {
+  return Promise.all(Object.keys(FEATURE_REGISTRY).map((key) => ensureFeature(key)));
+}
+
+/**
+ * Schedule low-priority idle prefetching of non-initial feature modules.
+ * @param {string[]} [featureKeys]
+ */
+export function scheduleIdleFeaturePrefetch(featureKeys = Object.keys(FEATURE_REGISTRY)) {
+  if (typeof window !== "undefined" && window.__HUGUR_DISABLE_IDLE_PREFETCH__) {
+    return;
+  }
+  const rawKeys = Array.isArray(featureKeys) ? [...featureKeys] : [];
+  if (rawKeys.length === 0) return;
+
+  // Keep virtual_office last so tests waiting on window.openHubImportDrawer see all
+  // deferred domain modules initialized once idle prefetch completes.
+  const queue = [
+    ...rawKeys.filter((k) => k !== "virtual_office"),
+    ...rawKeys.filter((k) => k === "virtual_office"),
+  ];
+
+  const loadOne = (key) => {
+    const entry = FEATURE_REGISTRY[key];
+    if (!entry || _initializedFeatures.has(key)) return Promise.resolve();
+    return ensureModule(entry.module)
+      .then((mod) => {
+        if (!_initializedFeatures.has(key)) {
+          _initializedFeatures.add(key);
+          if (typeof entry.init === "function") {
+            try {
+              entry.init(mod);
+            } catch (err) {
+              console.warn(`[feature_loader] idle init failed for ${key}:`, err);
+            }
+          }
+        }
+      })
+      .catch(() => {});
+  };
+
+  const runBatch = () => {
+    const nonFinal = queue.filter((k) => k !== "virtual_office");
+    const finalKeys = queue.filter((k) => k === "virtual_office");
+    Promise.all(nonFinal.map(loadOne)).then(() =>
+      Promise.all(finalKeys.map(loadOne))
+    );
+  };
+
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(runBatch, { timeout: 50 });
+  } else {
+    setTimeout(runBatch, 0);
+  }
+}
+
+/**
+ * Register a lightweight async proxy on `globalThis` that loads a feature
+ * on first call and forwards to the real implementation.
+ * @param {string} fnName
+ * @param {string} featureKey
+ */
+export function registerLazyAsyncStub(fnName, featureKey) {
+  if (typeof globalThis[fnName] === "function") return;
+  const stub = async function (...args) {
+    await ensureFeature(featureKey);
+    const realFn = globalThis[fnName];
+    if (typeof realFn === "function" && realFn !== stub) {
+      return realFn.apply(this, args);
+    }
+    return undefined;
+  };
+  stub.__hugurLazyStub = featureKey;
+  try {
+    Object.defineProperty(globalThis, fnName, {
+      value: stub,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+  } catch {
+    // Ignore non-configurable properties
+  }
+}
+
+const _LAZY_ASYNC_STUBS = [
+  ["showPaiModal", "trust_drawer"],
+  ["showPaiConfirm", "trust_drawer"],
+  ["showPaiPrompt", "trust_drawer"],
+  ["openModelLoadSettingsDrawer", "load_settings_drawer"],
+  ["openSkillDistillModal", "virtual_office"],
+  ["openChatImportModal", "import_modal"],
+  ["exportChatFolder", "import_modal"],
+  ["setDocumentsDrawerOpen", "documents_drawer"],
+  ["fetchRagCollections", "documents_drawer"],
+  ["setPromptsDrawerOpen", "compare"],
+  ["invokePromptTemplate", "compare"],
+  ["loadPromptTemplates", "compare"],
+  ["dispatchCompareChatRequest", "compare"],
+  ["openPresetEditorDrawer", "presets"],
+  ["openCommandPalette", "command_palette"],
+  ["openDeliverableProjectFile", "trust_drawer"],
+  ["loadProjectFiles", "trust_drawer"],
+  ["openProjectFile", "trust_drawer"],
+  ["saveCurrentProjectFile", "trust_drawer"],
+  ["deleteProject", "trust_drawer"],
+  ["ensureActiveProjectFilesLoaded", "trust_drawer"],
+  ["confirmProjectEditorTransition", "trust_drawer"],
+  ["loadCoworkData", "cowork"],
+  ["loadCoworkMemory", "cowork"],
+  ["loadInstalledModels", "hardware_fit"],
+  ["loadCloudModels", "workspace_providers"],
+  ["loadSystemCapabilities", "workspace_providers"],
+  ["loadDoctorTelemetry", "workspace_providers"],
+  ["loadSkills", "virtual_office"],
+  ["loadMcpServers", "virtual_office"],
+  ["loadTeamRoster", "virtual_office"],
+  ["loadModelStoragePath", "virtual_office"],
+  ["checkStartupPreflight", "preflight_runtime"],
+  ["regeneratePrompt", "updater_controller"],
+  ["switchSettingsCategoryTab", "preflight_runtime"],
+  ["navigateToSettingsDiagnostics", "preflight_runtime"],
+  ["renderAgencyDirectory", "virtual_office"],
+  ["openPromptVariablesModal", "compare"],
+  ["closePromptVariablesModal", "compare"],
+  ["cloneAgencyRoleIntoPresetDrawer", "presets"],
+  ["loadProjects", "workspace_providers"],
+  ["activateProject", "workspace_providers"],
+  ["browseAndActivateProjectFolder", "workspace_providers"],
+  ["openNativeFolderDialog", "workspace_providers"],
+  ["openNativeFileDialog", "workspace_providers"],
+];
+
+let _lazyTriggersWired = false;
+
+/**
+ * Wire capture-phase DOM triggers and keyboard shortcuts so the first user
+ * interaction with any deferred drawer, popover, or modal transparently loads
+ * its feature bundle, runs its initializer, and replays the interaction.
+ */
+export function setupLazyFeatureTriggers() {
+  for (const [fnName, featureKey] of _LAZY_ASYNC_STUBS) {
+    registerLazyAsyncStub(fnName, featureKey);
+  }
+
+  if (_lazyTriggersWired || typeof document === "undefined" || typeof document.addEventListener !== "function") {
+    return;
+  }
+  _lazyTriggersWired = true;
+
+  const CLICK_TRIGGERS = [
+    { selector: "#engine-ready-btn", feature: "health_logs" },
+    { selector: "#security-drawer-toggle", feature: "trust_drawer" },
+    { selector: "#btn-toggle-documents-drawer", feature: "documents_drawer" },
+    { selector: "#btn-import-chat-history", feature: "import_modal" },
+    { selector: "#btn-toggle-prompts-drawer", feature: "compare" },
+    { selector: "#custom-model-trigger", feature: "hardware_fit" },
+    { selector: "#btn-chat-tools", feature: "hardware_fit" },
+    { selector: "#btn-chat-options", feature: "hardware_fit" },
+    { selector: "#btn-open-presets-drawer, #btn-manage-presets, [data-action='open-presets-drawer']", feature: "presets" },
+    { selector: "#btn-compare-mode-toggle, #compare-mode-toggle", feature: "compare" },
+    { selector: "#btn-command-palette", feature: "command_palette" },
+    { selector: "#btn-zero-key-setup, [data-zero-key-preset]", feature: "workspace_providers" },
+  ];
+
+  document.addEventListener(
+    "click",
+    (e) => {
+      if (!e || !e.target || typeof e.target.closest !== "function") return;
+      for (const trigger of CLICK_TRIGGERS) {
+        if (isFeatureLoaded(trigger.feature)) continue;
+        const el = e.target.closest(trigger.selector);
+        if (!el) continue;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        ensureFeature(trigger.feature)
+          .then(() => {
+            if (el.isConnected && typeof el.click === "function") {
+              el.click();
+            }
+          })
+          .catch((err) => {
+            console.warn(`[feature_loader] failed to load ${trigger.feature}:`, err);
+          });
+        return;
+      }
+    },
+    true
+  );
+
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (!e || isFeatureLoaded("command_palette")) return;
+      const key = String(e.key || "").toLowerCase();
+      const hasAccel = Boolean(e.ctrlKey || e.metaKey);
+      if (hasAccel && (key === "k" || key === "f" || key === "/")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        ensureFeature("command_palette")
+          .then(() => {
+            if (key === "k" && typeof globalThis.openCommandPalette === "function") {
+              globalThis.openCommandPalette();
+            } else if (key === "f" && typeof globalThis.openChatFindBar === "function") {
+              globalThis.openChatFindBar();
+            } else if (key === "/" && typeof globalThis.openShortcutsHelpModal === "function") {
+              globalThis.openShortcutsHelpModal();
+            }
+          })
+          .catch((err) => {
+            console.warn("[feature_loader] failed to load command_palette:", err);
+          });
+      }
+    },
+    true
+  );
+}
+
+registerCompatGlobals(
+  {
+    ensureStylesheet,
+    ensureStylesheets,
+    ensureClassicScript,
+    ensureModule,
+    ensureFeature,
+    ensureTabFeatures,
+    ensurePreviewHost,
+    isFeatureLoaded,
+    getLoadedFeatures,
+    loadAllLazyFeatures,
+    scheduleIdleFeaturePrefetch,
+    registerLazyAsyncStub,
+    setupLazyFeatureTriggers,
+    FEATURE_REGISTRY,
+    TAB_FEATURE_MAP,
+    PREVIEW_HOSTS,
+    LAZY_FEATURE_MODULES,
+  },
+  "core/feature_loader.js"
+);

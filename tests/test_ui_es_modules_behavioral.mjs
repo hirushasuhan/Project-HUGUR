@@ -7,7 +7,10 @@
  */
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 // Minimal host globals so browser-targeted ES modules can be imported in Node
 globalThis.Element ??= class Element {
@@ -78,10 +81,46 @@ const cmdPaletteMod = await import("../desktop/ui/modules/ui/command_palette.js"
 const compareMod = await import("../desktop/ui/modules/chat/compare.js");
 const compatMod = await import("../desktop/ui/modules/compat/globals.js");
 
-describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js)", () => {
-  it("loads all 32 domain ES modules and registers them in moduleRegistry", () => {
+const featureLoaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+
+describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js, core/feature_loader.js)", () => {
+  it("keeps non-initial feature modules out of main.js static imports", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const mainSrc = fs.readFileSync(
+      path.join(here, "..", "desktop", "ui", "modules", "main.js"),
+      "utf8"
+    );
+    const staticImports = new Set(
+      Array.from(mainSrc.matchAll(/import\s+["']\.\/([^"']+\.js)["'];/g), (m) => m[1])
+    );
+    assert.ok(Array.isArray(mainMod.LAZY_UI_MODULES));
+    assert.equal(mainMod.LAZY_UI_MODULES.length, 16);
+    for (const lazyMod of mainMod.LAZY_UI_MODULES) {
+      assert.equal(
+        staticImports.has(lazyMod),
+        false,
+        `Non-initial module ${lazyMod} must not be statically imported in main.js`
+      );
+    }
+    assert.ok(staticImports.size <= 17);
+  });
+
+  it("exports full module manifest and lazily registers all domain modules via feature_loader.js", async () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.ok(mainMod.LOADED_UI_MODULES.length >= 28);
+    assert.ok(mainMod.LOADED_UI_MODULES.length >= 32);
+    assert.ok(Array.isArray(mainMod.ALL_UI_MODULES));
+    assert.equal(mainMod.ALL_UI_MODULES.length, mainMod.LOADED_UI_MODULES.length);
+
+    // Verify deduplication of concurrent ensureModule calls
+    const [m1, m2] = await Promise.all([
+      featureLoaderMod.ensureModule("cowork/cowork_controller.js"),
+      featureLoaderMod.ensureModule("cowork/cowork_controller.js"),
+    ]);
+    assert.equal(m1, m2);
+
+    await Promise.all(
+      mainMod.LAZY_UI_MODULES.map((relPath) => featureLoaderMod.ensureModule(relPath))
+    );
     assert.ok(compatMod.moduleRegistry.size >= 28);
     assert.equal(typeof globalThis.normalizeReasoningEffort, "function");
     assert.equal(typeof globalThis.detectAndParseChatImportData, "function");
