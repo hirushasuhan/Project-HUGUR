@@ -80,7 +80,7 @@ jobs:
 
       - name: Core Rust Clippy (core)
         working-directory: core
-        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks
 
       - name: Rust Test Suite & Release Core Build
         working-directory: core
@@ -94,7 +94,7 @@ jobs:
 
       - name: Desktop Rust Clippy (desktop/src-tauri)
         working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Desktop Rust Unit Tests (desktop/src-tauri)
         working-directory: desktop/src-tauri
@@ -106,7 +106,7 @@ jobs:
           python desktop/scripts/validate_tauri_ipc.py
           python tools/ci_gate_runner.py desktop-scripts
 
-      - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
+      - name: Verify Unsafe Isolation (ADR-009 allowlist)
         run: |
           python tools/check_unsafe_isolation.py
 
@@ -341,7 +341,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
           RELEASE_CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
         run: |
-          python tools/package_release.py --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
+          python -m tools.package_release --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
 
       - name: Verify Release Archives & Checksums
         env:
