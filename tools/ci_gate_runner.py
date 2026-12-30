@@ -40,6 +40,8 @@ structured pass (0) and fail (1) exit codes across twelve gate modes:
   `test_desktop_security` under `research/` with zero-skip enforcement.
 - packaging-suite: Runs a named packaging test module under `tools/`
   (`--module`), emitting `::error` annotations and supporting `--allow-skip`.
+- dead-css: Runs the Desktop UI dead-CSS regression gate
+  (`tools/check_dead_css.py`) and fails closed on any orphaned CSS class.
 """
 
 from __future__ import annotations
@@ -1917,13 +1919,36 @@ def run_packaging_suite(
     return 0 if passed else 1
 
 
+def run_dead_css_check(repo_root: Path = REPO_ROOT) -> int:
+    """Run the Desktop UI dead-CSS regression gate (`tools/check_dead_css.py`)."""
+    checker_path = repo_root / "tools" / "check_dead_css.py"
+    if not checker_path.is_file():
+        print(
+            f"FATAL: Dead-CSS gate script not found: {checker_path}",
+            file=sys.stderr,
+        )
+        return 1
+    spec = importlib.util.spec_from_file_location("tools.check_dead_css", checker_path)
+    if spec is None or spec.loader is None:
+        print(
+            f"FATAL: Could not create module spec for {checker_path}",
+            file=sys.stderr,
+        )
+        return 1
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["tools.check_dead_css"] = module
+    spec.loader.exec_module(module)
+    return int(module.main(["--repo-root", str(repo_root)]))
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
             "browser-suite, root-unit-suite, desktop-scripts, tools-suite, "
-            "tools-unit-suite, js-suite, terminal-security-suite, packaging-suite)."
+            "tools-unit-suite, js-suite, terminal-security-suite, packaging-suite, "
+            "dead-css)."
         )
     )
     parser.add_argument(
@@ -1941,6 +1966,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "js-suite",
             "terminal-security-suite",
             "packaging-suite",
+            "dead-css",
         ),
         help="CI gate mode to execute.",
     )
@@ -2085,6 +2111,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )
+    if args.mode == "dead-css":
+        return run_dead_css_check()
 
     print(f"FATAL: Unknown gate mode: {args.mode}", file=sys.stderr)
     return 2

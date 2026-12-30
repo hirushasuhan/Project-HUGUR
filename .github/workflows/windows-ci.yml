@@ -51,7 +51,7 @@ jobs:
 
       - name: Run Dead-CSS Regression Check
         run: |
-          python3 tools/check_dead_css.py
+          python3 tools/ci_gate_runner.py dead-css
 
       - name: Run Stylelint Negative-Control Tests
         env:

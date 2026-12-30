@@ -167,14 +167,24 @@ class TestCheckDeadCss(unittest.TestCase):
         job_block = job_match.group(1)
 
         self.assertIn(
-            "python3 tools/check_dead_css.py",
+            "python3 tools/ci_gate_runner.py dead-css",
             job_block,
-            "ui-stylelint job must run tools/check_dead_css.py",
+            "ui-stylelint job must run tools/ci_gate_runner.py dead-css",
         )
         self.assertIn(
             "test_check_dead_css.py",
             ci_gate_runner.TOOLS_SUITE_PROFILES["ui-stylelint"],
             "tools/ci_gate_runner.py ui-stylelint profile must include test_check_dead_css.py",
+        )
+
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+            rc = ci_gate_runner.main(["dead-css"])
+        self.assertEqual(
+            rc,
+            0,
+            f"ci_gate_runner.py dead-css failed: {stdout_buf.getvalue()} {stderr_buf.getvalue()}",
         )
 
 
