@@ -1282,8 +1282,8 @@ export function _splitTableCells(line) {
   return window.HugurMarkdownCore._splitTableCells(line);
 }
 
-export function _buildCodeBlockHeaderInnerHtml(language) {
-  return window.HugurMarkdownCore._buildCodeBlockHeaderInnerHtml(language);
+export function _buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython) {
+  return window.HugurMarkdownCore._buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython);
 }
 
 export function _buildCodeBlockHtml(lang, code) {
@@ -1348,6 +1348,38 @@ document.addEventListener("click", (e) => {
   if (previewBtn) {
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.openFromCodeBlockButton === "function") {
       window.HugurArtifactPreviewHost.openFromCodeBlockButton(previewBtn);
+    }
+    return;
+  }
+
+  const stopCodeBtn = e.target.closest("[data-action='stop-code-block']");
+  if (stopCodeBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.stopFromButton === "function") {
+      window.HugurPythonRunner.stopFromButton(stopCodeBtn);
+    }
+    return;
+  }
+
+  const runCodeBtn = e.target.closest("[data-action='run-code-block'], .btn-run-code");
+  if (runCodeBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.runFromButton === "function") {
+      window.HugurPythonRunner.runFromButton(runCodeBtn);
+    }
+    return;
+  }
+
+  const rerunCodeBtn = e.target.closest("[data-action='rerun-code-block']");
+  if (rerunCodeBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.rerunFromButton === "function") {
+      window.HugurPythonRunner.rerunFromButton(rerunCodeBtn);
+    }
+    return;
+  }
+
+  const clearCodeOutputBtn = e.target.closest("[data-action='clear-code-output']");
+  if (clearCodeOutputBtn) {
+    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.clearFromButton === "function") {
+      window.HugurPythonRunner.clearFromButton(clearCodeOutputBtn);
     }
     return;
   }

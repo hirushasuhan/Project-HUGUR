@@ -436,12 +436,20 @@
     return false;
   }
 
-  function _buildCodeBlockHeaderInnerHtml(language, previewLang) {
+  function _isRunnablePythonCodeBlock(lang) {
+    const norm = String(lang || "").trim().toLowerCase();
+    return norm === "python" || norm === "py";
+  }
+
+  function _buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython = false) {
     const previewBtn = previewLang
       ? `<button type="button" class="btn-preview-code" data-action="preview-code-block" data-preview-lang="${escapeHtml(previewLang)}" title="Open live sandboxed preview" aria-label="Preview ${escapeHtml(previewLang.toUpperCase())} code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg><span>Preview</span></button>`
       : "";
     const copyBtn = `<button type="button" class="btn-copy-code" data-action="copy-code-block" title="Copy code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg><span>Copy</span></button>`;
-    return `<span class="code-lang font-mono-target">${language}</span><div class="code-block-actions">${previewBtn}${copyBtn}</div>`;
+    const runBtn = isRunnablePython
+      ? `<button type="button" class="btn-run-code" data-action="run-code-block" title="Run Python code block in OS sandbox" aria-label="Run Python code block"><svg class="btn-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor"></polygon></svg><span>Run</span></button>`
+      : "";
+    return `<span class="code-lang font-mono-target">${language}</span><div class="code-block-actions">${previewBtn}${copyBtn}${runBtn}</div>`;
   }
 
   function _buildMermaidBlockHtml(code, isClosed = true) {
@@ -482,6 +490,7 @@
     const language = escapeHtml(rawLang || "code");
     const normLang = rawLang.toLowerCase();
     const canPreview = isClosed && _isPreviewableCodeBlock(rawLang, code);
+    const canRunPython = isClosed && _isRunnablePythonCodeBlock(rawLang);
     const previewLang = canPreview
       ? (normLang === "svg" || normLang === "xml" ? "svg" : "html")
       : "";
@@ -495,7 +504,10 @@
     const previewAttrs = canPreview
       ? ` data-previewable="true" data-preview-lang="${escapeHtml(previewLang)}"`
       : "";
-    return `<div class="code-block-wrapper"${previewAttrs}><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language, previewLang)}</div>${codeRegion}</div>`;
+    const runnableAttrs = canRunPython
+      ? ' data-runnable="true" data-run-lang="python"'
+      : "";
+    return `<div class="code-block-wrapper"${previewAttrs}${runnableAttrs}><div class="code-block-header">${_buildCodeBlockHeaderInnerHtml(language, previewLang, canRunPython)}</div>${codeRegion}</div>`;
   }
 
   function _buildMdTableHeaderMeta(headers) {
@@ -1235,6 +1247,7 @@
     _splitTableCells,
     renderScrollableCodeRegion,
     renderAccessibleTable,
+    _isRunnablePythonCodeBlock,
     _buildCodeBlockHeaderInnerHtml,
     _buildMermaidBlockHtml,
     _buildCodeBlockHtml,

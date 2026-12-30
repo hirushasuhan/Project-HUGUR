@@ -21,6 +21,7 @@ import "./chat/folders.js";
 import "./chat/generation.js";
 import "./chat/dispatcher.js";
 import "./chat/renderer.js";
+import "./chat/python_runner.js";
 import "./security/trust_drawer.js";
 import "./office/virtual_office.js";
 import "./models/hardware_fit.js";
@@ -55,6 +56,7 @@ export const LOADED_UI_MODULES = Object.freeze([
   "chat/generation.js",
   "chat/dispatcher.js",
   "chat/renderer.js",
+  "chat/python_runner.js",
   "security/trust_drawer.js",
   "office/virtual_office.js",
   "models/hardware_fit.js",

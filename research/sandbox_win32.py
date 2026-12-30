@@ -24,6 +24,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Mapping
@@ -610,7 +611,7 @@ class Win32Sandbox:
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
-        self.timeout_sec = min(float(timeout_sec), 30.0)
+        self.timeout_sec = min(float(timeout_sec), 60.0)
         self.max_output_bytes = max_output_bytes
         self.max_processes = max(1, int(max_processes))
 
@@ -740,6 +741,7 @@ class Win32Sandbox:
         script_path: str,
         args: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the configured AppContainer + Job Object sandbox.
@@ -785,6 +787,7 @@ class Win32Sandbox:
 
         pipe_output = bytearray()
         timed_out = False
+        cancelled = False
         exit_code = 0
         wall_time = 0.0
 
@@ -962,16 +965,28 @@ class Win32Sandbox:
                             chunk.raw[: min(bytes_read.value, remaining)]
                         )
 
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    break
+
                 wait_res = self.k32.WaitForSingleObject(pi.hProcess, 50)
                 if wait_res != WAIT_TIMEOUT:
                     timed_out = False
+                    break
+
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
                     break
 
                 if (time.time() - t0) >= self.timeout_sec:
                     timed_out = True
                     break
 
-            if timed_out:
+            if cancelled:
+                self.k32.TerminateJobObject(self.hJob, 98)
+                self.k32.WaitForSingleObject(pi.hProcess, 2000)
+                exit_code = 98
+            elif timed_out:
                 self.k32.TerminateJobObject(self.hJob, 99)
                 self.k32.WaitForSingleObject(pi.hProcess, 2000)
                 exit_code = 99
@@ -1047,7 +1062,9 @@ class Win32Sandbox:
             stderr_str = file_err
 
         # Determine status
-        if timed_out or exit_code in (1816, 0xC0000044):
+        if cancelled:
+            status = "terminated"
+        elif timed_out or exit_code in (1816, 0xC0000044):
             status = "timeout"
         elif exit_code == 0:
             status = "ok"
