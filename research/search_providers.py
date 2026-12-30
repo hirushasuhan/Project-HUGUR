@@ -9,7 +9,7 @@ Supports:
   - kagi (Kagi Search API)
   - custom_http (Open WebUI external search provider POST contract with Bearer auth)
 
-Security Properties (Threats T22, T217):
+Security Properties (Threats T22, T220):
   - Non-secret search settings persist in `config.json` under `web_search`.
   - API keys / Bearer tokens are encrypted via `credential_store.protect_secret` and
     stored in an owner-only file (`search_credentials.json`).

@@ -294,7 +294,7 @@ def validate_user_config(data: dict[str, Any]) -> tuple[bool, str]:
 
 
 def validate_web_search_config(entry: dict[str, Any]) -> tuple[bool, str]:
-    """Validates non-secret web_search configuration dictionary (T22/T26/T217)."""
+    """Validates non-secret web_search configuration dictionary (T22/T26/T220)."""
     if not isinstance(entry, dict):
         return False, "'web_search' must be a JSON object"
     unknown = set(entry.keys()) - ALLOWED_WEB_SEARCH_KEYS
