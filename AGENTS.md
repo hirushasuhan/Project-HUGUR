@@ -73,7 +73,7 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
 python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
-pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, and core/ + desktop/src-tauri/ Rust hooks
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, validate-tauri-ipc, and core/ + desktop/src-tauri/ Rust hooks
 ```
 
 ### Python Research & Policy Suites (run from `research/` unless noted)
@@ -119,6 +119,7 @@ git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui resear
 # packaging/release_pins.json, tools/check_n_plus_1.py, and docs/FREEZE_CHECKLIST.md,
 # then verify with `python tools/check_pins.py --ref HEAD`.
 python desktop/scripts/validate_tauri_config.py
+python desktop/scripts/validate_tauri_ipc.py
 python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
 # UI Stylelint Design-Token Governance (locked toolchain, run from repo root)

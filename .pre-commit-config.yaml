@@ -37,7 +37,7 @@ repos:
 
       - id: cargo-clippy
         name: Rust clippy lint (core/)
-        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
+        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
         language: system
         files: ^core/.*(\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
@@ -51,7 +51,7 @@ repos:
 
       - id: cargo-clippy-desktop
         name: Rust clippy lint (desktop/src-tauri/)
-        entry: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+        entry: cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
         language: system
         files: ^desktop/src-tauri/.*(\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
@@ -67,14 +67,14 @@ repos:
         name: Tauri IPC parity validation (desktop/scripts/validate_tauri_ipc.py)
         entry: python desktop/scripts/validate_tauri_ipc.py
         language: system
-        files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash)\.js|scripts/validate_tauri_ipc\.py)$
+        files: ^desktop/(src-tauri/src/main\.rs|ui/(app|splash|modules/.+)\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
       - id: check-unsafe-isolation
         name: Rust unsafe isolation check (tools/check_unsafe_isolation.py)
         entry: python tools/check_unsafe_isolation.py
         language: system
-        files: ^(core/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation\.py)$
+        files: ^(core/(src/.*\.rs|pai_core_ext/.*\.rs|build\.rs)|desktop/src-tauri/.*\.rs|tools/check_unsafe_isolation\.py)$
         pass_filenames: false
 
       - id: check-codeowners-parity

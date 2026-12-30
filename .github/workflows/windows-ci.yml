@@ -578,14 +578,14 @@ jobs:
       - name: Rust Clippy
         working-directory: core
         run: |
-          cargo clippy --all-targets -- -D warnings
+          cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Rust Test Suite
         working-directory: core
         run: |
           cargo test
 
-      - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
+      - name: Verify Unsafe Isolation (ADR-009 allowlist)
         run: |
           python tools/check_unsafe_isolation.py
           python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
@@ -707,7 +707,7 @@ jobs:
         run: |
           cargo build --release
 
-      - name: Verify Unsafe Isolation (win32.rs only per ADR-009)
+      - name: Verify Unsafe Isolation (ADR-009 allowlist)
         run: |
           python tools/check_unsafe_isolation.py
           python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
