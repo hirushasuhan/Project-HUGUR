@@ -3,7 +3,7 @@
  * HUGUR Studio ES modules.
  *
  * All 32 feature and state modules under `desktop/ui/modules/` communicate
- * exclusively through static ES `import` / `export` declarations and `uiState`.
+ * exclusively through static ES `import` / `export` live bindings.
  * This bridge exposes ONLY the fixed, verified allowlist of symbols consumed
  * by classic non-module `<script>` helpers (`mcp_app_host.js`, `openui_host.js`,
  * `sse_stream.js`, `assets/artifact_preview_host.js`).

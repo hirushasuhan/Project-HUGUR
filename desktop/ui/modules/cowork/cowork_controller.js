@@ -8,11 +8,11 @@ import {
   runBridgeAction,
 } from "../client/bridge.js";
 import { renderAccessibleIconButtonHtml, showToast } from "../client/lifecycle.js";
-import { fetchOfficeStatusOnce, openSkillDistillModal } from "../office/virtual_office.js";
+import { _activeOfficeRunId, fetchOfficeStatusOnce, openSkillDistillModal } from "../office/virtual_office.js";
 import { _soloTaskDispatchErrors, loadSupervisorRuns, triggerSoloTaskAutoRun, updateActiveRunsSummary } from "../projects/workspace_providers.js";
 import { showPaiAlert, showPaiConfirm } from "../security/trust_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { uiState } from "../state/store.js";
+import { activeProjectPath } from "../chat/renderer.js";
 
 
 // ============================================================================
@@ -330,7 +330,7 @@ export async function loadCoworkTasks() {
       btn.addEventListener("click", (e) => {
         const btnEl = e.currentTarget || e.target?.closest?.("button");
         const tid = btnEl?.getAttribute("data-id");
-        const ws = btnEl?.getAttribute("data-ws") || uiState.activeProjectPath || "";
+        const ws = btnEl?.getAttribute("data-ws") || activeProjectPath || "";
         openSkillDistillModal({ task_id: tid, project_path: ws, scope: ws ? "project" : "global", sourceBtn: btnEl });
       });
     });
@@ -459,5 +459,5 @@ export async function loadCoworkData() {
   ]);
 
   // 5. Refresh live Virtual Software Office floor state
-  fetchOfficeStatusOnce(uiState._activeOfficeRunId, "");
+  fetchOfficeStatusOnce(_activeOfficeRunId, "");
 }

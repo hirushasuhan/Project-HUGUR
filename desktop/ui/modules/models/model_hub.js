@@ -18,8 +18,10 @@ import { closeMcpSecretModal } from "../office/virtual_office.js";
 import { dismissPreflightModal } from "../projects/workspace_providers.js";
 import { showPaiPrompt } from "../security/trust_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
 import { closeCommandPalette, closeShortcutsHelpModal, isElementVisibleOverlay } from "../ui/command_palette.js";
+export let _modalA11yController = null;
+export let _modalA11yInitialized = false;
 
 
 // ============================================================================
@@ -189,7 +191,7 @@ export function initModelHub() {
       btnReindex.disabled = true;
       btnReindex.textContent = "Indexing...";
       try {
-        const res = await fetch(`${uiState.API_BASE}/api/hub/reindex`, {
+        const res = await fetch(`${API_BASE}/api/hub/reindex`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ force: false }),
@@ -249,7 +251,7 @@ export async function promptAndAddWatchFolder() {
 
 export async function addHubWatchFolder(folderPath, label = "") {
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`, {
+    const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "add", path: folderPath, label }),
@@ -418,7 +420,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
 
   try {
     const fetchOpts = controller ? { signal: controller.signal } : undefined;
-    const res = await fetch(`${uiState.API_BASE}/api/hub/search?${qs.toString()}`, fetchOpts);
+    const res = await fetch(`${API_BASE}/api/hub/search?${qs.toString()}`, fetchOpts);
     if (reqSeq !== _hubState.searchRequestSeq) return null;
 
     if (!res.ok) {
@@ -548,7 +550,7 @@ export async function selectHubModel(modelSummary) {
   try {
     const qs = new URLSearchParams({ id: modelSummary.id, registry: modelSummary.registry });
     const fetchOpts = controller ? { signal: controller.signal } : undefined;
-    const res = await fetch(`${uiState.API_BASE}/api/hub/model_detail?${qs.toString()}`, fetchOpts);
+    const res = await fetch(`${API_BASE}/api/hub/model_detail?${qs.toString()}`, fetchOpts);
     if (reqSeq !== _hubState.detailRequestSeq) return;
 
     const { isJson, data } = await _parseJsonResponseSafe(res);
@@ -781,7 +783,7 @@ export async function handleHubQueueAction(detail) {
   }
 
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/hub/queue`, {
+    const res = await fetch(`${API_BASE}/api/hub/queue`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -842,7 +844,7 @@ function renderHubWatchFoldersError(message) {
 export async function loadHubWatchFolders() {
   const fallbackMsg = "The local HUGUR bridge could not load watch folders and indexed GGUF models. Retry once the bridge is available.";
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`);
+    const res = await fetch(`${API_BASE}/api/hub/watch_folders`);
     if (!res.ok) {
       renderHubWatchFoldersError(fallbackMsg);
       return null;
@@ -893,7 +895,7 @@ export function renderHubWatchFolders() {
           unlinkBtn.addEventListener("click", async () => {
             unlinkBtn.disabled = true;
             try {
-              const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`, {
+              const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ action: "remove", path: wf.path }),
@@ -1003,7 +1005,7 @@ export function renderHubIndexedModels() {
         const rt = e.target.value;
         runtimeSel.disabled = true;
         try {
-          const res = await fetch(`${uiState.API_BASE}/api/hub/watch_folders`, {
+          const res = await fetch(`${API_BASE}/api/hub/watch_folders`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action: "set_runtime", model: m.name, runtime: rt }),
@@ -1065,7 +1067,7 @@ function renderHubQueueError(message) {
 export async function loadHubQueue() {
   const fallbackMsg = "The local HUGUR bridge could not load the download queue. Polling is paused until you retry.";
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/hub/queue`);
+    const res = await fetch(`${API_BASE}/api/hub/queue`);
     if (!res.ok) {
       renderHubQueueError(fallbackMsg);
       return null;
@@ -1163,7 +1165,7 @@ export function renderHubQueue(jobs) {
           b.disabled = true;
         });
         try {
-          const res = await fetch(`${uiState.API_BASE}/api/hub/queue`, {
+          const res = await fetch(`${API_BASE}/api/hub/queue`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ action, job_id: job.job_id }),
@@ -1616,8 +1618,8 @@ export const DisclosureOverlayController = (() => {
 
 
 export function setupModalAccessibilityController() {
-  if (uiState._modalA11yInitialized) return uiState._modalA11yController;
-  uiState._modalA11yInitialized = true;
+  if (_modalA11yInitialized) return _modalA11yController;
+  _modalA11yInitialized = true;
 
   const FOCUSABLE_SELECTOR = [
     "a[href]",
@@ -1918,7 +1920,7 @@ export function setupModalAccessibilityController() {
     return onModalClosed(modal, options);
   }
 
-  uiState._modalA11yController = {
+  _modalA11yController = {
     closeModalSync,
     restoreFocus,
     hasOpenModal: () =>
@@ -2254,19 +2256,19 @@ export function setupModalAccessibilityController() {
     return { closed: wasOpen, previousFocus };
   }
 
-  uiState._modalA11yController = {
+  _modalA11yController = {
     hasOpenModal,
     getTopModal,
     closeModal,
     closeModalSync,
     restoreFocus,
   };
-  return uiState._modalA11yController;
+  return _modalA11yController;
 }
 
 export function shouldBlockGlobalShortcutForModal(e) {
-  const topModal = uiState._modalA11yController
-    ? uiState._modalA11yController.getTopModal()
+  const topModal = _modalA11yController
+    ? _modalA11yController.getTopModal()
     : Array.from(document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock'))
         .filter(isElementVisibleOverlay)
         .pop() || null;
@@ -2298,4 +2300,14 @@ export function shouldBlockGlobalShortcutForModal(e) {
   }
 
   return true;
+}
+
+// Cross-module state setters
+export function __set__modalA11yController(next) {
+  _modalA11yController = next;
+  return _modalA11yController;
+}
+export function __set__modalA11yInitialized(next) {
+  _modalA11yInitialized = next;
+  return _modalA11yInitialized;
 }

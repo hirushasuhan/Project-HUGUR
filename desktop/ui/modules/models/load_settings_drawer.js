@@ -1,10 +1,15 @@
 // HUGUR Studio ES Module: models/load_settings_drawer.js
 import { fetchBridgeJson } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { loadInstalledModels, refreshHardwareFitCache } from "./hardware_fit.js";
+import {
+  activeModel,
+  availableModels,
+  loadInstalledModels,
+  refreshHardwareFitCache,
+} from "./hardware_fit.js";
 import { formatLoadSettingsFitMode } from "./header_memory.js";
 import { _hubState } from "./model_hub.js";
-import { uiState } from "../state/store.js";
+
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 
 
@@ -33,13 +38,13 @@ export function _isLocalGgufModelEntry(m) {
 }
 
 export function _findActiveLocalGgufModel() {
-  const models = Array.isArray(uiState.availableModels) ? uiState.availableModels : [];
+  const models = Array.isArray(availableModels) ? availableModels : [];
   const activeInstalled = models.find((m) => m && m.is_active && _isLocalGgufModelEntry(m));
   if (activeInstalled) return activeInstalled.name;
   const indexed = (typeof _hubState !== "undefined" && Array.isArray(_hubState.indexedModels))
     ? _hubState.indexedModels
     : [];
-  const curName = (typeof uiState.activeModel === "string" && uiState.activeModel) ? uiState.activeModel.toLowerCase() : "";
+  const curName = (typeof activeModel === "string" && activeModel) ? activeModel.toLowerCase() : "";
   if (curName) {
     const matchInst = models.find((m) => _isLocalGgufModelEntry(m) && String(m.name || "").toLowerCase() === curName);
     if (matchInst) return matchInst.name;

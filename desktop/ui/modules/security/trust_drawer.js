@@ -1,7 +1,17 @@
 // HUGUR Studio ES Module: security/trust_drawer.js
-import { getFilteredAgencyAgentsWithTotal, isSkillsViewActive, loadAgencyCatalog } from "../chat/followups.js";
+import {
+  __set__agencyDirectoryRendered,
+  agencyCatalog,
+  agencyCatalogLoaded,
+  agencyDivisions,
+  getFilteredAgencyAgentsWithTotal,
+  isSkillsViewActive,
+  loadAgencyCatalog,
+} from "../chat/followups.js";
 import {
   activateProject,
+  activeProjectName,
+  activeProjectPath,
   browseAndActivateProjectFolder,
   loadProjects,
   pathsMatch,
@@ -41,6 +51,19 @@ import { loadCoworkData } from "../cowork/cowork_controller.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import {
   OFFICE_ROLE_UI,
+  __set__activeOfficeRunId,
+  __set__lastOfficeControlSnapshot,
+  __set__mcpSelectedServerName,
+  __set__officeAutoFollow,
+  __set__selectedOfficeRole,
+  _activeOfficeRunId,
+  _lastOfficeControlSnapshot,
+  _lastOfficeState,
+  _mcpSelectedServerName,
+  _mcpStudioServers,
+  _officeAutoFollow,
+  _selectedOfficeRole,
+  currentDeliverables,
   fetchOfficeStatusOnce,
   loadMcpServers,
   loadTeamRoster,
@@ -55,8 +78,15 @@ import {
 } from "../office/virtual_office.js";
 import { _soloTaskDispatchErrors, runContinuousSupervisor, triggerSoloTaskAutoRun } from "../projects/workspace_providers.js";
 import { escapeHtml, formatMarkdown, renderRichVisualCard } from "../settings/updater_controller.js";
-import { sanitizeUrl, uiState } from "../state/store.js";
+import { API_BASE, sanitizeUrl } from "../state/store.js";
 import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+export let _paiModalActiveClose = null;
+export let _pendingRemoveOfficeRole = null;
+export let activeProjectFiles = [];
+export let activeProjectFilesPath = "";
+export let deliverablesTabController = null;
+export let lastAnnouncedEditorState = "";
+export let projectEditorLoadSeq = 0;
 
 
 // =============================================================================
@@ -219,7 +249,7 @@ export const TrustStateStore = {
 
   async syncFromServer() {
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/security/status`);
+      const res = await fetch(`${API_BASE}/api/security/status`);
       if (!res.ok) return null;
       const data = await res.json();
       if (!data || !data.success) return null;
@@ -261,7 +291,7 @@ export const TrustStateStore = {
     this.renderDrawer();
 
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/desktop/confirm_action`, {
+      const res = await fetch(`${API_BASE}/api/desktop/confirm_action`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -382,7 +412,7 @@ export const TrustStateStore = {
   },
 
   async toggleMcpPolicy(serverName, patch) {
-    const studioList = typeof uiState._mcpStudioServers !== "undefined" && Array.isArray(uiState._mcpStudioServers) ? uiState._mcpStudioServers : [];
+    const studioList = typeof _mcpStudioServers !== "undefined" && Array.isArray(_mcpStudioServers) ? _mcpStudioServers : [];
     const srv =
       (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
       studioList.find((s) => s.name === serverName);
@@ -447,7 +477,7 @@ export const TrustStateStore = {
     }
 
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/mcp/toggle`, {
+      const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(reqBody),
@@ -470,7 +500,7 @@ export const TrustStateStore = {
   },
 
   async toggleMcpTool(serverName, toolName, nextEnabled) {
-    const studioList = typeof uiState._mcpStudioServers !== "undefined" && Array.isArray(uiState._mcpStudioServers) ? uiState._mcpStudioServers : [];
+    const studioList = typeof _mcpStudioServers !== "undefined" && Array.isArray(_mcpStudioServers) ? _mcpStudioServers : [];
     const srv =
       (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
       studioList.find((s) => s.name === serverName);
@@ -510,7 +540,7 @@ export const TrustStateStore = {
     }
 
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/mcp/toggle`, {
+      const res = await fetch(`${API_BASE}/api/mcp/toggle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(reqBody),
@@ -745,8 +775,8 @@ export const TrustStateStore = {
 
 export function openMcpServerInStudio(serverName) {
   const targetName = String(serverName || "").trim();
-  if (targetName && typeof uiState._mcpSelectedServerName !== "undefined") {
-    uiState._mcpSelectedServerName = targetName;
+  if (targetName && typeof _mcpSelectedServerName !== "undefined") {
+    (typeof __set__mcpSelectedServerName === "function" ? __set__mcpSelectedServerName(targetName) : (globalThis._mcpSelectedServerName = (targetName)));
   }
   if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
     TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
@@ -893,8 +923,8 @@ export function showPaiModal(options = {}) {
     return Promise.resolve(options.mode === "prompt" ? null : false);
   }
 
-  if (typeof uiState._paiModalActiveClose === "function") {
-    uiState._paiModalActiveClose(options.mode === "prompt" ? null : false);
+  if (typeof _paiModalActiveClose === "function") {
+    _paiModalActiveClose(options.mode === "prompt" ? null : false);
   }
 
   const titleEl = document.getElementById("pai-dialog-title");
@@ -1056,7 +1086,7 @@ export function showPaiModal(options = {}) {
     const cleanup = (result) => {
       if (settled) return;
       settled = true;
-      uiState._paiModalActiveClose = null;
+      _paiModalActiveClose = null;
       if (inputEl) {
         inputEl.value = "";
         inputEl.type = "text";
@@ -1088,7 +1118,7 @@ export function showPaiModal(options = {}) {
       resolve(result);
     };
 
-    uiState._paiModalActiveClose = cleanup;
+    _paiModalActiveClose = cleanup;
 
     const onConfirm = () => {
       if (options.confirmResult !== undefined) {
@@ -1203,7 +1233,7 @@ export async function deleteProject(folderPath) {
   });
   if (!ok) return;
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/projects/delete`, {
+    const res = await fetch(`${API_BASE}/api/projects/delete`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ path: folderPath }),
@@ -1219,12 +1249,12 @@ export async function deleteProject(folderPath) {
 }
 
 export function updateActiveProjectUI() {
-  if (uiState.activeProjectPath && uiState.activeProjectName) {
+  if (activeProjectPath && activeProjectName) {
     chatProjectBanner.classList.remove("hidden");
-    chatProjectName.textContent = uiState.activeProjectName;
-    chatProjectPath.textContent = uiState.activeProjectPath;
+    chatProjectName.textContent = activeProjectName;
+    chatProjectPath.textContent = activeProjectPath;
     if (teamTargetProjNote) {
-      teamTargetProjNote.textContent = `Target: ${uiState.activeProjectName} (${uiState.activeProjectPath})`;
+      teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
     }
   } else {
     chatProjectBanner.classList.add("hidden");
@@ -1248,7 +1278,7 @@ export function normalizeWorkspaceRelPath(relPath) {
 export function findMatchingWorkspaceFile(candidateRelPath) {
   const target = normalizeWorkspaceRelPath(candidateRelPath).toLowerCase();
   if (!target) return "";
-  for (const rel of uiState.activeProjectFiles) {
+  for (const rel of activeProjectFiles) {
     if (normalizeWorkspaceRelPath(rel).toLowerCase() === target) {
       return rel;
     }
@@ -1269,8 +1299,8 @@ export function announceProjectEditorState(message, isError = false) {
   if (editorStatusLive) {
     editorStatusLive.textContent = text;
   }
-  if (text === uiState.lastAnnouncedEditorState && !isError) return;
-  uiState.lastAnnouncedEditorState = text;
+  if (text === lastAnnouncedEditorState && !isError) return;
+  lastAnnouncedEditorState = text;
   if (typeof window !== "undefined" && window.HugurA11y) {
     if (isError && typeof window.HugurA11y.announceAlert === "function") {
       window.HugurA11y.announceAlert(text);
@@ -1285,8 +1315,8 @@ export function syncProjectEditorUI() {
   const showUnsaved = Boolean(hasFile && (projectEditorState.isDirty || projectEditorState.isNewUnsaved));
   const matchesActiveProject = Boolean(
     projectEditorState.projectPath &&
-    uiState.activeProjectPath &&
-    pathsMatch(projectEditorState.projectPath, uiState.activeProjectPath)
+    activeProjectPath &&
+    pathsMatch(projectEditorState.projectPath, activeProjectPath)
   );
 
   if (currentOpenFilename) {
@@ -1357,7 +1387,7 @@ export function syncProjectEditorUI() {
 }
 
 export function resetProjectEditorState() {
-  uiState.projectEditorLoadSeq += 1;
+  projectEditorLoadSeq += 1;
   projectEditorState.projectPath = "";
   projectEditorState.filePath = "";
   projectEditorState.savedContent = "";
@@ -1366,7 +1396,7 @@ export function resetProjectEditorState() {
   projectEditorState.isLoading = false;
   projectEditorState.isSaving = false;
   projectEditorState.loadError = "";
-  uiState.lastAnnouncedEditorState = "";
+  lastAnnouncedEditorState = "";
 
   if (codeEditorTextarea) {
     codeEditorTextarea.value = "";
@@ -1384,7 +1414,7 @@ export async function saveCurrentProjectFile() {
   if (!targetProjectPath || !targetFilePath || projectEditorState.loadError) {
     return false;
   }
-  if (!uiState.activeProjectPath || !pathsMatch(targetProjectPath, uiState.activeProjectPath)) {
+  if (!activeProjectPath || !pathsMatch(targetProjectPath, activeProjectPath)) {
     const msg = "Save blocked: the open file does not belong to the active project workspace.";
     showToast(msg, "error", "Workspace Mismatch");
     announceProjectEditorState(msg, true);
@@ -1400,7 +1430,7 @@ export async function saveCurrentProjectFile() {
   announceProjectEditorState(`Saving ${targetFilePath}...`);
 
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/projects/file/save`, {
+    const res = await fetch(`${API_BASE}/api/projects/file/save`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1451,7 +1481,7 @@ export async function confirmProjectEditorTransition(actionDescription) {
   if (!hasUnsavedProjectEditorChanges()) {
     return true;
   }
-  const projectLabel = uiState.activeProjectName || projectEditorState.projectPath || "this workspace";
+  const projectLabel = activeProjectName || projectEditorState.projectPath || "this workspace";
   const choice = await showPaiModal({
     title: "Unsaved Changes",
     badge: "Editor",
@@ -1475,26 +1505,26 @@ export async function confirmProjectEditorTransition(actionDescription) {
 
 export async function ensureActiveProjectFilesLoaded(folderPath) {
   if (!folderPath) return;
-  if (pathsMatch(uiState.activeProjectFilesPath, folderPath) && uiState.activeProjectFiles.length > 0) {
+  if (pathsMatch(activeProjectFilesPath, folderPath) && activeProjectFiles.length > 0) {
     return;
   }
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
+    const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
-    if (res.ok && data && data.success && Array.isArray(data.files) && pathsMatch(folderPath, uiState.activeProjectPath)) {
-      uiState.activeProjectFiles = data.files
+    if (res.ok && data && data.success && Array.isArray(data.files) && pathsMatch(folderPath, activeProjectPath)) {
+      activeProjectFiles = data.files
         .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
         .filter(Boolean);
-      uiState.activeProjectFilesPath = folderPath;
+      activeProjectFilesPath = folderPath;
     }
   } catch { /* ignore */ }
 }
 
 export async function openDeliverableProjectFile(projPath, filePath) {
-  const targetProject = projPath || uiState.activeProjectPath;
+  const targetProject = projPath || activeProjectPath;
   switchTab("projects");
   if (!filePath) return false;
-  if (targetProject && !pathsMatch(targetProject, uiState.activeProjectPath)) {
+  if (targetProject && !pathsMatch(targetProject, activeProjectPath)) {
     const activated = await activateProject(targetProject);
     if (!activated) return false;
     return await openProjectFile(targetProject, filePath, null, { skipUnsavedGuard: true });
@@ -1506,14 +1536,14 @@ export async function loadProjectFiles(folderPath) {
   if (!folderPath) return;
   fileTreeContainer.innerHTML = `<div class="file-tree-empty text-muted">Loading project files...</div>`;
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
+    const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
     if (data.success) {
-      if (pathsMatch(folderPath, uiState.activeProjectPath)) {
-        uiState.activeProjectFiles = (data.files || [])
+      if (pathsMatch(folderPath, activeProjectPath)) {
+        activeProjectFiles = (data.files || [])
           .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
           .filter(Boolean);
-        uiState.activeProjectFilesPath = folderPath;
+        activeProjectFilesPath = folderPath;
       }
       renderFileTree(data.files, folderPath);
     } else {
@@ -1594,7 +1624,7 @@ export async function openProjectFile(basePath, filename, itemElem, options = {}
     if (!canProceed) return false;
   }
 
-  const loadSeq = typeof uiState.projectEditorLoadSeq === "number" ? ++uiState.projectEditorLoadSeq : 0;
+  const loadSeq = typeof projectEditorLoadSeq === "number" ? ++projectEditorLoadSeq : 0;
   if (editorState) {
     editorState.projectPath = basePath;
     editorState.filePath = relFile;
@@ -1635,9 +1665,9 @@ export async function openProjectFile(basePath, filename, itemElem, options = {}
   }
 
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/projects/file/content?path=${encodeURIComponent(basePath)}&file=${encodeURIComponent(relFile)}`);
+    const res = await fetch(`${API_BASE}/api/projects/file/content?path=${encodeURIComponent(basePath)}&file=${encodeURIComponent(relFile)}`);
     const data = await res.json();
-    if (typeof uiState.projectEditorLoadSeq === "number" && loadSeq !== uiState.projectEditorLoadSeq) return false;
+    if (typeof projectEditorLoadSeq === "number" && loadSeq !== projectEditorLoadSeq) return false;
 
     if ((res.ok === undefined || res.ok) && data && data.success) {
       const content = data.content !== undefined ? data.content : "";
@@ -1684,7 +1714,7 @@ export async function openProjectFile(basePath, filename, itemElem, options = {}
     }
     return false;
   } catch (err) {
-    if (typeof uiState.projectEditorLoadSeq === "number" && loadSeq !== uiState.projectEditorLoadSeq) return false;
+    if (typeof projectEditorLoadSeq === "number" && loadSeq !== projectEditorLoadSeq) return false;
     const errMsg = `Connection error: ${err.message}`;
     if (editorState) {
       editorState.isLoading = false;
@@ -1710,7 +1740,7 @@ export async function openProjectFile(basePath, filename, itemElem, options = {}
 
 // 4. AI Team System (FIPA-ACL Multi-Agent SDLC)
 export function setupTeam() {
-  uiState.deliverablesTabController = AriaTabController.createTablist({
+  deliverablesTabController = AriaTabController.createTablist({
     container: ".deliverables-tab-bar",
     tabSelector: ".deliv-tab-btn",
     idPrefix: "deliv-tab",
@@ -1723,13 +1753,13 @@ export function setupTeam() {
   btnCopyDeliverable.addEventListener("click", () => {
     const activeTab = document.querySelector(".deliverables-tab-bar .deliv-tab-btn.active")?.getAttribute("data-tab") || "code";
     let text = "";
-    if (activeTab === "plan") text = uiState.currentDeliverables.plan;
-    else if (activeTab === "specialist") text = uiState.currentDeliverables.specialist;
-    else if (activeTab === "qa") text = uiState.currentDeliverables.qa;
-    else if (activeTab === "explore") text = (uiState.currentDeliverables.explorer_findings || "") + "\n\n" + (uiState.currentDeliverables.citations || []).join("\n");
-    else if (activeTab === "debug") text = JSON.stringify(uiState.currentDeliverables.debug_report || {}, null, 2);
+    if (activeTab === "plan") text = currentDeliverables.plan;
+    else if (activeTab === "specialist") text = currentDeliverables.specialist;
+    else if (activeTab === "qa") text = currentDeliverables.qa;
+    else if (activeTab === "explore") text = (currentDeliverables.explorer_findings || "") + "\n\n" + (currentDeliverables.citations || []).join("\n");
+    else if (activeTab === "debug") text = JSON.stringify(currentDeliverables.debug_report || {}, null, 2);
     else if (activeTab === "code") {
-      text = Object.entries(uiState.currentDeliverables.code || {})
+      text = Object.entries(currentDeliverables.code || {})
         .map(([fname, c]) => `=== File: ${fname} ===\n${c}\n`)
         .join("\n\n");
     }
@@ -1743,9 +1773,9 @@ export function setupTeam() {
   if (btnQuickScout) {
     btnQuickScout.addEventListener("click", async () => {
       const q = teamTaskInput.value.trim() || "project codebase structure";
-      await startAsyncOfficeAction(`${uiState.API_BASE}/api/team/explore`, {
+      await startAsyncOfficeAction(`${API_BASE}/api/team/explore`, {
         query: q,
-        project_dir: uiState.activeProjectPath || "",
+        project_dir: activeProjectPath || "",
         async_mode: true,
       }, {
         triggerBtn: btnQuickScout,
@@ -1760,9 +1790,9 @@ export function setupTeam() {
   if (btnQuickDebug) {
     btnQuickDebug.addEventListener("click", async () => {
       const bug = teamTaskInput.value.trim() || "Diagnose runtime defect or gameplay/UI bug in codebase";
-      await startAsyncOfficeAction(`${uiState.API_BASE}/api/team/debug`, {
+      await startAsyncOfficeAction(`${API_BASE}/api/team/debug`, {
         bug: bug,
-        project_dir: uiState.activeProjectPath || "",
+        project_dir: activeProjectPath || "",
         async_mode: true,
       }, {
         triggerBtn: btnQuickDebug,
@@ -1774,20 +1804,20 @@ export function setupTeam() {
   }
 
   const openWebPreviewFromUi = async (btnEl) => {
-    const srvUrl = (uiState._lastOfficeState && uiState._lastOfficeState.preview_url) || "";
-    if (!srvUrl && !uiState.activeProjectPath) {
+    const srvUrl = (_lastOfficeState && _lastOfficeState.preview_url) || "";
+    if (!srvUrl && !activeProjectPath) {
       const picked = await browseAndActivateProjectFolder();
-      if (!picked || !uiState.activeProjectPath) {
+      if (!picked || !activeProjectPath) {
         showToast("Select or activate a web project folder first to preview in browser.", "info", "Web Preview");
         return;
       }
     }
     if (btnEl) btnEl.disabled = true;
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/desktop/open_preview`, {
+      const res = await fetch(`${API_BASE}/api/desktop/open_preview`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: srvUrl, project_dir: uiState.activeProjectPath || "", open_browser: true, inspect: true }),
+        body: JSON.stringify({ url: srvUrl, project_dir: activeProjectPath || "", open_browser: true, inspect: true }),
       });
       const d = await res.json();
       if (d.success && d.url) {
@@ -1867,7 +1897,7 @@ export function setupTeam() {
     const modelSel = document.getElementById("cowork-run-model");
     const taskModel = modelSel ? modelSel.value : "";
     const folderSel = document.getElementById("cowork-run-folder");
-    const targetFolder = (folderSel && folderSel.value) || uiState.activeProjectPath || "";
+    const targetFolder = (folderSel && folderSel.value) || activeProjectPath || "";
     const checklistRaw = document.getElementById("cowork-run-checklist")?.value || "";
     const checklist = checklistRaw.split("\n").map((s) => s.trim()).filter(Boolean);
 
@@ -1886,7 +1916,7 @@ export function setupTeam() {
       const title = task.length > 72 ? `${task.slice(0, 69)}...` : task;
       if (btnRunTeam) btnRunTeam.disabled = true;
       try {
-        const res = await fetch(`${uiState.API_BASE}/api/cowork/tasks/create`, {
+        const res = await fetch(`${API_BASE}/api/cowork/tasks/create`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -1931,24 +1961,24 @@ export function setupTeam() {
   const btnCancelOffice = document.getElementById("btn-office-cancel-run");
   if (btnCancelOffice) {
     btnCancelOffice.addEventListener("click", async () => {
-      const targetRunId = uiState._activeOfficeRunId;
+      const targetRunId = _activeOfficeRunId;
       btnCancelOffice.disabled = true;
       try {
-        const res = await fetch(`${uiState.API_BASE}/api/team/cancel`, {
+        const res = await fetch(`${API_BASE}/api/team/cancel`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ run_id: targetRunId }),
         });
         const data = await res.json().catch(() => ({}));
         stopOfficePolling();
-        uiState._activeOfficeRunId = "";
+        (typeof __set__activeOfficeRunId === "function" ? __set__activeOfficeRunId("") : (globalThis._activeOfficeRunId = ("")));
         if (btnRunTeam) btnRunTeam.disabled = false;
         if (data && data.roles) {
           renderVirtualOfficeStage(data);
-        } else if (uiState._lastOfficeState) {
-          uiState._lastOfficeState.status = "CANCELLED";
-          uiState._lastOfficeState.error = "Sprint stopped by user.";
-          renderVirtualOfficeStage(uiState._lastOfficeState);
+        } else if (_lastOfficeState) {
+          _lastOfficeState.status = "CANCELLED";
+          _lastOfficeState.error = "Sprint stopped by user.";
+          renderVirtualOfficeStage(_lastOfficeState);
         }
         showToast("Team sprint stopped cleanly.", "info", "Sprint Cancelled");
       } catch (err) {
@@ -1962,19 +1992,19 @@ export function setupTeam() {
   const autoFollowEl = document.getElementById("office-auto-follow");
   if (autoFollowEl) {
     autoFollowEl.addEventListener("change", () => {
-      uiState._officeAutoFollow = Boolean(autoFollowEl.checked);
-      if (uiState._lastOfficeState) {
-        if (uiState._officeAutoFollow && uiState._lastOfficeState.active_role) {
-          uiState._selectedOfficeRole = uiState._lastOfficeState.active_role;
+      (typeof __set__officeAutoFollow === "function" ? __set__officeAutoFollow(Boolean(autoFollowEl.checked)) : (globalThis._officeAutoFollow = (Boolean(autoFollowEl.checked))));
+      if (_lastOfficeState) {
+        if (_officeAutoFollow && _lastOfficeState.active_role) {
+          (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole(_lastOfficeState.active_role) : (globalThis._selectedOfficeRole = (_lastOfficeState.active_role)));
         }
-        renderVirtualOfficeStage(uiState._lastOfficeState);
+        renderVirtualOfficeStage(_lastOfficeState);
       }
     });
   }
 
   window.addEventListener("resize", () => {
-    if (uiState._lastOfficeState) {
-      requestAnimationFrame(() => renderOfficeWires(uiState._lastOfficeState.current_handoff || null));
+    if (_lastOfficeState) {
+      requestAnimationFrame(() => renderOfficeWires(_lastOfficeState.current_handoff || null));
     }
   });
 
@@ -1983,12 +2013,12 @@ export function setupTeam() {
 
 
 export async function fetchOfficeControlPlane() {
-  const q = uiState.activeProjectPath ? `?project_dir=${encodeURIComponent(uiState.activeProjectPath)}` : "";
+  const q = activeProjectPath ? `?project_dir=${encodeURIComponent(activeProjectPath)}` : "";
   const res = await fetchBridgeJson(`/api/team/office_control${q}`, { timeoutMs: 8000 });
   if (res.ok && res.data && res.data.success !== false) {
     BridgeConnectionStore.clearFailedPanel("office-control");
     const data = res.data;
-    uiState._lastOfficeControlSnapshot = data;
+    (typeof __set__lastOfficeControlSnapshot === "function" ? __set__lastOfficeControlSnapshot(data) : (globalThis._lastOfficeControlSnapshot = (data)));
     if (data.org_chart) {
       syncOfficeRosterSelectors(data.org_chart);
     }
@@ -2039,7 +2069,7 @@ export function ensureOfficeControlPaneListeners() {
       if (teamTaskInput) teamTaskInput.value = title;
       await startAsyncTeamSprint({
         task: title || tid,
-        project_dir: uiState.activeProjectPath || "",
+        project_dir: activeProjectPath || "",
         runbook: "auto",
         model: "",
         cowork_task_id: "",
@@ -2068,7 +2098,7 @@ export function ensureOfficeControlPaneListeners() {
       if (checkBtn) {
         const rid = checkBtn.getAttribute("data-check-routine");
         const result = await runBridgeAction("/api/team/routine", {
-          body: { action: "trigger_check", routine_id: rid, project_dir: uiState.activeProjectPath || "" },
+          body: { action: "trigger_check", routine_id: rid, project_dir: activeProjectPath || "" },
           button: checkBtn,
           busyLabel: "Checking...",
           errorTitle: "Routine Check Failed",
@@ -2295,8 +2325,8 @@ export function patchOfficeRoutineRow(rowEl, rt) {
 
 export function renderOfficeControlPanes(data) {
   ensureOfficeControlPaneListeners();
-  const ctrl = data || uiState._lastOfficeControlSnapshot || {};
-  const ticketsSnap = (ctrl.tickets && Array.isArray(ctrl.tickets.tickets)) ? ctrl.tickets : ((uiState._lastOfficeState && uiState._lastOfficeState.tickets) || {});
+  const ctrl = data || _lastOfficeControlSnapshot || {};
+  const ticketsSnap = (ctrl.tickets && Array.isArray(ctrl.tickets.tickets)) ? ctrl.tickets : ((_lastOfficeState && _lastOfficeState.tickets) || {});
   const tickets = Array.isArray(ticketsSnap.tickets) ? ticketsSnap.tickets : [];
   const countEl = document.getElementById("office-ticket-count");
   if (countEl && countEl.textContent !== String(tickets.length)) {
@@ -2379,7 +2409,7 @@ export function renderOfficeControlPanes(data) {
   }
 
   const routinesEl = document.getElementById("office-routines-list");
-  const routines = Array.isArray(ctrl.routines) ? ctrl.routines : (uiState._lastOfficeControlSnapshot && uiState._lastOfficeControlSnapshot.routines) || [];
+  const routines = Array.isArray(ctrl.routines) ? ctrl.routines : (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.routines) || [];
   if (routinesEl && Array.isArray(routines)) {
     const routinesSig = routines.map((rt) => [
       rt.id || "",
@@ -2453,7 +2483,7 @@ export function renderOfficeControlPanes(data) {
   }
 
   const paraEl = document.getElementById("office-para-list");
-  const para = ctrl.para_memory || ctrl.para || (uiState._lastOfficeControlSnapshot && (uiState._lastOfficeControlSnapshot.para_memory || uiState._lastOfficeControlSnapshot.para)) || null;
+  const para = ctrl.para_memory || ctrl.para || (_lastOfficeControlSnapshot && (_lastOfficeControlSnapshot.para_memory || _lastOfficeControlSnapshot.para)) || null;
   if (paraEl && para) {
     let paraSig;
     try { paraSig = JSON.stringify(para); } catch { paraSig = String(Date.now()); }
@@ -2719,13 +2749,13 @@ export function syncOfficeRosterSelectors(rosterSource) {
   if (nextKeySig !== _lastOfficeRosterKeySig) {
     _lastOfficeRosterKeySig = nextKeySig;
     renderHireCatalogResults();
-    if (uiState.agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+    if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
       const gridEl = document.getElementById("agency-catalog-grid");
       if (typeof isSkillsViewActive === "function" && !isSkillsViewActive() && (!gridEl || gridEl.children.length === 0)) {
-        uiState._agencyDirectoryRendered = false;
+        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(false) : (globalThis._agencyDirectoryRendered = (false)));
       } else {
         renderAgencyDirectory();
-        uiState._agencyDirectoryRendered = true;
+        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(true) : (globalThis._agencyDirectoryRendered = (true)));
       }
     }
   }
@@ -2737,8 +2767,8 @@ let _lastHireCatalogFilterSig = "";
 
 export function updateHireCatalogSearchPlaceholder() {
   const searchEl = document.getElementById("hire-catalog-search");
-  if (!searchEl || uiState.agencyCatalog.length <= 0) return;
-  searchEl.placeholder = `Search ${uiState.agencyCatalog.length} catalog roles (e.g. security, frontend, @ai-generated-code-auditor)...`;
+  if (!searchEl || agencyCatalog.length <= 0) return;
+  searchEl.placeholder = `Search ${agencyCatalog.length} catalog roles (e.g. security, frontend, @ai-generated-code-auditor)...`;
 }
 
 export function renderHireCatalogDivisionOptions() {
@@ -2746,8 +2776,8 @@ export function renderHireCatalogDivisionOptions() {
   const divSelect = document.getElementById("hire-catalog-division");
   if (!divSelect) return;
   const currentVal = divSelect.value || "all";
-  divSelect.innerHTML = `<option value="all">All Divisions (${uiState.agencyCatalog.length})</option>`;
-  uiState.agencyDivisions.forEach((d) => {
+  divSelect.innerHTML = `<option value="all">All Divisions (${agencyCatalog.length})</option>`;
+  agencyDivisions.forEach((d) => {
     const opt = document.createElement("option");
     opt.value = d.division;
     opt.textContent = `${d.division.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())} (${d.count})`;
@@ -2889,7 +2919,7 @@ export function renderHireCatalogResults(options = {}) {
   const hadFocusInList = Boolean(activeEl && listEl.contains(activeEl));
   const focusedKey = hadFocusInList ? activeEl.getAttribute("data-agent-key") || "" : "";
 
-  if (!uiState.agencyCatalogLoaded && uiState.agencyCatalog.length === 0) {
+  if (!agencyCatalogLoaded && agencyCatalog.length === 0) {
     listEl.innerHTML = "";
     listEl.classList.add("hidden");
     if (footerEl) footerEl.classList.add("hidden");
@@ -3135,7 +3165,7 @@ export function bindOfficeControlPlaneEvents() {
       confirmBtn.textContent = "Adding...";
     }
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/team/hire`, {
+      const res = await fetch(`${API_BASE}/api/team/hire`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "hire", role: slug, title, charter, reports_to, desired_skills }),
@@ -3146,7 +3176,7 @@ export function bindOfficeControlPlaneEvents() {
         clearHireCatalogSelection(true);
         setOfficeHireDrawerOpen(false, { restoreFocus: true });
         showToast(`Added ${title} to the Office Org Chart.`, "success", "Specialist Hired");
-        await Promise.all([fetchOfficeStatusOnce(uiState._activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+        await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
       } else {
         showToast(d.error || "Failed to hire specialist.", "error");
       }
@@ -3162,25 +3192,25 @@ export function bindOfficeControlPlaneEvents() {
 
   document.getElementById("btn-office-toggle-pause")?.addEventListener("click", async (ev) => {
     const pauseBtn = ev.currentTarget || document.getElementById("btn-office-toggle-pause");
-    const roles = (uiState._lastOfficeState && uiState._lastOfficeState.roles) || {};
-    const cur = roles[uiState._selectedOfficeRole] || {};
+    const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
+    const cur = roles[_selectedOfficeRole] || {};
     const isPaused = cur.lifecycle_state === "paused" || String(cur.status || "").toUpperCase() === "PAUSED";
     const action = isPaused ? "resume" : "pause";
     const result = await runBridgeAction("/api/team/hire", {
-      body: { action, role: uiState._selectedOfficeRole },
+      body: { action, role: _selectedOfficeRole },
       button: pauseBtn,
       busyLabel: isPaused ? "Resuming..." : "Pausing...",
       errorTitle: "Desk Lifecycle Failed",
       errorMessage: "Could not update desk lifecycle.",
     });
     if (result.ok) {
-      showToast(`${uiState._selectedOfficeRole} ${action}d.`, "info", "Org Lifecycle");
-      await fetchOfficeStatusOnce(uiState._activeOfficeRunId, "");
+      showToast(`${_selectedOfficeRole} ${action}d.`, "info", "Org Lifecycle");
+      await fetchOfficeStatusOnce(_activeOfficeRunId, "");
     }
   });
 
   const hideRemoveConfirmBar = ({ restoreFocus = false } = {}) => {
-    uiState._pendingRemoveOfficeRole = null;
+    _pendingRemoveOfficeRole = null;
     const barEl = document.getElementById("office-remove-confirm-bar");
     if (barEl) barEl.classList.add("hidden");
     if (restoreFocus) {
@@ -3192,11 +3222,11 @@ export function bindOfficeControlPlaneEvents() {
   };
 
   document.getElementById("btn-office-remove-agent")?.addEventListener("click", () => {
-    const roles = (uiState._lastOfficeState && uiState._lastOfficeState.roles) || {};
-    const roleId = uiState._selectedOfficeRole && roles[uiState._selectedOfficeRole] ? uiState._selectedOfficeRole : "";
+    const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
+    const roleId = _selectedOfficeRole && roles[_selectedOfficeRole] ? _selectedOfficeRole : "";
     const cur = roleId ? roles[roleId] : null;
     if (!cur || cur.custom !== true) return;
-    uiState._pendingRemoveOfficeRole = roleId;
+    _pendingRemoveOfficeRole = roleId;
     const barEl = document.getElementById("office-remove-confirm-bar");
     const textEl = document.getElementById("office-remove-confirm-text");
     const roleTitle = String(cur.title || roleId);
@@ -3223,8 +3253,8 @@ export function bindOfficeControlPlaneEvents() {
 
   document.getElementById("btn-office-confirm-remove")?.addEventListener("click", async (ev) => {
     const confirmBtn = ev.currentTarget || document.getElementById("btn-office-confirm-remove");
-    const roles = (uiState._lastOfficeState && uiState._lastOfficeState.roles) || {};
-    const targetRole = uiState._pendingRemoveOfficeRole || uiState._selectedOfficeRole;
+    const roles = (_lastOfficeState && _lastOfficeState.roles) || {};
+    const targetRole = _pendingRemoveOfficeRole || _selectedOfficeRole;
     const cur = (targetRole && roles[targetRole]) || (_liveOfficeOrgChart && _liveOfficeOrgChart[targetRole]) || null;
     if (!targetRole || !cur || cur.custom !== true) {
       hideRemoveConfirmBar();
@@ -3247,33 +3277,33 @@ export function bindOfficeControlPlaneEvents() {
     if (!result.ok) return;
 
     hideRemoveConfirmBar();
-    uiState._selectedOfficeRole = "project_manager";
+    (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole("project_manager") : (globalThis._selectedOfficeRole = ("project_manager")));
 
     const nextOrgChart = result.data && result.data.org_chart ? result.data.org_chart : null;
-    if (uiState._lastOfficeState && uiState._lastOfficeState.roles) {
-      delete uiState._lastOfficeState.roles[targetRole];
-      Object.values(uiState._lastOfficeState.roles).forEach((entry) => {
+    if (_lastOfficeState && _lastOfficeState.roles) {
+      delete _lastOfficeState.roles[targetRole];
+      Object.values(_lastOfficeState.roles).forEach((entry) => {
         if (entry && entry.reports_to === targetRole) {
           entry.reports_to = "project_manager";
         }
       });
       if (nextOrgChart) {
-        uiState._lastOfficeState.org_chart = nextOrgChart;
-        if (uiState._lastOfficeState.office_control) {
-          uiState._lastOfficeState.office_control.org_chart = nextOrgChart;
+        _lastOfficeState.org_chart = nextOrgChart;
+        if (_lastOfficeState.office_control) {
+          _lastOfficeState.office_control.org_chart = nextOrgChart;
         }
       }
     }
-    if (uiState._lastOfficeControlSnapshot && nextOrgChart) {
-      uiState._lastOfficeControlSnapshot.org_chart = nextOrgChart;
+    if (_lastOfficeControlSnapshot && nextOrgChart) {
+      _lastOfficeControlSnapshot.org_chart = nextOrgChart;
     }
     if (nextOrgChart) {
       syncOfficeRosterSelectors(nextOrgChart);
     }
-    if (uiState._lastOfficeState) {
-      renderVirtualOfficeStage(uiState._lastOfficeState);
+    if (_lastOfficeState) {
+      renderVirtualOfficeStage(_lastOfficeState);
     }
-    if (uiState.agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+    if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
       renderAgencyDirectory();
     }
 
@@ -3289,7 +3319,7 @@ export function bindOfficeControlPlaneEvents() {
           if (undoInFlight) return;
           undoInFlight = true;
           try {
-            const res = await fetch(`${uiState.API_BASE}/api/team/hire`, {
+            const res = await fetch(`${API_BASE}/api/team/hire`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3303,15 +3333,15 @@ export function bindOfficeControlPlaneEvents() {
             });
             const d = await res.json().catch(() => ({}));
             if (res.ok && d.success) {
-              uiState._selectedOfficeRole = undoSnapshot.role;
+              (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole(undoSnapshot.role) : (globalThis._selectedOfficeRole = (undoSnapshot.role)));
               if (d.org_chart) {
                 syncOfficeRosterSelectors(d.org_chart);
               }
-              if (uiState.agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
+              if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
                 renderAgencyDirectory();
               }
               showToast(`Restored ${undoSnapshot.title} to the office floor.`, "success", "Specialist Restored");
-              await Promise.all([fetchOfficeStatusOnce(uiState._activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+              await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
             } else {
               showToast(d.error || "Could not restore removed specialist.", "error", "Undo Failed");
             }
@@ -3324,12 +3354,12 @@ export function bindOfficeControlPlaneEvents() {
       }
     );
 
-    await Promise.all([fetchOfficeStatusOnce(uiState._activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
+    await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane(), loadTeamRoster()]);
   });
 
   document.getElementById("btn-office-raise-budget")?.addEventListener("click", async (ev) => {
     const budgetBtn = ev.currentTarget || document.getElementById("btn-office-raise-budget");
-    const cur = (uiState._lastOfficeState && uiState._lastOfficeState.budget) || (uiState._lastOfficeControlSnapshot && uiState._lastOfficeControlSnapshot.budget) || {};
+    const cur = (_lastOfficeState && _lastOfficeState.budget) || (_lastOfficeControlSnapshot && _lastOfficeControlSnapshot.budget) || {};
     const nextCalls = Math.min(200, Math.max(12, Number(cur.calls_limit || 28) + 12));
     const nextTokens = Math.min(2000000, Math.max(40000, Number(cur.token_budget || 120000) + 60000));
     const result = await runBridgeAction("/api/team/budget", {
@@ -3341,7 +3371,7 @@ export function bindOfficeControlPlaneEvents() {
     });
     if (result.ok) {
       showToast(`Raised sprint cap to ${nextCalls} calls / ${Math.round(nextTokens / 1000)}k tokens.`, "success", "Budget Guardrail");
-      await Promise.all([fetchOfficeStatusOnce(uiState._activeOfficeRunId, ""), fetchOfficeControlPlane()]);
+      await Promise.all([fetchOfficeStatusOnce(_activeOfficeRunId, ""), fetchOfficeControlPlane()]);
     }
   });
 
@@ -3403,4 +3433,34 @@ export function bindOfficeControlPlaneEvents() {
       await fetchOfficeControlPlane();
     }
   });
+}
+
+// Cross-module state setters
+export function __set__paiModalActiveClose(next) {
+  _paiModalActiveClose = next;
+  return _paiModalActiveClose;
+}
+export function __set__pendingRemoveOfficeRole(next) {
+  _pendingRemoveOfficeRole = next;
+  return _pendingRemoveOfficeRole;
+}
+export function __set_activeProjectFiles(next) {
+  activeProjectFiles = next;
+  return activeProjectFiles;
+}
+export function __set_activeProjectFilesPath(next) {
+  activeProjectFilesPath = next;
+  return activeProjectFilesPath;
+}
+export function __set_deliverablesTabController(next) {
+  deliverablesTabController = next;
+  return deliverablesTabController;
+}
+export function __set_lastAnnouncedEditorState(next) {
+  lastAnnouncedEditorState = next;
+  return lastAnnouncedEditorState;
+}
+export function __set_projectEditorLoadSeq(next) {
+  projectEditorLoadSeq = next;
+  return projectEditorLoadSeq;
 }

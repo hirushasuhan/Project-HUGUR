@@ -468,11 +468,11 @@ function buildSandbox(indexedDB) {
       openMoveFolderToParentMenu,
       closeAllFolderMenus,
       getState: () => ({
-        chatFolders: uiState.chatFolders,
+        chatFolders,
         toasts,
         announcements,
         document: docRef,
-        activeFolderMenu: uiState.activeFolderMenu,
+        activeFolderMenu,
       }),
     };`,
   ].join("\n\n");
@@ -654,7 +654,7 @@ class TestChatFolderMoveMenu(unittest.TestCase):
             'setAttribute("role", "menuitemradio")',
             "aria-checked",
             "Top Level (No Parent)",
-            "buildFlattenedFolderOptions(uiState.chatFolders)",
+            "buildFlattenedFolderOptions(chatFolders)",
             "canMoveFolderToParent(folderId, entry.folder.id)",
             "positionFloatingFolderMenu(menu, triggerBtn)",
             "bindFloatingFolderMenuKeys(menu, triggerBtn)",

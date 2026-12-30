@@ -16,6 +16,7 @@ import {
 } from "../client/bridge.js";
 import {
   _coworkFallbackPoller,
+  _sseConnected,
   _supervisorPoller,
   createVisibilityDomTimer,
   invokeTauri,
@@ -32,9 +33,19 @@ import {
 import { _coworkTasksById, loadCoworkTasks } from "../cowork/cowork_controller.js";
 import { refreshRuntimeDiagnosticsSummary } from "../diagnostics/health_logs.js";
 import {
+  __set_activeModel,
+  activeDownloadBytes,
+  activeDownloadPct,
+  activeDownloadSpeed,
+  activeDownloadStatus,
+  activeDownloadingModelTag,
+  activeModel,
+  availableModels,
   cancelActiveDownload,
   getModelCategoryBadge,
   hwFitCache,
+  isDownloadPaused,
+  isModelDownloading,
   normalizeFitModelKey,
   openApiKeyModal,
   openRemoveKeyModal,
@@ -49,13 +60,22 @@ import {
   updateTriggerLabel,
   updateVirtualModelsBarActive,
 } from "../models/hardware_fit.js";
-import { applyFitMatrixRows, syncHardwareProfileSelects } from "../models/header_memory.js";
+import {
+  __set__activeHwProfile,
+  __set__hwProfileInitialized,
+  _activeHwProfile,
+  applyFitMatrixRows,
+  syncHardwareProfileSelects,
+} from "../models/header_memory.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import { ensureOfficePolling, renderTeamRoster } from "../office/virtual_office.js";
 import { showPaiConfirm } from "../security/trust_drawer.js";
 import { showPreflightModal, switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { sanitizeUrl, uiState } from "../state/store.js";
+import { API_BASE, sanitizeUrl } from "../state/store.js";
+import { activeProjectPath } from "../chat/renderer.js";
+
+export let _detectedPlatformOs = "unknown";
 
 
 export async function loadCloudModels() {
@@ -82,12 +102,12 @@ export async function loadCloudModels() {
       : [11434, 3001, 1234, 1337, 8000, 8080, 10000];
     renderConfiguredCloudModels(customList, data.active_model, providersArr);
 
-    populateModelSelectors(uiState.availableModels);
+    populateModelSelectors(availableModels);
     updateAttachmentCapabilities();
     if (window.__lastTeamRosterState) {
       renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
     }
-    updateVirtualModelsBarActive(data.active_model || uiState.activeModel);
+    updateVirtualModelsBarActive(data.active_model || activeModel);
     return;
   }
   console.error("Cloud config error:", res.message || res.status);
@@ -109,7 +129,7 @@ export async function loadCloudModels() {
   }
 }
 
-export function renderCloudProvidersHub(providers, activeModel) {
+export function renderCloudProvidersHub(providers, selectedActiveModel) {
   const container = document.getElementById("cloud-providers-hub");
   if (!container) return;
   container.innerHTML = "";
@@ -152,12 +172,12 @@ export function renderCloudProvidersHub(providers, activeModel) {
       statusText = "No Keys";
     }
 
-    const hasActiveModel = online && (pData.models || []).includes(activeModel);
+    const hasActiveModel = online && (pData.models || []).includes(selectedActiveModel);
     card.className = `provider-hub-card ${hasActiveModel ? 'active-prov' : ''} ${!online ? 'is-offline-card' : ''}`.trim();
     card.setAttribute("data-provider", pId);
 
     const modelsHtml = (pData.models || []).map((m) => {
-      const isMActive = online && m === activeModel;
+      const isMActive = online && m === selectedActiveModel;
       const pillTitle = online
         ? `Click to activate ${escapeHtml(m)}`
         : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`;
@@ -266,7 +286,7 @@ export function renderCloudProvidersHub(providers, activeModel) {
         const keyIdx = btn.getAttribute("data-key-index");
         btn.disabled = true;
         try {
-          const res = await fetch(`${uiState.API_BASE}/api/cloud/remove_key`, {
+          const res = await fetch(`${API_BASE}/api/cloud/remove_key`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ provider: pId, key_index: parseInt(keyIdx, 10) }),
@@ -322,7 +342,7 @@ export function renderCloudProvidersHub(providers, activeModel) {
           latSpan.style.color = "var(--text-muted)";
         }
         try {
-          const res = await fetch(`${uiState.API_BASE}/api/cloud/test_connection`, {
+          const res = await fetch(`${API_BASE}/api/cloud/test_connection`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ provider: pId }),
@@ -362,7 +382,7 @@ export function renderCloudProvidersHub(providers, activeModel) {
   });
 }
 
-export function renderConfiguredCloudModels(customModels, activeModel, cloudProviders) {
+export function renderConfiguredCloudModels(customModels, selectedActiveModel, cloudProviders) {
   const container = document.getElementById("configured-models-list");
   const countSpan = document.getElementById("configured-count");
   if (!container || !countSpan) return;
@@ -413,7 +433,7 @@ export function renderConfiguredCloudModels(customModels, activeModel, cloudProv
 
   allActiveModels.forEach((m) => {
     const card = document.createElement("div");
-    const isActive = m.model_name === activeModel;
+    const isActive = m.model_name === selectedActiveModel;
     const badge = typeof getModelCategoryBadge === "function" ? getModelCategoryBadge(m.model_name) : { label: "General", cssClass: "general" };
     card.className = `model-card configured-model-card ${isActive ? 'active' : ''}`;
     
@@ -466,7 +486,7 @@ export function renderConfiguredCloudModels(customModels, activeModel, cloudProv
         });
         if (!ok) return;
         try {
-          const res = await fetch(`${uiState.API_BASE}/api/cloud/delete_model`, {
+          const res = await fetch(`${API_BASE}/api/cloud/delete_model`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ model_name: m.model_name }),
@@ -533,7 +553,7 @@ export async function triggerSoloTaskAutoRun(taskId) {
   const tid = String(taskId || "").trim();
   if (!tid) return false;
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/cowork/tasks/run_auto`, {
+    const res = await fetch(`${API_BASE}/api/cowork/tasks/run_auto`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ task_id: tid, mode: "solo" }),
@@ -552,7 +572,7 @@ export async function triggerSoloTaskAutoRun(taskId) {
     }
     _soloTaskDispatchErrors.delete(tid);
     ensureOfficePolling("", tid);
-    if (!uiState._sseConnected) {
+    if (!_sseConnected) {
       _coworkFallbackPoller.start(false);
     }
     await loadCoworkTasks();
@@ -698,7 +718,7 @@ async function stopSupervisorRun(runId, triggerBtn = null) {
     triggerBtn.textContent = "Stopping...";
   }
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/cowork/supervisor/stop`, {
+    const res = await fetch(`${API_BASE}/api/cowork/supervisor/stop`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ run_id: rid }),
@@ -736,7 +756,7 @@ async function stopSupervisorRun(runId, triggerBtn = null) {
 
 export async function runContinuousSupervisor({ task, project_path = "", use_team = true }) {
   if (!task) return;
-  const targetPath = project_path || uiState.activeProjectPath || "";
+  const targetPath = project_path || activeProjectPath || "";
   const ok = await showPaiConfirm({
     title: "Start Autonomous Antigravity Supervisor",
     badge: "Antigravity",
@@ -751,7 +771,7 @@ export async function runContinuousSupervisor({ task, project_path = "", use_tea
 
   if (btnRunTeam) btnRunTeam.disabled = true;
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/antigravity/run`, {
+    const res = await fetch(`${API_BASE}/api/antigravity/run`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -827,7 +847,7 @@ export function setupHumanizerTool() {
   const refreshHumanizerStatus = async () => {
     if (!statusPillEl) return;
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/tools/status`);
+      const res = await fetch(`${API_BASE}/api/tools/status`);
       const st = await res.json();
       statusPillEl.classList.remove("ready", "offline");
       if (st.recommended_mode === "hybrid") {
@@ -1245,7 +1265,7 @@ export function setupHumanizerTool() {
         reader.onerror = () => reject(new Error("Failed to read selected file."));
         reader.readAsDataURL(file);
       });
-      const res = await fetch(`${uiState.API_BASE}/api/tools/extract_file`, {
+      const res = await fetch(`${API_BASE}/api/tools/extract_file`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ filename: file.name, base64 }),
@@ -1319,7 +1339,7 @@ export function setupHumanizerTool() {
       statusEl.textContent = "Checking grammar...";
     }
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/tools/grammar`, {
+      const res = await fetch(`${API_BASE}/api/tools/grammar`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: txt, tone, use_llm: true }),
@@ -1357,7 +1377,7 @@ export function setupHumanizerTool() {
       statusEl.textContent = "Scanning originality & web matches...";
     }
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/tools/plagiarism`, {
+      const res = await fetch(`${API_BASE}/api/tools/plagiarism`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1405,7 +1425,7 @@ export function setupHumanizerTool() {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 90000);
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/tools/detect`, {
+      const res = await fetch(`${API_BASE}/api/tools/detect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: txt }),
@@ -1485,7 +1505,7 @@ export function setupHumanizerTool() {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 180000);
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/tools/humanize`, {
+      const res = await fetch(`${API_BASE}/api/tools/humanize`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -1651,8 +1671,8 @@ export function updateGithubTokenStorageCopy(isWin) {
 
 export function applyPlatformOsCopy(platformOs) {
   const norm = String(platformOs || "").trim().toLowerCase();
-  if (norm) uiState._detectedPlatformOs = norm;
-  const isWin = uiState._detectedPlatformOs === "windows";
+  if (norm) _detectedPlatformOs = norm;
+  const isWin = _detectedPlatformOs === "windows";
   const vramLabel = document.getElementById("doc-vram-label");
   if (vramLabel) {
     vramLabel.textContent = isWin ? "GPU VRAM & WDDM Headroom:" : "GPU VRAM Headroom:";
@@ -1662,7 +1682,7 @@ export function applyPlatformOsCopy(platformOs) {
 
 export async function loadSystemCapabilities() {
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/system/capabilities`);
+    const res = await fetch(`${API_BASE}/api/system/capabilities`);
     if (!res.ok) return null;
     const caps = await res.json();
     window.__HUGUR_CAPABILITIES__ = caps;
@@ -1832,7 +1852,7 @@ export function applyDoctorHardwareTelemetry(data, options) {
   if (data.platform_os && typeof applyPlatformOsCopy === "function") {
     applyPlatformOsCopy(data.platform_os);
   }
-  const detectedOs = typeof uiState._detectedPlatformOs !== "undefined" ? uiState._detectedPlatformOs : "";
+  const detectedOs = typeof _detectedPlatformOs !== "undefined" ? _detectedPlatformOs : "";
   const isWinPlatform =
     detectedOs === "windows" ||
     String(data.platform_os || "").toLowerCase() === "windows" ||
@@ -1902,9 +1922,9 @@ export function applyDoctorHardwareTelemetry(data, options) {
   const inlineProfSel = document.getElementById("setting-hw-profile");
   if (inlineProfSel && !opts.keepProfile && data.profile) {
     inlineProfSel.value = data.profile;
-    if (typeof uiState._activeHwProfile !== "undefined") {
-      uiState._activeHwProfile = data.profile;
-      uiState._hwProfileInitialized = true;
+    if (typeof _activeHwProfile !== "undefined") {
+      (typeof __set__activeHwProfile === "function" ? __set__activeHwProfile(data.profile) : (globalThis._activeHwProfile = (data.profile)));
+      (typeof __set__hwProfileInitialized === "function" ? __set__hwProfileInitialized(true) : (globalThis._hwProfileInitialized = (true)));
     }
     if (typeof syncHardwareProfileSelects === "function") {
       syncHardwareProfileSelects(data.profile);
@@ -1930,7 +1950,7 @@ export function applyDoctorHardwareTelemetry(data, options) {
 
   const elModel = document.getElementById("doc-model");
   if (elModel && (data.active_model || data.hardware)) {
-    elModel.textContent = data.active_model || (typeof uiState.activeModel !== "undefined" ? uiState.activeModel : "");
+    elModel.textContent = data.active_model || (typeof activeModel !== "undefined" ? activeModel : "");
   }
 
   const elPython = document.getElementById("doc-python");
@@ -1946,7 +1966,7 @@ if (typeof window !== "undefined") {
 export async function loadDoctorTelemetry(opts) {
   try {
     const freshParam = opts && opts.fresh ? "&fresh=1" : "";
-    const res = await fetch(`${uiState.API_BASE}/api/doctor?include_fit_matrix=1${freshParam}`);
+    const res = await fetch(`${API_BASE}/api/doctor?include_fit_matrix=1${freshParam}`);
     const data = await res.json();
     const deep = data.deep_hardware || {};
     applyDoctorHardwareTelemetry(data);
@@ -1975,9 +1995,9 @@ export async function loadDoctorTelemetry(opts) {
     }
     if (!Array.isArray(data.fit_matrix)) {
       refreshHardwareFitCache({ force: Boolean(opts && opts.fresh) });
-    } else if (Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0) {
-      renderInstalledModels(uiState.availableModels);
-      populateModelSelectors(uiState.availableModels);
+    } else if (Array.isArray(availableModels) && availableModels.length > 0) {
+      renderInstalledModels(availableModels);
+      populateModelSelectors(availableModels);
     }
   } catch (err) {
     console.error("Telemetry error:", err);
@@ -2037,6 +2057,10 @@ export const WEATHER_SVGS = {
 let preflightPollTimer = null;
 
 
+export let latestPreflightData = null;
+export let openOnlineConsentModalFn = null;
+export let pendingZeroKeyPreset = null;
+export let preflightDismissed = false;
 let zeroKeyAutoRegistered = false;
 
 
@@ -2157,14 +2181,20 @@ export function getOllamaOsGuidance(pf) {
 
 export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
   if (!preset || !preset.model_name || !preset.provider_url) return false;
-  if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
-    if (!silent && typeof uiState.openOnlineConsentModalFn === "function") {
-      uiState.openOnlineConsentModalFn("zero_key_cloud", preset);
+  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+    const consentModalFn =
+      typeof openOnlineConsentModalFn === "function"
+        ? openOnlineConsentModalFn
+        : typeof globalThis.openOnlineConsentModalFn === "function"
+          ? globalThis.openOnlineConsentModalFn
+          : null;
+    if (!silent && consentModalFn) {
+      consentModalFn("zero_key_cloud", preset);
     }
     return false;
   }
   try {
-    const saveRes = await fetch(`${uiState.API_BASE}/api/cloud/save_model`, {
+    const saveRes = await fetch(`${API_BASE}/api/cloud/save_model`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2184,24 +2214,24 @@ export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
       return false;
     }
 
-    const switchRes = await fetch(`${uiState.API_BASE}/api/models/switch`, {
+    const switchRes = await fetch(`${API_BASE}/api/models/switch`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model: preset.model_name }),
     });
     const switchData = await switchRes.json().catch(() => ({}));
     if (switchRes.ok && switchData.success) {
-      uiState.activeModel = preset.model_name;
+      (typeof __set_activeModel === "function" ? __set_activeModel(preset.model_name) : (globalThis.activeModel = (preset.model_name)));
     }
 
     await loadCloudModels();
     if (headerModelSelect) {
       headerModelSelect.value = preset.model_name;
     }
-    populateModelSelectors(uiState.availableModels);
+    populateModelSelectors(availableModels);
     updateTriggerLabel(preset.shortLabel || `${preset.name} (Zero-Key)`);
     updateChatPlaceholderForActiveModel();
-    updateVirtualModelsBarActive(uiState.activeModel);
+    updateVirtualModelsBarActive(activeModel);
     updateZeroKeySetupBanner();
     if (!silent) {
       showToast(`Switched to ${preset.shortLabel || preset.name}`, "success", "Zero-Key Cloud");
@@ -2220,7 +2250,7 @@ export async function ensureZeroKeyFallbackOnStartup(pf) {
   if (zeroKeyAutoRegistered) return;
   const localModels = (pf && pf.models && Array.isArray(pf.models.installed))
     ? pf.models.installed
-    : (uiState.availableModels || []);
+    : (availableModels || []);
   if (localModels.length > 0) {
     // Returning user with local Ollama models: select local model and keep banner hidden.
     return;
@@ -2238,11 +2268,11 @@ export async function ensureZeroKeyFallbackOnStartup(pf) {
 
   if (hasSavedCloudChat || hasUserApiKeys) {
     // Respect user's already-configured cloud model; ensure a valid model is selected if activeModel is still "auto".
-    if ((!uiState.activeModel || uiState.activeModel === "auto") && configuredCloud.length > 0) {
+    if ((!activeModel || activeModel === "auto") && configuredCloud.length > 0) {
       const firstChat = configuredCloud.find((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
       if (firstChat && firstChat.model_name) {
-        uiState.activeModel = firstChat.model_name;
-        populateModelSelectors(uiState.availableModels);
+        (typeof __set_activeModel === "function" ? __set_activeModel(firstChat.model_name) : (globalThis.activeModel = (firstChat.model_name)));
+        populateModelSelectors(availableModels);
       }
     }
     return;
@@ -2259,7 +2289,7 @@ export function renderZeroKeyProviderPopover() {
   const popover = document.getElementById("zero-key-provider-popover");
   if (!popover) return;
   popover.innerHTML = "";
-  const activePreset = findZeroKeyPresetForModel(uiState.activeModel);
+  const activePreset = findZeroKeyPresetForModel(activeModel);
 
   ZERO_KEY_CLOUD_PRESETS.forEach((preset) => {
     const btn = document.createElement("button");
@@ -2382,7 +2412,7 @@ export function resolveZeroKeySetupPreset(presetOrBtn) {
   if (presetOrBtn && typeof presetOrBtn === "object" && presetOrBtn.model_name && presetOrBtn.provider_url) {
     return presetOrBtn;
   }
-  const cloudCfg = uiState.latestPreflightData && uiState.latestPreflightData.zero_key_cloud;
+  const cloudCfg = latestPreflightData && latestPreflightData.zero_key_cloud;
   if (cloudCfg && cloudCfg.provider) {
     const matched = ZERO_KEY_CLOUD_PRESETS.find((p) => p.id === cloudCfg.provider);
     if (matched) return matched;
@@ -2392,9 +2422,15 @@ export function resolveZeroKeySetupPreset(presetOrBtn) {
 
 export async function activateZeroKeyCloudSetup(presetOrBtn) {
   const preset = resolveZeroKeySetupPreset(presetOrBtn);
-  if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
-    if (typeof uiState.openOnlineConsentModalFn === "function") {
-      uiState.openOnlineConsentModalFn("zero_key_cloud", preset);
+  if (!isZeroKeyOnlineConsented(latestPreflightData)) {
+    const consentModalFn =
+      typeof openOnlineConsentModalFn === "function"
+        ? openOnlineConsentModalFn
+        : typeof globalThis.openOnlineConsentModalFn === "function"
+          ? globalThis.openOnlineConsentModalFn
+          : null;
+    if (consentModalFn) {
+      consentModalFn("zero_key_cloud", preset);
     } else if (typeof openOnlineConsentModal === "function") {
       openOnlineConsentModal("zero_key_cloud", preset);
     }
@@ -2416,7 +2452,7 @@ export function updateZeroKeySetupBanner() {
   const recModelEl = document.getElementById("zero-key-banner-rec-model");
   const fitBadgeEl = document.getElementById("zero-key-banner-fit-badge");
 
-  const hasLocalModels = Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0;
+  const hasLocalModels = Array.isArray(availableModels) && availableModels.length > 0;
   if (hasLocalModels) {
     banner.classList.add("hidden");
     banner.classList.remove("is-offline");
@@ -2424,21 +2460,21 @@ export function updateZeroKeySetupBanner() {
     return;
   }
 
-  const sessionDismissed = typeof uiState.preflightDismissed !== "undefined" && Boolean(uiState.preflightDismissed);
-  const downloadingNow = (typeof uiState.isModelDownloading !== "undefined" && Boolean(uiState.isModelDownloading))
-    || (typeof uiState.isDownloadPaused !== "undefined" && Boolean(uiState.isDownloadPaused));
+  const sessionDismissed = typeof preflightDismissed !== "undefined" && Boolean(preflightDismissed);
+  const downloadingNow = (typeof isModelDownloading !== "undefined" && Boolean(isModelDownloading))
+    || (typeof isDownloadPaused !== "undefined" && Boolean(isDownloadPaused));
   if (sessionDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
     return;
   }
 
-  const isOffline = !isZeroKeyOnlineConsented(uiState.latestPreflightData);
-  const osGuidance = getOllamaOsGuidance(uiState.latestPreflightData);
-  const olRunning = Boolean(uiState.latestPreflightData && uiState.latestPreflightData.ollama && uiState.latestPreflightData.ollama.running);
-  const olInstalled = Boolean(uiState.latestPreflightData && uiState.latestPreflightData.ollama && uiState.latestPreflightData.ollama.installed);
-  const rec = (uiState.latestPreflightData && uiState.latestPreflightData.recommended_first_model) || null;
-  const hwSummary = formatInlineHardwareSummary(uiState.latestPreflightData);
+  const isOffline = !isZeroKeyOnlineConsented(latestPreflightData);
+  const osGuidance = getOllamaOsGuidance(latestPreflightData);
+  const olRunning = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.running);
+  const olInstalled = Boolean(latestPreflightData && latestPreflightData.ollama && latestPreflightData.ollama.installed);
+  const rec = (latestPreflightData && latestPreflightData.recommended_first_model) || null;
+  const hwSummary = formatInlineHardwareSummary(latestPreflightData);
 
   if (hwRowEl) {
     const showHw = Boolean(hwSummary || rec);
@@ -2517,7 +2553,7 @@ export function updateZeroKeySetupBanner() {
     }
     closeZeroKeyProviderPopover();
     if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
-      syncInlineSetupDownloadUI(Boolean(typeof uiState.isDownloadPaused !== "undefined" && uiState.isDownloadPaused));
+      syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
     }
     return;
   }
@@ -2532,13 +2568,13 @@ export function updateZeroKeySetupBanner() {
     return;
   }
 
-  const activePreset = findZeroKeyPresetForModel(uiState.activeModel);
+  const activePreset = findZeroKeyPresetForModel(activeModel);
   const configuredCloud = window.__configuredCloudModels || [];
   const hasCustomPaidKey = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
   const usingCustomNonZeroModel = !activePreset
-    && uiState.activeModel
-    && uiState.activeModel !== "auto"
-    && (configuredCloud.some((cm) => cm.model_name === uiState.activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
+    && activeModel
+    && activeModel !== "auto"
+    && (configuredCloud.some((cm) => cm.model_name === activeModel && !ZERO_KEY_CLOUD_PRESETS.some((p) => p.id === cm.provider)) || hasCustomPaidKey);
 
   if (usingCustomNonZeroModel && !downloadingNow) {
     banner.classList.add("hidden");
@@ -2566,7 +2602,7 @@ export function updateZeroKeySetupBanner() {
     switchBtn.classList.remove("hidden");
   }
   if (downloadingNow && typeof syncInlineSetupDownloadUI === "function") {
-    syncInlineSetupDownloadUI(Boolean(typeof uiState.isDownloadPaused !== "undefined" && uiState.isDownloadPaused));
+    syncInlineSetupDownloadUI(Boolean(typeof isDownloadPaused !== "undefined" && isDownloadPaused));
   }
 }
 
@@ -2580,12 +2616,12 @@ export function setupZeroKeySetupBanner() {
   if (setupBtn) {
     setupBtn.addEventListener("click", async () => {
       closeZeroKeyProviderPopover();
-      let pf = uiState.latestPreflightData;
+      let pf = latestPreflightData;
       try {
-        const res = await fetch(`${uiState.API_BASE}/api/system/preflight`);
+        const res = await fetch(`${API_BASE}/api/system/preflight`);
         const fresh = await res.json();
         if (fresh && fresh.success) {
-          uiState.latestPreflightData = fresh;
+          latestPreflightData = fresh;
           pf = fresh;
         }
       } catch { /* ignore */ }
@@ -2662,7 +2698,7 @@ export function setupZeroKeySetupBanner() {
         isOpen: () => !popover.classList.contains("hidden"),
         closeOnTab: true,
         onOpenMenu: ({ focusMode } = {}) => {
-          if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
+          if (!isZeroKeyOnlineConsented(latestPreflightData)) {
             closeZeroKeyProviderPopover({ restoreFocus: false });
             activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
             return;
@@ -2677,7 +2713,7 @@ export function setupZeroKeySetupBanner() {
 
     switchBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (!isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
+      if (!isZeroKeyOnlineConsented(latestPreflightData)) {
         closeZeroKeyProviderPopover({ restoreFocus: false });
         activateZeroKeyCloudSetup(ZERO_KEY_CLOUD_PRESETS[0]);
         return;
@@ -2701,10 +2737,10 @@ export function setupZeroKeySetupBanner() {
 
   if (dismissBtn) {
     dismissBtn.addEventListener("click", () => {
-      if (typeof uiState.preflightDismissed !== "undefined") {
-        uiState.preflightDismissed = true;
+      if (typeof preflightDismissed !== "undefined") {
+        preflightDismissed = true;
       }
-      if (isZeroKeyOnlineConsented(uiState.latestPreflightData)) {
+      if (isZeroKeyOnlineConsented(latestPreflightData)) {
         try {
           localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
         } catch { /* ignore */ }
@@ -2723,7 +2759,7 @@ let preflightRequestInFlight = null;
 
 export function fetchSystemPreflight() {
   if (!preflightRequestInFlight) {
-    preflightRequestInFlight = fetch(`${uiState.API_BASE}/api/system/preflight`)
+    preflightRequestInFlight = fetch(`${API_BASE}/api/system/preflight`)
       .then((res) => res.json())
       .finally(() => {
         preflightRequestInFlight = null;
@@ -2740,7 +2776,7 @@ export function stopPreflightPolling() {
 }
 
 export function dismissPreflightModal() {
-  uiState.preflightDismissed = true;
+  preflightDismissed = true;
   stopPreflightPolling();
   if (preflightModal) {
     preflightModal.classList.add("hidden");
@@ -2748,19 +2784,19 @@ export function dismissPreflightModal() {
 }
 
 export function startPreflightPolling() {
-  if (preflightPollTimer || uiState.preflightDismissed || isAppWindowHidden()) return;
+  if (preflightPollTimer || preflightDismissed || isAppWindowHidden()) return;
   preflightPollTimer = createManagedPoller({
     name: "preflightStatus",
     intervalMs: 1500,
     hiddenIntervalMs: null,
     run: async () => {
-      if (uiState.preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
+      if (preflightDismissed || isAppWindowHidden() || !preflightModal || preflightModal.classList.contains("hidden")) {
         stopPreflightPolling();
         return;
       }
       try {
         const data = await fetchSystemPreflight();
-        if (uiState.preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
+        if (preflightDismissed || !preflightModal || preflightModal.classList.contains("hidden")) {
           stopPreflightPolling();
           return;
         }
@@ -2778,7 +2814,7 @@ export function startPreflightPolling() {
 registerVisibilityListener((hidden) => {
   if (hidden) {
     stopPreflightPolling();
-  } else if (!uiState.preflightDismissed && preflightModal && !preflightModal.classList.contains("hidden")) {
+  } else if (!preflightDismissed && preflightModal && !preflightModal.classList.contains("hidden")) {
     startPreflightPolling();
   }
 });
@@ -2833,7 +2869,7 @@ onDomReady(() => {
 });
 
 export function dismissInlineSetupCard() {
-  uiState.preflightDismissed = true;
+  preflightDismissed = true;
   stopPreflightPolling();
   resetInlineSetupDownloadUI("");
   const banner = document.getElementById("zero-key-setup-banner");
@@ -2849,7 +2885,7 @@ export function syncInlineSetupDownloadUI(isPaused = false) {
   const errorEl = banner.querySelector("#inline-setup-error");
   if (!progressEl) return;
 
-  if (uiState.isModelDownloading || uiState.isDownloadPaused) {
+  if (isModelDownloading || isDownloadPaused) {
     banner.classList.remove("hidden");
     if (actionsEl) actionsEl.classList.add("hidden");
     if (errorEl) errorEl.classList.add("hidden");
@@ -2860,16 +2896,16 @@ export function syncInlineSetupDownloadUI(isPaused = false) {
     const barEl = banner.querySelector("#inline-setup-dl-bar");
     const metaEl = banner.querySelector("#inline-setup-dl-meta");
 
-    const tag = uiState.activeDownloadingModelTag || "model";
+    const tag = activeDownloadingModelTag || "model";
     if (statusEl) {
-      statusEl.textContent = uiState.activeDownloadStatus || (isPaused ? `Paused ${tag}` : `Downloading ${tag}...`);
+      statusEl.textContent = activeDownloadStatus || (isPaused ? `Paused ${tag}` : `Downloading ${tag}...`);
     }
-    if (pctEl) pctEl.textContent = `${uiState.activeDownloadPct}%`;
-    if (barEl) barEl.style.width = `${uiState.activeDownloadPct}%`;
+    if (pctEl) pctEl.textContent = `${activeDownloadPct}%`;
+    if (barEl) barEl.style.width = `${activeDownloadPct}%`;
     if (metaEl) {
       const metaParts = [];
-      if (uiState.activeDownloadBytes) metaParts.push(uiState.activeDownloadBytes);
-      if (uiState.activeDownloadSpeed) metaParts.push(uiState.activeDownloadSpeed);
+      if (activeDownloadBytes) metaParts.push(activeDownloadBytes);
+      if (activeDownloadSpeed) metaParts.push(activeDownloadSpeed);
       metaEl.textContent = metaParts.join(" · ") || "Preparing...";
     }
   }
@@ -2892,4 +2928,26 @@ export function resetInlineSetupDownloadUI(errorMsg = "") {
       errorEl.classList.add("hidden");
     }
   }
+}
+
+// Cross-module state setters
+export function __set__detectedPlatformOs(next) {
+  _detectedPlatformOs = next;
+  return _detectedPlatformOs;
+}
+export function __set_latestPreflightData(next) {
+  latestPreflightData = next;
+  return latestPreflightData;
+}
+export function __set_openOnlineConsentModalFn(next) {
+  openOnlineConsentModalFn = next;
+  return openOnlineConsentModalFn;
+}
+export function __set_pendingZeroKeyPreset(next) {
+  pendingZeroKeyPreset = next;
+  return pendingZeroKeyPreset;
+}
+export function __set_preflightDismissed(next) {
+  preflightDismissed = next;
+  return preflightDismissed;
 }

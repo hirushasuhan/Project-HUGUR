@@ -1,8 +1,15 @@
 // HUGUR Studio ES Module: settings/local_server.js
-import { createSingleFlightPoller, isAppWindowHidden, registerVisibilityListener, showToast } from "../client/lifecycle.js";
+import {
+  createSingleFlightPoller,
+  currentTab,
+  isAppWindowHidden,
+  registerVisibilityListener,
+  showToast,
+} from "../client/lifecycle.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
+import { availableModels } from "../models/hardware_fit.js";
 
 
 // ============================================================================
@@ -38,8 +45,8 @@ export const _devServerState = {
 };
 
 export function _devDefaultModelName() {
-  if (Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0) {
-    const first = uiState.availableModels.find((m) => m && m.name && m.model_type !== "image");
+  if (Array.isArray(availableModels) && availableModels.length > 0) {
+    const first = availableModels.find((m) => m && m.name && m.model_type !== "image");
     if (first && first.name) return first.name;
   }
   return "qwen2.5-coder:7b";
@@ -654,7 +661,7 @@ export async function openDeveloperLogInspector(logId, triggerEl = null) {
 
   const reqSeq = ++_devServerState.inspectorRequestSeq;
   try {
-    const resp = await fetch(`${uiState.API_BASE}/api/local-server/logs/${encodeURIComponent(logId)}`);
+    const resp = await fetch(`${API_BASE}/api/local-server/logs/${encodeURIComponent(logId)}`);
     if (reqSeq !== _devServerState.inspectorRequestSeq) return;
     if (!resp.ok) {
       const codeEl = document.getElementById("dev-inspector-code");
@@ -778,7 +785,7 @@ export function _devRenderLogs(payload, options = {}) {
 
 export async function fetchDeveloperServerStatus() {
   try {
-    const resp = await fetch(`${uiState.API_BASE}/api/local-server/status`);
+    const resp = await fetch(`${API_BASE}/api/local-server/status`);
     if (!resp.ok) {
       _devServerState.statusError = `HTTP ${resp.status}`;
       _devRenderBridgeErrorBanner();
@@ -809,7 +816,7 @@ export async function fetchDeveloperServerLogs(options = {}) {
     _devServerState.lastRenderedFilter === reqFilter;
   try {
     const q = encodeURIComponent(reqFilter);
-    let url = `${uiState.API_BASE}/api/local-server/logs?status=${q}&limit=200&include_headers=false`;
+    let url = `${API_BASE}/api/local-server/logs?status=${q}&limit=200&include_headers=false`;
     if (useCursor) {
       url += `&after_id=${encodeURIComponent(_devServerState.lastLogId)}`;
     }
@@ -859,7 +866,7 @@ export async function fetchDeveloperServerLogs(options = {}) {
 
 export async function updateDeveloperServerConfig(updates) {
   try {
-    const resp = await fetch(`${uiState.API_BASE}/api/local-server/config`, {
+    const resp = await fetch(`${API_BASE}/api/local-server/config`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updates),
@@ -888,7 +895,7 @@ export async function updateDeveloperServerConfig(updates) {
 }
 
 export const _devServerLogsPoller = createSingleFlightPoller(async () => {
-  if (uiState.currentTab !== "developer" || isAppWindowHidden()) {
+  if (currentTab !== "developer" || isAppWindowHidden()) {
     _devServerLogsPoller.stop();
     return;
   }
@@ -898,7 +905,7 @@ export const _devServerLogsPoller = createSingleFlightPoller(async () => {
 registerVisibilityListener((hidden) => {
   if (hidden) {
     _devServerLogsPoller.stop();
-  } else if (uiState.currentTab === "developer") {
+  } else if (currentTab === "developer") {
     fetchDeveloperServerStatus();
     _devServerLogsPoller.start(true);
   }
@@ -956,7 +963,7 @@ export function setupDeveloperLocalServer() {
       toggleBtn.disabled = true;
       try {
         if (_devServerState.running) {
-          const resp = await fetch(`${uiState.API_BASE}/api/local-server/stop`, {
+          const resp = await fetch(`${API_BASE}/api/local-server/stop`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({}),
@@ -966,7 +973,7 @@ export function setupDeveloperLocalServer() {
           showToast("Local OpenAI server stopped.", "info", "Developer Server");
         } else {
           const reqPort = portInput ? Number(portInput.value || _devServerState.port) : _devServerState.port;
-          const resp = await fetch(`${uiState.API_BASE}/api/local-server/start`, {
+          const resp = await fetch(`${API_BASE}/api/local-server/start`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ port: reqPort }),
@@ -1033,7 +1040,7 @@ export function setupDeveloperLocalServer() {
       const alt = Number(altPortBtn.dataset.altPort || 0);
       if (!alt) return;
       if (portInput) portInput.value = String(alt);
-      const resp = await fetch(`${uiState.API_BASE}/api/local-server/start`, {
+      const resp = await fetch(`${API_BASE}/api/local-server/start`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ port: alt }),
@@ -1229,7 +1236,7 @@ export function setupDeveloperLocalServer() {
         _devServerState.logRequestSeq += 1;
         _devServerState.lastLogId = null;
         _devServerState.lastRenderedFilter = null;
-        await fetch(`${uiState.API_BASE}/api/local-server/logs/clear`, {
+        await fetch(`${API_BASE}/api/local-server/logs/clear`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),

@@ -47,18 +47,31 @@ import {
   openReportIssuePage,
   updateActiveVersionDisplay,
 } from "../diagnostics/health_logs.js";
-import { populateModelSelectors, renderInstalledModels, renderRecommendedModels, startModelDownload } from "../models/hardware_fit.js";
 import {
+  __set_availableModels,
+  availableModels,
+  populateModelSelectors,
+  renderInstalledModels,
+  renderRecommendedModels,
+  startModelDownload,
+} from "../models/hardware_fit.js";
+import {
+  __set_latestPreflightData,
+  __set_preflightDismissed,
   dismissPreflightModal,
   fetchSystemPreflight,
   getOllamaOsGuidance,
   loadDoctorTelemetry,
+  preflightDismissed,
   startPreflightPolling,
   stopPreflightPolling,
   updateZeroKeySetupBanner,
 } from "../projects/workspace_providers.js";
 import { escapeHtml } from "./updater_controller.js";
-import { sanitizeUrl, uiState } from "../state/store.js";
+import { API_BASE, sanitizeUrl } from "../state/store.js";
+import { _modalA11yController } from "../models/model_hub.js";
+
+export let currentColorMode = "dark";
 
 
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
@@ -66,12 +79,12 @@ export async function checkStartupPreflight() {
   try {
     const data = await fetchSystemPreflight();
     if (data && data.success) {
-      uiState.latestPreflightData = data;
+      (typeof __set_latestPreflightData === "function" ? __set_latestPreflightData(data) : (globalThis.latestPreflightData = (data)));
     }
     if (data.success && data.models) {
-      uiState.availableModels = data.models.installed || [];
-      renderInstalledModels(uiState.availableModels);
-      populateModelSelectors(uiState.availableModels);
+      (typeof __set_availableModels === "function" ? __set_availableModels(data.models.installed || []) : (globalThis.availableModels = (data.models.installed || [])));
+      renderInstalledModels(availableModels);
+      populateModelSelectors(availableModels);
       renderRecommendedModels(data.models.recommended || []);
       updateAttachmentCapabilities();
       if (data.models.storage) {
@@ -91,11 +104,11 @@ export async function checkStartupPreflight() {
 
 export function showPreflightModal(data, forceOpen = false) {
   if (forceOpen) {
-    uiState.preflightDismissed = false;
+    (typeof __set_preflightDismissed === "function" ? __set_preflightDismissed(false) : (globalThis.preflightDismissed = (false)));
   }
-  if (uiState.preflightDismissed) return;
+  if (preflightDismissed) return;
   if (data && data.success) {
-    uiState.latestPreflightData = data;
+    (typeof __set_latestPreflightData === "function" ? __set_latestPreflightData(data) : (globalThis.latestPreflightData = (data)));
   }
   preflightStatusItems.innerHTML = "";
 
@@ -218,7 +231,7 @@ export function showPreflightModal(data, forceOpen = false) {
         btn.innerHTML = `<span class="spinner-inline"></span> Starting Ollama...`;
       }
       try {
-        const res = await fetch(`${uiState.API_BASE}/api/system/preflight`);
+        const res = await fetch(`${API_BASE}/api/system/preflight`);
         const updated = await res.json();
         if (updated.success) showPreflightModal(updated, true);
       } catch { /* ignore */ }
@@ -258,7 +271,7 @@ export function showPreflightModal(data, forceOpen = false) {
     }
   }
 
-  if (forceOpen || !uiState.preflightDismissed) {
+  if (forceOpen || !preflightDismissed) {
     preflightModal.classList.remove("hidden");
   }
 }
@@ -271,7 +284,7 @@ onDomReady(() => {
  // "dark" | "light" | "auto"
 
 export function setColorMode(mode, save = true) {
-  uiState.currentColorMode = mode;
+  currentColorMode = mode;
   let effectiveMode = mode;
   if (mode === "auto") {
     effectiveMode = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
@@ -366,7 +379,7 @@ export function setupSettings() {
 
   try {
     window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
-      if (uiState.currentColorMode === "auto") {
+      if (currentColorMode === "auto") {
         setColorMode("auto", false);
       }
     });
@@ -448,8 +461,8 @@ export function setupSettings() {
 
   function closeSettingsResetModal() {
     if (!resetModal) return;
-    if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
-      uiState._modalA11yController.closeModal(resetModal);
+    if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+      _modalA11yController.closeModal(resetModal);
       return;
     }
     resetModal.classList.add("hidden");
@@ -630,7 +643,7 @@ export function setupSettings() {
 
   document.getElementById("btn-open-preflight-modal")?.addEventListener("click", async () => {
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/system/preflight`);
+      const res = await fetch(`${API_BASE}/api/system/preflight`);
       const data = await res.json();
       if (data && data.success) {
         showPreflightModal(data, true);
@@ -704,7 +717,7 @@ export function applyStoredSettings() {
     if (chkTempDefault) chkTempDefault.checked = savedTempDefault;
 
     setAutoTitleEnabled(isAutoTitleEnabled());
-    populateTitleGenerationModelSelectors(typeof uiState.availableModels !== "undefined" ? uiState.availableModels : []);
+    populateTitleGenerationModelSelectors(typeof availableModels !== "undefined" ? availableModels : []);
     setTitleGenerationModel(getTitleGenerationModel());
   } catch (e) {
     console.warn("Could not read stored settings:", e);
@@ -846,14 +859,14 @@ export function renderRecentTracesTable(spans) {
 }
 
 export async function fetchRuntimeSidecars() {
-  const res = await fetch(`${uiState.API_BASE}/api/system/sidecars`);
+  const res = await fetch(`${API_BASE}/api/system/sidecars`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   renderSidecarsTable(data);
 }
 
 export async function fetchRuntimeTraces() {
-  const res = await fetch(`${uiState.API_BASE}/api/traces/recent`);
+  const res = await fetch(`${API_BASE}/api/traces/recent`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   renderRecentTracesTable(data.spans || []);
@@ -1114,7 +1127,7 @@ export function initRuntimeDiagnosticsConsole() {
     btnExportJson.addEventListener("click", async () => {
       btnExportJson.disabled = true;
       try {
-        const res = await fetch(`${uiState.API_BASE}/api/diagnostics/bundle?format=json`);
+        const res = await fetch(`${API_BASE}/api/diagnostics/bundle?format=json`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const payload = await res.json();
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -1374,4 +1387,10 @@ export async function checkServerHealth({ manual = false } = {}) {
   }
 
   return applyHealthStatusPayload(res.data);
+}
+
+// Cross-module state setters
+export function __set_currentColorMode(next) {
+  currentColorMode = next;
+  return currentColorMode;
 }

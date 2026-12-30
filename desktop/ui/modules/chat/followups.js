@@ -1,7 +1,13 @@
 // HUGUR Studio ES Module: chat/followups.js
 import { isSessionGenerating, saveChatSessions } from "./bulk_select.js";
 import { invokePromptTemplate } from "./compare.js";
-import { getActiveAssistantVersion, isErrorAssistantRecord, isTemporarySession, loadSessionMessages } from "./dag_branches.js";
+import {
+  activeSessionId,
+  getActiveAssistantVersion,
+  isErrorAssistantRecord,
+  isTemporarySession,
+  loadSessionMessages,
+} from "./dag_branches.js";
 import { setSendButtonState } from "./generation.js";
 import {
   AriaTabController,
@@ -13,6 +19,7 @@ import {
   contextMentionsPopup,
   fetchBridgeJson,
   formatPanelErrorMessage,
+  isMessagesListSticky,
   mentionAgentsList,
   mentionAgentsPopup,
   mentionDivisionPills,
@@ -25,6 +32,7 @@ import {
 import {
   SLASH_COMMANDS,
   attachmentThumbCache,
+  currentTab,
   getActiveContextWindowTokens,
   hasVisionModelInstalled,
   isInternetOnline,
@@ -34,12 +42,37 @@ import {
   setChatDraft,
   showToast,
 } from "../client/lifecycle.js";
-import { syncChatOptionsUI, syncChatToolsBadge } from "../models/hardware_fit.js";
+import {
+  activeModel,
+  availableModels,
+  syncChatOptionsUI,
+  syncChatToolsBadge,
+} from "../models/hardware_fit.js";
 import { renderAgencyDirectory, renderAgencyDivisionOptions } from "../office/virtual_office.js";
-import { fetchRagCollections, renderRagCollectionsList } from "../rag/documents_drawer.js";
+import {
+  fetchRagCollections,
+  ragCollections,
+  ragCollectionsLoadedOnce,
+  ragCollectionsLoading,
+  renderRagCollectionsList,
+} from "../rag/documents_drawer.js";
 import { renderHireCatalogDivisionOptions, renderHireCatalogResults, showPaiConfirm } from "../security/trust_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
+import { isChatInputComposing } from "./folders.js";
+import { chatSessions } from "./history_db.js";
+
+export let _agencyDirectoryRendered = false;
+export let activeFollowupGhostText = "";
+export let activeRagCollectionIds = [];
+export let activeSlashIndex = 0;
+export let agencyCatalog = [];
+export let agencyCatalogLoaded = false;
+export let agencyDivisions = [];
+export let attachmentInspectorCollapsed = false;
+export let currentChatAttachments = [];
+export let pendingAttachmentParses = [];
+export let serverContextWindow = 16384;
 
 
 // -----------------------------------------------------------------------------
@@ -103,12 +136,12 @@ export function syncComposerFollowupGhost() {
   const mentionOpen = Boolean(mentionAgentsPopup && !mentionAgentsPopup.classList.contains("hidden"));
   const contextOpen = Boolean(contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden"));
   const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
-  const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(uiState.activeSessionId);
+  const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
   const canShow = Boolean(
     prefs.autoGenerate &&
-    uiState.activeFollowupGhostText &&
+    activeFollowupGhostText &&
     chatInput.value === "" &&
-    !uiState.isChatInputComposing &&
+    !isChatInputComposing &&
     !slashOpen &&
     !mentionOpen &&
     !contextOpen &&
@@ -117,11 +150,11 @@ export function syncComposerFollowupGhost() {
   );
 
   if (canShow) {
-    ghostTextEl.textContent = uiState.activeFollowupGhostText;
+    ghostTextEl.textContent = activeFollowupGhostText;
     ghostEl.classList.remove("hidden");
     chatInput.classList.add("has-followup-ghost");
     if (ghostHintEl) {
-      ghostHintEl.textContent = `Suggested follow-up: ${uiState.activeFollowupGhostText}. Press Right Arrow to insert or Escape to dismiss.`;
+      ghostHintEl.textContent = `Suggested follow-up: ${activeFollowupGhostText}. Press Right Arrow to insert or Escape to dismiss.`;
       const describedByTokens = String(chatInput.getAttribute("aria-describedby") || "")
         .split(/\s+/)
         .filter(Boolean);
@@ -149,12 +182,12 @@ export function syncComposerFollowupGhost() {
 }
 
 export function setComposerFollowupGhostText(text) {
-  uiState.activeFollowupGhostText = String(text || "").trim();
+  activeFollowupGhostText = String(text || "").trim();
   syncComposerFollowupGhost();
 }
 
 export function clearFollowupGhostText() {
-  uiState.activeFollowupGhostText = "";
+  activeFollowupGhostText = "";
   syncComposerFollowupGhost();
 }
 
@@ -195,14 +228,14 @@ export function handleFollowupChipClick(promptText) {
   if (prefs.insertOnClick) {
     chatInput.value = clean;
     resizeChatInput();
-    setChatDraft(uiState.activeSessionId, clean);
+    setChatDraft(activeSessionId, clean);
     chatInput.focus();
     chatInput.setSelectionRange(clean.length, clean.length);
     syncComposerFollowupGhost();
     return;
   }
 
-  if (typeof isSessionGenerating === "function" && isSessionGenerating(uiState.activeSessionId)) {
+  if (typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId)) {
     return;
   }
   chatInput.value = clean;
@@ -239,7 +272,7 @@ export function renderFollowupChipsForMessageEl(msgEl, followUps) {
   }
   const row = body.querySelector(".msg-followups-row");
   attachFollowupChipHandlers(row);
-  if (typeof uiState.isMessagesListSticky !== "undefined" && uiState.isMessagesListSticky) {
+  if (typeof isMessagesListSticky !== "undefined" && isMessagesListSticky) {
     if (typeof _scrollMessagesListToBottom === "function") {
       _scrollMessagesListToBottom();
     } else if (messagesList) {
@@ -289,16 +322,16 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
   const assistantText = String(storedRecord.text || "").trim();
   const cleanUserPrompt = String(userPrompt || storedRecord.userPrompt || "").trim();
   if (!assistantText || !cleanUserPrompt) return;
-  if (uiState.activeSessionId !== targetSessionId) return;
+  if (activeSessionId !== targetSessionId) return;
 
   abortPendingFollowupRequest();
   const seq = activeFollowupRequestSeq;
   const controller = new AbortController();
   activeFollowupAbortController = controller;
 
-  const modelToUse = prefs.model || storedRecord.model || uiState.activeModel || "";
+  const modelToUse = prefs.model || storedRecord.model || activeModel || "";
   try {
-    const resp = await fetch(`${uiState.API_BASE}/api/chat/followups`, {
+    const resp = await fetch(`${API_BASE}/api/chat/followups`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -321,7 +354,7 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
     // Abort if superseded, user switched sessions, disabled feature, or started generating
     if (seq !== activeFollowupRequestSeq) return;
     if (!getFollowUpPrefs().autoGenerate) return;
-    if (uiState.activeSessionId !== targetSessionId) return;
+    if (activeSessionId !== targetSessionId) return;
     if (typeof isSessionGenerating === "function" && isSessionGenerating(targetSessionId)) return;
 
     storedRecord.follow_ups = followUps;
@@ -361,7 +394,7 @@ export function setupPcControlBar() {
         clearFollowupGhostText();
         clearRenderedFollowupChips({ force: true });
       } else {
-        const curSes = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId);
+        const curSes = chatSessions.find((s) => s.id === activeSessionId);
         if (curSes) loadSessionMessages(curSes);
       }
     });
@@ -387,7 +420,7 @@ export function setupPcControlBar() {
   if (selFollowupModel) {
     const savedModel = localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "";
     if (savedModel) {
-      populateFollowUpModelSelector(uiState.availableModels || []);
+      populateFollowUpModelSelector(availableModels || []);
       selFollowupModel.value = savedModel;
     }
     selFollowupModel.addEventListener("change", () => {
@@ -432,7 +465,7 @@ export function setupPcControlBar() {
   if (!chkPc) return;
 
   // Sync initial status from bridge
-  fetch(`${uiState.API_BASE}/api/desktop/capabilities`)
+  fetch(`${API_BASE}/api/desktop/capabilities`)
     .then((r) => r.json())
     .then((d) => {
       if (d && d.success) {
@@ -464,7 +497,7 @@ export function setupPcControlBar() {
       }
     }
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/desktop/control_toggle`, {
+      const res = await fetch(`${API_BASE}/api/desktop/control_toggle`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ enabled: wantOn, confirm: wantOn }),
@@ -493,7 +526,7 @@ export function setupPcControlBar() {
   if (btnAbort) {
     btnAbort.addEventListener("click", async () => {
       try {
-        await fetch(`${uiState.API_BASE}/api/desktop/abort`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+        await fetch(`${API_BASE}/api/desktop/abort`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         showToast("Emergency Stop signal sent to PC Automation.", "warning");
       } catch { /* ignore */ }
     });
@@ -756,7 +789,7 @@ export function setupSlashCommands() {
     if (filtered.length === 0) {
       slashCommandsList.innerHTML = `<div class="slash-item empty">No matching slash commands</div>`;
       chatAutocompleteController.setActiveIndex("slash", 0, { sync: true, scroll: false });
-      uiState.activeSlashIndex = 0;
+      activeSlashIndex = 0;
       return { hasMatches: false, count: 0 };
     }
 
@@ -764,7 +797,7 @@ export function setupSlashCommands() {
     let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("slash"), shown.length - 1);
     if (nextIdx < 0) nextIdx = 0;
     chatAutocompleteController.setActiveIndex("slash", nextIdx, { sync: false });
-    uiState.activeSlashIndex = nextIdx;
+    activeSlashIndex = nextIdx;
 
     shown.forEach((item, idx) => {
       const el = document.createElement("div");
@@ -785,7 +818,7 @@ export function setupSlashCommands() {
       });
       el.addEventListener("mouseenter", () => {
         chatAutocompleteController.setActiveIndex("slash", idx, { scroll: false });
-        uiState.activeSlashIndex = idx;
+        activeSlashIndex = idx;
       });
       slashCommandsList.appendChild(el);
     });
@@ -809,19 +842,19 @@ export function setupSlashCommands() {
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
     chatAutocompleteController.close("slash", { restoreFocus: true });
     resizeChatInput();
-    setChatDraft(uiState.activeSessionId, chatInput.value);
+    setChatDraft(activeSessionId, chatInput.value);
     chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
   }
 
   chatInput.addEventListener("input", () => {
     resizeChatInput();
-    setChatDraft(uiState.activeSessionId, chatInput.value);
+    setChatDraft(activeSessionId, chatInput.value);
     syncComposerFollowupGhost();
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
       chatAutocompleteController.setActiveIndex("slash", 0, { sync: false });
-      uiState.activeSlashIndex = 0;
+      activeSlashIndex = 0;
       const { hasMatches, count } = renderSlashList(val);
       // Hide popup automatically once arguments begin (e.g. "/youtube open music") so Enter submits normally
       if (/\s/.test(val) && !hasMatches) {
@@ -856,11 +889,11 @@ export function setupSlashCommands() {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       chatAutocompleteController.moveActive("slash", 1);
-      uiState.activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
+      activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       chatAutocompleteController.moveActive("slash", -1);
-      uiState.activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
+      activeSlashIndex = chatAutocompleteController.getActiveIndex("slash");
     } else if (e.key === "Tab") {
       const activeOption = chatAutocompleteController.getActiveOption("slash");
       const activeEl = activeOption ? activeOption.querySelector(".slash-cmd-pill") : null;
@@ -903,11 +936,11 @@ let currentMentionRange = null; // { start, end, query }
 export function isSkillsViewActive() {
   const view = document.getElementById("view-skills");
   if (view) return view.classList.contains("active");
-  return uiState.currentTab === "skills";
+  return currentTab === "skills";
 }
 
 export async function loadAgencyCatalog(forceRefresh = false) {
-  if (uiState.agencyCatalogLoaded && !forceRefresh && uiState.agencyCatalog.length > 0) return uiState.agencyCatalog;
+  if (agencyCatalogLoaded && !forceRefresh && agencyCatalog.length > 0) return agencyCatalog;
   if (agencyCatalogInFlight && !forceRefresh) return agencyCatalogInFlight;
   const requestPromise = (async () => {
     const grid = document.getElementById("agency-catalog-grid");
@@ -916,7 +949,7 @@ export async function loadAgencyCatalog(forceRefresh = false) {
       res = await fetchBridgeJson("/api/agents/catalog?limit=600");
     } else {
       try {
-        const raw = await fetch(`${uiState.API_BASE}/api/agents/catalog?limit=600`);
+        const raw = await fetch(`${API_BASE}/api/agents/catalog?limit=600`);
         const data = await raw.json();
         res = { ok: true, data };
       } catch (err) {
@@ -924,9 +957,9 @@ export async function loadAgencyCatalog(forceRefresh = false) {
       }
     }
     if (res.ok && res.data && res.data.success && Array.isArray(res.data.agents)) {
-      uiState.agencyCatalog = res.data.agents;
-      uiState.agencyDivisions = Array.isArray(res.data.divisions) ? res.data.divisions : [];
-      uiState.agencyCatalogLoaded = true;
+      agencyCatalog = res.data.agents;
+      agencyDivisions = Array.isArray(res.data.divisions) ? res.data.divisions : [];
+      agencyCatalogLoaded = true;
       if (
         typeof BridgeConnectionStore !== "undefined" &&
         BridgeConnectionStore &&
@@ -937,13 +970,13 @@ export async function loadAgencyCatalog(forceRefresh = false) {
       if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
         renderAgencyDivisionOptions();
         renderAgencyDirectory();
-        uiState._agencyDirectoryRendered = true;
+        _agencyDirectoryRendered = true;
       } else {
-        uiState._agencyDirectoryRendered = false;
+        _agencyDirectoryRendered = false;
       }
       if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
       if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
-      return uiState.agencyCatalog;
+      return agencyCatalog;
     }
     console.warn("Agency catalog load skipped/failed:", res.message || res.status);
     if (grid && typeof renderPanelErrorState === "function") {
@@ -956,7 +989,7 @@ export async function loadAgencyCatalog(forceRefresh = false) {
         panelKey: "agency-catalog",
       });
     }
-    return uiState.agencyCatalog;
+    return agencyCatalog;
   })();
   agencyCatalogInFlight = requestPromise;
   try {
@@ -972,7 +1005,7 @@ export function getFilteredAgencyAgentsWithTotal(query = "", division = "all", l
   const q = String(query || "").trim().replace(/^@/, "").toLowerCase();
   const divFilter = String(division || "all").toLowerCase();
   const scored = [];
-  for (const ag of uiState.agencyCatalog) {
+  for (const ag of agencyCatalog) {
     const agDiv = String(ag.division || "").toLowerCase();
     if (divFilter !== "all" && agDiv !== divFilter) continue;
     const aid = String(ag.id || "").toLowerCase();
@@ -1022,7 +1055,7 @@ export function setupMentionAutocomplete() {
 
   function getDivisionDefinitions() {
     return [
-      { id: "all", label: `All (${uiState.agencyCatalog.length})`, announceLabel: "All divisions" },
+      { id: "all", label: `All (${agencyCatalog.length})`, announceLabel: "All divisions" },
       { id: "engineering", label: "Engineering", announceLabel: "Engineering" },
       { id: "design", label: "Design & UI", announceLabel: "Design and UI" },
       { id: "security", label: "Security", announceLabel: "Security" },
@@ -1143,7 +1176,7 @@ export function setupMentionAutocomplete() {
   }
 
   function renderMentionList(queryText = "", { announceImmediate = false } = {}) {
-    if (!uiState.agencyCatalogLoaded) {
+    if (!agencyCatalogLoaded) {
       mentionAgentsList.innerHTML = `<div class="slash-item empty">Loading Agency Specialist catalog...</div>`;
       chatAutocompleteController.syncActiveItem("mention", { scroll: false });
       loadAgencyCatalog().then(() => {
@@ -1157,7 +1190,7 @@ export function setupMentionAutocomplete() {
 
     const filtered = getFilteredAgencyAgents(queryText, activeMentionDivision, 40);
     if (mentionPopupTitle) {
-      mentionPopupTitle.textContent = `Specialist Agency Agents (${filtered.length} matching / ${uiState.agencyCatalog.length} total)`;
+      mentionPopupTitle.textContent = `Specialist Agency Agents (${filtered.length} matching / ${agencyCatalog.length} total)`;
     }
 
     const divDef = getDivisionDefinitions().find((d) => d.id === activeMentionDivision);
@@ -1308,13 +1341,13 @@ export function normalizeContextUrl(query) {
 export function toggleRagCollectionById(collectionId) {
   const cid = String(collectionId || "").trim();
   if (!cid) return false;
-  if (!Array.isArray(uiState.activeRagCollectionIds)) uiState.activeRagCollectionIds = [];
+  if (!Array.isArray(activeRagCollectionIds)) activeRagCollectionIds = [];
   let isNowActive;
-  if (uiState.activeRagCollectionIds.includes(cid)) {
-    uiState.activeRagCollectionIds = uiState.activeRagCollectionIds.filter((id) => id !== cid);
+  if (activeRagCollectionIds.includes(cid)) {
+    activeRagCollectionIds = activeRagCollectionIds.filter((id) => id !== cid);
     isNowActive = false;
   } else {
-    uiState.activeRagCollectionIds.push(cid);
+    activeRagCollectionIds.push(cid);
     isNowActive = true;
   }
   if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
@@ -1326,10 +1359,10 @@ export function toggleRagCollectionById(collectionId) {
 export async function attachUrlToChat(rawUrl) {
   const normalizedUrl = normalizeContextUrl(rawUrl);
   if (!normalizedUrl) return false;
-  const pendingList = (typeof uiState.pendingAttachmentParses !== "undefined" && Array.isArray(uiState.pendingAttachmentParses))
-    ? uiState.pendingAttachmentParses
+  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
     : null;
-  const totalCount = (Array.isArray(uiState.currentChatAttachments) ? uiState.currentChatAttachments.length : 0)
+  const totalCount = (Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0)
     + (pendingList ? pendingList.length : 0);
   if (totalCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
     if (typeof showToast === "function") {
@@ -1368,16 +1401,16 @@ export async function attachUrlToChat(rawUrl) {
   };
 
   if (pendingList) pendingList.push(pendingEntry);
-  if (typeof uiState.attachmentInspectorCollapsed !== "undefined") {
-    uiState.attachmentInspectorCollapsed = false;
+  if (typeof attachmentInspectorCollapsed !== "undefined") {
+    attachmentInspectorCollapsed = false;
   }
   if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
   if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
 
   try {
-    const targetSid = (typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session";
+    const targetSid = (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session";
     const isEphemeralUrl = typeof isTemporarySession === "function" ? isTemporarySession(targetSid) : false;
-    const res = await fetch(`${uiState.API_BASE}/api/chat/attach_url`, {
+    const res = await fetch(`${API_BASE}/api/chat/attach_url`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: abortController ? abortController.signal : undefined,
@@ -1385,7 +1418,7 @@ export async function attachUrlToChat(rawUrl) {
         url: normalizedUrl,
         session_id: targetSid,
         ephemeral: isEphemeralUrl,
-        model: (typeof uiState.activeModel !== "undefined" && uiState.activeModel) ? uiState.activeModel : "",
+        model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
       }),
     });
     let data = {};
@@ -1400,7 +1433,7 @@ export async function attachUrlToChat(rawUrl) {
     }
     if (res.ok && data && data.success) {
       if (typeof data.context_window === "number" && data.context_window >= 2048) {
-        uiState.serverContextWindow = data.context_window;
+        serverContextWindow = data.context_window;
       }
       const isAutoRag = !!(data.auto_rag && data.rag_doc_id);
       const estTokens = typeof data.token_estimate === "number"
@@ -1410,7 +1443,7 @@ export async function attachUrlToChat(rawUrl) {
           : Math.max(1, Math.ceil((data.char_count || 0) / 4)));
       const attObj = {
         attachment_id: data.attachment_id || "",
-        session_id: data.session_id || ((typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session"),
+        session_id: data.session_id || ((typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session"),
         name: data.display_name || data.filename || displayLabel,
         url: data.url || normalizedUrl,
         type: data.type || "txt",
@@ -1443,9 +1476,9 @@ export async function attachUrlToChat(rawUrl) {
         source: "url",
         preview: data.preview || "",
       };
-      uiState.currentChatAttachments.push(attObj);
+      currentChatAttachments.push(attObj);
       if (typeof savePinnedChatAttachments === "function") savePinnedChatAttachments();
-      uiState.attachmentInspectorCollapsed = false;
+      attachmentInspectorCollapsed = false;
       cleanupPendingEntry();
       if (typeof showToast === "function") {
         const modeNote = isAutoRag
@@ -1512,8 +1545,8 @@ export function setupContextAutocomplete() {
       chatInput.setSelectionRange(nextCursor, nextCursor);
     }
     if (typeof resizeChatInput === "function") resizeChatInput();
-    if (typeof setChatDraft === "function" && typeof uiState.activeSessionId !== "undefined") {
-      setChatDraft(uiState.activeSessionId, chatInput.value);
+    if (typeof setChatDraft === "function" && typeof activeSessionId !== "undefined") {
+      setChatDraft(activeSessionId, chatInput.value);
     }
   }
 
@@ -1561,10 +1594,10 @@ export function setupContextAutocomplete() {
     const online = typeof isInternetOnline === "function" ? isInternetOnline() : false;
 
     if (
-      typeof uiState.ragCollectionsLoadedOnce !== "undefined" &&
-      !uiState.ragCollectionsLoadedOnce &&
-      typeof uiState.ragCollectionsLoading !== "undefined" &&
-      !uiState.ragCollectionsLoading &&
+      typeof ragCollectionsLoadedOnce !== "undefined" &&
+      !ragCollectionsLoadedOnce &&
+      typeof ragCollectionsLoading !== "undefined" &&
+      !ragCollectionsLoading &&
       typeof fetchRagCollections === "function"
     ) {
       fetchRagCollections().then(() => {
@@ -1574,9 +1607,9 @@ export function setupContextAutocomplete() {
       });
     }
 
-    const cols = typeof uiState.ragCollections !== "undefined" && Array.isArray(uiState.ragCollections) ? uiState.ragCollections : [];
-    const activeIds = typeof uiState.activeRagCollectionIds !== "undefined" && Array.isArray(uiState.activeRagCollectionIds)
-      ? uiState.activeRagCollectionIds
+    const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
+    const activeIds = typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)
+      ? activeRagCollectionIds
       : [];
     const qLower = rawQuery.toLowerCase();
     const matchedCols = (isUrl || !qLower)
@@ -1817,28 +1850,28 @@ export function loadPersistedRagState() {
     if (rawCols) {
       const parsedCols = JSON.parse(rawCols);
       if (Array.isArray(parsedCols)) {
-        uiState.activeRagCollectionIds = parsedCols.filter(id => typeof id === "string" && id.trim());
+        activeRagCollectionIds = parsedCols.filter(id => typeof id === "string" && id.trim());
       }
     }
   } catch {
-    uiState.activeRagCollectionIds = [];
+    activeRagCollectionIds = [];
   }
   try {
     const rawAtts = localStorage.getItem(PINNED_ATTACHMENTS_STORAGE_KEY);
     if (rawAtts) {
       const parsedAtts = JSON.parse(rawAtts);
       if (Array.isArray(parsedAtts)) {
-        uiState.currentChatAttachments = parsedAtts.filter(a => a && typeof a === "object" && a.name);
+        currentChatAttachments = parsedAtts.filter(a => a && typeof a === "object" && a.name);
       }
     }
   } catch {
-    uiState.currentChatAttachments = [];
+    currentChatAttachments = [];
   }
 }
 
 export function savePinnedChatAttachments() {
   try {
-    const toPersist = (uiState.currentChatAttachments || [])
+    const toPersist = (currentChatAttachments || [])
       .filter(att => att && !att.image_base64 && att.type !== "image")
       .map(att => ({
         ...stripAttachmentForStorage(att),
@@ -1850,15 +1883,15 @@ export function savePinnedChatAttachments() {
 
 export function saveActiveRagCollections() {
   try {
-    localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(uiState.activeRagCollectionIds || []));
+    localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(activeRagCollectionIds || []));
   } catch { /* ignore */ }
 }
 
 export function updateDocumentsActiveBadge() {
   const badge = document.getElementById("documents-active-count-badge");
   if (!badge) return;
-  const attCount = Array.isArray(uiState.currentChatAttachments) ? uiState.currentChatAttachments.length : 0;
-  const colCount = Array.isArray(uiState.activeRagCollectionIds) ? uiState.activeRagCollectionIds.length : 0;
+  const attCount = Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0;
+  const colCount = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds.length : 0;
   badge.textContent = String(attCount + colCount);
   if (typeof syncChatToolsBadge === "function") {
     syncChatToolsBadge();
@@ -1875,10 +1908,10 @@ export function formatTokensCompact(tokens) {
 }
 
 export function getActiveModelContextWindow() {
-  if (typeof uiState.serverContextWindow === "number" && uiState.serverContextWindow >= 2048) {
-    return uiState.serverContextWindow;
+  if (typeof serverContextWindow === "number" && serverContextWindow >= 2048) {
+    return serverContextWindow;
   }
-  const m = String(typeof uiState.activeModel !== "undefined" ? uiState.activeModel : "").toLowerCase();
+  const m = String(typeof activeModel !== "undefined" ? activeModel : "").toLowerCase();
   if (m.includes("gemini")) return 128000;
   if (m.includes("claude")) return 128000;
   if (m.includes("gpt-4")) return 128000;
@@ -1986,7 +2019,7 @@ export function stripAttachmentForStorage(att) {
     : "";
   return {
     attachment_id: att.attachment_id || "",
-    session_id: att.session_id || ((typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session"),
+    session_id: att.session_id || ((typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session"),
     name: att.name || att.filename || "document",
     type: att.type || "file",
     mime_type: att.mime_type || "",
@@ -2026,7 +2059,7 @@ export async function loadAttachmentThumbnailIntoElement(att, imgEl) {
     return;
   }
   try {
-    const url = att.thumbnail_url.startsWith("http") ? att.thumbnail_url : `${uiState.API_BASE}${att.thumbnail_url}`;
+    const url = att.thumbnail_url.startsWith("http") ? att.thumbnail_url : `${API_BASE}${att.thumbnail_url}`;
     const res = await fetch(url);
     if (!res.ok) return;
     const blob = await res.blob();
@@ -2065,11 +2098,11 @@ let attachmentPreviewRequestSeq = 0;
 let attachmentPreviewModalWired = false;
 
 export function hasPendingAttachmentParses() {
-  return Array.isArray(uiState.pendingAttachmentParses) && uiState.pendingAttachmentParses.length > 0;
+  return Array.isArray(pendingAttachmentParses) && pendingAttachmentParses.length > 0;
 }
 
 export function getPendingAttachmentCount() {
-  return Array.isArray(uiState.pendingAttachmentParses) ? uiState.pendingAttachmentParses.length : 0;
+  return Array.isArray(pendingAttachmentParses) ? pendingAttachmentParses.length : 0;
 }
 
 export function getPendingAttachmentWaitLabel() {
@@ -2094,7 +2127,7 @@ export function syncAttachmentSendGuardState(options = {}) {
     }
   }
   if (typeof setSendButtonState === "function") {
-    const generating = typeof isSessionGenerating === "function" && isSessionGenerating(uiState.activeSessionId);
+    const generating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
     setSendButtonState(generating ? "generating" : "idle");
   }
   if (options && options.announce && count > 0 && window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
@@ -2104,11 +2137,11 @@ export function syncAttachmentSendGuardState(options = {}) {
 
 export function cancelPendingAttachment(pendingId) {
   if (!pendingId) return;
-  const idx = uiState.pendingAttachmentParses.findIndex((p) => p && p.id === pendingId);
+  const idx = pendingAttachmentParses.findIndex((p) => p && p.id === pendingId);
   if (idx === -1) return;
-  const entry = uiState.pendingAttachmentParses[idx];
+  const entry = pendingAttachmentParses[idx];
   entry.canceled = true;
-  uiState.pendingAttachmentParses.splice(idx, 1);
+  pendingAttachmentParses.splice(idx, 1);
   try {
     if (entry.reader && entry.reader.readyState === 1) {
       entry.reader.abort();
@@ -2265,7 +2298,7 @@ export async function openAttachmentPreviewModal(att) {
           textEl.textContent = "Loading preview...";
           const controller = new AbortController();
           attachmentPreviewAbortController = controller;
-          const fetchUrl = previewPath.startsWith("http") ? previewPath : `${uiState.API_BASE}${previewPath}`;
+          const fetchUrl = previewPath.startsWith("http") ? previewPath : `${API_BASE}${previewPath}`;
           fetch(fetchUrl, { signal: controller.signal })
             .then((res) => (res.ok ? res.json() : null))
             .then((data) => {
@@ -2316,13 +2349,13 @@ export async function openAttachmentPreviewModal(att) {
 export function renderChatAttachmentsTray() {
   if (typeof updateDocumentsActiveBadge === "function") updateDocumentsActiveBadge();
   if (!chatAttachmentsTray) return;
-  const atts = Array.isArray(uiState.currentChatAttachments) ? uiState.currentChatAttachments : [];
-  const pending = (typeof uiState.pendingAttachmentParses !== "undefined" && Array.isArray(uiState.pendingAttachmentParses))
-    ? uiState.pendingAttachmentParses
+  const atts = Array.isArray(currentChatAttachments) ? currentChatAttachments : [];
+  const pending = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
     : [];
-  const activeCols = (typeof uiState.activeRagCollectionIds !== "undefined" && Array.isArray(uiState.activeRagCollectionIds) ? uiState.activeRagCollectionIds : [])
+  const activeCols = (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
     .map(cid => {
-      const found = (typeof uiState.ragCollections !== "undefined" && Array.isArray(uiState.ragCollections) ? uiState.ragCollections : []).find(c => c.id === cid);
+      const found = (typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
       return found ? { id: found.id, name: found.name, file_count: found.file_count || 0 } : null;
     })
     .filter(Boolean);
@@ -2338,7 +2371,7 @@ export function renderChatAttachmentsTray() {
     : getActiveModelContextWindow();
   const visionReady = typeof hasVisionModelInstalled === "function" ? hasVisionModelInstalled() : false;
   const fmtTokens = typeof formatTokensCompact === "function" ? formatTokensCompact : formatTokenCount;
-  const isCollapsed = typeof uiState.attachmentInspectorCollapsed !== "undefined" && Boolean(uiState.attachmentInspectorCollapsed);
+  const isCollapsed = typeof attachmentInspectorCollapsed !== "undefined" && Boolean(attachmentInspectorCollapsed);
 
   const colHtml = activeCols.map((col) => `
     <div class="chat-attachment-chip is-collection-chip" title="Active Local Collection: ${escapeHtml(col.name)} (${col.file_count} files)">
@@ -2519,13 +2552,13 @@ export function renderChatAttachmentsTray() {
 }
 
 export function toggleAttachmentInspectorDock() {
-  uiState.attachmentInspectorCollapsed = !uiState.attachmentInspectorCollapsed;
+  attachmentInspectorCollapsed = !attachmentInspectorCollapsed;
   renderChatAttachmentsTray();
 }
 
 export function setChatAttachmentFitMode(idx, mode) {
-  if (idx >= 0 && idx < uiState.currentChatAttachments.length && (mode === "auto_chunk" || mode === "inline")) {
-    uiState.currentChatAttachments[idx].fit_mode = mode;
+  if (idx >= 0 && idx < currentChatAttachments.length && (mode === "auto_chunk" || mode === "inline")) {
+    currentChatAttachments[idx].fit_mode = mode;
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
   }
@@ -2533,23 +2566,23 @@ export function setChatAttachmentFitMode(idx, mode) {
 
 export function deactivateRagCollection(colId) {
   if (!colId) return;
-  uiState.activeRagCollectionIds = uiState.activeRagCollectionIds.filter(id => id !== colId);
+  activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== colId);
   saveActiveRagCollections();
   renderRagCollectionsList();
   renderChatAttachmentsTray();
 }
 
 export function removeChatAttachment(idx) {
-  if (idx >= 0 && idx < uiState.currentChatAttachments.length) {
-    const removed = uiState.currentChatAttachments.splice(idx, 1)[0];
+  if (idx >= 0 && idx < currentChatAttachments.length) {
+    const removed = currentChatAttachments.splice(idx, 1)[0];
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
     if (removed && removed.attachment_id) {
-      fetch(`${uiState.API_BASE}/api/chat/attachments/delete`, {
+      fetch(`${API_BASE}/api/chat/attachments/delete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          session_id: removed.session_id || uiState.activeSessionId || "default_session",
+          session_id: removed.session_id || activeSessionId || "default_session",
           attachment_id: removed.attachment_id,
         }),
       }).catch(() => {});
@@ -2572,11 +2605,11 @@ export async function parseAndAddAttachment(file, options = {}) {
     );
     return;
   }
-  const pendingList = (typeof uiState.pendingAttachmentParses !== "undefined" && Array.isArray(uiState.pendingAttachmentParses))
-    ? uiState.pendingAttachmentParses
+  const pendingList = (typeof pendingAttachmentParses !== "undefined" && Array.isArray(pendingAttachmentParses))
+    ? pendingAttachmentParses
     : null;
   const pendingCount = pendingList ? pendingList.length : 0;
-  if (uiState.currentChatAttachments.length + pendingCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
+  if (currentChatAttachments.length + pendingCount >= MAX_ATTACHMENTS_PER_MESSAGE) {
     showToast(`Maximum ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per message reached.`, "warning", "Attachment Limit");
     return;
   }
@@ -2585,7 +2618,7 @@ export async function parseAndAddAttachment(file, options = {}) {
     return;
   }
   const currentTotalBytes =
-    uiState.currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0) +
+    currentChatAttachments.reduce((sum, a) => sum + (Number(a.size) || 0), 0) +
     (pendingList ? pendingList.reduce((sum, p) => sum + (Number(p.size) || 0), 0) : 0);
   if (currentTotalBytes + (Number(file.size) || 0) > MAX_TOTAL_ATTACHMENT_BYTES) {
     showToast(`Total attachment payload exceeds 100 MB limit for a single message.`, "warning", "Payload Limit");
@@ -2623,8 +2656,8 @@ export async function parseAndAddAttachment(file, options = {}) {
   if (pendingList) {
     pendingList.push(pendingEntry);
   }
-  if (typeof uiState.attachmentInspectorCollapsed !== "undefined") {
-    uiState.attachmentInspectorCollapsed = false;
+  if (typeof attachmentInspectorCollapsed !== "undefined") {
+    attachmentInspectorCollapsed = false;
   }
   if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
   if (typeof syncAttachmentSendGuardState === "function") syncAttachmentSendGuardState({ announce: true });
@@ -2642,9 +2675,9 @@ export async function parseAndAddAttachment(file, options = {}) {
         const resultStr = reader.result;
         const commaIdx = resultStr.indexOf(",");
         const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
-        const targetSid = (typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session";
+        const targetSid = (typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session";
         const isEphemeralUpload = typeof isTemporarySession === "function" ? isTemporarySession(targetSid) : false;
-        const res = await fetch(`${uiState.API_BASE}/api/chat/parse_file`, {
+        const res = await fetch(`${API_BASE}/api/chat/parse_file`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: abortController.signal,
@@ -2654,7 +2687,7 @@ export async function parseAndAddAttachment(file, options = {}) {
             mime_type: file.type || "",
             session_id: targetSid,
             ephemeral: isEphemeralUpload,
-            model: (typeof uiState.activeModel !== "undefined" && uiState.activeModel) ? uiState.activeModel : "",
+            model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
             source: sourceVal,
             base64: base64Data
           })
@@ -2667,9 +2700,9 @@ export async function parseAndAddAttachment(file, options = {}) {
         }
         if (data.success) {
           if (typeof data.context_window === "number" && data.context_window >= 2048) {
-            uiState.serverContextWindow = data.context_window;
+            serverContextWindow = data.context_window;
           } else if (data.context_window) {
-            uiState.serverContextWindow = Number(data.context_window) || uiState.serverContextWindow;
+            serverContextWindow = Number(data.context_window) || serverContextWindow;
           }
           const mimeType = data.mime_type || file.type || (isImageFile ? `image/${ext === "jpg" ? "jpeg" : (ext || "png")}` : "text/plain");
           const isImg = data.type === "image" || isImageFile;
@@ -2698,7 +2731,7 @@ export async function parseAndAddAttachment(file, options = {}) {
             : (typeof data.sheet_count === "number" && data.sheet_count > 0 ? data.sheet_count : null);
           const attObj = {
             attachment_id: data.attachment_id || "",
-            session_id: data.session_id || ((typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId) ? uiState.activeSessionId : "default_session"),
+            session_id: data.session_id || ((typeof activeSessionId !== "undefined" && activeSessionId) ? activeSessionId : "default_session"),
             name: data.filename || rawName,
             type: data.type || (isImg ? "image" : "file"),
             mime_type: mimeType,
@@ -2730,9 +2763,9 @@ export async function parseAndAddAttachment(file, options = {}) {
             source: data.source || sourceVal,
             preview: data.preview || ""
           };
-          uiState.currentChatAttachments.push(attObj);
+          currentChatAttachments.push(attObj);
           savePinnedChatAttachments();
-          uiState.attachmentInspectorCollapsed = false;
+          attachmentInspectorCollapsed = false;
           cleanupPendingEntry();
           if (data.truncated && data.truncation_reason) {
             showToast(`Attached ${attObj.name} (${data.truncation_reason})`, "warning");
@@ -2767,4 +2800,50 @@ export async function parseAndAddAttachment(file, options = {}) {
     };
     reader.readAsDataURL(file);
   });
+}
+
+// Cross-module state setters
+export function __set__agencyDirectoryRendered(next) {
+  _agencyDirectoryRendered = next;
+  return _agencyDirectoryRendered;
+}
+export function __set_activeFollowupGhostText(next) {
+  activeFollowupGhostText = next;
+  return activeFollowupGhostText;
+}
+export function __set_activeRagCollectionIds(next) {
+  activeRagCollectionIds = next;
+  return activeRagCollectionIds;
+}
+export function __set_activeSlashIndex(next) {
+  activeSlashIndex = next;
+  return activeSlashIndex;
+}
+export function __set_agencyCatalog(next) {
+  agencyCatalog = next;
+  return agencyCatalog;
+}
+export function __set_agencyCatalogLoaded(next) {
+  agencyCatalogLoaded = next;
+  return agencyCatalogLoaded;
+}
+export function __set_agencyDivisions(next) {
+  agencyDivisions = next;
+  return agencyDivisions;
+}
+export function __set_attachmentInspectorCollapsed(next) {
+  attachmentInspectorCollapsed = next;
+  return attachmentInspectorCollapsed;
+}
+export function __set_currentChatAttachments(next) {
+  currentChatAttachments = next;
+  return currentChatAttachments;
+}
+export function __set_pendingAttachmentParses(next) {
+  pendingAttachmentParses = next;
+  return pendingAttachmentParses;
+}
+export function __set_serverContextWindow(next) {
+  serverContextWindow = next;
+  return serverContextWindow;
 }

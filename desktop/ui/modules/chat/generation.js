@@ -1,14 +1,22 @@
 // HUGUR Studio ES Module: chat/generation.js
 import { isSessionGenerating, saveTurnToSessionById, syncSendButtonForActiveSession } from "./bulk_select.js";
 import { stopCompareColumnJob } from "./compare.js";
-import { applyTurnMetaAttributes, rebuildChatHistoryFromSession } from "./dag_branches.js";
+import {
+  activeSessionId,
+  applyTurnMetaAttributes,
+  lastSentPrompt,
+  rebuildChatHistoryFromSession,
+} from "./dag_branches.js";
 import { _cancelStreamingMarkdownJob, activeChatJobs, dispatchChatRequest, renderHybridContentIntoContainer } from "./dispatcher.js";
 import { patchSidebarGeneratingState, renderChatHistorySidebar } from "./folders.js";
 import { getPendingAttachmentWaitLabel, hasPendingAttachmentParses } from "./followups.js";
 import { btnSend, chatForm, chatInput, messagesList } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
 import { escapeHtml, regeneratePrompt } from "../settings/updater_controller.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
+import { activeModel } from "../models/hardware_fit.js";
+import { chatSessions } from "./history_db.js";
+import { chatHistory } from "./renderer.js";
 
 
 // -----------------------------------------------------------------------------
@@ -104,7 +112,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
         turn_id: jobInfo.continueTurnId || undefined,
         task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
         userPrompt: jobInfo.promptToSend || "",
-        model: uiState.activeModel,
+        model: activeModel,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, null, partialRecord, {
@@ -113,8 +121,8 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
         targetMsgId: jobInfo.targetMsgId || "",
       });
     }
-    if (uiState.activeSessionId === jobInfo.targetSessionId) {
-      const curSes = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId);
+    if (activeSessionId === jobInfo.targetSessionId) {
+      const curSes = chatSessions.find((s) => s.id === activeSessionId);
       if (curSes) rebuildChatHistoryFromSession(curSes);
     }
   } else if (partialText.trim() || partialThink.trim()) {
@@ -126,20 +134,20 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
       aborted: true,
       task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
       userPrompt: jobInfo.promptToSend || "",
-      model: uiState.activeModel,
+      model: activeModel,
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
     storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
 
-    if (uiState.activeSessionId === jobInfo.targetSessionId) {
+    if (activeSessionId === jobInfo.targetSessionId) {
       if (jobInfo.promptToSend) {
-        uiState.chatHistory.push({ role: "user", content: jobInfo.promptToSend });
+        chatHistory.push({ role: "user", content: jobInfo.promptToSend });
       }
-      uiState.chatHistory.push({ role: "assistant", content: partialText });
+      chatHistory.push({ role: "assistant", content: partialText });
     }
   }
 
-  if (uiState.activeSessionId === jobInfo.targetSessionId) {
+  if (activeSessionId === jobInfo.targetSessionId) {
     renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, {
       partialText,
       partialThinking: partialThink,
@@ -160,12 +168,12 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
 }
 
 export function stopChatGenerationForSession(sessionId, options = {}) {
-  const targetId = sessionId || uiState.activeSessionId;
+  const targetId = sessionId || activeSessionId;
   const sessionJobs = Array.from(activeChatJobs.values()).filter(
     (j) => j.targetSessionId === targetId
   );
   if (sessionJobs.length === 0) {
-    if (targetId === uiState.activeSessionId) {
+    if (targetId === activeSessionId) {
       syncSendButtonForActiveSession();
     }
     return false;
@@ -185,9 +193,9 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
     if (!activeJob.isPendingSubmit) {
       try {
         if (activeJob.isSyncFallback) {
-          fetch(`${uiState.API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
+          fetch(`${API_BASE}/api/chat/abort`, { method: "POST" }).catch(() => {});
         } else if (activeJob.taskId) {
-          fetch(`${uiState.API_BASE}/api/chat/stop`, {
+          fetch(`${API_BASE}/api/chat/stop`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ task_id: activeJob.taskId }),
@@ -209,11 +217,11 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
 }
 
 export function stopCurrentChatGeneration() {
-  stopChatGenerationForSession(uiState.activeSessionId, { silentToast: false });
+  stopChatGenerationForSession(activeSessionId, { silentToast: false });
 }
 
 export function continueFromPartialResponse(partialText, originalPrompt = "") {
-  if (isSessionGenerating(uiState.activeSessionId)) {
+  if (isSessionGenerating(activeSessionId)) {
     showToast("A response is already generating in this conversation", "info");
     return;
   }
@@ -228,7 +236,7 @@ export function continueFromPartialResponse(partialText, originalPrompt = "") {
 }
 
 export function continueAssistantMessageInPlace(msgEl, existingText = "", extra = {}) {
-  if (isSessionGenerating(uiState.activeSessionId)) {
+  if (isSessionGenerating(activeSessionId)) {
     showToast("A response is already generating in this conversation", "info");
     return;
   }
@@ -238,7 +246,7 @@ export function continueAssistantMessageInPlace(msgEl, existingText = "", extra 
     (extra && extra.sessionMsgRef && extra.sessionMsgRef.turn_id) ||
     ""
   ).trim();
-  const promptForFallback = (extra && extra.userPrompt) || uiState.lastSentPrompt || "";
+  const promptForFallback = (extra && extra.userPrompt) || lastSentPrompt || "";
   const rawExisting = (
     (msgEl && typeof msgEl.getAttribute === "function" && msgEl.getAttribute("data-raw-content")) ||
     String(existingText || "")
@@ -276,7 +284,7 @@ export function continueAssistantMessageInPlace(msgEl, existingText = "", extra 
     isContinue: true,
     continueTurnId: turnId,
     continuePrefix: rawExisting,
-    targetSessionId: (extra && extra.sessionId) || uiState.activeSessionId,
+    targetSessionId: (extra && extra.sessionId) || activeSessionId,
     targetMsgRef: (extra && extra.sessionMsgRef) || null,
     targetMsgId: (msgEl.dataset && msgEl.dataset.sessionMsgId) || (extra && extra.sessionMsgId) || "",
   });
@@ -312,7 +320,7 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
   msg.classList.remove("msg-error-card");
   body.classList.remove("loading-indicator");
 
-  const promptForRetry = userPrompt || uiState.lastSentPrompt;
+  const promptForRetry = userPrompt || lastSentPrompt;
   const hasPartialText = Boolean(partialText && partialText.trim());
   const hasPartialThink = Boolean(partialThinking && partialThinking.trim());
   const hasAnyPartial = hasPartialText || hasPartialThink;

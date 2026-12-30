@@ -2,16 +2,28 @@
 import { refreshMemorySummaryCount } from "../chat/archiving.js";
 import { isSessionGenerating, saveTurnToSessionById, showSystemNotification, syncSendButtonForActiveSession } from "../chat/bulk_select.js";
 import { mergeUserPromptTemplatesIntoSlashCommands } from "../chat/compare.js";
-import { isTemporarySession, loadSessionMessages } from "../chat/dag_branches.js";
+import { activeSessionId, isTemporarySession, loadSessionMessages } from "../chat/dag_branches.js";
 import { activeChatJobs, finalizeCompletedChatJob, finalizeFailedChatJob } from "../chat/dispatcher.js";
 import { patchSidebarGeneratingState, renderChatHistorySidebar } from "../chat/folders.js";
-import { getActiveModelContextWindow, isSkillsViewActive, loadAgencyCatalog, renderChatAttachmentsTray } from "../chat/followups.js";
+import {
+  __set__agencyDirectoryRendered,
+  _agencyDirectoryRendered,
+  agencyCatalogLoaded,
+  currentChatAttachments,
+  getActiveModelContextWindow,
+  isSkillsViewActive,
+  loadAgencyCatalog,
+  renderChatAttachmentsTray,
+  serverContextWindow,
+} from "../chat/followups.js";
 import { finalizeAbortedChatJob, renderGenerationStopped, setSendButtonState } from "../chat/generation.js";
 import {
   activateProject,
+  activeProjectPath,
   browseAndActivateProjectFolder,
   loadProjects,
   pathsMatch,
+  projectsData,
   setProjectsWorkspacesDrawerOpen,
   updateAssistantError,
 } from "../chat/renderer.js";
@@ -37,9 +49,14 @@ import {
 import { loadCoworkData } from "../cowork/cowork_controller.js";
 import { applyRuntimeLifecyclePatch } from "../diagnostics/telemetry_bar.js";
 import {
+  __set__pendingPreloadModel,
+  __set_activeModel,
+  activeModel,
+  availableModels,
   closeChatOptionsPopover,
   loadInstalledModels,
   populateModelSelectors,
+  serverVisionReady,
   syncActiveModelAcrossViews,
   syncChatOptionsUI,
   updateTriggerLabel,
@@ -54,6 +71,9 @@ import {
 } from "../models/header_memory.js";
 import { loadHubQueue, loadHubSearch, loadHubWatchFolders } from "../models/model_hub.js";
 import {
+  _activeOfficeSubscription,
+  _lastOfficeState,
+  _officeRenderDirty,
   applyOfficeStatusSnapshot,
   flushVirtualOfficeRender,
   handleOfficePollingError,
@@ -69,11 +89,15 @@ import {
 import { clearActivePreset } from "../presets/presets_controller.js";
 import {
   ZERO_KEY_CLOUD_PRESETS,
+  __set_openOnlineConsentModalFn,
+  __set_pendingZeroKeyPreset,
   activateZeroKeyPreset,
+  latestPreflightData,
   loadCloudModels,
   loadDoctorTelemetry,
   loadSupervisorRuns,
   loadSystemCapabilities,
+  pendingZeroKeyPreset,
   renderCloudProvidersHub,
   updateZeroKeySetupBanner,
 } from "../projects/workspace_providers.js";
@@ -85,8 +109,19 @@ import {
   refreshRuntimeDiagnostics,
   switchSettingsCategoryTab,
 } from "../settings/preflight_runtime.js";
-import { applySoftwareUpdateState, escapeHtml, pollSoftwareUpdateProgress } from "../settings/updater_controller.js";
-import { invokeTauri, uiState } from "../state/store.js";
+import {
+  _isSoftwareUpdateActive,
+  applySoftwareUpdateState,
+  escapeHtml,
+  pollSoftwareUpdateProgress,
+} from "../settings/updater_controller.js";
+import { API_BASE, _visibilityListeners, invokeTauri } from "../state/store.js";
+import { chatSessions } from "../chat/history_db.js";
+
+export let _sseConnected = false;
+export let chatDrafts = {};
+export let currentTab = "chat";
+
 export { invokeTauri };
 
 
@@ -102,7 +137,6 @@ let _sseReconnectTimer = null;
 let _sseBackoffMs = 1000;
 let _lastStatusSnapshotAt = 0;
 let _lifecycleInitialized = false;
-export const _visibilityListeners = uiState._visibilityListeners;
 export const _trackedSoloCoworkTasks = new Map();
 
 
@@ -125,9 +159,9 @@ export function hasPendingBackgroundTasks() {
 
 export function registerVisibilityListener(fn) {
   if (typeof fn === "function") {
-    uiState._visibilityListeners.add(fn);
+    _visibilityListeners.add(fn);
   }
-  return () => uiState._visibilityListeners.delete(fn);
+  return () => _visibilityListeners.delete(fn);
 }
 
 export function createVisibilityDomTimer(fn, intervalMs) {
@@ -187,8 +221,8 @@ export const _officeFallbackPoller = (() => {
   return {
     start() {
       if (_poller && _poller.isRunning()) return;
-      if (!uiState._activeOfficeSubscription || isAppWindowHidden()) return;
-      const { runId = "", taskId = "" } = uiState._activeOfficeSubscription;
+      if (!_activeOfficeSubscription || isAppWindowHidden()) return;
+      const { runId = "", taskId = "" } = _activeOfficeSubscription;
       let statusPath = "/api/team/status";
       if (runId) statusPath += `?run_id=${encodeURIComponent(runId)}`;
       else if (taskId) statusPath += `?task_id=${encodeURIComponent(taskId)}`;
@@ -198,15 +232,15 @@ export const _officeFallbackPoller = (() => {
         maxConsecutiveFailures: 5,
         timeoutMs: 8000,
         stopWhenHidden: true,
-        shouldRun: () => Boolean(uiState._activeOfficeSubscription && !isAppWindowHidden()),
+        shouldRun: () => Boolean(_activeOfficeSubscription && !isAppWindowHidden()),
         onTick: (data) => {
-          if (!uiState._activeOfficeSubscription || isAppWindowHidden()) {
+          if (!_activeOfficeSubscription || isAppWindowHidden()) {
             return true;
           }
           if (data && data.success) {
             applyOfficeStatusSnapshot(data, { fromFullFetch: true });
           }
-          return !uiState._activeOfficeSubscription;
+          return !_activeOfficeSubscription;
         },
         onError: (errInfo) => {
           _poller = null;
@@ -226,7 +260,7 @@ export const _officeFallbackPoller = (() => {
   };
 })();
 export const _updateFallbackPoller = createSingleFlightPoller(async () => {
-  if (!uiState._isSoftwareUpdateActive) {
+  if (!_isSoftwareUpdateActive) {
     _updateFallbackPoller.stop();
     return;
   }
@@ -238,7 +272,7 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
     return;
   }
   try {
-    const tr = await fetch(`${uiState.API_BASE}/api/cowork/tasks`);
+    const tr = await fetch(`${API_BASE}/api/cowork/tasks`);
     if (!tr.ok) return;
     const td = await tr.json();
     if (td && td.success && Array.isArray(td.tasks)) {
@@ -272,7 +306,7 @@ export function stopAllFallbackPollers() {
 }
 
 export function syncFallbackPollers() {
-  if (uiState._sseConnected) {
+  if (_sseConnected) {
     stopAllFallbackPollers();
     return;
   }
@@ -288,12 +322,12 @@ export function syncFallbackPollers() {
   // Visible and SSE unavailable -> run single-flight fallback pollers
   _healthFallbackPoller.start(false);
   _memoryFallbackPoller.start(false);
-  if (uiState._activeOfficeSubscription) {
+  if (_activeOfficeSubscription) {
     _officeFallbackPoller.start(false);
   } else {
     _officeFallbackPoller.stop();
   }
-  if (uiState._isSoftwareUpdateActive) {
+  if (_isSoftwareUpdateActive) {
     _updateFallbackPoller.start(false);
   } else {
     _updateFallbackPoller.stop();
@@ -322,7 +356,7 @@ export function handleMultiplexedSseEvent(evName, rawData) {
     if (payload.office) applyOfficeStatusSnapshot(payload.office);
     if (payload.update && payload.update.download_state) {
       const ds = payload.update.download_state;
-      if (uiState._isSoftwareUpdateActive || (ds.status && ds.status !== "idle")) {
+      if (_isSoftwareUpdateActive || (ds.status && ds.status !== "idle")) {
         applySoftwareUpdateState(ds);
       }
     }
@@ -389,7 +423,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
       try { _sseController.abort(); } catch { /* ignore */ }
       _sseController = null;
     }
-    uiState._sseConnected = false;
+    _sseConnected = false;
     _sseMode = "disconnected";
     stopForegroundFallbackPollers();
     if (_trackedSoloCoworkTasks.size === 0) {
@@ -414,7 +448,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
   _sseMode = targetMode;
 
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/events/stream?mode=${encodeURIComponent(targetMode)}`, {
+    const res = await fetch(`${API_BASE}/api/events/stream?mode=${encodeURIComponent(targetMode)}`, {
       signal: controller.signal,
       headers: { Accept: "text/event-stream" },
     });
@@ -422,14 +456,14 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
     if (seq !== _sseConnectSeq) return;
 
     if (!res.ok || !res.body) {
-      uiState._sseConnected = false;
+      _sseConnected = false;
       _sseController = null;
       syncFallbackPollers();
       scheduleStatusStreamReconnect(targetMode);
       return;
     }
 
-    uiState._sseConnected = true;
+    _sseConnected = true;
     _sseBackoffMs = 1000;
     stopAllFallbackPollers();
 
@@ -442,7 +476,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
     });
 
     if (seq === _sseConnectSeq && !controller.signal.aborted) {
-      uiState._sseConnected = false;
+      _sseConnected = false;
       _sseController = null;
       syncFallbackPollers();
       scheduleStatusStreamReconnect(targetMode);
@@ -452,7 +486,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
       return;
     }
     if (seq === _sseConnectSeq) {
-      uiState._sseConnected = false;
+      _sseConnected = false;
       _sseController = null;
       syncFallbackPollers();
       scheduleStatusStreamReconnect(targetMode);
@@ -495,7 +529,7 @@ export function onAppWindowShown(source = "unknown") {
     try { fn(false, source); } catch { /* ignore */ }
   }
   _sseBackoffMs = 1000;
-  if (uiState._officeRenderDirty && uiState._lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
+  if (_officeRenderDirty && _lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
     flushVirtualOfficeRender({ forceWires: true });
   }
   connectStatusStream("foreground", { forceReconnect: true });
@@ -531,7 +565,7 @@ export function setupWindowLifecycleCoordinator() {
       return {
         hidden: isAppWindowHidden(),
         tauriHidden: _tauriWindowHidden,
-        sseConnected: uiState._sseConnected,
+        sseConnected: _sseConnected,
         sseMode: _sseMode,
         lastSnapshotAt: _lastStatusSnapshotAt,
         fallbackHealthActive: _healthFallbackPoller.isRunning(),
@@ -578,7 +612,7 @@ export async function applyChatJobLifecycleEvent(payload) {
     if (jobInfo._finalizing) return;
     jobInfo._finalizing = true;
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
+      const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
       if (res.ok) {
         const data = await res.json();
         if (data && data.success && data.task && activeChatJobs.has(taskId)) {
@@ -605,10 +639,10 @@ export async function applyChatJobLifecycleEvent(payload) {
       if (typeof saveTurnToSessionById === "function") {
         saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
       }
-      if (typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId === jobInfo.targetSessionId) {
+      if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
         const botMsgEl = document.getElementById(jobInfo.botMsgId);
         if (!botMsgEl) {
-          const curSes = typeof uiState.chatSessions !== "undefined" ? uiState.chatSessions.find((s) => s.id === uiState.activeSessionId) : null;
+          const curSes = typeof chatSessions !== "undefined" ? chatSessions.find((s) => s.id === activeSessionId) : null;
           if (curSes && typeof loadSessionMessages === "function") loadSessionMessages(curSes);
         } else if (typeof updateAssistantError === "function") {
           updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
@@ -633,7 +667,7 @@ export async function applyChatJobLifecycleEvent(payload) {
       finalizeAbortedChatJob(jobInfo, payload);
     } else {
       activeChatJobs.delete(taskId);
-      if (typeof uiState.activeSessionId !== "undefined" && uiState.activeSessionId === jobInfo.targetSessionId) {
+      if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
         if (typeof renderGenerationStopped === "function") {
           renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, { sessionMsgRef: jobInfo.targetMsgRef || null });
         }
@@ -1148,19 +1182,19 @@ export function setupNavigation() {
     const isCloudModel = cloudProviders.some((p) => Array.isArray(p.models) && p.models.includes(selected))
       || configuredCloud.some((cm) => cm && cm.model_name === selected);
     if (isOffline && (isCloudModel || Boolean(selectedOpt && selectedOpt.disabled))) {
-      headerModelSelect.value = uiState.activeModel || "auto";
+      headerModelSelect.value = activeModel || "auto";
       showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
       return;
     }
     const shouldPreload = typeof isLocalModelName === "function" ? isLocalModelName(selected) : false;
     try {
       if (shouldPreload) {
-        uiState._pendingPreloadModel = selected;
+        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(selected) : (globalThis._pendingPreloadModel = (selected)));
         if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       } else {
-        uiState._pendingPreloadModel = null;
+        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
       }
-      const res = await fetch(`${uiState.API_BASE}/api/models/switch`, {
+      const res = await fetch(`${API_BASE}/api/models/switch`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ model: selected, preload: shouldPreload }),
@@ -1173,7 +1207,7 @@ export function setupNavigation() {
         if (typeof syncActiveModelAcrossViews === "function") {
           syncActiveModelAcrossViews(selected);
         } else {
-          uiState.activeModel = selected;
+          (typeof __set_activeModel === "function" ? __set_activeModel(selected) : (globalThis.activeModel = (selected)));
           document.querySelectorAll(".phub-model-pill").forEach((pill) => {
             const isMatch = pill.getAttribute("data-model") === selected;
             pill.classList.toggle("active", isMatch);
@@ -1187,21 +1221,21 @@ export function setupNavigation() {
           applyRuntimeLifecyclePatch(data.lifecycle);
         }
         if (data.preloading) {
-          uiState._pendingPreloadModel = data.loading_model || selected;
+          (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(data.loading_model || selected) : (globalThis._pendingPreloadModel = (data.loading_model || selected)));
           if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           if (typeof triggerActiveMemoryPolling === "function") triggerActiveMemoryPolling(true);
           showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
         } else {
-          uiState._pendingPreloadModel = null;
+          (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
           if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           showToast(`Switched active model to ${selected}`, "success", "Model Changed");
         }
       } else {
-        uiState._pendingPreloadModel = null;
+        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
         if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       }
     } catch (err) {
-      uiState._pendingPreloadModel = null;
+      (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
       if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
@@ -1212,7 +1246,7 @@ export function setupNavigation() {
     const selectedPath = e.target.value;
     const syncHeaderProjectSelection = () => {
       for (let i = 0; i < headerProjectSelect.options.length; i++) {
-        if (pathsMatch(headerProjectSelect.options[i].value, uiState.activeProjectPath)) {
+        if (pathsMatch(headerProjectSelect.options[i].value, activeProjectPath)) {
           headerProjectSelect.selectedIndex = i;
           break;
         }
@@ -1223,7 +1257,7 @@ export function setupNavigation() {
       await browseAndActivateProjectFolder();
       return;
     }
-    if (pathsMatch(selectedPath, uiState.activeProjectPath)) {
+    if (pathsMatch(selectedPath, activeProjectPath)) {
       return;
     }
     const activated = await activateProject(selectedPath);
@@ -1292,6 +1326,7 @@ export function setupNavigation() {
 }
 
  // "internet" | "factcheck" | "factcheck_and_internet"
+export let pendingOnlineConsentMode = null;
 let pendingOnlineConsentOptions = null; // { onConfirm?: () => void|Promise<void>, onCancel?: () => void }
 let _onlineConsentModalBound = false;
 
@@ -1315,9 +1350,9 @@ export function isCloudModelName(modelName) {
 export function closeOnlineConsentModal() {
   const onlineConsentModal = document.getElementById("online-consent-modal");
   if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
-  uiState.pendingOnlineConsentMode = null;
+  pendingOnlineConsentMode = null;
   pendingOnlineConsentOptions = null;
-  uiState.pendingZeroKeyPreset = null;
+  (typeof __set_pendingZeroKeyPreset === "function" ? __set_pendingZeroKeyPreset(null) : (globalThis.pendingZeroKeyPreset = (null)));
 }
 
 export function openOnlineConsentModal(mode, options) {
@@ -1327,30 +1362,33 @@ export function openOnlineConsentModal(mode, options) {
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
 
-  uiState.pendingOnlineConsentMode = mode || "internet";
+  pendingOnlineConsentMode = mode || "internet";
   pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
-  uiState.pendingZeroKeyPreset =
-    uiState.pendingOnlineConsentMode === "zero_key_cloud"
+  (typeof __set_pendingZeroKeyPreset === "function" ? __set_pendingZeroKeyPreset(pendingOnlineConsentMode === "zero_key_cloud"
       ? ((options && options.preset) ||
           (options && options.model_name ? options : null) ||
           ZERO_KEY_CLOUD_PRESETS[0])
-      : null;
+      : null) : (globalThis.pendingZeroKeyPreset = (pendingOnlineConsentMode === "zero_key_cloud"
+      ? ((options && options.preset) ||
+          (options && options.model_name ? options : null) ||
+          ZERO_KEY_CLOUD_PRESETS[0])
+      : null)));
 
   if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
-    if (uiState.pendingOnlineConsentMode === "factcheck") {
+    if (pendingOnlineConsentMode === "factcheck") {
       onlineConsentTitle.textContent = "Enable Live Fact-Checking?";
       onlineConsentLead.textContent =
         "Enabling Fact-Check sends up to 3 factual sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv) for claim verification.";
       btnCancelOnlineConsent.textContent = "Stay Offline";
       btnConfirmOnlineConsent.textContent = "Enable Fact-Check";
-    } else if (uiState.pendingOnlineConsentMode === "factcheck_and_internet") {
+    } else if (pendingOnlineConsentMode === "factcheck_and_internet") {
       onlineConsentTitle.textContent = "Enable Online Mode & Fact-Checking?";
       onlineConsentLead.textContent =
         "Fact-Checking requires Online mode. Confirming sends chat prompts and up to 3 sentences from every model reply to external web APIs (Wikipedia, DuckDuckGo, Wikidata, OpenAlex, and arXiv).";
       btnCancelOnlineConsent.textContent = "Stay Offline";
       btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
-    } else if (uiState.pendingOnlineConsentMode === "zero_key_cloud") {
-      const providerLabel = (uiState.pendingZeroKeyPreset && uiState.pendingZeroKeyPreset.name) || "Zero-Key Cloud";
+    } else if (pendingOnlineConsentMode === "zero_key_cloud") {
+      const providerLabel = (pendingZeroKeyPreset && pendingZeroKeyPreset.name) || "Zero-Key Cloud";
       onlineConsentTitle.textContent = "Enable Online Mode for Zero-Key Cloud?";
       onlineConsentLead.textContent =
         `Enabling Online mode allows HUGUR Studio to send chat prompts to external zero-key cloud providers (such as ${providerLabel}) until local Ollama is installed.`;
@@ -1370,7 +1408,7 @@ export function openOnlineConsentModal(mode, options) {
 }
 
 export function handleOnlineConsentCancel() {
-  const mode = uiState.pendingOnlineConsentMode;
+  const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
   closeOnlineConsentModal();
   if (mode === "internet" || mode === "factcheck_and_internet" || mode === "zero_key_cloud") {
@@ -1393,9 +1431,9 @@ export function handleOnlineConsentCancel() {
 }
 
 export async function handleOnlineConsentConfirm() {
-  const mode = uiState.pendingOnlineConsentMode;
+  const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
-  const presetToActivate = uiState.pendingZeroKeyPreset;
+  const presetToActivate = pendingZeroKeyPreset;
   closeOnlineConsentModal();
   let confirmedOk = false;
   if (mode === "internet") {
@@ -1421,7 +1459,7 @@ export async function handleOnlineConsentConfirm() {
 export function initOnlineConsentModal() {
   if (_onlineConsentModalBound) return;
   _onlineConsentModalBound = true;
-  uiState.openOnlineConsentModalFn = openOnlineConsentModal;
+  (typeof __set_openOnlineConsentModalFn === "function" ? __set_openOnlineConsentModalFn(openOnlineConsentModal) : (globalThis.openOnlineConsentModalFn = (openOnlineConsentModal)));
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
   const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
@@ -1443,7 +1481,7 @@ export function initOnlineConsentModal() {
 
 export async function applyFactcheckState(val) {
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/settings/toggle`, {
+    const res = await fetch(`${API_BASE}/api/settings/toggle`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ feature: "factcheck", value: Boolean(val) }),
@@ -1470,7 +1508,7 @@ export async function applyFactcheckState(val) {
 
 export async function applyInternetState(val) {
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/settings/toggle`, {
+    const res = await fetch(`${API_BASE}/api/settings/toggle`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ feature: "internet", value: val }),
@@ -1572,28 +1610,28 @@ export function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
 
   // 2. Update Model dropdown and switch away from cloud models if offline
   if (switchedModel) {
-    uiState.activeModel = switchedModel;
+    (typeof __set_activeModel === "function" ? __set_activeModel(switchedModel) : (globalThis.activeModel = (switchedModel)));
   } else if (!isOnline) {
     const cloudProviders = window.__cloudProviders || [];
     const allCloudModels = [];
     cloudProviders.forEach(p => (p.models || []).forEach(m => allCloudModels.push(m)));
     (window.__configuredCloudModels || []).forEach(cm => allCloudModels.push(cm.model_name));
 
-    if (allCloudModels.includes(uiState.activeModel)) {
-      const local = (uiState.availableModels || []).find(m => m.name && !allCloudModels.includes(m.name));
+    if (allCloudModels.includes(activeModel)) {
+      const local = (availableModels || []).find(m => m.name && !allCloudModels.includes(m.name));
       if (local) {
-        uiState.activeModel = local.name;
+        (typeof __set_activeModel === "function" ? __set_activeModel(local.name) : (globalThis.activeModel = (local.name)));
       } else {
-        uiState.activeModel = "auto";
+        (typeof __set_activeModel === "function" ? __set_activeModel("auto") : (globalThis.activeModel = ("auto")));
       }
     }
   }
 
-  if (typeof populateModelSelectors === "function" && Array.isArray(uiState.availableModels)) {
-    populateModelSelectors(uiState.availableModels);
+  if (typeof populateModelSelectors === "function" && Array.isArray(availableModels)) {
+    populateModelSelectors(availableModels);
   }
-  if (typeof uiState.latestPreflightData !== "undefined" && uiState.latestPreflightData && uiState.latestPreflightData.cloud) {
-    uiState.latestPreflightData.cloud.internet_enabled = Boolean(isOnline);
+  if (typeof latestPreflightData !== "undefined" && latestPreflightData && latestPreflightData.cloud) {
+    latestPreflightData.cloud.internet_enabled = Boolean(isOnline);
   }
   if (typeof updateZeroKeySetupBanner === "function") {
     updateZeroKeySetupBanner();
@@ -1602,7 +1640,7 @@ export function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
     renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
   }
   if (Array.isArray(window.__cloudProviders) && window.__cloudProviders.length > 0 && typeof renderCloudProvidersHub === "function") {
-    renderCloudProvidersHub(window.__cloudProviders, uiState.activeModel, window.__cloudHealth);
+    renderCloudProvidersHub(window.__cloudProviders, activeModel, window.__cloudHealth);
   }
 }
 
@@ -1633,7 +1671,7 @@ export function switchTab(tab) {
   } else if (tab === "team") {
     tab = "cowork";
   }
-  uiState.currentTab = tab;
+  currentTab = tab;
 
   const tabNames = {
     chat: "Chat & Reasoning",
@@ -1680,8 +1718,8 @@ export function switchTab(tab) {
     loadProjects().then(() => {
       const viewProjects = document.getElementById("view-projects");
       if (!viewProjects || !viewProjects.classList.contains("active")) return;
-      const savedList = Array.isArray(uiState.projectsData.projects) ? uiState.projectsData.projects : [];
-      if (!uiState.activeProjectPath && savedList.length === 0) {
+      const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
+      if (!activeProjectPath && savedList.length === 0) {
         if (typeof setProjectsWorkspacesDrawerOpen === "function") {
           setProjectsWorkspacesDrawerOpen(true, { focus: false });
         }
@@ -1699,17 +1737,17 @@ export function switchTab(tab) {
       window.switchCoworkSubnav?.("sessions");
       window.setCoworkRunMode("supervisor");
     }
-    if (uiState._officeRenderDirty && uiState._lastOfficeState && isVirtualOfficeVisible()) {
+    if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
       flushVirtualOfficeRender({ forceWires: true });
     }
   }
   if (tab === "skills") {
     loadSkills(false);
     loadAgencyCatalog(false).then(() => {
-      if (uiState.agencyCatalogLoaded && isSkillsViewActive() && !uiState._agencyDirectoryRendered) {
+      if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
         renderAgencyDivisionOptions();
         renderAgencyDirectory();
-        uiState._agencyDirectoryRendered = true;
+        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(true) : (globalThis._agencyDirectoryRendered = (true)));
       }
     });
     loadMcpServers();
@@ -1791,16 +1829,16 @@ export function modelSupportsVision(modelEntry) {
 
 export function hasVisionModelInstalled() {
   const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
-  if (Array.isArray(uiState.availableModels) && uiState.availableModels.some((m) => modelSupportsVision(m))) {
+  if (Array.isArray(availableModels) && availableModels.some((m) => modelSupportsVision(m))) {
     return true;
   }
-  if (typeof uiState.activeModel === "string" && uiState.activeModel && isVisionModelName(uiState.activeModel)) {
-    if (!isOffline || !isCloudVisionModelName(uiState.activeModel)) {
+  if (typeof activeModel === "string" && activeModel && isVisionModelName(activeModel)) {
+    if (!isOffline || !isCloudVisionModelName(activeModel)) {
       return true;
     }
   }
   if (!isOffline) {
-    if (typeof uiState.serverVisionReady === "boolean" && uiState.serverVisionReady) {
+    if (typeof serverVisionReady === "boolean" && serverVisionReady) {
       return true;
     }
     const providers = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
@@ -1826,8 +1864,8 @@ export function hasVisionModelInstalled() {
 }
 
 export function getActiveContextWindowTokens() {
-  if (typeof uiState.serverContextWindow === "number" && uiState.serverContextWindow >= 2048) {
-    return Number(uiState.serverContextWindow);
+  if (typeof serverContextWindow === "number" && serverContextWindow >= 2048) {
+    return Number(serverContextWindow);
   }
   if (typeof getActiveModelContextWindow === "function") {
     return getActiveModelContextWindow();
@@ -1850,7 +1888,7 @@ export function updateAttachmentCapabilities() {
       }
     }
   }
-  if (typeof renderChatAttachmentsTray === "function" && Array.isArray(uiState.currentChatAttachments) && uiState.currentChatAttachments.length > 0) {
+  if (typeof renderChatAttachmentsTray === "function" && Array.isArray(currentChatAttachments) && currentChatAttachments.length > 0) {
     renderChatAttachmentsTray();
   }
 }
@@ -1874,14 +1912,14 @@ export function switchToBestChatModel() {
 
 export function updateChatPlaceholderForActiveModel() {
   if (!chatInput) return;
-  const m = (uiState.activeModel || "").toLowerCase();
+  const m = (activeModel || "").toLowerCase();
   const imgBanner = document.getElementById("image-mode-banner");
   const imgBannerTxt = document.getElementById("image-mode-banner-text");
   const btnSwitchChat = document.getElementById("btn-switch-chat-model");
   if (isImageModelName(m)) {
-    chatInput.placeholder = `Image Mode (${uiState.activeModel}): Describe the image to create...`;
+    chatInput.placeholder = `Image Mode (${activeModel}): Describe the image to create...`;
     if (imgBanner && imgBannerTxt) {
-      imgBannerTxt.textContent = `Image Model Active (${uiState.activeModel}) — Only generates images. For text/code Q&A, switch to a Chat model.`;
+      imgBannerTxt.textContent = `Image Model Active (${activeModel}) — Only generates images. For text/code Q&A, switch to a Chat model.`;
       imgBanner.classList.remove("hidden");
     }
     if (btnSwitchChat && !btnSwitchChat._wired) {
@@ -1990,20 +2028,20 @@ export function loadChatDrafts() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        uiState.chatDrafts = parsed;
+        chatDrafts = parsed;
         return;
       }
     }
   } catch (e) {
     console.warn("Could not read stored chat drafts:", e);
   }
-  uiState.chatDrafts = {};
+  chatDrafts = {};
 }
 
 export function saveChatDrafts() {
   chatDraftsDirty = false;
   try {
-    localStorage.setItem(CHAT_DRAFTS_STORAGE_KEY, JSON.stringify(uiState.chatDrafts));
+    localStorage.setItem(CHAT_DRAFTS_STORAGE_KEY, JSON.stringify(chatDrafts));
   } catch {
     // Ignore localStorage quota or privacy mode errors gracefully
   }
@@ -2035,7 +2073,7 @@ export function flushChatDrafts() {
 
 export function getChatDraft(sessionId) {
   if (!sessionId) return "";
-  const val = uiState.chatDrafts[sessionId];
+  const val = chatDrafts[sessionId];
   return typeof val === "string" ? val : "";
 }
 
@@ -2049,26 +2087,26 @@ export function setChatDraft(sessionId, text) {
   if (typeof isTemporarySession === "function" && isTemporarySession(sessionId)) return;
   const str = typeof text === "string" ? text : "";
   if (str.trim().length > 0) {
-    if (uiState.chatDrafts[sessionId] === str) return;
-    uiState.chatDrafts[sessionId] = str;
+    if (chatDrafts[sessionId] === str) return;
+    chatDrafts[sessionId] = str;
   } else {
-    if (!(sessionId in uiState.chatDrafts)) return;
-    delete uiState.chatDrafts[sessionId];
+    if (!(sessionId in chatDrafts)) return;
+    delete chatDrafts[sessionId];
   }
   scheduleSaveChatDrafts();
 }
 
 export function clearChatDraft(sessionId) {
   if (!sessionId) return;
-  if (sessionId in uiState.chatDrafts) {
-    delete uiState.chatDrafts[sessionId];
+  if (sessionId in chatDrafts) {
+    delete chatDrafts[sessionId];
     chatDraftsDirty = true;
   }
   flushChatDrafts();
 }
 
 export function clearAllChatDrafts() {
-  uiState.chatDrafts = {};
+  chatDrafts = {};
   chatDraftsDirty = true;
   flushChatDrafts();
 }
@@ -2129,4 +2167,22 @@ export function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) 
   if (typeof mergeUserPromptTemplatesIntoSlashCommands === "function") {
     mergeUserPromptTemplatesIntoSlashCommands();
   }
+}
+
+// Cross-module state setters
+export function __set__sseConnected(next) {
+  _sseConnected = next;
+  return _sseConnected;
+}
+export function __set_chatDrafts(next) {
+  chatDrafts = next;
+  return chatDrafts;
+}
+export function __set_currentTab(next) {
+  currentTab = next;
+  return currentTab;
+}
+export function __set_pendingOnlineConsentMode(next) {
+  pendingOnlineConsentMode = next;
+  return pendingOnlineConsentMode;
 }

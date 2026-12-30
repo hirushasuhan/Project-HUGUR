@@ -821,7 +821,7 @@ function addMessage(document, messagesList, buildFn) {
 // --- Test 5: Source-level verification of Ctrl+F tab guard, Escape precedence, loadSessionMessages cleanup, and Command Palette handoff ---
 {
   assert.ok(
-    APP_JS_SRC.includes('if (uiState.currentTab === "chat" && typeof openChatFindBar === "function")'),
+    APP_JS_SRC.includes('if (currentTab === "chat" && typeof openChatFindBar === "function")'),
     "Ctrl+F must be scoped to currentTab === 'chat' so Projects editor is not hijacked"
   );
   assert.ok(
@@ -829,7 +829,7 @@ function addMessage(document, messagesList, buildFn) {
     "KEYBOARD_SHORTCUTS must document Ctrl+F and Ctrl+Shift+F"
   );
   const loadIdx = APP_JS_SRC.indexOf("function loadSessionMessages(session)");
-  const loadBody = APP_JS_SRC.slice(loadIdx, loadIdx + 1200);
+  const loadBody = APP_JS_SRC.slice(loadIdx, loadIdx + 1600);
   assert.ok(
     loadBody.includes("clearChatFindHighlights()"),
     "loadSessionMessages must call clearChatFindHighlights() before clearing #messages-list"

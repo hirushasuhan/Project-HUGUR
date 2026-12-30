@@ -151,9 +151,7 @@ class TestPreSendValidationAndCompareParity(unittest.TestCase):
         window = self.app_src[idx_team : idx_team + 3500]
         val_pos = window.find("validateBeforeChatSubmit")
         clear_input_pos = window.find('chatInput.value = ""')
-        filter_att_pos = window.find(
-            "uiState.currentChatAttachments = uiState.currentChatAttachments.filter"
-        )
+        filter_att_pos = window.find("currentChatAttachments.filter(")
         append_user_pos = window.find("appendUserMessage(")
         push_msg_pos = window.find("currentSession.messages.push(userMsgRecord)")
         self.assertGreater(val_pos, 0)

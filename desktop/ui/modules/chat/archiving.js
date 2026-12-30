@@ -1,5 +1,7 @@
 // HUGUR Studio ES Module: chat/archiving.js
 import {
+  __set_editingSessionReturnSelector,
+  editingSessionReturnSelector,
   exportChatSession,
   formatAllSessionsAsJson,
   getChatSearchSnippet,
@@ -11,15 +13,28 @@ import {
   triggerBlobDownload,
 } from "./bulk_select.js";
 import {
+  __set_activeSessionId,
   activateFallbackChatSession,
+  activeSessionId,
   createNewChatSession,
   deleteChatSession,
   switchChatSession,
   syncArchivedChatUi,
 } from "./dag_branches.js";
-import { closeAllChatExportMenus, renderChatHistorySidebar } from "./folders.js";
+import {
+  __set_editingSessionId,
+  closeAllChatExportMenus,
+  editingSessionId,
+  renderChatHistorySidebar,
+} from "./folders.js";
 import { stopChatGenerationForSession } from "./generation.js";
-import { chatHistoryStore, ensureChatHistoryReady, ensureSessionMessagesLoaded } from "./history_db.js";
+import {
+  chatFolders,
+  chatHistoryStore,
+  chatSessions,
+  ensureChatHistoryReady,
+  ensureSessionMessagesLoaded,
+} from "./history_db.js";
 import {
   BridgeConnectionStore,
   chatInput,
@@ -29,9 +44,9 @@ import {
 } from "../client/bridge.js";
 import { showToast, switchTab } from "../client/lifecycle.js";
 import { loadCoworkMemory } from "../cowork/cowork_controller.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
+import { DisclosureOverlayController, _modalA11yController } from "../models/model_hub.js";
 import { showPaiConfirm } from "../security/trust_drawer.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
 import { closeCommandPalette } from "../ui/command_palette.js";
 
 
@@ -43,8 +58,8 @@ let archivedChatsSortMode = "archivedAt_desc";
 let archivedChatsModalBound = false;
 
 export function getArchivedChatSessions() {
-  if (!Array.isArray(uiState.chatSessions)) return [];
-  return uiState.chatSessions.filter((s) => s && !s.ephemeral && Boolean(s.archived));
+  if (!Array.isArray(chatSessions)) return [];
+  return chatSessions.filter((s) => s && !s.ephemeral && Boolean(s.archived));
 }
 
 export function updateArchivedChatsCountBadge() {
@@ -86,7 +101,7 @@ export function formatRelativeArchiveTime(isoString) {
 export async function archiveChatSession(id, e) {
   e?.stopPropagation();
   await ensureChatHistoryReady();
-  const session = Array.isArray(uiState.chatSessions) ? uiState.chatSessions.find((s) => s && s.id === id) : null;
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
   if (!session) return;
   if (session.ephemeral) {
     showToast("Temporary chats cannot be archived.", "info");
@@ -99,10 +114,10 @@ export async function archiveChatSession(id, e) {
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus();
   }
-  if (typeof uiState.editingSessionId !== "undefined" && uiState.editingSessionId === id) {
-    uiState.editingSessionId = null;
-    if (typeof uiState.editingSessionReturnSelector !== "undefined") {
-      uiState.editingSessionReturnSelector = null;
+  if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
     }
   }
   if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(id)) {
@@ -116,13 +131,13 @@ export async function archiveChatSession(id, e) {
   }
   await saveChatSessions(id, { immediate: true });
 
-  fetch(`${uiState.API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ archived: true }),
   }).catch(() => {});
 
-  if (uiState.activeSessionId === id) {
+  if (activeSessionId === id) {
     await activateFallbackChatSession();
   }
 
@@ -144,7 +159,7 @@ export async function archiveChatSession(id, e) {
 export async function unarchiveChatSession(id, e, options = {}) {
   e?.stopPropagation();
   await ensureChatHistoryReady();
-  const session = Array.isArray(uiState.chatSessions) ? uiState.chatSessions.find((s) => s && s.id === id) : null;
+  const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
   if (!session || !session.archived) return;
   session.archived = false;
   session.archivedAt = null;
@@ -153,13 +168,13 @@ export async function unarchiveChatSession(id, e, options = {}) {
   }
   await saveChatSessions(id, { immediate: true });
 
-  fetch(`${uiState.API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
+  fetch(`${API_BASE}/api/sessions/${encodeURIComponent(id)}/archive`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ archived: false }),
   }).catch(() => {});
 
-  if (uiState.activeSessionId === id && typeof syncArchivedChatUi === "function") {
+  if (activeSessionId === id && typeof syncArchivedChatUi === "function") {
     syncArchivedChatUi(session);
   }
   renderChatHistorySidebar();
@@ -174,8 +189,8 @@ export async function unarchiveChatSession(id, e, options = {}) {
 
 export async function archiveAllChatSessions() {
   await ensureChatHistoryReady();
-  const targets = Array.isArray(uiState.chatSessions)
-    ? uiState.chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
+  const targets = Array.isArray(chatSessions)
+    ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
     : [];
   if (targets.length === 0) {
     showToast("No active conversations to archive.", "info");
@@ -184,10 +199,10 @@ export async function archiveAllChatSessions() {
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus();
   }
-  if (typeof uiState.editingSessionId !== "undefined") {
-    uiState.editingSessionId = null;
-    if (typeof uiState.editingSessionReturnSelector !== "undefined") {
-      uiState.editingSessionReturnSelector = null;
+  if (typeof editingSessionId !== "undefined") {
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    if (typeof editingSessionReturnSelector !== "undefined") {
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
     }
   }
   const nowIso = new Date().toISOString();
@@ -206,13 +221,13 @@ export async function archiveAllChatSessions() {
     invalidateSavedChatTagsCache();
   }
 
-  fetch(`${uiState.API_BASE}/api/sessions/archive-all`, {
+  fetch(`${API_BASE}/api/sessions/archive-all`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
   }).catch(() => {});
 
-  uiState.activeSessionId = null;
+  (typeof __set_activeSessionId === "function" ? __set_activeSessionId(null) : (globalThis.activeSessionId = (null)));
   createNewChatSession(false);
   renderChatHistorySidebar();
   const archModal = document.getElementById("archived-chats-modal");
@@ -228,7 +243,7 @@ export async function archiveAllChatSessions() {
       actionLabel: "Undo",
       onAction: async () => {
         for (const sid of archivedIds) {
-          const item = uiState.chatSessions.find((s) => s && s.id === sid);
+          const item = chatSessions.find((s) => s && s.id === sid);
           if (item && item.archived) {
             item.archived = false;
             item.archivedAt = null;
@@ -239,7 +254,7 @@ export async function archiveAllChatSessions() {
         if (typeof invalidateSavedChatTagsCache === "function") {
           invalidateSavedChatTagsCache();
         }
-        fetch(`${uiState.API_BASE}/api/sessions/unarchive-all`, {
+        fetch(`${API_BASE}/api/sessions/unarchive-all`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({}),
@@ -275,7 +290,7 @@ export async function unarchiveAllChatSessions() {
     invalidateSavedChatTagsCache();
   }
 
-  fetch(`${uiState.API_BASE}/api/sessions/unarchive-all`, {
+  fetch(`${API_BASE}/api/sessions/unarchive-all`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
@@ -305,7 +320,7 @@ export async function exportArchivedChatSessions() {
   await Promise.all(archivedSessions.map((s) => ensureSessionMessagesLoaded(s)));
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-archived-chats-${dateTag}`, "hugur-archived-chats") + ".json";
-  const foldersArg = typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : [];
+  const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
   const jsonText = formatAllSessionsAsJson(archivedSessions, foldersArg);
   triggerBlobDownload(jsonText, filename, "application/json;charset=utf-8");
   showToast(
@@ -605,8 +620,8 @@ export function closeArchivedChatsModal(options = {}) {
   const modal = document.getElementById("archived-chats-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
-  if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
-    return uiState._modalA11yController.closeModal(modal, opts);
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
   }
   modal.classList.add("hidden");
   return { closed: true, previousFocus: null };
@@ -1254,8 +1269,8 @@ function closeMemoryManagerModal(options = {}) {
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
-  if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
-    return uiState._modalA11yController.closeModal(modal, opts);
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
   }
   modal.classList.add("hidden");
   return { closed: true, previousFocus: null };

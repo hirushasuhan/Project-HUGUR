@@ -3,7 +3,7 @@ import { AriaTabController } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
 import { DisclosureOverlayController, shouldBlockGlobalShortcutForModal } from "../models/model_hub.js";
 import { HUGUR_REPORT_ISSUE_URL, navigateToSettingsDiagnostics } from "../settings/preflight_runtime.js";
-import { hugurOpenExternalUrl, uiState } from "../state/store.js";
+import { API_BASE, hugurOpenExternalUrl } from "../state/store.js";
 
 
 // ==========================================================================
@@ -62,8 +62,8 @@ export async function refreshRuntimeDiagnosticsSummary() {
   const popSidecarsEl = document.getElementById("popover-sidecar-status");
 
   const [sidecarRes, traceRes] = await Promise.allSettled([
-    fetch(`${uiState.API_BASE}/api/system/sidecars`).then((r) => (r.ok ? r.json() : null)),
-    fetch(`${uiState.API_BASE}/api/traces/recent?summary=1`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${API_BASE}/api/system/sidecars`).then((r) => (r.ok ? r.json() : null)),
+    fetch(`${API_BASE}/api/traces/recent?summary=1`).then((r) => (r.ok ? r.json() : null)),
   ]);
 
   if (sidecarRes.status === "fulfilled" && sidecarRes.value) {
@@ -114,7 +114,7 @@ export async function exportDiagnosticsBundle() {
     btn.textContent = "Exporting...";
   }
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/diagnostics/bundle`, { method: "GET" });
+    const res = await fetch(`${API_BASE}/api/diagnostics/bundle`, { method: "GET" });
     if (!res.ok) {
       throw new Error(`HTTP ${res.status}`);
     }
@@ -189,7 +189,7 @@ export async function copyDiagnosticsSummary() {
   const btn = document.getElementById("btn-copy-diagnostics-summary");
   if (btn) btn.disabled = true;
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/diagnostics/bundle?format=json`, { method: "GET" });
+    const res = await fetch(`${API_BASE}/api/diagnostics/bundle?format=json`, { method: "GET" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const payload = await res.json();
     const summary = buildDiagnosticsPlainTextSummary(payload);
@@ -339,7 +339,7 @@ export async function startDeveloperLogStream() {
 
   // 1. Load buffered logs immediately so drawer is populated on open
   try {
-    const initRes = await fetch(`${uiState.API_BASE}/api/logs?limit=300`);
+    const initRes = await fetch(`${API_BASE}/api/logs?limit=300`);
     if (initRes.ok) {
       const initData = await initRes.json();
       if (Array.isArray(initData.entries)) {
@@ -358,7 +358,7 @@ export async function startDeveloperLogStream() {
   _setDevLogLiveIndicator(devLogPaused ? "paused" : "live");
 
   try {
-    const streamUrl = `${uiState.API_BASE}/api/logs/stream?tail=0&after_id=${encodeURIComponent(String(devLogLastId))}`;
+    const streamUrl = `${API_BASE}/api/logs/stream?tail=0&after_id=${encodeURIComponent(String(devLogLastId))}`;
     const resp = await fetch(streamUrl, {
       method: "GET",
       headers: { Accept: "text/event-stream" },

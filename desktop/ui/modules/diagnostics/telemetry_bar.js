@@ -1,10 +1,14 @@
 // HUGUR Studio ES Module: diagnostics/telemetry_bar.js
 import { isAppWindowHidden, registerVisibilityListener, showToast } from "../client/lifecycle.js";
-import { renderInstalledModels } from "../models/hardware_fit.js";
+import { availableModels, renderInstalledModels } from "../models/hardware_fit.js";
 import { applyMemoryStatusPayload, refreshMemoryOptimizerPill, updateModelTriggerStatusBadge } from "../models/header_memory.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
+export let _lastRuntimeSnapshot = null;
+export let _memOptTimer = null;
+export let _runtimeSseConnected = false;
+export let _runtimeSseController = null;
 
 
 // =========================================================================
@@ -87,7 +91,7 @@ export function setVramInspectorDrawerOpen(isOpen, options = {}) {
 
 export function applyRuntimeLifecyclePatch(lifecycle) {
   if (!lifecycle || typeof lifecycle !== "object") return;
-  const merged = Object.assign({}, uiState._lastRuntimeSnapshot || {}, lifecycle);
+  const merged = Object.assign({}, _lastRuntimeSnapshot || {}, lifecycle);
   renderRuntimeTelemetry(merged);
 }
 
@@ -164,7 +168,7 @@ export function _getRuntimeResidencySignature(snap) {
 
 export function renderRuntimeTelemetry(data) {
   if (!data || typeof data !== "object") return;
-  uiState._lastRuntimeSnapshot = data;
+  _lastRuntimeSnapshot = data;
 
   const availRamMb = Number(data.avail_ram_mb || 0);
   const totalRamMb = Number(data.total_ram_mb || 0);
@@ -441,8 +445,8 @@ export function renderRuntimeTelemetry(data) {
   const nextSig = _getRuntimeResidencySignature(data);
   if (nextSig !== _lastResidencySig) {
     _lastResidencySig = nextSig;
-    if (typeof uiState.availableModels !== "undefined" && Array.isArray(uiState.availableModels) && uiState.availableModels.length > 0) {
-      renderInstalledModels(uiState.availableModels);
+    if (typeof availableModels !== "undefined" && Array.isArray(availableModels) && availableModels.length > 0) {
+      renderInstalledModels(availableModels);
     }
   }
 }
@@ -454,7 +458,7 @@ export async function ejectLocalEngine(engine = "all", model = "", triggerBtn = 
     triggerBtn.textContent = "Unloading...";
   }
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/models/eject`, {
+    const res = await fetch(`${API_BASE}/api/models/eject`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ engine: engine || "all", model: model || "" }),
@@ -523,9 +527,9 @@ export function clearRuntimeSseReconnectTimer() {
 }
 
 export function stopRuntimePollingFallback() {
-  if (uiState._memOptTimer) {
-    clearTimeout(uiState._memOptTimer);
-    uiState._memOptTimer = null;
+  if (_memOptTimer) {
+    clearTimeout(_memOptTimer);
+    _memOptTimer = null;
   }
 }
 
@@ -533,10 +537,10 @@ export function disconnectRuntimeTelemetryStream({ paused = false } = {}) {
   _runtimeSsePaused = Boolean(paused);
   clearRuntimeSseReconnectTimer();
   stopRuntimePollingFallback();
-  uiState._runtimeSseConnected = false;
-  if (uiState._runtimeSseController) {
-    const prevController = uiState._runtimeSseController;
-    uiState._runtimeSseController = null;
+  _runtimeSseConnected = false;
+  if (_runtimeSseController) {
+    const prevController = _runtimeSseController;
+    _runtimeSseController = null;
     try { prevController.abort(); } catch { /* ignore */ }
   }
 }
@@ -550,7 +554,7 @@ export function resumeRuntimeTelemetryStream() {
   _runtimeSseReconnectAttempt = 0;
   if (_isRuntimeWindowHidden()) return;
   clearRuntimeSseReconnectTimer();
-  if (!uiState._runtimeSseConnected && !uiState._runtimeSseController) {
+  if (!_runtimeSseConnected && !_runtimeSseController) {
     connectRuntimeTelemetryStream();
   }
 }
@@ -570,28 +574,28 @@ export function bindRuntimeTelemetryVisibility() {
 }
 
 export function startRuntimePollingFallback() {
-  if (uiState._runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) return;
+  if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) return;
   updateRuntimeStreamBadge("polling");
-  if (uiState._memOptTimer) return;
+  if (_memOptTimer) return;
   const scheduleNext = () => {
-    if (uiState._runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
+    if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
       stopRuntimePollingFallback();
       return;
     }
-    uiState._memOptTimer = setTimeout(async () => {
-      uiState._memOptTimer = null;
-      if (uiState._runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
+    _memOptTimer = setTimeout(async () => {
+      _memOptTimer = null;
+      if (_runtimeSseConnected || _runtimeSsePaused || _isRuntimeWindowHidden()) {
         stopRuntimePollingFallback();
         return;
       }
       await refreshMemoryOptimizerPill(false);
-      if (!uiState._runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
+      if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
         scheduleNext();
       }
     }, 5000);
   };
   refreshMemoryOptimizerPill(false).finally(() => {
-    if (!uiState._runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden() && !uiState._memOptTimer) {
+    if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden() && !_memOptTimer) {
       scheduleNext();
     }
   });
@@ -615,34 +619,34 @@ export async function connectRuntimeTelemetryStream() {
     disconnectRuntimeTelemetryStream({ paused: _runtimeSsePaused });
     return;
   }
-  if (uiState._runtimeSseController) {
-    const prevController = uiState._runtimeSseController;
-    uiState._runtimeSseController = null;
+  if (_runtimeSseController) {
+    const prevController = _runtimeSseController;
+    _runtimeSseController = null;
     try { prevController.abort(); } catch { /* ignore */ }
   }
   const controller = new AbortController();
-  uiState._runtimeSseController = controller;
+  _runtimeSseController = controller;
   updateRuntimeStreamBadge("connecting");
 
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/system/runtime_stream`, {
+    const res = await fetch(`${API_BASE}/api/system/runtime_stream`, {
       method: "GET",
       headers: { Accept: "text/event-stream" },
       signal: controller.signal,
     });
-    if (controller.signal.aborted || uiState._runtimeSseController !== controller) return;
+    if (controller.signal.aborted || _runtimeSseController !== controller) return;
     if (!res.ok || !res.body) {
       throw new Error(`SSE status ${res.status}`);
     }
 
-    uiState._runtimeSseConnected = true;
+    _runtimeSseConnected = true;
     _runtimeSseReconnectAttempt = 0;
     stopRuntimePollingFallback();
     updateRuntimeStreamBadge("live");
 
     await consumeSseStream(res.body, {
       signal: controller.signal,
-      shouldContinue: () => !controller.signal.aborted && uiState._runtimeSseController === controller,
+      shouldContinue: () => !controller.signal.aborted && _runtimeSseController === controller,
       onEvent: (eventName, data) => {
         if (data && (eventName === "telemetry" || eventName === "message")) {
           try {
@@ -657,14 +661,32 @@ export async function connectRuntimeTelemetryStream() {
       },
     });
   } catch {
-    if (controller.signal.aborted || uiState._runtimeSseController !== controller) return;
+    if (controller.signal.aborted || _runtimeSseController !== controller) return;
   }
 
-  if (uiState._runtimeSseController === controller) {
-    uiState._runtimeSseController = null;
+  if (_runtimeSseController === controller) {
+    _runtimeSseController = null;
   }
-  uiState._runtimeSseConnected = false;
+  _runtimeSseConnected = false;
   if (!controller.signal.aborted && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
     scheduleRuntimeSseReconnect();
   }
+}
+
+// Cross-module state setters
+export function __set__lastRuntimeSnapshot(next) {
+  _lastRuntimeSnapshot = next;
+  return _lastRuntimeSnapshot;
+}
+export function __set__memOptTimer(next) {
+  _memOptTimer = next;
+  return _memOptTimer;
+}
+export function __set__runtimeSseConnected(next) {
+  _runtimeSseConnected = next;
+  return _runtimeSseConnected;
+}
+export function __set__runtimeSseController(next) {
+  _runtimeSseController = next;
+  return _runtimeSseController;
 }

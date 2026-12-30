@@ -3,19 +3,39 @@ import { setPromptsDrawerOpen } from "../chat/compare.js";
 import { toggleBranchesDrawer } from "../chat/dag_branches.js";
 import {
   DEFAULT_RAG_EMBEDDING_MODEL_META,
+  __set_activeRagCollectionIds,
+  activeRagCollectionIds,
   loadPersistedRagState,
   parseAndAddAttachment,
   renderChatAttachmentsTray,
   saveActiveRagCollections,
 } from "../chat/followups.js";
 import { showToast, switchTab } from "../client/lifecycle.js";
-import { closeChatToolsMenu, isSameModelTag, openModelInstallModal } from "../models/hardware_fit.js";
+import {
+  closeChatToolsMenu,
+  isSameModelTag,
+  latestRecommendedModels,
+  openModelInstallModal,
+} from "../models/hardware_fit.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import { closePresetEditorDrawer, initAssistantPresets } from "../presets/presets_controller.js";
 import { showPaiConfirm } from "../security/trust_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
 import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+export let ragCollections = [];
+export let ragCollectionsError = "";
+export let ragCollectionsLoadedOnce = false;
+export let ragCollectionsLoading = false;
+export let ragEmbeddingStatus = {
+  available: false,
+  model: "",
+  mode: "fts5_bm25",
+  recommended_model: "nomic-embed-text",
+};
+export let ragPendingUploadSeq = 0;
+export let ragPendingUploads = [];
+export let ragTargetUploadCollectionId = "";
 
 
 // ==========================================================================
@@ -79,47 +99,47 @@ export function setDocumentsDrawerOpen(isOpen, options = {}) {
 }
 
 export async function fetchRagCollections() {
-  uiState.ragCollectionsLoading = true;
-  uiState.ragCollectionsError = "";
-  if (!uiState.ragCollectionsLoadedOnce) {
+  ragCollectionsLoading = true;
+  ragCollectionsError = "";
+  if (!ragCollectionsLoadedOnce) {
     renderRagCollectionsList();
   }
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/rag/collections`);
+    const res = await fetch(`${API_BASE}/api/rag/collections`);
     if (!res.ok) {
-      uiState.ragCollectionsError = `Could not load collections (HTTP ${res.status}).`;
-      uiState.ragCollectionsLoading = false;
+      ragCollectionsError = `Could not load collections (HTTP ${res.status}).`;
+      ragCollectionsLoading = false;
       renderRagCollectionsList();
       return;
     }
     const data = await res.json();
     if (!data || !data.success) {
-      uiState.ragCollectionsError = (data && data.error) || "Could not load document collections.";
-      uiState.ragCollectionsLoading = false;
+      ragCollectionsError = (data && data.error) || "Could not load document collections.";
+      ragCollectionsLoading = false;
       renderRagCollectionsList();
       return;
     }
-    uiState.ragCollections = Array.isArray(data.collections) ? data.collections : [];
-    uiState.ragCollectionsLoadedOnce = true;
-    uiState.ragCollectionsError = "";
+    ragCollections = Array.isArray(data.collections) ? data.collections : [];
+    ragCollectionsLoadedOnce = true;
+    ragCollectionsError = "";
     if (data.embedding_status && typeof data.embedding_status === "object") {
-      uiState.ragEmbeddingStatus = data.embedding_status;
+      ragEmbeddingStatus = data.embedding_status;
     }
-    const validIds = new Set(uiState.ragCollections.map(c => c.id));
-    const pruned = uiState.activeRagCollectionIds.filter(id => validIds.has(id));
-    if (pruned.length !== uiState.activeRagCollectionIds.length) {
-      uiState.activeRagCollectionIds = pruned;
+    const validIds = new Set(ragCollections.map(c => c.id));
+    const pruned = activeRagCollectionIds.filter(id => validIds.has(id));
+    if (pruned.length !== activeRagCollectionIds.length) {
+      (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(pruned) : (globalThis.activeRagCollectionIds = (pruned)));
       saveActiveRagCollections();
     }
-    uiState.ragCollectionsLoading = false;
+    ragCollectionsLoading = false;
     renderRagEmbeddingNotice();
     renderRagCollectionsList();
     renderChatAttachmentsTray();
   } catch (err) {
-    uiState.ragCollectionsError = err && err.message
+    ragCollectionsError = err && err.message
       ? `Could not reach local bridge: ${err.message}`
       : "Could not load document collections.";
-    uiState.ragCollectionsLoading = false;
+    ragCollectionsLoading = false;
     renderRagCollectionsList();
   }
 }
@@ -130,14 +150,14 @@ export function renderRagEmbeddingNotice() {
   const actionBtn = document.getElementById("btn-rag-install-embed");
   const footerEl = document.getElementById("rag-footer-status");
   if (!noticeEl) return;
-  if (uiState.ragEmbeddingStatus && uiState.ragEmbeddingStatus.available && uiState.ragEmbeddingStatus.model) {
+  if (ragEmbeddingStatus && ragEmbeddingStatus.available && ragEmbeddingStatus.model) {
     noticeEl.classList.add("hidden");
     if (footerEl) {
-      footerEl.textContent = `Local Docs · ${uiState.ragEmbeddingStatus.model}`;
+      footerEl.textContent = `Local Docs · ${ragEmbeddingStatus.model}`;
     }
   } else {
     noticeEl.classList.remove("hidden");
-    const rec = (uiState.ragEmbeddingStatus && uiState.ragEmbeddingStatus.recommended_model) || "nomic-embed-text";
+    const rec = (ragEmbeddingStatus && ragEmbeddingStatus.recommended_model) || "nomic-embed-text";
     if (textEl) {
       textEl.textContent = "";
       textEl.appendChild(document.createTextNode("Keyword search active. Install "));
@@ -162,7 +182,7 @@ export function renderRagCollectionsList() {
   const targetHint = document.getElementById("rag-dropzone-target");
   if (!listEl) return;
 
-  const isUploading = uiState.ragPendingUploads.length > 0;
+  const isUploading = ragPendingUploads.length > 0;
   if (dropzoneEl) {
     dropzoneEl.classList.toggle("is-busy", isUploading);
     dropzoneEl.setAttribute("aria-busy", isUploading ? "true" : "false");
@@ -170,20 +190,20 @@ export function renderRagCollectionsList() {
 
   if (targetHint) {
     if (isUploading) {
-      const latestPending = uiState.ragPendingUploads[uiState.ragPendingUploads.length - 1];
-      const pendingCol = uiState.ragCollections.find(c => c.id === latestPending.collectionId);
-      if (uiState.ragPendingUploads.length === 1 && pendingCol) {
+      const latestPending = ragPendingUploads[ragPendingUploads.length - 1];
+      const pendingCol = ragCollections.find(c => c.id === latestPending.collectionId);
+      if (ragPendingUploads.length === 1 && pendingCol) {
         targetHint.textContent = `Indexing into ${pendingCol.name}...`;
-      } else if (uiState.ragPendingUploads.length === 1) {
+      } else if (ragPendingUploads.length === 1) {
         targetHint.textContent = `Indexing ${latestPending.filename}...`;
       } else {
-        targetHint.textContent = `Indexing ${uiState.ragPendingUploads.length} files...`;
+        targetHint.textContent = `Indexing ${ragPendingUploads.length} files...`;
       }
     } else {
-      const activeFirst = uiState.ragCollections.find(c => uiState.activeRagCollectionIds.includes(c.id));
+      const activeFirst = ragCollections.find(c => activeRagCollectionIds.includes(c.id));
       if (activeFirst) {
         targetHint.textContent = `Uploads into ${activeFirst.name}`;
-      } else if (Array.isArray(uiState.ragCollections) && uiState.ragCollections.length > 0) {
+      } else if (Array.isArray(ragCollections) && ragCollections.length > 0) {
         targetHint.textContent = "Select a collection above to index files";
       } else {
         targetHint.textContent = "Create a collection above to index files";
@@ -191,7 +211,7 @@ export function renderRagCollectionsList() {
     }
   }
 
-  if (uiState.ragCollectionsLoading && !uiState.ragCollectionsLoadedOnce) {
+  if (ragCollectionsLoading && !ragCollectionsLoadedOnce) {
     listEl.innerHTML = `
       <div class="rag-collections-loading" role="status" aria-label="Loading collections">
         <div class="rag-skeleton-card">
@@ -207,25 +227,25 @@ export function renderRagCollectionsList() {
     return;
   }
 
-  if (uiState.ragCollectionsError) {
+  if (ragCollectionsError) {
     listEl.innerHTML = `
       <div class="rag-collections-error" role="alert">
-        <div class="rag-error-text">${escapeHtml(uiState.ragCollectionsError)}</div>
+        <div class="rag-error-text">${escapeHtml(ragCollectionsError)}</div>
         <button type="button" class="btn-rag-retry" data-action="retry-rag-collections">Retry</button>
       </div>
     `;
     return;
   }
 
-  if (!Array.isArray(uiState.ragCollections) || uiState.ragCollections.length === 0) {
+  if (!Array.isArray(ragCollections) || ragCollections.length === 0) {
     listEl.innerHTML = `<div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>`;
     return;
   }
 
-  listEl.innerHTML = uiState.ragCollections.map((col) => {
-    const isActive = uiState.activeRagCollectionIds.includes(col.id);
+  listEl.innerHTML = ragCollections.map((col) => {
+    const isActive = activeRagCollectionIds.includes(col.id);
     const docs = Array.isArray(col.documents) ? col.documents : [];
-    const pendingForCol = uiState.ragPendingUploads.filter(u => u.collectionId === col.id);
+    const pendingForCol = ragPendingUploads.filter(u => u.collectionId === col.id);
     const fileLabel = `${col.file_count || 0} ${(col.file_count || 0) === 1 ? "file" : "files"} · Indexed`;
     const docsItemsHtml = docs.map((d) => `
       <div class="rag-file-item" title="${escapeHtml(d.filename)} (${d.chunk_count || 0} chunks)">
@@ -291,15 +311,15 @@ export async function uploadFileToRagCollection(file, collectionId) {
     showToast(`File ${file.name} is too large (> 50MB)`, "warning");
     return false;
   }
-  const uploadId = `rag-upload-${++uiState.ragPendingUploadSeq}`;
-  uiState.ragPendingUploads.push({
+  const uploadId = `rag-upload-${++ragPendingUploadSeq}`;
+  ragPendingUploads.push({
     id: uploadId,
     collectionId,
     filename: file.name || "document",
   });
   renderRagCollectionsList();
   const clearPendingUpload = () => {
-    uiState.ragPendingUploads = uiState.ragPendingUploads.filter(u => u.id !== uploadId);
+    ragPendingUploads = ragPendingUploads.filter(u => u.id !== uploadId);
     renderRagCollectionsList();
   };
   return new Promise((resolve) => {
@@ -309,7 +329,7 @@ export async function uploadFileToRagCollection(file, collectionId) {
         const resultStr = reader.result;
         const commaIdx = resultStr.indexOf(",");
         const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
-        const res = await fetch(`${uiState.API_BASE}/api/rag/collections/upload`, {
+        const res = await fetch(`${API_BASE}/api/rag/collections/upload`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -322,7 +342,7 @@ export async function uploadFileToRagCollection(file, collectionId) {
         if (res.ok && data && data.success) {
           const chunks = data.document ? data.document.chunk_count : 0;
           showToast(`Indexed ${file.name} (${chunks} chunks)`, "success");
-          uiState.ragPendingUploads = uiState.ragPendingUploads.filter(u => u.id !== uploadId);
+          ragPendingUploads = ragPendingUploads.filter(u => u.id !== uploadId);
           await fetchRagCollections();
           resolve(true);
           return;
@@ -423,7 +443,7 @@ export function initDocumentsDrawer() {
       const name = (inputNew.value || "").trim();
       if (!name) return;
       try {
-        const res = await fetch(`${uiState.API_BASE}/api/rag/collections`, {
+        const res = await fetch(`${API_BASE}/api/rag/collections`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ name }),
@@ -432,8 +452,8 @@ export function initDocumentsDrawer() {
         if (data.success && data.collection) {
           formNew.classList.add("hidden");
           inputNew.value = "";
-          if (!uiState.activeRagCollectionIds.includes(data.collection.id)) {
-            uiState.activeRagCollectionIds.push(data.collection.id);
+          if (!activeRagCollectionIds.includes(data.collection.id)) {
+            activeRagCollectionIds.push(data.collection.id);
             saveActiveRagCollections();
           }
           showToast(`Created collection: ${data.collection.name}`, "success");
@@ -449,9 +469,9 @@ export function initDocumentsDrawer() {
 
   if (btnInstallEmbed) {
     btnInstallEmbed.addEventListener("click", () => {
-      const recTag = (uiState.ragEmbeddingStatus && uiState.ragEmbeddingStatus.recommended_model) || DEFAULT_RAG_EMBEDDING_MODEL_META.tag;
-      const catalogMatch = Array.isArray(uiState.latestRecommendedModels)
-        ? uiState.latestRecommendedModels.find(
+      const recTag = (ragEmbeddingStatus && ragEmbeddingStatus.recommended_model) || DEFAULT_RAG_EMBEDDING_MODEL_META.tag;
+      const catalogMatch = Array.isArray(latestRecommendedModels)
+        ? latestRecommendedModels.find(
             (m) => m && (isSameModelTag(m.tag, recTag) || isSameModelTag(m.name, recTag))
           )
         : null;
@@ -475,11 +495,11 @@ export function initDocumentsDrawer() {
       const cid = cb.dataset.colId || "";
       if (!cid) return;
       if (cb.checked) {
-        if (!uiState.activeRagCollectionIds.includes(cid)) {
-          uiState.activeRagCollectionIds.push(cid);
+        if (!activeRagCollectionIds.includes(cid)) {
+          activeRagCollectionIds.push(cid);
         }
       } else {
-        uiState.activeRagCollectionIds = uiState.activeRagCollectionIds.filter(id => id !== cid);
+        (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid)) : (globalThis.activeRagCollectionIds = (activeRagCollectionIds.filter(id => id !== cid))));
       }
       saveActiveRagCollections();
       renderRagCollectionsList();
@@ -495,7 +515,7 @@ export function initDocumentsDrawer() {
 
       const uploadBtn = e.target.closest("[data-action='upload-to-rag-collection']");
       if (uploadBtn && fileInput) {
-        uiState.ragTargetUploadCollectionId = uploadBtn.dataset.colId || "";
+        ragTargetUploadCollectionId = uploadBtn.dataset.colId || "";
         fileInput.value = "";
         fileInput.click();
         return;
@@ -516,14 +536,14 @@ export function initDocumentsDrawer() {
           : true;
         if (!confirmed) return;
         try {
-          const res = await fetch(`${uiState.API_BASE}/api/rag/collections/delete`, {
+          const res = await fetch(`${API_BASE}/api/rag/collections/delete`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ collection_id: cid }),
           });
           const data = await res.json();
           if (data.success) {
-            uiState.activeRagCollectionIds = uiState.activeRagCollectionIds.filter(id => id !== cid);
+            (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid)) : (globalThis.activeRagCollectionIds = (activeRagCollectionIds.filter(id => id !== cid))));
             saveActiveRagCollections();
             showToast(`Deleted collection: ${cname}`, "info");
             await fetchRagCollections();
@@ -553,7 +573,7 @@ export function initDocumentsDrawer() {
           : true;
         if (!confirmed) return;
         try {
-          const res = await fetch(`${uiState.API_BASE}/api/rag/documents/delete`, {
+          const res = await fetch(`${API_BASE}/api/rag/documents/delete`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ doc_id: docId }),
@@ -574,8 +594,8 @@ export function initDocumentsDrawer() {
 
   if (dropzone && fileInput) {
     const triggerDropzonePicker = () => {
-      const firstActive = uiState.activeRagCollectionIds[0] || "";
-      uiState.ragTargetUploadCollectionId = firstActive;
+      const firstActive = activeRagCollectionIds[0] || "";
+      ragTargetUploadCollectionId = firstActive;
       fileInput.value = "";
       fileInput.click();
     };
@@ -600,7 +620,7 @@ export function initDocumentsDrawer() {
       e.preventDefault();
       dropzone.classList.remove("is-dragover");
       const files = Array.from(e.dataTransfer?.files || []);
-      const targetCol = uiState.activeRagCollectionIds[0] || "";
+      const targetCol = activeRagCollectionIds[0] || "";
       for (const f of files) {
         const ok = await uploadFileToRagCollection(f, targetCol);
         if (!targetCol && !ok) break;
@@ -608,8 +628,8 @@ export function initDocumentsDrawer() {
     });
     fileInput.addEventListener("change", async () => {
       const files = Array.from(fileInput.files || []);
-      const targetCol = uiState.ragTargetUploadCollectionId || uiState.activeRagCollectionIds[0] || "";
-      uiState.ragTargetUploadCollectionId = "";
+      const targetCol = ragTargetUploadCollectionId || activeRagCollectionIds[0] || "";
+      ragTargetUploadCollectionId = "";
       for (const f of files) {
         const ok = await uploadFileToRagCollection(f, targetCol);
         if (!targetCol && !ok) break;
@@ -622,4 +642,38 @@ export function initDocumentsDrawer() {
   if (typeof initAssistantPresets === "function") {
     initAssistantPresets();
   }
+}
+
+// Cross-module state setters
+export function __set_ragCollections(next) {
+  ragCollections = next;
+  return ragCollections;
+}
+export function __set_ragCollectionsError(next) {
+  ragCollectionsError = next;
+  return ragCollectionsError;
+}
+export function __set_ragCollectionsLoadedOnce(next) {
+  ragCollectionsLoadedOnce = next;
+  return ragCollectionsLoadedOnce;
+}
+export function __set_ragCollectionsLoading(next) {
+  ragCollectionsLoading = next;
+  return ragCollectionsLoading;
+}
+export function __set_ragEmbeddingStatus(next) {
+  ragEmbeddingStatus = next;
+  return ragEmbeddingStatus;
+}
+export function __set_ragPendingUploadSeq(next) {
+  ragPendingUploadSeq = next;
+  return ragPendingUploadSeq;
+}
+export function __set_ragPendingUploads(next) {
+  ragPendingUploads = next;
+  return ragPendingUploads;
+}
+export function __set_ragTargetUploadCollectionId(next) {
+  ragTargetUploadCollectionId = next;
+  return ragTargetUploadCollectionId;
 }

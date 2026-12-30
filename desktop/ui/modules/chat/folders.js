@@ -1,10 +1,21 @@
 // HUGUR Studio ES Module: chat/folders.js
 import { archiveChatSession, unarchiveChatSession, updateArchivedChatsCountBadge } from "./archiving.js";
 import {
+  __set_activeTagPopoverAnchor,
+  __set_activeTagPopoverRow,
+  __set_chatSelectionMode,
+  __set_editingSessionReturnSelector,
+  __set_selectionAnchorId,
   _titleRegeneratingSessions,
+  activeTagPopover,
+  activeTagPopoverAnchor,
+  activeTagPopoverRow,
+  activeTagPopoverSessionId,
   announceSelectionCount,
   buildHeuristicChatTitle,
+  chatSelectionMode,
   closeChatTagPopover,
+  editingSessionReturnSelector,
   enterChatSelectionMode,
   exitChatSelectionMode,
   exportChatSession,
@@ -26,14 +37,22 @@ import {
   saveChatSessions,
   selectSessionRange,
   selectedSessionIds,
+  selectionAnchorId,
   sortSessionsByUpdatedDesc,
   startSidebarRename,
   syncBulkSelectionUi,
   togglePinChatSession,
   toggleSessionSelected,
 } from "./bulk_select.js";
-import { dispatchCompareChatRequest, setupPromptsDrawer, validateBeforeChatSubmit } from "./compare.js";
 import {
+  compareMode,
+  dispatchCompareChatRequest,
+  setupPromptsDrawer,
+  validateBeforeChatSubmit,
+} from "./compare.js";
+import {
+  __set_lastSentPrompt,
+  activeSessionId,
   cloneOrSplitChatSession,
   confirmLeaveTemporaryChatIfNeeded,
   createNewChatSession,
@@ -45,10 +64,15 @@ import {
 } from "./dag_branches.js";
 import { dispatchChatRequest } from "./dispatcher.js";
 import {
+  __set_activeRagCollectionIds,
+  __set_currentChatAttachments,
   abortPendingFollowupRequest,
+  activeFollowupGhostText,
+  activeRagCollectionIds,
   chatAutocompleteController,
   clearFollowupGhostText,
   clearRenderedFollowupChips,
+  currentChatAttachments,
   getFollowUpPrefs,
   getPendingAttachmentWaitLabel,
   hasPendingAttachmentParses,
@@ -66,8 +90,12 @@ import {
 import { stopCurrentChatGeneration } from "./generation.js";
 import {
   MAX_FOLDER_DEPTH,
+  __set_chatFolders,
   cancelPendingChatHistorySearch,
+  chatFolders,
+  chatHistorySearchQuery,
   chatHistoryStore,
+  chatSessions,
   ensureChatHistoryReady,
   handleSidebarSearchBackfillUpdate,
   initChatHistory,
@@ -83,9 +111,12 @@ import {
   syncParamsInspectorFromSession,
 } from "./inference_params.js";
 import {
+  __set_chatHistory,
   activateProject,
+  activeProjectPath,
   appendAssistantPlaceholder,
   appendUserMessage,
+  chatHistory,
   enterUserMessageEditMode,
   updateAssistantMessage,
 } from "./renderer.js";
@@ -124,12 +155,27 @@ import {
 } from "../client/lifecycle.js";
 import { initSkillDistillModal, openSkillDistillModal } from "../office/virtual_office.js";
 import { buildStarterCardsHtml } from "../projects/workspace_providers.js";
-import { fetchRagCollections, renderRagCollectionsList } from "../rag/documents_drawer.js";
+import { fetchRagCollections, ragCollections, renderRagCollectionsList } from "../rag/documents_drawer.js";
 import { showPaiConfirm } from "../security/trust_drawer.js";
 import { switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
+import { activeModel } from "../models/hardware_fit.js";
+
+export let activeDragPayload = null;
+export let activeFolderMenu = null;
+export let activeFolderMenuAnchor = null;
+export let activeFolderMenuRow = null;
+export let activeFolderSettingsId = null;
+export let activeRowExportMenu = null;
+export let activeRowExportRow = null;
+export let editingFolderId = null;
+export let editingSessionId = null;
+export let isChatInputComposing = false;
+export let lastRenderedVisibleSessionIds = [];
+export let lastSidebarClickAt = 0;
+export let lastSidebarClickId = null;
 
 
 // ==========================================================================
@@ -139,7 +185,7 @@ import { RightDrawerCoordinator } from "../ui/drawers.js";
 export function getFolderById(folderId, folders) {
   const list = Array.isArray(folders)
     ? folders
-    : (typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : []);
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
   if (!folderId) return null;
   return list.find((f) => f && f.id === folderId) || null;
 }
@@ -147,7 +193,7 @@ export function getFolderById(folderId, folders) {
 export function getFolderDepth(folderId, folders) {
   const list = Array.isArray(folders)
     ? folders
-    : (typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : []);
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
   const byId = new Map(list.filter((f) => f && f.id).map((f) => [f.id, f]));
   let depth = 0;
   let cur = byId.get(folderId);
@@ -163,7 +209,7 @@ export function getFolderDepth(folderId, folders) {
 export function collectDescendantFolderIds(folderId, folders) {
   const list = Array.isArray(folders)
     ? folders
-    : (typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : []);
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
   const descendants = new Set();
   if (!folderId) return descendants;
   let added = true;
@@ -183,7 +229,7 @@ export function collectDescendantFolderIds(folderId, folders) {
 export function getFolderSubtreeHeight(folderId, folders) {
   const list = Array.isArray(folders)
     ? folders
-    : (typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : []);
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
   const childrenByParent = new Map();
   for (const f of list) {
     if (!f || !f.id) continue;
@@ -209,7 +255,7 @@ export function getFolderSubtreeHeight(folderId, folders) {
 export function canMoveFolderToParent(folderId, targetParentId, folders) {
   const list = Array.isArray(folders)
     ? folders
-    : (typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : []);
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
   const maxDepth = typeof MAX_FOLDER_DEPTH === "number" ? MAX_FOLDER_DEPTH : 5;
   if (!folderId) return { ok: false, reason: "Missing folder ID" };
   const folder = getFolderById(folderId, list);
@@ -251,7 +297,7 @@ export function hasFolderConfiguredDefaults(folder) {
 export function getEffectiveFolderDefaults(folderId, folders) {
   const list = Array.isArray(folders)
     ? folders
-    : (typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : []);
+    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
   const baseDefaults =
     typeof DEFAULT_CHAT_INFERENCE_PARAMS === "object"
       ? { ...DEFAULT_CHAT_INFERENCE_PARAMS }
@@ -350,7 +396,7 @@ export async function createChatFolder(options = {}) {
   }
 
   const nowIso = new Date().toISOString();
-  const siblings = uiState.chatFolders.filter((f) => (f.parentId || null) === (parentId || null));
+  const siblings = chatFolders.filter((f) => (f.parentId || null) === (parentId || null));
   const nextSortOrder = siblings.reduce((max, f) => Math.max(max, Number(f.sortOrder) || 0), -1) + 1;
   const rawName = options && typeof options.name === "string" ? options.name.trim().slice(0, 80) : "";
   const folder = {
@@ -372,11 +418,11 @@ export async function createChatFolder(options = {}) {
       : [],
   };
 
-  uiState.chatFolders.push(folder);
+  chatFolders.push(folder);
   await chatHistoryStore.saveFolder(folder);
   if (options && options.startRename) {
-    uiState.editingFolderId = folder.id;
-    uiState.editingSessionId = null;
+    editingFolderId = folder.id;
+    editingSessionId = null;
   }
   renderChatHistorySidebar();
   if (options && options.startRename) {
@@ -397,7 +443,7 @@ export async function renameChatFolder(folderId, rawName) {
   folder.name = trimmed;
   folder.updatedAt = new Date().toISOString();
   await chatHistoryStore.saveFolder(folder);
-  if (uiState.activeFolderSettingsId === folderId) {
+  if (activeFolderSettingsId === folderId) {
     const titleEl = document.getElementById("folder-settings-title");
     const nameInput = document.getElementById("folder-settings-name");
     if (titleEl) titleEl.textContent = `Folder Settings: ${folder.name}`;
@@ -411,8 +457,8 @@ export function startFolderInlineRename(folderId) {
   closeAllChatExportMenus();
   const folder = getFolderById(folderId);
   if (!folder) return;
-  uiState.editingSessionId = null;
-  uiState.editingFolderId = folderId;
+  editingSessionId = null;
+  editingFolderId = folderId;
   renderChatHistorySidebar();
   const input = chatHistoryList?.querySelector(".chat-folder-rename-input");
   if (input) {
@@ -487,7 +533,7 @@ export async function moveFolderToParent(folderId, targetParentId, options = {})
 
 export async function moveChatSessionToFolder(sessionId, targetFolderId) {
   await ensureChatHistoryReady();
-  const session = uiState.chatSessions.find((s) => s && s.id === sessionId);
+  const session = chatSessions.find((s) => s && s.id === sessionId);
   if (!session) return false;
   const normalizedTarget = targetFolderId && String(targetFolderId).trim() ? String(targetFolderId).trim() : null;
   if (normalizedTarget && !getFolderById(normalizedTarget)) {
@@ -520,8 +566,8 @@ export async function deleteChatFolder(folderId, options = {}) {
   if (!folder) return false;
   closeAllChatExportMenus();
 
-  const directSessions = uiState.chatSessions.filter((s) => s && s.folderId === folderId);
-  const directSubfolders = uiState.chatFolders.filter((f) => f && f.parentId === folderId);
+  const directSessions = chatSessions.filter((s) => s && s.folderId === folderId);
+  const directSubfolders = chatFolders.filter((f) => f && f.parentId === folderId);
   const targetParentId = folder.parentId && getFolderById(folder.parentId) ? folder.parentId : null;
   const destLabel = targetParentId ? `parent folder "${getFolderById(targetParentId)?.name}"` : "Saved Chats";
 
@@ -564,12 +610,12 @@ export async function deleteChatFolder(folderId, options = {}) {
   if (reparentedFolders.length > 0) {
     await chatHistoryStore.saveFolders(reparentedFolders);
   }
-  uiState.chatFolders = uiState.chatFolders.filter((f) => f && f.id !== folderId);
+  (typeof __set_chatFolders === "function" ? __set_chatFolders(chatFolders.filter((f) => f && f.id !== folderId)) : (globalThis.chatFolders = (chatFolders.filter((f) => f && f.id !== folderId))));
   await chatHistoryStore.deleteFolder(folderId);
-  if (uiState.editingFolderId === folderId) {
-    uiState.editingFolderId = null;
+  if (editingFolderId === folderId) {
+    editingFolderId = null;
   }
-  if (uiState.activeFolderSettingsId === folderId && typeof closeFolderSettingsDrawer === "function") {
+  if (activeFolderSettingsId === folderId && typeof closeFolderSettingsDrawer === "function") {
     closeFolderSettingsDrawer();
   }
   renderChatHistorySidebar();
@@ -583,7 +629,7 @@ export async function deleteChatFolder(folderId, options = {}) {
 export function createNewChatSessionInFolder(folderId, render = true) {
   const folder = getFolderById(folderId);
   createNewChatSession(false, { ephemeral: false });
-  const newSession = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId) || uiState.chatSessions[0] || null;
+  const newSession = chatSessions.find((s) => s.id === activeSessionId) || chatSessions[0] || null;
   if (!newSession) return null;
   if (folder) {
     newSession.folderId = folder.id;
@@ -595,8 +641,8 @@ export function createNewChatSessionInFolder(folderId, render = true) {
           : { ...defaults.defaultInferenceParams };
     }
     if (defaults && Array.isArray(defaults.defaultRagCollectionIds) && defaults.defaultRagCollectionIds.length > 0) {
-      if (typeof uiState.activeRagCollectionIds !== "undefined" && Array.isArray(uiState.activeRagCollectionIds)) {
-        uiState.activeRagCollectionIds = [...defaults.defaultRagCollectionIds];
+      if (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)) {
+        (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds([...defaults.defaultRagCollectionIds]) : (globalThis.activeRagCollectionIds = ([...defaults.defaultRagCollectionIds])));
         if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
         if (typeof renderRagCollectionsList === "function") renderRagCollectionsList();
         if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
@@ -619,17 +665,17 @@ export function createNewChatSessionInFolder(folderId, render = true) {
 }
 
 export function closeAllFolderMenus() {
-  if (uiState.activeFolderMenu) {
-    uiState.activeFolderMenu.remove();
-    uiState.activeFolderMenu = null;
+  if (activeFolderMenu) {
+    activeFolderMenu.remove();
+    activeFolderMenu = null;
   }
-  if (uiState.activeFolderMenuAnchor) {
-    uiState.activeFolderMenuAnchor.setAttribute("aria-expanded", "false");
-    uiState.activeFolderMenuAnchor = null;
+  if (activeFolderMenuAnchor) {
+    activeFolderMenuAnchor.setAttribute("aria-expanded", "false");
+    activeFolderMenuAnchor = null;
   }
-  if (uiState.activeFolderMenuRow) {
-    uiState.activeFolderMenuRow.classList.remove("menu-open");
-    uiState.activeFolderMenuRow = null;
+  if (activeFolderMenuRow) {
+    activeFolderMenuRow.classList.remove("menu-open");
+    activeFolderMenuRow = null;
   }
 }
 
@@ -696,7 +742,7 @@ export function buildFlattenedFolderOptions(folders) {
 }
 
 export function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
-  const wasSame = uiState.activeFolderMenuAnchor === triggerBtn && uiState.activeFolderMenu;
+  const wasSame = activeFolderMenuAnchor === triggerBtn && activeFolderMenu;
   closeAllChatExportMenus();
   if (wasSame) return;
 
@@ -705,7 +751,7 @@ export function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
     ? sessionIdOrIds.filter((id) => typeof id === "string" && id.trim())
     : [sessionIdOrIds];
   const targetSessions = targetIds
-    .map((id) => uiState.chatSessions.find((s) => s && s.id === id))
+    .map((id) => chatSessions.find((s) => s && s.id === id))
     .filter(Boolean);
   if (targetSessions.length === 0) return;
 
@@ -719,7 +765,7 @@ export function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
 
   const uniqueFolderIds = new Set(targetSessions.map((s) => s.folderId || null));
   const currentFolderId = uniqueFolderIds.size === 1 ? Array.from(uniqueFolderIds)[0] : undefined;
-  const flattened = buildFlattenedFolderOptions(uiState.chatFolders);
+  const flattened = buildFlattenedFolderOptions(chatFolders);
 
   const rootBtn = document.createElement("button");
   rootBtn.type = "button";
@@ -765,9 +811,9 @@ export function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
   document.body.appendChild(menu);
   positionFloatingFolderMenu(menu, triggerBtn);
 
-  uiState.activeFolderMenu = menu;
-  uiState.activeFolderMenuAnchor = triggerBtn;
-  uiState.activeFolderMenuRow = rowEl || null;
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn;
+  activeFolderMenuRow = rowEl || null;
   rowEl?.classList.add("menu-open");
   triggerBtn?.setAttribute("aria-expanded", "true");
 
@@ -802,9 +848,9 @@ export function openMoveToFolderMenu(sessionIdOrIds, triggerBtn, rowEl) {
 
 export function openMoveFolderToParentMenu(folderId, triggerBtn, rowEl) {
   const wasSame =
-    uiState.activeFolderMenuAnchor === triggerBtn &&
-    uiState.activeFolderMenu &&
-    uiState.activeFolderMenu.classList.contains("chat-move-folder-parent-menu");
+    activeFolderMenuAnchor === triggerBtn &&
+    activeFolderMenu &&
+    activeFolderMenu.classList.contains("chat-move-folder-parent-menu");
   closeAllChatExportMenus();
   if (wasSame) return;
 
@@ -817,7 +863,7 @@ export function openMoveFolderToParentMenu(folderId, triggerBtn, rowEl) {
   menu.setAttribute("aria-label", `Move folder ${folder.name} to parent`);
 
   const currentParentId = folder.parentId || null;
-  const flattened = buildFlattenedFolderOptions(uiState.chatFolders);
+  const flattened = buildFlattenedFolderOptions(chatFolders);
   const validEntries = flattened.filter((entry) => canMoveFolderToParent(folderId, entry.folder.id).ok);
 
   const rootBtn = document.createElement("button");
@@ -854,9 +900,9 @@ export function openMoveFolderToParentMenu(folderId, triggerBtn, rowEl) {
     positionFloatingFolderMenu(menu, triggerBtn);
   }
 
-  uiState.activeFolderMenu = menu;
-  uiState.activeFolderMenuAnchor = triggerBtn || null;
-  uiState.activeFolderMenuRow = rowEl || null;
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn || null;
+  activeFolderMenuRow = rowEl || null;
   rowEl?.classList.add("menu-open");
   triggerBtn?.setAttribute("aria-expanded", "true");
 
@@ -876,7 +922,7 @@ export function openMoveFolderToParentMenu(folderId, triggerBtn, rowEl) {
 }
 
 export function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
-  const wasSame = uiState.activeFolderMenuAnchor === triggerBtn && uiState.activeFolderMenu;
+  const wasSame = activeFolderMenuAnchor === triggerBtn && activeFolderMenu;
   closeAllChatExportMenus();
   if (wasSame) return;
 
@@ -918,9 +964,9 @@ export function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
   document.body.appendChild(menu);
   positionFloatingFolderMenu(menu, triggerBtn);
 
-  uiState.activeFolderMenu = menu;
-  uiState.activeFolderMenuAnchor = triggerBtn;
-  uiState.activeFolderMenuRow = rowEl;
+  activeFolderMenu = menu;
+  activeFolderMenuAnchor = triggerBtn;
+  activeFolderMenuRow = rowEl;
   rowEl.classList.add("menu-open");
   triggerBtn.setAttribute("aria-expanded", "true");
 
@@ -960,7 +1006,7 @@ export function renderFolderSettingsRagList(selectedIds) {
   const listEl = document.getElementById("folder-settings-rag-list");
   if (!listEl) return;
   const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const cols = typeof uiState.ragCollections !== "undefined" && Array.isArray(uiState.ragCollections) ? uiState.ragCollections : [];
+  const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
   listEl.innerHTML = "";
   if (cols.length === 0) {
     const empty = document.createElement("div");
@@ -1042,7 +1088,7 @@ export function openFolderSettingsDrawer(folderId) {
     }
   }
 
-  uiState.activeFolderSettingsId = folder.id;
+  activeFolderSettingsId = folder.id;
   folderSettingsReturnFolderId = folder.id;
   const titleEl = document.getElementById("folder-settings-title");
   const nameEl = document.getElementById("folder-settings-name");
@@ -1052,9 +1098,9 @@ export function openFolderSettingsDrawer(folderId) {
   syncFolderSettingsFormFromParams(folder.defaultInferenceParams || null);
   renderFolderSettingsRagList(folder.defaultRagCollectionIds || []);
 
-  if (typeof fetchRagCollections === "function" && (!Array.isArray(uiState.ragCollections) || uiState.ragCollections.length === 0)) {
+  if (typeof fetchRagCollections === "function" && (!Array.isArray(ragCollections) || ragCollections.length === 0)) {
     fetchRagCollections().then(() => {
-      if (uiState.activeFolderSettingsId === folder.id) {
+      if (activeFolderSettingsId === folder.id) {
         const current = getFolderById(folder.id);
         renderFolderSettingsRagList(current ? current.defaultRagCollectionIds : []);
       }
@@ -1070,8 +1116,8 @@ export function openFolderSettingsDrawer(folderId) {
 
 export function closeFolderSettingsDrawer(options = {}) {
   const drawer = document.getElementById("folder-settings-drawer");
-  const returnFolderId = uiState.activeFolderSettingsId || folderSettingsReturnFolderId;
-  uiState.activeFolderSettingsId = null;
+  const returnFolderId = activeFolderSettingsId || folderSettingsReturnFolderId;
+  activeFolderSettingsId = null;
   folderSettingsReturnFolderId = null;
   if (drawer) {
     drawer.classList.add("collapsed");
@@ -1099,8 +1145,8 @@ export function closeFolderSettingsDrawer(options = {}) {
 }
 
 export async function saveFolderSettingsFromDrawer() {
-  if (!uiState.activeFolderSettingsId) return false;
-  const folder = getFolderById(uiState.activeFolderSettingsId);
+  if (!activeFolderSettingsId) return false;
+  const folder = getFolderById(activeFolderSettingsId);
   if (!folder) {
     closeFolderSettingsDrawer();
     return false;
@@ -1224,8 +1270,8 @@ export function initFolderSettingsDrawer() {
 // ==========================================================================
 
 export function readDragPayloadFromEvent(e) {
-  if (uiState.activeDragPayload && uiState.activeDragPayload.type && uiState.activeDragPayload.id) {
-    return uiState.activeDragPayload;
+  if (activeDragPayload && activeDragPayload.type && activeDragPayload.id) {
+    return activeDragPayload;
   }
   try {
     const raw = e?.dataTransfer?.getData("application/x-hugur-tree-item") || e?.dataTransfer?.getData("text/plain") || "";
@@ -1268,7 +1314,7 @@ export function attachDropTargetHandlers(el, targetFolderId) {
     if (!payload) return;
     e.preventDefault();
     e.stopPropagation();
-    uiState.activeDragPayload = null;
+    activeDragPayload = null;
     if (payload.type === "chat") {
       await moveChatSessionToFolder(payload.id, targetFolderId);
     } else if (payload.type === "folder") {
@@ -1301,11 +1347,11 @@ export function bindChatHistoryTreeKeyboardNav() {
       e.preventDefault();
       const next = allFocusable[Math.min(allFocusable.length - 1, idx + 1)];
       if (e.shiftKey && next) {
-        if (!uiState.chatSelectionMode) {
-          uiState.chatSelectionMode = true;
+        if (!chatSelectionMode) {
+          (typeof __set_chatSelectionMode === "function" ? __set_chatSelectionMode(true) : (globalThis.chatSelectionMode = (true)));
         }
-        if (nodeType === "chat" && !uiState.selectionAnchorId) {
-          uiState.selectionAnchorId = nodeId;
+        if (nodeType === "chat" && !selectionAnchorId) {
+          (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(nodeId) : (globalThis.selectionAnchorId = (nodeId)));
           selectedSessionIds.add(nodeId);
         }
         const nextType = next.dataset.treeType || "";
@@ -1329,11 +1375,11 @@ export function bindChatHistoryTreeKeyboardNav() {
       e.preventDefault();
       const prev = allFocusable[Math.max(0, idx - 1)];
       if (e.shiftKey && prev) {
-        if (!uiState.chatSelectionMode) {
-          uiState.chatSelectionMode = true;
+        if (!chatSelectionMode) {
+          (typeof __set_chatSelectionMode === "function" ? __set_chatSelectionMode(true) : (globalThis.chatSelectionMode = (true)));
         }
-        if (nodeType === "chat" && !uiState.selectionAnchorId) {
-          uiState.selectionAnchorId = nodeId;
+        if (nodeType === "chat" && !selectionAnchorId) {
+          (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(nodeId) : (globalThis.selectionAnchorId = (nodeId)));
           selectedSessionIds.add(nodeId);
         }
         const prevType = prev.dataset.treeType || "";
@@ -1353,19 +1399,19 @@ export function bindChatHistoryTreeKeyboardNav() {
       } else {
         prev?.focus();
       }
-    } else if ((e.key === " " || e.code === "Space") && uiState.chatSelectionMode && nodeType === "chat" && nodeId) {
+    } else if ((e.key === " " || e.code === "Space") && chatSelectionMode && nodeType === "chat" && nodeId) {
       e.preventDefault();
       toggleSessionSelected(nodeId, {
         restoreFocusSelector: `[data-tree-type="chat"][data-tree-id="${CSS.escape(nodeId)}"]`,
       });
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && uiState.chatSelectionMode) {
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a" && chatSelectionMode) {
       e.preventDefault();
       const visibleIds = getVisibleSidebarSessionIds();
       for (const sid of visibleIds) {
         selectedSessionIds.add(sid);
       }
-      if (!uiState.selectionAnchorId && visibleIds.length > 0) {
-        uiState.selectionAnchorId = visibleIds[0];
+      if (!selectionAnchorId && visibleIds.length > 0) {
+        (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(visibleIds[0]) : (globalThis.selectionAnchorId = (visibleIds[0])));
       }
       renderChatHistorySidebar();
       announceSelectionCount();
@@ -1405,7 +1451,7 @@ export function bindChatHistoryTreeKeyboardNav() {
         parentBtn?.focus();
       }
     } else if (e.key === "F2") {
-      if (uiState.chatSelectionMode) return;
+      if (chatSelectionMode) return;
       e.preventDefault();
       if (nodeType === "folder") {
         startFolderInlineRename(nodeId);
@@ -1415,7 +1461,7 @@ export function bindChatHistoryTreeKeyboardNav() {
     } else if (e.key === "Escape") {
       if (hasOpenChatExportMenu()) {
         closeAllChatExportMenus();
-      } else if (uiState.chatSelectionMode) {
+      } else if (chatSelectionMode) {
         e.preventDefault();
         exitChatSelectionMode({
           restoreFocusToId: nodeType === "chat" ? nodeId : null,
@@ -1428,9 +1474,9 @@ export function bindChatHistoryTreeKeyboardNav() {
 
 export function hasOpenChatExportMenu() {
   return Boolean(
-    uiState.activeRowExportMenu ||
-    uiState.activeFolderMenu ||
-    (typeof uiState.activeTagPopover !== "undefined" && uiState.activeTagPopover) ||
+    activeRowExportMenu ||
+    activeFolderMenu ||
+    (typeof activeTagPopover !== "undefined" && activeTagPopover) ||
     (chatHeaderExportMenu && !chatHeaderExportMenu.classList.contains("hidden"))
   );
 }
@@ -1441,15 +1487,15 @@ export function closeAllChatExportMenus(options) {
     chatHeaderExportMenu.classList.add("hidden");
     btnExportCurrentChat?.setAttribute("aria-expanded", "false");
   }
-  if (uiState.activeRowExportMenu) {
-    uiState.activeRowExportMenu.remove();
-    uiState.activeRowExportMenu = null;
+  if (activeRowExportMenu) {
+    activeRowExportMenu.remove();
+    activeRowExportMenu = null;
   }
-  if (uiState.activeRowExportRow) {
-    uiState.activeRowExportRow.classList.remove("menu-open");
-    const trigger = uiState.activeRowExportRow.querySelector(".btn-export-session");
+  if (activeRowExportRow) {
+    activeRowExportRow.classList.remove("menu-open");
+    const trigger = activeRowExportRow.querySelector(".btn-export-session");
     trigger?.setAttribute("aria-expanded", "false");
-    uiState.activeRowExportRow = null;
+    activeRowExportRow = null;
   }
   closeAllFolderMenus();
   if (!preserveTagPopover && typeof closeChatTagPopover === "function") {
@@ -1486,7 +1532,7 @@ export function handleExportMenuKeydown(e, menuEl, triggerEl) {
 }
 
 export function openRowExportMenu(sessionId, triggerBtn, rowEl) {
-  const wasSame = uiState.activeRowExportRow === rowEl && uiState.activeRowExportMenu;
+  const wasSame = activeRowExportRow === rowEl && activeRowExportMenu;
   closeAllChatExportMenus();
   if (wasSame) return;
 
@@ -1517,8 +1563,8 @@ export function openRowExportMenu(sessionId, triggerBtn, rowEl) {
   menu.style.left = `${Math.round(left)}px`;
   menu.style.top = `${Math.round(top)}px`;
 
-  uiState.activeRowExportMenu = menu;
-  uiState.activeRowExportRow = rowEl;
+  activeRowExportMenu = menu;
+  activeRowExportRow = rowEl;
   rowEl.classList.add("menu-open");
   triggerBtn.setAttribute("aria-expanded", "true");
 
@@ -1536,13 +1582,13 @@ export function openRowExportMenu(sessionId, triggerBtn, rowEl) {
 }
 
 export function createChatHistoryItemElement(session, searchQuery = "", precomputedSnippet = null) {
-  const isActive = session.id === uiState.activeSessionId;
+  const isActive = session.id === activeSessionId;
   const isRunning = isSessionGenerating(session.id);
   const isPinned = Boolean(session.pinned);
-  const isSelectionMode = typeof uiState.chatSelectionMode === "boolean" && uiState.chatSelectionMode;
+  const isSelectionMode = typeof chatSelectionMode === "boolean" && chatSelectionMode;
   const isSelected =
     isSelectionMode && typeof selectedSessionIds !== "undefined" && selectedSessionIds.has(session.id);
-  const isEditing = !isSelectionMode && uiState.editingSessionId === session.id;
+  const isEditing = !isSelectionMode && editingSessionId === session.id;
   const trimmedQuery = String(searchQuery || "").trim();
   const parsedQuery = typeof parseChatSearchQuery === "function"
     ? parseChatSearchQuery(trimmedQuery)
@@ -1577,9 +1623,9 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
       finished = true;
       const next = input.value.trim();
       const prev = session.title || "New Conversation";
-      const returnSelector = uiState.editingSessionReturnSelector;
-      uiState.editingSessionId = null;
-      uiState.editingSessionReturnSelector = null;
+      const returnSelector = editingSessionReturnSelector;
+      editingSessionId = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
       if (next && next !== prev) {
         renameChatSession(session.id, next);
         showToast("Conversation renamed", "info");
@@ -1597,9 +1643,9 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
     const cancel = (restoreFocus = true) => {
       if (finished) return;
       finished = true;
-      const returnSelector = uiState.editingSessionReturnSelector;
-      uiState.editingSessionId = null;
-      uiState.editingSessionReturnSelector = null;
+      const returnSelector = editingSessionReturnSelector;
+      editingSessionId = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
       renderChatHistorySidebar();
       if (restoreFocus) {
         restoreSidebarRenameFocus(session.id, returnSelector);
@@ -1625,12 +1671,12 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
 
   item.draggable = !isSelectionMode;
   item.addEventListener("dragstart", (e) => {
-    if (uiState.chatSelectionMode) {
+    if (chatSelectionMode) {
       e.preventDefault();
       return;
     }
     const payload = { type: "chat", id: session.id };
-    uiState.activeDragPayload = payload;
+    activeDragPayload = payload;
     item.classList.add("dragging");
     try {
       e.dataTransfer.effectAllowed = "move";
@@ -1639,7 +1685,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
     } catch { /* ignore */ }
   });
   item.addEventListener("dragend", () => {
-    uiState.activeDragPayload = null;
+    activeDragPayload = null;
     item.classList.remove("dragging");
   });
 
@@ -1741,7 +1787,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
     e.preventDefault();
     e.stopPropagation();
     const restoreFocusSelector = `[data-session-id="${CSS.escape(session.id)}"] .chat-history-select-checkbox`;
-    if (e.shiftKey && uiState.selectionAnchorId) {
+    if (e.shiftKey && selectionAnchorId) {
       selectSessionRange(session.id, { restoreFocusSelector });
     } else {
       toggleSessionSelected(session.id, { restoreFocusSelector });
@@ -1754,41 +1800,41 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
     if (e && e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
-      if (!uiState.chatSelectionMode) {
+      if (!chatSelectionMode) {
         enterChatSelectionMode({ initialSessionId: session.id, restoreFocusSelector });
-      } else if (uiState.selectionAnchorId) {
+      } else if (selectionAnchorId) {
         selectSessionRange(session.id, { restoreFocusSelector });
       } else {
         toggleSessionSelected(session.id, { restoreFocusSelector });
       }
       return;
     }
-    if (uiState.chatSelectionMode) {
+    if (chatSelectionMode) {
       e?.preventDefault();
       e?.stopPropagation();
       toggleSessionSelected(session.id, { restoreFocusSelector });
       return;
     }
     const now = Date.now();
-    if (uiState.lastSidebarClickId === session.id && (now - uiState.lastSidebarClickAt) < 380) {
-      uiState.lastSidebarClickId = null;
-      uiState.lastSidebarClickAt = 0;
+    if (lastSidebarClickId === session.id && (now - lastSidebarClickAt) < 380) {
+      lastSidebarClickId = null;
+      lastSidebarClickAt = 0;
       startSidebarRename(session.id, ".chat-history-select-btn");
       return;
     }
-    uiState.lastSidebarClickId = session.id;
-    uiState.lastSidebarClickAt = now;
+    lastSidebarClickId = session.id;
+    lastSidebarClickAt = now;
     switchChatSession(session.id);
   });
 
   btnSelect?.addEventListener("dblclick", (e) => {
-    if (uiState.chatSelectionMode) return;
+    if (chatSelectionMode) return;
     e.stopPropagation();
     startSidebarRename(session.id, ".chat-history-select-btn");
   });
 
   item.addEventListener("keydown", (e) => {
-    if (e.key === "F2" && !uiState.chatSelectionMode) {
+    if (e.key === "F2" && !chatSelectionMode) {
       e.preventDefault();
       startSidebarRename(session.id);
     }
@@ -1868,9 +1914,9 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
   node.dataset.depth = String(depth);
   node.dataset.a11yEnhanced = "true";
 
-  const isEditing = typeof uiState.editingFolderId !== "undefined" && uiState.editingFolderId === folder.id;
+  const isEditing = typeof editingFolderId !== "undefined" && editingFolderId === folder.id;
   const isExpanded = isSearching ? expandedSearchIds.has(folder.id) : Boolean(folder.isExpanded);
-  const isSettingsOpen = typeof uiState.activeFolderSettingsId !== "undefined" && uiState.activeFolderSettingsId === folder.id;
+  const isSettingsOpen = typeof activeFolderSettingsId !== "undefined" && activeFolderSettingsId === folder.id;
   const chatCount = countByFolder.get(folder.id) || 0;
   const hasDefaults = hasFolderConfiguredDefaults(folder);
 
@@ -1904,7 +1950,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
       finished = true;
       const next = input.value.trim();
       const prev = folder.name || "New Folder";
-      uiState.editingFolderId = null;
+      editingFolderId = null;
       if (next && next !== prev) {
         Promise.resolve(renameChatFolder(folder.id, next)).finally(() => {
           if (restoreFocus) restoreFolderFocus();
@@ -1917,7 +1963,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
     const cancel = (restoreFocus = false) => {
       if (finished) return;
       finished = true;
-      uiState.editingFolderId = null;
+      editingFolderId = null;
       renderChatHistorySidebar();
       if (restoreFocus) restoreFolderFocus();
     };
@@ -1942,7 +1988,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
   row.draggable = true;
   row.addEventListener("dragstart", (e) => {
     const payload = { type: "folder", id: folder.id };
-    uiState.activeDragPayload = payload;
+    activeDragPayload = payload;
     row.classList.add("dragging");
     try {
       e.dataTransfer.effectAllowed = "move";
@@ -1951,7 +1997,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
     } catch { /* ignore */ }
   });
   row.addEventListener("dragend", () => {
-    uiState.activeDragPayload = null;
+    activeDragPayload = null;
     row.classList.remove("dragging");
   });
   attachDropTargetHandlers(row, folder.id);
@@ -2115,7 +2161,7 @@ export function patchSidebarActiveSession(prevId, nextId) {
 }
 
 export function patchSidebarSelectionState(changedIds) {
-  if (!chatHistoryList || !uiState.chatSelectionMode || typeof chatHistoryList.querySelector !== "function") {
+  if (!chatHistoryList || !chatSelectionMode || typeof chatHistoryList.querySelector !== "function") {
     renderChatHistorySidebar();
     return false;
   }
@@ -2142,7 +2188,7 @@ export function patchSidebarSelectionState(changedIds) {
     const isSelected = typeof selectedSessionIds !== "undefined" && selectedSessionIds.has(id);
     row.classList.toggle("is-selected", isSelected);
     checkbox.setAttribute("aria-checked", isSelected ? "true" : "false");
-    const session = Array.isArray(uiState.chatSessions) ? uiState.chatSessions.find((s) => s && s.id === id) : null;
+    const session = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === id) : null;
     const sessionTitle = (session && session.title) || "New Conversation";
     checkbox.setAttribute("aria-label", `${isSelected ? "Deselect" : "Select"} conversation: ${sessionTitle}`);
     if (isSelected) {
@@ -2205,18 +2251,18 @@ export function renderChatHistorySidebar(options = {}) {
   const rebindPreservedTagPopover = () => {
     if (
       !preserveTagPopover ||
-      typeof uiState.activeTagPopover === "undefined" ||
-      !uiState.activeTagPopover ||
-      typeof uiState.activeTagPopoverSessionId === "undefined" ||
-      !uiState.activeTagPopoverSessionId
+      typeof activeTagPopover === "undefined" ||
+      !activeTagPopover ||
+      typeof activeTagPopoverSessionId === "undefined" ||
+      !activeTagPopoverSessionId
     ) {
       return;
     }
-    const hadRowAnchor = Boolean(typeof uiState.activeTagPopoverRow !== "undefined" && uiState.activeTagPopoverRow);
+    const hadRowAnchor = Boolean(typeof activeTagPopoverRow !== "undefined" && activeTagPopoverRow);
     const hasDisconnectedAnchor = Boolean(
-      typeof uiState.activeTagPopoverAnchor !== "undefined" &&
-      uiState.activeTagPopoverAnchor &&
-      !uiState.activeTagPopoverAnchor.isConnected
+      typeof activeTagPopoverAnchor !== "undefined" &&
+      activeTagPopoverAnchor &&
+      !activeTagPopoverAnchor.isConnected
     );
     if (!hadRowAnchor && !hasDisconnectedAnchor) {
       return;
@@ -2226,23 +2272,23 @@ export function renderChatHistorySidebar(options = {}) {
         ? Array.from(chatHistoryList.querySelectorAll(".chat-history-item"))
         : [];
     const newRow =
-      rows.find((el) => el && el.dataset && el.dataset.sessionId === uiState.activeTagPopoverSessionId) || null;
+      rows.find((el) => el && el.dataset && el.dataset.sessionId === activeTagPopoverSessionId) || null;
     const newAnchor =
       newRow && typeof newRow.querySelector === "function"
         ? newRow.querySelector(".btn-tag-session")
         : null;
     if (newRow && newAnchor) {
-      uiState.activeTagPopoverRow = newRow;
-      uiState.activeTagPopoverAnchor = newAnchor;
+      (typeof __set_activeTagPopoverRow === "function" ? __set_activeTagPopoverRow(newRow) : (globalThis.activeTagPopoverRow = (newRow)));
+      (typeof __set_activeTagPopoverAnchor === "function" ? __set_activeTagPopoverAnchor(newAnchor) : (globalThis.activeTagPopoverAnchor = (newAnchor)));
       newRow.classList.add("menu-open");
       newAnchor.classList.add("is-open");
       newAnchor.setAttribute("aria-expanded", "true");
       if (typeof positionChatTagPopover === "function") {
-        positionChatTagPopover(uiState.activeTagPopover, newAnchor);
+        positionChatTagPopover(activeTagPopover, newAnchor);
       }
     } else {
-      if (typeof uiState.activeTagPopoverRow !== "undefined") uiState.activeTagPopoverRow = null;
-      if (typeof uiState.activeTagPopoverAnchor !== "undefined") uiState.activeTagPopoverAnchor = null;
+      if (typeof activeTagPopoverRow !== "undefined") (typeof __set_activeTagPopoverRow === "function" ? __set_activeTagPopoverRow(null) : (globalThis.activeTagPopoverRow = (null)));
+      if (typeof activeTagPopoverAnchor !== "undefined") (typeof __set_activeTagPopoverAnchor === "function" ? __set_activeTagPopoverAnchor(null) : (globalThis.activeTagPopoverAnchor = (null)));
     }
   };
   if (typeof closeAllChatExportMenus === "function") {
@@ -2250,12 +2296,12 @@ export function renderChatHistorySidebar(options = {}) {
   }
   if (typeof renderChatTagFilterBar === "function") renderChatTagFilterBar();
   chatHistoryList.innerHTML = "";
-  uiState.lastRenderedVisibleSessionIds = [];
+  lastRenderedVisibleSessionIds = [];
 
   const foldersList =
-    typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : [];
-  const sessionsList = Array.isArray(uiState.chatSessions)
-    ? uiState.chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
+    typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const sessionsList = Array.isArray(chatSessions)
+    ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
     : [];
   if (typeof updateArchivedChatsCountBadge === "function") {
     updateArchivedChatsCountBadge();
@@ -2269,7 +2315,7 @@ export function renderChatHistorySidebar(options = {}) {
     return;
   }
 
-  const query = typeof uiState.chatHistorySearchQuery === "string" ? uiState.chatHistorySearchQuery.trim() : "";
+  const query = typeof chatHistorySearchQuery === "string" ? chatHistorySearchQuery.trim() : "";
   const hasTagFilters = typeof activeChatTagFilters !== "undefined" && activeChatTagFilters instanceof Set && activeChatTagFilters.size > 0;
   const isSearching = query.length > 0 || hasTagFilters;
   const parsedQuery = typeof parseChatSearchQuery === "function"
@@ -2408,7 +2454,7 @@ export function renderChatHistorySidebar(options = {}) {
           isSearching && snippetBySessionId.has(session.id) ? snippetBySessionId.get(session.id) : null
         )
     : (session) => {
-        const isActive = session.id === uiState.activeSessionId;
+        const isActive = session.id === activeSessionId;
         const isRunning = typeof isSessionGenerating === "function" && isSessionGenerating(session.id);
         const sessionTitle = session.title || "New Conversation";
         const item = document.createElement("div");
@@ -2440,7 +2486,7 @@ export function renderChatHistorySidebar(options = {}) {
       };
   const renderRow = (session) => {
     if (session && session.id) {
-      uiState.lastRenderedVisibleSessionIds.push(session.id);
+      lastRenderedVisibleSessionIds.push(session.id);
     }
     return baseRenderRow(session);
   };
@@ -2627,6 +2673,8 @@ function _normalizeReadAloudSpeed(rawSpeed) {
 
 let _audioCapabilitiesCache = null;
  // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
+export let _activeReadAloud = null;
+export let _pendingDictationRecovery = null;
 let _dictationState = null;  // { stream, recorder, chunks, audioCtx, analyser, rafId, timerId, startMs, cancelled }
  // { blob, mimeType, durationSec, objectUrls, retrying }
 
@@ -2704,16 +2752,16 @@ export function stripMarkdownForSpeech(text) {
 }
 
 export function clearPendingDictationRecovery() {
-  if (!uiState._pendingDictationRecovery) return;
-  const urls = Array.isArray(uiState._pendingDictationRecovery.objectUrls)
-    ? uiState._pendingDictationRecovery.objectUrls
+  if (!_pendingDictationRecovery) return;
+  const urls = Array.isArray(_pendingDictationRecovery.objectUrls)
+    ? _pendingDictationRecovery.objectUrls
     : [];
   urls.forEach((url) => {
     try {
       URL.revokeObjectURL(url);
     } catch { /* ignore */ }
   });
-  uiState._pendingDictationRecovery = null;
+  _pendingDictationRecovery = null;
 }
 
 let _audioNoticeRefreshInFlight = false;
@@ -2760,7 +2808,7 @@ export function _audioMimeToExtension(mimeType) {
 }
 
 export function downloadPendingDictationAudio() {
-  const recovery = uiState._pendingDictationRecovery;
+  const recovery = _pendingDictationRecovery;
   if (!recovery || !recovery.blob) return;
   const ext = _audioMimeToExtension(recovery.mimeType || recovery.blob.type);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -2977,9 +3025,9 @@ export function _setReadAloudButtonIdle(btnEl, speedSelectEl) {
 }
 
 export function stopActiveReadAloud(options = {}) {
-  if (!uiState._activeReadAloud) return;
-  const cur = uiState._activeReadAloud;
-  uiState._activeReadAloud = null;
+  if (!_activeReadAloud) return;
+  const cur = _activeReadAloud;
+  _activeReadAloud = null;
   try {
     if (cur.abortController) cur.abortController.abort();
   } catch { /* ignore */ }
@@ -3004,7 +3052,7 @@ export function stopActiveReadAloud(options = {}) {
 
 export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSelectEl) {
   if (!btnEl) return;
-  if (uiState._activeReadAloud && uiState._activeReadAloud.btnEl === btnEl) {
+  if (_activeReadAloud && _activeReadAloud.btnEl === btnEl) {
     stopActiveReadAloud({ reason: "stopped" });
     return;
   }
@@ -3029,7 +3077,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
     abortController,
     text: spokenText,
   };
-  uiState._activeReadAloud = state;
+  _activeReadAloud = state;
 
   btnEl.classList.add("is-loading");
   btnEl.setAttribute("aria-pressed", "true");
@@ -3038,7 +3086,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
   _announceComposerAudioStatus("Synthesizing Read Aloud audio...");
 
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/audio/speech`, {
+    const res = await fetch(`${API_BASE}/api/audio/speech`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: abortController.signal,
@@ -3049,7 +3097,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
       }),
     });
 
-    if (uiState._activeReadAloud !== state) return;
+    if (_activeReadAloud !== state) return;
 
     if (!res.ok) {
       let errMsg = `Local Read Aloud failed (HTTP ${res.status}).`;
@@ -3072,7 +3120,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
     }
 
     const wavBlob = await res.blob();
-    if (uiState._activeReadAloud !== state) return;
+    if (_activeReadAloud !== state) return;
 
     const latestSettings = getAudioSettings();
     const rawPlaybackSpeed =
@@ -3106,22 +3154,22 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
     hideComposerAudioNotice();
 
     audio.addEventListener("ended", () => {
-      if (uiState._activeReadAloud === state) stopActiveReadAloud({ reason: "ended" });
+      if (_activeReadAloud === state) stopActiveReadAloud({ reason: "ended" });
     });
     audio.addEventListener("error", () => {
-      if (uiState._activeReadAloud === state) {
+      if (_activeReadAloud === state) {
         stopActiveReadAloud({ reason: "error" });
         showComposerAudioNotice("Audio playback failed in the local WebView.", "warn");
       }
     });
 
     await audio.play();
-    if (uiState._activeReadAloud === state) {
+    if (_activeReadAloud === state) {
       _announceComposerAudioStatus("Read Aloud playback started.");
     }
   } catch (err) {
     if (err && err.name === "AbortError") return;
-    if (uiState._activeReadAloud === state) {
+    if (_activeReadAloud === state) {
       stopActiveReadAloud({ reason: "error" });
       const msg = `Local Read Aloud error: ${err && err.message ? err.message : String(err)}`;
       showComposerAudioNotice(msg, "warn");
@@ -3309,7 +3357,7 @@ export async function _submitPendingDictation(recovery) {
   const settings = getAudioSettings();
   try {
     const base64Audio = await _blobToBase64(recovery.blob);
-    const res = await fetch(`${uiState.API_BASE}/api/audio/transcriptions`, {
+    const res = await fetch(`${API_BASE}/api/audio/transcriptions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -3324,7 +3372,7 @@ export async function _submitPendingDictation(recovery) {
 
     if (!res.ok || !data.success) {
       const errMsg = data.error || `Local transcription failed (HTTP ${res.status}).`;
-      uiState._pendingDictationRecovery = recovery;
+      _pendingDictationRecovery = recovery;
       _showDictationRecoveryNotice(errMsg, recovery);
       return;
     }
@@ -3351,7 +3399,7 @@ export async function _submitPendingDictation(recovery) {
     _announceComposerAudioStatus("Dictation inserted into message input.");
   } catch (err) {
     recovery.retrying = false;
-    uiState._pendingDictationRecovery = recovery;
+    _pendingDictationRecovery = recovery;
     const msg = err && err.message
       ? `Local transcription could not complete (${err.message}).`
       : "Local transcription could not complete.";
@@ -3360,7 +3408,7 @@ export async function _submitPendingDictation(recovery) {
 }
 
 export async function retryPendingDictation() {
-  const recovery = uiState._pendingDictationRecovery;
+  const recovery = _pendingDictationRecovery;
   if (!recovery || !recovery.blob || recovery.retrying) return;
   recovery.retrying = true;
   const retryBtn = document.getElementById("btn-audio-notice-retry");
@@ -3422,7 +3470,7 @@ export async function confirmLocalDictation() {
       retrying: false,
     };
     clearPendingDictationRecovery();
-    uiState._pendingDictationRecovery = recovery;
+    _pendingDictationRecovery = recovery;
 
     const shouldRestoreFocus = _isFocusInDictationOrLost();
     _resetDictationUi();
@@ -3696,7 +3744,7 @@ export async function loadAudioRuntimeStatus() {
   const statusEl = document.getElementById("audio-runtime-status");
   const voiceSelect = document.getElementById("setting-audio-tts-voice");
   try {
-    const res = await fetch(`${uiState.API_BASE}/api/audio/status`);
+    const res = await fetch(`${API_BASE}/api/audio/status`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     _audioCapabilitiesCache = data;
@@ -3750,11 +3798,11 @@ export function initAudioSettings() {
     speedEl.addEventListener("change", () => {
       const nextSpeed = Number(speedEl.value || 1);
       saveAudioSettings({ ttsSpeed: nextSpeed });
-      if (uiState._activeReadAloud && uiState._activeReadAloud.audio) {
-        uiState._activeReadAloud.audio.playbackRate = nextSpeed;
-        const lbl = uiState._activeReadAloud.btnEl?.querySelector(".read-aloud-label");
+      if (_activeReadAloud && _activeReadAloud.audio) {
+        _activeReadAloud.audio.playbackRate = nextSpeed;
+        const lbl = _activeReadAloud.btnEl?.querySelector(".read-aloud-label");
         if (lbl) lbl.textContent = `Stop (${formatAudioSpeedLabel(nextSpeed)})`;
-        if (uiState._activeReadAloud.speedSelectEl) uiState._activeReadAloud.speedSelectEl.value = String(nextSpeed);
+        if (_activeReadAloud.speedSelectEl) _activeReadAloud.speedSelectEl.value = String(nextSpeed);
       }
     });
   }
@@ -3790,14 +3838,14 @@ export function setupChat() {
   const btnDistillSession = document.getElementById("btn-distill-chat-session");
   if (btnDistillSession) {
     btnDistillSession.addEventListener("click", () => {
-      if (!Array.isArray(uiState.chatHistory) || uiState.chatHistory.length < 2) {
+      if (!Array.isArray(chatHistory) || chatHistory.length < 2) {
         showToast("Have at least one completed workflow turn in this chat before distilling a session skill.", "info", "Nothing to Distill");
         return;
       }
       openSkillDistillModal({
-        history: uiState.chatHistory,
-        session_id: uiState.activeSessionId || "",
-        project_path: uiState.activeProjectPath || "",
+        history: chatHistory,
+        session_id: activeSessionId || "",
+        project_path: activeProjectPath || "",
       });
     });
   }
@@ -3911,7 +3959,7 @@ export function setupChat() {
 
   // Direct click interceptor on Send/Stop button for instant per-session cancellation
   btnSend.addEventListener("click", (e) => {
-    if (isSessionGenerating(uiState.activeSessionId)) {
+    if (isSessionGenerating(activeSessionId)) {
       e.preventDefault();
       e.stopPropagation();
       stopCurrentChatGeneration();
@@ -3921,7 +3969,7 @@ export function setupChat() {
   chatForm.addEventListener("submit", async (e) => {
     e.preventDefault();
     await ensureChatHistoryReady();
-    if (isSessionGenerating(uiState.activeSessionId)) {
+    if (isSessionGenerating(activeSessionId)) {
       stopCurrentChatGeneration();
       return;
     }
@@ -3937,18 +3985,18 @@ export function setupChat() {
       chatAutocompleteController.closeAll();
     }
     const prompt = chatInput.value.trim();
-    if (!prompt && uiState.currentChatAttachments.length === 0 && uiState.activeRagCollectionIds.length === 0) return;
+    if (!prompt && currentChatAttachments.length === 0 && activeRagCollectionIds.length === 0) return;
 
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
     if (lowerPrompt === "/clear") {
-      uiState.chatHistory = [];
-      const actSession = uiState.chatSessions.find(s => s.id === uiState.activeSessionId);
+      (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
+      const actSession = chatSessions.find(s => s.id === activeSessionId);
       if (actSession) {
         actSession.messages = [];
         actSession._messagesLoaded = true;
         actSession.updatedAt = new Date().toISOString();
-        saveChatSessions(uiState.activeSessionId);
+        saveChatSessions(activeSessionId);
       }
       if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
         window.HugurOpenUIHost.unmountContainer(messagesList);
@@ -3973,7 +4021,7 @@ export function setupChat() {
     if (lowerPrompt === "/temporary" || lowerPrompt === "/temp") {
       chatInput.value = "";
       if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
-      const prevTemp = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId && s.ephemeral);
+      const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
       if (prevTemp) discardTemporarySession(prevTemp.id);
       createNewTemporaryChatSession(true);
       showToast("Started Temporary Chat (not saved to history or memory)", "info", "Temporary Chat");
@@ -4080,10 +4128,10 @@ export function setupChat() {
       appendUserMessage(prompt);
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
-      const isVision = isVisionModelName(uiState.activeModel);
+      const isVision = isVisionModelName(activeModel);
       const modelNote = isVision
-        ? `Currently active model **\`${uiState.activeModel}\`** is a **Vision Understanding model** (it inspects and analyzes uploaded images, but cannot synthesize new images).\n\n`
-        : `Currently active model **\`${uiState.activeModel}\`** is a **Local Language model**.\n\n`;
+        ? `Currently active model **\`${activeModel}\`** is a **Vision Understanding model** (it inspects and analyzes uploaded images, but cannot synthesize new images).\n\n`
+        : `Currently active model **\`${activeModel}\`** is a **Local Language model**.\n\n`;
       const imgHelpText = `### How to Generate AI Images with \`/image\`\n\n` +
         modelNote +
         `To generate photorealistic images:\n` +
@@ -4094,14 +4142,14 @@ export function setupChat() {
         `2. Enable an Image Generator:\n` +
         `   - **Local Models:** Install **\`sd-turbo\`** or **\`stable-diffusion-v1-5\`** from the Local AI Models tab.\n` +
         `   - **Cloud AI:** Connect **Google Imagen 3** (via Gemini key) or **OpenAI DALL-E 3** in Settings & 3rd-Party Cloud AI.\n\n` +
-        `*Tip:* To inspect or ask questions about an existing image using **${uiState.activeModel}**, attach the image file using the attach button and type your question!`;
+        `*Tip:* To inspect or ask questions about an existing image using **${activeModel}**, attach the image file using the attach button and type your question!`;
       updateAssistantMessage(botId, imgHelpText, null, []);
       return;
     }
     if (lowerPrompt === "/help") {
       chatInput.value = "";
       resizeChatInput();
-      clearChatDraft(uiState.activeSessionId);
+      clearChatDraft(activeSessionId);
       appendUserMessage("/help");
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
@@ -4130,7 +4178,7 @@ export function setupChat() {
 
     const isTeam = false;
 
-    if (isSessionGenerating(uiState.activeSessionId)) {
+    if (isSessionGenerating(activeSessionId)) {
       stopCurrentChatGeneration();
       return;
     }
@@ -4144,9 +4192,9 @@ export function setupChat() {
     }
 
     const promptToSend = prompt || "Please analyze and summarize the attached document(s).";
-    const sentAttachments = [...uiState.currentChatAttachments];
+    const sentAttachments = [...currentChatAttachments];
     // Keep pinned document attachments active across turns; clear one-shot images only
-    uiState.currentChatAttachments = uiState.currentChatAttachments.filter(att => att && !att.image_base64);
+    (typeof __set_currentChatAttachments === "function" ? __set_currentChatAttachments(currentChatAttachments.filter(att => att && !att.image_base64)) : (globalThis.currentChatAttachments = (currentChatAttachments.filter(att => att && !att.image_base64))));
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
 
@@ -4154,13 +4202,13 @@ export function setupChat() {
     clearFollowupGhostText();
     clearRenderedFollowupChips();
 
-    uiState.lastSentPrompt = promptToSend;
+    (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(promptToSend) : (globalThis.lastSentPrompt = (promptToSend)));
     chatInput.value = "";
     resizeChatInput();
-    clearChatDraft(uiState.activeSessionId);
+    clearChatDraft(activeSessionId);
 
-    const activeArchivedSession = Array.isArray(uiState.chatSessions)
-      ? uiState.chatSessions.find((s) => s && s.id === uiState.activeSessionId && !s.ephemeral && s.archived)
+    const activeArchivedSession = Array.isArray(chatSessions)
+      ? chatSessions.find((s) => s && s.id === activeSessionId && !s.ephemeral && s.archived)
       : null;
     if (activeArchivedSession && typeof unarchiveChatSession === "function") {
       await unarchiveChatSession(activeArchivedSession.id, null, { silentToast: true });
@@ -4179,10 +4227,10 @@ export function setupChat() {
     };
 
     // Save user message immediately to session so switching chats retains it
-    let currentSession = uiState.chatSessions.find(s => s.id === uiState.activeSessionId);
+    let currentSession = chatSessions.find(s => s.id === activeSessionId);
     if (!currentSession) {
       currentSession = {
-        id: uiState.activeSessionId || ("session_" + Date.now()),
+        id: activeSessionId || ("session_" + Date.now()),
         title: buildHeuristicChatTitle(promptToSend, 60, "New Conversation"),
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -4191,7 +4239,7 @@ export function setupChat() {
         messages: [],
         _messagesLoaded: true,
       };
-      uiState.chatSessions.unshift(currentSession);
+      chatSessions.unshift(currentSession);
     }
     if (!Array.isArray(currentSession.messages)) {
       currentSession.messages = [];
@@ -4206,7 +4254,7 @@ export function setupChat() {
     saveChatSessions(currentSession.id);
     renderChatHistorySidebar();
 
-    if (uiState.compareMode && !isTeam) {
+    if (compareMode && !isTeam) {
       await dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
       return;
     }
@@ -4224,11 +4272,11 @@ export function setupChat() {
   });
 
   chatInput.addEventListener("compositionstart", () => {
-    uiState.isChatInputComposing = true;
+    isChatInputComposing = true;
     syncComposerFollowupGhost();
   });
   chatInput.addEventListener("compositionend", () => {
-    uiState.isChatInputComposing = false;
+    isChatInputComposing = false;
     syncComposerFollowupGhost();
   });
 
@@ -4238,27 +4286,27 @@ export function setupChat() {
     const contextOpen = contextMentionsPopup && !contextMentionsPopup.classList.contains("hidden");
     if (slashOpen || mentionOpen || contextOpen) return;
     const isRecording = Boolean(chatForm && chatForm.classList.contains("is-recording"));
-    const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(uiState.activeSessionId);
+    const isGenerating = typeof isSessionGenerating === "function" && isSessionGenerating(activeSessionId);
     const canActOnFollowupGhost = Boolean(
       !e.shiftKey &&
       !e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
       !e.isComposing &&
-      !uiState.isChatInputComposing &&
+      !isChatInputComposing &&
       chatInput.value === "" &&
-      uiState.activeFollowupGhostText &&
+      activeFollowupGhostText &&
       getFollowUpPrefs().autoGenerate &&
       !isRecording &&
       !isGenerating
     );
     if (e.key === "ArrowRight" && canActOnFollowupGhost) {
       e.preventDefault();
-      const acceptedGhostText = uiState.activeFollowupGhostText;
+      const acceptedGhostText = activeFollowupGhostText;
       clearFollowupGhostText();
       chatInput.value = acceptedGhostText;
       resizeChatInput();
-      setChatDraft(uiState.activeSessionId, chatInput.value);
+      setChatDraft(activeSessionId, chatInput.value);
       chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
       if (window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
         window.HugurA11y.announceStatus("Follow-up suggestion inserted into composer.");
@@ -4290,4 +4338,66 @@ export function setupChat() {
   btnClearChatProj.addEventListener("click", () => {
     activateProject("");
   });
+}
+
+// Cross-module state setters
+export function __set__activeReadAloud(next) {
+  _activeReadAloud = next;
+  return _activeReadAloud;
+}
+export function __set__pendingDictationRecovery(next) {
+  _pendingDictationRecovery = next;
+  return _pendingDictationRecovery;
+}
+export function __set_activeDragPayload(next) {
+  activeDragPayload = next;
+  return activeDragPayload;
+}
+export function __set_activeFolderMenu(next) {
+  activeFolderMenu = next;
+  return activeFolderMenu;
+}
+export function __set_activeFolderMenuAnchor(next) {
+  activeFolderMenuAnchor = next;
+  return activeFolderMenuAnchor;
+}
+export function __set_activeFolderMenuRow(next) {
+  activeFolderMenuRow = next;
+  return activeFolderMenuRow;
+}
+export function __set_activeFolderSettingsId(next) {
+  activeFolderSettingsId = next;
+  return activeFolderSettingsId;
+}
+export function __set_activeRowExportMenu(next) {
+  activeRowExportMenu = next;
+  return activeRowExportMenu;
+}
+export function __set_activeRowExportRow(next) {
+  activeRowExportRow = next;
+  return activeRowExportRow;
+}
+export function __set_editingFolderId(next) {
+  editingFolderId = next;
+  return editingFolderId;
+}
+export function __set_editingSessionId(next) {
+  editingSessionId = next;
+  return editingSessionId;
+}
+export function __set_isChatInputComposing(next) {
+  isChatInputComposing = next;
+  return isChatInputComposing;
+}
+export function __set_lastRenderedVisibleSessionIds(next) {
+  lastRenderedVisibleSessionIds = next;
+  return lastRenderedVisibleSessionIds;
+}
+export function __set_lastSidebarClickAt(next) {
+  lastSidebarClickAt = next;
+  return lastSidebarClickAt;
+}
+export function __set_lastSidebarClickId(next) {
+  lastSidebarClickId = next;
+  return lastSidebarClickId;
 }

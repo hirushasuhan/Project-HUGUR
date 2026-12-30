@@ -5,8 +5,10 @@ import { resolveSessionInferenceParams } from "./folders.js";
 import { AriaTabController } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
-import { uiState } from "../state/store.js";
+
 import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+import { activeSessionId } from "./dag_branches.js";
+import { chatFolders, chatSessions } from "./history_db.js";
 
 
 // ==========================================================================
@@ -506,13 +508,13 @@ export function ensureStructuredOutputValidBeforeSend(params, options) {
 }
 
 export function getActiveSessionObj() {
-  return uiState.chatSessions.find(s => s.id === uiState.activeSessionId) || null;
+  return chatSessions.find(s => s.id === activeSessionId) || null;
 }
 
 export function getActiveSessionInferenceParams() {
   const session = getActiveSessionObj();
   if (typeof resolveSessionInferenceParams === "function") {
-    return resolveSessionInferenceParams(session, typeof uiState.chatFolders !== "undefined" ? uiState.chatFolders : []);
+    return resolveSessionInferenceParams(session, typeof chatFolders !== "undefined" ? chatFolders : []);
   }
   return normalizeChatInferenceParams(session ? session.inferenceParams : null);
 }

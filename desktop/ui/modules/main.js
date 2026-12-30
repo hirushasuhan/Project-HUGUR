@@ -145,9 +145,9 @@ const DOMAIN_MODULE_NAMESPACES = [
 registerLegacyScriptGlobals({
   API_BASE: {
     __descriptor: true,
-    get: () => stateStoreMod.uiState.API_BASE,
+    get: () => stateStoreMod.API_BASE,
     set: (next) => {
-      stateStoreMod.uiState.API_BASE = next;
+      stateStoreMod.__set_API_BASE(next);
     },
   },
   DisclosureOverlayController: modelsModelHubMod.DisclosureOverlayController,
@@ -167,38 +167,33 @@ registerLegacyScriptGlobals({
 // Automated browser test harness hook (strictly inactive in production Tauri/browser & Node).
 if (typeof navigator !== "undefined" && navigator.webdriver === true) {
   for (const modNs of DOMAIN_MODULE_NAMESPACES) {
-    for (const [key, value] of Object.entries(modNs)) {
-      if (value === undefined) continue;
+    for (const key of Object.keys(modNs)) {
+      if (key.startsWith("__set_")) continue;
+      const setter = modNs[`__set_${key}`];
       try {
         const desc = Object.getOwnPropertyDescriptor(globalThis, key);
         if (!desc || desc.configurable) {
-          Object.defineProperty(globalThis, key, {
-            value,
-            writable: true,
-            configurable: true,
-            enumerable: true,
-          });
+          if (typeof setter === "function") {
+            Object.defineProperty(globalThis, key, {
+              get: () => modNs[key],
+              set: (next) => {
+                setter(next);
+              },
+              configurable: true,
+              enumerable: true,
+            });
+          } else if (modNs[key] !== undefined) {
+            Object.defineProperty(globalThis, key, {
+              value: modNs[key],
+              writable: true,
+              configurable: true,
+              enumerable: true,
+            });
+          }
         }
       } catch {
         // Ignore read-only host globals
       }
-    }
-  }
-  for (const key of Object.keys(stateStoreMod.uiState)) {
-    try {
-      const desc = Object.getOwnPropertyDescriptor(globalThis, key);
-      if (!desc || desc.configurable) {
-        Object.defineProperty(globalThis, key, {
-          get: () => stateStoreMod.uiState[key],
-          set: (next) => {
-            stateStoreMod.uiState[key] = next;
-          },
-          configurable: true,
-          enumerable: true,
-        });
-      }
-    } catch {
-      // Ignore read-only host globals
     }
   }
 }

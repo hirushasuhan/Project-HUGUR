@@ -42,8 +42,11 @@ import { TrustStateStore, initSecurityDrawer, setupTeam } from "../security/trus
 import { setupDeveloperLocalServer } from "../settings/local_server.js";
 import { applyStoredSettings, checkServerHealth, checkStartupPreflight, setupSettings } from "../settings/preflight_runtime.js";
 import { setupDesktopContextMenu, setupMessageSelectionPopover, setupUpdateSystem } from "../settings/updater_controller.js";
-import { initBridgeConfig, uiState } from "../state/store.js";
+import { API_BASE, initBridgeConfig } from "../state/store.js";
 import { setupCommandPaletteAndShortcuts } from "../ui/command_palette.js";
+export let _ignoreProgrammaticMessagesScroll = false;
+export let _programmaticMessagesScrollToken = 0;
+export let isMessagesListSticky = true;
 
 
 // ==========================================================================
@@ -186,7 +189,7 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
   } = options || {};
 
   const url = typeof pathOrUrl === "string" && pathOrUrl.startsWith("/")
-    ? `${uiState.API_BASE}${pathOrUrl}`
+    ? `${API_BASE}${pathOrUrl}`
     : pathOrUrl;
 
   const controller = new AbortController();
@@ -653,30 +656,30 @@ export const messagesList = document.getElementById("messages-list");
 
 export function _scrollMessagesListToBottom() {
   if (!messagesList) return;
-  uiState.isMessagesListSticky = true;
-  uiState._ignoreProgrammaticMessagesScroll = true;
-  const token = ++uiState._programmaticMessagesScrollToken;
+  isMessagesListSticky = true;
+  _ignoreProgrammaticMessagesScroll = true;
+  const token = ++_programmaticMessagesScrollToken;
   messagesList.scrollTop = 1e9;
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
-      if (uiState._programmaticMessagesScrollToken === token) {
-        uiState._ignoreProgrammaticMessagesScroll = false;
+      if (_programmaticMessagesScrollToken === token) {
+        _ignoreProgrammaticMessagesScroll = false;
       }
     });
   } else {
-    uiState._ignoreProgrammaticMessagesScroll = false;
+    _ignoreProgrammaticMessagesScroll = false;
   }
 }
 if (messagesList) {
   messagesList.addEventListener(
     "scroll",
     () => {
-      if (uiState._ignoreProgrammaticMessagesScroll) {
-        uiState._ignoreProgrammaticMessagesScroll = false;
+      if (_ignoreProgrammaticMessagesScroll) {
+        _ignoreProgrammaticMessagesScroll = false;
         return;
       }
       const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
-      uiState.isMessagesListSticky = distFromBottom < 220;
+      isMessagesListSticky = distFromBottom < 220;
       if (messagesList.scrollTop < 300 && typeof _maybePrependHistoryOnScroll === "function") {
         _maybePrependHistoryOnScroll();
       }
@@ -1021,7 +1024,7 @@ export async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
     try {
       const controller = new AbortController();
       const tId = setTimeout(() => controller.abort(), 1200);
-      const res = await fetch(`${uiState.API_BASE}/api/status`, { signal: controller.signal });
+      const res = await fetch(`${API_BASE}/api/status`, { signal: controller.signal });
       clearTimeout(tId);
       if (res && res.ok) return true;
     } catch { /* ignore */ }
@@ -1329,4 +1332,18 @@ export function hydrateDeferredStartupCatalogs() {
     loadTeamRoster(),
     TrustStateStore.syncFromServer(),
   ]);
+}
+
+// Cross-module state setters
+export function __set__ignoreProgrammaticMessagesScroll(next) {
+  _ignoreProgrammaticMessagesScroll = next;
+  return _ignoreProgrammaticMessagesScroll;
+}
+export function __set__programmaticMessagesScrollToken(next) {
+  _programmaticMessagesScrollToken = next;
+  return _programmaticMessagesScrollToken;
+}
+export function __set_isMessagesListSticky(next) {
+  isMessagesListSticky = next;
+  return isMessagesListSticky;
 }

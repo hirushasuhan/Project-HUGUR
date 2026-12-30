@@ -7,12 +7,23 @@ import {
   sanitizeExportFilename,
   triggerBlobDownload,
 } from "./bulk_select.js";
-import { fetchAndHydrateSessionDag, loadSessionMessages, switchChatSession } from "./dag_branches.js";
+import {
+  activeSessionId,
+  fetchAndHydrateSessionDag,
+  loadSessionMessages,
+  switchChatSession,
+} from "./dag_branches.js";
 import { closeAllChatExportMenus, collectDescendantFolderIds, renderChatHistorySidebar } from "./folders.js";
-import { chatHistoryStore, ensureChatHistoryReady, ensureSessionMessagesLoaded } from "./history_db.js";
+import {
+  chatFolders,
+  chatHistoryStore,
+  chatSessions,
+  ensureChatHistoryReady,
+  ensureSessionMessagesLoaded,
+} from "./history_db.js";
 import { chatHistorySidebar } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { uiState } from "../state/store.js";
+import { API_BASE } from "../state/store.js";
 
 
 // =========================================================================
@@ -547,7 +558,7 @@ export async function parseLoadedChatImportFile(file) {
 
   try {
     await ensureChatHistoryReady();
-    const existingIds = new Set((uiState.chatSessions || []).map((s) => s.id));
+    const existingIds = new Set((chatSessions || []).map((s) => s.id));
     const result = detectAndParseChatImportData(parsed, existingIds);
     chatImportState.formatKey = result.formatKey;
     chatImportState.formatLabel = result.formatLabel;
@@ -789,7 +800,7 @@ export async function commitChatImport() {
 
   try {
     await ensureChatHistoryReady();
-    const existingIds = new Set((uiState.chatSessions || []).map((s) => s.id));
+    const existingIds = new Set((chatSessions || []).map((s) => s.id));
     const prepared = [];
 
     for (const item of selectedItems) {
@@ -819,7 +830,7 @@ export async function commitChatImport() {
     const backendIdQueues = new Map();
     let backendErrors = [];
     try {
-      const res = await fetch(`${uiState.API_BASE}/api/sessions/import`, {
+      const res = await fetch(`${API_BASE}/api/sessions/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -910,14 +921,14 @@ export async function commitChatImport() {
 
       // 3. Merge into in-memory chatSessions list
       for (const ses of sessionsToPersist) {
-        const existingIdx = uiState.chatSessions.findIndex((s) => s.id === ses.id);
+        const existingIdx = chatSessions.findIndex((s) => s.id === ses.id);
         if (existingIdx >= 0) {
-          uiState.chatSessions[existingIdx] = ses;
+          chatSessions[existingIdx] = ses;
         } else {
-          uiState.chatSessions.unshift(ses);
+          chatSessions.unshift(ses);
         }
       }
-      uiState.chatSessions.sort((a, b) => {
+      chatSessions.sort((a, b) => {
         const ta = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
         const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
         return tb - ta;
@@ -933,8 +944,8 @@ export async function commitChatImport() {
     // 4. Select the first newly imported conversation and hydrate its DAG
     if (sessionsToPersist.length > 0) {
       const firstId = sessionsToPersist[0].id;
-      if (uiState.activeSessionId === firstId) {
-        const cur = uiState.chatSessions.find((s) => s.id === firstId);
+      if (activeSessionId === firstId) {
+        const cur = chatSessions.find((s) => s.id === firstId);
         if (cur) loadSessionMessages(cur);
       } else {
         await switchChatSession(firstId);
@@ -1082,7 +1093,7 @@ export function initChatImportUi() {
 
 export async function exportChatFolder(folderId) {
   await ensureChatHistoryReady();
-  const foldersArr = typeof uiState.chatFolders !== "undefined" && Array.isArray(uiState.chatFolders) ? uiState.chatFolders : [];
+  const foldersArr = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
   const folder = foldersArr.find((f) => f && f.id === folderId);
   if (!folder) {
     showToast("Folder not found.", "info");
@@ -1090,10 +1101,10 @@ export async function exportChatFolder(folderId) {
   }
   const subtreeIds = collectDescendantFolderIds(folderId, foldersArr);
   subtreeIds.add(folderId);
-  const targetSessions = uiState.chatSessions.filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
+  const targetSessions = chatSessions.filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
   await Promise.all(targetSessions.map((s) => ensureSessionMessagesLoaded(s)));
   const baseName = sanitizeExportFilename(`${folder.name || "folder"}-folder`, "hugur-folder");
-  const jsonText = formatFolderAsJson(folder, foldersArr, uiState.chatSessions);
+  const jsonText = formatFolderAsJson(folder, foldersArr, chatSessions);
   triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
   showToast(
     `Exported folder "${folder.name}" (${targetSessions.length} chat${targetSessions.length === 1 ? "" : "s"}) as JSON`,

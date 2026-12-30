@@ -2,6 +2,7 @@
 import { archiveAllChatSessions, archiveChatSession, openArchivedChatsModal } from "../chat/archiving.js";
 import { getChatSearchSnippet, isSessionGenerating, matchChatSearchWithSnippet, matchesChatSearch } from "../chat/bulk_select.js";
 import {
+  activeSessionId,
   confirmLeaveTemporaryChatIfNeeded,
   createNewChatSession,
   createNewTemporaryChatSession,
@@ -11,7 +12,12 @@ import {
 } from "../chat/dag_branches.js";
 import { ZERO_ARG_SLASH_COMMANDS } from "../chat/followups.js";
 import { stopCurrentChatGeneration } from "../chat/generation.js";
-import { CHAT_SEARCH_DEBOUNCE_MS, chatHistoryStore, setChatHistoryCollapsed } from "../chat/history_db.js";
+import {
+  CHAT_SEARCH_DEBOUNCE_MS,
+  chatHistoryStore,
+  chatSessions,
+  setChatHistoryCollapsed,
+} from "../chat/history_db.js";
 import {
   chatHistorySidebar,
   chatInput,
@@ -23,6 +29,7 @@ import {
 import {
   KEYBOARD_SHORTCUTS,
   SLASH_COMMANDS,
+  currentTab,
   getChatDraft,
   hasChatDraft,
   resizeChatInput,
@@ -31,10 +38,10 @@ import {
   switchTab,
   toggleSidebarCollapse,
 } from "../client/lifecycle.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
-import { setColorMode } from "../settings/preflight_runtime.js";
+import { DisclosureOverlayController, _modalA11yController } from "../models/model_hub.js";
+import { currentColorMode, setColorMode } from "../settings/preflight_runtime.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { uiState } from "../state/store.js";
+import { activeModel } from "../models/hardware_fit.js";
 
 
 // ==========================================================================
@@ -924,7 +931,7 @@ export function closeChatFindBar(opts) {
 }
 
 export function focusSidebarChatSearch() {
-  if (typeof switchTab === "function" && typeof uiState.currentTab !== "undefined" && uiState.currentTab !== "chat") {
+  if (typeof switchTab === "function" && typeof currentTab !== "undefined" && currentTab !== "chat") {
     switchTab("chat");
   }
   const sidebar = document.getElementById("chat-history-sidebar");
@@ -1054,7 +1061,7 @@ export function buildCommandPaletteGroups(rawQuery) {
       run: async () => {
         switchTab("chat");
         if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
-        const prevTemp = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId && s.ephemeral);
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
         if (prevTemp) discardTemporarySession(prevTemp.id);
         createNewChatSession();
       },
@@ -1067,7 +1074,7 @@ export function buildCommandPaletteGroups(rawQuery) {
       run: async () => {
         switchTab("chat");
         if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
-        const prevTemp = uiState.chatSessions.find((s) => s.id === uiState.activeSessionId && s.ephemeral);
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
         if (prevTemp) discardTemporarySession(prevTemp.id);
         createNewTemporaryChatSession(true);
       },
@@ -1078,8 +1085,8 @@ export function buildCommandPaletteGroups(rawQuery) {
       keywords: "archive hide conversation current thread chat",
       run: async () => {
         switchTab("chat");
-        if (uiState.activeSessionId) {
-          await archiveChatSession(uiState.activeSessionId);
+        if (activeSessionId) {
+          await archiveChatSession(activeSessionId);
         }
       },
     },
@@ -1113,7 +1120,7 @@ export function buildCommandPaletteGroups(rawQuery) {
       shortcut: "Ctrl+Shift+D",
       keywords: "theme dark light mode appearance color",
       run: () => {
-        const next = (uiState.currentColorMode === "light") ? "dark" : "light";
+        const next = (currentColorMode === "light") ? "dark" : "light";
         setColorMode(next);
         showToast(`Switched to ${next.toUpperCase()} mode theme!`, "info", "Theme Changed");
       },
@@ -1126,7 +1133,7 @@ export function buildCommandPaletteGroups(rawQuery) {
       run: () => toggleSidebarCollapse(),
     },
   ];
-  if (isSessionGenerating(uiState.activeSessionId)) {
+  if (isSessionGenerating(activeSessionId)) {
     actionItems.unshift({
       id: "action:stop-generation",
       label: "Stop Active Generation",
@@ -1143,7 +1150,7 @@ export function buildCommandPaletteGroups(rawQuery) {
   // 2. SAVED CHATS (single-pass match + snippet extraction with early limit stop)
   const sessionItems = [];
   const maxSessionItems = q ? 12 : 5;
-  const allSessions = Array.isArray(uiState.chatSessions) ? uiState.chatSessions : [];
+  const allSessions = Array.isArray(chatSessions) ? chatSessions : [];
   for (let i = 0; i < allSessions.length && sessionItems.length < maxSessionItems; i++) {
     const s = allSessions[i];
     if (!s || s.ephemeral || s.archived) continue;
@@ -1160,7 +1167,7 @@ export function buildCommandPaletteGroups(rawQuery) {
         bodySnippet = typeof getChatSearchSnippet === "function" ? getChatSearchSnippet(s, rawQuery, 84) : "";
       }
     }
-    const isCurrent = s.id === uiState.activeSessionId;
+    const isCurrent = s.id === activeSessionId;
     const meta = isCurrent ? "Active" : (hasChatDraft(s.id) ? "Draft saved" : "");
     sessionItems.push({
       id: `chat:${s.id}`,
@@ -1185,7 +1192,7 @@ export function buildCommandPaletteGroups(rawQuery) {
   // 3. SWITCH MODEL
   const modelItems = [];
   if (headerModelSelect && headerModelSelect.options) {
-    const currentVal = headerModelSelect.value || uiState.activeModel || "auto";
+    const currentVal = headerModelSelect.value || activeModel || "auto";
     Array.from(headerModelSelect.options).forEach((opt) => {
       const val = opt.value || "";
       const label = (opt.textContent || val).trim();
@@ -1230,7 +1237,7 @@ export function buildCommandPaletteGroups(rawQuery) {
     .map((t) => ({
       id: `tab:${t.tab}`,
       label: t.label,
-      meta: uiState.currentTab === t.tab ? "Active" : t.meta,
+      meta: currentTab === t.tab ? "Active" : t.meta,
       run: () => switchTab(t.tab),
     }));
   if (filteredTabs.length) {
@@ -1252,7 +1259,7 @@ export function buildCommandPaletteGroups(rawQuery) {
           const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(String(c.cmd || "").toLowerCase());
           chatInput.value = isZeroArg ? c.cmd : (c.cmd + (c.cmd.includes(" ") ? "" : " "));
           resizeChatInput();
-          setChatDraft(uiState.activeSessionId, chatInput.value);
+          setChatDraft(activeSessionId, chatInput.value);
           chatInput.focus();
           chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
         }
@@ -1298,7 +1305,7 @@ export function executeCommandPaletteItem(item) {
   const closeResult = closeCommandPalette({ skipRestoreFocus: true });
   item.run();
 
-  const hasOpenModal = Boolean(uiState._modalA11yController && uiState._modalA11yController.hasOpenModal());
+  const hasOpenModal = Boolean(_modalA11yController && _modalA11yController.hasOpenModal());
   const appContainer = document.querySelector(".app-container");
   const active = document.activeElement;
   const focusedInsideApp = Boolean(
@@ -1309,8 +1316,8 @@ export function executeCommandPaletteItem(item) {
   );
 
   if (!hasOpenModal && !focusedInsideApp && closeResult && closeResult.previousFocus) {
-    if (uiState._modalA11yController && typeof uiState._modalA11yController.restoreFocus === "function") {
-      uiState._modalA11yController.restoreFocus(closeResult.previousFocus);
+    if (_modalA11yController && typeof _modalA11yController.restoreFocus === "function") {
+      _modalA11yController.restoreFocus(closeResult.previousFocus);
     } else if (typeof closeResult.previousFocus.focus === "function") {
       try { closeResult.previousFocus.focus(); } catch { /* ignore */ }
     }
@@ -1363,7 +1370,7 @@ export function renderCommandPalette(rawQuery = "", opts = {}) {
       trimmedQuery &&
       typeof chatHistoryStore !== "undefined" &&
       typeof chatHistoryStore.needsSearchBackfill === "function" &&
-      chatHistoryStore.needsSearchBackfill(uiState.chatSessions)
+      chatHistoryStore.needsSearchBackfill(chatSessions)
     ) {
       chatHistoryStore.ensureSearchIndexBackfill(handleCommandPaletteSearchBackfillUpdate);
     }
@@ -1465,8 +1472,8 @@ export function openCommandPalette() {
   if (!modal) return;
   cancelPendingCommandPaletteRender();
   closeShortcutsHelpModal({ skipRestoreFocus: true });
-  if (uiState.activeSessionId && chatInput) {
-    setChatDraft(uiState.activeSessionId, chatInput.value);
+  if (activeSessionId && chatInput) {
+    setChatDraft(activeSessionId, chatInput.value);
   }
   modal.classList.remove("hidden");
   _paletteLastAnnouncedCount = null;
@@ -1492,8 +1499,8 @@ export function closeCommandPalette(options = {}) {
   _paletteLastAnnouncedCount = null;
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
-  if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
-    return uiState._modalA11yController.closeModal(modal, opts);
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
   }
   modal.classList.add("hidden");
   return { closed: true, previousFocus: null };
@@ -1549,8 +1556,8 @@ export function closeShortcutsHelpModal(options = {}) {
   const modal = document.getElementById("shortcuts-help-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
-  if (uiState._modalA11yController && typeof uiState._modalA11yController.closeModal === "function") {
-    return uiState._modalA11yController.closeModal(modal, opts);
+  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
+    return _modalA11yController.closeModal(modal, opts);
   }
   modal.classList.add("hidden");
   return { closed: true, previousFocus: null };

@@ -1,5 +1,7 @@
 // HUGUR Studio ES Module: state/store.js
 
+export let _visibilityListeners = new Set();
+
 export function invokeTauri(cmd, args = {}) {
   try {
     if (window.__TAURI__?.core?.invoke) {
@@ -17,153 +19,6 @@ export function invokeTauri(cmd, args = {}) {
   return Promise.resolve(null);
 }
 
-export const uiState = {
-  _visibilityListeners: new Set(),
-  API_BASE: "http://127.0.0.1:8765",
-  _activeHwProfile: "auto_balanced",
-  _activeOfficeRunId: "",
-  _activeOfficeSubscription: null,
-  _activeReadAloud: null,
-  _activeTriggerLabel: "Auto (Balanced Routing)",
-  _agencyDirectoryRendered: false,
-  _detectedPlatformOs: "unknown",
-  _historyRenderGen: 0,
-  _hwProfileInitialized: false,
-  _ignoreProgrammaticMessagesScroll: false,
-  _isSoftwareUpdateActive: false,
-  _lastOfficeControlSnapshot: null,
-  _lastOfficeState: null,
-  _lastRuntimeSnapshot: null,
-  _latestFitMatrixByModel: {},
-  _latestMemoryStatus: null,
-  _mcpExpandedToolKeys: new Set(),
-  _mcpSelectedServerName: "",
-  _mcpStudioLiveTools: [],
-  _mcpStudioProbeCache: {},
-  _mcpStudioServers: [],
-  _memOptTimer: null,
-  _modalA11yController: null,
-  _modalA11yInitialized: false,
-  _officeAutoFollow: true,
-  _officeRenderDirty: false,
-  _paiModalActiveClose: null,
-  _pendingDictationRecovery: null,
-  _pendingPreloadModel: null,
-  _pendingRemoveOfficeRole: null,
-  _programmaticMessagesScrollToken: 0,
-  _runtimeSseConnected: false,
-  _runtimeSseController: null,
-  _scanExternalWorkspaceSkills: false,
-  _selectedOfficeRole: "project_manager",
-  _sseConnected: false,
-  activeDagState: {
-  sessionId: null,
-  activeTopicId: null,
-  branches: [],
-  activePath: [],
-},
-  activeDownloadBytes: "0 MB / 0 MB",
-  activeDownloadPct: 0,
-  activeDownloadSpeed: "",
-  activeDownloadStatus: "",
-  activeDownloadingModelTag: null,
-  activeDragPayload: null,
-  activeFolderMenu: null,
-  activeFolderMenuAnchor: null,
-  activeFolderMenuRow: null,
-  activeFolderSettingsId: null,
-  activeFollowupGhostText: "",
-  activeModel: "llama3.2:3b",
-  activePresetId: "",
-  activeProjectFiles: [],
-  activeProjectFilesPath: "",
-  activeProjectName: "",
-  activeProjectPath: "",
-  activeRagCollectionIds: [],
-  activeRowExportMenu: null,
-  activeRowExportRow: null,
-  activeSessionId: null,
-  activeSlashIndex: 0,
-  activeTagPopover: null,
-  activeTagPopoverAnchor: null,
-  activeTagPopoverRow: null,
-  activeTagPopoverSessionId: null,
-  agencyCatalog: [],
-  agencyCatalogLoaded: false,
-  agencyDivisions: [],
-  assistantPresets: [],
-  attachmentInspectorCollapsed: false,
-  availableModels: [],
-  chatDrafts: {},
-  chatFolders: [],
-  chatHistory: [],
-  chatHistoryReadyPromise: null,
-  chatHistorySearchQuery: "",
-  chatSelectionMode: false,
-  chatSessions: [],
-  compareMode: false,
-  compareModels: (() => {
-  try {
-    const raw = localStorage.getItem("hugur_compare_models");
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string" && m.trim()).slice(0, 4) : [];
-  } catch {
-    return [];
-  }
-})(),
-  currentChatAttachments: [],
-  currentColorMode: "dark",
-  currentDeliverables: { plan: "", specialist: "", code: {}, qa: "" },
-  currentInstallTargetModel: null,
-  currentInstallTargetPath: "",
-  currentTab: "chat",
-  deliverablesTabController: null,
-  editingFolderId: null,
-  editingSessionId: null,
-  editingSessionReturnSelector: null,
-  isChatInputComposing: false,
-  isDownloadPaused: false,
-  isMessagesListSticky: true,
-  isModelDownloading: false,
-  lastAnnouncedEditorState: "",
-  lastRenderedVisibleSessionIds: [],
-  lastSentPrompt: "",
-  lastSidebarClickAt: 0,
-  lastSidebarClickId: null,
-  latestPreflightData: null,
-  latestRecommendedModels: [],
-  openOnlineConsentModalFn: null,
-  pendingAttachmentParses: [],
-  pendingDeleteBtn: null,
-  pendingDeleteModel: null,
-  pendingOnlineConsentMode: null,
-  pendingRemoveProviderId: null,
-  pendingRemoveProviderName: null,
-  pendingZeroKeyPreset: null,
-  preflightDismissed: false,
-  projectEditorLoadSeq: 0,
-  projectsData: { active_project: "", projects: [] },
-  ragCollections: [],
-  ragCollectionsError: "",
-  ragCollectionsLoadedOnce: false,
-  ragCollectionsLoading: false,
-  ragEmbeddingStatus: {
-  available: false,
-  model: "",
-  mode: "fts5_bm25",
-  recommended_model: "nomic-embed-text",
-},
-  ragPendingUploadSeq: 0,
-  ragPendingUploads: [],
-  ragTargetUploadCollectionId: "",
-  recommendedCategoryFilter: "all",
-  recommendedSearchQuery: "",
-  selectionAnchorId: null,
-  serverContextWindow: 16384,
-  serverVisionReady: false,
-  teamRosterData: [],
-};
-
 
 /**
  * PAI Studio Desktop UI Client Application.
@@ -171,6 +26,7 @@ export const uiState = {
  */
 
 
+export let API_BASE = "http://127.0.0.1:8765";
 export function resolveLoopbackApiBase(port = 8765) {
   const parsedPort = String(port || "8765").trim();
   let host = "127.0.0.1";
@@ -186,9 +42,9 @@ export function resolveLoopbackApiBase(port = 8765) {
 try {
   const loc = window.location;
   if (loc && (loc.hostname === "localhost" || loc.hostname === "127.0.0.1") && loc.port) {
-    uiState.API_BASE = `http://${loc.hostname}:${loc.port}`;
+    API_BASE = `http://${loc.hostname}:${loc.port}`;
   } else {
-    uiState.API_BASE = resolveLoopbackApiBase(8765);
+    API_BASE = resolveLoopbackApiBase(8765);
   }
 } catch { /* ignore */ }
 
@@ -204,7 +60,7 @@ export const _bridgeAuth = (() => {
 
   function _getBridgeOrigin() {
     try {
-      const parsed = new URL(uiState.API_BASE);
+      const parsed = new URL(API_BASE);
       return parsed.origin && parsed.origin !== "null" ? parsed.origin : null;
     } catch {
       return null;
@@ -359,9 +215,9 @@ export async function hugurOpenExternalUrl(rawUrl) {
     return false;
   }
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
-  if (isTauri && uiState.API_BASE && _bridgeAuth.hasToken()) {
+  if (isTauri && API_BASE && _bridgeAuth.hasToken()) {
     try {
-      const resp = await fetch(`${uiState.API_BASE}/api/desktop/open_url`, {
+      const resp = await fetch(`${API_BASE}/api/desktop/open_url`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: safe }),
@@ -416,7 +272,7 @@ export async function initBridgeConfig() {
       const hashToken = params.get("token");
       const hashPort = params.get("port");
       if (hashToken) _bridgeAuth.setToken(hashToken);
-      if (hashPort) uiState.API_BASE = resolveLoopbackApiBase(hashPort);
+      if (hashPort) API_BASE = resolveLoopbackApiBase(hashPort);
     }
   } catch { /* ignore */ }
 
@@ -424,10 +280,20 @@ export async function initBridgeConfig() {
   try {
     const cfg = await invokeTauri("get_bridge_config");
     if (cfg && typeof cfg === "object") {
-      if (cfg.port) uiState.API_BASE = resolveLoopbackApiBase(cfg.port);
+      if (cfg.port) API_BASE = resolveLoopbackApiBase(cfg.port);
       if (cfg.token) _bridgeAuth.setToken(cfg.token);
     }
   } catch { /* ignore */ }
 
-  window.__HUGUR_API_BASE__ = uiState.API_BASE;
+  window.__HUGUR_API_BASE__ = API_BASE;
+}
+
+// Cross-module state setters
+export function __set__visibilityListeners(next) {
+  _visibilityListeners = next;
+  return _visibilityListeners;
+}
+export function __set_API_BASE(next) {
+  API_BASE = next;
+  return API_BASE;
 }
