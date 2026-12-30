@@ -47,13 +47,23 @@ class _ModelHubMockState:
     def reset(self):
         with self.lock:
             self.search_mode = "ok"  # ok | http_503_html | ok_200_html | api_error
+            self.search_get_count = 0
+            self.search_gate = None
+            self.search_entered = None
             self.search_delays_by_query = {}
             self.search_models_by_query = {}
             self.detail_delays_by_id = {}
             self.detail_models_by_id = {}
             self.watch_folders_get_mode = "ok"  # ok | http_500_html | api_error
+            self.watch_folders_get_count = 0
+            self.preflight_get_count = 0
+            self.switched_models = []
+            self.watch_folders_gate = None
+            self.watch_folders_entered = None
             self.queue_get_mode = "ok"  # ok | http_500_html | api_error
             self.queue_get_count = 0
+            self.queue_gate = None
+            self.queue_entered = None
             self.queue_post_mode = "ok"  # ok | http_500 | api_error
             self.queue_post_delay = 0.0
             self.queue_actions = []
@@ -159,6 +169,8 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                     }
                 )
             if path == "/api/system/preflight":
+                with st.lock:
+                    st.preflight_get_count += 1
                 return self._send_json(
                     {
                         "ready": True,
@@ -175,11 +187,19 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                 qs = parse_qs(parsed.query)
                 query = (qs.get("q") or [""])[0]
                 with st.lock:
-                    mode = st.search_mode
+                    st.search_get_count += 1
                     delay = st.search_delays_by_query.get(query, 0.0)
-                    custom_models = st.search_models_by_query.get(query)
+                    gate = st.search_gate
+                    entered = st.search_entered
+                if entered is not None:
+                    entered.set()
+                if gate is not None:
+                    gate.wait(timeout=5.0)
                 if delay > 0:
                     time.sleep(delay)
+                with st.lock:
+                    mode = st.search_mode
+                    custom_models = st.search_models_by_query.get(query)
                 if mode == "http_503_html":
                     return self._send_html(
                         "<!DOCTYPE html><html><body>503 Bridge Offline</body></html>",
@@ -304,6 +324,14 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
                 )
             if path == "/api/hub/watch_folders":
                 with st.lock:
+                    st.watch_folders_get_count += 1
+                    gate = st.watch_folders_gate
+                    entered = st.watch_folders_entered
+                if entered is not None:
+                    entered.set()
+                if gate is not None:
+                    gate.wait(timeout=5.0)
+                with st.lock:
                     mode = st.watch_folders_get_mode
                     indexed = list(st.indexed_models)
                 if mode == "http_500_html":
@@ -329,6 +357,13 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
             if path == "/api/hub/queue":
                 with st.lock:
                     st.queue_get_count += 1
+                    gate = st.queue_gate
+                    entered = st.queue_entered
+                if entered is not None:
+                    entered.set()
+                if gate is not None:
+                    gate.wait(timeout=5.0)
+                with st.lock:
                     mode = st.queue_get_mode
                     jobs = list(st.queue_jobs)
                 if mode == "http_500_html":
@@ -416,6 +451,7 @@ class _MockModelHubHandler(SimpleHTTPRequestHandler):
         if path == "/api/models/switch":
             with st.lock:
                 mode = st.switch_mode
+                st.switched_models.append(body.get("model", ""))
             if mode == "http_500":
                 return self._send_html(
                     "<!DOCTYPE html><html><body>Switch crashed</body></html>",
@@ -940,6 +976,609 @@ class TestModelHubHardening(unittest.TestCase):
             self.page.locator(".toast-error").first.inner_text(),
         )
         self.assertFalse(unlink_btn.is_disabled())
+
+    def test_queue_completion_refreshes_libraries_mutes_badge_and_opens_chat(self):
+        self._open_model_manager()
+        self.page.click("#hub-tab-queue")
+        self.page.wait_for_selector("#hub-queue-list .hub-queue-card", timeout=10000)
+
+        # Active job is downloading -> badge shows 1 and is not muted
+        badge = self.page.locator("#hub-queue-count-badge")
+        self.assertEqual(badge.inner_text().strip(), "1")
+        self.assertFalse(
+            badge.evaluate("el => el.classList.contains('hub-tab-count-muted')")
+        )
+
+        self._clear_toasts()
+        with self.mock_state.lock:
+            wf_before = self.mock_state.watch_folders_get_count
+            pf_before = self.mock_state.preflight_get_count
+            self.mock_state.queue_jobs = [
+                {
+                    "job_id": "job-1",
+                    "model_id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+                    "quantization": "Q4_K_M",
+                    "runtime": "llama.cpp",
+                    "status": "completed",
+                    "progress_pct": 100.0,
+                    "files": [
+                        {
+                            "filename": "qwen2.5-coder-7b-q4_k_m.gguf",
+                            "downloaded_bytes": 4700000000,
+                            "size_bytes": 4700000000,
+                            "status": "completed",
+                            "sha256_verified": True,
+                        }
+                    ],
+                },
+                {
+                    "job_id": "job-2",
+                    "model_id": "meta-llama/Llama-3.2-3B-GGUF",
+                    "quantization": "Q4_K_M",
+                    "runtime": "llama.cpp",
+                    "status": "error",
+                    "progress_pct": 12.0,
+                    "error": "Connection reset",
+                    "files": [],
+                },
+            ]
+
+        # Wait for poller or trigger next poll -> transitions job-1 to completed
+        self.page.evaluate("() => loadHubQueue()")
+        self.page.wait_for_selector(".hub-queue-card .btn-q-use-chat", timeout=10000)
+        self.page.wait_for_selector(".toast-success", timeout=10000)
+
+        # Badge strictly shows 0 (active-only) with muted styling even though 2 historical cards remain
+        self.assertEqual(badge.inner_text().strip(), "0")
+        self.assertTrue(
+            badge.evaluate("el => el.classList.contains('hub-tab-count-muted')")
+        )
+
+        # Watch folders and installed models refreshed automatically without dismissing card
+        with self.mock_state.lock:
+            wf_after = self.mock_state.watch_folders_get_count
+            pf_after = self.mock_state.preflight_get_count
+        self.assertEqual(wf_after, wf_before + 1)
+        self.assertEqual(pf_after, pf_before + 1)
+
+        # Completed card shows inline ready copy, Use in Chat, and Dismiss
+        completed_card = self.page.locator(".hub-queue-card-completed").first
+        card_text = completed_card.inner_text()
+        self.assertIn("Added to Local Libraries and ready in Chat", card_text)
+        self.assertIn("Use in Chat", card_text)
+        self.assertIn("Dismiss", card_text)
+
+        # Model Ready toast appears with Open Chat action
+        toast_text = self.page.locator(".toast-success").first.inner_text()
+        self.assertIn("Model Ready", toast_text)
+        self.assertIn("Open Chat", toast_text)
+
+        # Polling again does NOT trigger redundant disk scans for the already-completed job
+        self.page.evaluate("() => loadHubQueue()")
+        self.page.wait_for_timeout(150)
+        with self.mock_state.lock:
+            self.assertEqual(self.mock_state.watch_folders_get_count, wf_after)
+            self.assertEqual(self.mock_state.preflight_get_count, pf_after)
+
+        # Clicking Use in Chat switches to the downloaded model and navigates to Chat
+        completed_card.locator(".btn-q-use-chat").click()
+        self.page.wait_for_function(
+            "() => document.querySelector('.nav-item[data-tab=\"chat\"]')?.classList.contains('active')",
+            timeout=10000,
+        )
+        with self.mock_state.lock:
+            self.assertIn(
+                "qwen2.5-coder-7b-q4_k_m.gguf", self.mock_state.switched_models
+            )
+
+    def test_enqueue_button_double_click_lock_and_already_in_queue_state(self):
+        self._open_model_manager()
+        self.page.wait_for_selector(
+            '.hub-model-card[data-model-id="Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"]',
+            timeout=10000,
+        )
+        self.page.click(
+            '.hub-model-card[data-model-id="Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"]'
+        )
+        self.page.wait_for_selector("#btn-hub-queue-download", timeout=10000)
+
+        # Slow failing POST -> rapid double-click sends only 1 enqueue request and re-enables in finally
+        self._clear_toasts()
+        self.mock_state.queue_post_mode = "http_500"
+        self.mock_state.queue_post_delay = 0.35
+        with self.mock_state.lock:
+            self.mock_state.queue_actions.clear()
+
+        self.page.evaluate(
+            """() => {
+                const btn = document.getElementById('btn-hub-queue-download');
+                btn.click();
+                btn.click();
+            }"""
+        )
+        btn = self.page.locator("#btn-hub-queue-download")
+        self.assertTrue(btn.is_disabled())
+        self.assertEqual(btn.inner_text().strip(), "Queueing download...")
+
+        self.page.wait_for_selector(".toast-error", timeout=10000)
+        self.page.wait_for_function(
+            """() => {
+                const b = document.getElementById('btn-hub-queue-download');
+                return Boolean(b) && !b.disabled;
+            }""",
+            timeout=10000,
+        )
+        self.assertEqual(btn.inner_text().strip(), "Queue Download (llama.cpp)")
+        with self.mock_state.lock:
+            enqueue_reqs = [
+                a for a in self.mock_state.queue_actions if a.get("action") == "enqueue"
+            ]
+        self.assertEqual(len(enqueue_reqs), 1)
+
+        # Active job matching (model_id, quantization, runtime) disables button with Already in Queue
+        with self.mock_state.lock:
+            self.mock_state.queue_jobs = [
+                {
+                    "job_id": "job-active-1",
+                    "model_id": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+                    "quantization": "Q4_K_M",
+                    "runtime": "llama.cpp",
+                    "status": "downloading",
+                    "progress_pct": 20.0,
+                    "files": [],
+                }
+            ]
+        self.page.evaluate("() => loadHubQueue()")
+        self.page.wait_for_function(
+            """() => {
+                const b = document.getElementById('btn-hub-queue-download');
+                return Boolean(b) && b.disabled && b.textContent.trim() === 'Already in Queue';
+            }""",
+            timeout=10000,
+        )
+
+        # Switching runtime to ollama re-enables the button for that distinct runtime
+        self.page.select_option("#hub-runtime-select", "ollama")
+        self.assertFalse(btn.is_disabled())
+        self.assertEqual(btn.inner_text().strip(), "Queue Download (Ollama)")
+
+    def _switch_hub_tab_settled(self, tab_name, tab_sel):
+        expected_path = (
+            "/api/hub/search"
+            if tab_name == "discover"
+            else ("/api/hub/watch_folders" if tab_name == "local" else "/api/hub/queue")
+        )
+        # Wait for the tab-switch fetch and its DOM render to settle deterministically.
+        with self.page.expect_response(
+            lambda r, p=expected_path: p in r.url, timeout=10000
+        ):
+            self.page.click(tab_sel)
+        self.page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
+
+    def _install_a11y_spy(self):
+        self.page.evaluate(
+            """() => {
+                window.__testA11yCalls = [];
+                if (!window.HugurA11y || window.HugurA11y.__testWrapped) return;
+                const origStatus = window.HugurA11y.announceStatus.bind(window.HugurA11y);
+                const origAlert = window.HugurA11y.announceAlert.bind(window.HugurA11y);
+                window.HugurA11y.announceStatus = (msg, opts) => {
+                    window.__testA11yCalls.push({ kind: 'status', msg, opts: opts || null });
+                    return origStatus(msg, opts);
+                };
+                window.HugurA11y.announceAlert = (msg, opts) => {
+                    window.__testA11yCalls.push({ kind: 'alert', msg, opts: opts || null });
+                    return origAlert(msg, opts);
+                };
+                window.HugurA11y.__testWrapped = true;
+            }"""
+        )
+
+    def test_inline_error_no_dynamic_live_region_and_retry_focus_in_flight_guard(self):
+        self.mock_state.search_mode = "http_503_html"
+        self.mock_state.watch_folders_get_mode = "http_500_html"
+        self.mock_state.queue_get_mode = "http_500_html"
+        self._open_model_manager()
+
+        tabs = [
+            (
+                "discover",
+                "#hub-tab-discover",
+                "#hub-model-list",
+                "#btn-hub-discover-retry",
+                "search",
+            ),
+            (
+                "local",
+                "#hub-tab-local",
+                "#hub-indexed-gguf-list",
+                "#btn-hub-local-retry",
+                "watch_folders",
+            ),
+            (
+                "queue",
+                "#hub-tab-queue",
+                "#hub-queue-list",
+                "#btn-hub-queue-retry",
+                "queue",
+            ),
+        ]
+
+        for tab_name, tab_sel, container_sel, retry_sel, gate_prefix in tabs:
+            with self.subTest(tab=tab_name):
+                if tab_name != "discover":
+                    self._switch_hub_tab_settled(tab_name, tab_sel)
+                self.page.wait_for_selector(retry_sel, timeout=10000)
+
+                # Negative control: no dynamically injected role="status" or aria-live
+                live_attrs = self.page.evaluate(
+                    """(sel) => {
+                        const card = document.querySelector(`${sel} .hub-offline-recovery`);
+                        return {
+                            exists: Boolean(card),
+                            role: card ? card.getAttribute('role') : null,
+                            ariaLive: card ? card.getAttribute('aria-live') : null,
+                        };
+                    }""",
+                    container_sel,
+                )
+                self.assertTrue(live_attrs["exists"])
+                self.assertIsNone(live_attrs["role"])
+                self.assertIsNone(live_attrs["ariaLive"])
+
+                gate = threading.Event()
+                entered = threading.Event()
+                with self.mock_state.lock:
+                    setattr(self.mock_state, f"{gate_prefix}_gate", gate)
+                    setattr(self.mock_state, f"{gate_prefix}_entered", entered)
+                    count_before = getattr(self.mock_state, f"{gate_prefix}_get_count")
+
+                try:
+                    self.page.locator(retry_sel).focus()
+                    self.page.keyboard.press("Enter")
+                    self.assertTrue(
+                        entered.wait(timeout=5.0),
+                        f"{tab_name} retry request did not start",
+                    )
+
+                    # Focus stays on retry button with aria-disabled="true" (not native disabled)
+                    in_flight = self.page.evaluate(
+                        """(sel) => {
+                            const btn = document.querySelector(sel);
+                            return {
+                                activeId: document.activeElement ? document.activeElement.id : null,
+                                expectedId: btn ? btn.id : null,
+                                ariaDisabled: btn ? btn.getAttribute('aria-disabled') : null,
+                                nativeDisabled: btn ? Boolean(btn.disabled) : null,
+                                text: btn ? btn.textContent.trim() : '',
+                            };
+                        }""",
+                        retry_sel,
+                    )
+                    self.assertEqual(in_flight["activeId"], in_flight["expectedId"])
+                    self.assertEqual(in_flight["ariaDisabled"], "true")
+                    self.assertFalse(in_flight["nativeDisabled"])
+                    self.assertEqual(in_flight["text"], "Retrying...")
+
+                    # Duplicate keyboard Enter and mouse click while in-flight must be ignored
+                    self.page.keyboard.press("Enter")
+                    self.page.locator(retry_sel).click(force=True)
+                finally:
+                    gate.set()
+                    with self.mock_state.lock:
+                        setattr(self.mock_state, f"{gate_prefix}_gate", None)
+                        setattr(self.mock_state, f"{gate_prefix}_entered", None)
+
+                self.page.wait_for_function(
+                    """(sel) => {
+                        const btn = document.querySelector(sel);
+                        return Boolean(btn) && btn.getAttribute('aria-disabled') !== 'true';
+                    }""",
+                    arg=retry_sel,
+                    timeout=10000,
+                )
+                with self.mock_state.lock:
+                    count_after = getattr(self.mock_state, f"{gate_prefix}_get_count")
+                self.assertEqual(count_after - count_before, 1)
+
+    def test_inline_error_repeated_failure_restores_focus_and_forces_a11y_alert(self):
+        self.mock_state.search_mode = "http_503_html"
+        self.mock_state.watch_folders_get_mode = "http_500_html"
+        self.mock_state.queue_get_mode = "http_500_html"
+        self._open_model_manager()
+        self._install_a11y_spy()
+
+        tabs = [
+            (
+                "discover",
+                "#hub-tab-discover",
+                "btn-hub-discover-retry",
+                "Local bridge is unreachable",
+            ),
+            (
+                "local",
+                "#hub-tab-local",
+                "btn-hub-local-retry",
+                "Unable to load Local Libraries",
+            ),
+            (
+                "queue",
+                "#hub-tab-queue",
+                "btn-hub-queue-retry",
+                "Unable to load Download Queue",
+            ),
+        ]
+
+        for tab_name, tab_sel, retry_id, expected_title in tabs:
+            with self.subTest(tab=tab_name):
+                if tab_name != "discover":
+                    self._switch_hub_tab_settled(tab_name, tab_sel)
+                retry_sel = f"#{retry_id}"
+                self.page.wait_for_selector(retry_sel, timeout=10000)
+
+                # Trigger two consecutive identical failures via keyboard
+                for attempt in (1, 2):
+                    self.page.evaluate(
+                        """(sel) => {
+                            window.__testA11yCalls = [];
+                            window.__prevRetryBtn = document.querySelector(sel);
+                            const assertive = document.getElementById('hugur-a11y-live-assertive');
+                            if (assertive) assertive.textContent = '';
+                        }""",
+                        retry_sel,
+                    )
+                    self.page.locator(retry_sel).focus()
+                    self.page.keyboard.press("Enter" if attempt == 1 else "Space")
+
+                    # Wait until retry button is replaced AND focus is restored to the new button
+                    self.page.wait_for_function(
+                        """(id) => {
+                            const btn = document.getElementById(id);
+                            return Boolean(btn)
+                                && btn !== window.__prevRetryBtn
+                                && document.activeElement === btn;
+                        }""",
+                        arg=retry_id,
+                        timeout=10000,
+                    )
+
+                    # Assert persistent assertive live region received the forced error alert
+                    self.page.wait_for_function(
+                        """(title) => {
+                            const el = document.getElementById('hugur-a11y-live-assertive');
+                            return Boolean(el) && el.textContent.includes(title);
+                        }""",
+                        arg=expected_title,
+                        timeout=5000,
+                    )
+
+                    alert_calls = self.page.evaluate(
+                        """() => window.__testA11yCalls.filter(c => c.kind === 'alert')"""
+                    )
+                    self.assertTrue(
+                        any(
+                            expected_title in c["msg"]
+                            and bool(c["opts"] and c["opts"].get("force") is True)
+                            for c in alert_calls
+                        ),
+                        f"Expected forced HugurA11y.announceAlert for {tab_name} attempt {attempt}, got: {alert_calls}",
+                    )
+
+    def test_inline_error_recovery_moves_focus_to_first_item_or_empty_container(self):
+        self.mock_state.search_mode = "http_503_html"
+        self.mock_state.watch_folders_get_mode = "http_500_html"
+        self.mock_state.queue_get_mode = "http_500_html"
+        self._open_model_manager()
+        self._install_a11y_spy()
+
+        # 1) Populated recovery across all three tabs
+        populated_cases = [
+            (
+                "discover",
+                "#hub-tab-discover",
+                "#hub-model-list",
+                "#btn-hub-discover-retry",
+                ".hub-model-card",
+                "Model Hub catalog loaded.",
+                lambda: setattr(self.mock_state, "search_mode", "ok"),
+            ),
+            (
+                "local",
+                "#hub-tab-local",
+                "#hub-indexed-gguf-list",
+                "#btn-hub-local-retry",
+                ".hub-local-runtime-sel",
+                "Local Libraries loaded.",
+                lambda: setattr(self.mock_state, "watch_folders_get_mode", "ok"),
+            ),
+            (
+                "queue",
+                "#hub-tab-queue",
+                "#hub-queue-list",
+                "#btn-hub-queue-retry",
+                ":is(.btn-q-use-chat, .btn-q-action)",
+                "Download Queue loaded.",
+                lambda: setattr(self.mock_state, "queue_get_mode", "ok"),
+            ),
+        ]
+
+        for (
+            tab_name,
+            tab_sel,
+            container_sel,
+            retry_sel,
+            first_item_sel,
+            expected_status,
+            recover_fn,
+        ) in populated_cases:
+            with self.subTest(mode="populated", tab=tab_name):
+                if tab_name != "discover":
+                    self._switch_hub_tab_settled(tab_name, tab_sel)
+                self.page.wait_for_selector(retry_sel, timeout=10000)
+                recover_fn()
+                self.page.locator(retry_sel).focus()
+                self.page.keyboard.press("Enter")
+
+                self.page.wait_for_selector(
+                    f"{container_sel} {first_item_sel}", timeout=10000
+                )
+                self.page.wait_for_function(
+                    """([cSel, itemSel]) => {
+                        const first = document.querySelector(`${cSel} ${itemSel}`);
+                        return Boolean(first) && document.activeElement === first;
+                    }""",
+                    arg=[container_sel, first_item_sel],
+                    timeout=5000,
+                )
+
+                self.page.wait_for_function(
+                    """(msg) => {
+                        const el = document.getElementById('hugur-a11y-live-polite');
+                        return Boolean(el) && el.textContent.includes(msg);
+                    }""",
+                    arg=expected_status,
+                    timeout=5000,
+                )
+
+        # 2) Empty-state recovery across all three tabs -> container gets tabindex="-1" and focus
+        with self.mock_state.lock:
+            self.mock_state.search_models_by_query[""] = []
+            self.mock_state.indexed_models = []
+            self.mock_state.queue_jobs = []
+            self.mock_state.search_mode = "http_503_html"
+            self.mock_state.watch_folders_get_mode = "http_500_html"
+            self.mock_state.queue_get_mode = "http_500_html"
+
+        empty_cases = [
+            (
+                "discover",
+                "#hub-tab-discover",
+                "hub-model-list",
+                "#btn-hub-discover-retry",
+                "() => loadHubSearch({ forceRefresh: true })",
+                lambda: setattr(self.mock_state, "search_mode", "ok"),
+            ),
+            (
+                "local",
+                "#hub-tab-local",
+                "hub-indexed-gguf-list",
+                "#btn-hub-local-retry",
+                "() => loadHubWatchFolders()",
+                lambda: setattr(self.mock_state, "watch_folders_get_mode", "ok"),
+            ),
+            (
+                "queue",
+                "#hub-tab-queue",
+                "hub-queue-list",
+                "#btn-hub-queue-retry",
+                "() => loadHubQueue()",
+                lambda: setattr(self.mock_state, "queue_get_mode", "ok"),
+            ),
+        ]
+
+        for (
+            tab_name,
+            tab_sel,
+            container_id,
+            retry_sel,
+            trigger_err_js,
+            recover_fn,
+        ) in empty_cases:
+            with self.subTest(mode="empty", tab=tab_name):
+                self.page.click(tab_sel)
+                self.page.evaluate(trigger_err_js)
+                self.page.wait_for_selector(retry_sel, timeout=10000)
+
+                recover_fn()
+                self.page.locator(retry_sel).focus()
+                self.page.keyboard.press("Enter")
+
+                self.page.wait_for_function(
+                    """(cid) => {
+                        const el = document.getElementById(cid);
+                        return Boolean(el)
+                            && !el.querySelector('.hub-offline-recovery')
+                            && document.activeElement === el;
+                    }""",
+                    arg=container_id,
+                    timeout=10000,
+                )
+                tabindex = self.page.evaluate(
+                    """(cid) => document.getElementById(cid)?.getAttribute('tabindex')""",
+                    container_id,
+                )
+                self.assertEqual(tabindex, "-1")
+
+    def test_inline_error_retry_does_not_steal_focus_when_user_moves_away(self):
+        self.mock_state.search_mode = "http_503_html"
+        self._open_model_manager()
+        self.page.wait_for_selector("#btn-hub-discover-retry", timeout=10000)
+
+        # Case A: User moves focus to search input before retry completes
+        gate = threading.Event()
+        entered = threading.Event()
+        with self.mock_state.lock:
+            self.mock_state.search_mode = "ok"
+            self.mock_state.search_gate = gate
+            self.mock_state.search_entered = entered
+
+        try:
+            self.page.locator("#btn-hub-discover-retry").focus()
+            self.page.keyboard.press("Enter")
+            self.assertTrue(entered.wait(timeout=5.0))
+            self.page.locator("#hub-search-input").focus()
+            self.assertEqual(
+                self.page.evaluate("() => document.activeElement?.id"),
+                "hub-search-input",
+            )
+        finally:
+            gate.set()
+            with self.mock_state.lock:
+                self.mock_state.search_gate = None
+                self.mock_state.search_entered = None
+
+        self.page.wait_for_selector("#hub-model-list .hub-model-card", timeout=10000)
+        self.assertEqual(
+            self.page.evaluate("() => document.activeElement?.id"),
+            "hub-search-input",
+        )
+
+        # Case B: User switches to Local Libraries tab mid-retry on Discover
+        self.mock_state.search_mode = "http_503_html"
+        self.page.evaluate("() => loadHubSearch({ forceRefresh: true })")
+        self.page.wait_for_selector("#btn-hub-discover-retry", timeout=10000)
+
+        gate2 = threading.Event()
+        entered2 = threading.Event()
+        with self.mock_state.lock:
+            self.mock_state.search_mode = "ok"
+            self.mock_state.search_gate = gate2
+            self.mock_state.search_entered = entered2
+
+        try:
+            self.page.locator("#btn-hub-discover-retry").focus()
+            self.page.keyboard.press("Enter")
+            self.assertTrue(entered2.wait(timeout=5.0))
+            self.page.click("#hub-tab-local")
+            self.page.wait_for_selector("#hub-panel-local.active", timeout=10000)
+        finally:
+            gate2.set()
+            with self.mock_state.lock:
+                self.mock_state.search_gate = None
+                self.mock_state.search_entered = None
+
+        self.page.wait_for_selector(
+            "#hub-model-list .hub-model-card", state="attached", timeout=10000
+        )
+        active_in_discover = self.page.evaluate(
+            """() => {
+                const panel = document.getElementById('hub-panel-discover');
+                return Boolean(panel && document.activeElement && panel.contains(document.activeElement));
+            }"""
+        )
+        self.assertFalse(active_in_discover)
 
 
 if __name__ == "__main__":

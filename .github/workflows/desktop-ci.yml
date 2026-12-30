@@ -106,6 +106,69 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify Unsafe Isolation (ADR-009 allowlist)
+        run: |
+          python tools/check_unsafe_isolation.py
+          python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
+
+      - name: Rust Format Check (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo fmt --all --check
+
+      - name: Rust Clippy (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
+
+      - name: Rust Unit Tests (desktop/src-tauri)
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+  desktop-checks-linux:
+    name: Desktop Rust Lint & Unit Tests (Linux)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux System Dependencies (Tauri 2 & WebKitGTK)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Cache Cargo Build Artifacts (desktop/src-tauri Linux)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop/src-tauri/target/
+          key: ${{ runner.os }}-desktop-tauri-cargo-${{ hashFiles('desktop/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-desktop-tauri-cargo-
+
       - name: Rust Format Check (desktop/src-tauri)
         working-directory: desktop/src-tauri
         run: cargo fmt --all --check
@@ -202,7 +265,8 @@ jobs:
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
-          python -m unittest discover -s desktop/scripts -p "test_*.py" -v
+          python desktop/scripts/validate_csharp_helpers.py
+          python tools/ci_gate_runner.py desktop-scripts
 
       - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
@@ -231,6 +295,7 @@ jobs:
       - changes
       - desktop-build
       - desktop-checks
+      - desktop-checks-linux
       - desktop-frontend-and-config
     steps:
       - name: Evaluate Gate Status
@@ -240,6 +305,7 @@ jobs:
           DESKTOP_CHANGED: ${{ needs.changes.outputs.desktop }}
           BUILD_RESULT: ${{ needs.desktop-build.result }}
           CHECKS_RESULT: ${{ needs.desktop-checks.result }}
+          CHECKS_LINUX_RESULT: ${{ needs.desktop-checks-linux.result }}
           FRONTEND_RESULT: ${{ needs.desktop-frontend-and-config.result }}
         run: |
           if [ "$CHANGES_RESULT" != "success" ]; then
@@ -253,8 +319,9 @@ jobs:
           echo "Desktop paths modified; verifying downstream job results..."
           echo "  desktop-build=$BUILD_RESULT"
           echo "  desktop-checks=$CHECKS_RESULT"
+          echo "  desktop-checks-linux=$CHECKS_LINUX_RESULT"
           echo "  desktop-frontend-and-config=$FRONTEND_RESULT"
-          if [ "$BUILD_RESULT" != "success" ] || [ "$CHECKS_RESULT" != "success" ] || [ "$FRONTEND_RESULT" != "success" ]; then
+          if [ "$BUILD_RESULT" != "success" ] || [ "$CHECKS_RESULT" != "success" ] || [ "$CHECKS_LINUX_RESULT" != "success" ] || [ "$FRONTEND_RESULT" != "success" ]; then
             echo "ERROR: One or more desktop verification jobs failed."
             exit 1
           fi

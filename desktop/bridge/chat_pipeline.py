@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Chat inference pipeline, local Ollama execution, followups, and PAIBridgeHandler chat mixin."""
 
 from __future__ import annotations
@@ -25,8 +25,129 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .lazy import CURR_DIR
+from .auth import (
+    _get_adaptive_budget,
+    _get_workspace_graph_bridge,
+    _WorkspaceAccessError,
+)
+from .chat_jobs import _chat_job_manager
+from .events import _CHAT_SSE_LOCK, _MAX_CHAT_SSE_CLIENTS, _is_socket_closed
+from .lazy import (
+    _DAG_UNSET,
+    _VAULT_IMAGE_EXTENSIONS,
+    CURR_DIR,
+    FREE_CLOUD_IMAGE_CATALOG,
+    LOCAL_IMAGE_MODEL_CATALOG,
+    OLLAMA_LOOPBACK_ENDPOINT,
+    AgentToolLoop,
+    ContextWindowAssembler,
+    DesktopController,
+    DesktopOrchestrator,
+    FactualClaim,
+    SemanticTopicRouter,
+    ThinkToolsPipeline,
+    ThoughtGraph,
+    TopicRoutingDecision,
+    TreeOfThoughtsEngine,
+    _auto_memory_mgr,
+    _desktop_abort_event,
+    _LazyModuleProxy,
+    _LazySymbolProxy,
+    _local_rag_store,
+    _open_ollama_loopback,
+    _safe_asdict,
+    _sanitize_response_format,
+    _vault_estimate_tokens,
+    append_log,
+    asdict,
+    assess_temporal_stability,
+    assess_workflow_worthiness,
+    calculate_information_trust_score,
+    check_runtime_admission,
+    classify_context_mode,
+    detect_implicit_preferences,
+    detect_memory_intent,
+    detect_puzzle_or_constraints,
+    enforce_commonmark_compliance,
+    ephemeral_policy,
+    evaluate_clarification_vs_assumption,
+    execute_automation_task,
+    extract_interactive_question,
+    fetch_ollama_tags,
+    filter_relevant_citations,
+    find_sd_cpp_binary,
+    format_cognitive_system_prompt,
+    format_factcheck_report,
+    generate_image_cloud,
+    get_active_cloud_model,
+    get_attachment_vault,
+    get_live_grounding_context,
+    get_provider_key,
+    github_tools,
+    has_usable_cloud_keys,
+    is_cloud_model,
+    is_factcheck_enabled,
+    is_internet_enabled,
+    load_cloud_config,
+    memory_optimizer,
+    openui_catalog,
+    openui_tools,
+    parse_automation_intent,
+    parse_telegram_intent,
+    parse_thinking_response,
+    parse_whatsapp_intent,
+    pc_diagnostics,
+    query_cloud_ai,
+    resolve_agent_mentions,
+    resolve_conversational_coreference,
+    resolve_ecc_slash_command,
+    resolve_local_virtual_model,
+    resolve_skill_slash_command,
+    sanitize_and_envelope_passages,
+    score_query_complexity,
+    terminal_executor,
+    verify_text_claims,
+)
 from .logging_store import _log
+from .models_service import (
+    _VIRTUAL_MODEL_PRESETS,
+    SKILLS_CATALOG,
+    _compute_local_rag_embeddings,
+    _get_active_sidecar_manager,
+    ensure_ollama_server,
+    get_all_installed_local_models,
+    get_current_model,
+    get_installed_image_models,
+    get_project_codebase_context,
+    get_rag_char_budget,
+    is_memory_enabled,
+    is_model_vision_capable,
+    set_current_model,
+)
+from .presets import (
+    _assistant_preset_store,
+    _council_runner,
+    _gguf_indexer,
+    _mcp_hub,
+    _plugin_mgr,
+    _skill_learner,
+    _stylometry_analyzer,
+    _sync_chat_abort_event,
+)
+from .prompts import load_mcp_servers
+from .state import runtime_state
+from .system_service import (
+    _TITLE_GENERATION_TIMEOUT_S,
+    _build_desktop_model_callbacks,
+    _call_cloud_chat_with_fallback,
+    _can_route_model_via_cloud,
+    _extract_llm_image_action_json,
+    _extract_natural_image_prompt,
+    _generate_chat_title_with_llm,
+    _looks_like_image_generation_request,
+    _sanitize_bounded_int,
+    _store_pending_hitl,
+)
 
 
 def _sanitize_temperature(raw: Any, *, default: float = 0.3) -> float:
@@ -138,22 +259,21 @@ def _sanitize_stop_sequences(raw: Any) -> list[str] | None:
     return cleaned or None
 
 
-VALID_REASONING_EFFORT_LEVELS = ("auto", "off", "low", "medium", "high")
+_reasoning_effort_mod = _LazyModuleProxy("reasoning_effort")
+VALID_REASONING_EFFORT_LEVELS = _LazySymbolProxy(
+    _reasoning_effort_mod, "VALID_REASONING_EFFORT_LEVELS"
+)
+_sanitize_reasoning_effort = _LazySymbolProxy(
+    _reasoning_effort_mod, "sanitize_reasoning_effort"
+)
+_build_provider_reasoning_params = _LazySymbolProxy(
+    _reasoning_effort_mod, "build_provider_reasoning_params"
+)
 VALID_CONTEXT_OVERFLOW_POLICIES = (
     "truncate_middle",
     "rolling_window",
     "stop_at_limit",
 )
-
-
-def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
-    """Validate reasoning_effort against the allowlist; fall back to default ('auto')."""
-    if not isinstance(val, str):
-        return default
-    cleaned = val.strip().lower()
-    if cleaned in VALID_REASONING_EFFORT_LEVELS:
-        return cleaned
-    return default
 
 
 def _sanitize_context_overflow_policy(
@@ -166,30 +286,6 @@ def _sanitize_context_overflow_policy(
     if cleaned in VALID_CONTEXT_OVERFLOW_POLICIES:
         return cleaned
     return default
-
-
-def _build_provider_reasoning_params(
-    reasoning_effort: str | None,
-    provider: str,
-) -> dict[str, Any]:
-    """Map canonical reasoning_effort to provider-specific request fields.
-
-    Returns an empty dict when reasoning_effort is 'auto' or invalid so non-reasoning
-    models and older runtimes never receive unknown keys.
-    """
-    level = _sanitize_reasoning_effort(reasoning_effort, default="auto")
-    if level == "auto":
-        return {}
-    prov = (provider or "").strip().lower()
-    if prov == "ollama":
-        if level == "off":
-            return {"think": False}
-        return {"think": level}
-    if prov in ("llama_cpp", "llama-server", "openai", "cloud"):
-        if level == "off":
-            return {"reasoning_effort": "none"}
-        return {"reasoning_effort": level}
-    return {}
 
 
 def _is_ollama_bool_only_think_error(status_code: int, err_text: str) -> bool:
@@ -214,24 +310,11 @@ def _is_ollama_bool_only_think_error(status_code: int, err_text: str) -> bool:
 
 def _is_unsupported_reasoning_param_error(status_code: int, err_text: str) -> bool:
     """Detect HTTP 400 errors indicating the endpoint/model rejected a reasoning parameter."""
-    if status_code != 400:
-        return False
-    low = (err_text or "").lower()
-    if not low:
-        return False
-    return any(
-        tok in low
-        for tok in (
-            "think",
-            "reasoning_effort",
-            "reasoning",
-            "does not support thinking",
-            "unknown field",
-            "unrecognized",
-            "unsupported",
-            "unexpected",
-            "additional properties",
-            "invalid param",
+    return bool(
+        _reasoning_effort_mod.is_unsupported_reasoning_param_error(
+            status_code,
+            err_text,
+            include_ollama_tokens=True,
         )
     )
 
@@ -2279,12 +2362,41 @@ GITHUB_REPO_OWNER = "hirushasuhan"
 GITHUB_REPO_NAME = "Project-HUGUR"
 
 
+def _load_apply_pending_update_from_file(mod_name: str = "apply_pending_update") -> Any:
+    import importlib.util
+
+    existing = sys.modules.get(mod_name)
+    if existing is not None:
+        return existing
+    apu_path = CURR_DIR / "apply_pending_update.py"
+    spec = importlib.util.spec_from_file_location(mod_name, apu_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Unable to load apply_pending_update from {apu_path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop(mod_name, None)
+        raise
+    return mod
+
+
 # Release slots ship the updater helper flat. Prefer that exact slot module over
 # an older desktop package in the legacy install root.
 if (CURR_DIR / "research").is_dir():
-    import apply_pending_update as _apu
+    try:
+        import apply_pending_update as _apu
+    except ImportError:
+        _apu = _load_apply_pending_update_from_file("apply_pending_update")
 else:
-    from desktop import apply_pending_update as _apu
+    try:
+        from desktop import apply_pending_update as _apu
+    except ImportError:
+        try:
+            import apply_pending_update as _apu  # type: ignore[import-not-found,no-redef]
+        except ImportError:
+            _apu = _load_apply_pending_update_from_file("apply_pending_update")
 
 _MAX_UPDATE_ZIP_BYTES = _apu._MAX_UNCOMPRESSED_ZIP_BYTES
 _STRICT_SEMVER_RE = _apu._STRICT_SEMVER_RE
@@ -2344,7 +2456,7 @@ def get_pai_version() -> str:
         if rel_dir is not None:
             return rel_dir.name
 
-    override = globals().get("_BRIDGE_SERVER_FILE")
+    override = runtime_state.bridge_server_file
     base_root = (
         Path(override).resolve().parent
         if override
@@ -2900,7 +3012,9 @@ class _ChatPipelineHandlerMixin:
         )
         is_eph = _is_ephemeral_request(body)
         with ephemeral_policy.ephemeral_context(is_eph, req_sid):
-            return PAIBridgeHandler._execute_chat_pipeline_sync_impl(
+            from . import handler as _handler_mod
+
+            return _handler_mod.PAIBridgeHandler._execute_chat_pipeline_sync_impl(
                 self, body, task_id=task_id
             )
 
@@ -3487,7 +3601,8 @@ class _ChatPipelineHandlerMixin:
                     f"[Automation] Intercepted PC automation '{kind}' for prompt: {clean_auto_prompt[:80]}"
                 )
                 pc_control_active = bool(
-                    _desktop_control_enabled or body.get("pc_control_mode", False)
+                    runtime_state.desktop_control_enabled
+                    or body.get("pc_control_mode", False)
                 )
                 plan_fn, vision_fn, vision_mode, _ = _build_desktop_model_callbacks(
                     model
@@ -3638,7 +3753,7 @@ class _ChatPipelineHandlerMixin:
 
         # Check Git & GitHub Integration Workflows + Terminal PowerShell/CMD Execution + Live PC Diagnostics
         pc_control_active = bool(
-            _desktop_control_enabled or body.get("pc_control_mode", False)
+            runtime_state.desktop_control_enabled or body.get("pc_control_mode", False)
         )
         try:
             gh_intent = github_tools.detect_github_intent(raw_prompt)
@@ -5927,7 +6042,6 @@ class _ChatPipelineHandlerMixin:
 
     def _handle_chat_stream(self, task_id: str, offset: int = 0) -> None:
         """Stream chat job events (phase, think, token, done, error, aborted) over SSE."""
-        global _ACTIVE_CHAT_SSE_CLIENTS
         if not task_id:
             self._send_json({"success": False, "error": "task_id required"}, status=400)
             return
@@ -5940,9 +6054,9 @@ class _ChatPipelineHandlerMixin:
             return
 
         with _CHAT_SSE_LOCK:
-            at_capacity = _ACTIVE_CHAT_SSE_CLIENTS >= _MAX_CHAT_SSE_CLIENTS
+            at_capacity = runtime_state.active_chat_sse_clients >= _MAX_CHAT_SSE_CLIENTS
             if not at_capacity:
-                _ACTIVE_CHAT_SSE_CLIENTS += 1
+                runtime_state.adjust_chat_sse_clients(1)
         if at_capacity:
             self._send_json(
                 {"success": False, "error": "Too many active chat streams"},
@@ -6061,7 +6175,7 @@ class _ChatPipelineHandlerMixin:
             return
         finally:
             with _CHAT_SSE_LOCK:
-                _ACTIVE_CHAT_SSE_CLIENTS = max(0, _ACTIVE_CHAT_SSE_CLIENTS - 1)
+                runtime_state.adjust_chat_sse_clients(-1)
 
     def _handle_chat_submit(self, body: dict[str, Any]) -> None:
         """Submit a background chat job (single model, in-place continue, or 2-4 model compare) and return task_id(s) immediately."""

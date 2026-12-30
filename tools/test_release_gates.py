@@ -856,9 +856,7 @@ class TestWorkflowContracts(unittest.TestCase):
         steps = [b for b in step_blocks if re.match(r"^      - ", b)]
 
         expected_fmt = "cargo fmt --all --check"
-        expected_clippy = (
-            "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool"
-        )
+        expected_clippy = "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks"
 
         fmt_pos: tuple[int, int] | None = None
         clippy_pos: tuple[int, int] | None = None
@@ -1000,7 +998,7 @@ class TestWorkflowContracts(unittest.TestCase):
         )
         self.assertIn("python desktop/scripts/validate_tauri_config.py", verify_section)
         self.assertIn(
-            'python -m unittest discover -s desktop/scripts -p "test_*.py" -v',
+            "python tools/ci_gate_runner.py desktop-scripts",
             verify_section,
         )
         self.assertIn("VALID_CHANNELS = {'stable', 'beta'}", release_section)
@@ -1037,7 +1035,7 @@ class TestWorkflowContracts(unittest.TestCase):
         missing_clippy = re.sub(
             r"      - name: Core Rust Clippy \(core\)\n"
             r"        working-directory: core\n"
-            r"        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool\n\n",
+            r"        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks\n\n",
             "",
             verify_section,
         )
@@ -1055,7 +1053,7 @@ class TestWorkflowContracts(unittest.TestCase):
 
         # Weakening core/ cargo clippy by dropping -D warnings must fail
         weak_clippy = verify_section.replace(
-            "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool",
+            "cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks",
             "cargo clippy --all-targets -- -A clippy::needless_bool",
             1,
         )
@@ -1087,8 +1085,8 @@ class TestWorkflowContracts(unittest.TestCase):
 
         # Weakening core/ cargo clippy with || true must fail
         swallowed_clippy = verify_section.replace(
-            "run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool",
-            "run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool || true",
+            "run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks",
+            "run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks || true",
             1,
         )
         self.assertNotEqual(swallowed_clippy, verify_section)

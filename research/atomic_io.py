@@ -11,14 +11,23 @@ Provides durable atomic writes with:
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import secrets
-import stat
-import sys
 import time
 from pathlib import Path
 from typing import Any
+
+
+def _load_path_security() -> Any:
+    try:
+        return importlib.import_module("research.path_security")
+    except ImportError:
+        return importlib.import_module("path_security")
+
+
+_path_security = _load_path_security()
 
 DEFAULT_REPLACE_ATTEMPTS = 4
 DEFAULT_RETRY_BASE_DELAY = 0.02
@@ -41,18 +50,11 @@ def _to_path(path: PathLike) -> Path:
 
 def _is_symlink_or_reparse(path: PathLike) -> bool:
     """Return True if path is a POSIX symlink or Windows reparse point / junction."""
-    path_str = str(path)
-    if os.path.islink(path_str):
-        return True
-    if sys.platform == "win32":
-        try:
-            st = os.lstat(path_str)
-            attrs = getattr(st, "st_file_attributes", 0)
-            if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-                return True
-        except OSError:
-            pass
-    return False
+    return bool(
+        _path_security.is_symlink_or_reparse(
+            path, fail_closed=False, check_junction=False
+        )
+    )
 
 
 def _replace_with_retry(
@@ -124,10 +126,13 @@ def _cleanup_temp(fd: int | None, tmp_path: Path | None) -> None:
             pass
 
 
-def atomic_write_bytes(
+def _atomic_write_impl(
     path: PathLike,
-    data: bytes,
+    data: bytes | str,
     *,
+    binary: bool,
+    encoding: str = "utf-8",
+    newline: str | None = None,
     mode: int | None = None,
     create_parents: bool = True,
     reject_symlinks: bool = False,
@@ -135,7 +140,7 @@ def atomic_write_bytes(
     max_attempts: int = DEFAULT_REPLACE_ATTEMPTS,
     retry_delay: float = DEFAULT_RETRY_BASE_DELAY,
 ) -> Path:
-    """Atomically write raw bytes to `path` with fsync, retry, and error cleanup."""
+    """Shared atomic write pipeline for raw bytes and text payloads."""
     target = _to_path(path)
     target_str = str(target)
     if reject_symlinks:
@@ -147,9 +152,14 @@ def atomic_write_bytes(
     tmp_path: Path | None = None
     try:
         fd, tmp_path = _open_sibling_temp(
-            target, binary=True, mode=mode, nofollow=nofollow
+            target, binary=binary, mode=mode, nofollow=nofollow
         )
-        with os.fdopen(fd, "wb") as handle:
+        handle: Any
+        if binary:
+            handle = os.fdopen(fd, "wb")
+        else:
+            handle = os.fdopen(fd, "w", encoding=encoding, newline=newline)
+        with handle:
             fd = None
             handle.write(data)
             handle.flush()
@@ -181,6 +191,31 @@ def atomic_write_bytes(
     return target
 
 
+def atomic_write_bytes(
+    path: PathLike,
+    data: bytes,
+    *,
+    mode: int | None = None,
+    create_parents: bool = True,
+    reject_symlinks: bool = False,
+    nofollow: bool = True,
+    max_attempts: int = DEFAULT_REPLACE_ATTEMPTS,
+    retry_delay: float = DEFAULT_RETRY_BASE_DELAY,
+) -> Path:
+    """Atomically write raw bytes to `path` with fsync, retry, and error cleanup."""
+    return _atomic_write_impl(
+        path,
+        data,
+        binary=True,
+        mode=mode,
+        create_parents=create_parents,
+        reject_symlinks=reject_symlinks,
+        nofollow=nofollow,
+        max_attempts=max_attempts,
+        retry_delay=retry_delay,
+    )
+
+
 def atomic_write_text(
     path: PathLike,
     text: str,
@@ -195,49 +230,19 @@ def atomic_write_text(
     retry_delay: float = DEFAULT_RETRY_BASE_DELAY,
 ) -> Path:
     """Atomically write text to `path` with fsync, retry, and error cleanup."""
-    target = _to_path(path)
-    target_str = str(target)
-    if reject_symlinks:
-        _check_symlink_preconditions(target)
-    if create_parents:
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-    fd: int | None = None
-    tmp_path: Path | None = None
-    try:
-        fd, tmp_path = _open_sibling_temp(
-            target, binary=False, mode=mode, nofollow=nofollow
-        )
-        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as handle:
-            fd = None
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-
-        if mode is not None and os.name != "nt":
-            os.chmod(str(tmp_path), mode)
-
-        if reject_symlinks and os.path.lexists(target_str):
-            if _is_symlink_or_reparse(target_str):
-                raise ValueError(
-                    f"Refusing to replace symlink/reparse target: {target_str}"
-                )
-
-        _replace_with_retry(
-            str(tmp_path),
-            target_str,
-            max_attempts=max_attempts,
-            retry_delay=retry_delay,
-        )
-        tmp_path = None
-
-        if mode is not None and os.name != "nt":
-            os.chmod(target_str, mode)
-    except Exception:
-        _cleanup_temp(fd, tmp_path)
-        raise
-
-    return target
+    return _atomic_write_impl(
+        path,
+        text,
+        binary=False,
+        encoding=encoding,
+        newline=newline,
+        mode=mode,
+        create_parents=create_parents,
+        reject_symlinks=reject_symlinks,
+        nofollow=nofollow,
+        max_attempts=max_attempts,
+        retry_delay=retry_delay,
+    )
 
 
 def atomic_write_json(
