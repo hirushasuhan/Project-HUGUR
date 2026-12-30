@@ -2423,6 +2423,7 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
       DisclosureOverlayController.open("projects-workspaces-drawer", {
         trigger: options.trigger || toggleBtn || null,
         focus: options.focus !== false,
+        inertBackground: options.inertBackground !== false,
       });
     } else {
       DisclosureOverlayController.close("projects-workspaces-drawer", {
@@ -2438,7 +2439,7 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
     } else {
       drawer.setAttribute("inert", "");
     }
-    syncProjectsWorkspacesFallbackInert(shouldOpen);
+    syncProjectsWorkspacesFallbackInert(shouldOpen && options.inertBackground !== false);
     if (toggleBtn) {
       toggleBtn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
       toggleBtn.classList.toggle("active", shouldOpen);

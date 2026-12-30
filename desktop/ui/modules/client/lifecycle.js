@@ -1613,7 +1613,7 @@ export function switchTab(tab) {
       const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
       if (!activeProjectPath && savedList.length === 0) {
         if (typeof setProjectsWorkspacesDrawerOpen === "function") {
-          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+          setProjectsWorkspacesDrawerOpen(true, { focus: false, inertBackground: false });
         }
         showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
       }

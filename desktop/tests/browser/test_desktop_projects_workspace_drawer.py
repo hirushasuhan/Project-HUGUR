@@ -495,6 +495,15 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
             "Workspaces (0)",
             self.page.locator("#btn-toggle-projects-workspaces-drawer").text_content(),
         )
+        # Passive empty-workspace auto-open must not inert #view-projects > .projects-layout
+        # so background keyboard/file-tree controls remain reachable until explicitly opened as modal.
+        auto_open_layout_inert = self.page.evaluate(
+            """() => {
+                const layout = document.querySelector('#view-projects > .projects-layout');
+                return Boolean(layout && (layout.hasAttribute('inert') || layout.inert));
+            }"""
+        )
+        self.assertFalse(auto_open_layout_inert)
 
     def test_04_files_toggle_collapses_and_restores_file_tree(self):
         self._open_projects_view()

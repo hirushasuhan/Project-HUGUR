@@ -1324,7 +1324,7 @@ export const DisclosureOverlayController = (() => {
     return false;
   }
 
-  function applyPanelState(entry, open) {
+  function applyPanelState(entry, open, opts = {}) {
     const panel = resolveEl(entry.panel);
     if (!panel) return null;
     const hiddenClass = entry.hiddenClass || "hidden";
@@ -1343,7 +1343,7 @@ export const DisclosureOverlayController = (() => {
     } else {
       panel.setAttribute("inert", "");
     }
-    applyInertTargets(entry, panel, open);
+    applyInertTargets(entry, panel, open && opts.inertBackground !== false);
 
     const triggers = resolveTriggers(entry);
     for (const trig of triggers) {
@@ -1579,7 +1579,7 @@ export const DisclosureOverlayController = (() => {
       if (triggers.length > 0) entry.lastTrigger = triggers[0];
     }
 
-    applyPanelState(entry, true);
+    applyPanelState(entry, true, opts);
     pushToStack(id);
     if (entry.onOpen) {
       try { entry.onOpen(panel, opts); } catch (_) {}
