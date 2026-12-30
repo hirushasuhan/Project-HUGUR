@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F841
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `diagnostics` domain namespace."""
 
 from __future__ import annotations
@@ -22,9 +22,7 @@ from ..updater import _update_manager
 
 
 def _get_route_4(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     mode = (query_params.get("mode", ["foreground"])[0] or "foreground").strip().lower()
     if mode not in ("foreground", "background"):
         mode = "foreground"
@@ -32,16 +30,12 @@ def _get_route_4(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_43(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_doctor(query_params)
 
 
 def _get_route_47(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     cap_q = query_params.get("capability_id", [""])[0]
     conv_q = query_params.get("conversation_id", [""])[0]
     summary_mode = query_params.get("summary", [""])[0].strip().lower() in (
@@ -62,9 +56,7 @@ def _get_route_47(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_48(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     tid = query_params.get("trace_id", [""])[0].strip()
     spans = _trace_collector.get_trace_spans(tid) if tid else []
     traj = (
@@ -83,37 +75,25 @@ def _get_route_48(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_51(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_logs_query(query_params)
 
 
 def _get_route_52(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_logs_stream(query_params)
 
 
 def _get_route_53(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_diagnostics_bundle(query_params)
 
 
 def _get_route_54(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_diagnostics_export()
 
 
 def _get_route_80(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     with _pending_hitl_lock:
         pending_list = [dict(v) for v in _pending_hitl_actions.values()]
         resolved_map = {k: dict(v) for k, v in _resolved_hitl_actions.items()}
