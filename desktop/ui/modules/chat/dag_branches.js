@@ -985,7 +985,7 @@ async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
   const cloneMsgRecord = (msg) => {
     try {
       return JSON.parse(JSON.stringify(msg));
-    } catch (_) {
+    } catch {
       return { ...msg };
     }
   };
@@ -1438,7 +1438,7 @@ export const TEMP_CHAT_DEFAULT_KEY = "pai_temp_chat_default";
 export function isTemporaryChatDefaultEnabled() {
   try {
     return localStorage.getItem(TEMP_CHAT_DEFAULT_KEY) === "true";
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -1448,7 +1448,7 @@ export function isTemporaryChatUrlParamEnabled() {
     if (typeof window === "undefined" || !window.location) return false;
     const params = new URLSearchParams(window.location.search || "");
     return String(params.get("temporary-chat") || "").toLowerCase() === "true";
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -2191,7 +2191,7 @@ function _clearHistoryChunkTimer(state) {
     } else if (typeof clearTimeout === "function") {
       clearTimeout(id);
     }
-  } catch (_) {}
+  } catch {}
 }
 
 function _stopPendingHistoryChunkPrepend() {
@@ -2207,7 +2207,7 @@ function _cancelPendingHistoryRender() {
   if (_historyHydrationObserver && typeof _historyHydrationObserver.disconnect === "function") {
     try {
       _historyHydrationObserver.disconnect();
-    } catch (_) {}
+    } catch {}
   }
   _historyHydrationObserver = null;
   if (typeof _invalidateStreamingMarkdownAll === "function") {
@@ -2527,7 +2527,7 @@ function activateChatSession(session) {
   if (!session.ephemeral) {
     try {
       localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, session.id);
-    } catch (_) {}
+    } catch {}
   }
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);

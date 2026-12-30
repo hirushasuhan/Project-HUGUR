@@ -710,7 +710,7 @@ export function setComposerContextPopoverOpen(open, opts) {
   }
   popover.classList.toggle("hidden", !shouldOpen);
   popover.setAttribute("aria-hidden", String(!shouldOpen));
-  try { popover.inert = !shouldOpen; } catch (_) {}
+  try { popover.inert = !shouldOpen; } catch {}
   if (shouldOpen) {
     if (typeof popover.removeAttribute === "function") popover.removeAttribute("inert");
   } else {
@@ -1380,7 +1380,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         <div class="grounding-badge-list">
           ${grounding.map(g => {
             const cleanTitle = _decodeCitTitle(g.title || g.url);
-            const host = (() => { try { return new URL(sanitizeUrl(g.url)).hostname.replace(/^www\./, ""); } catch (_) { return ""; } })();
+            const host = (() => { try { return new URL(sanitizeUrl(g.url)).hostname.replace(/^www\./, ""); } catch { return ""; } })();
             return `<a href="${escapeHtml(sanitizeUrl(g.url))}" target="_blank" rel="noopener noreferrer" class="grounding-pill" title="${escapeHtml(g.url || "")}">${escapeHtml(cleanTitle)}${host ? `<span class="grounding-host">${escapeHtml(host)}</span>` : ""}</a>`;
           }).join("")}
         </div>
@@ -1838,7 +1838,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         } else {
           btnEnablePc.disabled = false;
         }
-      } catch (_) {
+      } catch {
         btnEnablePc.disabled = false;
       }
     });
@@ -2396,7 +2396,7 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   } else {
     drawer.classList.toggle("collapsed", !shouldOpen);
     drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
-    try { drawer.inert = !shouldOpen; } catch (_) {}
+    try { drawer.inert = !shouldOpen; } catch {}
     if (shouldOpen) {
       drawer.removeAttribute("inert");
     } else {
@@ -2426,7 +2426,7 @@ function setProjectFileTreeCollapsed(collapsed) {
   }
   if (pane) {
     pane.setAttribute("aria-hidden", isCollapsed ? "true" : "false");
-    try { pane.inert = isCollapsed; } catch (_) {}
+    try { pane.inert = isCollapsed; } catch {}
     if (isCollapsed) {
       pane.setAttribute("inert", "");
     } else {
@@ -2931,7 +2931,7 @@ export async function activateProject(folderPath, options = {}) {
         if (listData && (listData.success || Array.isArray(listData.projects))) {
           projectsData = listData;
         }
-      } catch (_) {}
+      } catch {}
 
       const projObj = (projectsData.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
       activeProjectName = projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");

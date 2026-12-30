@@ -59,7 +59,7 @@ export function setVramInspectorDrawerOpen(isOpen, options = {}) {
   } else {
     drawer.classList.toggle("hidden", !open);
     drawer.setAttribute("aria-hidden", open ? "false" : "true");
-    try { drawer.inert = !open; } catch (_) {}
+    try { drawer.inert = !open; } catch {}
     if (open) {
       drawer.removeAttribute("inert");
     } else {
@@ -77,7 +77,7 @@ export function setVramInspectorDrawerOpen(isOpen, options = {}) {
   }
   try {
     localStorage.setItem("hugur_vram_drawer_open", open ? "1" : "0");
-  } catch (_) {}
+  } catch {}
 }
 
 export function applyRuntimeLifecyclePatch(lifecycle) {
@@ -532,7 +532,7 @@ export function disconnectRuntimeTelemetryStream({ paused = false } = {}) {
   if (_runtimeSseController) {
     const prevController = _runtimeSseController;
     _runtimeSseController = null;
-    try { prevController.abort(); } catch (_) {}
+    try { prevController.abort(); } catch {}
   }
 }
 
@@ -613,7 +613,7 @@ export async function connectRuntimeTelemetryStream() {
   if (_runtimeSseController) {
     const prevController = _runtimeSseController;
     _runtimeSseController = null;
-    try { prevController.abort(); } catch (_) {}
+    try { prevController.abort(); } catch {}
   }
   const controller = new AbortController();
   _runtimeSseController = controller;
@@ -647,11 +647,11 @@ export async function connectRuntimeTelemetryStream() {
             } else {
               renderRuntimeTelemetry(payload);
             }
-          } catch (_) {}
+          } catch {}
         }
       },
     });
-  } catch (err) {
+  } catch {
     if (controller.signal.aborted || _runtimeSseController !== controller) return;
   }
 

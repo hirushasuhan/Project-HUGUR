@@ -52,7 +52,7 @@ export async function loadCloudModels() {
   }
 }
 
-export function renderCloudProvidersHub(providers, activeModel, healthData) {
+export function renderCloudProvidersHub(providers, activeModel) {
   const container = document.getElementById("cloud-providers-hub");
   if (!container) return;
   container.innerHTML = "";
@@ -472,7 +472,7 @@ function updateActiveRunsSummary() {
   }
 }
 
-async function triggerSoloTaskAutoRun(taskId, title = "") {
+async function triggerSoloTaskAutoRun(taskId) {
   const tid = String(taskId || "").trim();
   if (!tid) return false;
   try {
@@ -781,7 +781,7 @@ export function setupHumanizerTool() {
         statusPillEl.classList.add("offline");
         statusPillEl.textContent = "Offline Deterministic Mode";
       }
-    } catch (_e) {
+    } catch {
       statusPillEl.classList.remove("ready");
       statusPillEl.classList.add("offline");
       statusPillEl.textContent = "Offline Deterministic Mode";
@@ -1035,7 +1035,7 @@ export function setupHumanizerTool() {
     let parsed = null;
     try {
       parsed = raw ? JSON.parse(raw) : null;
-    } catch (_e) {
+    } catch {
       parsed = null;
     }
     if (!res.ok) {
@@ -1545,7 +1545,7 @@ export function setupHumanizerTool() {
     try {
       await navigator.clipboard.writeText(out);
       showToast("Humanized text copied to clipboard.", "success", "Copied");
-    } catch (_e) {
+    } catch {
       showToast("Could not copy humanized text to clipboard.", "error");
     }
   });
@@ -2265,7 +2265,7 @@ export function openZeroKeyProviderPopover(options = {}) {
   } else {
     popover.classList.remove("hidden");
     popover.setAttribute("aria-hidden", "false");
-    try { popover.inert = false; } catch (_) {}
+    try { popover.inert = false; } catch {}
     popover.removeAttribute("inert");
     trigger.setAttribute("aria-expanded", "true");
   }
@@ -2294,7 +2294,7 @@ export function closeZeroKeyProviderPopover(options = {}) {
   if (popover) {
     popover.classList.add("hidden");
     popover.setAttribute("aria-hidden", "true");
-    try { popover.inert = true; } catch (_) {}
+    try { popover.inert = true; } catch {}
     popover.setAttribute("inert", "");
   }
   if (trigger) trigger.setAttribute("aria-expanded", "false");
@@ -2470,7 +2470,7 @@ export function updateZeroKeySetupBanner() {
   let isDismissed = false;
   try {
     isDismissed = localStorage.getItem(ZERO_KEY_BANNER_DISMISSED_KEY) === "1";
-  } catch (_) {}
+  } catch {}
   if (isDismissed && !downloadingNow) {
     banner.classList.add("hidden");
     closeZeroKeyProviderPopover();
@@ -2533,7 +2533,7 @@ export function setupZeroKeySetupBanner() {
           latestPreflightData = fresh;
           pf = fresh;
         }
-      } catch (_) {}
+      } catch {}
 
       if (pf && pf.ollama && pf.ollama.running && ((pf.models && pf.models.count) || 0) === 0) {
         const rec = pf.recommended_first_model || {
@@ -2652,7 +2652,7 @@ export function setupZeroKeySetupBanner() {
       if (isZeroKeyOnlineConsented(latestPreflightData)) {
         try {
           localStorage.setItem(ZERO_KEY_BANNER_DISMISSED_KEY, "1");
-        } catch (_) {}
+        } catch {}
       }
       const banner = document.getElementById("zero-key-setup-banner");
       if (banner) banner.classList.add("hidden");
@@ -2715,7 +2715,7 @@ export function startPreflightPolling() {
             stopPreflightPolling();
           }
         }
-      } catch (_) {}
+      } catch {}
     },
   });
 }

@@ -1517,7 +1517,7 @@ export async function syncDynamicMcpPromptsToSlashCommands() {
       const data = await res.json();
       if (!data || !data.success) return;
       refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
-    } catch (_) {
+    } catch {
       // Non-fatal slash-command sync failure; next trigger will retry.
     } finally {
       if (_mcpPromptsSyncInFlight === run) {
@@ -2363,7 +2363,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
               label: "Insert at cursor (inside string)",
               reason: "",
             };
-          } catch (_) {
+          } catch {
             // Fall through to copy-only fallback if surrounding JSON is invalid
           }
         }
@@ -2379,7 +2379,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
         label: "Insert at cursor (quoted string)",
         reason: "",
       };
-    } catch (_) {
+    } catch {
       // Fall through to copy-only fallback
     }
   }
@@ -2526,7 +2526,7 @@ function closeMcpSecretModal(options = {}) {
     const applyFocus = () => {
       if (!targetFocus || !targetFocus.isConnected || targetFocus.disabled) return;
       if (typeof targetFocus.focus === "function") {
-        try { targetFocus.focus(); } catch (_) {}
+        try { targetFocus.focus(); } catch {}
       }
     };
     applyFocus();
@@ -2894,7 +2894,6 @@ export function renderMcpInspector() {
 
   const servers = getInspectorServerList();
   const serverErrors = (typeof _mcpServerErrors !== "undefined" && _mcpServerErrors) ? _mcpServerErrors : {};
-  const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
   const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
 
   if (mcpServersCount) {
@@ -3725,7 +3724,7 @@ export function setupMcpForm() {
           let d = null;
           try {
             d = await res.json();
-          } catch (_) {
+          } catch {
             d = null;
           }
           if (!res.ok || !d || !d.success) {
@@ -3820,7 +3819,7 @@ export function setupMcpForm() {
             await navigator.clipboard.writeText(placeholder);
             copied = true;
           }
-        } catch (_) {
+        } catch {
           copied = false;
         }
         showToast(
@@ -4611,7 +4610,7 @@ export function setupFineTuneLab() {
         }
         statusBox.textContent = d.note || "Ready to export dataset or script.";
       }
-    } catch (_) {}
+    } catch {}
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
@@ -4858,7 +4857,7 @@ export function setupModels() {
       typeof triggerEl.focus === "function" &&
       document.contains(triggerEl)
     ) {
-      try { triggerEl.focus(); } catch (_) {}
+      try { triggerEl.focus(); } catch {}
     }
     switchHubImportMode(mode);
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.remove("hidden");
@@ -5441,7 +5440,7 @@ export function setupModels() {
           installModalPathInput.value = data.path;
           checkInstallPathStorage(data.path);
         }
-      } catch (e) {
+      } catch {
         const fallbackPath = window.__HUGUR_CAPABILITIES__?.default_model_storage_path || "";
         if (installModalPathInput && fallbackPath) {
           installModalPathInput.value = fallbackPath;
