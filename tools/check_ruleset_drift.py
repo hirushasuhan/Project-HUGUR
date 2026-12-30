@@ -30,6 +30,21 @@ DEFAULT_API_BASE = "https://api.github.com"
 ALLOWED_API_HOSTS = frozenset({"api.github.com"})
 
 
+class GitHubAPIError(RuntimeError):
+    """Raised when the GitHub REST API returns a non-success HTTP status."""
+
+    def __init__(
+        self, method: str, path: str, status_code: int, detail: str = ""
+    ) -> None:
+        self.method = method
+        self.path = path
+        self.status_code = status_code
+        self.detail = detail
+        super().__init__(
+            f"GitHub API {method} {path} failed with HTTP {status_code}: {detail}"
+        )
+
+
 @dataclasses.dataclass(frozen=True)
 class DriftAuditResult:
     passed: bool
@@ -136,8 +151,11 @@ def _github_request_json_with_headers(
             detail = exc.read().decode("utf-8", errors="replace")[:300]
         except Exception:
             detail = ""
-        raise RuntimeError(
-            f"GitHub API {method} {parsed.path} failed with HTTP {exc.code}: {detail}"
+        raise GitHubAPIError(
+            method=method,
+            path=parsed.path,
+            status_code=exc.code,
+            detail=detail,
         ) from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(
@@ -345,9 +363,16 @@ def compare_ruleset_against_spec(
     # Bypass actors
     expected_bypass = spec.get("bypass_actors", [])
     live_bypass = live.get("bypass_actors")
-    if not isinstance(live_bypass, list):
+    if "bypass_actors" not in live or live_bypass is None:
         drifts.append(
-            f"bypass_actors missing or non-list: got {type(live_bypass).__name__}"
+            "bypass_actors omitted from live ruleset payload (got None): "
+            "GitHub omits bypass_actors when the token lacks repository "
+            "Administration: Read-only permission; verify the GitHub App "
+            "installation permissions."
+        )
+    elif not isinstance(live_bypass, list):
+        drifts.append(
+            f"bypass_actors non-list payload: expected list, got {type(live_bypass).__name__}"
         )
     elif expected_bypass == [] and len(live_bypass) > 0:
         drifts.append(
@@ -599,6 +624,34 @@ def _write_summary(
             fh.write(text)
 
 
+def _format_api_error_diagnostic(exc: Exception, token_env: str) -> tuple[str, str]:
+    """Build an actionable (title, message) pair for GitHub API failures."""
+    status_code = exc.status_code if isinstance(exc, GitHubAPIError) else None
+    if status_code is None:
+        exc_text = str(exc)
+        if "HTTP 401" in exc_text:
+            status_code = 401
+        elif "HTTP 403" in exc_text:
+            status_code = 403
+
+    if status_code == 401:
+        return (
+            "ruleset-drift-audit auth error (HTTP 401)",
+            f"{exc}. Authentication failed for token in {token_env!r}: the token may be "
+            "expired, revoked, or malformed. In GitHub Actions, verify vars.RULESET_AUDIT_APP_ID "
+            "and secrets.RULESET_AUDIT_APP_PRIVATE_KEY for the read-only GitHub App, or mint "
+            "a fresh read-only token for local audits.",
+        )
+    if status_code == 403:
+        return (
+            "ruleset-drift-audit permission error (HTTP 403)",
+            f"{exc}. Access denied for token in {token_env!r}: confirm the read-only GitHub App "
+            "is installed on the target repository with Administration: Read-only permission "
+            "(never grant write permissions).",
+        )
+    return ("ruleset-drift-audit API error", str(exc))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Read-only audit comparing live GitHub rulesets against a committed ruleset JSON spec."
@@ -716,8 +769,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not token:
             print(
                 f"::error title=ruleset-drift-audit missing token::Environment variable "
-                f"{args.token_env!r} is empty. Provision a minimal read-only token scoped to "
-                "Administration: Read-only.",
+                f"{args.token_env!r} is empty. In GitHub Actions, configure repository variable "
+                "vars.RULESET_AUDIT_APP_ID and secret secrets.RULESET_AUDIT_APP_PRIVATE_KEY "
+                "for the read-only GitHub App (Administration: Read-only), or export a "
+                f"read-only token in {args.token_env} for local audits.",
                 file=sys.stderr,
             )
             return 1
@@ -741,8 +796,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for branch in legacy_branches
             }
         except (ValueError, RuntimeError) as exc:
+            error_title, error_message = _format_api_error_diagnostic(
+                exc, args.token_env
+            )
             print(
-                f"::error title=ruleset-drift-audit API error::{exc}", file=sys.stderr
+                f"::error title={error_title}::{error_message}",
+                file=sys.stderr,
             )
             return 1
         source_label = f"github:{args.repo}"

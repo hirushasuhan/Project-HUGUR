@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F841
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `cowork` domain namespace."""
 
 from __future__ import annotations
@@ -31,24 +31,16 @@ from ..system_service import _run_cowork_background_loop
 
 
 def _get_route_42(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "runbooks": list(NEXUS_RUNBOOKS.values())})
 
 
 def _get_route_69(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     tasks = _cowork_orchestrator.list_tasks(limit=30)
     self._send_json({"success": True, "tasks": [asdict(t) for t in tasks]})
 
 
 def _get_route_70(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     tid = query_params.get("task_id", [""])[0].strip()
     task = _cowork_orchestrator.get_task(tid)
     if not task:
@@ -73,17 +65,12 @@ def _get_route_70(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_71(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     folders = _connected_folders_mgr.list_folders()
     self._send_json({"success": True, "folders": [asdict(f) for f in folders]})
 
 
 def _get_route_72(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     m_type = query_params.get("type", [None])[0]
     mems = _auto_memory_mgr.list_all(mem_type=m_type)
     serializable = {k: [asdict(e) for e in v] for k, v in mems.items()}
@@ -97,9 +84,6 @@ def _get_route_72(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_73(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     profile = _stylometry_analyzer.load_profile()
     self._send_json(
         {
@@ -110,8 +94,6 @@ def _get_route_73(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_185(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     title = body.get("title", "Cowork Task").strip()
     goal = body.get("goal", "").strip()
@@ -137,8 +119,6 @@ def _post_route_185(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_186(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tid = body.get("task_id", "").strip()
     mode = body.get("mode", "team")
@@ -147,8 +127,6 @@ def _post_route_186(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_187(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tid = body.get("task_id", "").strip()
     msg = body.get("message", "").strip()
@@ -162,8 +140,6 @@ def _post_route_187(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_188(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tid = body.get("task_id", "").strip()
     summary = body.get("summary", "").strip()
@@ -175,8 +151,6 @@ def _post_route_188(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_189(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tid = body.get("task_id", "").strip()
     reason = body.get("reason", "Paused by user.").strip()
@@ -193,8 +167,6 @@ def _post_route_189(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_190(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tid = body.get("task_id", "").strip()
     resumed = _cowork_orchestrator.resume_task(tid)
@@ -217,8 +189,6 @@ def _post_route_190(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_191(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tid, tid_err = _extract_cowork_str(body, "task_id", required=True)
     reason, reason_err = _extract_cowork_str(
@@ -251,8 +221,6 @@ def _post_route_191(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_192(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     host_p, path_err = _extract_cowork_str(body, "path", required=True)
     name, name_err = _extract_cowork_str(body, "name", required=False, default="")
@@ -269,8 +237,6 @@ def _post_route_192(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_193(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     fid, fid_err = _extract_cowork_str(body, "folder_id", required=True)
     if fid_err:
@@ -290,8 +256,6 @@ def _post_route_193(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_194(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     mt, mt_err = _extract_cowork_str(
         body, "mem_type", required=False, default="user", allow_null=False
@@ -321,8 +285,6 @@ def _post_route_194(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_195(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     mt, mt_err = _extract_cowork_str(
         body, "mem_type", required=False, default="user", allow_null=False
@@ -373,8 +335,6 @@ def _post_route_196(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_197(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     samples = body.get("samples", [])
     tone = body.get("tone")
@@ -392,9 +352,6 @@ def _post_route_197(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_198(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     ok_del = _stylometry_analyzer.delete_profile()
     if ok_del:
         self._send_json({"success": True})
@@ -408,8 +365,6 @@ def _post_route_198(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_199(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     c_prompt = body.get("prompt", "").strip()
     c_models = body.get("models")
@@ -426,8 +381,6 @@ def _post_route_199(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_200(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     tid, tid_err = _extract_cowork_str(body, "task_id", required=True)
     decisions, dec_err = _extract_cowork_str_list(body, "decisions")
