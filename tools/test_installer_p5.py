@@ -875,15 +875,19 @@ class TestInstallerP5(unittest.TestCase):
 
         install_bat = self.packaging_dir / "install.bat"
         uninstall_bat = self.packaging_dir / "uninstall.bat"
+        root_install_bat = self.repo_root / "install.bat"
 
         install_text = install_bat.read_text(encoding="utf-8")
         uninstall_text = uninstall_bat.read_text(encoding="utf-8")
+        root_install_text = root_install_bat.read_text(encoding="utf-8")
 
-        # Verify neither file contains inline PowerShell registry logic
+        # Verify none of the batch scripts contain inline PowerShell registry logic
         self.assertNotIn("OpenSubKey($subKey, $true)", install_text)
         self.assertNotIn("OpenSubKey($subKey, $true)", uninstall_text)
+        self.assertNotIn("OpenSubKey($subKey, $true)", root_install_text)
         self.assertIn("update_path.ps1", install_text)
         self.assertIn("update_path.ps1", uninstall_text)
+        self.assertIn("update_path.ps1", root_install_text)
 
     @unittest.skipUnless(
         _has_windows_inno_setup() or _require_packaging_tests(),
@@ -1472,6 +1476,29 @@ class TestInstallerP5(unittest.TestCase):
         with open(install_target / "manifest.json", encoding="utf-8") as f:
             manifest_data = json.load(f)
         self.assertIn("assets/pai.ico", manifest_data.get("files", {}))
+
+    def test_21_root_install_bat_delegates_to_update_path(self) -> None:
+        """
+        Regression check: root install.bat delegates PATH registration to
+        packaging/update_path.ps1 via -File without duplicating inline
+        PowerShell registry logic, and fails closed if the helper is missing.
+        """
+        root_install_bat = self.repo_root / "install.bat"
+        self.assertTrue(root_install_bat.is_file(), "Root install.bat missing")
+        text = root_install_bat.read_text(encoding="utf-8")
+
+        self.assertIn("setlocal disabledelayedexpansion", text)
+        self.assertIn(
+            r'set "UPDATE_PATH_SCRIPT=%INSTALL_DIR%\packaging\update_path.ps1"', text
+        )
+        self.assertIn('if not exist "%UPDATE_PATH_SCRIPT%"', text)
+        self.assertIn(
+            'powershell -NoProfile -ExecutionPolicy Bypass -File "%UPDATE_PATH_SCRIPT%" '
+            '-Action Add -TargetDir "%INSTALL_DIR%" -RegSubKey "%PAI_REG_SUBKEY%"',
+            text,
+        )
+        self.assertNotIn("OpenSubKey($subKey, $true)", text)
+        self.assertNotIn("HUGUR_INSTALL_DIR", text)
 
 
 if __name__ == "__main__":

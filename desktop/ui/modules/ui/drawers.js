@@ -44,7 +44,7 @@ export const RightDrawerCoordinator = {
       if (id === excluded || !entry.autoCollapseHistory) continue;
       try {
         if (entry.isOpen()) return true;
-      } catch (_) {}
+      } catch {}
     }
     return false;
   },
@@ -81,7 +81,7 @@ export const RightDrawerCoordinator = {
           if (entry.isOpen()) {
             entry.close({ restoreFocus: false });
           }
-        } catch (_) {}
+        } catch {}
       });
     } finally {
       this._switchingToId = null;
