@@ -1261,6 +1261,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can still select `tr
 - **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
 Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
 
+### T217 — Premature Bridge Readiness Abort & False Release Rollback on Verbose/Non-UTF-8 Stdout (`B1`/`B8`)
+
+- **Spoofing:** `parse_bridge_ready_port` in `desktop/src-tauri/src/main.rs` still requires a valid `PAI_BRIDGE_READY` JSON object with a non-zero `u16` `port`, and loopback bridge routes remain gated by per-launch `X-PAI-Token` (`B1`).
+- **Tampering:** Removing the hardcoded 30-line cap (`BRIDGE_STARTUP_MAX_LINES`) and reading raw bytes with `BufRead::read_until(b'\n', ...)` + `String::from_utf8_lossy` prevents verbose startup warnings or non-UTF-8 preamble bytes from aborting readiness discovery and triggering false `release_slots::rollback_current_release` slot rollbacks (`B8`).
+- **Repudiation:** Readiness timeout or early EOF continues to terminate the bridge child via `spawn_bridge_once` and log rollback actions to `stderr` in `spawn_bridge_daemon`.
+- **Information disclosure:** No bridge tokens or credentials are printed on stdout (`desktop/bridge/server.py` emits only the ephemeral port in `PAI_BRIDGE_READY`), and no new IPC commands or external endpoints are introduced.
+- **Denial of service:** Removing the 30-line cap stops healthy verbose launches from being killed, while `BRIDGE_STARTUP_TIMEOUT` (15s) and deadline checks (`Instant::now().checked_add(timeout)`) inside the background reader thread bound parsing under continuous non-ready stdout floods; the post-ready drain loop prevents the bridge child from blocking on a full stdout pipe.
+- **Elevation of privilege:** No new Tauri capabilities, process privileges, or CSP relaxations are introduced; child process lifetime remains bound to Win32 Job Objects and POSIX parent-PID watchdogs (`T29`).
+Residual: a single unterminated line without `\n` from a misbehaving bridge child buffers in memory until `BRIDGE_STARTUP_TIMEOUT` (15s) terminates the child process. Verified by `desktop/src-tauri/src/main.rs` unit tests (`wait_for_bridge_ready_port_handles_verbose_preamble_and_drains_stdout`, `wait_for_bridge_ready_port_ignores_non_utf8_preamble_lines`, `wait_for_bridge_ready_port_times_out_on_continuous_non_ready_output`).
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
