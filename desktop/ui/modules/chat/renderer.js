@@ -2064,7 +2064,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         let d = {};
         try {
           d = await res.json();
-        } catch (_parseErr) {
+        } catch {
           d = { success: false, error: `HTTP ${res.status} ${res.statusText || "Error"}`.trim() };
         }
         const errMsg = String(
