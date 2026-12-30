@@ -12,6 +12,7 @@ from pathlib import Path
 from desktop.scripts.validate_tauri_config import validate_desktop_config
 from desktop.scripts.validate_tauri_ipc import (
     DEFAULT_MAIN_RS,
+    DEFAULT_UI_DIR,
     REPO_ROOT,
     _default_js_paths,
     validate_tauri_ipc,
@@ -456,6 +457,7 @@ class TestValidateTauriIpc(unittest.TestCase):
                 any("unknown payload key(s) progressPct" in e for e in errors), errors
             )
 
+<<<<<<< HEAD
     @staticmethod
     def _extract_validate_tauri_ipc_hook_block() -> str:
         pre_commit_path = REPO_ROOT / ".pre-commit-config.yaml"
@@ -548,6 +550,100 @@ class TestValidateTauriIpc(unittest.TestCase):
             self.assertIsNone(
                 updated_regex.search(rel),
                 f"validate-tauri-ipc regex unexpectedly matched unrelated path {rel!r}",
+            )
+
+    def test_default_js_paths_scans_all_non_vendor_ui_scripts_and_excludes_vendor(
+        self,
+    ) -> None:
+        discovered = _default_js_paths()
+        rel_paths = {p.relative_to(DEFAULT_UI_DIR).as_posix() for p in discovered}
+        all_ui_js = {
+            p.relative_to(DEFAULT_UI_DIR).as_posix()
+            for p in DEFAULT_UI_DIR.rglob("*.js")
+        }
+        vendor_js = {
+            p
+            for p in all_ui_js
+            if p.startswith("assets/vendor/") or p.startswith("assets/openui/")
+        }
+        self.assertEqual(
+            rel_paths,
+            all_ui_js - vendor_js,
+            "validate_tauri_ipc must scan every non-vendor JS file under desktop/ui/",
+        )
+        self.assertIn("app.js", rel_paths)
+        self.assertIn("splash.js", rel_paths)
+        self.assertIn("assets/artifact_preview_host.js", rel_paths)
+        self.assertIn("a11y_live.js", rel_paths)
+        self.assertIn("openui_host.js", rel_paths)
+        self.assertGreaterEqual(len(vendor_js), 4)
+        for vendored in vendor_js:
+            self.assertNotIn(vendored, rel_paths)
+
+    def test_negative_control_broken_ipc_in_assets_and_top_level_script_fails(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            main_rs, app_js, splash_js = _make_valid_ipc_fixture(root)
+            assets_dir = root / "assets"
+            vendor_dir = assets_dir / "vendor"
+            openui_dir = assets_dir / "openui"
+            vendor_dir.mkdir(parents=True)
+            openui_dir.mkdir(parents=True)
+
+            # Vendored bundles with bogus invokeTauri calls must be ignored.
+            (vendor_dir / "hljs.min.js").write_text(
+                'invokeTauri("vendor_ignored_cmd");\n', encoding="utf-8"
+            )
+            (openui_dir / "openui-bundle.min.js").write_text(
+                'invokeTauri("openui_ignored_cmd");\n', encoding="utf-8"
+            )
+
+            # Clean asset + top-level scripts pass.
+            preview_host = assets_dir / "artifact_preview_host.js"
+            preview_host.write_text("// clean helper\n", encoding="utf-8")
+            top_helper = root / "top_level_helper.js"
+            top_helper.write_text("// clean top-level helper\n", encoding="utf-8")
+
+            errors_clean, _ = validate_tauri_ipc(
+                main_rs_path=main_rs,
+                js_paths=_default_js_paths(app_js, splash_js),
+                allowed_unused_commands={},
+            )
+            self.assertEqual(errors_clean, [])
+
+            # Broken call inside assets/artifact_preview_host.js fails with relative path.
+            preview_host.write_text('invokeTauri("unknown_cmd");\n', encoding="utf-8")
+            errors_asset, _ = validate_tauri_ipc(
+                main_rs_path=main_rs,
+                js_paths=_default_js_paths(app_js, splash_js),
+                allowed_unused_commands={},
+            )
+            self.assertTrue(
+                any(
+                    "assets/artifact_preview_host.js:1 invokes unknown Tauri command 'unknown_cmd'"
+                    in e
+                    for e in errors_asset
+                ),
+                errors_asset,
+            )
+
+            # Broken call inside a top-level UI script fails with relative path.
+            preview_host.write_text("// clean helper\n", encoding="utf-8")
+            top_helper.write_text('invokeTauri("unknown_top_cmd");\n', encoding="utf-8")
+            errors_top, _ = validate_tauri_ipc(
+                main_rs_path=main_rs,
+                js_paths=_default_js_paths(app_js, splash_js),
+                allowed_unused_commands={},
+            )
+            self.assertTrue(
+                any(
+                    "top_level_helper.js:1 invokes unknown Tauri command 'unknown_top_cmd'"
+                    in e
+                    for e in errors_top
+                ),
+                errors_top,
             )
 
 
