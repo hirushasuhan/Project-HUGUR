@@ -694,7 +694,8 @@
   .mcp-tool-switch {
     flex-shrink: 0;
   }
-  .mcp-tool-switch:disabled {
+  .mcp-tool-switch:disabled,
+  .mcp-tool-switch[aria-disabled="true"] {
     opacity: 0.45;
     cursor: not-allowed;
   }
