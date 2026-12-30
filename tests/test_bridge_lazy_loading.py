@@ -288,6 +288,54 @@ print(json.dumps({
         self.assertEqual(data["patched_ret"], "patched")
         self.assertTrue(data["called"])
 
+    def test_lazy_module_importing_already_patched_sibling_restores_original(
+        self,
+    ) -> None:
+        script = """
+import json, sys
+from unittest.mock import MagicMock, patch
+import desktop.bridge as bridge_pkg
+import desktop.bridge_server as bs
+
+models_mod = bridge_pkg.load_domain_module("models_service")
+orig_fn = models_mod.load_projects_data
+handler_loaded_before = "desktop.bridge.handler_methods" in sys.modules
+
+sentinel_mock = MagicMock(return_value={"active_project": "", "projects": []})
+with patch.object(bs, "load_projects_data", sentinel_mock):
+    handler_mod = bridge_pkg.load_domain_module("handler_methods")
+    patched_in_models = models_mod.load_projects_data is sentinel_mock
+    patched_in_handler = handler_mod.load_projects_data is sentinel_mock
+
+restored_in_models = models_mod.load_projects_data is orig_fn
+restored_in_handler = handler_mod.load_projects_data is orig_fn
+
+print(json.dumps({
+    "handler_loaded_before": handler_loaded_before,
+    "patched_in_models": patched_in_models,
+    "patched_in_handler": patched_in_handler,
+    "restored_in_models": restored_in_models,
+    "restored_in_handler": restored_in_handler,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertFalse(data["handler_loaded_before"])
+        self.assertTrue(data["patched_in_models"])
+        self.assertTrue(data["patched_in_handler"])
+        self.assertTrue(data["restored_in_models"])
+        self.assertTrue(data["restored_in_handler"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -637,6 +637,24 @@ def _iter_loaded_modules() -> list[ModuleType]:
     return [*_LOADED_MODULES.values(), *_LOADED_ROUTE_MODULES.values()]
 
 
+def _resolve_unpatched_original(
+    name: str,
+    patched_val: Any,
+    originals: list[tuple[ModuleType, Any]],
+) -> Any:
+    """Recover the true unpatched binding when ``mod`` imported an already-patched symbol."""
+    owner_name = _SYMBOL_TO_MODULE.get(name)
+    owner_mod = _LOADED_MODULES.get(owner_name) if owner_name else None
+    if owner_mod is not None:
+        for other_mod, orig_val in originals:
+            if other_mod is owner_mod and orig_val is not patched_val:
+                return orig_val
+    for _, orig_val in originals:
+        if orig_val is not patched_val:
+            return orig_val
+    return _MISSING
+
+
 def _replay_patches_onto_module(mod: ModuleType) -> None:
     """Replay active patches onto ``mod`` only for symbols already bound in ``mod``."""
     mod_dict = mod.__dict__
@@ -644,7 +662,13 @@ def _replay_patches_onto_module(mod: ModuleType) -> None:
         if name in mod_dict:
             originals = _LAZY_PATCH_ORIGINALS.setdefault(name, [])
             if not any(m is mod for m, _ in originals):
-                originals.append((mod, mod_dict[name]))
+                current_val = mod_dict[name]
+                if current_val is val:
+                    true_orig = _resolve_unpatched_original(name, val, originals)
+                    if true_orig is not _MISSING:
+                        originals.append((mod, true_orig))
+                else:
+                    originals.append((mod, current_val))
             mod_dict[name] = val
     for name in _DELETED_ATTRS:
         mod_dict.pop(name, None)
@@ -755,6 +779,7 @@ def snapshot_attr_bindings(name: str) -> list[tuple[ModuleType, Any]]:
 def restore_attr_bindings(name: str, bindings: list[tuple[ModuleType, Any]]) -> None:
     """Restore previously snapshotted bindings of ``name`` across bridge modules."""
     with _LOAD_LOCK:
+        _sync_side_effect_imports()
         _PATCHED_ATTRS.pop(name, None)
         _DELETED_ATTRS.discard(name)
         lazy_originals = _LAZY_PATCH_ORIGINALS.pop(name, [])
@@ -785,6 +810,7 @@ def propagate_attr(name: str, value: Any) -> None:
         setattr(runtime_state, state_attr, value)
         return
     with _LOAD_LOCK:
+        _sync_side_effect_imports()
         _DELETED_ATTRS.discard(name)
         _PATCHED_ATTRS[name] = value
         if name in globals():
@@ -802,6 +828,7 @@ def delete_propagated_attr(name: str) -> None:
     if name in RUNTIME_STATE_ATTR_MAP:
         return
     with _LOAD_LOCK:
+        _sync_side_effect_imports()
         _PATCHED_ATTRS.pop(name, None)
         lazy_originals = _LAZY_PATCH_ORIGINALS.pop(name, [])
         if lazy_originals:
