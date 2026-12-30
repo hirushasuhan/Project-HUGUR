@@ -33,7 +33,7 @@ function _ensureWorkerVendors(text, core) {
       if (self.hljs && typeof self.hljs.highlight === "function") {
         _workerHljsLoaded = true;
       }
-    } catch (_) {}
+    } catch {}
   }
   if (
     !_workerKatexLoaded &&
@@ -46,7 +46,7 @@ function _ensureWorkerVendors(text, core) {
       if (self.katex && typeof self.katex.renderToString === "function") {
         _workerKatexLoaded = true;
       }
-    } catch (_) {}
+    } catch {}
   }
 }
 

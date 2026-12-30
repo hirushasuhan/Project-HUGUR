@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Bridge workspace route policies, origin/token auth, and boundary guards."""
 
 from __future__ import annotations
@@ -11,12 +11,32 @@ from typing import Any, NamedTuple
 
 sys.dont_write_bytecode = True
 
+from .events import (
+    _GRAPH_BRIDGE_CACHE,
+    _GRAPH_BRIDGE_LOCK,
+    _get_shared_deep_hardware_snapshot,
+)
 from .lazy import (
     _MAX_PARSE_FILE_BODY,
     _MAX_REQUEST_BODY,
     _MAX_SESSION_IMPORT_BODY,
+    HardwareTelemetry,
+    McpAppsHostManager,
+    WorkspaceGraphBridge,
+    _connected_folders_mgr,
     _LazySingletonProxy,
     agent_trace_otel,
+    compute_adaptive_context_budget,
+    memory_optimizer,
+    model_resource_manager,
+    workspace_guard,
+)
+from .logging_store import _log
+from .models_service import (
+    _get_active_sidecar_manager,
+    _invalidate_deep_hardware_snapshot_cache,
+    get_all_installed_local_models,
+    load_projects_data,
 )
 
 

@@ -218,7 +218,7 @@ export const chatHistoryStore = (() => {
     searchBackfillListeners.forEach((fn) => {
       try {
         fn(snapshot);
-      } catch (_) {}
+      } catch {}
     });
   }
 
@@ -252,7 +252,7 @@ export const chatHistoryStore = (() => {
   function hasLegacyRecoveryKey() {
     try {
       return localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY) !== null;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -274,7 +274,7 @@ export const chatHistoryStore = (() => {
         clearedAll: parsed.clearedAll === true,
         deletedIds,
       };
-    } catch (_) {
+    } catch {
       return { clearedAll: false, deletedIds: new Set() };
     }
   }
@@ -309,7 +309,7 @@ export const chatHistoryStore = (() => {
   function clearLegacyTombstones() {
     try {
       localStorage.removeItem(LEGACY_TOMBSTONES_KEY);
-    } catch (_) {}
+    } catch {}
   }
 
   function cleanupLegacyLocalStorageKeys() {
@@ -345,7 +345,7 @@ export const chatHistoryStore = (() => {
       }
       memoryMeta.set(parsed.id, toMetaRecord(parsed));
       memoryMessages.set(parsed.id, Array.isArray(parsed.messages) ? parsed.messages : []);
-    } catch (_) {}
+    } catch {}
   }
 
   function isWriteStillValid(sessionId, writeSeq) {
@@ -407,6 +407,20 @@ export const chatHistoryStore = (() => {
       meta.presetId = session.presetId.trim();
     } else {
       meta.presetId = "";
+    }
+    if (session && session.splitOrigin && typeof session.splitOrigin === "object") {
+      meta.splitOrigin = {
+        sourceSessionId: String(session.splitOrigin.sourceSessionId || ""),
+        sourceTitle: String(session.splitOrigin.sourceTitle || "Conversation"),
+        messageCount: Number.isFinite(Number(session.splitOrigin.messageCount))
+          ? Math.max(0, Math.floor(Number(session.splitOrigin.messageCount)))
+          : 0,
+        attachmentCount: Number.isFinite(Number(session.splitOrigin.attachmentCount))
+          ? Math.max(0, Math.floor(Number(session.splitOrigin.attachmentCount)))
+          : 0,
+        historySource: session.splitOrigin.historySource === "synced" ? "synced" : "local",
+        dismissed: Boolean(session.splitOrigin.dismissed),
+      };
     }
     return meta;
   }
@@ -521,7 +535,7 @@ export const chatHistoryStore = (() => {
           const db = event.target.result;
           cachedDb = db;
           db.onversionchange = () => {
-            try { db.close(); } catch (_) {}
+            try { db.close(); } catch {}
             cachedDb = null;
             dbPromise = null;
           };
@@ -557,7 +571,7 @@ export const chatHistoryStore = (() => {
     let raw = null;
     try {
       raw = localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY);
-    } catch (_) {
+    } catch {
       return { migrated: false };
     }
     if (!raw) return { migrated: false };
@@ -642,7 +656,7 @@ export const chatHistoryStore = (() => {
             });
           }
         }
-      } catch (_) {}
+      } catch {}
       hydrateFallbackActiveSession(tombstones);
       return sortSessionMetas(Array.from(memoryMeta.values())).map((m) => ({
         ...m,
@@ -847,7 +861,7 @@ export const chatHistoryStore = (() => {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
           }
         }
-      } catch (_) {}
+      } catch {}
     };
     removeFallbackIfMatching();
 
@@ -911,7 +925,7 @@ export const chatHistoryStore = (() => {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
           }
         }
-      } catch (_) {}
+      } catch {}
     };
     removeFallbackIfMatching();
 
@@ -997,7 +1011,7 @@ export const chatHistoryStore = (() => {
     recordLegacyClearedAll();
     try {
       localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
-    } catch (_) {}
+    } catch {}
 
     inFlightDestructiveOps += 1;
     const prevOp = pendingFlushPromise.catch(() => {});
@@ -1008,7 +1022,7 @@ export const chatHistoryStore = (() => {
           memoryMessages.clear();
           try {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
-          } catch (_) {}
+          } catch {}
         }
 
         const db = await openDb();
@@ -1418,9 +1432,9 @@ export const chatHistoryStore = (() => {
   };
 })();
 
-export function ensureChatHistoryReady() {
+export function ensureChatHistoryReady(options) {
   if (!chatHistoryReadyPromise) {
-    return initChatHistory();
+    return initChatHistory(options);
   }
   return chatHistoryReadyPromise;
 }
@@ -1503,7 +1517,7 @@ export function setChatHistoryCollapsed(collapsed, options = {}) {
   }
 }
 
-export function initChatHistory() {
+export function initChatHistory({ deferBackendReconcile = false } = {}) {
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
   if (typeof loadChatDrafts === "function") {
@@ -1830,6 +1844,31 @@ export function initChatHistory() {
       await unarchiveChatSession(activeSessionId);
     }
   });
+
+  document.getElementById("btn-split-origin-view-source")?.addEventListener("click", async (e) => {
+    await ensureChatHistoryReady();
+    const btn = e.currentTarget;
+    const sourceId = btn && btn.dataset ? String(btn.dataset.sourceSessionId || "").trim() : "";
+    if (sourceId && typeof switchChatSession === "function") {
+      await switchChatSession(sourceId);
+    }
+  });
+
+  document.getElementById("btn-split-origin-dismiss")?.addEventListener("click", async () => {
+    await ensureChatHistoryReady();
+    const activeSes = Array.isArray(chatSessions)
+      ? chatSessions.find((s) => s && s.id === activeSessionId)
+      : null;
+    if (activeSes && activeSes.splitOrigin && typeof activeSes.splitOrigin === "object") {
+      activeSes.splitOrigin.dismissed = true;
+      if (typeof syncSplitOriginUi === "function") {
+        syncSplitOriginUi(activeSes);
+      }
+      await saveChatSessions(activeSes.id);
+    } else {
+      document.getElementById("split-origin-banner")?.classList.add("hidden");
+    }
+  });
   const btnNewFolder = document.getElementById("btn-new-folder");
   btnNewFolder?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
@@ -1982,7 +2021,7 @@ export function initChatHistory() {
         activeSessionId = targetSession.id;
         try {
           localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
-        } catch (_) {}
+        } catch {}
         renderChatHistorySidebar();
         await ensureSessionMessagesLoaded(targetSession);
         if (activeSessionId === targetSession.id) {
@@ -1997,11 +2036,13 @@ export function initChatHistory() {
     renderChatHistorySidebar();
   })();
 
-  chatHistoryReadyPromise.then(() => {
-    if (typeof reconcileBackendChatJobs === "function") {
-      reconcileBackendChatJobs();
-    }
-  });
+  if (!deferBackendReconcile) {
+    chatHistoryReadyPromise.then(() => {
+      if (typeof reconcileBackendChatJobs === "function") {
+        reconcileBackendChatJobs();
+      }
+    });
+  }
 
   return chatHistoryReadyPromise;
 }
