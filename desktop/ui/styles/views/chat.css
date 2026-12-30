@@ -526,8 +526,18 @@
   .chat-history-item:focus-within .chat-history-row-buttons,
   .chat-history-item.menu-open .chat-history-row-buttons {
     max-width: 244px;
+    width: 128px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 1px;
     opacity: 1;
     pointer-events: auto;
+  }
+  .chat-history-item:hover .chat-history-item-actions,
+  .chat-history-item:focus-within .chat-history-item-actions,
+  .chat-history-item.menu-open .chat-history-item-actions {
+    max-width: calc(100% - 22px);
+    overflow: visible;
   }
   .btn-session-action {
     display: inline-flex;
