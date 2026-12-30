@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F841
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `models` domain namespace."""
 
 from __future__ import annotations
@@ -18,9 +18,12 @@ from ..events import (
     _validate_model_name_param,
 )
 from ..lazy import (
+    CLOUD_PROVIDERS,
     _model_hub_mod,
     assess_install_and_run_readiness,
+    get_provider_keys,
     is_internet_enabled,
+    load_cloud_config,
     memory_optimizer,
 )
 from ..logging_store import _log
@@ -58,23 +61,15 @@ from ..state import runtime_state
 
 
 def _get_route_5(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_get_models()
 
 
 def _get_route_6(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "recommended": load_recommended_catalog()})
 
 
 def _get_route_57(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     target_p = (
         query_params.get("path", [get_model_storage_path()])[0]
         or get_model_storage_path()
@@ -91,9 +86,7 @@ def _get_route_57(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_58(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     m_tag = query_params.get("model", [""])[0].strip()
     target_p = (
         query_params.get("path", [get_model_storage_path()])[0]
@@ -104,17 +97,13 @@ def _get_route_58(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_59(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     status_code, payload = _handle_get_model_load_config(query_params)
     self._send_json(payload, status=status_code)
 
 
 def _get_route_60(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     q = (query_params.get("q", [""])[0] or "").strip()
     try:
         lim = int(query_params.get("limit", ["12"])[0] or 12)
@@ -125,25 +114,18 @@ def _get_route_60(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_61(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     repo_id = (query_params.get("repo_id", [""])[0] or "").strip()
     status_code, payload = list_huggingface_gguf_files(repo_id)
     self._send_json(payload, status=status_code)
 
 
 def _get_route_62(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "roots": list_external_gguf_roots_info()})
 
 
 def _get_route_63(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     q = query_params.get("q", [""])[0].strip()
     reg = query_params.get("registry", ["all"])[0].strip().lower()
     cap = query_params.get("capability", ["all"])[0].strip().lower()
@@ -170,9 +152,7 @@ def _get_route_63(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_64(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     mid = (
         query_params.get("id", [""])[0].strip()
         or query_params.get("model_id", [""])[0].strip()
@@ -189,9 +169,6 @@ def _get_route_64(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_65(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
     self._send_json(
         {
@@ -204,9 +181,7 @@ def _get_route_65(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_66(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     stream_flag = query_params.get("stream", ["0"])[0].strip().lower() in (
         "1",
         "true",
@@ -225,16 +200,11 @@ def _get_route_66(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_83(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(_openai_local_server.get_status())
 
 
 def _get_route_84(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     status_filter = (query_params.get("status", ["all"])[0] or "all").strip().lower()
     try:
         limit = max(1, min(500, int(query_params.get("limit", ["200"])[0] or "200")))
@@ -265,8 +235,6 @@ def _get_route_84(self: Any, ctx: RouteContext) -> None:
 
 def _get_route_85(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     raw_log_id = path[len("/api/local-server/logs/") :].strip()
     if not re.fullmatch(r"[1-9][0-9]{0,12}", raw_log_id):
         self._send_json({"success": False, "error": "Invalid log id."}, status=400)
@@ -285,15 +253,11 @@ def _get_route_85(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_105(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_pull_model(body)
 
 
 def _post_route_106(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     raw_name = body.get("name")
     if raw_name is None or raw_name == "":
@@ -321,16 +285,11 @@ def _post_route_106(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_107(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     recs, sync_meta = refresh_recommended_catalog_with_status()
     self._send_json({"success": True, "recommended": recs, "sync": sync_meta})
 
 
 def _post_route_108(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     custom_p = str(body.get("path") or "").strip()
     if not custom_p:
@@ -389,8 +348,6 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_109(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     import_p = str(body.get("path") or "").strip()
     action = str(body.get("action") or "link_root").strip().lower()
@@ -432,16 +389,73 @@ def _post_route_109(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_111(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     status_code, payload = _handle_post_model_load_config(body or {})
     self._send_json(payload, status=status_code)
 
 
+def _check_cloud_model_key_requirement(
+    model_name: str,
+) -> tuple[bool, str | None, str | None]:
+    """Return (missing_key, provider_id, error_msg) for keyless non-zero-key cloud models."""
+    m_clean = (model_name or "").strip()
+    m_lower = m_clean.lower()
+    if not m_lower:
+        return False, None, None
+
+    # 1. Virtual routing models are unaffected
+    virtual_models = globals().get("VIRTUAL_MODELS") or ()
+    if m_lower in virtual_models or m_lower.startswith("auto:"):
+        return False, None, None
+
+    # 2. Local Ollama parameter-tagged models (e.g. llama3.2:3b, qwen2.5-coder:14b) are unaffected
+    if ":" in m_lower and not m_lower.endswith(":free") and "/" not in m_lower:
+        return False, None, None
+
+    cfg = load_cloud_config()
+
+    # 3. User-configured custom cloud models with a saved key are allowed
+    for cm in cfg.get("configured_models", []) or []:
+        if (
+            isinstance(cm, dict)
+            and str(cm.get("model_name") or "").strip().lower() == m_lower
+            and str(cm.get("api_key") or "").strip()
+        ):
+            return False, None, None
+
+    # 4. Check registered CLOUD_PROVIDERS
+    matched_providers: list[tuple[str, dict[str, Any]]] = []
+    for prov_id, meta in CLOUD_PROVIDERS.items():
+        if not isinstance(meta, dict):
+            continue
+        prov_models = [str(pm).strip().lower() for pm in (meta.get("models") or [])]
+        if m_lower in prov_models:
+            matched_providers.append((prov_id, meta))
+
+    if not matched_providers:
+        return False, None, None
+
+    for prov_id, meta in matched_providers:
+        if bool(meta.get("zero_key", False)):
+            return False, None, None
+        real_keys = [
+            str(k).strip()
+            for k in (get_provider_keys(prov_id, cfg=cfg) or [])
+            if k and str(k).strip() and str(k).strip() != "zero-key-open"
+        ]
+        if real_keys:
+            return False, None, None
+
+    first_prov_id, first_meta = matched_providers[0]
+    prov_display = str(first_meta.get("display_name") or first_prov_id.upper())
+    return (
+        True,
+        first_prov_id,
+        f"Add a {prov_display} API key before activating {m_clean}.",
+    )
+
+
 def _post_route_112(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     m = str(body.get("model") or "").strip()
     preload = bool(body.get("preload", False))
@@ -452,6 +466,20 @@ def _post_route_112(self: Any, ctx: RouteContext) -> None:
         if not ok_m:
             self._send_json({"success": False, "error": err_m}, status=400)
         else:
+            missing_key, missing_prov, missing_err = _check_cloud_model_key_requirement(
+                m
+            )
+            if missing_key:
+                self._send_json(
+                    {
+                        "success": False,
+                        "needs_api_key": True,
+                        "provider": missing_prov,
+                        "error": missing_err,
+                    },
+                    status=400,
+                )
+                return
             prev_m = get_current_model()
             set_current_model(m)
             try:
@@ -514,8 +542,6 @@ def _post_route_112(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_113(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     eject_all = bool(body.get("eject_all", False))
     target_engine = (
@@ -663,8 +689,6 @@ def _post_route_113(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_114(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     action = str(body.get("action") or "add").strip().lower()
     if action == "add":
@@ -701,8 +725,6 @@ def _post_route_114(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_115(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     force = bool(body.get("force", False))
     folders = body.get("folders") if isinstance(body.get("folders"), list) else None
@@ -713,8 +735,6 @@ def _post_route_115(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_116(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     action = str(body.get("action") or "enqueue").strip().lower()
     if action == "enqueue":
@@ -771,8 +791,6 @@ def _post_route_116(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_219(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     res = _openai_local_server.start(
         port=body.get("port") if isinstance(body, dict) else None
@@ -782,15 +800,10 @@ def _post_route_219(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_220(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(_openai_local_server.stop())
 
 
 def _post_route_221(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     res = _openai_local_server.update_config(body if isinstance(body, dict) else {})
     code = 409 if res.get("port_conflict") else (200 if res.get("success") else 400)
@@ -798,14 +811,10 @@ def _post_route_221(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_222(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(_openai_local_server.clear_logs())
 
 
 def _delete_route_235(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
     body = ctx.body
     target_path = (query_params.get("path", [""])[0] or "").strip()

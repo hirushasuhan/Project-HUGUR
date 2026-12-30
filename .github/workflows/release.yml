@@ -351,7 +351,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.vars.outputs.VERSION }}
           RELEASE_CHANNEL: ${{ steps.vars.outputs.CHANNEL }}
         run: |
-          python tools/package_release.py --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
+          python -m tools.package_release --version $env:RELEASE_VERSION --channel $env:RELEASE_CHANNEL --output-dir dist
 
       - name: Verify Release Archives & Checksums
         env:
