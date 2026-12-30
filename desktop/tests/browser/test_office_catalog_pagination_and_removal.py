@@ -696,6 +696,11 @@ class TestOfficeCatalogPaginationAndRemovalE2E(unittest.TestCase):
         )
         agency_btn_text = page.evaluate(
             """() => {
+              const searchEl = document.getElementById('agency-search-input');
+              if (searchEl) {
+                searchEl.value = 'security-auditor';
+                renderAgencyDirectory({ reset: true });
+              }
               const card = document.querySelector('.agency-role-card[data-agency-id="security-auditor"]');
               const btn = card ? card.querySelector('.btn-hire-agency-office') : null;
               return btn ? { text: btn.textContent.trim(), disabled: btn.disabled } : null;
