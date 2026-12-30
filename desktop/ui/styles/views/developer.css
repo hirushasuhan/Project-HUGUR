@@ -247,7 +247,7 @@
 
   .dev-workspace-grid {
     display: grid;
-    grid-template-columns: minmax(300px, 38%) minmax(0, 1fr);
+    grid-template-columns: minmax(340px, 44%) minmax(0, 1fr);
     gap: 20px;
     align-items: stretch;
   }
@@ -467,7 +467,7 @@
   }
 
   .dev-seg-btn {
-    padding: 4px 9px;
+    padding: 4px 6px;
     border: none;
     border-radius: var(--radius-sm);
     background: transparent;
@@ -881,6 +881,31 @@
   .dev-inspector-tokens strong {
     color: var(--text-main);
     font-weight: 500;
+  }
+
+  .dev-inspector-chain-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 16px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--bg-code);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .dev-inspector-chain-meta.hidden {
+    display: none;
+  }
+
+  .dev-inspector-chain-val {
+    color: var(--text-secondary);
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .dev-inspector-notice {

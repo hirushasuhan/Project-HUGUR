@@ -427,8 +427,8 @@ def _extract_js_object_keys(obj_literal: str) -> tuple[list[str], bool]:
         return [], False
 
     keys: list[str] = []
-    for entry in _split_top_level(body, ","):
-        entry = entry.strip()
+    for raw_entry in _split_top_level(body, ","):
+        entry = raw_entry.strip()
         if not entry:
             continue
         if entry.startswith("..."):
