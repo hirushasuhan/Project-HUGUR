@@ -785,7 +785,6 @@ _bind_boot_symbols()
 
 def _bind_newly_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
     """Bind cross-module globals into a newly loaded lazy domain module and replace proxies."""
-    _LOADED_DOMAIN_MODULES[mod_name] = mod
     _track_loaded_module(mod)
     mod_dict = mod.__dict__
     pkg_globals = globals()
@@ -833,6 +832,9 @@ def _bind_newly_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
     for patch_name, patch_val in _PENDING_PATCHES.items():
         if patch_name in mod_dict or patch_name in _EXPORTED_SYMBOLS:
             mod_dict[patch_name] = patch_val
+
+    # Publish to unlocked fast-path lookup only after binding and patch replay finish.
+    _LOADED_DOMAIN_MODULES[mod_name] = mod
 
 
 def ensure_module_loaded(mod_name: str) -> ModuleType:
@@ -919,6 +921,11 @@ def __getattr__(name: str) -> Any:
         cls = lazy.VaultSecurityError
         globals()[name] = cls
         return cls
+    if name == "webbrowser":
+        import webbrowser as _webbrowser
+
+        globals()[name] = _webbrowser
+        return _webbrowser
     if name == "DOMAIN_MODULES":
         return (
             *BOOT_MODULES,
@@ -945,7 +952,7 @@ def __dir__() -> list[str]:
         set(globals().keys())
         | _LAZY_DOMAIN_MODULE_SET
         | set(_LAZY_SYMBOL_TO_MODULE.keys())
-        | {"VaultSecurityError", "DOMAIN_MODULES", "ALL_BRIDGE_MODULES"}
+        | {"VaultSecurityError", "webbrowser", "DOMAIN_MODULES", "ALL_BRIDGE_MODULES"}
     )
 
 

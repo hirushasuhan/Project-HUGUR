@@ -152,6 +152,60 @@ print(json.dumps({
         self.assertTrue(data["restored"])
         self.assertEqual(data["store_cls"], "PromptTemplateStore")
 
+    def test_lazy_webbrowser_and_handler_autospec_patch(self) -> None:
+        script = """
+import json, sys, unittest.mock as mock
+import desktop.bridge_server as bs
+
+webbrowser_unloaded_at_boot = "webbrowser" not in sys.modules
+chat_pipeline_unloaded_at_boot = "desktop.bridge.chat_pipeline" not in sys.modules
+
+wb = bs.webbrowser
+import webbrowser as stdlib_wb
+wb_matches = wb is stdlib_wb
+
+called = []
+with mock.patch.object(
+    bs.PAIBridgeHandler,
+    "_execute_chat_pipeline_sync",
+    autospec=True,
+    side_effect=lambda _self, req, task_id=None: (called.append((req, task_id)) or {"ok": True}),
+) as patched:
+    is_callable_mock = callable(patched)
+    dummy = object.__new__(bs.PAIBridgeHandler)
+    res = dummy._execute_chat_pipeline_sync({"prompt": "hi"}, task_id="t1")
+
+restored_callable = callable(getattr(bs.PAIBridgeHandler, "_execute_chat_pipeline_sync"))
+print(json.dumps({
+    "webbrowser_unloaded_at_boot": webbrowser_unloaded_at_boot,
+    "chat_pipeline_unloaded_at_boot": chat_pipeline_unloaded_at_boot,
+    "wb_matches": wb_matches,
+    "is_callable_mock": is_callable_mock,
+    "res": res,
+    "called_len": len(called),
+    "restored_callable": restored_callable,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertTrue(data["webbrowser_unloaded_at_boot"])
+        self.assertTrue(data["chat_pipeline_unloaded_at_boot"])
+        self.assertTrue(data["wb_matches"])
+        self.assertTrue(data["is_callable_mock"])
+        self.assertEqual(data["res"], {"ok": True})
+        self.assertEqual(data["called_len"], 1)
+        self.assertTrue(data["restored_callable"])
+
 
 if __name__ == "__main__":
     unittest.main()

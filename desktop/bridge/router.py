@@ -106,20 +106,20 @@ class RouteRegistry:
         with self._lazy_lock:
             if namespace in self._loaded_namespaces:
                 return
-            entry = self._lazy_namespaces.pop(namespace, None)
+            entry = self._lazy_namespaces.get(namespace)
             if entry is None:
                 return
-            self._loaded_namespaces.add(namespace)
             entry.loader(self)
+            self._lazy_namespaces.pop(namespace, None)
+            self._loaded_namespaces.add(namespace)
 
     def ensure_all_loaded(self) -> None:
         """Eagerly load all remaining deferred route namespaces (used for enumeration)."""
         if not self._lazy_namespaces:
             return
         with self._lazy_lock:
-            pending = list(self._lazy_namespaces.keys())
-        for ns in pending:
-            self._ensure_namespace_loaded(ns)
+            for ns in list(self._lazy_namespaces.keys()):
+                self._ensure_namespace_loaded(ns)
 
     def register(
         self,
@@ -211,48 +211,54 @@ class RouteRegistry:
             return found
 
         if not self._lazy_namespaces:
-            return None
+            # Re-check once in case a concurrent thread finished loading the last
+            # lazy namespace between our initial _match_loaded check and now.
+            return self._match_loaded(norm_method, path)
 
         with self._lazy_lock:
+            found = self._match_loaded(norm_method, path)
+            if found is not None:
+                return found
+
             entries = tuple(self._lazy_namespaces.values())
 
-        # 1. Exact-path lazy namespace matches take priority to avoid loading
-        # broader overlapping prefix namespaces unnecessarily.
-        exact_matched_ns = [e.namespace for e in entries if path in e.exact_paths]
-        if exact_matched_ns:
-            for ns in exact_matched_ns:
-                self._ensure_namespace_loaded(ns)
-            found = self._match_loaded(norm_method, path)
-            if found is not None:
-                return found
-
-        # 2. Prefix-based lazy namespace matches.
-        prefix_matched_ns = [
-            e.namespace
-            for e in entries
-            if e.namespace not in self._loaded_namespaces
-            and any(_path_matches_prefix(path, pref) for pref in e.prefixes)
-        ]
-        if prefix_matched_ns:
-            for ns in prefix_matched_ns:
-                self._ensure_namespace_loaded(ns)
-            found = self._match_loaded(norm_method, path)
-            if found is not None:
-                return found
-
-        # 3. Fallback namespaces (e.g. static UI assets for non-/api/ paths).
-        if not path.startswith("/api/"):
-            fallback_ns = [
-                e.namespace
-                for e in entries
-                if e.fallback and e.namespace not in self._loaded_namespaces
-            ]
-            if fallback_ns:
-                for ns in fallback_ns:
+            # 1. Exact-path lazy namespace matches take priority to avoid loading
+            # broader overlapping prefix namespaces unnecessarily.
+            exact_matched_ns = [e.namespace for e in entries if path in e.exact_paths]
+            if exact_matched_ns:
+                for ns in exact_matched_ns:
                     self._ensure_namespace_loaded(ns)
                 found = self._match_loaded(norm_method, path)
                 if found is not None:
                     return found
+
+            # 2. Prefix-based lazy namespace matches.
+            prefix_matched_ns = [
+                e.namespace
+                for e in entries
+                if e.namespace not in self._loaded_namespaces
+                and any(_path_matches_prefix(path, pref) for pref in e.prefixes)
+            ]
+            if prefix_matched_ns:
+                for ns in prefix_matched_ns:
+                    self._ensure_namespace_loaded(ns)
+                found = self._match_loaded(norm_method, path)
+                if found is not None:
+                    return found
+
+            # 3. Fallback namespaces (e.g. static UI assets for non-/api/ paths).
+            if not path.startswith("/api/"):
+                fallback_ns = [
+                    e.namespace
+                    for e in entries
+                    if e.fallback and e.namespace not in self._loaded_namespaces
+                ]
+                if fallback_ns:
+                    for ns in fallback_ns:
+                        self._ensure_namespace_loaded(ns)
+                    found = self._match_loaded(norm_method, path)
+                    if found is not None:
+                        return found
 
         return None
 

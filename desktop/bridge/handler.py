@@ -107,33 +107,70 @@ _HANDLER_MIXIN_METHODS: tuple[str, ...] = (
 )
 
 
-class _LazyMixinMethod:
-    """Descriptor that loads a lazy mixin module on first access and binds the real attribute."""
-
-    __slots__ = ("_mod_name", "_mixin_cls_name", "_name")
-
-    def __init__(self, mod_name: str, mixin_cls_name: str, name: str) -> None:
-        self._mod_name = mod_name
-        self._mixin_cls_name = mixin_cls_name
-        self._name = name
-
-    def __get__(self, instance: Any, owner: type | None = None) -> Any:
-        cls = owner if owner is not None else type(instance)
-        parent_pkg = sys.modules.get(__package__) if __package__ else None
-        if parent_pkg is not None and hasattr(parent_pkg, "ensure_module_loaded"):
-            target_mod = parent_pkg.ensure_module_loaded(self._mod_name)
-        else:
-            import importlib
-
-            target_mod = importlib.import_module(f".{self._mod_name}", __package__)
-        mixin_cls = getattr(target_mod, self._mixin_cls_name)
-        raw_attr = mixin_cls.__dict__[self._name]
-        setattr(PAIBridgeHandler, self._name, raw_attr)
-        return raw_attr.__get__(instance, cls)
+_LAZY_METHOD_OWNERS: dict[str, tuple[str, str]] = {
+    **{
+        name: ("chat_pipeline", "_ChatPipelineHandlerMixin")
+        for name in _CHAT_PIPELINE_METHODS
+    },
+    **{
+        name: ("handler_methods", "_BridgeHandlerMethodsMixin")
+        for name in _HANDLER_MIXIN_METHODS
+    },
+}
 
 
-class PAIBridgeHandler(BaseHTTPRequestHandler):
+def _resolve_lazy_handler_attr(name: str) -> Any:
+    """Load the owning lazy mixin module and bind the real attribute on PAIBridgeHandler."""
+    owner_info = _LAZY_METHOD_OWNERS.get(name)
+    if owner_info is None:
+        raise AttributeError(name)
+    mod_name, mixin_cls_name = owner_info
+    parent_pkg = sys.modules.get(__package__) if __package__ else None
+    if parent_pkg is not None and hasattr(parent_pkg, "ensure_module_loaded"):
+        target_mod = parent_pkg.ensure_module_loaded(mod_name)
+    else:
+        import importlib
+
+        target_mod = importlib.import_module(f".{mod_name}", __package__)
+    mixin_cls = getattr(target_mod, mixin_cls_name)
+    raw_attr = mixin_cls.__dict__[name]
+    setattr(PAIBridgeHandler, name, raw_attr)
+    return raw_attr
+
+
+class _LazyHandlerMeta(type):
+    """Metaclass resolving deferred PAIBridgeHandler mixin methods on first class access.
+
+    Keeping deferred methods out of PAIBridgeHandler.__dict__ at boot ensures
+    unittest.mock.patch.object(..., autospec=True) triggers __getattr__ and inspects
+    the real function signature instead of a non-callable descriptor placeholder.
+    """
+
+    def __getattr__(cls, name: str) -> Any:
+        if name in _LAZY_METHOD_OWNERS:
+            raw_attr = _resolve_lazy_handler_attr(name)
+            return raw_attr.__get__(None, cls)
+        raise AttributeError(f"type object {cls.__name__!r} has no attribute {name!r}")
+
+    def __dir__(cls) -> list[str]:
+        base = set(super().__dir__())
+        return sorted(base | set(_LAZY_METHOD_OWNERS.keys()))
+
+
+class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _LAZY_METHOD_OWNERS:
+            raw_attr = _resolve_lazy_handler_attr(name)
+            return raw_attr.__get__(self, type(self))
+        raise AttributeError(
+            f"{type(self).__name__!r} object has no attribute {name!r}"
+        )
+
+    def __dir__(self) -> list[str]:
+        base = set(super().__dir__())
+        return sorted(base | set(_LAZY_METHOD_OWNERS.keys()))
 
     # Aligned with desktop/src-tauri/tauri.conf.json for browser-mode parity.
     BROWSER_UI_CSP = (
@@ -613,20 +650,3 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return False
 
         return True
-
-
-for _cp_method_name in _CHAT_PIPELINE_METHODS:
-    setattr(
-        PAIBridgeHandler,
-        _cp_method_name,
-        _LazyMixinMethod("chat_pipeline", "_ChatPipelineHandlerMixin", _cp_method_name),
-    )
-
-for _hm_method_name in _HANDLER_MIXIN_METHODS:
-    setattr(
-        PAIBridgeHandler,
-        _hm_method_name,
-        _LazyMixinMethod(
-            "handler_methods", "_BridgeHandlerMethodsMixin", _hm_method_name
-        ),
-    )
