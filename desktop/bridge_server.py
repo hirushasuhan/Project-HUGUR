@@ -9,19 +9,18 @@ This module is a thin backward-compatible facade over the modularized
   - All public and test-imported symbols (``HOST``, ``PORT``, ``PAI_BRIDGE_TOKEN``,
     ``PAIBridgeHandler``, ``ChatJobManager``, ``PAIUpdateManager``,
     ``AssistantPresetStore``, ``PromptTemplateStore``, ``OpenAILocalHandler``,
-    ``OpenAILocalServer``, ``run_bridge_server``, etc.), resolving non-boot domain
-    symbols lazily via PEP 562 / ``_BridgeFacadeModule.__getattr__``.
-  - Transparent attribute patch propagation so existing unit tests that monkeypatch
-    ``desktop.bridge_server.<symbol>`` continue to work seamlessly even before the
-    target lazy module is imported.
+    ``OpenAILocalServer``, ``run_bridge_server``, etc.).
+  - Live runtime state forwarding to ``BridgeRuntimeState`` and transparent
+    attribute patch propagation so existing unit tests that monkeypatch
+    ``desktop.bridge_server.<symbol>`` continue to work seamlessly.
 """
 
 from __future__ import annotations
 
 import sys
 import types
-from http.server import ThreadingHTTPServer  # noqa: F401
-from typing import Any
+from collections import deque
+from typing import TYPE_CHECKING, Any
 
 # Imported bridge modules live inside signed release slots. Bytecode caches
 # would create unlisted files there and make later release verification fail.
@@ -34,75 +33,94 @@ try:
 except ImportError:
     import bridge as _bridge_pkg  # type: ignore[no-redef]
 
-_FACADE_RESERVED_NAMES = frozenset(
-    {
-        "__name__",
-        "__doc__",
-        "__package__",
-        "__loader__",
-        "__spec__",
-        "__file__",
-        "__cached__",
-        "__builtins__",
-    }
-)
+from http.server import ThreadingHTTPServer  # noqa: E402, F401
 
-# Re-export boot-critical bridge package symbols into this compatibility facade.
-# Non-boot domain symbols resolve on demand via _BridgeFacadeModule.__getattr__.
-for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
-    if _name not in _FACADE_RESERVED_NAMES:
-        globals()[_name] = _value
+if TYPE_CHECKING:
+    PORT: int
+    ChatJobManager: Any
+    PAIUpdateManager: Any
+    AssistantPresetStore: Any
+    PromptTemplateStore: Any
+    OpenAILocalHandler: Any
+    OpenAILocalServer: Any
+    RuntimeTelemetryBroadcaster: Any
+    BridgeEventBus: Any
 
-# Explicit boot-critical re-exports for static analyzers and launcher callers.
+# Explicit boot-critical re-exports (non-boot classes resolve lazily via __getattr__).
 HOST = _bridge_pkg.HOST
-PORT = _bridge_pkg.PORT
 PAI_BRIDGE_TOKEN = _bridge_pkg.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = _bridge_pkg.PAIBridgeHandler
 BRIDGE_ROUTER = _bridge_pkg.BRIDGE_ROUTER
 RouteRegistry = _bridge_pkg.RouteRegistry
+BridgeRuntimeState = _bridge_pkg.BridgeRuntimeState
+runtime_state = _bridge_pkg.runtime_state
 run_bridge_server = _bridge_pkg.run_bridge_server
 
-
-_LIVE_COUNTER_MODULES = {
-    "_ACTIVE_CHAT_SSE_CLIENTS": "chat_pipeline",
-    "_ACTIVE_RUNTIME_SSE_CLIENTS": "events",
-}
+_RUNTIME_STATE_ATTR_MAP: dict[str, str] = _bridge_pkg.RUNTIME_STATE_ATTR_MAP
+_STATE_PATCH_HISTORY: dict[str, deque[Any]] = {}
+_ATTR_PATCH_HISTORY: dict[str, deque[list[tuple[types.ModuleType, Any]]]] = {}
 
 
 class _BridgeFacadeModule(types.ModuleType):
-    """Module subclass that lazily resolves symbols and forwards patches into ``desktop.bridge``."""
+    """Module subclass forwarding live state to ``BridgeRuntimeState`` and test patches to owning modules."""
 
     def __getattribute__(self, name: str) -> Any:
-        mod_name = _LIVE_COUNTER_MODULES.get(name)
-        if mod_name is not None:
-            target = _bridge_pkg.get_loaded_module(mod_name)
-            if target is not None and name in target.__dict__:
-                return target.__dict__[name]
+        state_attr = _RUNTIME_STATE_ATTR_MAP.get(name)
+        if state_attr is not None:
+            return getattr(runtime_state, state_attr)
         return super().__getattribute__(name)
 
     def __getattr__(self, name: str) -> Any:
-        val = getattr(_bridge_pkg, name)
-        if name not in _LIVE_COUNTER_MODULES:
-            super().__setattr__(name, val)
-        return val
+        return _bridge_pkg.resolve_attr(name)
 
     def __dir__(self) -> list[str]:
         return sorted(set(super().__dir__()) | set(dir(_bridge_pkg)))
 
     def __setattr__(self, name: str, value: Any) -> None:
-        super().__setattr__(name, value)
+        state_attr = _RUNTIME_STATE_ATTR_MAP.get(name)
+        if state_attr is not None:
+            prev_val = getattr(runtime_state, state_attr)
+            history = _STATE_PATCH_HISTORY.setdefault(name, deque(maxlen=16))
+            history.append(prev_val)
+            setattr(runtime_state, state_attr, value)
+            return
         if name == "__file__":
+            super().__setattr__(name, value)
             _bridge_pkg.propagate_attr("_BRIDGE_SERVER_FILE", value)
-        elif not name.startswith("__"):
+            return
+        if not name.startswith("__"):
+            mod_dict = super().__getattribute__("__dict__")
+            if name not in mod_dict:
+                bindings = _bridge_pkg.snapshot_attr_bindings(name)
+                if bindings:
+                    attr_history = _ATTR_PATCH_HISTORY.setdefault(
+                        name, deque(maxlen=16)
+                    )
+                    attr_history.append(bindings)
+            super().__setattr__(name, value)
             _bridge_pkg.propagate_attr(name, value)
+            return
+        super().__setattr__(name, value)
 
     def __delattr__(self, name: str) -> None:
-        if name in self.__dict__:
+        state_attr = _RUNTIME_STATE_ATTR_MAP.get(name)
+        if state_attr is not None:
+            history = _STATE_PATCH_HISTORY.get(name)
+            if history:
+                setattr(runtime_state, state_attr, history.pop())
+            return
+        try:
             super().__delattr__(name)
+        except AttributeError:
+            pass
         if name == "__file__":
             _bridge_pkg.propagate_attr("_BRIDGE_SERVER_FILE", None)
         elif not name.startswith("__"):
-            _bridge_pkg.delete_propagated_attr(name)
+            attr_history = _ATTR_PATCH_HISTORY.get(name)
+            if attr_history:
+                _bridge_pkg.restore_attr_bindings(name, attr_history.pop())
+            else:
+                _bridge_pkg.delete_propagated_attr(name)
 
 
 _self_mod = sys.modules.get(__name__)

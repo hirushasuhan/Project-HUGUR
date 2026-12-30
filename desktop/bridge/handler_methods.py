@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Deferred PAIBridgeHandler domain methods loaded lazily on first non-boot request."""
 
 from __future__ import annotations
@@ -26,6 +26,149 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 sys.dont_write_bytecode = True
+
+from .auth import (
+    _get_adaptive_budget,
+    _trace_collector,
+)
+from .chat_jobs import _agent_executor, _chat_job_manager
+from .chat_pipeline import (
+    PAI_CURRENT_VERSION,
+    _execute_local_ollama_query,
+    get_pai_version,
+)
+from .events import (
+    _HUB_QUEUE_SSE_LOCK,
+    _MAX_HUB_QUEUE_SSE_CLIENTS,
+    _MAX_RUNTIME_SSE_CLIENTS,
+    _RUNTIME_SSE_LOCK,
+    _RUNTIME_SSE_WAIT_SLICE_SEC,
+    _bridge_event_bus,
+    _get_shared_deep_hardware_snapshot,
+    _is_socket_closed,
+    _runtime_telemetry_broadcaster,
+)
+from .lazy import (
+    CLOUD_PROVIDERS,
+    VIRTUAL_MODELS,
+    AIDetector,
+    BudgetPolicy,
+    GrammarChecker,
+    OllamaLogprobScorer,
+    PlagiarismChecker,
+    TextHumanizer,
+    _bridge_log_store,
+    _connected_folders_mgr,
+    _cowork_orchestrator,
+    _model_resource_manager_mod,
+    _open_ollama_loopback,
+    _redact_diagnostics_obj,
+    _sidecar_installer_mod,
+    append_log,
+    asdict,
+    assess_install_and_run_readiness,
+    find_llama_server_binary,
+    get_allowed_loopback_ports,
+    get_gguf_models_dir,
+    get_model_spec,
+    get_provider_key,
+    get_provider_keys,
+    get_trusted_loopback_ports,
+    has_usable_cloud_keys,
+    ingest,
+    is_cloud_model,
+    is_factcheck_enabled,
+    is_internet_enabled,
+    list_available_cloud_models,
+    load_cloud_config,
+    load_ecc_skills_catalog,
+    model_resource_manager,
+    net_guard,
+    pc_diagnostics,
+    platform_ops,
+    provision_runtime_and_model,
+    query_cloud_ai,
+    resolve_agent_mentions,
+    resolve_local_virtual_model,
+    search_web,
+    set_factcheck_enabled,
+    set_internet_enabled,
+    workspace_guard,
+)
+from .logging_store import (
+    _DIAGNOSTICS_LOG_TAIL_BYTES,
+    _LOG_RING_BUFFER_MAX,
+    _MAX_LOG_STREAM_CLIENTS,
+    _collect_known_runtime_secrets,
+    _log,
+    _normalize_log_level,
+    redact_diagnostics_text,
+    redact_diagnostics_value,
+)
+from .models_service import (
+    SKILLS_CATALOG,
+    _build_memory_status_payload_dict,
+    _compute_memory_event_key,
+    _get_active_sidecar_manager,
+    _get_ollama_health_state,
+    _is_truthy_query_flag,
+    _persist_privacy_preferences,
+    _prefetch_ollama_vision_capabilities,
+    _resolve_hw_resource_profile,
+    _sync_privacy_skills_catalog,
+    create_physical_model_folder,
+    ensure_ollama_server,
+    get_all_installed_local_models,
+    get_current_model,
+    get_disk_free_for_path,
+    get_model_storage_path,
+    invalidate_local_models_cache,
+    is_memory_enabled,
+    is_model_vision_capable,
+    is_ollama_running,
+    is_vision_model_installed,
+    load_plugins_list,
+    load_projects_data,
+    save_projects_data,
+    set_current_model,
+    set_installed_image_model,
+    set_model_storage_path,
+)
+from .presets import (
+    _SUPERVISOR_CANCEL_EVENTS,
+    _SUPERVISOR_RUNS,
+    _SUPERVISOR_RUNS_LOCK,
+    _TEAM_CANCEL_EVENTS,
+    _TEAM_RUNS,
+    _TEAM_RUNS_LOCK,
+    _append_supervisor_log,
+    _backlog_ticket_board,
+    _hub_download_mgr,
+    _office_control,
+    _prune_supervisor_runs_locked,
+    _remove_office_agent,
+    _skill_learner,
+    _snapshot_supervisor_run,
+)
+from .prompts import get_plugins_config_path
+from .state import runtime_state
+from .system_service import (
+    _SSE_BG_KEEPALIVE_SEC,
+    _SSE_FG_KEEPALIVE_SEC,
+    _SSE_PERIODIC_REFRESH_SEC,
+    _SSE_WAIT_SLICE_SEC,
+    _build_idle_office_state,
+    _call_cloud_chat_with_fallback,
+    _can_route_model_via_cloud,
+    _open_native_folder_dialog_result,
+    _store_team_run_snapshot,
+    detect_system_hardware,
+    get_system_hardware_info,
+    get_system_preflight,
+    open_native_file_dialog,
+    parse_uploaded_file_content,
+)
+from .updater import _update_manager
 
 
 class _BridgeDomainHandlerMixin:
@@ -956,10 +1099,10 @@ class _BridgeDomainHandlerMixin:
                 snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
             elif (
                 not lookup_id
-                and _TEAM_LATEST_RUN_ID
-                and _TEAM_LATEST_RUN_ID in _TEAM_RUNS
+                and runtime_state.team_latest_run_id
+                and runtime_state.team_latest_run_id in _TEAM_RUNS
             ):
-                raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+                raw_snap = _TEAM_RUNS[runtime_state.team_latest_run_id]
                 snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         built_idle = snap is None
         if snap is None:
@@ -2356,8 +2499,9 @@ class _BridgeDomainHandlerMixin:
                 return
             entry = res.get("agent") or {}
             with _TEAM_RUNS_LOCK:
-                if _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
-                    r_map = _TEAM_RUNS[_TEAM_LATEST_RUN_ID].get("roles") or {}
+                latest_team_id = runtime_state.team_latest_run_id
+                if latest_team_id and latest_team_id in _TEAM_RUNS:
+                    r_map = _TEAM_RUNS[latest_team_id].get("roles") or {}
                     if entry.get("role") in r_map:
                         r_map[entry["role"]]["lifecycle_state"] = state
                         if state == "paused":
@@ -2426,8 +2570,9 @@ class _BridgeDomainHandlerMixin:
                 return
             entry = res.get("agent") or {}
             with _TEAM_RUNS_LOCK:
-                if _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
-                    latest_run = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+                latest_team_id = runtime_state.team_latest_run_id
+                if latest_team_id and latest_team_id in _TEAM_RUNS:
+                    latest_run = _TEAM_RUNS[latest_team_id]
                     r_map = latest_run.get("roles")
                     if isinstance(r_map, dict):
                         r_map.pop(role_slug, None)
@@ -2580,7 +2725,7 @@ class _BridgeDomainHandlerMixin:
         snap: dict[str, Any] = {}
         ev = None
         with _TEAM_RUNS_LOCK:
-            target_id = run_id or _TEAM_LATEST_RUN_ID
+            target_id = run_id or runtime_state.team_latest_run_id
             ev = _TEAM_CANCEL_EVENTS.get(target_id) if target_id else None
             if ev is not None and hasattr(ev, "set"):
                 ev.set()
@@ -3144,7 +3289,9 @@ class _BridgeDomainHandlerMixin:
                     installed_names = [
                         m.get("name") for m in installed_local if m.get("name")
                     ]
-                    new_model = installed_names[0] if installed_names else "llama3.2:3b"
+                    new_model = (
+                        str(installed_names[0]) if installed_names else "llama3.2:3b"
+                    )
                     set_current_model(new_model)
             _persist_privacy_preferences(is_internet_enabled(), is_factcheck_enabled())
         elif s_id == "factcheck":
@@ -3185,11 +3332,12 @@ class _BridgeDomainHandlerMixin:
         """Streams Model Hub download queue progress & SHA-256 verification events via SSE."""
         import queue as _queue
 
-        global _ACTIVE_HUB_QUEUE_SSE_CLIENTS
         with _HUB_QUEUE_SSE_LOCK:
-            at_capacity = _ACTIVE_HUB_QUEUE_SSE_CLIENTS >= _MAX_HUB_QUEUE_SSE_CLIENTS
+            at_capacity = (
+                runtime_state.active_hub_queue_sse_clients >= _MAX_HUB_QUEUE_SSE_CLIENTS
+            )
             if not at_capacity:
-                _ACTIVE_HUB_QUEUE_SSE_CLIENTS += 1
+                runtime_state.adjust_hub_queue_sse_clients(1)
         if at_capacity:
             self._send_json(
                 {
@@ -3243,9 +3391,7 @@ class _BridgeDomainHandlerMixin:
             if sub_q is not None:
                 _hub_download_mgr.unsubscribe(sub_q)
             with _HUB_QUEUE_SSE_LOCK:
-                _ACTIVE_HUB_QUEUE_SSE_CLIENTS = max(
-                    0, _ACTIVE_HUB_QUEUE_SSE_CLIENTS - 1
-                )
+                runtime_state.adjust_hub_queue_sse_clients(-1)
 
     def _handle_pull_model(self, body: dict[str, Any]) -> None:
         """Stream model download progress back to frontend via SSE."""
@@ -3593,7 +3739,7 @@ class _BridgeDomainHandlerMixin:
         )
         if not ensure_ollama_server(custom_models_path=target_storage):
             err_msg = (
-                _LAST_OLLAMA_STATUS_MESSAGE
+                runtime_state.last_ollama_status_message
                 or "Ollama service is offline and could not be started. Please start Ollama."
             )
             _emit_sse({"status": "error", "error": err_msg})
@@ -3854,11 +4000,12 @@ class _BridgeDomainHandlerMixin:
 
     def _handle_runtime_stream(self) -> None:
         """Streams live GPU VRAM, host RAM, resident engines, and lifecycle state over SSE."""
-        global _ACTIVE_RUNTIME_SSE_CLIENTS
         with _RUNTIME_SSE_LOCK:
-            at_capacity = _ACTIVE_RUNTIME_SSE_CLIENTS >= _MAX_RUNTIME_SSE_CLIENTS
+            at_capacity = (
+                runtime_state.active_runtime_sse_clients >= _MAX_RUNTIME_SSE_CLIENTS
+            )
             if not at_capacity:
-                _ACTIVE_RUNTIME_SSE_CLIENTS += 1
+                runtime_state.adjust_runtime_sse_clients(1)
         if at_capacity:
             self._send_json(
                 {
@@ -3945,11 +4092,10 @@ class _BridgeDomainHandlerMixin:
             if subscribed:
                 _runtime_telemetry_broadcaster.unsubscribe()
             with _RUNTIME_SSE_LOCK:
-                _ACTIVE_RUNTIME_SSE_CLIENTS = max(0, _ACTIVE_RUNTIME_SSE_CLIENTS - 1)
+                runtime_state.adjust_runtime_sse_clients(-1)
 
     def _handle_antigravity_run(self, body: dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
-        global _SUPERVISOR_LATEST_RUN_ID
         task_prompt = str(body.get("task") or "").strip()
         project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
@@ -3986,7 +4132,7 @@ class _BridgeDomainHandlerMixin:
                 "logs": [],
             }
             _SUPERVISOR_CANCEL_EVENTS[run_id] = cancel_ev
-            _SUPERVISOR_LATEST_RUN_ID = run_id
+            runtime_state.supervisor_latest_run_id = run_id
             _prune_supervisor_runs_locked()
 
         mode_label = (
@@ -4195,7 +4341,7 @@ class _BridgeDomainHandlerMixin:
         """Signal cooperative cancellation for an active Continuous Supervisor run."""
         run_id = str(body.get("run_id") or "").strip()
         with _SUPERVISOR_RUNS_LOCK:
-            target_id = run_id or _SUPERVISOR_LATEST_RUN_ID
+            target_id = run_id or runtime_state.supervisor_latest_run_id
             entry = _SUPERVISOR_RUNS.get(target_id) if target_id else None
             ev = _SUPERVISOR_CANCEL_EVENTS.get(target_id) if target_id else None
             if entry is None:

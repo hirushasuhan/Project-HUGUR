@@ -1,4 +1,4 @@
-# ruff: noqa: F821
+# ruff: noqa: E402
 """Hardware telemetry, preflight, cowork worker, preview server, audio STT/TTS, and UI dir resolution."""
 
 from __future__ import annotations
@@ -33,14 +33,97 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from .auth import _get_adaptive_budget
+from .chat_jobs import _publish_cowork_event
+from .events import (
+    _bridge_event_bus,
+    _get_shared_deep_hardware_snapshot,
+    _runtime_lifecycle_mgr,
+)
+from .lazy import (
+    _LOCAL_VISION_HINTS,
+    _MAX_DECOMPRESSED_ARCHIVE_BYTES,
+    _MAX_RESOLVED_HITL_ACTIONS,
+    _VAULT_IMAGE_EXTENSIONS,
+    CLOUD_PROVIDERS,
+    BudgetPolicy,
+    CRASHTracker,
+    StuckDetectorWatchdog,
+    SubconsciousBlackboard,
+    ThoughtGraph,
+    _attachment_vault_mod,
+    _connected_folders_mgr,
+    _cowork_orchestrator,
+    _is_valid_host,
+    _is_valid_origin,
+    _pending_hitl_actions,
+    _pending_hitl_lock,
+    _resolved_hitl_actions,
+    _vault_parse_document_full,
+    _vault_verify_mime,
+    append_log,
+    extract_structured_verdict,
+    format_role_cognitive_prompt,
+    get_active_cloud_model,
+    get_configured_models,
+    hardware_deep_probe,
+    has_usable_cloud_keys,
+    ingest,
+    is_cloud_model,
+    is_internet_enabled,
+    no_window_kwargs,
+    platform_ops,
+    query_cloud_ai,
+    resolve_agent_mentions,
+    resolve_local_virtual_model,
+    resolve_skill_slash_command,
+    terminal_executor,
+    workspace_guard,
+)
+from .logging_store import _log
+from .models_service import (
+    _HARDWARE_CACHE_TTL,
+    DEFAULT_RECOMMENDED_MODELS,
+    SKILLS_CATALOG,
+    _get_ollama_service_manager,
+    _has_cloud_vision_model_available,
+    _prefetch_ollama_vision_capabilities,
+    _trigger_ollama_background_boot,
+    get_all_installed_local_models,
+    get_current_model,
+    get_disk_free_for_path,
+    get_model_storage_path,
+    is_model_vision_capable,
+    is_ollama_running,
+    is_vision_model_installed,
+    load_projects_data,
+    load_recommended_catalog,
+)
+from .presets import (
+    _STATIC_PREVIEW_LOCK,
+    _STATIC_PREVIEW_SERVERS,
+    _TEAM_RUNS,
+    _TEAM_RUNS_LOCK,
+    _backlog_ticket_board,
+    _mcp_hub,
+    _mcp_vault,
+    _office_control,
+    _plugin_mgr,
+    _skill_learner,
+)
+from .prompts import load_mcp_servers
+from .state import runtime_state
+
 
 def _default_update_verification(pai_dir: Path | None = None) -> dict[str, Any]:
     trust_root: Path | None = None
     try:
+        from . import chat_pipeline as _chat_pipeline
+
         base_dir = pai_dir or Path(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
-        trust_root = _apu_find_trust_root(base_dir)
+        trust_root = _chat_pipeline._apu_find_trust_root(base_dir)
     except Exception as exc:
         _log.debug("_default_update_verification trust root probe failed: %s", exc)
     return {
@@ -683,7 +766,9 @@ def _generate_chat_title_with_llm(
                 used_model = str(model_c or target_model)
                 err_reason = str(err_c or "")
         else:
-            ok_l, reply_l = _execute_local_ollama_query(
+            from . import chat_pipeline as _chat_pipeline
+
+            ok_l, reply_l = _chat_pipeline._execute_local_ollama_query(
                 target_model,
                 prompt,
                 temperature=0.2,
@@ -772,7 +857,9 @@ def _build_desktop_model_callbacks(active_model: str):
                 break
 
     def _local_plan(prompt_txt: str) -> str:
-        ok_l, res_l = _execute_local_ollama_query(
+        from . import chat_pipeline as _chat_pipeline
+
+        ok_l, res_l = _chat_pipeline._execute_local_ollama_query(
             plan_model, prompt_txt, temperature=0.1, num_ctx=4096
         )
         return res_l if ok_l else ""
@@ -780,7 +867,9 @@ def _build_desktop_model_callbacks(active_model: str):
     if vision_model:
 
         def _local_vision(prompt_txt: str, b64_png: str) -> str:
-            ok_v, res_v = _execute_local_ollama_query(
+            from . import chat_pipeline as _chat_pipeline
+
+            ok_v, res_v = _chat_pipeline._execute_local_ollama_query(
                 vision_model,
                 prompt_txt,
                 temperature=0.1,
@@ -1171,7 +1260,6 @@ def _canonical_office_json(val: Any) -> str:
 
 def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
     """Thread-safely merge full telemetry into _TEAM_RUNS and publish compact SSE deltas."""
-    global _TEAM_LATEST_RUN_ID
     delta_payload: dict[str, Any] | None = None
     with _TEAM_RUNS_LOCK:
         entry = _TEAM_RUNS.setdefault(
@@ -1207,7 +1295,7 @@ def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
         entry["_office_seq"] = seq
         entry["seq"] = seq
         entry["run_id"] = run_id
-        _TEAM_LATEST_RUN_ID = run_id
+        runtime_state.team_latest_run_id = run_id
         if len(_TEAM_RUNS) > 25:
             oldest = next(iter(_TEAM_RUNS))
             if oldest != run_id:
@@ -1294,7 +1382,6 @@ def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
         _bridge_event_bus.publish("office", delta_payload)
 
 
-_MAX_STATUS_SSE_CLIENTS = 16
 _SSE_WAIT_SLICE_SEC = 0.5
 _SSE_FG_KEEPALIVE_SEC = 15.0
 _SSE_BG_KEEPALIVE_SEC = 25.0
@@ -1342,7 +1429,9 @@ def _run_cowork_step_llm(
                     target_loc or "auto:smart", inst_names
                 )
         if target_loc and not is_cloud_model(target_loc):
-            ok_loc, rep_loc = _execute_local_ollama_query(
+            from . import chat_pipeline as _chat_pipeline
+
+            ok_loc, rep_loc = _chat_pipeline._execute_local_ollama_query(
                 target_loc,
                 f"{sys_prompt}\n\n{step_prompt}",
                 timeout=180,
@@ -1753,12 +1842,12 @@ def detect_system_hardware(
     deep_snapshot: dict[str, Any] | None = None, fresh: bool = False
 ) -> dict[str, Any]:
     """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
-    global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     now = time.time()
+    cached_hw = runtime_state.hardware_cache
     if (
         fresh
-        or _HARDWARE_CACHE is None
-        or (now - _HARDWARE_CACHE_TS) > _HARDWARE_CACHE_TTL
+        or cached_hw is None
+        or (now - runtime_state.hardware_cache_ts) > _HARDWARE_CACHE_TTL
     ):
         try:
             deep = (
@@ -1785,7 +1874,7 @@ def detect_system_hardware(
                     f"{label} ({round(v_tot / 1024.0, 1)} GB VRAM)" if v_tot else label
                 )
             default_root = platform_ops.get_default_storage_root()
-            _HARDWARE_CACHE = {
+            new_hw: dict[str, Any] = {
                 "os": deep.get("os") or platform.platform(),
                 "cpu": cpu.get("name")
                 or (platform.processor() or "Multi-Core Processor"),
@@ -1804,41 +1893,43 @@ def detect_system_hardware(
                     "used_gb": 0.0,
                 },
             }
-            _HARDWARE_CACHE_TS = now
-            return _HARDWARE_CACHE
+            runtime_state.hardware_cache = new_hw
+            runtime_state.hardware_cache_ts = now
+            return new_hw
         except Exception:
             _log.debug(
                 "detect_system_hardware (line 2509) suppressed exception", exc_info=True
             )
 
-    if _HARDWARE_CACHE is not None:
+    cached_hw = runtime_state.hardware_cache
+    if cached_hw is not None:
         try:
             if isinstance(deep_snapshot, dict):
                 snap_storage = deep_snapshot.get("storage")
                 if isinstance(snap_storage, dict):
-                    _HARDWARE_CACHE["storage"] = dict(snap_storage)
+                    cached_hw["storage"] = dict(snap_storage)
                 snap_mem = deep_snapshot.get("memory") or {}
                 if snap_mem.get("avail_phys_mb") is not None:
-                    _HARDWARE_CACHE["ram_avail_gb"] = round(
+                    cached_hw["ram_avail_gb"] = round(
                         float(snap_mem["avail_phys_mb"]) / 1024.0, 2
                     )
             else:
                 default_root = platform_ops.get_default_storage_root()
                 total, used, free = shutil.disk_usage(default_root)
-                _HARDWARE_CACHE["storage"]["drive"] = default_root
-                _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
-                _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
-                _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
+                cached_hw["storage"]["drive"] = default_root
+                cached_hw["storage"]["total_gb"] = round(total / (1024**3), 1)
+                cached_hw["storage"]["free_gb"] = round(free / (1024**3), 1)
+                cached_hw["storage"]["used_gb"] = round(used / (1024**3), 1)
                 mem_live = hardware_deep_probe.read_memory_commit_info()
                 if mem_live.get("avail_phys_mb") is not None:
-                    _HARDWARE_CACHE["ram_avail_gb"] = round(
+                    cached_hw["ram_avail_gb"] = round(
                         float(mem_live["avail_phys_mb"]) / 1024.0, 2
                     )
         except Exception:
             _log.debug(
                 "detect_system_hardware (line 2521) suppressed exception", exc_info=True
             )
-        return _HARDWARE_CACHE
+        return cached_hw
 
     os_caption = platform.platform()
     cpu_name = platform.processor() or "Multi-Core Processor"
@@ -1929,7 +2020,7 @@ def detect_system_hardware(
             "used_gb": round(used / (1024**3), 1),
         },
     }
-    _HARDWARE_CACHE = hw
+    runtime_state.hardware_cache = hw
     return hw
 
 

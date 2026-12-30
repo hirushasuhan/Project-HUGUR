@@ -1597,10 +1597,15 @@ export function switchTab(tab) {
   });
 
   if (tab === "models") {
-    loadInstalledModels();
-    if (typeof loadHubSearch === "function") loadHubSearch();
-    if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
-    if (typeof loadHubQueue === "function") loadHubQueue();
+    loadInstalledModels({ forceFit: false });
+    const activeHubTab = (typeof _hubState !== "undefined" && _hubState && _hubState.activeTab) || "discover";
+    if (activeHubTab === "local") {
+      if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
+    } else if (activeHubTab === "queue") {
+      if (typeof loadHubQueue === "function") loadHubQueue();
+    } else {
+      if (typeof loadHubSearch === "function") loadHubSearch();
+    }
   }
   if (tab === "cloud") loadCloudModels();
   if (tab !== "projects" && typeof setProjectsWorkspacesDrawerOpen === "function") {

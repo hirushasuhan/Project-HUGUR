@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F401, F821
+# ruff: noqa: E402, F401
 """Bridge lazy research/core proxies, loopback constants, and shared state."""
 
 from __future__ import annotations
@@ -20,7 +20,9 @@ from .logging_store import (
     _SENSITIVE_DIAG_KEYS,
     _BridgeLoggingHandler,
     _BridgeLogStore,
+    _infer_log_level_and_source,
     _log,
+    redact_diagnostics_text,
 )
 
 _bridge_log_store = _BridgeLogStore()
@@ -493,22 +495,30 @@ score_query_complexity = _LazySymbolProxy(
     _thinking_engine_mod, "score_query_complexity"
 )
 
-platform_ops = _LazyModuleProxy("platform_ops", loader=_import_desktop_module)
+platform_ops: Any = _LazyModuleProxy("platform_ops", loader=_import_desktop_module)
 
 _attachment_vault_mod = _LazyModuleProxy(
     "attachment_vault", loader=_import_desktop_module
 )
-_VAULT_IMAGE_EXTENSIONS = _LazySymbolProxy(_attachment_vault_mod, "IMAGE_EXTENSIONS")
-_VAULT_SAFE_THUMBNAIL_MIMES = _LazySymbolProxy(
+_VAULT_IMAGE_EXTENSIONS: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "IMAGE_EXTENSIONS"
+)
+_VAULT_SAFE_THUMBNAIL_MIMES: Any = _LazySymbolProxy(
     _attachment_vault_mod, "SAFE_THUMBNAIL_MIME_TYPES"
 )
-get_attachment_vault = _LazySymbolProxy(_attachment_vault_mod, "get_attachment_vault")
-sanitize_session_id = _LazySymbolProxy(_attachment_vault_mod, "sanitize_session_id")
-_vault_estimate_tokens = _LazySymbolProxy(_attachment_vault_mod, "estimate_tokens")
-_vault_parse_document_full = _LazySymbolProxy(
+get_attachment_vault: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "get_attachment_vault"
+)
+sanitize_session_id: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "sanitize_session_id"
+)
+_vault_estimate_tokens: Any = _LazySymbolProxy(_attachment_vault_mod, "estimate_tokens")
+_vault_parse_document_full: Any = _LazySymbolProxy(
     _attachment_vault_mod, "parse_document_full"
 )
-_vault_verify_mime = _LazySymbolProxy(_attachment_vault_mod, "verify_mime_and_magic")
+_vault_verify_mime: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "verify_mime_and_magic"
+)
 
 ephemeral_policy = _LazyModuleProxy("ephemeral_policy")
 
@@ -646,7 +656,9 @@ FREE_CLOUD_IMAGE_CATALOG = _LazySymbolProxy(
 LOCAL_IMAGE_MODEL_CATALOG = _LazySymbolProxy(
     _local_sidecars_mod, "LOCAL_IMAGE_MODEL_CATALOG"
 )
-SidecarRuntimeManager = _LazySymbolProxy(_local_sidecars_mod, "SidecarRuntimeManager")
+SidecarRuntimeManager: Any = _LazySymbolProxy(
+    _local_sidecars_mod, "SidecarRuntimeManager"
+)
 assess_install_and_run_readiness = _LazySymbolProxy(
     _local_sidecars_mod, "assess_install_and_run_readiness"
 )
@@ -685,19 +697,19 @@ OfficeControlPlane = _LazySymbolProxy(_office_control_plane_mod, "OfficeControlP
 TicketBoard = _LazySymbolProxy(_office_control_plane_mod, "TicketBoard")
 
 _conversation_dag_mod = _LazyModuleProxy("conversation_dag")
-ConversationDAG = _LazySymbolProxy(_conversation_dag_mod, "ConversationDAG")
+ConversationDAG: Any = _LazySymbolProxy(_conversation_dag_mod, "ConversationDAG")
 extract_distilled_conclusion = _LazySymbolProxy(
     _conversation_dag_mod, "extract_distilled_conclusion"
 )
 _DAG_UNSET = object()
 
 _topic_router_mod = _LazyModuleProxy("topic_router")
-SemanticTopicRouter = _LazySymbolProxy(_topic_router_mod, "SemanticTopicRouter")
-TopicRoutingDecision = _LazySymbolProxy(_topic_router_mod, "TopicRoutingDecision")
+SemanticTopicRouter: Any = _LazySymbolProxy(_topic_router_mod, "SemanticTopicRouter")
+TopicRoutingDecision: Any = _LazySymbolProxy(_topic_router_mod, "TopicRoutingDecision")
 should_attach_workspace = _LazySymbolProxy(_topic_router_mod, "should_attach_workspace")
 
 _graph_bridge_mod = _LazyModuleProxy("graph_bridge")
-WorkspaceGraphBridge = _LazySymbolProxy(_graph_bridge_mod, "WorkspaceGraphBridge")
+WorkspaceGraphBridge: Any = _LazySymbolProxy(_graph_bridge_mod, "WorkspaceGraphBridge")
 _memory_reflector_mod = _LazyModuleProxy("memory_reflector")
 ReflectionStore = _LazySymbolProxy(_memory_reflector_mod, "ReflectionStore")
 _mcp_apps_host_mod = _LazyModuleProxy("mcp_apps_host")
@@ -724,7 +736,6 @@ trajectory_evals = _LazyModuleProxy("trajectory_evals")
 webapp_verifier = _LazyModuleProxy("webapp_verifier")
 
 # Desktop PC Control Governance & HITL Pending Actions
-_desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
 _pending_hitl_actions: dict[str, dict[str, Any]] = {}
 _resolved_hitl_actions: dict[str, dict[str, Any]] = {}
@@ -744,9 +755,6 @@ _LOCAL_VISION_HINTS = (
 
 
 HOST = "127.0.0.1"
-PORT = int(
-    os.environ.get("HUGUR_BRIDGE_PORT") or os.environ.get("PAI_BRIDGE_PORT", "8765")
-)
 
 # --- FINDING-01: Per-launch bridge token for all /api/* routes ---
 PAI_BRIDGE_TOKEN: str = (
