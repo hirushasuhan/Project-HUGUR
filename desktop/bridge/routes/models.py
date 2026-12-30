@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `models` domain namespace."""
 
 from __future__ import annotations
@@ -10,7 +10,51 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..events import (
+    _bridge_event_bus,
+    _get_shared_deep_hardware_snapshot,
+    _runtime_lifecycle_mgr,
+    _trigger_local_model_load_lifecycle,
+    _validate_model_name_param,
+)
+from ..lazy import (
+    _model_hub_mod,
+    assess_install_and_run_readiness,
+    is_internet_enabled,
+    memory_optimizer,
+)
+from ..logging_store import _log
+from ..models_service import (
+    _clear_loading_model,
+    _clear_preload_error,
+    _get_active_sidecar_manager,
+    _get_loading_model,
+    _get_preload_error,
+    _handle_get_model_load_config,
+    _handle_post_model_load_config,
+    _is_allowed_existing_model_storage_root,
+    _start_async_model_preload,
+    delete_local_model,
+    ensure_ollama_server,
+    get_current_model,
+    get_disk_free_for_path,
+    get_model_storage_path,
+    import_external_gguf_path,
+    import_local_gguf_models,
+    invalidate_local_models_cache,
+    list_external_gguf_roots_info,
+    list_huggingface_gguf_files,
+    load_recommended_catalog,
+    refresh_recommended_catalog_with_status,
+    search_huggingface_gguf_models,
+    set_current_model,
+    set_model_storage_path,
+    unlink_external_gguf_root,
+)
+from ..openai_local import _openai_local_server
+from ..presets import _gguf_indexer, _hub_download_mgr
 from ..router import RouteContext, RouteRegistry
+from ..state import runtime_state
 
 
 def _get_route_5(self: Any, ctx: RouteContext) -> None:
@@ -324,7 +368,7 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
             )
         else:
             ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
-            switch_info = _LAST_OLLAMA_SWITCH_RESULT
+            switch_info = runtime_state.last_ollama_switch_result
             st = get_disk_free_for_path(custom_p)
             resp_payload: dict[str, Any] = {
                 "success": True,
@@ -332,8 +376,9 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
                 "storage": st,
                 "ollama_restarted": bool(ollama_ok),
             }
-            if not ollama_ok and _LAST_OLLAMA_STATUS_MESSAGE:
-                resp_payload["ollama_warning"] = _LAST_OLLAMA_STATUS_MESSAGE
+            ollama_status_msg = runtime_state.last_ollama_status_message
+            if not ollama_ok and ollama_status_msg:
+                resp_payload["ollama_warning"] = ollama_status_msg
             if isinstance(switch_info, dict):
                 resp_payload["ollama_service"] = switch_info
                 if switch_info.get("requires_remediation") and switch_info.get(
@@ -390,7 +435,7 @@ def _post_route_111(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
     body = ctx.body
-    status_code, payload = _handle_post_model_load_config(body)
+    status_code, payload = _handle_post_model_load_config(body or {})
     self._send_json(payload, status=status_code)
 
 

@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `cloud` domain namespace."""
 
 from __future__ import annotations
@@ -11,7 +11,33 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..lazy import (
+    CLOUD_PROVIDERS,
+    LOCAL_IMAGE_MODEL_CATALOG,
+    add_configured_model,
+    add_provider_key,
+    discover_provider_models,
+    find_sd_cpp_binary,
+    finetune_studio,
+    generate_image_cloud,
+    get_allowed_loopback_ports,
+    get_provider_keys,
+    github_tools,
+    is_forbidden_loopback_port,
+    is_internet_enabled,
+    remove_configured_model,
+    remove_provider_key,
+    test_provider_connection,
+    trajectory_evals,
+)
+from ..logging_store import _log
+from ..models_service import _get_active_sidecar_manager
 from ..router import RouteContext, RouteRegistry
+from ..system_service import (
+    _detect_local_audio_capabilities,
+    _synthesize_local_speech,
+    _transcribe_local_audio,
+)
 
 
 def _get_route_2(self: Any, ctx: RouteContext) -> None:

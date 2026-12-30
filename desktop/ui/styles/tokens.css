@@ -233,9 +233,9 @@
     --accent-magenta: #525252;
     --accent-gradient: #000000;
 
-    --accent-green: #15803d;
+    --accent-green: #166534;
     --accent-amber: #854d0e;
-    --accent-red: #dc2626;
+    --accent-red: #b91c1c;
 
     --btn-success-bg: #15803d;
     --btn-success-fg: #ffffff;
@@ -250,8 +250,8 @@
     --focus-ring-width: 2px;
     --focus-ring-offset: 2px;
 
-    --status-success: #15803d;
-    --status-success-fg: #15803d;
+    --status-success: #166534;
+    --status-success-fg: #166534;
     --status-success-bg: rgba(22, 163, 74, 0.1);
     --status-success-border: rgba(22, 163, 74, 0.35);
     --status-success-border-strong: rgba(22, 163, 74, 0.6);
