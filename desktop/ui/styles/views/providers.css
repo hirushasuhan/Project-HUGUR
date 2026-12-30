@@ -642,14 +642,10 @@
     height: 32px;
     padding: 0 10px 0 32px;
     border-radius: var(--radius-xs);
-    border: 1px solid var(--border-subtle);
     background: var(--bg-surface);
     color: var(--text-main);
     font-family: var(--font-mono);
     font-size: var(--text-xs);
-  }
-  .mcp-tool-search-wrap .mcp-tool-search-input:focus {
-    border-color: var(--border-strong);
   }
   .mcp-tools-list {
     flex: 1;

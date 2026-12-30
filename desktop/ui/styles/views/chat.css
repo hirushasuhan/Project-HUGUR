@@ -74,7 +74,6 @@
   .chat-history-search-wrap .chat-history-search-input {
     width: 100%;
     background: var(--bg-input);
-    border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     color: var(--text-main);
     font-family: var(--font-mono);
@@ -84,9 +83,6 @@
   }
   .chat-history-search-wrap .chat-history-search-input::placeholder {
     color: var(--text-dim);
-  }
-  .chat-history-search-wrap .chat-history-search-input:focus {
-    border-color: var(--border-glow);
   }
   .btn-clear-chat-search {
     position: absolute;
