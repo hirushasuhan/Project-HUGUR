@@ -1142,6 +1142,21 @@ class TestModelHubHardening(unittest.TestCase):
         self.assertFalse(btn.is_disabled())
         self.assertEqual(btn.inner_text().strip(), "Queue Download (Ollama)")
 
+    def _switch_hub_tab_settled(self, tab_name, tab_sel):
+        expected_path = (
+            "/api/hub/search"
+            if tab_name == "discover"
+            else ("/api/hub/watch_folders" if tab_name == "local" else "/api/hub/queue")
+        )
+        # Wait for the tab-switch fetch and its DOM render to settle deterministically.
+        with self.page.expect_response(
+            lambda r, p=expected_path: p in r.url, timeout=10000
+        ):
+            self.page.click(tab_sel)
+        self.page.evaluate(
+            "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
+
     def _install_a11y_spy(self):
         self.page.evaluate(
             """() => {
@@ -1194,8 +1209,7 @@ class TestModelHubHardening(unittest.TestCase):
         for tab_name, tab_sel, container_sel, retry_sel, gate_prefix in tabs:
             with self.subTest(tab=tab_name):
                 if tab_name != "discover":
-                    self.page.click(tab_sel)
-                    self.page.wait_for_load_state("networkidle")
+                    self._switch_hub_tab_settled(tab_name, tab_sel)
                 self.page.wait_for_selector(retry_sel, timeout=10000)
 
                 # Negative control: no dynamically injected role="status" or aria-live
@@ -1300,7 +1314,7 @@ class TestModelHubHardening(unittest.TestCase):
         for tab_name, tab_sel, retry_id, expected_title in tabs:
             with self.subTest(tab=tab_name):
                 if tab_name != "discover":
-                    self.page.click(tab_sel)
+                    self._switch_hub_tab_settled(tab_name, tab_sel)
                 retry_sel = f"#{retry_id}"
                 self.page.wait_for_selector(retry_sel, timeout=10000)
 
@@ -1384,7 +1398,7 @@ class TestModelHubHardening(unittest.TestCase):
                 "#hub-tab-queue",
                 "#hub-queue-list",
                 "#btn-hub-queue-retry",
-                ".btn-q-use-chat, .btn-q-action",
+                ":is(.btn-q-use-chat, .btn-q-action)",
                 "Download Queue loaded.",
                 lambda: setattr(self.mock_state, "queue_get_mode", "ok"),
             ),
@@ -1401,9 +1415,7 @@ class TestModelHubHardening(unittest.TestCase):
         ) in populated_cases:
             with self.subTest(mode="populated", tab=tab_name):
                 if tab_name != "discover":
-                    self.page.click(tab_sel)
-                    # Wait for the tab-switch fetch to settle before flipping the mock to ok.
-                    self.page.wait_for_load_state("networkidle")
+                    self._switch_hub_tab_settled(tab_name, tab_sel)
                 self.page.wait_for_selector(retry_sel, timeout=10000)
                 recover_fn()
                 self.page.locator(retry_sel).focus()
