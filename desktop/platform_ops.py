@@ -219,6 +219,7 @@ def _open_windows_folder_dialog(
                     }
                 ),
             )
+            err_txt = out_txt + ".err"
             if proc.returncode == 0:
                 if os.path.isfile(out_txt):
                     with open(out_txt, encoding="utf-8-sig") as f:
@@ -236,6 +237,26 @@ def _open_windows_folder_dialog(
                 except OSError:
                     pass
                 return FolderDialogResult(cancelled=True)
+            elif proc.returncode == 1:
+                err_detail = ""
+                if os.path.isfile(err_txt):
+                    try:
+                        with open(err_txt, encoding="utf-8-sig", errors="replace") as f:
+                            err_detail = f.read().strip()
+                    except OSError:
+                        pass
+                if err_detail:
+                    _log.warning(
+                        "Win32 folder picker exited with code 1: %s", err_detail
+                    )
+                else:
+                    _log.warning("Win32 folder picker exited with code 1")
+                for cleanup_path in (out_txt, err_txt):
+                    try:
+                        if os.path.isfile(cleanup_path):
+                            os.remove(cleanup_path)
+                    except OSError:
+                        pass
     except Exception:
         _log.debug("Win32 folder picker failed", exc_info=True)
 
