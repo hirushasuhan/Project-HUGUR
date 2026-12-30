@@ -1135,5 +1135,573 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
         )
 
 
+class TestDirectLaunchWithoutPythonpath(unittest.TestCase):
+    """Verify direct CLI launches succeed with PYTHONPATH unset from repo root and desktop/."""
+
+    REPO_ROOT = Path(__file__).resolve().parent.parent
+    DESKTOP_DIR = REPO_ROOT / "desktop"
+
+    def _clean_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        env.pop("PYTHONPATH", None)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env["PAI_WATCH_PARENT"] = "0"
+        return env
+
+    def test_desktop_launcher_help_exits_cleanly_without_pythonpath(self) -> None:
+        import subprocess
+        import sys
+
+        cases = (
+            ("repo_root", self.REPO_ROOT, "desktop/desktop_launcher.py"),
+            ("desktop_dir", self.DESKTOP_DIR, "desktop_launcher.py"),
+        )
+        for label, cwd, script_rel in cases:
+            with self.subTest(cwd=label):
+                proc = subprocess.run(
+                    [sys.executable, script_rel, "--help"],
+                    cwd=str(cwd),
+                    env=self._clean_env(),
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=30,
+                )
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    f"Failed from {label}: stdout={proc.stdout!r}, stderr={proc.stderr!r}",
+                )
+                self.assertNotIn("ModuleNotFoundError", proc.stderr)
+                self.assertIn(
+                    "HUGUR Studio Desktop Application Native Launcher", proc.stdout
+                )
+
+    def test_bridge_server_port_zero_starts_cleanly_without_pythonpath(self) -> None:
+        import subprocess
+        import sys
+        import time
+
+        cases = (
+            ("repo_root", self.REPO_ROOT, "desktop/bridge_server.py"),
+            ("desktop_dir", self.DESKTOP_DIR, "bridge_server.py"),
+        )
+        for label, cwd, script_rel in cases:
+            with self.subTest(cwd=label):
+                proc = subprocess.Popen(
+                    [sys.executable, script_rel, "--port", "0"],
+                    cwd=str(cwd),
+                    env=self._clean_env(),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                )
+                try:
+                    ready_line = ""
+                    deadline = time.monotonic() + 30.0
+                    while time.monotonic() < deadline and proc.stdout is not None:
+                        line = proc.stdout.readline()
+                        if not line:
+                            if proc.poll() is not None:
+                                break
+                            continue
+                        if line.startswith("PAI_BRIDGE_READY "):
+                            ready_line = line.strip()
+                            break
+                    if not ready_line:
+                        stderr_text = (
+                            proc.stderr.read()[:1000]
+                            if proc.stderr is not None and proc.poll() is not None
+                            else ""
+                        )
+                        self.fail(
+                            f"bridge_server failed from {label}: rc={proc.poll()}, stderr={stderr_text!r}"
+                        )
+                    payload = json.loads(ready_line[len("PAI_BRIDGE_READY ") :])
+                    self.assertGreater(int(payload["port"]), 0)
+                finally:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                    if proc.stderr is not None:
+                        proc.stderr.close()
+
+    def test_subprocess_win32_fallback_prefers_curr_dir_release_slot_over_install_root(
+        self,
+    ) -> None:
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            curr = root / "slot"
+            (curr / "research").mkdir(parents=True)
+            (root / "research").mkdir(parents=True)
+            (curr / "research" / "subprocess_win32.py").write_text(
+                "def no_window_kwargs(k=None):\n    return {'source': 'slot'}\n",
+                encoding="utf-8",
+            )
+            (root / "research" / "subprocess_win32.py").write_text(
+                "def no_window_kwargs(k=None):\n    return {'source': 'root'}\n",
+                encoding="utf-8",
+            )
+
+            saved_mod = sys.modules.pop("subprocess_win32", None)
+            try:
+                with (
+                    mock.patch.object(desktop_launcher, "_CURR_DIR", curr),
+                    mock.patch.object(desktop_launcher, "_INSTALL_ROOT", root),
+                ):
+                    fn1 = desktop_launcher._load_subprocess_win32_no_window_kwargs()
+                    self.assertEqual(fn1(), {"source": "slot"})
+                    self.assertIn("subprocess_win32", sys.modules)
+                    mod1 = sys.modules["subprocess_win32"]
+                    fn2 = desktop_launcher._load_subprocess_win32_no_window_kwargs()
+                    self.assertIs(fn1, fn2)
+                    self.assertIs(sys.modules["subprocess_win32"], mod1)
+            finally:
+                sys.modules.pop("subprocess_win32", None)
+                if saved_mod is not None:
+                    sys.modules["subprocess_win32"] = saved_mod
+
+    def test_launch_desktop_bat_derives_root_and_sets_pythonpath(self) -> None:
+        bat_path = self.DESKTOP_DIR / "launch_desktop.bat"
+        content = bat_path.read_text(encoding="utf-8")
+        self.assertIn('set "APP_ROOT=', content)
+        self.assertIn('set "PYTHONPATH=%APP_ROOT%;%PYTHONPATH%"', content)
+        self.assertIn('set "PYTHONPATH=%APP_ROOT%"', content)
+        self.assertIn('set "PYTHONDONTWRITEBYTECODE=1"', content)
+
+    def test_import_research_and_desktop_module_file_location_fallbacks(self) -> None:
+        import importlib
+        import sys
+
+        from desktop.bridge import lazy as bridge_lazy
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            slot_dir = root / "slot"
+            (slot_dir / "research").mkdir(parents=True)
+            (slot_dir / "research" / "fake_res_mod.py").write_text(
+                "MARKER = 'research-slot-fallback'\n", encoding="utf-8"
+            )
+            (slot_dir / "fake_desk_mod.py").write_text(
+                "MARKER = 'desktop-slot-fallback'\n", encoding="utf-8"
+            )
+
+            real_import = importlib.import_module
+
+            def _force_fallback(name: str, package: str | None = None):
+                if name in (
+                    "research.fake_res_mod",
+                    "fake_res_mod",
+                    "desktop.fake_desk_mod",
+                    "fake_desk_mod",
+                ):
+                    if name in sys.modules:
+                        return sys.modules[name]
+                    raise ImportError(f"forced miss for {name}")
+                return real_import(name, package)
+
+            try:
+                with (
+                    mock.patch.object(bridge_lazy, "CURR_DIR", slot_dir),
+                    mock.patch.object(
+                        bridge_lazy, "RESEARCH_DIR", slot_dir / "research"
+                    ),
+                    mock.patch.object(
+                        importlib, "import_module", side_effect=_force_fallback
+                    ),
+                ):
+                    rmod1 = bridge_lazy._import_research_module("fake_res_mod")
+                    rmod2 = bridge_lazy._import_research_module("fake_res_mod")
+                    self.assertEqual(rmod1.MARKER, "research-slot-fallback")
+                    self.assertIs(rmod1, rmod2)
+                    self.assertIs(sys.modules.get("fake_res_mod"), rmod1)
+
+                    dmod1 = bridge_lazy._import_desktop_module("fake_desk_mod")
+                    dmod2 = bridge_lazy._import_desktop_module("fake_desk_mod")
+                    self.assertEqual(dmod1.MARKER, "desktop-slot-fallback")
+                    self.assertIs(dmod1, dmod2)
+                    self.assertIs(sys.modules.get("fake_desk_mod"), dmod1)
+            finally:
+                sys.modules.pop("fake_res_mod", None)
+                sys.modules.pop("fake_desk_mod", None)
+
+    def test_apply_and_restart_injects_pythonpath_with_active_release_slot_first(
+        self,
+    ) -> None:
+        from desktop import apply_pending_update as apu
+
+        with tempfile.TemporaryDirectory() as td:
+            pai_dir = Path(td) / "HUGUR"
+            slot_dir = pai_dir / "releases" / "1.5.4"
+            slot_dir.mkdir(parents=True)
+            launcher = slot_dir / "desktop_launcher.py"
+            launcher.write_text("print('launcher')\n", encoding="utf-8")
+            (pai_dir / "releases" / "current.json").write_text(
+                json.dumps({"version": "1.5.4", "previous": None}),
+                encoding="utf-8",
+            )
+
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"HUGUR_INSTALL_DIR": str(pai_dir), "PYTHONPATH": "/custom/extra"},
+                ),
+                mock.patch.object(apu.time, "sleep"),
+                mock.patch.object(apu, "check_and_apply_pending", return_value=True),
+                mock.patch.object(apu.subprocess, "Popen") as mock_popen,
+            ):
+                apu.apply_and_restart(grace_seconds=0)
+
+            self.assertTrue(mock_popen.called)
+            relaunch_env = mock_popen.call_args.kwargs.get("env")
+            self.assertIsInstance(relaunch_env, dict)
+            self.assertEqual(relaunch_env.get("PYTHONDONTWRITEBYTECODE"), "1")
+            pp_parts = relaunch_env.get("PYTHONPATH", "").split(os.pathsep)
+            self.assertEqual(pp_parts[0], str(slot_dir))
+            self.assertIn(str(pai_dir), pp_parts)
+            self.assertLess(pp_parts.index(str(slot_dir)), pp_parts.index(str(pai_dir)))
+            self.assertIn("/custom/extra", pp_parts)
+
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_REAL_BRIDGE_SERVER_PY = _REPO_ROOT / "desktop" / "bridge_server.py"
+
+
+def _write_minimal_bridge_pkg(
+    bridge_dir: Path,
+    *,
+    marker: str,
+    token: str,
+    extra_init_code: str = "",
+) -> None:
+    """Write a minimal co-located bridge package using relative imports."""
+    bridge_dir.mkdir(parents=True, exist_ok=True)
+    (bridge_dir / "sub.py").write_text(
+        f"SUB_MARKER = {marker!r}\n",
+        encoding="utf-8",
+    )
+    (bridge_dir / "__init__.py").write_text(
+        "from __future__ import annotations\n"
+        "import sys\n"
+        "from http.server import BaseHTTPRequestHandler\n"
+        "from . import sub\n"
+        "sys.dont_write_bytecode = True\n"
+        f"{extra_init_code}\n"
+        "HOST = '127.0.0.1'\n"
+        "PORT = 8765\n"
+        f"PAI_BRIDGE_TOKEN = {token!r}\n"
+        f"SLOT_MARKER = sub.SUB_MARKER\n"
+        "class PAIBridgeHandler(BaseHTTPRequestHandler):\n"
+        "    def log_message(self, *a): pass\n"
+        "BRIDGE_ROUTER = object()\n"
+        "RouteRegistry = object\n"
+        "ChatJobManager = object\n"
+        "PAIUpdateManager = object\n"
+        "AssistantPresetStore = object\n"
+        "PromptTemplateStore = object\n"
+        "OpenAILocalHandler = object\n"
+        "OpenAILocalServer = object\n"
+        "RuntimeTelemetryBroadcaster = object\n"
+        "BridgeEventBus = object\n"
+        "class BridgeRuntimeState:\n"
+        "    def __init__(self):\n"
+        "        self.port = 8765\n"
+        "runtime_state = BridgeRuntimeState()\n"
+        "RUNTIME_STATE_ATTR_MAP = {'PORT': 'port'}\n"
+        "def run_bridge_server(): pass\n"
+        "_EXPORTED_SYMBOLS = {\n"
+        "    'HOST': HOST,\n"
+        "    'PORT': PORT,\n"
+        "    'PAI_BRIDGE_TOKEN': PAI_BRIDGE_TOKEN,\n"
+        "    'PAIBridgeHandler': PAIBridgeHandler,\n"
+        "    'SLOT_MARKER': SLOT_MARKER,\n"
+        "    'SUB_MARKER': sub.SUB_MARKER,\n"
+        "}\n"
+        "def resolve_attr(name):\n"
+        "    if name in _EXPORTED_SYMBOLS:\n"
+        "        return _EXPORTED_SYMBOLS[name]\n"
+        "    raise AttributeError(name)\n"
+        "def snapshot_attr_bindings(name):\n"
+        "    return []\n"
+        "def restore_attr_bindings(name, bindings):\n"
+        "    pass\n"
+        "def propagate_attr(name, value):\n"
+        "    _EXPORTED_SYMBOLS[name] = value\n"
+        "    globals()[name] = value\n"
+        "def delete_propagated_attr(name):\n"
+        "    _EXPORTED_SYMBOLS.pop(name, None)\n"
+        "    globals().pop(name, None)\n",
+        encoding="utf-8",
+    )
+
+
+class TestReleaseSlotBridgeImportlibLoading(unittest.TestCase):
+    """Verify slot-scoped importlib loading in desktop_launcher.py and bridge_server.py."""
+
+    def setUp(self) -> None:
+        import sys
+
+        self._orig_sys_path = list(sys.path)
+        self._orig_meta_path = list(sys.meta_path)
+        self._orig_modules = set(sys.modules.keys())
+
+    def tearDown(self) -> None:
+        import sys
+
+        sys.path[:] = self._orig_sys_path
+        sys.meta_path[:] = self._orig_meta_path
+        for key in list(sys.modules.keys()):
+            if key not in self._orig_modules:
+                sys.modules.pop(key, None)
+
+    def test_flat_slot_loads_colocated_bridge_without_desktop_shadowing(self) -> None:
+        import sys
+
+        from desktop import bridge as repo_bridge
+
+        bridge_src = _REAL_BRIDGE_SERVER_PY.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = Path(tmp) / "releases" / "2.0.0"
+            slot.mkdir(parents=True)
+            script = slot / "bridge_server.py"
+            script.write_text(bridge_src, encoding="utf-8")
+            _write_minimal_bridge_pkg(
+                slot / "bridge",
+                marker="flat-slot-2.0.0",
+                token="tok-flat-200",
+            )
+
+            mod = desktop_launcher._load_bridge_module_from_script(
+                script, release_dir=slot
+            )
+
+            self.assertEqual(mod.SLOT_MARKER, "flat-slot-2.0.0")
+            self.assertEqual(mod.PAI_BRIDGE_TOKEN, "tok-flat-200")
+            self.assertIsNot(mod._bridge_pkg, repo_bridge)
+            self.assertEqual(
+                Path(mod._bridge_pkg.__file__).resolve(),
+                (slot / "bridge" / "__init__.py").resolve(),
+            )
+            self.assertIs(sys.modules.get(mod.__name__), mod)
+            self.assertEqual(list(sys.path), self._orig_sys_path)
+            self.assertTrue(sys.dont_write_bytecode)
+            self.assertFalse(any(slot.rglob("__pycache__")))
+
+            # Verify _BridgeFacadeModule forwards patches only to the slot package
+            mod.CUSTOM_PATCH_ATTR = "patched-in-slot"
+            self.assertEqual(mod._bridge_pkg.CUSTOM_PATCH_ATTR, "patched-in-slot")
+            self.assertFalse(hasattr(repo_bridge, "CUSTOM_PATCH_ATTR"))
+
+    def test_nested_slot_layout_and_slot_research_module_resolution(self) -> None:
+        import sys
+
+        bridge_src = _REAL_BRIDGE_SERVER_PY.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = Path(tmp) / "releases" / "2.1.0"
+            nested_desktop = slot / "desktop"
+            nested_desktop.mkdir(parents=True)
+            research_dir = slot / "research"
+            research_dir.mkdir(parents=True)
+            (research_dir / "slot_research_helper_210.py").write_text(
+                "HELPER_TAG = 'research-slot-2.1.0'\n",
+                encoding="utf-8",
+            )
+
+            script = nested_desktop / "bridge_server.py"
+            script.write_text(bridge_src, encoding="utf-8")
+            _write_minimal_bridge_pkg(
+                nested_desktop / "bridge",
+                marker="nested-slot-2.1.0",
+                token="tok-nested-210",
+                extra_init_code=(
+                    "import slot_research_helper_210 as _srh\n"
+                    "HELPER_TAG = _srh.HELPER_TAG\n"
+                ),
+            )
+
+            mod = desktop_launcher._load_bridge_module_from_script(
+                script, release_dir=slot
+            )
+
+            self.assertEqual(mod.SLOT_MARKER, "nested-slot-2.1.0")
+            self.assertEqual(mod._bridge_pkg.HELPER_TAG, "research-slot-2.1.0")
+            self.assertEqual(list(sys.path), self._orig_sys_path)
+            self.assertFalse(any(slot.rglob("__pycache__")))
+
+    def test_isolated_slot_loads_without_desktop_on_sys_path(self) -> None:
+        import subprocess
+        import sys
+
+        bridge_src = _REAL_BRIDGE_SERVER_PY.read_text(encoding="utf-8")
+        launcher_src = (_REPO_ROOT / "desktop" / "desktop_launcher.py").read_text(
+            encoding="utf-8"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            launcher_copy = Path(tmp) / "standalone_launcher.py"
+            launcher_copy.write_text(launcher_src, encoding="utf-8")
+            slot = Path(tmp) / "releases" / "2.2.0"
+            slot.mkdir(parents=True)
+            script = slot / "bridge_server.py"
+            script.write_text(bridge_src, encoding="utf-8")
+            _write_minimal_bridge_pkg(
+                slot / "bridge",
+                marker="isolated-slot-2.2.0",
+                token="tok-isolated-220",
+            )
+
+            probe = (
+                "import importlib.util, json, sys\n"
+                "from pathlib import Path\n"
+                "assert importlib.util.find_spec('desktop') is None, 'desktop must not be importable'\n"
+                f"launcher_path = Path({str(launcher_copy)!r})\n"
+                f"script = Path({str(script)!r})\n"
+                f"slot = Path({str(slot)!r})\n"
+                "lspec = importlib.util.spec_from_file_location('standalone_launcher', str(launcher_path))\n"
+                "lmod = importlib.util.module_from_spec(lspec)\n"
+                "sys.modules['standalone_launcher'] = lmod\n"
+                "lspec.loader.exec_module(lmod)\n"
+                "mod = lmod._load_bridge_module_from_script(script, release_dir=slot)\n"
+                "print(json.dumps({\n"
+                "    'marker': mod.SLOT_MARKER,\n"
+                "    'token': mod.PAI_BRIDGE_TOKEN,\n"
+                "    'has_desktop': 'desktop' in sys.modules,\n"
+                "    'dont_write_bytecode': sys.dont_write_bytecode,\n"
+                "}))\n"
+            )
+            env = dict(os.environ)
+            env["PYTHONPATH"] = str(_REPO_ROOT / "research")
+            proc = subprocess.run(
+                [sys.executable, "-c", probe],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                msg=f"Isolated slot load failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            payload = json.loads(proc.stdout.strip())
+            self.assertEqual(payload["marker"], "isolated-slot-2.2.0")
+            self.assertEqual(payload["token"], "tok-isolated-220")
+            self.assertFalse(payload["has_desktop"])
+            self.assertTrue(payload["dont_write_bytecode"])
+            self.assertFalse(any(slot.rglob("__pycache__")))
+
+    def test_legacy_slot_without_colocated_bridge_falls_back(self) -> None:
+        from desktop import bridge as repo_bridge
+
+        bridge_src = _REAL_BRIDGE_SERVER_PY.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            slot = Path(tmp) / "releases" / "1.4.0"
+            slot.mkdir(parents=True)
+            script = slot / "bridge_server.py"
+            script.write_text(bridge_src, encoding="utf-8")
+
+            mod = desktop_launcher._load_bridge_module_from_script(
+                script, release_dir=slot
+            )
+            self.assertIs(mod._bridge_pkg, repo_bridge)
+
+    def test_broken_slot_cleans_up_finder_and_sys_modules_before_rollback(self) -> None:
+        import sys
+
+        bridge_src = _REAL_BRIDGE_SERVER_PY.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as tmp:
+            pai_dir = Path(tmp) / "HUGUR"
+            releases = pai_dir / "releases"
+
+            good_slot = releases / "1.5.1"
+            good_slot.mkdir(parents=True)
+            (good_slot / "bridge_server.py").write_text(bridge_src, encoding="utf-8")
+            _write_minimal_bridge_pkg(
+                good_slot / "bridge",
+                marker="good-slot-1.5.1",
+                token="tok-good-151",
+            )
+
+            bad_slot = releases / "1.5.2"
+            bad_slot.mkdir(parents=True)
+            (bad_slot / "bridge_server.py").write_text(bridge_src, encoding="utf-8")
+            (bad_slot / "broken_slot_helper_152.py").write_text(
+                "BROKEN_TAG = 'bad-152'\n",
+                encoding="utf-8",
+            )
+            _write_minimal_bridge_pkg(
+                bad_slot / "bridge",
+                marker="bad-slot-1.5.2",
+                token="tok-bad-152",
+                extra_init_code=(
+                    "import broken_slot_helper_152\n"
+                    "raise RuntimeError('Simulated broken slot bridge package')\n"
+                ),
+            )
+
+            (releases / "current.json").write_text(
+                json.dumps({"version": "1.5.2", "previous": "1.5.1"}),
+                encoding="utf-8",
+            )
+            (pai_dir / "state.json").write_text(
+                json.dumps({"highest_seen": "1.5.2"}),
+                encoding="utf-8",
+            )
+
+            bad_mod_name = f"hugur_bridge_slot_{abs(hash(str((bad_slot / 'bridge_server.py').resolve())))}"
+            with mock.patch.dict(os.environ, {}, clear=False):
+                ok, srv, port, tok = desktop_launcher.start_bridge_server(
+                    pai_dir=pai_dir
+                )
+                try:
+                    self.assertTrue(ok)
+                    self.assertIsNotNone(srv)
+                    self.assertGreater(port, 0)
+                    self.assertEqual(tok, "tok-good-151")
+                finally:
+                    if srv is not None:
+                        srv.shutdown()
+                        srv.server_close()
+
+            # Failed slot finder and partial sys.modules entries must be purged
+            self.assertNotIn("broken_slot_helper_152", sys.modules)
+            self.assertNotIn(bad_mod_name, sys.modules)
+            self.assertNotIn(f"{bad_mod_name}__bridge", sys.modules)
+            self.assertNotIn(f"{bad_mod_name}__bridge.sub", sys.modules)
+            slot_finders = [
+                f
+                for f in sys.meta_path
+                if getattr(f, "_is_hugur_release_slot_finder", False)
+            ]
+            self.assertEqual(len(slot_finders), 1)
+            self.assertNotIn(str(bad_slot.resolve()), slot_finders[0].search_paths)
+            self.assertEqual(list(sys.path), self._orig_sys_path)
+
+    def test_canonical_desktop_bridge_server_import_and_boundary_check(self) -> None:
+        import desktop.bridge as repo_bridge
+        import desktop.bridge_server as repo_bridge_server
+        from tools import check_import_boundaries
+
+        self.assertIs(repo_bridge_server._bridge_pkg, repo_bridge)
+        self.assertIsInstance(
+            repo_bridge_server, repo_bridge_server._BridgeFacadeModule
+        )
+
+        passed, violations, _scanned = (
+            check_import_boundaries.check_repo_import_boundaries(_REPO_ROOT)
+        )
+        self.assertTrue(passed, msg=f"Import boundary violations: {violations}")
+
+
 if __name__ == "__main__":
     unittest.main()
