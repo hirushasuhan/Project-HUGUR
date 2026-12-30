@@ -218,7 +218,7 @@ export const chatHistoryStore = (() => {
     searchBackfillListeners.forEach((fn) => {
       try {
         fn(snapshot);
-      } catch (_) {}
+      } catch {}
     });
   }
 
@@ -252,7 +252,7 @@ export const chatHistoryStore = (() => {
   function hasLegacyRecoveryKey() {
     try {
       return localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY) !== null;
-    } catch (_) {
+    } catch {
       return false;
     }
   }
@@ -274,7 +274,7 @@ export const chatHistoryStore = (() => {
         clearedAll: parsed.clearedAll === true,
         deletedIds,
       };
-    } catch (_) {
+    } catch {
       return { clearedAll: false, deletedIds: new Set() };
     }
   }
@@ -309,7 +309,7 @@ export const chatHistoryStore = (() => {
   function clearLegacyTombstones() {
     try {
       localStorage.removeItem(LEGACY_TOMBSTONES_KEY);
-    } catch (_) {}
+    } catch {}
   }
 
   function cleanupLegacyLocalStorageKeys() {
@@ -345,7 +345,7 @@ export const chatHistoryStore = (() => {
       }
       memoryMeta.set(parsed.id, toMetaRecord(parsed));
       memoryMessages.set(parsed.id, Array.isArray(parsed.messages) ? parsed.messages : []);
-    } catch (_) {}
+    } catch {}
   }
 
   function isWriteStillValid(sessionId, writeSeq) {
@@ -521,7 +521,7 @@ export const chatHistoryStore = (() => {
           const db = event.target.result;
           cachedDb = db;
           db.onversionchange = () => {
-            try { db.close(); } catch (_) {}
+            try { db.close(); } catch {}
             cachedDb = null;
             dbPromise = null;
           };
@@ -557,7 +557,7 @@ export const chatHistoryStore = (() => {
     let raw = null;
     try {
       raw = localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY);
-    } catch (_) {
+    } catch {
       return { migrated: false };
     }
     if (!raw) return { migrated: false };
@@ -642,7 +642,7 @@ export const chatHistoryStore = (() => {
             });
           }
         }
-      } catch (_) {}
+      } catch {}
       hydrateFallbackActiveSession(tombstones);
       return sortSessionMetas(Array.from(memoryMeta.values())).map((m) => ({
         ...m,
@@ -847,7 +847,7 @@ export const chatHistoryStore = (() => {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
           }
         }
-      } catch (_) {}
+      } catch {}
     };
     removeFallbackIfMatching();
 
@@ -911,7 +911,7 @@ export const chatHistoryStore = (() => {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
           }
         }
-      } catch (_) {}
+      } catch {}
     };
     removeFallbackIfMatching();
 
@@ -997,7 +997,7 @@ export const chatHistoryStore = (() => {
     recordLegacyClearedAll();
     try {
       localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
-    } catch (_) {}
+    } catch {}
 
     inFlightDestructiveOps += 1;
     const prevOp = pendingFlushPromise.catch(() => {});
@@ -1008,7 +1008,7 @@ export const chatHistoryStore = (() => {
           memoryMessages.clear();
           try {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
-          } catch (_) {}
+          } catch {}
         }
 
         const db = await openDb();
@@ -1982,7 +1982,7 @@ export function initChatHistory() {
         activeSessionId = targetSession.id;
         try {
           localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
-        } catch (_) {}
+        } catch {}
         renderChatHistorySidebar();
         await ensureSessionMessagesLoaded(targetSession);
         if (activeSessionId === targetSession.id) {

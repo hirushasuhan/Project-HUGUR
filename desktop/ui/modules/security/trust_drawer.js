@@ -1024,9 +1024,9 @@ export function showPaiModal(options = {}) {
       copyBtn?.removeEventListener("click", onCopy);
       inputEl?.removeEventListener("keydown", onInputKeyDown);
       if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === "function") {
-        try { previousFocus.focus(); } catch (_) {}
+        try { previousFocus.focus(); } catch {}
       } else if (document.body && typeof document.body.focus === "function") {
-        try { document.body.focus(); } catch (_) {}
+        try { document.body.focus(); } catch {}
       }
       resolve(result);
     };
@@ -1072,7 +1072,7 @@ export function showPaiModal(options = {}) {
         setTimeout(() => {
           if (!settled) copyBtn.textContent = "Copy";
         }, 1600);
-      } catch (_) {
+      } catch {
         copyBtn.textContent = "Copy failed";
       }
     };
@@ -1430,7 +1430,7 @@ export async function ensureActiveProjectFilesLoaded(folderPath) {
         .filter(Boolean);
       activeProjectFilesPath = folderPath;
     }
-  } catch (_) {}
+  } catch {}
 }
 
 export async function openDeliverableProjectFile(projPath, filePath) {
@@ -1739,7 +1739,7 @@ export function setupTeam() {
           try {
             const win = window.open(d.url, "_blank", "noopener,noreferrer");
             if (win) browserOpened = true;
-          } catch (_) {}
+          } catch {}
         }
         const entryNote = d.entry_file && d.entry_file !== "index.html" ? ` [${d.entry_file}]` : "";
         const titleNote = d.preview && d.preview.ok ? ` (${d.preview.title || "HTTP " + d.preview.status_code})` : "";
@@ -2400,7 +2400,7 @@ export function renderOfficeControlPanes(data) {
   const para = ctrl.para_memory || ctrl.para || (_lastOfficeControlSnapshot && (_lastOfficeControlSnapshot.para_memory || _lastOfficeControlSnapshot.para)) || null;
   if (paraEl && para) {
     let paraSig = "";
-    try { paraSig = JSON.stringify(para); } catch (_) { paraSig = String(Date.now()); }
+    try { paraSig = JSON.stringify(para); } catch { paraSig = String(Date.now()); }
     if (paraSig !== _lastRenderedParaSig || paraEl.childElementCount === 0) {
       _lastRenderedParaSig = paraSig;
       const rows = [];
@@ -2729,7 +2729,7 @@ export function setOfficeHireDrawerOpen(open, options = {}) {
   }
   hireDrawer.classList.toggle("hidden", !isOpen);
   hireDrawer.setAttribute("aria-hidden", isOpen ? "false" : "true");
-  try { hireDrawer.inert = !isOpen; } catch (_) {}
+  try { hireDrawer.inert = !isOpen; } catch {}
   if (isOpen) {
     hireDrawer.removeAttribute("inert");
   } else {

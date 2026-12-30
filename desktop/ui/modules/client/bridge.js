@@ -168,7 +168,7 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
     let data = null;
     try {
       data = await res.json();
-    } catch (_) {
+    } catch {
       data = null;
     }
 
@@ -227,7 +227,7 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
     }
 
     return { ok: true, status: res.status, data };
-  } catch (_) {
+  } catch {
     clearTimeout(timerId);
     if (callerSignal) callerSignal.removeEventListener("abort", onCallerAbort);
     if (callerSignal && callerSignal.aborted && !timedOut) {
@@ -435,7 +435,7 @@ export function createBoundedPoller({
       activeAbortController = null;
       try {
         ctrl.abort();
-      } catch (_) {}
+      } catch {}
     }
   };
 
@@ -560,7 +560,7 @@ let compareModels = (() => {
     const raw = localStorage.getItem("hugur_compare_models");
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string" && m.trim()).slice(0, 4) : [];
-  } catch (_) {
+  } catch {
     return [];
   }
 })();
@@ -1001,7 +1001,7 @@ export async function reportStartupProgress(stage, percent) {
     const stageEl = document.getElementById("startup-overlay-stage");
     if (stageEl && stage) stageEl.textContent = stage;
     await invokeTauri("set_startup_progress", { stage: String(stage || ""), percent: Math.round(Number(percent) || 0) });
-  } catch (_) {}
+  } catch {}
 }
 
 export async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
@@ -1012,7 +1012,7 @@ export async function waitForBridgeReady(maxAttempts = 12, delayMs = 250) {
       const res = await fetch(`${API_BASE}/api/status`, { signal: controller.signal });
       clearTimeout(tId);
       if (res && res.ok) return true;
-    } catch (_) {}
+    } catch {}
     await new Promise((r) => setTimeout(r, delayMs));
   }
   return false;

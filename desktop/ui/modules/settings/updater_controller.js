@@ -33,7 +33,7 @@ export function setupUpdateSystem() {
     let devSimEnabled = false;
     try {
       devSimEnabled = localStorage.getItem("pai_dev_update_sim") === "true";
-    } catch (_) {}
+    } catch {}
     if (devSimEnabled) {
       btnSimulateUpdateDev.classList.remove("hidden");
     } else {
@@ -182,7 +182,6 @@ export function setupUpdateSystem() {
 }
 
 export async function checkSoftwareUpdates(interactive = false) {
-  const btnCheckUpdate = document.getElementById("btn-check-update");
   const textCheckUpdate = document.getElementById("text-check-update");
   const iconCheck = document.getElementById("icon-check-update");
   const statusTitle = document.getElementById("update-status-title");
@@ -451,7 +450,7 @@ export async function simulateSoftwareUpdateFlow() {
     let data = null;
     try {
       data = await res.json();
-    } catch (_parseErr) {
+    } catch {
       data = null;
     }
     if (!res.ok || !data || data.success === false) {
@@ -2035,7 +2034,7 @@ export function setupDesktopContextMenu() {
           activeTarget.setRangeText(text, start, end, "end");
           activeTarget.dispatchEvent(new Event("input", { bubbles: true }));
         }
-      } catch (err) {
+      } catch {
         showToast("Please press Ctrl+V to paste into field", "info");
       }
     }
