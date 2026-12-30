@@ -95,16 +95,23 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
       statusText = "No Keys";
     }
 
-    const hasActiveModel = online && (pData.models || []).includes(activeModel);
+    const providerName = pData.name || pId;
+    const needsKey = (pData.key_count || 0) === 0 && !pData.zero_key;
+    const hasActiveModel = online && !needsKey && (pData.models || []).includes(activeModel);
     card.className = `provider-hub-card ${hasActiveModel ? 'active-prov' : ''} ${!online ? 'is-offline-card' : ''}`.trim();
     card.setAttribute("data-provider", pId);
 
     const modelsHtml = (pData.models || []).map((m) => {
-      const isMActive = online && m === activeModel;
-      const pillTitle = online
-        ? `Click to activate ${escapeHtml(m)}`
-        : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`;
-      return `<button type="button" class="phub-model-pill ${isMActive ? 'active' : ''}" data-model="${escapeHtml(m)}" aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${escapeHtml(m)}</button>`;
+      const isMActive = online && !needsKey && m === activeModel;
+      const pillTitle = needsKey
+        ? `Add a ${escapeHtml(providerName)} API key to activate ${escapeHtml(m)}`
+        : (online
+          ? `Click to activate ${escapeHtml(m)}`
+          : `Offline Air-Gap active — click to review Online consent and activate ${escapeHtml(m)}`);
+      const lockIconHtml = needsKey
+        ? `<svg class="phub-lock-icon" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>`
+        : "";
+      return `<button type="button" class="phub-model-pill ${isMActive ? 'active' : ''} ${needsKey ? 'phub-model-pill-locked' : ''}" data-model="${escapeHtml(m)}"${needsKey ? ' data-needs-key="true"' : ''} aria-pressed="${isMActive ? 'true' : 'false'}" title="${pillTitle}">${lockIconHtml}<span>${escapeHtml(m)}</span></button>`;
     }).join("");
 
     const maskedKeys = pData.masked_keys || [];
@@ -127,7 +134,7 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
                   label: `Remove API key ${k.masked || ""}`.trim(),
                   title: "Remove this key",
                   className: "btn-del-key-chip",
-                  attrs: { "data-provider": pId, "data-key-index": k.index },
+                  attrs: { "data-provider": pId, "data-key-index": k.index, "data-key-masked": k.masked || "" },
                   iconText: "&times;",
                 })}
               </div>
@@ -193,6 +200,10 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
       pill.addEventListener("click", () => {
         const targetModel = pill.getAttribute("data-model");
         if (!targetModel) return;
+        if (needsKey || pill.getAttribute("data-needs-key") === "true") {
+          openApiKeyModal(pId, pData, { pendingModel: targetModel });
+          return;
+        }
         if (!isInternetOnline()) {
           openOnlineConsentModal("internet", {
             onConfirm: () => switchModel(targetModel),
@@ -204,28 +215,15 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
     });
 
     card.querySelectorAll(".btn-del-key-chip").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
+      btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const keyIdx = btn.getAttribute("data-key-index");
-        btn.disabled = true;
-        try {
-          const res = await fetch(`${API_BASE}/api/cloud/remove_key`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ provider: pId, key_index: parseInt(keyIdx, 10) }),
-          });
-          const resData = await res.json();
-          if (resData.success) {
-            showToast(`Key removed from ${pData.name || pId.toUpperCase()}`, "info", "Key Removed");
-            loadCloudModels();
-          } else {
-            showToast(`Failed to remove key: ${resData.error || "Unknown error"}`, "error");
-          }
-        } catch (err) {
-          showToast(`Error removing key: ${err.message}`, "error");
-        } finally {
-          btn.disabled = false;
-        }
+        const keyIdx = parseInt(btn.getAttribute("data-key-index"), 10);
+        const masked = btn.getAttribute("data-key-masked") || "";
+        openRemoveKeyModal(pId, pData, {
+          index: Number.isNaN(keyIdx) ? -1 : keyIdx,
+          masked,
+          activeModel,
+        });
       });
     });
 
@@ -239,7 +237,7 @@ export function renderCloudProvidersHub(providers, activeModel, healthData) {
     const removeKeyBtn = card.querySelector(".btn-remove-key");
     if (removeKeyBtn) {
       removeKeyBtn.addEventListener("click", () => {
-        openRemoveKeyModal(pId, pData);
+        openRemoveKeyModal(pId, pData, { activeModel });
       });
     }
 
@@ -414,10 +412,21 @@ export function renderConfiguredCloudModels(customModels, activeModel, cloudProv
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ model_name: m.model_name }),
           });
-          const d = await res.json();
-          if (d.success) {
+          let d = null;
+          try {
+            d = await res.json();
+          } catch (_parseErr) {
+            d = null;
+          }
+          if (res.ok && d && d.success) {
             showToast(`Model ${m.model_name} removed`, "info");
             loadCloudModels();
+          } else {
+            const errMsg =
+              (d && typeof d.error === "string" && d.error.trim()) ||
+              (d && typeof d.message === "string" && d.message.trim()) ||
+              `Failed to delete model ${m.model_name} (HTTP ${res.status})`;
+            showToast(errMsg, "error", "Delete Failed");
           }
         } catch (err) {
           showToast(`Delete failed: ${err.message}`, "error");

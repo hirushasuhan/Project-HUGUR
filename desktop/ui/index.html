@@ -5262,6 +5262,7 @@
       </div>
       <form id="api-key-modal-form" class="modal-body pt-3">
         <input type="hidden" id="key-modal-provider-id" value="" />
+        <div id="key-modal-pending-banner" class="key-modal-pending-banner hidden" role="status" aria-live="polite"></div>
         <div class="form-group mb-3">
           <label for="key-modal-input" class="form-label" style="font-size: 12px; font-weight: 600;">API Key</label>
           <div style="position: relative; display: flex; align-items: center;">
@@ -5301,6 +5302,7 @@
         <p class="text-sm text-muted mb-3" id="remove-key-modal-desc">
           Are you sure you want to remove the most recently added API key from this provider pool?
         </p>
+        <div id="remove-key-modal-warning" class="remove-key-modal-warning hidden" role="alert"></div>
       </div>
       <div class="modal-footer flex-between">
         <button type="button" class="btn btn-secondary" id="btn-cancel-remove-key-modal">Cancel</button>
