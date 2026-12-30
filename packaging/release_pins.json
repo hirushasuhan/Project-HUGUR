@@ -8,8 +8,8 @@
     }
   },
   "legacy_pins": {
-    "expected_core_tree": "76744725d67a4dfde55beea1f587d1cc61f46d2e",
-    "expected_research_tree": "81ed98d3d73602616c665a75ed1d324484c03f3c",
+    "expected_core_tree": "714e1b21522bffe02c4d8acb962356703bfe89b6",
+    "expected_research_tree": "64a971338ffc39dd763a8f0b0d4fca6f41711988",
     "expected_binary_sha256": "2b6e7d82f7ac0fef9663bb5e53ed73e794718ce545365cac564125633b52b0ad"
   },
   "python_embed": {

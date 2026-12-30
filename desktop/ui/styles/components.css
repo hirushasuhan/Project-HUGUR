@@ -81,6 +81,9 @@
     line-height: 1.3;
     transition: border-color 0.15s ease, background-color 0.15s ease;
   }
+  .composer-privacy-bar.hidden {
+    display: none;
+  }
   .composer-privacy-bar.is-online {
     border-color: var(--border-strong);
     border-left: 2px solid var(--text-main);
@@ -344,7 +347,7 @@
   .cmd-trigger-summary {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
     flex: 1;
     overflow: hidden;
@@ -356,7 +359,7 @@
     text-overflow: ellipsis;
     line-height: 1.3;
     flex: 0 1 auto;
-    min-width: 88px;
+    min-width: 64px;
     font-weight: 600;
     color: var(--text-main);
     text-align: left;
@@ -1323,7 +1326,7 @@
   input[type="search"] {
     width: 100%;
     background: var(--bg-input);
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius-sm);
     padding: 8px 12px;
     color: var(--text-main);
@@ -3889,6 +3892,11 @@
 
   body.tauri-native-titlebar .desktop-titlebar {
     display: none;
+  }
+
+  /* Keep focus ring inset inside overflow: hidden MCP approval arguments panel (WCAG 2.2 SC 2.1.1 / SC 2.4.7). */
+  .hitl-args-panel .hitl-args-body:focus-visible {
+    outline-offset: -2px;
   }
 
   /* ==========================================================================
