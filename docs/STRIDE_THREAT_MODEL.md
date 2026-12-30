@@ -1261,6 +1261,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can still select `tr
 - **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
 Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
 
+### T217 — Code Studio Viewport Overflow Clipping, Drawer Header Obstruction & Blank/Unescaped File-Tree Load Errors (`B1`)
+
+- **Spoofing:** No new authentication, workspace-selection bypass, or bridge endpoint is introduced; `/api/projects/files` continues to authenticate via `X-PAI-Token` on `B1`.
+- **Tampering:** `loadProjectFiles` (`desktop/ui/modules/security/trust_drawer.js`) sanitizes both backend `data.error` strings and caught `err.message` strings through `escapeHtml()` before rendering into `.file-tree-error[role="alert"]`, preventing HTML/script injection via malformed error responses; the inline Retry button binds directly via `addEventListener` rather than inline event-handler attributes.
+- **Repudiation:** Missing or blank error strings from `/api/projects/files` no longer leave `#file-tree-container` silently empty; users receive an explicit `role="alert"` plain-language error message and Retry control, while full relative file paths remain inspectable via `item.title` even when `.font-mono-target` truncates with an ellipsis.
+- **Information disclosure:** When backend error text is absent, `loadProjectFiles` displays a generic plain-language fallback without exposing stack traces or internal host paths; existing project path tooltips remain scoped to the active workspace authorized on `B1`.
+- **Denial of service:** Flex-locking `#view-projects.tab-view.active` (`display: flex; flex-direction: column; overflow: hidden`) and `.projects-layout` (`flex: 1 1 auto; min-height: 0`) eliminates the 66px outer scroll that pushed `#projects-workspaces-drawer` and `#btn-close-projects-workspaces-drawer` behind `#runtime-telemetry-bar`, and updating `initialFocus` to `#btn-close-projects-workspaces-drawer` prevents opening the drawer from scrolling past Saved Workspaces while preserving `DisclosureOverlayController` Escape-to-close, `inert`, and `RightDrawerCoordinator` mutual exclusion.
+- **Elevation of privilege:** No new Tauri commands, CSP relaxations, or filesystem capabilities are added; Retry only re-invokes `loadProjectFiles(folderPath)` against the already-selected workspace path enforced by `desktop/bridge_server.py`.
+Residual: client-side UI escaping and layout containment apply to `desktop/ui/` on `B1` and act as defense in depth alongside backend workspace-boundary validation in `desktop/bridge_server.py`. Verified by `desktop/tests/browser/test_desktop_projects_workspace_drawer.py` (`test_07`–`test_09`, including XSS negative control).
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:

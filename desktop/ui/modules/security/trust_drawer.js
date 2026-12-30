@@ -1446,12 +1446,30 @@ export async function openDeliverableProjectFile(projPath, filePath) {
 }
 
 export async function loadProjectFiles(folderPath) {
-  if (!folderPath) return;
+  if (!folderPath || !fileTreeContainer) return;
+  const fallbackError = "Could not load project files. Check that the folder exists and try again.";
+  const renderLoadError = (rawMessage) => {
+    const cleanMessage = typeof rawMessage === "string" ? rawMessage.trim() : "";
+    const message = cleanMessage || fallbackError;
+    fileTreeContainer.innerHTML = `
+      <div class="file-tree-empty file-tree-error" role="alert">
+        <p class="error-text">${escapeHtml(message)}</p>
+        <button type="button" class="btn btn-secondary btn-sm" data-action="retry-load-files">Retry</button>
+      </div>
+    `;
+    const retryBtn = fileTreeContainer.querySelector("[data-action='retry-load-files']");
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => {
+        loadProjectFiles(folderPath);
+      });
+    }
+  };
+
   fileTreeContainer.innerHTML = `<div class="file-tree-empty text-muted">Loading project files...</div>`;
   try {
     const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
-    if (data.success) {
+    if (data && data.success) {
       if (pathsMatch(folderPath, activeProjectPath)) {
         activeProjectFiles = (data.files || [])
           .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
@@ -1460,10 +1478,10 @@ export async function loadProjectFiles(folderPath) {
       }
       renderFileTree(data.files, folderPath);
     } else {
-      fileTreeContainer.innerHTML = `<div class="file-tree-empty error-text">${escapeHtml(data.error)}</div>`;
+      renderLoadError(data && data.error);
     }
   } catch (err) {
-    fileTreeContainer.innerHTML = `<div class="file-tree-empty error-text">${escapeHtml(err.message)}</div>`;
+    renderLoadError(err && err.message);
   }
 }
 
