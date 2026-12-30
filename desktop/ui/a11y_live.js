@@ -248,6 +248,232 @@
     return clamped;
   }
 
+  const DEFAULT_BANNER_FALLBACKS = Object.freeze(["#chat-input"]);
+  const NATIVELY_FOCUSABLE_TAGS = Object.freeze({
+    INPUT: true,
+    TEXTAREA: true,
+    SELECT: true,
+    BUTTON: true,
+    SUMMARY: true,
+  });
+
+  function isElementInside(container, target) {
+    if (!container || !target) return false;
+    if (container === target) return true;
+    if (typeof container.contains === "function") {
+      try {
+        return Boolean(container.contains(target));
+      } catch {
+        // Fall through to parent walk
+      }
+    }
+    let cur = target;
+    while (cur) {
+      if (cur === container) return true;
+      cur = cur.parentElement || cur.parentNode || null;
+    }
+    return false;
+  }
+
+  function hasClass(el, className) {
+    if (!el || !className) return false;
+    if (el.classList && typeof el.classList.contains === "function") {
+      return el.classList.contains(className);
+    }
+    if (typeof el.className === "string") {
+      return el.className.split(/\s+/).includes(className);
+    }
+    return false;
+  }
+
+  function resolveFocusTarget(entry) {
+    if (!entry) return null;
+    if (typeof entry === "function") {
+      try {
+        return resolveFocusTarget(entry());
+      } catch {
+        return null;
+      }
+    }
+    if (typeof entry === "string") {
+      if (typeof document === "undefined") return null;
+      const trimmed = entry.trim();
+      if (!trimmed) return null;
+      if (trimmed.startsWith("#") && !/[\s.[,>+~:]/.test(trimmed.slice(1))) {
+        if (typeof document.getElementById === "function") {
+          const byId = document.getElementById(trimmed.slice(1));
+          if (byId) return byId;
+        }
+      }
+      if (typeof document.querySelector === "function") {
+        try {
+          const found = document.querySelector(trimmed);
+          if (found) return found;
+        } catch {
+          // Fall through to getElementById
+        }
+      }
+      if (typeof document.getElementById === "function") {
+        return document.getElementById(trimmed.replace(/^#/, ""));
+      }
+      return null;
+    }
+    if (typeof entry === "object" && typeof entry.focus === "function") {
+      return entry;
+    }
+    return null;
+  }
+
+  function isElementVisibleAndEnabled(el, hiddenClass) {
+    if (!el || typeof el.focus !== "function") return false;
+    if (el.isConnected === false) return false;
+    if (el.disabled || el.hidden || el.inert) return false;
+    if (typeof el.getAttribute === "function") {
+      if (
+        el.getAttribute("aria-disabled") === "true" ||
+        el.getAttribute("aria-hidden") === "true" ||
+        el.hasAttribute?.("disabled")
+      ) {
+        return false;
+      }
+    }
+    const hideCls = hiddenClass || "hidden";
+    let cur = el;
+    while (cur) {
+      if (cur.hidden || cur.inert) return false;
+      if (hasClass(cur, hideCls)) return false;
+      if (cur.style && (cur.style.display === "none" || cur.style.visibility === "hidden")) {
+        return false;
+      }
+      if (typeof cur.getAttribute === "function" && cur.getAttribute("aria-hidden") === "true") {
+        return false;
+      }
+      cur = cur.parentElement || cur.parentNode || null;
+      if (cur && cur.nodeType === 9) break;
+    }
+    if (
+      typeof global !== "undefined" &&
+      typeof global.getComputedStyle === "function" &&
+      typeof Element !== "undefined" &&
+      el instanceof Element
+    ) {
+      try {
+        const cs = global.getComputedStyle(el);
+        if (cs && (cs.display === "none" || cs.visibility === "hidden")) {
+          return false;
+        }
+      } catch {
+        // Ignore in minimal test environments
+      }
+    }
+    return true;
+  }
+
+  function ensureProgrammaticFocusable(el) {
+    if (!el || typeof el.setAttribute !== "function") return;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (NATIVELY_FOCUSABLE_TAGS[tag]) return;
+    if ((tag === "A" || tag === "AREA") && typeof el.hasAttribute === "function" && el.hasAttribute("href")) {
+      return;
+    }
+    if (typeof el.hasAttribute === "function" && el.hasAttribute("tabindex")) return;
+    el.setAttribute("tabindex", "-1");
+  }
+
+  /**
+   * Move keyboard focus out of a banner before hiding it or disabling a control
+   * inside it (WCAG 2.2 SC 2.4.3 Focus Order).
+   *
+   * Defaults to focusing `#chat-input`, followed by any caller-supplied fallback
+   * targets (such as `#btn-composer-context-summary` or `#messages-list`).
+   * Never steals focus when `document.activeElement` is outside `bannerEl`
+   * unless `opts.force` is true.
+   */
+  function recoverBannerFocus(bannerEl, opts) {
+    if (!bannerEl || typeof document === "undefined") return null;
+    const options = opts && typeof opts === "object" ? opts : {};
+    const active = document.activeElement;
+    if (!options.force && !isElementInside(bannerEl, active)) {
+      return null;
+    }
+
+    const hiddenClass = typeof options.hiddenClass === "string" && options.hiddenClass ? options.hiddenClass : "hidden";
+    const candidates = [];
+    if (options.includeDefaultFallback !== false) {
+      for (let i = 0; i < DEFAULT_BANNER_FALLBACKS.length; i++) {
+        candidates.push(DEFAULT_BANNER_FALLBACKS[i]);
+      }
+    }
+    if (Array.isArray(options.fallbacks)) {
+      for (let i = 0; i < options.fallbacks.length; i++) {
+        candidates.push(options.fallbacks[i]);
+      }
+    } else if (options.fallbacks) {
+      candidates.push(options.fallbacks);
+    }
+    if (options.fallback) {
+      candidates.push(options.fallback);
+    }
+
+    for (let i = 0; i < candidates.length; i++) {
+      const target = resolveFocusTarget(candidates[i]);
+      if (!target) continue;
+      if (isElementInside(bannerEl, target)) continue;
+      if (!isElementVisibleAndEnabled(target, hiddenClass)) continue;
+      ensureProgrammaticFocusable(target);
+      try {
+        target.focus({ preventScroll: true });
+      } catch {
+        target.focus();
+      }
+      return target;
+    }
+    return null;
+  }
+
+  /**
+   * Hide a chat/status banner safely: recover keyboard focus first, then hide
+   * the banner, disable any specified child controls, and optionally emit a
+   * single live-region announcement when the caller requests one.
+   */
+  function hideBanner(bannerEl, opts) {
+    const options = opts && typeof opts === "object" ? opts : {};
+    const hiddenClass = typeof options.hiddenClass === "string" && options.hiddenClass ? options.hiddenClass : "hidden";
+    const focusedTarget = bannerEl ? recoverBannerFocus(bannerEl, options) : null;
+
+    if (bannerEl) {
+      if (bannerEl.classList && typeof bannerEl.classList.add === "function") {
+        bannerEl.classList.add(hiddenClass);
+      } else if (typeof bannerEl.className === "string" && !hasClass(bannerEl, hiddenClass)) {
+        bannerEl.className = bannerEl.className ? `${bannerEl.className} ${hiddenClass}` : hiddenClass;
+      }
+    }
+
+    const disableList = Array.isArray(options.disableControls)
+      ? options.disableControls
+      : options.disableControls
+        ? [options.disableControls]
+        : [];
+    for (let i = 0; i < disableList.length; i++) {
+      const ctrl = resolveFocusTarget(disableList[i]) || disableList[i];
+      if (ctrl && typeof ctrl === "object") {
+        ctrl.disabled = true;
+      }
+    }
+
+    let announced = false;
+    if (options.announcement) {
+      const isAssertive = Boolean(options.isError) || options.severity === "danger";
+      if (isAssertive) {
+        announced = announceAlert(options.announcement, options.announceOptions);
+      } else {
+        announced = announceStatus(options.announcement, options.announceOptions);
+      }
+    }
+
+    return { focusedTarget, announced };
+  }
+
   /**
    * Synchronize an inline status banner between polite status and assertive alert.
    */
@@ -364,11 +590,14 @@
     POLITE_ID,
     ASSERTIVE_ID,
     INERT_EXEMPT_ATTR,
+    DEFAULT_BANNER_FALLBACKS,
     ensureRegions,
     announceStatus,
     announceAlert,
     setProgressBar,
     setStatusBanner,
+    recoverBannerFocus,
+    hideBanner,
     announceProgressMilestone,
     resetProgressMilestones,
   };

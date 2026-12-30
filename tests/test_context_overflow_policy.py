@@ -555,8 +555,11 @@ ctx.updateComposerOverflowBanner(
   },
   { finishReason: "context_length_reached" }
 );
-if (bannerEl.getAttribute("data-severity") !== "danger" || bannerEl.getAttribute("role") !== "alert") {
-  throw new Error("Expected danger/alert attributes for stop_at_limit");
+if (bannerEl.getAttribute("data-severity") !== "danger") {
+  throw new Error("Expected danger severity for stop_at_limit");
+}
+if (bannerEl.getAttribute("role") === "alert" || bannerEl.getAttribute("aria-live")) {
+  throw new Error("Overflow banner must not mutate role/aria-live on a .hidden container");
 }
 console.log("OK");
 """

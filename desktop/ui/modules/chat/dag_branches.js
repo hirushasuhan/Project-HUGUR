@@ -1492,12 +1492,54 @@ function syncArchivedChatUi(sessionOverride = null) {
   const isArchived = Boolean(ses && !ses.ephemeral && ses.archived);
   const banner = document.getElementById("archived-chat-banner");
   const restoreBtn = document.getElementById("btn-restore-archived-chat");
+  const a11y =
+    (typeof globalThis !== "undefined" && globalThis.HugurA11y) ||
+    (typeof window !== "undefined" && window.HugurA11y) ||
+    null;
 
-  if (banner) {
-    banner.classList.toggle("hidden", !isArchived);
+  if (isArchived) {
+    const wasHidden = Boolean(banner && banner.classList.contains("hidden"));
+    const sessionKey = String(ses && ses.id ? ses.id : "__archived__");
+    const prevAnnounced = banner && banner.dataset ? banner.dataset.announcedSessionId || "" : "";
+
+    if (banner) {
+      banner.classList.remove("hidden");
+      if (banner.dataset) banner.dataset.announcedSessionId = sessionKey;
+    }
+    if (restoreBtn) {
+      restoreBtn.disabled = false;
+    }
+    if (banner && (wasHidden || prevAnnounced !== sessionKey) && a11y && typeof a11y.announceStatus === "function") {
+      const copyEl = typeof banner.querySelector === "function" ? banner.querySelector(".archived-chat-banner-copy") : null;
+      const noticeText =
+        (copyEl && copyEl.textContent ? copyEl.textContent.replace(/\s+/g, " ").trim() : "") ||
+        "Archived Chat. Hidden from Saved Chats. Sending a reply restores this chat.";
+      a11y.announceStatus(noticeText);
+    }
+    return;
   }
-  if (restoreBtn) {
-    restoreBtn.disabled = !isArchived;
+
+  if (banner && banner.dataset) {
+    banner.dataset.announcedSessionId = "";
+  }
+  if (a11y && typeof a11y.hideBanner === "function") {
+    a11y.hideBanner(banner, {
+      fallbacks: ["#btn-composer-context-summary", "#messages-list"],
+      disableControls: restoreBtn ? [restoreBtn] : [],
+    });
+  } else {
+    if (banner && typeof document !== "undefined" && banner.contains?.(document.activeElement)) {
+      const fallbackInput = document.getElementById("chat-input");
+      if (fallbackInput && !fallbackInput.disabled && typeof fallbackInput.focus === "function") {
+        fallbackInput.focus();
+      }
+    }
+    if (banner) {
+      banner.classList.add("hidden");
+    }
+    if (restoreBtn) {
+      restoreBtn.disabled = true;
+    }
   }
 }
 

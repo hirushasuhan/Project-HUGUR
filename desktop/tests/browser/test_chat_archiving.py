@@ -1149,7 +1149,7 @@ class TestChatArchivingBrowserE2E(unittest.TestCase):
                 "#archived-chats-list .archived-chat-row[data-session-id='s_arch_1'] .archived-chat-open-btn"
             ).click()
 
-            # Banner becomes visible with role="status", temp banner stays hidden, composer stays active/focused
+            # Banner becomes visible with role="region" (non-live), temp banner stays hidden, composer stays active/focused
             page.wait_for_selector("#archived-chat-banner:not(.hidden)")
             banner_state = page.evaluate(
                 """() => {
@@ -1158,6 +1158,8 @@ class TestChatArchivingBrowserE2E(unittest.TestCase):
                     const input = document.getElementById('chat-input');
                     return {
                         role: arch.getAttribute('role'),
+                        ariaLive: arch.getAttribute('aria-live'),
+                        ariaLabel: arch.getAttribute('aria-label'),
                         text: arch.textContent.trim(),
                         archVisible: !arch.classList.contains('hidden'),
                         tempVisible: !temp.classList.contains('hidden'),
@@ -1166,7 +1168,9 @@ class TestChatArchivingBrowserE2E(unittest.TestCase):
                     };
                 }"""
             )
-            self.assertEqual(banner_state["role"], "status")
+            self.assertEqual(banner_state["role"], "region")
+            self.assertIsNone(banner_state["ariaLive"])
+            self.assertTrue(bool(banner_state["ariaLabel"]))
             self.assertIn("Archived Chat", banner_state["text"])
             self.assertIn("Hidden from Saved Chats", banner_state["text"])
             self.assertTrue(banner_state["archVisible"])
@@ -1174,9 +1178,14 @@ class TestChatArchivingBrowserE2E(unittest.TestCase):
             self.assertFalse(banner_state["inputDisabled"])
             self.assertEqual(banner_state["activeId"], "s_arch_1")
 
-            # Clicking Restore Chat unarchives the active session, hides banner, moves it to Saved Chats
-            page.locator("#btn-restore-archived-chat").click()
+            # Activating Restore Chat with keyboard unarchives active session, hides banner, moves focus to #chat-input
+            page.locator("#btn-restore-archived-chat").focus()
+            page.keyboard.press("Enter")
             page.wait_for_selector("#archived-chat-banner.hidden", state="attached")
+            self.assertEqual(
+                page.evaluate("document.activeElement && document.activeElement.id"),
+                "chat-input",
+            )
             page.wait_for_function(
                 "document.getElementById('archived-chats-count').textContent === '1'"
             )
