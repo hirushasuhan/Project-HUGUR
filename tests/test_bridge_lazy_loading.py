@@ -206,6 +206,49 @@ print(json.dumps({
         self.assertEqual(data["called_len"], 1)
         self.assertTrue(data["restored_callable"])
 
+    def test_lazy_module_exports_map_matches_owning_modules(self) -> None:
+        script = """
+import importlib, json
+import desktop.bridge as bridge_pkg
+from desktop.bridge_server import _MAX_STATUS_SSE_CLIENTS
+
+platform_conditional = {"_installed_root"}
+mismatches = []
+for mod_name, symbols in bridge_pkg._LAZY_MODULE_EXPORTS.items():
+    mod = importlib.import_module(f"desktop.bridge.{mod_name}")
+    for sym in symbols:
+        if sym in platform_conditional:
+            continue
+        if not hasattr(mod, sym):
+            mismatches.append(f"{mod_name}.{sym}")
+
+import desktop.bridge.events as events_mod
+print(json.dumps({
+    "mismatches": mismatches,
+    "max_status_sse_clients": _MAX_STATUS_SSE_CLIENTS,
+    "matches_events": _MAX_STATUS_SSE_CLIENTS == events_mod._MAX_STATUS_SSE_CLIENTS,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(
+            data["mismatches"],
+            [],
+            f"Stale or misrouted symbols in _LAZY_MODULE_EXPORTS: {data['mismatches']}",
+        )
+        self.assertTrue(data["matches_events"])
+        self.assertIsInstance(data["max_status_sse_clients"], int)
+
 
 if __name__ == "__main__":
     unittest.main()
