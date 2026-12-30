@@ -26,6 +26,7 @@ import "./office/virtual_office.js";
 import "./models/hardware_fit.js";
 import "./projects/workspace_providers.js";
 import "./settings/preflight_runtime.js";
+import "./settings/web_search.js";
 import "./diagnostics/health_logs.js";
 import "./settings/updater_controller.js";
 import "./cowork/cowork_controller.js";
@@ -60,6 +61,7 @@ export const LOADED_UI_MODULES = Object.freeze([
   "models/hardware_fit.js",
   "projects/workspace_providers.js",
   "settings/preflight_runtime.js",
+  "settings/web_search.js",
   "diagnostics/health_logs.js",
   "settings/updater_controller.js",
   "cowork/cowork_controller.js",

@@ -2638,4 +2638,161 @@
     opacity: 0.45;
     cursor: not-allowed;
   }
+
+  /* Web Search Provider Settings Card */
+  .web-search-header {
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .web-search-status-pill {
+    font-family: var(--font-mono);
+    font-size: var(--text-2xs);
+    white-space: nowrap;
+  }
+
+  .web-search-status-pill.verified {
+    background: var(--status-success-bg);
+    border-color: var(--status-success-border);
+    color: var(--status-success-fg);
+  }
+
+  .web-search-status-pill.error {
+    background: var(--status-danger-bg);
+    border-color: var(--status-danger-border);
+    color: var(--status-danger-fg);
+  }
+
+  .web-search-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+
+  .web-search-mono-input {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+
+  .web-search-hint {
+    display: block;
+    margin-top: 6px;
+    font-size: var(--text-2xs);
+    color: var(--text-dim);
+  }
+
+  .web-search-checkbox-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+    font-size: var(--text-xs);
+    color: var(--text-secondary);
+    cursor: pointer;
+    user-select: none;
+  }
+
+  .web-search-feedback {
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm);
+    font-size: var(--text-xs);
+    line-height: 1.4;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-input);
+    color: var(--text-secondary);
+  }
+
+  .web-search-feedback.success {
+    background: var(--status-success-bg);
+    border-color: var(--status-success-border);
+    color: var(--status-success-fg);
+  }
+
+  .web-search-feedback.error {
+    background: var(--status-danger-bg);
+    border-color: var(--status-danger-border);
+    color: var(--status-danger-fg);
+  }
+
+  .web-search-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .web-search-footer .web-search-checkbox-row {
+    margin-top: 0;
+  }
+
+  .web-search-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  /* Chat Options Active Search Provider Indicator & Shortcut */
+  .chat-opt-provider-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 4px 6px 8px;
+    font-size: var(--text-2xs);
+    color: var(--text-muted);
+  }
+
+  .chat-opt-provider-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .chat-opt-provider-caption {
+    color: var(--text-dim);
+  }
+
+  .chat-opt-provider-name {
+    color: var(--text-secondary);
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-opt-provider-link {
+    min-height: var(--target-min-size);
+    padding: 2px 8px;
+    border-radius: var(--radius-xs);
+    border: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: var(--text-2xs);
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: color var(--trans-fast), border-color var(--trans-fast), background-color var(--trans-fast);
+  }
+
+  .chat-opt-provider-link:hover {
+    color: var(--text-main);
+    border-color: var(--border-control);
+    background: var(--bg-surface-hover);
+  }
+
+  .chat-opt-provider-link:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: var(--focus-ring-offset);
+  }
+
+  @media (width <= 640px) {
+    .web-search-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
 }

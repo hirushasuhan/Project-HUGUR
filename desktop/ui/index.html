@@ -643,6 +643,19 @@
                           <input type="checkbox" id="toggle-internet" />
                           <span class="chat-opt-switch" aria-hidden="true"></span>
                         </label>
+                        <div class="chat-opt-provider-row" id="chat-opt-search-provider-row">
+                          <span class="chat-opt-provider-meta">
+                            <span class="chat-opt-provider-caption">Engine:</span>
+                            <span class="chat-opt-provider-name" id="chat-opt-search-provider-name">DuckDuckGo Lite</span>
+                          </span>
+                          <button
+                            type="button"
+                            id="btn-chat-opt-configure-search"
+                            class="chat-opt-provider-link"
+                            aria-label="Configure Web Search provider in Settings"
+                            title="Open Web Search settings"
+                          >Configure</button>
+                        </div>
                         <label class="chat-opt-row" title="Toggle automatic fact-checking against web sources">
                           <span class="chat-opt-label">Fact-Check</span>
                           <input type="checkbox" id="toggle-factcheck" />
@@ -3387,6 +3400,105 @@
               </div>
 
               <div class="settings-tab-panel hidden" id="settings-panel-integrations" role="tabpanel" aria-labelledby="settings-tab-integrations" data-settings-panel="integrations">
+          <!-- Web Search Provider Settings Card -->
+          <div class="glass-card mb-4 web-search-card" id="settings-web-search-card" data-settings-card="web-search" data-settings-category="integrations">
+            <div class="flex-between mb-2 web-search-header">
+              <h3 class="card-title flex-center-gap mb-0">
+                <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9"></circle>
+                  <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14.5 14.5 0 0 0 0 18M12 3a14.5 14.5 0 0 1 0 18"></path>
+                </svg>
+                <span>Web Search</span>
+              </h3>
+              <span class="mcp-policy-pill web-search-status-pill" id="web-search-status-pill" role="status" aria-live="polite">DuckDuckGo Lite · Default</span>
+            </div>
+            <p class="text-muted text-sm mb-3">
+              Configure the search engine used for live web grounding and citations. API keys are encrypted locally.
+            </p>
+
+            <div class="web-search-grid mb-3">
+              <div class="form-group mb-0">
+                <label class="form-label" for="setting-web-search-provider">Search Provider</label>
+                <select id="setting-web-search-provider" class="input-select">
+                  <option value="duckduckgo">DuckDuckGo Lite (Built-in)</option>
+                  <option value="searxng">SearXNG (Self-Hosted)</option>
+                  <option value="brave">Brave Search</option>
+                  <option value="tavily">Tavily</option>
+                  <option value="exa">Exa</option>
+                  <option value="kagi">Kagi</option>
+                  <option value="custom_http">Custom HTTP</option>
+                </select>
+                <span class="field-hint web-search-hint">Supports DuckDuckGo Lite, SearXNG, Brave, Tavily, Exa, Kagi, Custom HTTP</span>
+              </div>
+              <div class="form-group mb-0">
+                <label class="form-label" for="setting-web-search-result-count">Result Count</label>
+                <select id="setting-web-search-result-count" class="input-select">
+                  <option value="3">3 results</option>
+                  <option value="5" selected>5 results</option>
+                  <option value="6">6 results</option>
+                  <option value="8">8 results</option>
+                  <option value="10">10 results</option>
+                  <option value="15">15 results</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group mb-3 hidden" id="web-search-endpoint-row">
+              <label class="form-label" for="setting-web-search-endpoint" id="web-search-endpoint-label">SearXNG Endpoint URL</label>
+              <input
+                type="url"
+                id="setting-web-search-endpoint"
+                class="input-text web-search-mono-input"
+                placeholder="http://127.0.0.1:8080/search"
+                autocomplete="off"
+              />
+              <label class="checkbox-container web-search-checkbox-row" for="setting-web-search-allow-private">
+                <input type="checkbox" id="setting-web-search-allow-private" />
+                <span>Allow local or private network endpoint</span>
+              </label>
+            </div>
+
+            <div class="form-group mb-3 hidden" id="web-search-api-key-row">
+              <label class="form-label" for="setting-web-search-api-key" id="web-search-api-key-label">API Key</label>
+              <div class="input-group">
+                <input
+                  type="password"
+                  id="setting-web-search-api-key"
+                  class="input-text web-search-mono-input"
+                  placeholder="Enter API key (stored encrypted locally)"
+                  autocomplete="off"
+                />
+                <button type="button" id="btn-clear-web-search-key" class="btn btn-secondary btn-sm hidden">Clear Key</button>
+              </div>
+              <span class="field-hint web-search-hint" id="web-search-api-key-hint">Encrypted at rest in owner-only search_credentials.json. Never written to config.json.</span>
+            </div>
+
+            <div class="form-group mb-3">
+              <label class="form-label" for="setting-web-search-domains">Domain Filter List</label>
+              <input
+                type="text"
+                id="setting-web-search-domains"
+                class="input-text web-search-mono-input"
+                placeholder="docs.python.org, github.com, -pinterest.com"
+                autocomplete="off"
+              />
+              <span class="field-hint web-search-hint">Comma-separated domains to include or prefix with minus to exclude.</span>
+            </div>
+
+            <div class="web-search-feedback hidden" id="web-search-feedback" role="status" aria-live="polite"></div>
+
+            <div class="web-search-footer">
+              <label class="checkbox-container web-search-checkbox-row" for="setting-web-search-fallback">
+                <input type="checkbox" id="setting-web-search-fallback" checked />
+                <span>Fallback to DuckDuckGo Lite on error</span>
+              </label>
+              <div class="web-search-actions">
+                <button type="button" id="btn-test-web-search" class="btn btn-secondary btn-sm">Test Connection</button>
+                <button type="button" id="btn-save-web-search" class="btn btn-primary btn-sm">Save Search Settings</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Integrations Settings Card (GitHub PAT) -->
           <div class="glass-card mb-4" id="settings-integrations-card" data-settings-card="integrations" data-settings-category="integrations">
             <div class="flex-between mb-2">

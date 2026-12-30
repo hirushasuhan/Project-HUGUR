@@ -13,6 +13,7 @@ import concurrent.futures
 import datetime
 import html
 import json
+import logging
 import os
 import re
 import threading
@@ -24,6 +25,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 try:
+    import search_providers as _search_providers
     from data_verifier import DataVerifier
     from ingest import (
         generate_envelope_nonce,
@@ -49,6 +51,7 @@ try:
         read_bounded as _read_bounded,
     )
 except ModuleNotFoundError:
+    from research import search_providers as _search_providers
     from research.data_verifier import DataVerifier
     from research.ingest import (
         generate_envelope_nonce,
@@ -70,6 +73,7 @@ except ModuleNotFoundError:
     )
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
+_logger = logging.getLogger(__name__)
 _SPAM_REJECTION_PREFIXES = (
     "Excessive non-textual symbols",
     "Low entropy",
@@ -652,9 +656,9 @@ def search_openalex_works(
 
 
 def search_web(
-    query: str, max_results: int = 5, timeout: float = 6.0
+    query: str, max_results: int | None = None, timeout: float = 6.0
 ) -> tuple[bool, str, list[dict[str, str]]]:
-    """Perform multi-source verified web search using DuckDuckGo Lite, Wikipedia, and Tech News."""
+    """Perform live web search through the configured provider (default: DuckDuckGo Lite + built-in tiers)."""
     if not is_internet_enabled():
         return (
             False,
@@ -666,6 +670,21 @@ def search_web(
     if not q:
         return False, "Search query cannot be empty.", []
 
+    ws_cfg = _search_providers.get_web_search_config()
+    if max_results is None:
+        effective_max = int(
+            ws_cfg.get("result_count", _search_providers.DEFAULT_RESULT_COUNT)
+        )
+    elif max_results <= 0:
+        effective_max = 0
+    else:
+        effective_max = max(
+            _search_providers.MIN_RESULT_COUNT,
+            min(_search_providers.MAX_RESULT_COUNT, int(max_results)),
+        )
+    domain_allowlist = ws_cfg.get("domain_allowlist") or []
+    domain_blocklist = ws_cfg.get("domain_blocklist") or []
+
     results: list[dict[str, str]] = []
     seen_titles = set()
 
@@ -674,12 +693,21 @@ def search_web(
         clean_s = _clean_html_text(snippet)
         if not clean_t or not clean_s or clean_t.lower() in seen_titles:
             return
+        resolved_url = (
+            url or f"https://duckduckgo.com/?q={urllib.parse.quote_plus(clean_t)}"
+        )
+        if domain_allowlist or domain_blocklist:
+            if not _search_providers.filter_results_by_domains(
+                [{"url": resolved_url}],
+                domain_allowlist=domain_allowlist,
+                domain_blocklist=domain_blocklist,
+            ):
+                return
         seen_titles.add(clean_t.lower())
         results.append(
             {
                 "title": clean_t,
-                "url": url
-                or f"https://duckduckgo.com/?q={urllib.parse.quote_plus(clean_t)}",
+                "url": resolved_url,
                 "snippet": clean_s[:800],
                 "source": source,
             }
@@ -722,7 +750,7 @@ def search_web(
             search_queries.append("current Prime Minister of the United Kingdom")
 
     def _format_search_results() -> tuple[bool, str, list[dict[str, str]]]:
-        trimmed = results[:max_results]
+        trimmed = results[:effective_max] if effective_max > 0 else list(results)
         lines = [f" Web Search Results for '{q}':"]
         for i, r in enumerate(trimmed, 1):
             lines.append(f"[{i}] {r['title']} ({r['source']})")
@@ -733,11 +761,52 @@ def search_web(
         msg = "\n".join(lines)
         return True, msg, trimmed
 
+    # 0. Configured external search provider (SearXNG, Brave, Tavily, Exa, Kagi, Custom HTTP)
+    active_provider = str(ws_cfg.get("provider") or "duckduckgo").strip().lower()
+    if active_provider != "duckduckgo":
+        prov_cls = _search_providers.SEARCH_PROVIDER_REGISTRY.get(active_provider)
+        prov_label = prov_cls.label if prov_cls is not None else active_provider
+        try:
+            ext_results, _ = _search_providers.execute_provider_search(
+                q,
+                max_results=effective_max or _search_providers.DEFAULT_RESULT_COUNT,
+                timeout=timeout,
+                config=ws_cfg,
+            )
+            for r in ext_results:
+                add_result(r["title"], r["url"], r["snippet"], r["source"])
+            if results:
+                return _format_search_results()
+            if not ws_cfg.get("fallback_to_builtin", True):
+                return (
+                    False,
+                    f"No matching web results returned by {prov_label} for '{q}'.",
+                    [],
+                )
+        except _search_providers.SearchProviderError as exc:
+            if ws_cfg.get("fallback_to_builtin", True):
+                _logger.warning(
+                    "Search provider '%s' failed (%s); falling back to built-in DuckDuckGo Lite search.",
+                    active_provider,
+                    exc,
+                )
+            else:
+                return (
+                    False,
+                    f"Search provider '{prov_label}' failed: {exc}",
+                    [],
+                )
+
     # 1. Tier 1: Real Live Web Search (DuckDuckGo Lite)
-    live_ddg = search_duckduckgo_lite(q, max_results=max_results, timeout=timeout)
+    ddg_fetch_limit = (
+        min(_search_providers.MAX_RESULT_COUNT, max(effective_max, effective_max * 2))
+        if (domain_allowlist or domain_blocklist) and effective_max > 0
+        else (effective_max or _search_providers.DEFAULT_RESULT_COUNT)
+    )
+    live_ddg = search_duckduckgo_lite(q, max_results=ddg_fetch_limit, timeout=timeout)
     for r in live_ddg:
         add_result(r["title"], r["url"], r["snippet"], r["source"])
-    if max_results > 0 and len(results) >= max_results:
+    if effective_max > 0 and len(results) >= effective_max:
         return _format_search_results()
 
     if len(results) < 3 and clean_q and clean_q.lower() != q.lower():
@@ -746,7 +815,7 @@ def search_web(
         )
         for r in ddg_clean:
             add_result(r["title"], r["url"], r["snippet"], r["source"])
-        if max_results > 0 and len(results) >= max_results:
+        if effective_max > 0 and len(results) >= effective_max:
             return _format_search_results()
 
     # 2+. Concurrent bounded fallback providers merged in canonical tier order
@@ -1056,26 +1125,26 @@ def search_web(
                     try:
                         for title, url, snippet, source in fut.result():
                             add_result(title, url, snippet, source)
-                            if max_results > 0 and len(results) >= max_results:
+                            if effective_max > 0 and len(results) >= effective_max:
                                 break
                     except Exception:
                         pass
-                if max_results > 0 and len(results) >= max_results:
+                if effective_max > 0 and len(results) >= effective_max:
                     break
-            if max_results > 0 and len(results) >= max_results:
+            if effective_max > 0 and len(results) >= effective_max:
                 break
 
-        if not (max_results > 0 and len(results) >= max_results):
+        if not (effective_max > 0 and len(results) >= effective_max):
             for fut in futures[next_idx:]:
                 if fut.done() and not fut.cancelled():
                     try:
                         for title, url, snippet, source in fut.result():
                             add_result(title, url, snippet, source)
-                            if max_results > 0 and len(results) >= max_results:
+                            if effective_max > 0 and len(results) >= effective_max:
                                 break
                     except Exception:
                         pass
-                if max_results > 0 and len(results) >= max_results:
+                if effective_max > 0 and len(results) >= effective_max:
                     break
     finally:
         stop_event.set()
@@ -1248,14 +1317,31 @@ def get_live_grounding_context(
             ]
             return True, ctx, cites
 
-    # 3. Perform real-time web search
-    ok_s, _msg_s, results = search_web(q, max_results=4, timeout=timeout)
+    # 3. Perform real-time web search using configured provider, result_count, and domain filters
+    ws_cfg = _search_providers.get_web_search_config()
+    grounding_limit = max(
+        _search_providers.MIN_RESULT_COUNT,
+        min(
+            _search_providers.MAX_RESULT_COUNT,
+            int(ws_cfg.get("result_count", _search_providers.DEFAULT_RESULT_COUNT)),
+        ),
+    )
+    ok_s, _msg_s, results = search_web(q, max_results=grounding_limit, timeout=timeout)
     if not ok_s or not results:
+        return False, "", []
+
+    # Re-apply domain filters defensively before citation filtering
+    results = _search_providers.filter_results_by_domains(
+        results,
+        domain_allowlist=ws_cfg.get("domain_allowlist") or [],
+        domain_blocklist=ws_cfg.get("domain_blocklist") or [],
+    )
+    if not results:
         return False, "", []
 
     xml_snippets = ["<search_results>"]
     safe_results: list[dict[str, str]] = []
-    for r in results[:4]:
+    for r in results[:grounding_limit]:
         raw_url = str(r.get("url", "")).strip()
         if not raw_url.lower().startswith(("http://", "https://")):
             continue
@@ -1285,7 +1371,9 @@ def get_live_grounding_context(
     if not safe_results:
         return False, "", []
 
-    filtered_results = filter_relevant_citations(q, safe_results, max_items=4)
+    filtered_results = filter_relevant_citations(
+        q, safe_results, max_items=grounding_limit
+    )
     if not filtered_results:
         # Preserve raw safe_results only when query words were mostly short/non-English; otherwise drop mismatched links
         filtered_results = safe_results if not re.findall(r"[a-zA-Z]{4,}", q) else []
