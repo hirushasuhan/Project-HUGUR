@@ -116,6 +116,7 @@ from .logging_store import (
     _collect_known_runtime_secrets,
     _log,
     _normalize_log_level,
+    _redaction_secrets_signature,
     redact_diagnostics_text,
     redact_diagnostics_value,
 )
