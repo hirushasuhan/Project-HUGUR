@@ -243,7 +243,10 @@ class TestCatalogPaginationAndEccDrawerE2E(unittest.TestCase):
         # Toggle JIT off and verify POST /api/skills/toggle & badge update
         page.click("#ecc-drawer-jit-toggle")
         page.wait_for_function(
-            "() => document.getElementById('ecc-drawer-jit-toggle')?.getAttribute('aria-checked') === 'false'"
+            """() => {
+                const btn = document.getElementById('ecc-drawer-jit-toggle');
+                return Boolean(btn && btn.getAttribute('aria-checked') === 'false' && !btn.disabled);
+            }"""
         )
         self.assertEqual(
             (page.text_content("#ecc-skills-count-badge") or "").strip(),

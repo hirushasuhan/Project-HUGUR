@@ -73,6 +73,10 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
     ("tools/verify_release_archive.py", "explicit:tools/verify_release_archive.py"),
     ("tools/check_release_version.py", "explicit:tools/check_release_version.py"),
     (
+        "tools/check_import_boundaries.py",
+        "explicit:tools/check_import_boundaries.py",
+    ),
+    (
         "tools/detect_desktop_ci_changes.py",
         "explicit:tools/detect_desktop_ci_changes.py",
     ),

@@ -18,9 +18,12 @@ from ..events import (
     _validate_model_name_param,
 )
 from ..lazy import (
+    CLOUD_PROVIDERS,
     _model_hub_mod,
     assess_install_and_run_readiness,
+    get_provider_keys,
     is_internet_enabled,
+    load_cloud_config,
     memory_optimizer,
 )
 from ..logging_store import _log

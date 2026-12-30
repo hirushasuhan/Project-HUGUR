@@ -68,6 +68,7 @@ from .lazy import (
     OllamaLogprobScorer,
     PlagiarismChecker,
     TextHumanizer,
+    _atomic_io_mod,
     _bridge_log_store,
     _connected_folders_mgr,
     _cowork_orchestrator,
