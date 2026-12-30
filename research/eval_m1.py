@@ -8,16 +8,24 @@ import os
 import time
 from typing import Any
 
-from eval_m1_dataset import TASKS
-from hardware_telemetry import HardwareBudget
-from reasoner import LocalLLMReasoner, TemplateReasoner
+if __package__:
+    from .eval_m1_dataset import TASKS
+    from .hardware_telemetry import HardwareBudget
+    from .reasoner import LocalLLMReasoner, TemplateReasoner
+else:
+    from eval_m1_dataset import TASKS  # type: ignore[no-redef]
+    from hardware_telemetry import HardwareBudget  # type: ignore[no-redef]
+    from reasoner import LocalLLMReasoner, TemplateReasoner  # type: ignore[no-redef]
 
 if __package__:
     from .code_extraction import extract_python_code
 else:
     from code_extraction import extract_python_code
 
-from safe_code_runner import run_isolated_task_eval
+if __package__:
+    from .safe_code_runner import run_isolated_task_eval
+else:
+    from safe_code_runner import run_isolated_task_eval  # type: ignore[no-redef]
 
 
 def run_single_task_eval(
