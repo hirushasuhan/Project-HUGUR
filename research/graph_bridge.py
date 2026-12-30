@@ -31,6 +31,7 @@ import re
 import stat
 import threading
 import time
+import zlib
 from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -46,6 +47,12 @@ else:
     import path_security  # type: ignore[no-redef]
     from atomic_io import atomic_write_bytes
     from memory_reflector import ReflectionStore
+
+
+try:
+    import networkx as _nx  # type: ignore[import-not-found]
+except Exception:
+    _nx = None  # type: ignore[assignment]
 
 
 DEFAULT_MAX_GRAPH_BYTES = 64 * 1024 * 1024
@@ -227,19 +234,39 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     atomic_write_bytes(path, raw_bytes)
 
 
-def _node_topo_hash(nid: str) -> int:
-    return int.from_bytes(hashlib.sha256(f"N:{nid}".encode()).digest()[:16], "big")
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+_NODE_HASH_SEED_LO = 0x243F6A88
+_NODE_HASH_SEED_HI = 0x85A308D3
+_EDGE_HASH_SEED_LO = 0x13198A2E
+_EDGE_HASH_SEED_HI = 0x03707344
+_CRC32 = zlib.crc32
 
 
-def _edge_topo_hash(u: str, v: str, rel: str) -> int:
+def _node_topo_hash(nid: str, _crc32: Any = _CRC32) -> int:
+    raw = nid.encode()
+    c1 = _crc32(raw, _NODE_HASH_SEED_LO)
+    c2 = _crc32(raw, c1 ^ _NODE_HASH_SEED_HI)
+    x = (((c1 << 32) | c2) + 0x9E3779B97F4A7C15) & _MASK64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    lo = (x ^ (x >> 31)) & _MASK64
+    hi = ((lo * 0x94D049BB133111EB) ^ (c2 << 32) ^ c1) & _MASK64
+    return (hi << 64) | lo
+
+
+def _edge_topo_hash(u: str, v: str, rel: str, _crc32: Any = _CRC32) -> int:
     a, b = (u, v) if u <= v else (v, u)
-    return int.from_bytes(
-        hashlib.sha256(f"E:{a}|{b}|{rel}".encode()).digest()[:16], "big"
-    )
+    raw = f"{a}\x00{b}\x00{rel}".encode()
+    c1 = _crc32(raw, _EDGE_HASH_SEED_LO)
+    c2 = _crc32(raw, c1 ^ _EDGE_HASH_SEED_HI)
+    x = (((c1 << 32) | c2) + 0x9E3779B97F4A7C15) & _MASK64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    lo = (x ^ (x >> 31)) & _MASK64
+    hi = ((lo * 0x94D049BB133111EB) ^ (c2 << 32) ^ c1) & _MASK64
+    return (hi << 64) | lo
 
 
 def _topology_hash(nodes: Iterable[str], edges: Iterable[tuple[str, str, str]]) -> str:
-    """Order-independent XOR SHA-256 fingerprint (matching `graphify/cluster.py`)."""
+    """Order-independent 128-bit XOR topology fingerprint."""
     acc = 0
     for nid in nodes:
         acc ^= _node_topo_hash(nid)
@@ -1015,7 +1042,8 @@ class WorkspaceGraphBridge:
         self._file_sym_refs: dict[str, set[str]] = {}
         self._file_mod_refs: dict[str, set[str]] = {}
         self._file_direct_refs: dict[str, set[str]] = {}
-        self._topo_acc: int = 0
+        self._topo_acc_value: int = 0
+        self._topo_acc_dirty: bool = False
         self._last_topo_hash: str = ""
         self._incremental_ready: bool = False
         self._secret_file_cache: dict[str, bool] = {}
@@ -1029,6 +1057,23 @@ class WorkspaceGraphBridge:
         self._compact_thread: threading.Thread | None = None
 
         self._load_existing()
+
+    @property
+    def _topo_acc(self) -> int:
+        if self._topo_acc_dirty:
+            acc = 0
+            for nid in self.nodes:
+                acc ^= _node_topo_hash(nid)
+            for ed in self.edges:
+                acc ^= _edge_topo_hash(ed["source"], ed["target"], ed["relation"])
+            self._topo_acc_value = acc
+            self._topo_acc_dirty = False
+        return self._topo_acc_value
+
+    @_topo_acc.setter
+    def _topo_acc(self, value: int) -> None:
+        self._topo_acc_value = value
+        self._topo_acc_dirty = False
 
     def _is_secret_rel_cached(self, rel: str, name: str) -> bool:
         cached = self._secret_file_cache.get(rel)
@@ -1273,7 +1318,8 @@ class WorkspaceGraphBridge:
         self._file_sym_refs.clear()
         self._file_mod_refs.clear()
         self._file_direct_refs.clear()
-        self._topo_acc = 0
+        self._topo_acc_value = 0
+        self._topo_acc_dirty = False
         self._last_topo_hash = ""
         self._incremental_ready = False
 
@@ -1423,7 +1469,6 @@ class WorkspaceGraphBridge:
         self._ordered_files = ordered_rels
         self._ordered_file_keys = [_walk_order_key(r) for r in ordered_rels]
 
-        topo_acc = 0
         for rel, wk in zip(ordered_rels, self._ordered_file_keys):
             entry = cache[rel]
             file_node_map: dict[str, dict[str, Any]] = {}
@@ -1434,7 +1479,6 @@ class WorkspaceGraphBridge:
                 self.nodes[nid] = nd
                 f_nids.append(nid)
                 self._node_order[nid] = (wk, idx)
-                topo_acc ^= _node_topo_hash(nid)
                 self._index_node_search(nid, nd)
                 lbl = str(nd.get("label") or "")
                 kind = nd.get("kind")
@@ -1460,11 +1504,11 @@ class WorkspaceGraphBridge:
             self.edges.extend(resolved)
             for ed in resolved:
                 u, v, r = ed["source"], ed["target"], ed["relation"]
-                topo_acc ^= _edge_topo_hash(u, v, r)
                 self.adj_out[u].append((v, r))
                 self.adj_in[v].append((u, r))
 
-        self._topo_acc = topo_acc
+        self._topo_acc_value = 0
+        self._topo_acc_dirty = True
         self._file_cache = dict(cache)
         self._file_cache_loaded = True
         self._incremental_ready = True
@@ -1488,7 +1532,8 @@ class WorkspaceGraphBridge:
                 old_nd = self.nodes.pop(nid, None)
                 if old_nd is None:
                     continue
-                self._topo_acc ^= _node_topo_hash(nid)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _node_topo_hash(nid)
                 self._unindex_node_search(nid)
                 self._node_order.pop(nid, None)
                 dirty_direct_nodes.add(nid)
@@ -1537,7 +1582,8 @@ class WorkspaceGraphBridge:
                 self.nodes[nid] = nd
                 f_nids.append(nid)
                 self._node_order[nid] = (wk, idx)
-                self._topo_acc ^= _node_topo_hash(nid)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _node_topo_hash(nid)
                 self._index_node_search(nid, nd)
                 dirty_direct_nodes.add(nid)
                 lbl = str(nd.get("label") or "")
@@ -1613,7 +1659,8 @@ class WorkspaceGraphBridge:
 
             for ed in old_edges:
                 u, v, r = ed["source"], ed["target"], ed["relation"]
-                self._topo_acc ^= _edge_topo_hash(u, v, r)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _edge_topo_hash(u, v, r)
                 self.adj_out.pop(u, None)
                 in_list = self.adj_in.get(v)
                 if in_list:
@@ -1626,7 +1673,8 @@ class WorkspaceGraphBridge:
 
             for ed in new_edges:
                 u, v, r = ed["source"], ed["target"], ed["relation"]
-                self._topo_acc ^= _edge_topo_hash(u, v, r)
+                if not self._topo_acc_dirty:
+                    self._topo_acc_value ^= _edge_topo_hash(u, v, r)
                 self.adj_out[u].append((v, r))
                 self.adj_in[v].append((u, r))
                 touched_in_targets.add(v)
@@ -2165,11 +2213,19 @@ class WorkspaceGraphBridge:
                 partition_to_write: tuple[str, dict[str, int]] | None = None
                 with self._lock:
                     self._build_full_from_cache(new_cache)
-                    topo = f"{self._topo_acc:032x}"
-                    self.communities, partition_to_write = (
-                        self._compute_or_load_communities(topo=topo, write_disk=False)
-                    )
-                    self._last_topo_hash = topo
+                    if _nx is not None:
+                        topo = f"{self._topo_acc:032x}"
+                        self.communities, partition_to_write = (
+                            self._compute_or_load_communities(
+                                topo=topo, write_disk=False
+                            )
+                        )
+                        self._last_topo_hash = topo
+                    else:
+                        self.communities, partition_to_write = (
+                            self._compute_or_load_communities(write_disk=False)
+                        )
+                        self._last_topo_hash = ""
                     self.reflector.prune_stale_nodes(self.nodes.keys())
                     self._persist_gen += 1
                     gen = self._persist_gen
@@ -2201,12 +2257,18 @@ class WorkspaceGraphBridge:
             if stat_refreshed:
                 self._file_cache.update(stat_refreshed)
             self._apply_delta_updates(upserts, deletes)
-            topo = f"{self._topo_acc:032x}"
-            if topo != self._last_topo_hash or not self.communities:
+            if _nx is not None:
+                topo = f"{self._topo_acc:032x}"
+                if topo != self._last_topo_hash or not self.communities:
+                    self.communities, partition_to_write = (
+                        self._compute_or_load_communities(topo=topo, write_disk=False)
+                    )
+                    self._last_topo_hash = topo
+            else:
                 self.communities, partition_to_write = (
-                    self._compute_or_load_communities(topo=topo, write_disk=False)
+                    self._compute_or_load_communities(write_disk=False)
                 )
-                self._last_topo_hash = topo
+                self._last_topo_hash = ""
             self.reflector.prune_stale_nodes(self.nodes.keys())
             self._persist_gen += 1
             gen = self._persist_gen
@@ -2251,12 +2313,31 @@ class WorkspaceGraphBridge:
             self.adj_out[u].append((v, r))
             self.adj_in[v].append((u, r))
 
+    def _compute_directory_communities(self) -> dict[str, int]:
+        partition: dict[str, int] = {}
+        dir_groups: dict[str, list[str]] = defaultdict(list)
+        parent_cache: dict[str, str] = {}
+        for nid, nd in sorted(self.nodes.items()):
+            sf = nd.get("source_file") or ""
+            parent = parent_cache.get(sf)
+            if parent is None:
+                parent = str(Path(sf).parent)
+                parent_cache[sf] = parent
+            dir_groups[parent].append(nid)
+        for cid, (_dir, members) in enumerate(sorted(dir_groups.items())):
+            for m in members:
+                partition[m] = cid
+        return partition
+
     def _compute_or_load_communities(
         self,
         *,
         topo: str | None = None,
         write_disk: bool = True,
     ) -> tuple[dict[str, int], tuple[str, dict[str, int]] | None]:
+        if _nx is None:
+            return self._compute_directory_communities(), None
+
         if topo is None:
             topo = (
                 f"{self._topo_acc:032x}"
@@ -2288,13 +2369,11 @@ class WorkspaceGraphBridge:
         # Group deterministically via networkx louvain when available, else directory/component propagation
         partition: dict[str, int] = {}
         try:
-            import networkx as nx  # type: ignore
-
-            G = nx.Graph()
+            G = _nx.Graph()
             G.add_nodes_from(self.nodes.keys())
             for ed in self.edges:
                 G.add_edge(ed["source"], ed["target"])
-            comms = nx.community.louvain_communities(G, seed=42)
+            comms = _nx.community.louvain_communities(G, seed=42)
             for cid, members in enumerate(
                 sorted(comms, key=lambda c: (-len(c), min(c)))
             ):
@@ -2302,18 +2381,7 @@ class WorkspaceGraphBridge:
                     partition[m] = cid
         except Exception:
             # Pure-Python connected-component / directory grouping fallback
-            dir_groups: dict[str, list[str]] = defaultdict(list)
-            parent_cache: dict[str, str] = {}
-            for nid, nd in sorted(self.nodes.items()):
-                sf = nd.get("source_file") or ""
-                parent = parent_cache.get(sf)
-                if parent is None:
-                    parent = str(Path(sf).parent)
-                    parent_cache[sf] = parent
-                dir_groups[parent].append(nid)
-            for cid, (_dir, members) in enumerate(sorted(dir_groups.items())):
-                for m in members:
-                    partition[m] = cid
+            partition = self._compute_directory_communities()
 
         if write_disk:
             try:
@@ -2555,11 +2623,15 @@ class WorkspaceGraphBridge:
         self._delta_entries = applied
         self._delta_bytes = size
         self._build_full_from_cache(cache)
-        topo = f"{self._topo_acc:032x}"
-        self.communities, _ = self._compute_or_load_communities(
-            topo=topo, write_disk=False
-        )
-        self._last_topo_hash = topo
+        if _nx is not None:
+            topo = f"{self._topo_acc:032x}"
+            self.communities, _ = self._compute_or_load_communities(
+                topo=topo, write_disk=False
+            )
+            self._last_topo_hash = topo
+        else:
+            self.communities, _ = self._compute_or_load_communities(write_disk=False)
+            self._last_topo_hash = ""
         return True
 
     def _load_existing(self) -> None:
@@ -2573,28 +2645,26 @@ class WorkspaceGraphBridge:
             if self.graph_path.stat().st_size > _max_graph_bytes_limit():
                 return
             data = json.loads(self.graph_path.read_text(encoding="utf-8"))
-            topo_acc = 0
             for raw in data.get("nodes") or []:
                 nid = str(raw.get("id") or "")
                 if nid:
                     nd = dict(raw)
                     self.nodes[nid] = nd
                     self.communities[nid] = int(raw.get("community") or 0)
-                    topo_acc ^= _node_topo_hash(nid)
                     self._index_node_search(nid, nd)
             self.edges = [
                 dict(e) for e in (data.get("links") or []) if isinstance(e, dict)
             ]
-            for ed in self.edges:
-                topo_acc ^= _edge_topo_hash(ed["source"], ed["target"], ed["relation"])
-            self._topo_acc = topo_acc
-            self._last_topo_hash = f"{topo_acc:032x}"
+            self._topo_acc_value = 0
+            self._topo_acc_dirty = True
+            self._last_topo_hash = ""
             self._rebuild_adjacency()
         except Exception:
             self.nodes = {}
             self.edges = []
             self._clear_search_indexes()
-            self._topo_acc = 0
+            self._topo_acc_value = 0
+            self._topo_acc_dirty = False
             self._last_topo_hash = ""
 
     def all_symbol_names(self) -> list[str]:

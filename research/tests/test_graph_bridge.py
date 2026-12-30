@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import graph_bridge
@@ -2464,6 +2467,163 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                     self.assertNotIn("secret_mod.py", gb._file_cache)
                     self.assertIn("mod_00.py::fn_00", gb.nodes)
                     gb.flush_compaction(timeout=5.0)
+
+    def test_lazy_topology_hashing_skips_hashing_without_networkx_and_syncs_deltas(
+        self,
+    ) -> None:
+        # Verify fast deterministic hash invariants: 128-bit range, domain separation, edge symmetry
+        nh = graph_bridge._node_topo_hash("file::a.py")
+        eh_uv = graph_bridge._edge_topo_hash("u", "v", "calls")
+        eh_vu = graph_bridge._edge_topo_hash("v", "u", "calls")
+        self.assertIsInstance(nh, int)
+        self.assertGreaterEqual(nh, 0)
+        self.assertLess(nh, 1 << 128)
+        self.assertEqual(eh_uv, eh_vu)
+        self.assertNotEqual(
+            graph_bridge._node_topo_hash("a\x00b\x00calls"),
+            graph_bridge._edge_topo_hash("a", "b", "calls"),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "alpha.py").write_text(
+                "def helper(x):\n    return x + 1\n", encoding="utf-8"
+            )
+            (ws / "beta.py").write_text(
+                "from alpha import helper\n\ndef run(v):\n    return helper(v)\n",
+                encoding="utf-8",
+            )
+
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            with (
+                mock.patch.object(graph_bridge, "_nx", None),
+                mock.patch.object(
+                    graph_bridge,
+                    "_node_topo_hash",
+                    wraps=graph_bridge._node_topo_hash,
+                ) as spy_node,
+                mock.patch.object(
+                    graph_bridge,
+                    "_edge_topo_hash",
+                    wraps=graph_bridge._edge_topo_hash,
+                ) as spy_edge,
+            ):
+                # 1. Full build performs zero topology hash calls when networkx is absent
+                gb.ensure_index(incremental=False)
+                self.assertEqual(spy_node.call_count, 0)
+                self.assertEqual(spy_edge.call_count, 0)
+                self.assertTrue(gb._topo_acc_dirty)
+                self.assertFalse(gb.partition_cache_path.exists())
+
+                # 2. Incremental delta while _topo_acc is still dirty also performs zero hash calls
+                (ws / "gamma.py").write_text(
+                    "from beta import run\n\ndef main():\n    return run(2)\n",
+                    encoding="utf-8",
+                )
+                gb.ensure_index(incremental=True, changed_paths=["gamma.py"])
+                self.assertEqual(spy_node.call_count, 0)
+                self.assertEqual(spy_edge.call_count, 0)
+                self.assertTrue(gb._topo_acc_dirty)
+
+                # 3. Reading _topo_acc materializes the exact XOR matching _topology_hash
+                materialized = gb._topo_acc
+                self.assertFalse(gb._topo_acc_dirty)
+                self.assertEqual(spy_node.call_count, len(gb.nodes))
+                self.assertEqual(spy_edge.call_count, len(gb.edges))
+
+                # Subsequent read uses cached value without re-hashing
+                self.assertEqual(gb._topo_acc, materialized)
+                self.assertEqual(spy_node.call_count, len(gb.nodes))
+                self.assertEqual(spy_edge.call_count, len(gb.edges))
+
+                expected = graph_bridge._topology_hash(
+                    gb.nodes.keys(),
+                    ((e["source"], e["target"], e["relation"]) for e in gb.edges),
+                )
+                self.assertEqual(f"{materialized:032x}", expected)
+
+                # 4. Once materialized, _apply_delta_updates patches _topo_acc in place
+                (ws / "beta.py").write_text(
+                    "from alpha import helper\n\n"
+                    "def run(v):\n    return helper(v) * 2\n\n"
+                    "def extra():\n    return helper(9)\n",
+                    encoding="utf-8",
+                )
+                gb.ensure_index(incremental=True, changed_paths=["beta.py"])
+                self.assertFalse(gb._topo_acc_dirty)
+                expected_after_edit = graph_bridge._topology_hash(
+                    gb.nodes.keys(),
+                    ((e["source"], e["target"], e["relation"]) for e in gb.edges),
+                )
+                self.assertEqual(f"{gb._topo_acc:032x}", expected_after_edit)
+
+                # Delete file and verify materialized _topo_acc stays in sync
+                (ws / "gamma.py").unlink()
+                gb.ensure_index(incremental=True, changed_paths=["gamma.py"])
+                self.assertFalse(gb._topo_acc_dirty)
+                expected_after_delete = graph_bridge._topology_hash(
+                    gb.nodes.keys(),
+                    ((e["source"], e["target"], e["relation"]) for e in gb.edges),
+                )
+                self.assertEqual(f"{gb._topo_acc:032x}", expected_after_delete)
+
+                gb.flush_compaction(timeout=5.0)
+
+    def test_networkx_partition_cache_overwrites_legacy_hash_and_hits_on_match(
+        self,
+    ) -> None:
+        class _FakeGraph:
+            def __init__(self) -> None:
+                self._nodes: list[str] = []
+
+            def add_nodes_from(self, nodes: Any) -> None:
+                self._nodes.extend(nodes)
+
+            def add_edge(self, u: str, v: str) -> None:
+                pass
+
+        louvain_calls = 0
+
+        def _fake_louvain(G: _FakeGraph, seed: int = 42) -> list[set[str]]:
+            nonlocal louvain_calls
+            louvain_calls += 1
+            return [set(G._nodes)] if G._nodes else []
+
+        fake_nx = types.SimpleNamespace(
+            Graph=_FakeGraph,
+            community=types.SimpleNamespace(louvain_communities=_fake_louvain),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            (ws / "mod.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            gb.storage_dir.mkdir(parents=True, exist_ok=True)
+            # Seed a stale legacy SHA-256 partition cache entry
+            gb.partition_cache_path.write_text(
+                json.dumps(
+                    {
+                        "topology_hash": "0" * 32,
+                        "partition": {"file::mod.py": 99},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(graph_bridge, "_nx", fake_nx):
+                gb.ensure_index(incremental=False)
+                gb.flush_compaction(timeout=5.0)
+                self.assertEqual(louvain_calls, 1)
+                self.assertFalse(gb._topo_acc_dirty)
+                expected_topo = f"{gb._topo_acc:032x}"
+                cached = json.loads(gb.partition_cache_path.read_text(encoding="utf-8"))
+                self.assertEqual(cached["topology_hash"], expected_topo)
+
+                # Calling _compute_or_load_communities again hits partition_cache.json
+                partition, pending = gb._compute_or_load_communities(write_disk=False)
+                self.assertEqual(louvain_calls, 1)
+                self.assertIsNone(pending)
+                self.assertEqual(partition, gb.communities)
 
 
 if __name__ == "__main__":
