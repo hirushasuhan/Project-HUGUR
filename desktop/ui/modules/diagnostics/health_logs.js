@@ -1,7 +1,8 @@
 // HUGUR Studio ES Module: diagnostics/health_logs.js
 import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
 import { buildDiagnosticsPlainTextSummary } from "./telemetry_bar.js";
-export { buildDiagnosticsPlainTextSummary };
+import { updateActiveVersionDisplay } from "../client/bridge.js";
+export { buildDiagnosticsPlainTextSummary, updateActiveVersionDisplay };
 
 // ==========================================================================
 // Engine Health Popover, Developer Log Drawer (SSE) & Diagnostics Exporter
@@ -616,28 +617,6 @@ export function setupDeveloperLogsAndHealth() {
     }
   });
 }
-
-export function updateActiveVersionDisplay(version) {
-  if (!version) return;
-  const cleanV = String(version).trim().replace(/^v/, "");
-  const badgeVer = document.getElementById("badge-current-version");
-  const statusTitle = document.getElementById("update-status-title");
-  const modalCurrVer = document.getElementById("modal-curr-ver");
-  if (badgeVer) {
-    badgeVer.textContent = `v${cleanV} (Installed)`;
-  }
-  if (
-    statusTitle &&
-    (statusTitle.textContent.trim() === "Checking update status..." ||
-      /^HUGUR Studio v/.test(statusTitle.textContent.trim()))
-  ) {
-    statusTitle.textContent = `HUGUR Studio v${cleanV}`;
-  }
-  if (modalCurrVer) {
-    modalCurrVer.textContent = `v${cleanV}`;
-  }
-}
-
 
 registerCompatGlobals({ openReportIssuePage, updateEngineHealthPopoverState, formatSidecarSummary, refreshRuntimeDiagnosticsSummary, exportDiagnosticsBundle, buildDiagnosticsPlainTextSummary, copyTextToClipboardSafe, copyDiagnosticsSummary, _entryMatchesDevLogFilters, _createDevLogRowElement, renderDevLogDrawerBody, appendDevLogEntry, _setDevLogLiveIndicator, stopDeveloperLogStream, startDeveloperLogStream, openDeveloperLogDrawer, closeDeveloperLogDrawer, toggleDeveloperLogDrawer, setupDeveloperLogsAndHealth, updateActiveVersionDisplay, DEV_LOG_MAX_BUFFER }, "diagnostics/health_logs.js");
 defineGlobalState("devLogBuffer", () => devLogBuffer, (__v) => { devLogBuffer = __v; });
