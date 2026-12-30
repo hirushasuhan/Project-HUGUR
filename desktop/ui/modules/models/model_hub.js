@@ -1856,6 +1856,9 @@ export function setupModalAccessibilityController() {
   }
 
   function onModalOpened(modal) {
+    if (typeof ensureContainerAccessibilityEnhanced === "function") {
+      ensureContainerAccessibilityEnhanced(modal);
+    }
     if (!modal.hasAttribute("tabindex")) {
       modal.setAttribute("tabindex", "-1");
     }

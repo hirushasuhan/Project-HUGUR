@@ -1591,6 +1591,9 @@ export function switchTab(tab) {
   tabViews.forEach((view) => {
     if (view.id === `view-${tab}`) {
       view.classList.add("active");
+      if (typeof ensureContainerAccessibilityEnhanced === "function") {
+        ensureContainerAccessibilityEnhanced(view);
+      }
     } else {
       view.classList.remove("active");
     }

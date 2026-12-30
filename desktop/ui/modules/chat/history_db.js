@@ -1418,9 +1418,9 @@ export const chatHistoryStore = (() => {
   };
 })();
 
-export function ensureChatHistoryReady() {
+export function ensureChatHistoryReady(options) {
   if (!chatHistoryReadyPromise) {
-    return initChatHistory();
+    return initChatHistory(options);
   }
   return chatHistoryReadyPromise;
 }
@@ -1503,7 +1503,7 @@ export function setChatHistoryCollapsed(collapsed, options = {}) {
   }
 }
 
-export function initChatHistory() {
+export function initChatHistory({ deferBackendReconcile = false } = {}) {
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
   if (typeof loadChatDrafts === "function") {
@@ -1997,11 +1997,13 @@ export function initChatHistory() {
     renderChatHistorySidebar();
   })();
 
-  chatHistoryReadyPromise.then(() => {
-    if (typeof reconcileBackendChatJobs === "function") {
-      reconcileBackendChatJobs();
-    }
-  });
+  if (!deferBackendReconcile) {
+    chatHistoryReadyPromise.then(() => {
+      if (typeof reconcileBackendChatJobs === "function") {
+        reconcileBackendChatJobs();
+      }
+    });
+  }
 
   return chatHistoryReadyPromise;
 }
