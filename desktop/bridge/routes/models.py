@@ -334,9 +334,7 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
                 "ollama_restarted": bool(ollama_ok),
             }
             if not ollama_ok and bridge_state.last_ollama_status_message:
-                resp_payload["ollama_warning"] = (
-                    bridge_state.last_ollama_status_message
-                )
+                resp_payload["ollama_warning"] = bridge_state.last_ollama_status_message
             if isinstance(switch_info, dict):
                 resp_payload["ollama_service"] = switch_info
                 if switch_info.get("requires_remediation") and switch_info.get(

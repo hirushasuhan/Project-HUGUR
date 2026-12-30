@@ -1758,11 +1758,7 @@ def detect_system_hardware(
     with bridge_state.hardware_cache_lock:
         cached_hw = bridge_state.hardware_cache
         cached_ts = bridge_state.hardware_cache_ts
-    if (
-        fresh
-        or cached_hw is None
-        or (now - cached_ts) > _HARDWARE_CACHE_TTL
-    ):
+    if fresh or cached_hw is None or (now - cached_ts) > _HARDWARE_CACHE_TTL:
         try:
             deep = (
                 deep_snapshot

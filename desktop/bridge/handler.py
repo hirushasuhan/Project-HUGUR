@@ -1433,11 +1433,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
                 snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
-            elif (
-                not lookup_id
-                and latest_team_id
-                and latest_team_id in _TEAM_RUNS
-            ):
+            elif not lookup_id and latest_team_id and latest_team_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[latest_team_id]
                 snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         built_idle = snap is None

@@ -5941,9 +5941,7 @@ class _ChatPipelineHandlerMixin:
             return
 
         with bridge_state.chat_sse_lock:
-            at_capacity = (
-                bridge_state.active_chat_sse_clients >= _MAX_CHAT_SSE_CLIENTS
-            )
+            at_capacity = bridge_state.active_chat_sse_clients >= _MAX_CHAT_SSE_CLIENTS
             if not at_capacity:
                 bridge_state.active_chat_sse_clients += 1
         if at_capacity:
