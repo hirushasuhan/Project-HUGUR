@@ -24,12 +24,16 @@
 /tools/check_ruleset_drift.py @hirushasuhan
 /tools/apply_ruleset.py @hirushasuhan
 /tools/check_subprocess_win32.py @hirushasuhan
+/tools/check_import_boundaries.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
+/tools/mypy_baseline.json @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
 /tools/windows_parity_run.py @hirushasuhan
+/tools/fetch_push_pr_metadata.py @hirushasuhan
 /pyproject.toml @hirushasuhan
 /.stylelintrc.json @hirushasuhan
+/eslint.config.mjs @hirushasuhan
 
 # --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
 /research/sandbox.py @hirushasuhan
@@ -102,6 +106,7 @@
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
 /desktop/scripts/validate_tauri_config.py @hirushasuhan
 /desktop/scripts/validate_tauri_ipc.py @hirushasuhan
+/desktop/scripts/validate_csharp_helpers.py @hirushasuhan
 /desktop/ui/index.html @hirushasuhan
 /desktop/ui/app.js @hirushasuhan
 /desktop/ui/csp_sanitizer.js @hirushasuhan

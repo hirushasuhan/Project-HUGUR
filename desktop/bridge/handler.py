@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import sys
+import types
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,9 @@ _HANDLER_MIXIN_METHODS: tuple[str, ...] = (
     "_handle_team_explore",
     "_handle_team_plan",
     "_handle_team_debug",
+    "_get_ecc_skills_state_path",
+    "_load_ecc_skills_state",
+    "_save_ecc_skills_state",
     "_handle_skills_list",
     "_run_pc_diagnostic_action",
     "_handle_skill_toggle",
@@ -679,3 +683,60 @@ class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
                 return False
 
         return True
+
+
+_HANDLER_METHODS_ORIG: dict[str, Any] = {}
+
+
+def _get_loaded_handler_methods_module() -> types.ModuleType | None:
+    if not __package__:
+        return None
+    mod = sys.modules.get(f"{__package__}.handler_methods")
+    return mod if isinstance(mod, types.ModuleType) else None
+
+
+def _load_handler_methods_module() -> types.ModuleType:
+    existing = _get_loaded_handler_methods_module()
+    if existing is not None:
+        return existing
+    parent_pkg = sys.modules.get(__package__) if __package__ else None
+    if parent_pkg is not None and hasattr(parent_pkg, "ensure_module_loaded"):
+        loaded: types.ModuleType = parent_pkg.ensure_module_loaded("handler_methods")
+        return loaded
+    import importlib
+
+    return importlib.import_module(".handler_methods", __package__)
+
+
+class _HandlerModule(types.ModuleType):
+    """Module subclass forwarding deferred handler_methods globals and test patches."""
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("__") and name.endswith("__"):
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        hm = _load_handler_methods_module()
+        if name in hm.__dict__:
+            return hm.__dict__[name]
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if not (name.startswith("__") and name.endswith("__")):
+            hm = _get_loaded_handler_methods_module()
+            if hm is not None and name in hm.__dict__:
+                if name not in self.__dict__ and name not in _HANDLER_METHODS_ORIG:
+                    _HANDLER_METHODS_ORIG[name] = hm.__dict__[name]
+                setattr(hm, name, value)
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        super().__delattr__(name)
+        if name in _HANDLER_METHODS_ORIG:
+            orig = _HANDLER_METHODS_ORIG.pop(name)
+            hm = _get_loaded_handler_methods_module()
+            if hm is not None:
+                setattr(hm, name, orig)
+
+
+_self_mod = sys.modules.get(__name__)
+if _self_mod is not None and not isinstance(_self_mod, _HandlerModule):
+    _self_mod.__class__ = _HandlerModule

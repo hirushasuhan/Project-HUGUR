@@ -21,8 +21,12 @@ SECRET_PATTERNS = [
     (re.compile(r"gsk_[A-Za-z0-9]{40,}"), "Groq API Key"),
     (re.compile(r"ghp_[A-Za-z0-9]{36}"), "GitHub Personal Access Token"),
     (re.compile(r"github_pat_[A-Za-z0-9_]{50,}"), "GitHub Fine-Grained Token"),
+    (re.compile(r"hf_[A-Za-z0-9]{30,}"), "HuggingFace API Token"),
+    (re.compile(r"xai-[A-Za-z0-9_-]{32,}"), "xAI API Key"),
     (
-        re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+        re.compile(
+            r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |ED25519 )?PRIVATE KEY-----"
+        ),
         "Cryptographic Private Key",
     ),
 ]

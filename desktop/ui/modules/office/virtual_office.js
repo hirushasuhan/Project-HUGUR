@@ -1517,7 +1517,7 @@ export async function syncDynamicMcpPromptsToSlashCommands() {
       const data = await res.json();
       if (!data || !data.success) return;
       refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
-    } catch (_) {
+    } catch {
       // Non-fatal slash-command sync failure; next trigger will retry.
     } finally {
       if (_mcpPromptsSyncInFlight === run) {
@@ -1627,21 +1627,384 @@ export function setupSkills() {
 }
 
 let eccSkillsCatalog = [];
+let _activeEccDrawerSkillId = "";
+let _eccDrawerTriggerEl = null;
+let _eccDrawerInitialized = false;
+
+export const ECC_SKILLS_PAGE_SIZE = 18;
+export const AGENCY_DIRECTORY_PAGE_SIZE = 24;
+
+export function createCatalogPaginationController(pageSize) {
+  const step = Math.max(1, Number(pageSize) || 18);
+  let visibleLimit = step;
+  let lastFilterSig = null;
+  return {
+    pageSize: step,
+    getLimit() {
+      return visibleLimit;
+    },
+    syncFilter(filterSig, opts = {}) {
+      const sig = String(filterSig ?? "");
+      if (opts.reset || lastFilterSig === null || sig !== lastFilterSig) {
+        lastFilterSig = sig;
+        visibleLimit = step;
+      }
+      return visibleLimit;
+    },
+    loadMore(total) {
+      const numericTotal = Number(total);
+      visibleLimit += step;
+      if (Number.isFinite(numericTotal) && numericTotal > 0) {
+        visibleLimit = Math.min(visibleLimit, numericTotal);
+      }
+      return visibleLimit;
+    },
+    reset() {
+      visibleLimit = step;
+      lastFilterSig = null;
+    },
+  };
+}
+
+const _catalogPagination = {
+  ecc: createCatalogPaginationController(ECC_SKILLS_PAGE_SIZE),
+  agency: createCatalogPaginationController(AGENCY_DIRECTORY_PAGE_SIZE),
+};
+
+export function renderCatalogPaginationControls({
+  shownCount,
+  totalCount,
+  pageSize,
+  singularLabel,
+  pluralLabel,
+  headerCountEl,
+  footerEl,
+  footerMetaEl,
+  loadMoreBtn,
+}) {
+  const shown = Math.max(0, Number(shownCount) || 0);
+  const total = Math.max(0, Number(totalCount) || 0);
+  const noun = total === 1 ? singularLabel : pluralLabel;
+  const summary = `Showing ${shown} of ${total} ${noun}`;
+  if (headerCountEl) {
+    headerCountEl.textContent = summary;
+  }
+  if (footerMetaEl) {
+    footerMetaEl.textContent = summary;
+  }
+  const remaining = Math.max(0, total - shown);
+  if (footerEl && loadMoreBtn) {
+    if (remaining > 0) {
+      const nextBatch = Math.min(Math.max(1, Number(pageSize) || 18), remaining);
+      loadMoreBtn.textContent = `Load ${nextBatch} more (${remaining} remaining)`;
+      footerEl.classList.remove("hidden");
+    } else {
+      footerEl.classList.add("hidden");
+    }
+  }
+}
+
+function _syncEccSelectedCards() {
+  const grid = document.getElementById("ecc-skills-grid");
+  if (!grid) return;
+  Array.from(grid.querySelectorAll(".ecc-skill-card[data-ecc-skill-id]")).forEach((card) => {
+    const sid = card.getAttribute("data-ecc-skill-id") || "";
+    card.classList.toggle("selected", Boolean(_activeEccDrawerSkillId && sid === _activeEccDrawerSkillId));
+  });
+}
+
+function _updateEccCountBadge() {
+  const badge = document.getElementById("ecc-skills-count-badge");
+  if (!badge) return;
+  const activeCount = eccSkillsCatalog.filter((s) => s && s.enabled !== false).length;
+  badge.textContent = `${activeCount} ECC Skills Active`;
+}
+
+export function initEccSkillDetailDrawer() {
+  if (_eccDrawerInitialized) return;
+  const drawer = document.getElementById("ecc-skill-detail-drawer");
+  if (!drawer) return;
+  _eccDrawerInitialized = true;
+
+  const closeBtn = document.getElementById("btn-close-ecc-drawer");
+  const jitToggleBtn = document.getElementById("ecc-drawer-jit-toggle");
+
+  if (typeof DisclosureOverlayController !== "undefined" && typeof DisclosureOverlayController.register === "function") {
+    DisclosureOverlayController.register("ecc-skill-detail-drawer", {
+      panel: "#ecc-skill-detail-drawer",
+      triggers: [],
+      hiddenClass: "collapsed",
+      initialFocus: "#btn-close-ecc-drawer",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      onClose: (_panel, opts) => {
+        const prevSkillId = _activeEccDrawerSkillId;
+        const prevTrigger = _eccDrawerTriggerEl;
+        _activeEccDrawerSkillId = "";
+        _eccDrawerTriggerEl = null;
+        _syncEccSelectedCards();
+        if (!opts || opts.restoreFocus !== false) {
+          _restoreEccDrawerFocus(prevTrigger, prevSkillId);
+        }
+      },
+    });
+  } else {
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && _activeEccDrawerSkillId) {
+        e.preventDefault();
+        closeEccSkillDetailDrawer({ restoreFocus: true });
+      }
+    });
+  }
+
+  if (closeBtn && !closeBtn._wired) {
+    closeBtn._wired = true;
+    closeBtn.addEventListener("click", () => closeEccSkillDetailDrawer({ restoreFocus: true }));
+  }
+
+  if (jitToggleBtn && !jitToggleBtn._wired) {
+    jitToggleBtn._wired = true;
+    jitToggleBtn.addEventListener("click", async () => {
+      if (!_activeEccDrawerSkillId || jitToggleBtn.disabled) return;
+      const skill = eccSkillsCatalog.find((s) => String(s.id || s.slug || "") === _activeEccDrawerSkillId);
+      if (!skill) return;
+      const currentVal = skill.enabled !== false;
+      const nextVal = !currentVal;
+      jitToggleBtn.disabled = true;
+      jitToggleBtn.setAttribute("aria-checked", String(nextVal));
+      try {
+        const res = await fetch(`${API_BASE}/api/skills/toggle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ skill: skill.id, enabled: nextVal }),
+        });
+        const d = await res.json().catch(() => ({}));
+        if (res.ok && d.success) {
+          skill.enabled = nextVal;
+          _updateEccCountBadge();
+          const card = document.querySelector(`.ecc-skill-card[data-ecc-skill-id="${CSS.escape(String(skill.id))}"]`);
+          if (card) {
+            card.classList.toggle("active", nextVal);
+            card.classList.toggle("disabled-skill", !nextVal);
+            const usageBadge = card.querySelector(".skill-usage-badge");
+            if (usageBadge) usageBadge.textContent = nextVal ? "JIT" : "JIT Off";
+          }
+          if (typeof showToast === "function") {
+            showToast(
+              `Skill "${skill.name || skill.id}" JIT ${nextVal ? "enabled" : "disabled"}`,
+              "info",
+              "ECC Skill Updated"
+            );
+          }
+          window.HugurA11y?.announceStatus?.(
+            `${skill.name || skill.id} auto-activate JIT ${nextVal ? "enabled" : "disabled"}`
+          );
+        } else {
+          jitToggleBtn.setAttribute("aria-checked", String(currentVal));
+          if (typeof showToast === "function") {
+            showToast(d.error || `Failed to toggle "${skill.name || skill.id}"`, "warning", "Skill Toggle Blocked");
+          }
+        }
+      } catch (err) {
+        jitToggleBtn.setAttribute("aria-checked", String(currentVal));
+        if (typeof showToast === "function") {
+          showToast(`Failed to toggle skill: ${err.message}`, "error");
+        }
+      } finally {
+        jitToggleBtn.disabled = false;
+      }
+    });
+  }
+}
+
+function _restoreEccDrawerFocus(triggerEl, skillId) {
+  if (triggerEl && triggerEl.isConnected && typeof triggerEl.focus === "function") {
+    triggerEl.focus();
+    return;
+  }
+  if (skillId) {
+    const grid = document.getElementById("ecc-skills-grid");
+    if (grid) {
+      const card = Array.from(grid.querySelectorAll(".ecc-skill-card[data-ecc-skill-id]")).find(
+        (el) => el.getAttribute("data-ecc-skill-id") === skillId
+      );
+      const btn = card ? card.querySelector(".btn-ecc-view-details") : null;
+      if (btn && typeof btn.focus === "function") {
+        btn.focus();
+      }
+    }
+  }
+}
+
+export function closeEccSkillDetailDrawer({ restoreFocus = true } = {}) {
+  const drawer = document.getElementById("ecc-skill-detail-drawer");
+  if (!drawer) return;
+  const prevSkillId = _activeEccDrawerSkillId;
+  const prevTrigger = _eccDrawerTriggerEl;
+  if (
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.has === "function" &&
+    DisclosureOverlayController.has("ecc-skill-detail-drawer")
+  ) {
+    DisclosureOverlayController.close("ecc-skill-detail-drawer", { restoreFocus });
+    return;
+  }
+  _activeEccDrawerSkillId = "";
+  _eccDrawerTriggerEl = null;
+  drawer.classList.add("collapsed");
+  drawer.setAttribute("aria-hidden", "true");
+  drawer.inert = true;
+  _syncEccSelectedCards();
+  if (restoreFocus) {
+    _restoreEccDrawerFocus(prevTrigger, prevSkillId);
+  }
+}
+
+export function openEccSkillDetailDrawer(skillId, triggerEl = null) {
+  initEccSkillDetailDrawer();
+  const drawer = document.getElementById("ecc-skill-detail-drawer");
+  if (!drawer) return;
+  const sid = String(skillId || "");
+  const skill = eccSkillsCatalog.find((s) => String(s.id || s.slug || "") === sid);
+  if (!skill) return;
+
+  _activeEccDrawerSkillId = sid;
+  _eccDrawerTriggerEl = triggerEl || (typeof document !== "undefined" ? document.activeElement : null);
+
+  const titleEl = document.getElementById("ecc-drawer-title");
+  const catEl = document.getElementById("ecc-drawer-category");
+  const trustEl = document.getElementById("ecc-drawer-trust-badge");
+  const jitToggleBtn = document.getElementById("ecc-drawer-jit-toggle");
+  const tagsEl = document.getElementById("ecc-drawer-tags");
+  const descEl = document.getElementById("ecc-drawer-description");
+  const promptEl = document.getElementById("ecc-drawer-prompt");
+
+  if (titleEl) titleEl.textContent = String(skill.name || skill.id || "ECC Skill");
+  if (catEl) catEl.textContent = String(skill.category || "ECC Skill");
+  if (trustEl) {
+    trustEl.textContent = `${String(skill.trust_badge || "VERIFIED")} (${Number(skill.trust_score || 95)})`;
+  }
+  if (jitToggleBtn) {
+    jitToggleBtn.setAttribute("aria-checked", String(skill.enabled !== false));
+    jitToggleBtn.disabled = false;
+  }
+  if (tagsEl) {
+    tagsEl.innerHTML = "";
+    const seenTags = new Set();
+    const rawTags = Array.isArray(skill.tags) ? skill.tags : [];
+    rawTags.forEach((rawTag) => {
+      const t = String(rawTag || "").trim();
+      const key = t.toLowerCase();
+      if (!t || seenTags.has(key)) return;
+      seenTags.add(key);
+      const chip = document.createElement("span");
+      chip.className = "ecc-drawer-tag-chip";
+      chip.textContent = t;
+      tagsEl.appendChild(chip);
+    });
+  }
+  if (descEl) {
+    descEl.textContent = String(skill.description || "No description provided.");
+  }
+  if (promptEl) {
+    const promptText = String(skill.skill_prompt || "").trim();
+    promptEl.textContent = promptText || "No SKILL.md instructions provided for this skill.";
+  }
+
+  _syncEccSelectedCards();
+
+  if (
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.has === "function" &&
+    DisclosureOverlayController.has("ecc-skill-detail-drawer")
+  ) {
+    DisclosureOverlayController.open("ecc-skill-detail-drawer", {
+      trigger: _eccDrawerTriggerEl,
+    });
+  } else {
+    drawer.classList.remove("collapsed");
+    drawer.setAttribute("aria-hidden", "false");
+    drawer.inert = false;
+    const closeBtn = document.getElementById("btn-close-ecc-drawer");
+    if (closeBtn && typeof closeBtn.focus === "function") {
+      closeBtn.focus();
+    }
+  }
+}
+
+export function renderEccSkillCategoryOptions() {
+  const catSelect = document.getElementById("ecc-skills-category-filter");
+  if (!catSelect) return;
+  const currentVal = catSelect.value || "all";
+  const counts = new Map();
+  eccSkillsCatalog.forEach((sk) => {
+    const cat = String(sk.category || "ECC Skill").trim() || "ECC Skill";
+    counts.set(cat, (counts.get(cat) || 0) + 1);
+  });
+  const sortedCats = Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  catSelect.innerHTML = `<option value="all">All Categories (${eccSkillsCatalog.length})</option>`;
+  sortedCats.forEach(([cat, count]) => {
+    const opt = document.createElement("option");
+    opt.value = cat;
+    opt.textContent = `${cat} (${count})`;
+    catSelect.appendChild(opt);
+  });
+  catSelect.value = counts.has(currentVal) ? currentVal : "all";
+  if (!catSelect._wired) {
+    catSelect._wired = true;
+    catSelect.addEventListener("change", () => {
+      _catalogPagination.ecc.reset();
+      const searchInput = document.getElementById("ecc-skills-search-input");
+      renderEccSkillsLibrary(searchInput ? searchInput.value : "");
+    });
+  }
+}
 
 export function renderEccSkillsLibrary(query = "") {
   const grid = document.getElementById("ecc-skills-grid");
-  const badge = document.getElementById("ecc-skills-count-badge");
-  if (badge) {
-    badge.textContent = `${eccSkillsCatalog.length} ECC Skills Active`;
-  }
+  _updateEccCountBadge();
   if (!grid) return;
-  const q = String(query || "").trim().toLowerCase();
-  const matched = q
-    ? eccSkillsCatalog.filter((s) =>
-        `${s.name || ""} ${s.slug || ""} ${s.category || ""} ${s.description || ""} ${(s.tags || []).join(" ")}`.toLowerCase().includes(q)
-      )
-    : eccSkillsCatalog;
-  const shown = matched.slice(0, 18);
+
+  const searchEl = document.getElementById("ecc-skills-search-input");
+  const catEl = document.getElementById("ecc-skills-category-filter");
+  const rawQuery = query !== "" ? query : (searchEl ? searchEl.value : "");
+  const q = String(rawQuery || "").trim().toLowerCase();
+  const cat = catEl ? String(catEl.value || "all") : "all";
+
+  const matched = eccSkillsCatalog.filter((s) => {
+    const sCat = String(s.category || "ECC Skill").trim() || "ECC Skill";
+    if (cat !== "all" && sCat !== cat) return false;
+    if (!q) return true;
+    return `${s.name || ""} ${s.slug || ""} ${sCat} ${s.description || ""} ${(s.tags || []).join(" ")}`
+      .toLowerCase()
+      .includes(q);
+  });
+
+  const limit = _catalogPagination.ecc.syncFilter(`${cat}\0${q}`);
+  const shown = matched.slice(0, limit);
+
+  const loadMoreBtn = document.getElementById("btn-ecc-skills-load-more");
+  if (loadMoreBtn && !loadMoreBtn._wired) {
+    loadMoreBtn._wired = true;
+    loadMoreBtn.addEventListener("click", () => {
+      _catalogPagination.ecc.loadMore();
+      const curSearch = document.getElementById("ecc-skills-search-input");
+      renderEccSkillsLibrary(curSearch ? curSearch.value : "");
+    });
+  }
+
+  renderCatalogPaginationControls({
+    shownCount: shown.length,
+    totalCount: matched.length,
+    pageSize: ECC_SKILLS_PAGE_SIZE,
+    singularLabel: "skill",
+    pluralLabel: "skills",
+    headerCountEl: document.getElementById("ecc-skills-shown-count"),
+    footerEl: document.getElementById("ecc-skills-pagination"),
+    footerMetaEl: document.getElementById("ecc-skills-pagination-meta"),
+    loadMoreBtn,
+  });
+
   grid.innerHTML = "";
   if (shown.length === 0) {
     grid.innerHTML = `<div class="text-muted p-3">No matching ECC skills found.</div>`;
@@ -1649,8 +2012,12 @@ export function renderEccSkillsLibrary(query = "") {
   }
   const frag = document.createDocumentFragment();
   shown.forEach((sk) => {
-    const card = document.createElement("div");
-    card.className = "skill-card active";
+    const sid = String(sk.id || sk.slug || "");
+    const isEnabled = sk.enabled !== false;
+    const isSelected = Boolean(_activeEccDrawerSkillId && sid === _activeEccDrawerSkillId);
+    const card = document.createElement("article");
+    card.className = `skill-card ecc-skill-card ${isEnabled ? "active" : "disabled-skill"}${isSelected ? " selected" : ""}`;
+    card.setAttribute("data-ecc-skill-id", sid);
     card.innerHTML = `
       <div class="skill-header">
         <div class="skill-identity">
@@ -1659,13 +2026,24 @@ export function renderEccSkillsLibrary(query = "") {
             <span class="skill-cat">${escapeHtml(sk.category || "ECC Skill")}</span>
           </div>
         </div>
-        <span class="skill-usage-badge agency">JIT</span>
+        <span class="skill-usage-badge agency">${isEnabled ? "JIT" : "JIT Off"}</span>
       </div>
       <div class="skill-desc">${escapeHtml(sk.description || "")}</div>
       <div class="skill-footer">
         <span class="mcp-policy-pill live">${escapeHtml(sk.trust_badge || "VERIFIED")} (${Number(sk.trust_score || 95)})</span>
+        <button type="button" class="btn-ecc-view-details">View Details</button>
       </div>
     `;
+    const viewBtn = card.querySelector(".btn-ecc-view-details");
+    if (viewBtn) {
+      viewBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openEccSkillDetailDrawer(sid, viewBtn);
+      });
+    }
+    card.addEventListener("click", () => {
+      openEccSkillDetailDrawer(sid, viewBtn || card);
+    });
     frag.appendChild(card);
   });
   grid.appendChild(frag);
@@ -1687,10 +2065,21 @@ export function _renderSkillsPayload(data, cacheKey) {
   renderSkillsList(Array.isArray(data.skills) ? data.skills : []);
   if (Array.isArray(data.ecc_skills)) {
     eccSkillsCatalog = data.ecc_skills;
+    if (typeof initEccSkillDetailDrawer === "function") {
+      initEccSkillDetailDrawer();
+    }
+    if (typeof renderEccSkillCategoryOptions === "function") {
+      renderEccSkillCategoryOptions();
+    }
     const searchEl = document.getElementById("ecc-skills-search-input");
     if (searchEl && !searchEl._wired) {
       searchEl._wired = true;
-      searchEl.addEventListener("input", () => renderEccSkillsLibrary(searchEl.value));
+      searchEl.addEventListener("input", () => {
+        if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.ecc) {
+          _catalogPagination.ecc.reset();
+        }
+        renderEccSkillsLibrary(searchEl.value);
+      });
     }
     renderEccSkillsLibrary(searchEl ? searchEl.value : "");
   }
@@ -1822,12 +2211,22 @@ export function renderAgencyDivisionOptions() {
   divSelect.value = currentVal;
   if (!divSelect._wired) {
     divSelect._wired = true;
-    divSelect.addEventListener("change", () => renderAgencyDirectory());
+    divSelect.addEventListener("change", () => {
+      if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
+        _catalogPagination.agency.reset();
+      }
+      renderAgencyDirectory();
+    });
   }
   const searchEl = document.getElementById("agency-search-input");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
-    searchEl.addEventListener("input", () => renderAgencyDirectory());
+    searchEl.addEventListener("input", () => {
+      if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
+        _catalogPagination.agency.reset();
+      }
+      renderAgencyDirectory();
+    });
   }
 }
 
@@ -2009,7 +2408,41 @@ export function renderAgencyDirectory() {
   const divEl = document.getElementById("agency-division-filter");
   const q = searchEl ? searchEl.value : "";
   const div = divEl ? divEl.value : "all";
-  const matches = getFilteredAgencyAgents(q, div, 90);
+  const pageSize = typeof AGENCY_DIRECTORY_PAGE_SIZE === "number" ? AGENCY_DIRECTORY_PAGE_SIZE : 24;
+  const agencyPager = typeof _catalogPagination !== "undefined" && _catalogPagination ? _catalogPagination.agency : null;
+  const limit = agencyPager ? agencyPager.syncFilter(`${div}\0${q}`) : pageSize;
+
+  const filtered = typeof getFilteredAgencyAgentsWithTotal === "function"
+    ? getFilteredAgencyAgentsWithTotal(q, div, limit)
+    : (() => {
+        const items = getFilteredAgencyAgents(q, div, limit);
+        return { items, total: Array.isArray(items) ? items.length : 0 };
+      })();
+  const matches = Array.isArray(filtered && filtered.items) ? filtered.items : [];
+  const total = Number.isFinite(Number(filtered && filtered.total)) ? Number(filtered.total) : matches.length;
+
+  const loadMoreBtn = document.getElementById("btn-agency-load-more");
+  if (loadMoreBtn && !loadMoreBtn._wired) {
+    loadMoreBtn._wired = true;
+    loadMoreBtn.addEventListener("click", () => {
+      if (agencyPager) agencyPager.loadMore();
+      renderAgencyDirectory();
+    });
+  }
+
+  if (typeof renderCatalogPaginationControls === "function") {
+    renderCatalogPaginationControls({
+      shownCount: matches.length,
+      totalCount: total,
+      pageSize,
+      singularLabel: "role",
+      pluralLabel: "roles",
+      headerCountEl: document.getElementById("agency-shown-count"),
+      footerEl: document.getElementById("agency-pagination"),
+      footerMetaEl: document.getElementById("agency-pagination-meta"),
+      loadMoreBtn,
+    });
+  }
 
   const focusedEl = (typeof document !== "undefined" && document.activeElement && grid.contains(document.activeElement))
     ? document.activeElement
@@ -2170,7 +2603,7 @@ export function renderMcpVerifiedRegistry() {
           const d = await res.json();
           if (d.success) {
             showToast(`Added verified MCP server "${item.name}"! Click Connect whenever ready.`, "success");
-            loadMcpServers();
+            loadMcpServers({ reason: `${item.name} added from registry` });
           } else {
             showToast(d.error || "Failed to add MCP server", "error");
             btnAdd.disabled = false;
@@ -2363,7 +2796,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
               label: "Insert at cursor (inside string)",
               reason: "",
             };
-          } catch (_) {
+          } catch {
             // Fall through to copy-only fallback if surrounding JSON is invalid
           }
         }
@@ -2379,7 +2812,7 @@ export function analyzeMcpJsonInsertionPoint(jsonText, selectionStart, selection
         label: "Insert at cursor (quoted string)",
         reason: "",
       };
-    } catch (_) {
+    } catch {
       // Fall through to copy-only fallback
     }
   }
@@ -2526,7 +2959,7 @@ function closeMcpSecretModal(options = {}) {
     const applyFocus = () => {
       if (!targetFocus || !targetFocus.isConnected || targetFocus.disabled) return;
       if (typeof targetFocus.focus === "function") {
-        try { targetFocus.focus(); } catch (_) {}
+        try { targetFocus.focus(); } catch {}
       }
     };
     applyFocus();
@@ -2726,6 +3159,7 @@ export function renderMcpJsonErrorBar(message, { showRestore = false } = {}) {
     restoreBtn.addEventListener("click", () => {
       if (!mcpJsonEditor || !_mcpLastValidJsonSnapshot) return;
       mcpJsonEditor.value = _mcpLastValidJsonSnapshot;
+      hideMcpSyncBanner();
       lintMcpJsonEditor();
       if (typeof mcpJsonEditor.focus === "function") {
         mcpJsonEditor.focus();
@@ -2780,6 +3214,27 @@ export function parseMcpEditorConfigForMerge(actionLabel = "modifying mcp.json")
   return { ok: true, doc: parsed };
 }
 
+export function isMcpEditorDirty() {
+  if (!mcpJsonEditor || !_mcpLastValidJsonSnapshot) return false;
+  return String(mcpJsonEditor.value || "") !== _mcpLastValidJsonSnapshot;
+}
+
+export function showMcpSyncBanner(reason = "") {
+  if (!mcpSyncBanner) return;
+  if (mcpSyncBannerText) {
+    const cleanReason = String(reason || "").trim();
+    mcpSyncBannerText.textContent = cleanReason
+      ? `Server config updated externally (${cleanReason}). Your unsaved mcp.json draft was preserved.`
+      : "Server config updated externally. Your unsaved mcp.json draft was preserved.";
+  }
+  mcpSyncBanner.classList.remove("hidden");
+}
+
+export function hideMcpSyncBanner() {
+  if (!mcpSyncBanner) return;
+  mcpSyncBanner.classList.add("hidden");
+}
+
 export function lintMcpJsonEditor() {
   if (!mcpJsonEditor) return { valid: false, parsed: null, secrets: [] };
   const raw = mcpJsonEditor.value || "";
@@ -2826,9 +3281,18 @@ export function lintMcpJsonEditor() {
     return { valid: false, parsed, secrets };
   }
 
+  const dirty = isMcpEditorDirty();
   if (mcpJsonStatusBadge) {
-    mcpJsonStatusBadge.textContent = "VALID";
-    mcpJsonStatusBadge.className = "mcp-status-badge valid";
+    if (dirty) {
+      mcpJsonStatusBadge.textContent = "UNSAVED DRAFT";
+      mcpJsonStatusBadge.className = "mcp-status-badge draft";
+    } else {
+      mcpJsonStatusBadge.textContent = "VALID";
+      mcpJsonStatusBadge.className = "mcp-status-badge valid";
+    }
+  }
+  if (!dirty) {
+    hideMcpSyncBanner();
   }
   if (mcpSecretWarningBanner) mcpSecretWarningBanner.classList.add("hidden");
   return { valid: true, parsed, secrets: [] };
@@ -2891,10 +3355,18 @@ export function renderMcpInspector() {
   const focusedToolKey = hadToolsFocus && prevActiveEl && prevActiveEl.dataset
     ? (prevActiveEl.dataset.toolKey || "")
     : "";
+  const focusedToolSwitch = Boolean(
+    hadToolsFocus &&
+    prevActiveEl &&
+    ((prevActiveEl.classList &&
+      typeof prevActiveEl.classList.contains === "function" &&
+      prevActiveEl.classList.contains("mcp-tool-switch")) ||
+      (typeof prevActiveEl.matches === "function" &&
+        prevActiveEl.matches(".mcp-tool-switch")))
+  );
 
   const servers = getInspectorServerList();
   const serverErrors = (typeof _mcpServerErrors !== "undefined" && _mcpServerErrors) ? _mcpServerErrors : {};
-  const enabledCount = _mcpStudioServers.filter((s) => s.enabled !== false).length;
   const liveCount = _mcpStudioServers.filter((s) => s.live_connected).length;
 
   if (mcpServersCount) {
@@ -3085,7 +3557,7 @@ export function renderMcpInspector() {
             selectedSrv.lockdown_mode ? `<span class="mcp-policy-pill lockdown">LOCKDOWN</span>` : "",
           ].filter(Boolean).join(" ");
       const toolsCounterHtml = totalDiscoveredTools > 0
-        ? `<span class="mcp-tools-enabled-counter" id="mcp-inspector-tools-counter">${enabledToolsCount} of ${totalDiscoveredTools} tools enabled</span>`
+        ? `<span class="mcp-tools-enabled-counter" id="mcp-inspector-tools-counter" role="status" aria-live="polite" aria-atomic="true">${enabledToolsCount} of ${totalDiscoveredTools} tools enabled</span>`
         : "";
       const badges = [
         `<span class="transport-badge">${escapeHtml(transLabel)}</span>`,
@@ -3247,15 +3719,55 @@ export function renderMcpInspector() {
           }
         });
       }
+      if (toolSwitchBtn && toolSwitchBtn.dataset) {
+        toolSwitchBtn.dataset.toolKey = key;
+      }
       if (toolSwitchBtn && !blockedByReadOnly && selectedSrv) {
         toolSwitchBtn.addEventListener("click", async () => {
+          if (
+            toolSwitchBtn.getAttribute("aria-disabled") === "true" ||
+            toolSwitchBtn.getAttribute("aria-busy") === "true"
+          ) {
+            return;
+          }
           const currentlyOn = toolSwitchBtn.getAttribute("aria-checked") === "true";
           const nextState = !currentlyOn;
-          toolSwitchBtn.disabled = true;
+          const revertSwitch = (errorMsg = "") => {
+            toolSwitchBtn.setAttribute("aria-checked", String(currentlyOn));
+            card.classList.toggle("is-disabled", !currentlyOn);
+            if (errorMsg) {
+              showToast(`Failed to update tool policy: ${errorMsg}`, "error");
+            }
+          };
+          toolSwitchBtn.setAttribute("aria-disabled", "true");
+          toolSwitchBtn.setAttribute("aria-busy", "true");
           toolSwitchBtn.setAttribute("aria-checked", String(nextState));
           card.classList.toggle("is-disabled", !nextState);
-          if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpTool === "function") {
-            await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
+          if (typeof TrustStateStore === "undefined" || typeof TrustStateStore.toggleMcpTool !== "function") {
+            revertSwitch("Trust state store is unavailable.");
+            toolSwitchBtn.removeAttribute("aria-disabled");
+            toolSwitchBtn.removeAttribute("aria-busy");
+            return;
+          }
+          try {
+            const updated = await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
+            if (!updated) {
+              revertSwitch();
+            } else if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
+              const counterEl = typeof document !== "undefined" ? document.getElementById("mcp-inspector-tools-counter") : null;
+              const counterText = counterEl && counterEl.textContent ? counterEl.textContent.trim() : "";
+              const statusLabel = nextState ? "enabled" : "disabled";
+              const toolLabel = String(t.tool || "Tool");
+              const announcement = counterText
+                ? `${toolLabel} ${statusLabel}. ${counterText}.`
+                : `${toolLabel} ${statusLabel}.`;
+              window.HugurA11y.announceStatus(announcement, { force: true });
+            }
+          } catch (err) {
+            revertSwitch((err && err.message) || "Unexpected error.");
+          } finally {
+            toolSwitchBtn.removeAttribute("aria-disabled");
+            toolSwitchBtn.removeAttribute("aria-busy");
           }
         });
       }
@@ -3275,11 +3787,20 @@ export function renderMcpInspector() {
       targetPill.focus();
     }
   } else if (hadToolsFocus && typeof mcpInspectorToolsList.querySelectorAll === "function") {
-    const toolBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-card-header"));
-    const targetToolBtn =
-      toolBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey) || null;
-    if (targetToolBtn && typeof targetToolBtn.focus === "function") {
-      targetToolBtn.focus();
+    let targetEl = null;
+    if (focusedToolSwitch && focusedToolKey) {
+      const switchBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-switch"));
+      targetEl =
+        switchBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey && !el.disabled) ||
+        null;
+    }
+    if (!targetEl && focusedToolKey) {
+      const toolBtns = Array.from(mcpInspectorToolsList.querySelectorAll(".mcp-tool-card-header"));
+      targetEl =
+        toolBtns.find((el) => el.dataset && el.dataset.toolKey === focusedToolKey) || null;
+    }
+    if (targetEl && typeof targetEl.focus === "function") {
+      targetEl.focus();
     } else if (typeof mcpInspectorServerStrip.querySelectorAll === "function") {
       const pills = Array.from(mcpInspectorServerStrip.querySelectorAll('.mcp-server-pill[role="tab"]'));
       const activePill =
@@ -3291,8 +3812,15 @@ export function renderMcpInspector() {
   }
 }
 
-export async function loadMcpServers(preserveEditorText = false) {
+export async function loadMcpServers(options = {}) {
   if (!mcpStudioSplit && !mcpJsonEditor) return;
+  const forceOverwriteEditor = Boolean(
+    options && typeof options === "object" && options.forceOverwriteEditor === true
+  );
+  const externalReason =
+    options && typeof options === "object" && typeof options.reason === "string"
+      ? options.reason
+      : "";
   const [cfgRes, toolsRes] = await Promise.all([
     fetchBridgeJson("/api/mcp/config_json"),
     fetchBridgeJson("/api/mcp/tools?limit=100&include_disabled=1"),
@@ -3317,11 +3845,32 @@ export async function loadMcpServers(preserveEditorText = false) {
         .map((r) => String(r || "").trim().toLowerCase())
         .filter(Boolean)
     );
+    const prevSnapshot = _mcpLastValidJsonSnapshot;
     const formattedCfg = JSON.stringify(cfgData.config || { mcpServers: {} }, null, 2);
+    const currentEditorVal = mcpJsonEditor ? String(mcpJsonEditor.value || "") : "";
+    const hasEditorText = Boolean(currentEditorVal.trim());
+    const isDirtyDraft = Boolean(
+      mcpJsonEditor &&
+      hasEditorText &&
+      (prevSnapshot ? currentEditorVal !== prevSnapshot : currentEditorVal !== formattedCfg)
+    );
+    const backendChanged = Boolean(
+      prevSnapshot &&
+      formattedCfg !== prevSnapshot &&
+      currentEditorVal !== formattedCfg
+    );
     _mcpLastValidJsonSnapshot = formattedCfg;
-    if (mcpJsonEditor && (!preserveEditorText || !mcpJsonEditor.value.trim())) {
-      mcpJsonEditor.value = formattedCfg;
-      lintMcpJsonEditor();
+    if (mcpJsonEditor) {
+      if (forceOverwriteEditor || !isDirtyDraft) {
+        mcpJsonEditor.value = formattedCfg;
+        hideMcpSyncBanner();
+        lintMcpJsonEditor();
+      } else {
+        lintMcpJsonEditor();
+        if (backendChanged) {
+          showMcpSyncBanner(externalReason);
+        }
+      }
     }
     if (toolsRes.ok && toolsRes.data && toolsRes.data.success && Array.isArray(toolsRes.data.tools)) {
       _mcpStudioLiveTools = toolsRes.data.tools;
@@ -3352,11 +3901,11 @@ export async function loadMcpServers(preserveEditorText = false) {
     }
     renderPanelErrorState(mcpInspectorToolsList, {
       message: formatPanelErrorMessage("MCP servers", cfgRes),
-      onRetry: () => loadMcpServers(preserveEditorText),
+      onRetry: () => loadMcpServers(options),
       panelKey: "mcp-servers",
     });
   } else {
-    BridgeConnectionStore.registerFailedPanel("mcp-servers", () => loadMcpServers(preserveEditorText));
+    BridgeConnectionStore.registerFailedPanel("mcp-servers", () => loadMcpServers(options));
   }
   const registryGrid = document.getElementById("mcp-verified-registry-grid");
   if (registryGrid && (registryGrid.querySelector(".loading-spinner") || registryGrid.children.length === 0 || String(registryGrid.textContent || "").includes("Loading"))) {
@@ -3725,7 +4274,7 @@ export function setupMcpForm() {
           let d = null;
           try {
             d = await res.json();
-          } catch (_) {
+          } catch {
             d = null;
           }
           if (!res.ok || !d || !d.success) {
@@ -3749,7 +4298,7 @@ export function setupMcpForm() {
             "success",
             "Local Secret Vault"
           );
-          await loadMcpServers(false);
+          await loadMcpServers({ reason: `${item.name} added from registry` });
         } catch (err) {
           const detail = err && err.message ? err.message : "Unable to reach the local HUGUR bridge.";
           showMcpSecretError(`Bridge error: ${detail} Check that the local bridge is running and try again.`);
@@ -3820,7 +4369,7 @@ export function setupMcpForm() {
             await navigator.clipboard.writeText(placeholder);
             copied = true;
           }
-        } catch (_) {
+        } catch {
           copied = false;
         }
         showToast(
@@ -4046,7 +4595,7 @@ export function setupMcpForm() {
           delete _mcpStudioProbeCache[n];
         });
 
-        await loadMcpServers(false);
+        await loadMcpServers({ forceOverwriteEditor: true });
         syncDynamicMcpPromptsToSlashCommands();
 
         if (reconErr.length > 0) {
@@ -4066,6 +4615,25 @@ export function setupMcpForm() {
         btnMcpValidateApply.disabled = false;
         btnMcpValidateApply.textContent = "Validate & Apply";
       }
+    });
+  }
+
+  if (btnMcpReloadLatest) {
+    btnMcpReloadLatest.addEventListener("click", () => {
+      if (!mcpJsonEditor || !_mcpLastValidJsonSnapshot) return;
+      mcpJsonEditor.value = _mcpLastValidJsonSnapshot;
+      hideMcpSyncBanner();
+      lintMcpJsonEditor();
+      if (typeof mcpJsonEditor.focus === "function") {
+        mcpJsonEditor.focus();
+      }
+      showToast("Reloaded latest canonical mcp.json configuration.", "info", "MCP Config Reloaded");
+    });
+  }
+
+  if (btnMcpKeepDraft) {
+    btnMcpKeepDraft.addEventListener("click", () => {
+      hideMcpSyncBanner();
     });
   }
 
@@ -4132,7 +4700,58 @@ let _skillModalState = {
   skillId: "",
   projectPath: "",
   sourceBtn: null,
+  initialSnapshot: null,
+  isLoading: false,
 };
+
+function getSkillModalFormSnapshot() {
+  return {
+    name: document.getElementById("skill-draft-name")?.value ?? "",
+    slug: document.getElementById("skill-draft-slug")?.value ?? "",
+    scope: document.getElementById("skill-draft-scope")?.value ?? "global",
+    category: document.getElementById("skill-draft-category")?.value ?? "",
+    description: document.getElementById("skill-draft-description")?.value ?? "",
+    tags: document.getElementById("skill-draft-tags")?.value ?? "",
+    skill_md: document.getElementById("skill-draft-md")?.value ?? "",
+  };
+}
+
+function isSkillModalDirty() {
+  if (_skillModalState.isLoading || !_skillModalState.initialSnapshot) return false;
+  const current = getSkillModalFormSnapshot();
+  const initial = _skillModalState.initialSnapshot;
+  return (
+    current.name !== initial.name
+    || current.slug !== initial.slug
+    || current.scope !== initial.scope
+    || current.category !== initial.category
+    || current.description !== initial.description
+    || current.tags !== initial.tags
+    || current.skill_md !== initial.skill_md
+  );
+}
+
+function syncSkillModalDirtyState() {
+  const dirtyEl = document.getElementById("skill-draft-dirty-indicator");
+  if (dirtyEl) {
+    dirtyEl.classList.toggle("hidden", !isSkillModalDirty());
+  }
+}
+
+function setSkillModalInlineError(message) {
+  const banner = document.getElementById("skill-draft-error-banner");
+  const textEl = document.getElementById("skill-draft-error-text");
+  const msg = String(message || "").trim();
+  if (textEl) textEl.textContent = msg;
+  if (banner) banner.classList.toggle("hidden", !msg);
+}
+
+function isSkillSecurityRejection(d) {
+  if (!d || typeof d !== "object") return false;
+  if (d.scan) return true;
+  const errMsg = String(d.error || "");
+  return /secret or credential|pluginscanner|trust scanner|security policy/i.test(errMsg);
+}
 
 export function initSkillDistillModal() {
   const modal = document.getElementById("skill-distill-modal");
@@ -4145,55 +4764,25 @@ export function initSkillDistillModal() {
   if (!modal || !form || modal._wired) return;
   modal._wired = true;
 
-  const closeModal = () => modal.classList.add("hidden");
+  const closeModal = () => {
+    modal.classList.add("hidden");
+    setSkillModalInlineError("");
+  };
   closeBtn?.addEventListener("click", closeModal);
   cancelBtn?.addEventListener("click", closeModal);
   modal.addEventListener("click", (e) => {
     if (e.target === modal) closeModal();
   });
 
+  form.addEventListener("input", syncSkillModalDirtyState);
+  form.addEventListener("change", syncSkillModalDirtyState);
+
   slugInput?.addEventListener("input", () => {
     const norm = slugInput.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "") || "custom-workflow";
     if (cmdPreview) cmdPreview.textContent = `/${norm}`;
   });
 
-  optBtn?.addEventListener("click", async () => {
-    const sid = _skillModalState.skillId;
-    if (!sid) return;
-    optBtn.disabled = true;
-    const origText = optBtn.textContent;
-    optBtn.textContent = "Optimizing...";
-    try {
-      const res = await fetch(`${API_BASE}/api/skills/optimize`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          skill_id: sid,
-          project_path: _skillModalState.projectPath || activeProjectPath || "",
-          max_rounds: 2,
-        }),
-      });
-      const d = await res.json();
-      if (d.success) {
-        const msg = d.improved
-          ? `Baseline ${Math.round((d.baseline_score || 0) * 100)}% -> Improved ${Math.round((d.final_score || 0) * 100)}%`
-          : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
-        showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
-        await openSkillDistillModal({ mode: "edit", skill_id: sid, project_path: _skillModalState.projectPath });
-        invalidateSkillsCache();
-      } else {
-        showToast(d.error || "Optimization failed", "error");
-      }
-    } catch (err) {
-      showToast(`Optimize error: ${err.message}`, "error");
-    } finally {
-      optBtn.disabled = false;
-      optBtn.textContent = origText;
-    }
-  });
-
-  form.addEventListener("submit", async (e) => {
-    e.preventDefault();
+  const saveSkillDraft = async ({ closeOnSuccess = true } = {}) => {
     const saveBtn = document.getElementById("btn-confirm-save-skill");
     const name = document.getElementById("skill-draft-name")?.value.trim() || "";
     const slug = document.getElementById("skill-draft-slug")?.value.trim() || "";
@@ -4205,9 +4794,11 @@ export function initSkillDistillModal() {
     const skillMd = document.getElementById("skill-draft-md")?.value.trim() || "";
     const projPath = _skillModalState.projectPath || activeProjectPath || "";
 
+    setSkillModalInlineError("");
+
     if (scope === "project" && !projPath) {
-      showToast("Select an Active Project folder before saving to Workspace (.hugur/skills/).", "warning", "Workspace Required");
-      return;
+      setSkillModalInlineError("Workspace project required: select an Active Project folder before saving to Workspace (.hugur/skills/).");
+      return false;
     }
     if (saveBtn) saveBtn.disabled = true;
     try {
@@ -4228,7 +4819,12 @@ export function initSkillDistillModal() {
         }),
       });
       const d = await res.json();
-      if (d.success) {
+      if (res.ok && d.success) {
+        if (d.skill?.id) {
+          _skillModalState.skillId = d.skill.id;
+        }
+        _skillModalState.initialSnapshot = getSkillModalFormSnapshot();
+        syncSkillModalDirtyState();
         const badge = d.scan ? ` (${d.scan.trust_badge} ${d.scan.trust_score}/100)` : "";
         showToast(`Saved /${d.skill?.slug || slug}${badge}`, "success", "Workflow Skill Saved");
         if (_skillModalState.sourceBtn) {
@@ -4236,9 +4832,13 @@ export function initSkillDistillModal() {
           if (sp) sp.textContent = "Saved Skill";
           _skillModalState.sourceBtn.disabled = true;
         }
-        closeModal();
+        if (closeOnSuccess) {
+          closeModal();
+        }
         invalidateSkillsCache();
-      } else {
+        return true;
+      }
+      if (isSkillSecurityRejection(d)) {
         const detail = d.scan?.findings?.length ? `\n\nFindings:\n- ${d.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
           title: "Skill Blocked by Trust Scanner",
@@ -4246,12 +4846,81 @@ export function initSkillDistillModal() {
           badgeTone: "danger",
           message: (d.error || "Skill could not be saved.") + detail,
         });
+      } else {
+        setSkillModalInlineError(d.error || "Skill could not be saved.");
       }
+      return false;
     } catch (err) {
+      setSkillModalInlineError(`Save failed: ${err.message}`);
       showToast(`Save failed: ${err.message}`, "error");
+      return false;
     } finally {
       if (saveBtn) saveBtn.disabled = false;
     }
+  };
+
+  optBtn?.addEventListener("click", async () => {
+    const sid = _skillModalState.skillId;
+    if (!sid) return;
+    if (isSkillModalDirty()) {
+      const choice = await showPaiConfirm({
+        title: "Unsaved Skill Changes",
+        badge: "Unsaved Edits",
+        badgeTone: "warn",
+        message: "AutoResearch Optimize runs on the saved copy of this skill and reloads the editor. Save your changes first, or discard them to optimize the saved copy?",
+        safety: "Cancel leaves all unsaved edits intact in the editor.",
+        confirmText: "Save & Optimize",
+        confirmResult: "save",
+        secondaryText: "Discard & Optimize",
+        secondaryResult: "discard",
+        secondaryDanger: true,
+        cancelText: "Cancel",
+        cancelResult: false,
+      });
+      if (!choice || choice === "cancel") {
+        return;
+      }
+      if (choice === "save" || choice === true) {
+        const saved = await saveSkillDraft({ closeOnSuccess: false });
+        if (!saved) return;
+      }
+    }
+    const activeSid = _skillModalState.skillId || sid;
+    optBtn.disabled = true;
+    const origText = optBtn.textContent;
+    optBtn.textContent = "Optimizing...";
+    try {
+      const res = await fetch(`${API_BASE}/api/skills/optimize`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          skill_id: activeSid,
+          project_path: _skillModalState.projectPath || activeProjectPath || "",
+          max_rounds: 2,
+        }),
+      });
+      const d = await res.json();
+      if (res.ok && d.success) {
+        const msg = d.improved
+          ? `Baseline ${Math.round((d.baseline_score || 0) * 100)}% -> Improved ${Math.round((d.final_score || 0) * 100)}%`
+          : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
+        showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
+        await openSkillDistillModal({ mode: "edit", skill_id: activeSid, project_path: _skillModalState.projectPath });
+        invalidateSkillsCache();
+      } else {
+        showToast(d.error || "Optimization failed", "error");
+      }
+    } catch (err) {
+      showToast(`Optimize error: ${err.message}`, "error");
+    } finally {
+      optBtn.disabled = false;
+      optBtn.textContent = origText;
+    }
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await saveSkillDraft({ closeOnSuccess: true });
   });
 }
 
@@ -4273,6 +4942,7 @@ export async function openSkillDistillModal(opts = {}) {
   const l3Wrap = document.getElementById("skill-draft-l3-wrap");
   const l3List = document.getElementById("skill-draft-l3-list");
   const optBtn = document.getElementById("btn-optimize-skill-modal");
+  const optHint = document.getElementById("skill-optimize-hint");
 
   const projPath = opts.project_path || activeProjectPath || "";
   const isEdit = opts.mode === "edit" && opts.skill_id;
@@ -4281,7 +4951,11 @@ export async function openSkillDistillModal(opts = {}) {
     skillId: opts.skill_id || "",
     projectPath: projPath,
     sourceBtn: opts.sourceBtn || null,
+    initialSnapshot: null,
+    isLoading: true,
   };
+  setSkillModalInlineError("");
+  syncSkillModalDirtyState();
 
   if (scopeSel) {
     const projOpt = scopeSel.querySelector('option[value="project"]');
@@ -4294,6 +4968,7 @@ export async function openSkillDistillModal(opts = {}) {
 
   if (titleEl) titleEl.textContent = isEdit ? "Inspect & Edit Workflow Skill (SKILL.md)" : "Save Workflow Skill (Draft Review)";
   if (optBtn) optBtn.classList.toggle("hidden", !isEdit);
+  if (optHint) optHint.classList.toggle("hidden", !isEdit);
   if (l3Wrap) l3Wrap.classList.add("hidden");
   if (scanBadge) {
     scanBadge.className = "mcp-policy-pill readonly";
@@ -4360,10 +5035,13 @@ export async function openSkillDistillModal(opts = {}) {
       scanBadge.className = `mcp-policy-pill ${cls}`;
       scanBadge.textContent = `${scanInfo.trust_badge || "VERIFIED"} ${Number(scanInfo.trust_score || 95)}/100`;
     }
+    _skillModalState.initialSnapshot = getSkillModalFormSnapshot();
   } catch (err) {
     showToast(`Skill preview failed: ${err.message}`, "error");
     modal.classList.add("hidden");
   } finally {
+    _skillModalState.isLoading = false;
+    syncSkillModalDirtyState();
     if (loadingEl) loadingEl.classList.add("hidden");
   }
 }
@@ -4561,9 +5239,11 @@ export function renderSkillsList(skills) {
             body: JSON.stringify({ id: skill.id, project_path: activeProjectPath || "" }),
           });
           const d = await res.json();
-          if (d.success) {
+          if (res.ok && d.success) {
             showToast(`Deleted plugin "${skill.name}"`, "success");
             invalidateSkillsCache();
+          } else {
+            showToast(d.error || `Failed to delete plugin "${skill.name}"`, "error", "Delete Failed");
           }
         } catch (err) {
           showToast(`Failed to delete plugin: ${err.message}`, "error");
@@ -4611,7 +5291,7 @@ export function setupFineTuneLab() {
         }
         statusBox.textContent = d.note || "Ready to export dataset or script.";
       }
-    } catch (_) {}
+    } catch {}
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
@@ -4858,7 +5538,7 @@ export function setupModels() {
       typeof triggerEl.focus === "function" &&
       document.contains(triggerEl)
     ) {
-      try { triggerEl.focus(); } catch (_) {}
+      try { triggerEl.focus(); } catch {}
     }
     switchHubImportMode(mode);
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.remove("hidden");
@@ -5441,7 +6121,7 @@ export function setupModels() {
           installModalPathInput.value = data.path;
           checkInstallPathStorage(data.path);
         }
-      } catch (e) {
+      } catch {
         const fallbackPath = window.__HUGUR_CAPABILITIES__?.default_model_storage_path || "";
         if (installModalPathInput && fallbackPath) {
           installModalPathInput.value = fallbackPath;
@@ -5587,7 +6267,7 @@ export async function loadModelStoragePath() {
 }
 
 
-registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, _syncOfficeStatusBanner, buildOfficeDeskCardHtml, renderOfficeWires, renderOfficeRoleInspector, ensureOfficeDeskListeners, patchOfficeDeskCardInContainer, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, renderEccSkillsLibrary, _getSkillsCacheKey, _renderSkillsPayload, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, createAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, loadMcpVerifiedRegistry, getMcpVaultStoragePhrase, updateMcpVaultStorageCopy, sanitizeMcpVaultRef, analyzeMcpJsonInsertionPoint, insertMcpVaultPlaceholder, closeMcpSecretModal, detectPlaintextSecretsInMcpJson, renderMcpJsonErrorBar, parseMcpEditorConfigForMerge, lintMcpJsonEditor, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, connectMcpServer, setupMcpForm, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, MCP_PRESETS, PLUGIN_PRESETS, MCP_VAULT_PLACEHOLDER_RE, MCP_SECRET_KEY_RE, MCP_SECRET_VALUE_RE, _resetMcpSecretModalToVaultDefaults, openMcpRegistrySecretModal }, "office/virtual_office.js");
+registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, _syncOfficeStatusBanner, buildOfficeDeskCardHtml, renderOfficeWires, renderOfficeRoleInspector, ensureOfficeDeskListeners, patchOfficeDeskCardInContainer, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, ECC_SKILLS_PAGE_SIZE, AGENCY_DIRECTORY_PAGE_SIZE, createCatalogPaginationController, renderCatalogPaginationControls, initEccSkillDetailDrawer, openEccSkillDetailDrawer, closeEccSkillDetailDrawer, renderEccSkillCategoryOptions, renderEccSkillsLibrary, _getSkillsCacheKey, _renderSkillsPayload, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, createAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, loadMcpVerifiedRegistry, getMcpVaultStoragePhrase, updateMcpVaultStorageCopy, sanitizeMcpVaultRef, analyzeMcpJsonInsertionPoint, insertMcpVaultPlaceholder, closeMcpSecretModal, detectPlaintextSecretsInMcpJson, renderMcpJsonErrorBar, parseMcpEditorConfigForMerge, lintMcpJsonEditor, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, connectMcpServer, setupMcpForm, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, MCP_PRESETS, PLUGIN_PRESETS, MCP_VAULT_PLACEHOLDER_RE, MCP_SECRET_KEY_RE, MCP_SECRET_VALUE_RE, _resetMcpSecretModalToVaultDefaults, openMcpRegistrySecretModal, hideMcpSyncBanner, isMcpEditorDirty, showMcpSyncBanner }, "office/virtual_office.js");
 defineGlobalState("_activeOfficeRunId", () => _activeOfficeRunId, (__v) => { _activeOfficeRunId = __v; });
 defineGlobalState("_lastOfficeState", () => _lastOfficeState, (__v) => { _lastOfficeState = __v; });
 defineGlobalState("_selectedOfficeRole", () => _selectedOfficeRole, (__v) => { _selectedOfficeRole = __v; });

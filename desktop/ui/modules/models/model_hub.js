@@ -22,6 +22,9 @@ export const _hubState = {
   detectedFolders: [],
   indexedModels: [],
   queueJobs: [],
+  knownCompletedJobIds: new Set(),
+  queueHydrated: false,
+  enqueueInFlight: false,
   searchTimer: null,
   queuePoller: null,
   searchRequestSeq: 0,
@@ -197,6 +200,11 @@ export function initModelHub() {
     btnRefreshQueue.addEventListener("click", () => loadHubQueue());
   }
 
+  const queueBadge = document.getElementById("hub-queue-count-badge");
+  if (queueBadge && (queueBadge.textContent || "").trim() === "0") {
+    queueBadge.classList.add("hub-tab-count-muted");
+  }
+
   loadHubSearch();
   loadHubWatchFolders();
   loadHubQueue();
@@ -209,7 +217,7 @@ export async function promptAndAddWatchFolder() {
       const picked = await openNativeFolderDialog("Select GGUF Model Watch Folder", "");
       if (picked && picked.path) pickedPath = picked.path;
     }
-  } catch (e) {
+  } catch {
     // Fallback to prompt when running in browser preview
   }
   if (!pickedPath) {
@@ -278,8 +286,93 @@ export async function _parseJsonResponseSafe(res) {
   try {
     const data = await res.json();
     return { isJson: true, data };
-  } catch (_err) {
+  } catch {
     return { isJson: false, data: null };
+  }
+}
+
+const _hubInlineRetryState = new WeakMap();
+
+const HUB_INLINE_FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  'input:not([disabled]):not([type="hidden"])',
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(", ");
+
+function _getHubA11y() {
+  if (typeof globalThis !== "undefined" && globalThis.HugurA11y) {
+    return globalThis.HugurA11y;
+  }
+  if (typeof window !== "undefined" && window.HugurA11y) {
+    return window.HugurA11y;
+  }
+  return null;
+}
+
+function _isHubContainerVisible(containerEl) {
+  if (!containerEl || containerEl.isConnected === false) return false;
+  if (containerEl.hidden) return false;
+  if (containerEl.classList && containerEl.classList.contains("hidden")) return false;
+  if (typeof containerEl.closest === "function") {
+    if (containerEl.closest("[inert]")) return false;
+    const tabPanel = containerEl.closest(".hub-tab-panel");
+    if (tabPanel && tabPanel.classList && !tabPanel.classList.contains("active")) {
+      return false;
+    }
+    const viewSection = containerEl.closest(".view-section");
+    if (viewSection && viewSection.classList && !viewSection.classList.contains("active")) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function _findFirstHubFocusable(containerEl) {
+  if (!containerEl || typeof containerEl.querySelectorAll !== "function") return null;
+  const candidates = containerEl.querySelectorAll(HUB_INLINE_FOCUSABLE_SELECTOR);
+  for (let i = 0; i < candidates.length; i += 1) {
+    const el = candidates[i];
+    if (!el || typeof el.focus !== "function") continue;
+    if (el.hidden) continue;
+    if (typeof el.getAttribute === "function" && el.getAttribute("aria-hidden") === "true") {
+      continue;
+    }
+    if (typeof el.closest === "function" && el.closest("[hidden], .hidden, [inert]")) {
+      continue;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        const style = window.getComputedStyle(el);
+        if (style && (style.display === "none" || style.visibility === "hidden")) {
+          continue;
+        }
+      } catch {
+        // Ignore getComputedStyle errors in minimal DOM environments.
+      }
+    }
+    return el;
+  }
+  return null;
+}
+
+function _announceHubStatus(message, opts) {
+  const a11y = _getHubA11y();
+  if (a11y && typeof a11y.announceStatus === "function") {
+    a11y.announceStatus(message, opts);
+  }
+}
+
+function _announceHubAlert(message, opts) {
+  const a11y = _getHubA11y();
+  if (a11y && typeof a11y.announceAlert === "function") {
+    a11y.announceAlert(message, opts);
+  } else if (a11y && typeof a11y.announceStatus === "function") {
+    a11y.announceStatus(message, opts);
   }
 }
 
@@ -294,6 +387,9 @@ function renderHubInlineErrorState(
     secondaryButtonId = "",
     secondaryLabel = "",
     onSecondary = null,
+    sectionLabel = "",
+    retryingMessage = "",
+    recoveryMessage = "",
   } = {},
 ) {
   if (!containerEl) return;
@@ -304,7 +400,7 @@ function renderHubInlineErrorState(
     : "";
 
   containerEl.innerHTML = `
-    <div class="hub-empty-state hub-offline-recovery" role="status" aria-live="polite">
+    <div class="hub-empty-state hub-offline-recovery">
       <div class="hub-offline-icon" aria-hidden="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"></path>
@@ -319,20 +415,133 @@ function renderHubInlineErrorState(
     </div>
   `;
 
+  const activeRetry = _hubInlineRetryState.get(containerEl);
+  const isRetryFailure = Boolean(activeRetry && activeRetry.inFlight);
+  if (isRetryFailure) {
+    activeRetry.renderedError = true;
+  }
+
+  const errorAnnouncement = message ? `${title}. ${message}` : title;
+  if (_isHubContainerVisible(containerEl)) {
+    if (isRetryFailure) {
+      _announceHubAlert(errorAnnouncement, { force: true });
+    } else {
+      _announceHubStatus(errorAnnouncement);
+    }
+  }
+
   const retryBtn = retryButtonId
     ? containerEl.querySelector(`#${retryButtonId}`)
     : containerEl.querySelector(".hub-inline-retry-btn");
   if (retryBtn && typeof onRetry === "function") {
+    let isRetrying = false;
+    const startAnnouncement =
+      retryingMessage || (sectionLabel ? `Retrying ${sectionLabel}...` : "Retrying...");
+    const doneAnnouncement =
+      recoveryMessage || (sectionLabel ? `${sectionLabel} loaded.` : "Content loaded.");
+
     retryBtn.addEventListener("click", async () => {
-      retryBtn.disabled = true;
+      if (isRetrying || retryBtn.getAttribute("aria-disabled") === "true") {
+        return;
+      }
+      isRetrying = true;
+      retryBtn.setAttribute("aria-disabled", "true");
+      retryBtn.setAttribute("aria-busy", "true");
       retryBtn.textContent = "Retrying...";
+
+      const activeBefore = typeof document !== "undefined" ? document.activeElement : null;
+      const startedFromRetry =
+        activeBefore === retryBtn ||
+        activeBefore === null ||
+        (typeof document !== "undefined" &&
+          (activeBefore === document.body || activeBefore === document.documentElement));
+
+      let userMovedFocusAway = false;
+      const onFocusIn = (ev) => {
+        const target = ev && ev.target;
+        if (
+          target &&
+          target !== retryBtn &&
+          typeof containerEl.contains === "function" &&
+          !containerEl.contains(target)
+        ) {
+          userMovedFocusAway = true;
+        }
+      };
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("focusin", onFocusIn, true);
+      }
+
+      const retryState = { inFlight: true, renderedError: false };
+      _hubInlineRetryState.set(containerEl, retryState);
+
+      if (_isHubContainerVisible(containerEl)) {
+        _announceHubStatus(startAnnouncement, { force: true });
+      }
+
       try {
         await onRetry();
+
+        const stillShowingError =
+          retryState.renderedError ||
+          Boolean(
+            typeof containerEl.querySelector === "function" &&
+              containerEl.querySelector(".hub-offline-recovery"),
+          );
+
+        if (!stillShowingError && !retryBtn.isConnected && _isHubContainerVisible(containerEl)) {
+          _announceHubStatus(doneAnnouncement, { force: true });
+        }
+
+        const activeAfter = typeof document !== "undefined" ? document.activeElement : null;
+        const focusStillOwned =
+          startedFromRetry &&
+          !userMovedFocusAway &&
+          (activeAfter === retryBtn ||
+            activeAfter === null ||
+            (typeof document !== "undefined" &&
+              (activeAfter === document.body || activeAfter === document.documentElement)));
+
+        if (focusStillOwned && _isHubContainerVisible(containerEl)) {
+          if (stillShowingError) {
+            const refreshedRetryBtn =
+              (retryButtonId && typeof containerEl.querySelector === "function"
+                ? containerEl.querySelector(`#${retryButtonId}`)
+                : null) ||
+              (typeof containerEl.querySelector === "function"
+                ? containerEl.querySelector(".hub-inline-retry-btn")
+                : null);
+            if (refreshedRetryBtn && typeof refreshedRetryBtn.focus === "function") {
+              refreshedRetryBtn.focus();
+            }
+          } else {
+            const firstFocusable = _findFirstHubFocusable(containerEl);
+            if (firstFocusable) {
+              firstFocusable.focus();
+            } else if (typeof containerEl.focus === "function") {
+              if (
+                typeof containerEl.hasAttribute === "function" &&
+                !containerEl.hasAttribute("tabindex")
+              ) {
+                containerEl.setAttribute("tabindex", "-1");
+              }
+              containerEl.focus();
+            }
+          }
+        }
       } finally {
+        if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+          document.removeEventListener("focusin", onFocusIn, true);
+        }
+        if (_hubInlineRetryState.get(containerEl) === retryState) {
+          _hubInlineRetryState.delete(containerEl);
+        }
         if (retryBtn.isConnected) {
-          retryBtn.disabled = false;
+          retryBtn.removeAttribute("aria-disabled");
+          retryBtn.removeAttribute("aria-busy");
           retryBtn.textContent = retryLabel;
         }
+        isRetrying = false;
       }
     });
   }
@@ -359,6 +568,7 @@ function renderHubDiscoverOfflineState(
     message,
     retryButtonId: "btn-hub-discover-retry",
     retryLabel: "Retry",
+    sectionLabel: "Model Hub catalog",
     onRetry: () => loadHubSearch({ forceRefresh: true }),
     secondaryButtonId: "btn-hub-open-local",
     secondaryLabel: "Open Local Libraries",
@@ -379,7 +589,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
   if (_hubState.searchAbortController) {
     try {
       _hubState.searchAbortController.abort();
-    } catch (_abortErr) {}
+    } catch {}
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.searchAbortController = controller;
@@ -435,7 +645,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
       if (_hubState.detailAbortController) {
         try {
           _hubState.detailAbortController.abort();
-        } catch (_abortErr) {}
+        } catch {}
         _hubState.detailAbortController = null;
       }
       const insp = document.getElementById("hub-model-inspector");
@@ -502,7 +712,7 @@ export async function selectHubModel(modelSummary) {
   if (_hubState.detailAbortController) {
     try {
       _hubState.detailAbortController.abort();
-    } catch (_abortErr) {}
+    } catch {}
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.detailAbortController = controller;
@@ -580,6 +790,122 @@ export function updateHubInspectorQuantFit(detail, insp) {
   }
 }
 
+const ACTIVE_QUEUE_STATUSES = new Set(["queued", "downloading", "verifying"]);
+
+function _getHubQueueJobKey(job) {
+  if (!job || typeof job !== "object") return "";
+  if (job.job_id !== undefined && job.job_id !== null && String(job.job_id).trim()) {
+    return String(job.job_id).trim();
+  }
+  return `${String(job.model_id || "").trim()}|${String(job.quantization || "").trim()}|${String(job.runtime || "").trim()}`;
+}
+
+function _getInspectorCtaLabel(detail, runtime) {
+  if (detail && detail.registry === "ollama") return "Pull with Ollama";
+  return runtime === "ollama" ? "Queue Download (Ollama)" : "Queue Download (llama.cpp)";
+}
+
+export function hasActiveQueueJobForSelection(
+  detail,
+  quantIdx = _hubState.selectedQuantIdx,
+  runtime = _hubState.targetRuntime,
+) {
+  if (!detail || detail.registry === "ollama") return false;
+  const jobs = Array.isArray(_hubState.queueJobs) ? _hubState.queueJobs : [];
+  if (jobs.length === 0) return false;
+
+  const quants = detail.quantizations || [];
+  const chosen = quants[quantIdx] || quants[0] || null;
+  const targetModelId = String(detail.id || "").trim().toLowerCase();
+  const targetQuant = String((chosen && chosen.quant) || "GGUF").trim().toLowerCase();
+  const targetRuntime = (runtime === "ollama" ? "ollama" : "llama.cpp").toLowerCase();
+
+  if (!targetModelId) return false;
+
+  return jobs.some((job) => {
+    if (!job || !ACTIVE_QUEUE_STATUSES.has(String(job.status || "").trim().toLowerCase())) {
+      return false;
+    }
+    const jobModelId = String(job.model_id || "").trim().toLowerCase();
+    const jobQuant = String(job.quantization || "GGUF").trim().toLowerCase();
+    const jobRuntime = String(job.runtime || "").trim().toLowerCase();
+    return (
+      jobModelId === targetModelId &&
+      jobQuant === targetQuant &&
+      jobRuntime === targetRuntime
+    );
+  });
+}
+
+export function syncHubInspectorQueueButton(detailOverride = null) {
+  const btnQueue = document.getElementById("btn-hub-queue-download");
+  if (!btnQueue) return;
+
+  const detail = detailOverride || _hubState.selectedDetail;
+  if (_hubState.enqueueInFlight) {
+    btnQueue.disabled = true;
+    btnQueue.setAttribute("aria-busy", "true");
+    btnQueue.textContent = "Queueing download...";
+    btnQueue.dataset.queueState = "enqueueing";
+    return;
+  }
+
+  btnQueue.removeAttribute("aria-busy");
+  if (detail && hasActiveQueueJobForSelection(detail, _hubState.selectedQuantIdx, _hubState.targetRuntime)) {
+    btnQueue.disabled = true;
+    btnQueue.textContent = "Already in Queue";
+    btnQueue.dataset.queueState = "already-queued";
+    return;
+  }
+
+  btnQueue.disabled = false;
+  btnQueue.textContent = _getInspectorCtaLabel(detail, _hubState.targetRuntime);
+  delete btnQueue.dataset.queueState;
+}
+
+export function _resolveCompletedQueueModelName(job) {
+  if (!job || typeof job !== "object") return "";
+  const files = Array.isArray(job.files) ? job.files : [];
+  const primaryFile = files.find((f) => f && !f.is_mmproj && f.filename) || files[0] || null;
+  const primaryFilename = primaryFile && primaryFile.filename ? String(primaryFile.filename).trim() : "";
+  const primaryFinalPath = primaryFile && primaryFile.final_path ? String(primaryFile.final_path).trim().toLowerCase() : "";
+  const primaryStem = primaryFilename.replace(/\.gguf$/i, "").toLowerCase();
+
+  const indexed = Array.isArray(_hubState.indexedModels) ? _hubState.indexedModels : [];
+  if (indexed.length > 0 && (primaryFilename || primaryFinalPath)) {
+    const matched = indexed.find((m) => {
+      if (!m || !m.name) return false;
+      const mPath = String(m.path || "").trim().toLowerCase();
+      const mName = String(m.name || "").trim().toLowerCase();
+      if (primaryFinalPath && mPath === primaryFinalPath) return true;
+      if (primaryFilename) {
+        const lowerFile = primaryFilename.toLowerCase();
+        if (mPath.endsWith(`/${lowerFile}`) || mPath.endsWith(`\\${lowerFile}`)) return true;
+        if (mName === lowerFile || mName === primaryStem) return true;
+      }
+      return false;
+    });
+    if (matched && matched.name) return matched.name;
+  }
+
+  return primaryFilename || String(job.model_id || "").trim();
+}
+
+export async function _useCompletedQueueJobInChat(job) {
+  const modelName = _resolveCompletedQueueModelName(job);
+  if (!modelName) return { ok: false, reason: "missing_model" };
+  let switchResult = { ok: true };
+  if (typeof switchModel === "function") {
+    switchResult = await switchModel(modelName);
+  }
+  if (!switchResult || switchResult.ok !== false) {
+    if (typeof switchTab === "function") {
+      switchTab("chat");
+    }
+  }
+  return switchResult;
+}
+
 export function renderHubInspector(detail) {
   const insp = document.getElementById("hub-model-inspector");
   if (!insp) return;
@@ -635,11 +961,14 @@ export function renderHubInspector(detail) {
     _hubState.targetRuntime = "llama.cpp";
   }
 
-  const getInspectorCtaLabel = (runtime) => {
-    if (isOllamaRegistry) return "Pull with Ollama";
-    return runtime === "ollama" ? "Queue Download (Ollama)" : "Queue Download (llama.cpp)";
-  };
-  const ctaLabel = getInspectorCtaLabel(_hubState.targetRuntime);
+  const ctaLabel =
+    typeof _getInspectorCtaLabel === "function"
+      ? _getInspectorCtaLabel(detail, _hubState.targetRuntime)
+      : isOllamaRegistry
+        ? "Pull with Ollama"
+        : _hubState.targetRuntime === "ollama"
+          ? "Queue Download (Ollama)"
+          : "Queue Download (llama.cpp)";
 
   const runtimeControlHtml = isOllamaRegistry
     ? `<div>
@@ -693,6 +1022,9 @@ export function renderHubInspector(detail) {
     radio.addEventListener("change", () => {
       _hubState.selectedQuantIdx = Number(radio.value) || 0;
       updateHubInspectorQuantFit(detail, insp);
+      if (typeof syncHubInspectorQueueButton === "function") {
+        syncHubInspectorQueueButton(detail);
+      }
     });
   });
 
@@ -708,13 +1040,21 @@ export function renderHubInspector(detail) {
   if (rtSel) {
     rtSel.addEventListener("change", () => {
       _hubState.targetRuntime = rtSel.value === "ollama" ? "ollama" : "llama.cpp";
-      if (btnQueue) {
-        btnQueue.textContent = getInspectorCtaLabel(_hubState.targetRuntime);
+      if (typeof syncHubInspectorQueueButton === "function") {
+        syncHubInspectorQueueButton(detail);
+      } else if (btnQueue) {
+        btnQueue.textContent =
+          _hubState.targetRuntime === "ollama"
+            ? "Queue Download (Ollama)"
+            : "Queue Download (llama.cpp)";
       }
     });
   }
 
   if (btnQueue) {
+    if (typeof syncHubInspectorQueueButton === "function") {
+      syncHubInspectorQueueButton(detail);
+    }
     btnQueue.addEventListener("click", () => handleHubQueueAction(detail));
   }
 }
@@ -734,12 +1074,21 @@ export async function handleHubQueueAction(detail) {
     return;
   }
 
+  if (_hubState.enqueueInFlight) {
+    return;
+  }
+
   if (!chosen || !Array.isArray(chosen.shards) || chosen.shards.length === 0) {
     showToast("No downloadable GGUF shards found for this variant.", "warning");
     return;
   }
 
   const targetRuntime = _hubState.targetRuntime === "ollama" ? "ollama" : "llama.cpp";
+  if (hasActiveQueueJobForSelection(detail, _hubState.selectedQuantIdx, targetRuntime)) {
+    syncHubInspectorQueueButton(detail);
+    return;
+  }
+
   const files = chosen.shards.map((s) => ({
     filename: s.filename,
     url: s.url,
@@ -758,6 +1107,9 @@ export async function handleHubQueueAction(detail) {
       is_mmproj: true,
     });
   }
+
+  _hubState.enqueueInFlight = true;
+  syncHubInspectorQueueButton(detail);
 
   try {
     const res = await fetch(`${API_BASE}/api/hub/queue`, {
@@ -787,6 +1139,9 @@ export async function handleHubQueueAction(detail) {
   } catch (err) {
     const errMsg = _sanitizeHubErrorMessage(err, "Could not queue download.");
     showToast(errMsg, "error");
+  } finally {
+    _hubState.enqueueInFlight = false;
+    syncHubInspectorQueueButton(detail);
   }
 }
 
@@ -813,6 +1168,7 @@ function renderHubWatchFoldersError(message) {
       message,
       retryButtonId: "btn-hub-local-retry",
       retryLabel: "Retry",
+      sectionLabel: "Local Libraries",
       onRetry: () => loadHubWatchFolders(),
     });
   }
@@ -1037,6 +1393,7 @@ function renderHubQueueError(message) {
     message,
     retryButtonId: "btn-hub-queue-retry",
     retryLabel: "Retry",
+    sectionLabel: "Download Queue",
     onRetry: () => loadHubQueue(),
   });
 }
@@ -1058,12 +1415,77 @@ export async function loadHubQueue() {
       renderHubQueueError(_sanitizeHubErrorMessage(data.error, fallbackMsg));
       return data;
     }
-    _hubState.queueJobs = data.jobs || [];
-    renderHubQueue(_hubState.queueJobs);
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    _hubState.queueJobs = jobs;
 
-    const activeCount = _hubState.queueJobs.filter((j) => ["queued", "downloading", "verifying"].includes(j.status)).length;
+    if (!(_hubState.knownCompletedJobIds instanceof Set)) {
+      _hubState.knownCompletedJobIds = new Set();
+    }
+
+    const newlyCompleted = [];
+    if (!_hubState.queueHydrated) {
+      jobs.forEach((job) => {
+        if (job && job.status === "completed") {
+          const key = _getHubQueueJobKey(job);
+          if (key) _hubState.knownCompletedJobIds.add(key);
+        }
+      });
+      _hubState.queueHydrated = true;
+    } else {
+      jobs.forEach((job) => {
+        const key = _getHubQueueJobKey(job);
+        if (!key) return;
+        if (job.status === "completed") {
+          if (!_hubState.knownCompletedJobIds.has(key)) {
+            _hubState.knownCompletedJobIds.add(key);
+            newlyCompleted.push(job);
+          }
+        } else if (_hubState.knownCompletedJobIds.has(key)) {
+          _hubState.knownCompletedJobIds.delete(key);
+        }
+      });
+    }
+
+    renderHubQueue(_hubState.queueJobs);
+    syncHubInspectorQueueButton();
+
+    const activeCount = _hubState.queueJobs.filter((j) =>
+      ACTIVE_QUEUE_STATUSES.has(String((j && j.status) || "").trim().toLowerCase()),
+    ).length;
     const badge = document.getElementById("hub-queue-count-badge");
-    if (badge) badge.textContent = String(activeCount || _hubState.queueJobs.length);
+    if (badge) {
+      badge.textContent = String(activeCount);
+      badge.classList.toggle("hub-tab-count-muted", activeCount === 0);
+    }
+
+    if (newlyCompleted.length > 0) {
+      const refreshTasks = [Promise.resolve().then(() => loadHubWatchFolders())];
+      if (typeof loadInstalledModels === "function") {
+        refreshTasks.push(Promise.resolve().then(() => loadInstalledModels()));
+      }
+      await Promise.allSettled(refreshTasks);
+
+      if (typeof showToast === "function") {
+        const primaryJob = newlyCompleted[0];
+        const shortName = String(primaryJob.model_id || "").split("/").pop() || primaryJob.model_id || "Model";
+        const toastMsg =
+          newlyCompleted.length === 1
+            ? `${shortName} is now available in Chat`
+            : `${newlyCompleted.length} downloaded models are now available in Chat`;
+        showToast(
+          toastMsg,
+          "success",
+          newlyCompleted.length === 1 ? "Model Ready" : "Models Ready",
+          null,
+          {
+            actionLabel: "Open Chat",
+            onAction: () => {
+              _useCompletedQueueJobInChat(primaryJob);
+            },
+          },
+        );
+      }
+    }
 
     if (!_hubState.queuePoller) {
       _hubState.queuePoller = createSingleFlightPoller(() => loadHubQueue(), 1200);
@@ -1083,6 +1505,23 @@ export async function loadHubQueue() {
 export function renderHubQueue(jobs) {
   const listEl = document.getElementById("hub-queue-list");
   if (!listEl) return;
+
+  let restoreFocusTarget = null;
+  if (typeof document !== "undefined") {
+    const active = document.activeElement;
+    if (active && listEl.contains(active) && typeof active.closest === "function") {
+      const activeCard = active.closest(".hub-queue-card");
+      const activeJobId = activeCard && activeCard.dataset ? activeCard.dataset.jobId || "" : "";
+      if (activeJobId) {
+        if (active.dataset && active.dataset.action) {
+          restoreFocusTarget = { jobId: activeJobId, action: active.dataset.action, useChat: false };
+        } else if (active.classList && active.classList.contains("btn-q-use-chat")) {
+          restoreFocusTarget = { jobId: activeJobId, action: "", useChat: true };
+        }
+      }
+    }
+  }
+
   listEl.innerHTML = "";
 
   if (!jobs || jobs.length === 0) {
@@ -1090,15 +1529,21 @@ export function renderHubQueue(jobs) {
     return;
   }
 
+  let matchedFocusEl = null;
   jobs.forEach((job) => {
     const card = document.createElement("div");
-    card.className = "hub-queue-card";
+    const isCompleted = job.status === "completed";
+    const jobKey = String(job.job_id || job.model_id || "");
+    card.className = `hub-queue-card${isCompleted ? " hub-queue-card-completed" : ""}`;
+    card.dataset.jobId = jobKey;
     const pct = Math.min(100, Math.max(0, Number(job.progress_pct || 0)));
-    const statusBadgeClass = job.status === "completed" ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
+    const statusBadgeClass = isCompleted ? "good" : (job.status === "error" ? "bad" : (job.status === "paused" ? "warn" : "muted"));
 
     const filesHtml = (job.files || []).map((f) => {
-      const shaTag = f.sha256_verified ? " · SHA-256 OK" : (f.status === "verifying" ? " · Verifying SHA-256..." : "");
-      return `<div>${escapeHtml(f.filename)} — ${escapeHtml(_formatBytesShort(f.downloaded_bytes))} / ${escapeHtml(_formatBytesShort(f.size_bytes))}${escapeHtml(shaTag)}</div>`;
+      const shaHtml = f.sha256_verified
+        ? ` · <span class="hub-queue-sha-ok">SHA-256 OK</span>`
+        : (f.status === "verifying" ? " · Verifying SHA-256..." : "");
+      return `<div>${escapeHtml(f.filename)} — ${escapeHtml(_formatBytesShort(f.downloaded_bytes))} / ${escapeHtml(_formatBytesShort(f.size_bytes))}${shaHtml}</div>`;
     }).join("");
 
     const actionButtons = [];
@@ -1108,31 +1553,61 @@ export function renderHubQueue(jobs) {
     if (job.status === "paused" || job.status === "error") {
       actionButtons.push(`<button type="button" class="btn btn-primary btn-xs btn-q-action" data-action="resume">Resume</button>`);
     }
-    if (job.status !== "completed" && job.status !== "cancelled") {
+    if (!isCompleted && job.status !== "cancelled") {
       actionButtons.push(`<button type="button" class="btn btn-secondary btn-xs text-danger btn-q-action" data-action="cancel">Cancel</button>`);
+    }
+    if (isCompleted) {
+      actionButtons.push(`<button type="button" class="btn btn-primary btn-xs btn-q-use-chat">Use in Chat</button>`);
     }
     if (["completed", "cancelled", "error"].includes(job.status)) {
       actionButtons.push(`<button type="button" class="btn btn-secondary btn-xs btn-q-action" data-action="remove">Dismiss</button>`);
     }
 
+    const completedFooterHtml = isCompleted
+      ? `<div class="hub-queue-completed-footer">
+          <div class="hub-queue-ready-note">
+            <svg class="hub-queue-ready-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span>Added to Local Libraries and ready in Chat</span>
+          </div>
+          <div class="hub-queue-card-actions">
+            ${actionButtons.join("")}
+          </div>
+        </div>`
+      : "";
+
     card.innerHTML = `
       <div class="hub-queue-top">
         <div>
-          <strong class="font-mono" style="font-size:13px;">${escapeHtml(job.model_id)}</strong>
+          <strong class="font-mono hub-queue-model-id">${escapeHtml(job.model_id)}</strong>
           <span class="hub-pill mono" style="margin-left:6px;">${escapeHtml(job.quantization || "GGUF")}</span>
           <span class="hub-fit-badge ${statusBadgeClass}" style="margin-left:6px;">${escapeHtml(job.status)}</span>
         </div>
         <div class="flex-center-gap">
-          <span class="font-mono text-xs">${pct.toFixed(1)}%</span>
-          ${actionButtons.join("")}
+          <span class="font-mono text-xs${isCompleted ? " hub-queue-pct-completed" : ""}">${pct.toFixed(1)}%</span>
+          ${isCompleted ? "" : actionButtons.join("")}
         </div>
       </div>
       <div class="hub-queue-progress-track">
-        <div class="hub-queue-progress-fill" style="width:${pct}%"></div>
+        <div class="hub-queue-progress-fill${isCompleted ? " completed" : ""}" style="width:${pct}%"></div>
       </div>
       <div class="hub-queue-files">${filesHtml}</div>
+      ${completedFooterHtml}
       ${job.error ? `<div class="text-xs text-danger">${escapeHtml(job.error)}</div>` : ""}
     `;
+
+    const useChatBtn = card.querySelector(".btn-q-use-chat");
+    if (useChatBtn) {
+      useChatBtn.addEventListener("click", async () => {
+        useChatBtn.disabled = true;
+        try {
+          await _useCompletedQueueJobInChat(job);
+        } finally {
+          if (useChatBtn.isConnected) {
+            useChatBtn.disabled = false;
+          }
+        }
+      });
+    }
 
     const cardActionButtons = Array.from(card.querySelectorAll(".btn-q-action"));
     cardActionButtons.forEach((btn) => {
@@ -1175,8 +1650,21 @@ export function renderHubQueue(jobs) {
       });
     });
 
+    if (restoreFocusTarget && restoreFocusTarget.jobId === jobKey) {
+      if (restoreFocusTarget.useChat && useChatBtn) {
+        matchedFocusEl = useChatBtn;
+      } else if (restoreFocusTarget.action) {
+        matchedFocusEl =
+          cardActionButtons.find((b) => b.dataset.action === restoreFocusTarget.action) || null;
+      }
+    }
+
     listEl.appendChild(card);
   });
+
+  if (matchedFocusEl && typeof matchedFocusEl.focus === "function") {
+    matchedFocusEl.focus();
+  }
 }
 
 /**
@@ -1205,7 +1693,7 @@ export const DisclosureOverlayController = (() => {
   function resolveEl(ref) {
     if (!ref) return null;
     if (typeof ref === "function") {
-      try { return ref(); } catch (_) { return null; }
+      try { return ref(); } catch { return null; }
     }
     if (typeof ref === "string") {
       if (typeof document === "undefined") return null;
@@ -1246,6 +1734,56 @@ export const DisclosureOverlayController = (() => {
     return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementFocusable);
   }
 
+  function resolveInertTargets(entry, panel) {
+    if (!entry || !Array.isArray(entry.inertTargets) || entry.inertTargets.length === 0) {
+      return [];
+    }
+    const out = [];
+    for (const ref of entry.inertTargets) {
+      const el = resolveEl(ref);
+      if (!el || out.includes(el)) continue;
+      if (panel && (el === panel || (typeof el.contains === "function" && el.contains(panel)))) {
+        continue;
+      }
+      out.push(el);
+    }
+    return out;
+  }
+
+  function applyInertTargets(entry, panel, open) {
+    if (!entry || !entry._inertedState) return;
+    if (open) {
+      const targets = resolveInertTargets(entry, panel);
+      for (const el of targets) {
+        if (entry._inertedState.has(el)) continue;
+        const alreadyInert = Boolean(el.inert) || (typeof el.hasAttribute === "function" && el.hasAttribute("inert"));
+        if (alreadyInert) continue;
+        const prevAriaHidden = typeof el.getAttribute === "function" ? el.getAttribute("aria-hidden") : null;
+        entry._inertedState.set(el, { prevAriaHidden });
+        try { el.inert = true; } catch (_) {}
+        if (typeof el.setAttribute === "function") {
+          el.setAttribute("inert", "");
+          el.setAttribute("aria-hidden", "true");
+        }
+      }
+      return;
+    }
+
+    for (const [el, prev] of entry._inertedState.entries()) {
+      if (!el) continue;
+      try { el.inert = false; } catch (_) {}
+      if (typeof el.removeAttribute === "function") {
+        el.removeAttribute("inert");
+        if (prev && prev.prevAriaHidden !== null) {
+          el.setAttribute("aria-hidden", prev.prevAriaHidden);
+        } else {
+          el.removeAttribute("aria-hidden");
+        }
+      }
+    }
+    entry._inertedState.clear();
+  }
+
   function hasHigherPriorityModal() {
     if (typeof document === "undefined") return false;
     const candidates = document.querySelectorAll(
@@ -1258,7 +1796,8 @@ export const DisclosureOverlayController = (() => {
         el.id === "branches-drawer" ||
         el.id === "documents-drawer" ||
         el.id === "prompts-drawer" ||
-        el.id === "artifact-preview-drawer"
+        (el.id === "artifact-preview-drawer" && !el.classList.contains("fullscreen")) ||
+        el.id === "projects-workspaces-drawer"
       ) {
         continue;
       }
@@ -1273,34 +1812,35 @@ export const DisclosureOverlayController = (() => {
     return false;
   }
 
-  function applyPanelState(entry, open) {
+  function applyPanelState(entry, shouldOpen, opts = {}) {
     const panel = resolveEl(entry.panel);
     if (!panel) return null;
     const hiddenClass = entry.hiddenClass || "hidden";
-    panel.classList.toggle(hiddenClass, !open);
+    panel.classList.toggle(hiddenClass, !shouldOpen);
     if (entry.useHiddenAttr) {
-      if (open) {
+      if (shouldOpen) {
         panel.removeAttribute("hidden");
       } else {
         panel.setAttribute("hidden", "");
       }
     }
-    panel.setAttribute("aria-hidden", open ? "false" : "true");
-    try { panel.inert = !open; } catch (_) {}
-    if (open) {
+    panel.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
+    try { panel.inert = !shouldOpen; } catch {}
+    if (shouldOpen) {
       panel.removeAttribute("inert");
     } else {
       panel.setAttribute("inert", "");
     }
+    applyInertTargets(entry, panel, shouldOpen && opts.inertBackground !== false);
 
     const triggers = resolveTriggers(entry);
     for (const trig of triggers) {
-      trig.setAttribute("aria-expanded", open ? "true" : "false");
+      trig.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
       if (panel.id && !trig.getAttribute("aria-controls")) {
         trig.setAttribute("aria-controls", panel.id);
       }
       if (entry.activeClassOnTrigger) {
-        trig.classList.toggle(entry.activeClassOnTrigger, open);
+        trig.classList.toggle(entry.activeClassOnTrigger, shouldOpen);
       }
     }
     return panel;
@@ -1319,7 +1859,7 @@ export const DisclosureOverlayController = (() => {
     if (!panel) return;
     let target = null;
     if (typeof entry.initialFocus === "function") {
-      try { target = entry.initialFocus(panel, opts); } catch (_) { target = null; }
+      try { target = entry.initialFocus(panel, opts); } catch { target = null; }
     } else if (typeof entry.initialFocus === "string") {
       target = panel.querySelector(entry.initialFocus) || resolveEl(entry.initialFocus);
     } else if (entry.initialFocus) {
@@ -1336,7 +1876,7 @@ export const DisclosureOverlayController = (() => {
       target = panel;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch (_) {}
+      try { target.focus(); } catch {}
     }
   }
 
@@ -1351,7 +1891,7 @@ export const DisclosureOverlayController = (() => {
         try {
           cand.focus();
           return cand;
-        } catch (_) {}
+        } catch {}
       }
     }
     return null;
@@ -1372,7 +1912,7 @@ export const DisclosureOverlayController = (() => {
     globalListenersBound = true;
 
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if ((e.key !== "Escape" && e.key !== "Tab") || e.defaultPrevented) return;
       if (hasHigherPriorityModal()) return;
       // Prune any overlays closed externally
       for (let i = openStack.length - 1; i >= 0; i--) {
@@ -1381,16 +1921,70 @@ export const DisclosureOverlayController = (() => {
           openStack.splice(i, 1);
         }
       }
-      for (let i = openStack.length - 1; i >= 0; i--) {
-        const id = openStack[i];
-        const entry = registry.get(id);
-        if (entry && entry.closeOnEscape !== false && isPanelOpen(entry)) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (typeof e.stopImmediatePropagation === "function") {
-            e.stopImmediatePropagation();
+      if (e.key === "Escape") {
+        for (let i = openStack.length - 1; i >= 0; i--) {
+          const id = openStack[i];
+          const entry = registry.get(id);
+          if (entry && entry.closeOnEscape !== false && isPanelOpen(entry)) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === "function") {
+              e.stopImmediatePropagation();
+            }
+            close(id, { restoreFocus: true, reason: "escape" });
+            return;
           }
-          close(id, { restoreFocus: true, reason: "escape" });
+        }
+        return;
+      }
+
+      if (e.key === "Tab") {
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        for (let i = openStack.length - 1; i >= 0; i--) {
+          const entry = registry.get(openStack[i]);
+          if (!entry || !isPanelOpen(entry)) continue;
+          const panel = resolveEl(entry.panel);
+          if (!panel) continue;
+          if (!entry.trapFocus) {
+            if (active && typeof panel.contains === "function" && panel.contains(active)) {
+              return;
+            }
+            continue;
+          }
+          const focusables = getFocusableIn(panel);
+          if (focusables.length === 0) {
+            e.preventDefault();
+            if (!panel.hasAttribute("tabindex")) {
+              panel.setAttribute("tabindex", "-1");
+            }
+            if (typeof panel.focus === "function") {
+              try { panel.focus(); } catch (_) {}
+            }
+            return;
+          }
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (!panel.contains(active)) {
+            e.preventDefault();
+            const target = e.shiftKey ? last : first;
+            if (target && typeof target.focus === "function") {
+              try { target.focus(); } catch (_) {}
+            }
+            return;
+          }
+          if (e.shiftKey) {
+            if (active === first || active === panel) {
+              e.preventDefault();
+              if (typeof last.focus === "function") {
+                try { last.focus(); } catch (_) {}
+              }
+            }
+          } else if (active === last) {
+            e.preventDefault();
+            if (typeof first.focus === "function") {
+              try { first.focus(); } catch (_) {}
+            }
+          }
           return;
         }
       }
@@ -1420,6 +2014,10 @@ export const DisclosureOverlayController = (() => {
   function register(id, config = {}) {
     if (!id) return null;
     bindGlobalListeners();
+    const existing = registry.get(id);
+    if (existing && existing._inertedState && existing._inertedState.size > 0) {
+      applyInertTargets(existing, resolveEl(existing.panel), false);
+    }
     const entry = {
       id,
       panel: config.panel || `#${id}`,
@@ -1432,14 +2030,17 @@ export const DisclosureOverlayController = (() => {
       closeOnOutsideClick: Boolean(config.closeOnOutsideClick),
       outsideClickContainer: config.outsideClickContainer || null,
       closeOnEscape: config.closeOnEscape !== false,
+      trapFocus: Boolean(config.trapFocus),
+      inertTargets: Array.isArray(config.inertTargets) ? config.inertTargets : [],
       onOpen: typeof config.onOpen === "function" ? config.onOpen : null,
       onClose: typeof config.onClose === "function" ? config.onClose : null,
       lastTrigger: null,
+      _inertedState: new Map(),
     };
     registry.set(id, entry);
     // Synchronize initial DOM state without moving focus
     const currentlyOpen = isPanelOpen(entry);
-    applyPanelState(entry, currentlyOpen);
+    applyPanelState(entry, currentlyOpen, { inertBackground: false });
     if (currentlyOpen) {
       pushToStack(id);
     }
@@ -1466,10 +2067,10 @@ export const DisclosureOverlayController = (() => {
       if (triggers.length > 0) entry.lastTrigger = triggers[0];
     }
 
-    applyPanelState(entry, true);
+    applyPanelState(entry, true, opts);
     pushToStack(id);
     if (entry.onOpen) {
-      try { entry.onOpen(panel, opts); } catch (_) {}
+      try { entry.onOpen(panel, opts); } catch {}
     }
     if (opts.focus !== false) {
       focusPanel(entry, panel, opts);
@@ -1484,7 +2085,7 @@ export const DisclosureOverlayController = (() => {
     const panel = applyPanelState(entry, false);
     removeFromStack(id);
     if (entry.onClose) {
-      try { entry.onClose(panel, opts); } catch (_) {}
+      try { entry.onClose(panel, opts); } catch {}
     }
     const shouldRestore = opts.restoreFocus !== false;
     if (wasOpen && shouldRestore) {
@@ -1543,7 +2144,7 @@ export const DisclosureOverlayController = (() => {
       try {
         preferred.focus();
         return preferred;
-      } catch (_) {}
+      } catch {}
     }
 
     const container = resolveEl(opts.container);
@@ -1556,7 +2157,7 @@ export const DisclosureOverlayController = (() => {
           try {
             target.focus();
             return target;
-          } catch (_) {}
+          } catch {}
         }
       }
     }
@@ -1568,7 +2169,7 @@ export const DisclosureOverlayController = (() => {
         try {
           el.focus();
           return el;
-        } catch (_) {}
+        } catch {}
       }
     }
     return null;
@@ -1614,7 +2215,7 @@ export function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
-  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"]:not(#artifact-preview-drawer), #chat-interactive-dock, #cowork-handoff-modal';
+  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"]:not(#artifact-preview-drawer):not(#projects-workspaces-drawer), #chat-interactive-dock, #cowork-handoff-modal';
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",
@@ -1657,13 +2258,13 @@ export function setupModalAccessibilityController() {
 
   function clearInert(el) {
     if (!el) return;
-    try { el.inert = false; } catch (_) {}
+    try { el.inert = false; } catch {}
     el.removeAttribute("inert");
   }
 
   function applyInert(el) {
     if (!el) return;
-    try { el.inert = true; } catch (_) {}
+    try { el.inert = true; } catch {}
     el.setAttribute("inert", "");
   }
 
@@ -1818,7 +2419,7 @@ export function setupModalAccessibilityController() {
       target = focusables.length > 0 ? focusables[0] : modal;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch (_) {}
+      try { target.focus(); } catch {}
     }
   }
 
@@ -1836,7 +2437,7 @@ export function setupModalAccessibilityController() {
           try {
             previousFocus.focus();
             if (document.activeElement === previousFocus) return;
-          } catch (_) {}
+          } catch {}
         }
         if (!top.contains(document.activeElement)) {
           focusIntoModal(top);
@@ -1848,14 +2449,17 @@ export function setupModalAccessibilityController() {
       try {
         previousFocus.focus();
         return;
-      } catch (_) {}
+      } catch {}
     }
     if (document.body && typeof document.body.focus === "function") {
-      try { document.body.focus(); } catch (_) {}
+      try { document.body.focus(); } catch {}
     }
   }
 
   function onModalOpened(modal) {
+    if (typeof ensureContainerAccessibilityEnhanced === "function") {
+      ensureContainerAccessibilityEnhanced(modal);
+    }
     if (!modal.hasAttribute("tabindex")) {
       modal.setAttribute("tabindex", "-1");
     }
@@ -2079,6 +2683,12 @@ export function setupModalAccessibilityController() {
           return;
         }
         break;
+      case "model-load-settings-drawer":
+        if (typeof closeModelLoadSettingsDrawer === "function") {
+          closeModelLoadSettingsDrawer();
+          return;
+        }
+        break;
       case "prompt-variables-modal":
         if (typeof closePromptVariablesModal === "function") {
           closePromptVariablesModal({ cancelled: true });
@@ -2282,6 +2892,6 @@ export function shouldBlockGlobalShortcutForModal(e) {
 }
 
 
-registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
+registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, hasActiveQueueJobForSelection, syncHubInspectorQueueButton, _resolveCompletedQueueModelName, _useCompletedQueueJobInChat, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
 defineGlobalState("_modalA11yInitialized", () => _modalA11yInitialized, (__v) => { _modalA11yInitialized = __v; });
 defineGlobalState("_modalA11yController", () => _modalA11yController, (__v) => { _modalA11yController = __v; });

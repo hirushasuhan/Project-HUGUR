@@ -990,7 +990,7 @@ mod tests {
                     let pk = ed25519::test_signing::public_key_from_seed(seed);
                     TrustKey {
                         id: (*id).to_string(),
-                        public_hex: ed25519::test_signing::hex_encode(&pk),
+                        public_hex: crate::sha256::hex_encode(&pk),
                         revoked: *revoked,
                     }
                 })
@@ -1039,7 +1039,7 @@ mod tests {
 
         fs::write(dir.join(MANIFEST), &manifest_bytes).unwrap();
         if hex_sig {
-            let sig_hex = format!("{}\r\n", ed25519::test_signing::hex_encode(&sig));
+            let sig_hex = format!("{}\r\n", crate::sha256::hex_encode(&sig));
             fs::write(dir.join(SIGNATURE), sig_hex.as_bytes()).unwrap();
         } else {
             fs::write(dir.join(SIGNATURE), sig).unwrap();

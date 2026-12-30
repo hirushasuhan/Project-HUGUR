@@ -42,21 +42,23 @@ else:
 
 if __package__:
     from .atomic_io import atomic_write_json
+    from .ingest import (
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
 else:
-    from atomic_io import atomic_write_json
+    from atomic_io import atomic_write_json  # type: ignore[no-redef]
+    from ingest import (  # type: ignore[no-redef]
+        sanitize_text_content,
+        scan_secret_content,
+        wrap_untrusted_envelope,
+    )
 
 try:
-    from ingest import (
-        sanitize_text_content,
-        scan_secret_content,
-        wrap_untrusted_envelope,
-    )
-except ModuleNotFoundError:
-    from research.ingest import (
-        sanitize_text_content,
-        scan_secret_content,
-        wrap_untrusted_envelope,
-    )
+    from research import path_security
+except ImportError:
+    import path_security  # type: ignore[no-redef]
 
 VALID_MEMORY_TYPES = ("user", "feedback", "project", "reference")
 
@@ -118,13 +120,7 @@ class _CachedMemoryType:
     formatted_lines: tuple[str, ...]
 
 
-def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    attrs = getattr(st, "st_file_attributes", None)
-    if attrs is None:
-        return False
-    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+_stat_is_symlink_or_reparse = path_security.stat_is_symlink_or_reparse
 
 
 def _clone_memory_entry(entry: MemoryEntry) -> MemoryEntry:

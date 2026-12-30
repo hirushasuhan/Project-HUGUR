@@ -10,6 +10,7 @@ empty, malformed).
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -33,7 +34,7 @@ for _p in (str(REPO_ROOT), str(TOOLS_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from tools import check_trust_root  # noqa: E402
+from tools import check_trust_root, fetch_push_pr_metadata  # noqa: E402
 
 WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 WORKFLOW_PATH = WORKFLOWS_DIR / "windows-ci.yml"
@@ -61,6 +62,7 @@ DESKTOP_UPSTREAM_JOBS = (
     "changes",
     "desktop-build",
     "desktop-checks",
+    "desktop-checks-linux",
     "desktop-frontend-and-config",
 )
 
@@ -339,6 +341,92 @@ def find_pre_commit_static_guard_violations(
     return violations
 
 
+AGENTS_MD_REQUIRED_PRE_COMMIT_HOOKS = (
+    "ruff-check",
+    "ruff-format",
+    "check-secrets",
+    "check-subprocess-win32",
+    "check-mypy-ratchet",
+    "check-codeowners-parity",
+    "check-trust-root",
+    "ui-stylelint",
+    "ui-eslint",
+    "check-unsafe-isolation",
+    "validate-tauri-config",
+    "validate-tauri-ipc",
+)
+
+AGENTS_MD_REQUIRED_RUFF_RULES = (
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "PLE",
+    "PLW",
+    "S314",
+)
+
+AGENTS_MD_REQUIRED_DOC_TOKENS = (
+    "check_codeowners_parity.py",
+    "test_check_codeowners_parity.py",
+    "check_trust_root.py",
+    "test_ci_gate_workflow.py",
+    "test_check_ruleset_drift.py",
+    "npm ci --prefix tools/stylelint",
+    "desktop/ui/**/*.css",
+    "test_ui_stylelint_gate.py",
+    "pip install --require-hashes -r tools/requirements-mypy.txt",
+    "python tools/check_mypy_ratchet.py",
+    "python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v",
+    "npm ci --prefix tools/eslint",
+    "./tools/eslint/node_modules/.bin/eslint desktop/ui",
+    "python -m unittest tools/test_ui_eslint_gate.py -v",
+    "python desktop/scripts/validate_tauri_ipc.py",
+    "npm ci --prefix tools/axe",
+    "python tools/ci_gate_runner.py browser-suite",
+    "python tools/check_unsafe_isolation.py",
+    "python tools/test_check_unsafe_isolation.py -v",
+    "python tools/check_import_boundaries.py",
+)
+
+
+def find_agents_md_lint_parity_violations(agents_text: str) -> list[str]:
+    """Verify AGENTS.md documents required pre-commit hooks, Ruff scope, and CI lint commands."""
+    violations: list[str] = []
+
+    pre_commit_line_match = re.search(
+        r"^pre-commit run --all-files.*$", agents_text, flags=re.MULTILINE
+    )
+    if pre_commit_line_match is None:
+        violations.append("AGENTS.md must document `pre-commit run --all-files`")
+    else:
+        pre_commit_line = pre_commit_line_match.group(0)
+        for hook_id in AGENTS_MD_REQUIRED_PRE_COMMIT_HOOKS:
+            if not re.search(rf"\b{re.escape(hook_id)}\b", pre_commit_line):
+                violations.append(
+                    f"AGENTS.md pre-commit summary must mention {hook_id}"
+                )
+
+    ruff_line_match = re.search(r"^ruff check \..*$", agents_text, flags=re.MULTILINE)
+    if ruff_line_match is None:
+        violations.append("AGENTS.md must document `ruff check .`")
+    else:
+        ruff_line = ruff_line_match.group(0)
+        for rule in AGENTS_MD_REQUIRED_RUFF_RULES:
+            if not re.search(rf"\b{re.escape(rule)}\b", ruff_line):
+                violations.append(
+                    f"AGENTS.md `ruff check .` summary must mention rule `{rule}`"
+                )
+
+    for required_doc_token in AGENTS_MD_REQUIRED_DOC_TOKENS:
+        if required_doc_token not in agents_text:
+            violations.append(f"AGENTS.md must document `{required_doc_token}`")
+
+    return violations
+
+
 class TestCiGateWorkflow(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
@@ -601,6 +689,44 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn(r"files: ^(research|desktop|tools)/.*\.py$", hook_body)
         self.assertIn("pass_filenames: false", hook_body)
 
+        import_hook_body = extract_pre_commit_hook_block(
+            pre_commit_text, "check-import-boundaries"
+        )
+        self.assertIsNotNone(
+            import_hook_body,
+            "check-import-boundaries hook missing from .pre-commit-config.yaml",
+        )
+        assert import_hook_body is not None
+        self.assertIn(
+            "entry: python tools/check_import_boundaries.py", import_hook_body
+        )
+        self.assertIn("language: system", import_hook_body)
+        self.assertIn("pass_filenames: false", import_hook_body)
+
+    def test_python_lint_and_pre_commit_enforce_import_boundaries_guard(self) -> None:
+        py_lint_block = extract_job_block(self.workflow_text, "python-lint")
+        self.assertIn("python tools/check_import_boundaries.py", py_lint_block)
+        self.assertNotIn("continue-on-error: true", py_lint_block)
+
+        pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
+        hook_match = re.search(
+            r"^\s*- id:\s*check-import-boundaries\s*\n(?P<body>(?:        .*\n?)*)",
+            pre_commit_text,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(
+            hook_match,
+            "check-import-boundaries hook missing from .pre-commit-config.yaml",
+        )
+        hook_body = hook_match.group("body")
+        self.assertIn("entry: python tools/check_import_boundaries.py", hook_body)
+        self.assertIn("language: system", hook_body)
+        self.assertIn(
+            r"files: ^(desktop|packaging|research|tests|tools)/.*\.py$",
+            hook_body,
+        )
+        self.assertIn("pass_filenames: false", hook_body)
+
     def test_pre_commit_and_agents_md_enforce_ci_static_guards(self) -> None:
         for job_id in ("ui-stylelint", "trust-root-guard", "codeowners-parity"):
             self.assertIn(job_id, self.ci_gate_block)
@@ -671,39 +797,94 @@ class TestCiGateWorkflow(unittest.TestCase):
             f"ui-stylelint failure must instruct contributors to install locked Stylelint; got: {combined_output!r}",
         )
 
-        # AGENTS.md must document all three guards and companion test suites.
+        # AGENTS.md must document all required pre-commit hooks, Ruff scope, and CI lint commands.
         agents_text = AGENTS_PATH.read_text(encoding="utf-8")
-        pre_commit_line_match = re.search(
-            r"^pre-commit run --all-files.*$", agents_text, flags=re.MULTILINE
+        self.assertEqual(
+            find_agents_md_lint_parity_violations(agents_text),
+            [],
+            "AGENTS.md lint & pre-commit parity check failed",
         )
-        self.assertIsNotNone(
-            pre_commit_line_match,
-            "AGENTS.md must document `pre-commit run --all-files`",
-        )
-        assert pre_commit_line_match is not None
-        pre_commit_line = pre_commit_line_match.group(0)
-        for hook_id in ("check-codeowners-parity", "check-trust-root", "ui-stylelint"):
-            self.assertIn(
-                hook_id,
-                pre_commit_line,
-                f"AGENTS.md pre-commit summary must mention {hook_id}",
+
+    def test_agents_md_lint_parity_validator_negative_controls(self) -> None:
+        agents_text = AGENTS_PATH.read_text(encoding="utf-8")
+        self.assertEqual(find_agents_md_lint_parity_violations(agents_text), [])
+
+        with self.subTest(case="missing_pre_commit_line"):
+            mutated = re.sub(
+                r"^pre-commit run --all-files.*\n?",
+                "",
+                agents_text,
+                count=1,
+                flags=re.MULTILINE,
+            )
+            self.assertNotEqual(mutated, agents_text)
+            violations = find_agents_md_lint_parity_violations(mutated)
+            self.assertTrue(
+                any("pre-commit run --all-files" in v for v in violations),
+                f"Removing pre-commit line must trigger a violation; got {violations}",
             )
 
-        for required_doc_token in (
-            "check_codeowners_parity.py",
-            "test_check_codeowners_parity.py",
-            "check_trust_root.py",
-            "test_ci_gate_workflow.py",
-            "test_check_ruleset_drift.py",
-            "npm ci --prefix tools/stylelint",
-            "desktop/ui/**/*.css",
-            "test_ui_stylelint_gate.py",
+        for hook_id in (
+            "check-mypy-ratchet",
+            "validate-tauri-ipc",
+            "ui-eslint",
+            "check-codeowners-parity",
+            "check-trust-root",
+            "ui-stylelint",
         ):
-            self.assertIn(
-                required_doc_token,
-                agents_text,
-                f"AGENTS.md must document `{required_doc_token}`",
-            )
+            with self.subTest(removed_hook=hook_id):
+                mutated = re.sub(
+                    r"^pre-commit run --all-files.*$",
+                    lambda m, h=hook_id: re.sub(rf"\b{re.escape(h)}\b", "", m.group(0)),
+                    agents_text,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                self.assertNotEqual(mutated, agents_text)
+                violations = find_agents_md_lint_parity_violations(mutated)
+                self.assertTrue(
+                    any(hook_id in v for v in violations),
+                    f"Removing {hook_id} from AGENTS.md must trigger a violation; got {violations}",
+                )
+
+        for rule in ("UP", "B", "PLE", "PLW", "S314"):
+            with self.subTest(removed_ruff_rule=rule):
+                mutated = re.sub(
+                    r"^ruff check \..*$",
+                    lambda m, r=rule: re.sub(rf"\b{re.escape(r)}\b", "", m.group(0)),
+                    agents_text,
+                    count=1,
+                    flags=re.MULTILINE,
+                )
+                self.assertNotEqual(mutated, agents_text)
+                violations = find_agents_md_lint_parity_violations(mutated)
+                self.assertTrue(
+                    any(f"`{rule}`" in v for v in violations),
+                    f"Removing Ruff rule {rule} from AGENTS.md must trigger a violation; got {violations}",
+                )
+
+        for command in (
+            "pip install --require-hashes -r tools/requirements-mypy.txt",
+            "python tools/check_mypy_ratchet.py",
+            "python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py -v",
+            "npm ci --prefix tools/eslint",
+            "./tools/eslint/node_modules/.bin/eslint desktop/ui",
+            "python -m unittest tools/test_ui_eslint_gate.py -v",
+            "python desktop/scripts/validate_tauri_ipc.py",
+            "npm ci --prefix tools/axe",
+            "python tools/ci_gate_runner.py browser-suite",
+            "python tools/check_unsafe_isolation.py",
+            "python tools/test_check_unsafe_isolation.py -v",
+            "python tools/check_import_boundaries.py",
+        ):
+            with self.subTest(removed_command=command):
+                mutated = agents_text.replace(command, "")
+                self.assertNotEqual(mutated, agents_text)
+                violations = find_agents_md_lint_parity_violations(mutated)
+                self.assertTrue(
+                    any(command in v for v in violations),
+                    f"Removing `{command}` from AGENTS.md must trigger a violation; got {violations}",
+                )
 
     def test_pre_commit_static_guard_validator_negative_controls(self) -> None:
         pre_commit_text = PRE_COMMIT_CONFIG_PATH.read_text(encoding="utf-8")
@@ -893,9 +1074,9 @@ class TestCiGateWorkflow(unittest.TestCase):
 
         self.assertIn("Run Secret Leak Scanner", steps)
         secret_step = steps["Run Secret Leak Scanner"]
-        self.assertIn(
-            "if: ${{ inputs.run_release_preflight || inputs.release_version != '' }}",
-            secret_step,
+        self.assertIsNone(
+            re.search(r"^\s+if:\s*", secret_step, flags=re.MULTILINE),
+            "Run Secret Leak Scanner must run unconditionally on PRs, pushes, and workflow_call",
         )
         self.assertIn("python tools/check_secrets.py", secret_step)
 
@@ -969,9 +1150,12 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", tms_block)
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", tms_block)
         self.assertIn("0000000000000000000000000000000000000000", tms_block)
-        self.assertIn('pr.get("user")', tms_block)
-        self.assertIn('user.get("login")', tms_block)
-        self.assertIn("export PR_AUTHOR={shlex.quote(", tms_block)
+        self.assertIn(
+            'eval "$(python tools/fetch_push_pr_metadata.py --mode shell-exports --user-agent hugur-threat-model-sync)"',
+            tms_block,
+        )
+        self.assertNotIn("/commits/", tms_block)
+        self.assertNotIn("python - <<'PY'", tms_block)
 
         trg_block = extract_job_block(self.workflow_text, "trust-root-guard")
         self.assertIn("REF_NAME: ${{ github.ref_name }}", trg_block)
@@ -979,57 +1163,76 @@ class TestCiGateWorkflow(unittest.TestCase):
         self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", trg_block)
         self.assertIn("0000000000000000000000000000000000000000", trg_block)
         self.assertIn('run_base_guard "$BASE_REF"', trg_block)
-
-    def test_threat_model_sync_push_lookup_exports_pr_author_safely(self) -> None:
-        tms_block = extract_job_block(self.workflow_text, "threat-model-sync")
-        match = re.search(
-            r'eval "\$\(python - <<\'PY\'\n(.*?)\n\s*PY\n\s*\)"',
-            tms_block,
-            flags=re.DOTALL,
+        self.assertIn(
+            'PR_LABELS="$(python tools/fetch_push_pr_metadata.py --mode labels --user-agent hugur-trust-root-guard)"',
+            trg_block,
         )
-        self.assertIsNotNone(
-            match, "Could not extract inline push PR lookup Python script"
-        )
-        assert match is not None
-        lookup_script = textwrap.dedent(match.group(1)).strip()
+        self.assertNotIn("/commits/", trg_block)
 
-        def _run_lookup(
-            payload: object, *, side_effect: Exception | None = None
-        ) -> str:
-            class _FakeResponse:
-                status = 200
+    def _run_push_pr_metadata_cli(
+        self,
+        argv: list[str],
+        payload: object = None,
+        *,
+        status: int = 200,
+        raw_body: bytes | None = None,
+        side_effect: Exception | None = None,
+        env_overrides: dict[str, str] | None = None,
+    ) -> tuple[int, str, list[tuple[urllib.request.Request, object]]]:
+        captured_calls: list[tuple[urllib.request.Request, object]] = []
 
-                def __enter__(self) -> _FakeResponse:
-                    return self
+        class _FakeResponse:
+            def __init__(self) -> None:
+                self.status = status
 
-                def __exit__(self, *args: object) -> bool:
-                    return False
+            def __enter__(self) -> _FakeResponse:
+                return self
 
-                def read(self) -> bytes:
-                    return json.dumps(payload).encode("utf-8")
+            def __exit__(self, *args: object) -> bool:
+                return False
 
-            stdout_buf = io.StringIO()
-            env = {
-                "REPO": "hirushasuhan/Project-HUGUR",
-                "PUSH_HEAD_SHA": "a" * 40,
-                "REF_NAME": "master",
-                "GH_TOKEN": "test-token",
-            }
-            patch_kwargs: dict[str, object] = (
-                {"side_effect": side_effect}
-                if side_effect is not None
-                else {"return_value": _FakeResponse()}
-            )
-            with (
-                mock.patch.dict(os.environ, env, clear=False),
-                mock.patch.object(urllib.request, "urlopen", **patch_kwargs),
-                redirect_stdout(stdout_buf),
-            ):
-                exec(compile(lookup_script, "<threat-model-sync-lookup>", "exec"), {})
-            return stdout_buf.getvalue()
+            def read(self) -> bytes:
+                if raw_body is not None:
+                    return raw_body
+                return json.dumps(payload).encode("utf-8")
+
+        def _fake_urlopen(
+            req: urllib.request.Request, *, timeout: object = None
+        ) -> _FakeResponse:
+            captured_calls.append((req, timeout))
+            if side_effect is not None:
+                raise side_effect
+            return _FakeResponse()
+
+        env = {
+            "REPO": "hirushasuhan/Project-HUGUR",
+            "PUSH_HEAD_SHA": "a" * 40,
+            "REF_NAME": "master",
+            "GH_TOKEN": "test-token",
+        }
+        if env_overrides is not None:
+            env.update(env_overrides)
+
+        stdout_buf = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch.object(urllib.request, "urlopen", side_effect=_fake_urlopen),
+            redirect_stdout(stdout_buf),
+        ):
+            rc = fetch_push_pr_metadata.main(argv)
+        return rc, stdout_buf.getvalue(), captured_calls
+
+    def test_fetch_push_pr_metadata_shell_exports_mode(self) -> None:
+        cli_args = [
+            "--mode",
+            "shell-exports",
+            "--user-agent",
+            "hugur-threat-model-sync",
+        ]
 
         # Single merged Dependabot PR targeting master exports PR_AUTHOR with shlex.quote.
-        out_single = _run_lookup(
+        rc, out_single, calls = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": "2026-12-23T00:00:00Z",
@@ -1038,14 +1241,26 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [{"name": "threat-model-exempt"}],
                     "user": {"login": "dependabot[bot]"},
                 }
-            ]
+            ],
         )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        req, timeout = calls[0]
+        self.assertEqual(
+            req.full_url,
+            f"https://api.github.com/repos/hirushasuhan/Project-HUGUR/commits/{'a' * 40}/pulls",
+        )
+        self.assertEqual(req.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(req.get_header("Accept"), "application/vnd.github+json")
+        self.assertEqual(req.get_header("User-agent"), "hugur-threat-model-sync")
+        self.assertEqual(timeout, 15.0)
         self.assertIn(f"export PR_AUTHOR={shlex.quote('dependabot[bot]')}", out_single)
         self.assertIn("export PR_LABELS=threat-model-exempt", out_single)
-        self.assertIn("export PR_BODY=", out_single)
+        self.assertIn(f"export PR_BODY={shlex.quote('Bumps dependency')}", out_single)
 
         # Multiple merged PRs with conflicting authors omit PR_AUTHOR (fail closed).
-        out_conflict = _run_lookup(
+        rc_conflict, out_conflict, _ = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": "2026-12-23T00:00:00Z",
@@ -1061,13 +1276,19 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [],
                     "user": {"login": "alice"},
                 },
-            ]
+            ],
         )
+        self.assertEqual(rc_conflict, 0)
         self.assertNotIn("PR_AUTHOR=", out_conflict)
         self.assertIn("export PR_LABELS=threat-model-exempt", out_conflict)
+        self.assertIn(
+            f"export PR_BODY={shlex.quote('Dep bump' + chr(10) + 'Human follow-up')}",
+            out_conflict,
+        )
 
         # Unmerged or wrong-branch PRs are ignored.
-        out_ignored = _run_lookup(
+        rc_ignored, out_ignored, _ = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": None,
@@ -1083,12 +1304,14 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [{"name": "threat-model-exempt"}],
                     "user": {"login": "dependabot[bot]"},
                 },
-            ]
+            ],
         )
+        self.assertEqual(rc_ignored, 0)
         self.assertEqual(out_ignored.strip(), "")
 
         # Null user object does not crash and omits PR_AUTHOR.
-        out_null_user = _run_lookup(
+        rc_null, out_null_user, _ = self._run_push_pr_metadata_cli(
+            cli_args,
             [
                 {
                     "merged_at": "2026-12-23T00:00:00Z",
@@ -1097,14 +1320,113 @@ class TestCiGateWorkflow(unittest.TestCase):
                     "labels": [{"name": "threat-model-exempt"}],
                     "user": None,
                 }
-            ]
+            ],
         )
+        self.assertEqual(rc_null, 0)
         self.assertNotIn("PR_AUTHOR=", out_null_user)
         self.assertIn("export PR_LABELS=threat-model-exempt", out_null_user)
 
-        # API error resets all collected fields and emits no exports.
-        out_error = _run_lookup([], side_effect=OSError("network error"))
-        self.assertEqual(out_error.strip(), "")
+        # API/network, non-200, and malformed JSON errors reset all fields (fail closed).
+        for label, kwargs in (
+            ("network_error", {"side_effect": OSError("network error")}),
+            (
+                "http_500",
+                {"payload": [{"merged_at": "2026-12-23T00:00:00Z"}], "status": 500},
+            ),
+            ("invalid_json", {"raw_body": b"{not-json"}),
+        ):
+            with self.subTest(error_case=label):
+                rc_err, out_err, _ = self._run_push_pr_metadata_cli(cli_args, **kwargs)
+                self.assertEqual(rc_err, 0)
+                self.assertEqual(out_err.strip(), "")
+
+        # Missing required env var skips HTTP call and emits no exports.
+        rc_missing, out_missing, missing_calls = self._run_push_pr_metadata_cli(
+            cli_args,
+            [],
+            env_overrides={"GH_TOKEN": ""},
+        )
+        self.assertEqual(rc_missing, 0)
+        self.assertEqual(out_missing.strip(), "")
+        self.assertEqual(missing_calls, [])
+
+    def test_fetch_push_pr_metadata_labels_mode(self) -> None:
+        cli_args = [
+            "--mode",
+            "labels",
+            "--user-agent",
+            "hugur-trust-root-guard",
+        ]
+
+        # Merged PRs targeting master emit sorted comma-separated unique labels.
+        rc, out_labels, calls = self._run_push_pr_metadata_cli(
+            cli_args,
+            [
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "master"},
+                    "labels": [
+                        {"name": "trust-root-approved"},
+                        {"name": "ci"},
+                        {"name": "trust-root-approved"},
+                        {"name": "  "},
+                        "not-a-dict",
+                    ],
+                },
+                {
+                    "merged_at": None,
+                    "base": {"ref": "master"},
+                    "labels": [{"name": "unmerged-label"}],
+                },
+                {
+                    "merged_at": "2026-12-23T00:00:00Z",
+                    "base": {"ref": "other-branch"},
+                    "labels": [{"name": "wrong-branch-label"}],
+                },
+                "not-a-pr-dict",
+            ],
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(calls), 1)
+        req, timeout = calls[0]
+        self.assertEqual(req.get_header("User-agent"), "hugur-trust-root-guard")
+        self.assertEqual(req.get_header("Authorization"), "Bearer test-token")
+        self.assertEqual(req.get_header("Accept"), "application/vnd.github+json")
+        self.assertEqual(timeout, 15.0)
+        self.assertEqual(out_labels.strip(), "ci,trust-root-approved")
+
+        # Network, HTTP, and JSON errors fail closed to empty label output.
+        for label, kwargs in (
+            ("network_error", {"side_effect": OSError("network error")}),
+            (
+                "http_500",
+                {
+                    "payload": [
+                        {
+                            "merged_at": "2026-12-23T00:00:00Z",
+                            "base": {"ref": "master"},
+                            "labels": [{"name": "trust-root-approved"}],
+                        }
+                    ],
+                    "status": 500,
+                },
+            ),
+            ("invalid_json", {"raw_body": b"not-json"}),
+        ):
+            with self.subTest(error_case=label):
+                rc_err, out_err, _ = self._run_push_pr_metadata_cli(cli_args, **kwargs)
+                self.assertEqual(rc_err, 0)
+                self.assertEqual(out_err.strip(), "")
+
+        # Missing required env var skips network call and prints empty labels.
+        rc_missing, out_missing, missing_calls = self._run_push_pr_metadata_cli(
+            cli_args,
+            [],
+            env_overrides={"REPO": ""},
+        )
+        self.assertEqual(rc_missing, 0)
+        self.assertEqual(out_missing.strip(), "")
+        self.assertEqual(missing_calls, [])
 
     def test_simulated_push_event_threat_model_sync_boundary_negative_control(
         self,
@@ -1146,8 +1468,8 @@ class TestCiGateWorkflow(unittest.TestCase):
             script_lines.append(line)
         step_script = textwrap.dedent("\n".join(script_lines)).strip()
         step_script = step_script.replace(
-            "python tools/check_threat_model_sync.py",
-            f'"{sys.executable}" tools/check_threat_model_sync.py',
+            'python "${BASE_TMS_DIR}/check_threat_model_sync.py"',
+            f'"{sys.executable}" "${{BASE_TMS_DIR}}/check_threat_model_sync.py"',
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1325,6 +1647,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         desktop_changed: str = "true",
         build_result: str = "success",
         checks_result: str = "success",
+        checks_linux_result: str = "success",
         frontend_result: str = "success",
     ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
@@ -1332,6 +1655,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         env["DESKTOP_CHANGED"] = desktop_changed
         env["BUILD_RESULT"] = build_result
         env["CHECKS_RESULT"] = checks_result
+        env["CHECKS_LINUX_RESULT"] = checks_linux_result
         env["FRONTEND_RESULT"] = frontend_result
         return subprocess.run(
             [self.bash_bin, "-c", self.gate_script],
@@ -1375,6 +1699,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             desktop_changed="true",
             build_result="success",
             checks_result="success",
+            checks_linux_result="success",
             frontend_result="success",
         )
         self.assertEqual(
@@ -1392,6 +1717,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             desktop_changed="false",
             build_result="skipped",
             checks_result="skipped",
+            checks_linux_result="skipped",
             frontend_result="skipped",
         )
         self.assertEqual(
@@ -1415,6 +1741,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                         desktop_changed=desktop_changed,
                         build_result="success",
                         checks_result="success",
+                        checks_linux_result="success",
                         frontend_result="success",
                     )
                     self.assertNotEqual(
@@ -1424,7 +1751,12 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                     )
                     self.assertIn("changes job did not succeed", proc.stdout)
 
-        for field in ("build_result", "checks_result", "frontend_result"):
+        for field in (
+            "build_result",
+            "checks_result",
+            "checks_linux_result",
+            "frontend_result",
+        ):
             for bad_result in ("failure", "cancelled", "skipped", ""):
                 with self.subTest(field=field, bad_result=bad_result):
                     kwargs = {
@@ -1432,6 +1764,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                         "desktop_changed": "true",
                         "build_result": "success",
                         "checks_result": "success",
+                        "checks_linux_result": "success",
                         "frontend_result": "success",
                     }
                     kwargs[field] = bad_result
@@ -1444,6 +1777,47 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
                     self.assertIn(
                         "One or more desktop verification jobs failed.", proc.stdout
                     )
+
+    def test_desktop_checks_linux_job_configuration(self) -> None:
+        linux_block = extract_job_block(self.workflow_text, "desktop-checks-linux")
+        self.assertIn("runs-on: ubuntu-latest", linux_block)
+        self.assertIn("needs: changes", linux_block)
+        self.assertIn("if: needs.changes.outputs.desktop == 'true'", linux_block)
+        self.assertIn("timeout-minutes: 30", linux_block)
+
+        for pkg in (
+            "pkg-config",
+            "libwebkit2gtk-4.1-dev",
+            "libgtk-3-dev",
+            "libappindicator3-dev",
+            "librsvg2-dev",
+            "libssl-dev",
+            "patchelf",
+        ):
+            self.assertIn(pkg, linux_block)
+
+        uses_refs = re.findall(r"uses:\s+([^\s#]+)", linux_block)
+        self.assertGreaterEqual(len(uses_refs), 3)
+        for ref in uses_refs:
+            self.assertRegex(
+                ref,
+                r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$",
+                f"Action must be pinned to a full 40-char commit SHA: {ref}",
+            )
+
+        self.assertIn(
+            "dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1",
+            linux_block,
+        )
+        self.assertIn("toolchain: 1.100.1", linux_block)
+        self.assertIn("clippy", linux_block)
+        self.assertIn("actions/cache@", linux_block)
+        self.assertIn("hashFiles('desktop/src-tauri/Cargo.lock')", linux_block)
+        self.assertIn("${{ runner.os }}", linux_block)
+        self.assertIn("working-directory: desktop/src-tauri", linux_block)
+        self.assertIn("cargo fmt --all --check", linux_block)
+        self.assertIn("cargo clippy --all-targets -- -D warnings", linux_block)
+        self.assertIn("cargo test", linux_block)
 
     def test_desktop_ci_concurrency_cancels_prs_and_preserves_protected_branches(
         self,
@@ -1759,7 +2133,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         self.assertNotIn("continue-on-error: true", build_release_block)
 
         rich_idx = build_release_block.find("working-directory: desktop/rich_bundle")
-        pkg_idx = build_release_block.find("python tools/package_release.py")
+        pkg_idx = build_release_block.find("python -m tools.package_release")
         self.assertGreater(rich_idx, -1)
         self.assertGreater(pkg_idx, rich_idx)
 
@@ -1776,6 +2150,101 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         agents_text = AGENTS_PATH.read_text(encoding="utf-8")
         self.assertIn("desktop/rich_bundle", agents_text)
         self.assertIn("git diff --exit-code -- desktop/ui/assets/vendor", agents_text)
+
+    def test_dependabot_covers_all_npm_and_python_manifest_directories(self) -> None:
+        dependabot_text = DEPENDABOT_PATH.read_text(encoding="utf-8")
+        entries_by_key: dict[tuple[str, str], str] = {}
+        for raw_block in dependabot_text.split("  - package-ecosystem:")[1:]:
+            eco_match = re.match(r'\s*"([^"]+)"', raw_block)
+            dir_match = re.search(
+                r'^\s+directory:\s*"([^"]+)"', raw_block, re.MULTILINE
+            )
+            self.assertIsNotNone(
+                eco_match, f"Missing package-ecosystem in: {raw_block}"
+            )
+            self.assertIsNotNone(dir_match, f"Missing directory in: {raw_block}")
+            assert eco_match is not None and dir_match is not None
+            key = (eco_match.group(1), dir_match.group(1))
+            self.assertNotIn(
+                key,
+                entries_by_key,
+                f"Duplicate Dependabot update entry for {key}",
+            )
+            entries_by_key[key] = raw_block
+
+        tracked_files = subprocess.run(
+            ["git", "ls-files"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.splitlines()
+
+        def _dependabot_dir(rel_path: str) -> str:
+            parent = Path(rel_path).parent.as_posix()
+            return "/" if parent == "." else f"/{parent}"
+
+        npm_dirs = {
+            _dependabot_dir(rel_path)
+            for rel_path in tracked_files
+            if Path(rel_path).name == "package-lock.json"
+        }
+        python_manifest_re = re.compile(
+            r"^(?:pyproject\.toml|requirements(?:-[^/]+)?\.txt)$"
+        )
+        pip_dirs = {
+            _dependabot_dir(rel_path)
+            for rel_path in tracked_files
+            if python_manifest_re.match(Path(rel_path).name)
+        }
+
+        self.assertEqual(
+            npm_dirs,
+            {
+                "/desktop/openui_bundle",
+                "/desktop/rich_bundle",
+                "/tools/stylelint",
+                "/tools/eslint",
+                "/tools/axe",
+            },
+        )
+        self.assertEqual(
+            pip_dirs,
+            {
+                "/",
+                "/desktop",
+                "/research",
+                "/tools",
+            },
+        )
+
+        for directory in sorted(npm_dirs):
+            block = entries_by_key.get(("npm", directory))
+            self.assertIsNotNone(
+                block,
+                f"Missing Dependabot npm entry for directory {directory!r}",
+            )
+            assert block is not None
+            self.assertIn('interval: "weekly"', block)
+            self.assertIn('- "dependencies"', block)
+            self.assertIn('- "javascript"', block)
+            self.assertIn("groups:", block)
+            self.assertIn('- "minor"', block)
+            self.assertIn('- "patch"', block)
+
+        for directory in sorted(pip_dirs):
+            block = entries_by_key.get(("pip", directory))
+            self.assertIsNotNone(
+                block,
+                f"Missing Dependabot pip entry for directory {directory!r}",
+            )
+            assert block is not None
+            self.assertIn('interval: "weekly"', block)
+            self.assertIn('- "dependencies"', block)
+            self.assertIn('- "python"', block)
+            self.assertIn("groups:", block)
+            self.assertIn('- "minor"', block)
+            self.assertIn('- "patch"', block)
 
     def test_desktop_frontend_builds_openui_bundle_and_checks_drift(self) -> None:
         frontend_block = extract_job_block(
@@ -1923,7 +2392,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             "Verify OpenUI & Rich Bundle Assets Are Up To Date"
         )
         pins_idx = build_release_block.find("Verify Release Core Freeze Pins")
-        pkg_idx = build_release_block.find("python tools/package_release.py")
+        pkg_idx = build_release_block.find("python -m tools.package_release")
         self.assertGreater(openui_build_idx, -1)
         self.assertGreater(rich_build_idx, openui_build_idx)
         self.assertGreater(drift_idx, rich_build_idx)
@@ -2132,6 +2601,12 @@ class TestDesktopCiPathFilter(unittest.TestCase):
             "desktop/tests/browser/test_desktop_context_menu_a11y.py",
             "tools/test_header_model_memory_popover_js.js",
             "tools/test_chat_find_bar_js.js",
+            # Shared UI test loaders and test bootstrap helpers
+            "tests/_ui_modules.py",
+            "tests/_ui_module_loader.mjs",
+            "tools/_ui_module_loader.cjs",
+            "research/tests/_desktop_sources.py",
+            "research/tests/_bootstrap.py",
         )
         for path in audited_paths:
             with self.subTest(path=path):
@@ -2467,8 +2942,10 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 "import unittest\n",
                 encoding="utf-8",
             )
-            (root / "research" / "tests" / "test_desktop_accessibility.py").write_text(
-                "import unittest\n",
+            (
+                root / "research" / "tests" / "test_synthetic_research_browser.py"
+            ).write_text(
+                "from tools.playwright_test_helper import start_playwright_chromium\n",
                 encoding="utf-8",
             )
             (root / "tests" / "test_synthetic_unit_only.py").write_text(
@@ -2497,7 +2974,7 @@ class TestDesktopCiPathFilter(unittest.TestCase):
 
             for browser_path in (
                 "desktop/tests/browser/test_synthetic_browser_suite.py",
-                "research/tests/test_desktop_accessibility.py",
+                "research/tests/test_synthetic_research_browser.py",
             ):
                 with self.subTest(browser_path=browser_path):
                     res = self.helper.evaluate_changed_files(
@@ -2632,6 +3109,239 @@ class TestDesktopCiPathFilter(unittest.TestCase):
         self.assertTrue(res.desktop)
         self.assertTrue(res.fail_open)
         self.assertIn("synthetic discovery failure", res.reason)
+
+    def test_shared_ui_test_loaders_trigger_desktop_ci(self) -> None:
+        expected_loaders = (
+            ("tests/_ui_modules.py", "explicit:desktop-ui-test-loader"),
+            ("tests/_ui_module_loader.mjs", "explicit:desktop-ui-test-loader"),
+            ("tools/_ui_module_loader.cjs", "explicit:desktop-ui-test-loader"),
+            ("research/tests/_desktop_sources.py", "explicit:desktop-ui-test-loader"),
+            ("research/tests/_bootstrap.py", "explicit:desktop-test-bootstrap"),
+        )
+        for loader_path, expected_reason in expected_loaders:
+            with self.subTest(loader_path=loader_path):
+                res = self.helper.evaluate_changed_files(
+                    [loader_path], repo_root=REPO_ROOT, rules=self.rules
+                )
+                self.assertTrue(
+                    res.desktop,
+                    f"Shared UI test loader {loader_path!r} must trigger Desktop CI",
+                )
+                self.assertFalse(res.fail_open)
+                self.assertEqual(res.matches, ((loader_path, expected_reason),))
+
+        # Exact path rules must also match when a registered loader is deleted/renamed
+        # and no longer exists on disk at HEAD.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._create_synthetic_repo(root)
+            for loader_path, expected_reason in expected_loaders:
+                with self.subTest(deleted_loader_path=loader_path):
+                    self.assertFalse((root / loader_path).exists())
+                    res = self.helper.evaluate_changed_files(
+                        [loader_path], repo_root=root
+                    )
+                    self.assertTrue(res.desktop)
+                    self.assertFalse(res.fail_open)
+                    self.assertEqual(res.matches, ((loader_path, expected_reason),))
+
+    @staticmethod
+    def _collect_local_helper_imports(test_file: Path, repo_root: Path) -> set[str]:
+        """Resolve local helper imports for Python, ESM .mjs, and CommonJS .js test files."""
+        repo_root_resolved = repo_root.resolve()
+        rel_posix = test_file.resolve().relative_to(repo_root_resolved).as_posix()
+        source = test_file.read_text(encoding="utf-8")
+        resolved: set[str] = set()
+
+        def _maybe_add_py(candidate: Path) -> None:
+            if not candidate.is_file() or "__pycache__" in candidate.parts:
+                return
+            try:
+                cand_rel = (
+                    candidate.resolve().relative_to(repo_root_resolved).as_posix()
+                )
+            except ValueError:
+                return
+            if cand_rel == rel_posix:
+                return
+            if cand_rel.startswith(("tests/", "research/tests/", "tools/")):
+                resolved.add(cand_rel)
+
+        def _maybe_add_js(candidates: Sequence[Path]) -> None:
+            for candidate in candidates:
+                if not candidate.is_file() or "node_modules" in candidate.parts:
+                    continue
+                try:
+                    cand_rel = (
+                        candidate.resolve().relative_to(repo_root_resolved).as_posix()
+                    )
+                except ValueError:
+                    continue
+                if cand_rel != rel_posix:
+                    resolved.add(cand_rel)
+                return
+
+        if test_file.suffix == ".py":
+            tree = ast.parse(source, filename=rel_posix)
+            abs_roots = (
+                repo_root,
+                test_file.parent,
+                repo_root / "tests",
+                repo_root / "research" / "tests",
+                repo_root / "tools",
+            )
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        parts = alias.name.split(".")
+                        for root in abs_roots:
+                            target = root.joinpath(*parts)
+                            _maybe_add_py(target.with_suffix(".py"))
+                            _maybe_add_py(target / "__init__.py")
+                elif isinstance(node, ast.ImportFrom):
+                    parts = node.module.split(".") if node.module else []
+                    imported_names = [
+                        alias.name for alias in node.names if alias.name != "*"
+                    ]
+                    if node.level > 0:
+                        base = test_file.parent
+                        for _ in range(node.level - 1):
+                            base = base.parent
+                        roots: tuple[Path, ...] = (base,)
+                    else:
+                        roots = abs_roots
+                    for root in roots:
+                        target = root.joinpath(*parts)
+                        if parts:
+                            _maybe_add_py(target.with_suffix(".py"))
+                            _maybe_add_py(target / "__init__.py")
+                        for name in imported_names:
+                            subtarget = target / name
+                            _maybe_add_py(subtarget.with_suffix(".py"))
+                            _maybe_add_py(subtarget / "__init__.py")
+        elif test_file.suffix == ".mjs":
+            esm_patterns = (
+                re.compile(r"""(?m)^\s*import\s+["'](\.\.?/[^"']+)["']"""),
+                re.compile(
+                    r"""(?m)^\s*(?:import|export)\s+[^;"']+\s+from\s+["'](\.\.?/[^"']+)["']"""
+                ),
+            )
+            for pattern in esm_patterns:
+                for match in pattern.finditer(source):
+                    spec = match.group(1)
+                    base_target = test_file.parent / spec
+                    _maybe_add_js(
+                        (
+                            base_target,
+                            base_target.with_suffix(".mjs"),
+                            base_target.with_suffix(".js"),
+                            base_target.with_suffix(".cjs"),
+                            base_target / "index.mjs",
+                            base_target / "index.js",
+                        )
+                    )
+        elif test_file.suffix == ".js":
+            cjs_pattern = re.compile(
+                r"""\brequire\s*\(\s*["'](\.\.?/[^"']+)["']\s*\)"""
+            )
+            for match in cjs_pattern.finditer(source):
+                spec = match.group(1)
+                base_target = test_file.parent / spec
+                _maybe_add_js(
+                    (
+                        base_target,
+                        base_target.with_suffix(".js"),
+                        base_target.with_suffix(".cjs"),
+                        base_target.with_suffix(".mjs"),
+                        base_target / "index.js",
+                        base_target / "index.cjs",
+                    )
+                )
+
+        return resolved
+
+    def _find_untracked_desktop_test_helpers(
+        self, repo_root: Path, rules: object
+    ) -> dict[str, list[str]]:
+        import ci_gate_runner
+
+        repo_root_resolved = repo_root.resolve()
+        discovered_files = (
+            ci_gate_runner.discover_browser_test_files(repo_root)
+            + ci_gate_runner.discover_root_unit_test_files(repo_root)
+            + ci_gate_runner.discover_js_test_files(repo_root)
+        )
+        untracked: dict[str, set[str]] = {}
+        for test_file in discovered_files:
+            test_rel = test_file.resolve().relative_to(repo_root_resolved).as_posix()
+            for helper_rel in self._collect_local_helper_imports(test_file, repo_root):
+                if self.helper.match_path(helper_rel, rules) is None:
+                    untracked.setdefault(helper_rel, set()).add(test_rel)
+        return {
+            helper_rel: sorted(importers)
+            for helper_rel, importers in sorted(untracked.items())
+        }
+
+    def test_desktop_ci_test_helper_imports_are_tracked(self) -> None:
+        untracked = self._find_untracked_desktop_test_helpers(REPO_ROOT, self.rules)
+        if untracked:
+            details = "\n".join(
+                f"  - {helper_rel} (imported by {', '.join(importers)})"
+                for helper_rel, importers in untracked.items()
+            )
+            self.fail(
+                "Desktop CI test suites import local helper module(s) not matched by "
+                "tools/detect_desktop_ci_changes.py. Register each missing path in "
+                f"EXPLICIT_EXACT_RULES:\n{details}"
+            )
+
+    def test_untracked_helper_import_fails_import_parity_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._create_synthetic_repo(root)
+            (root / "tests").mkdir(parents=True, exist_ok=True)
+            (root / "tools").mkdir(parents=True, exist_ok=True)
+
+            # Synthetic unregistered Python, ESM, and CommonJS helper modules
+            (root / "tests" / "_untracked_py_helper.py").write_text(
+                "VALUE = 1\n", encoding="utf-8"
+            )
+            (root / "tests" / "test_synthetic_py_importer.py").write_text(
+                "import _untracked_py_helper\n", encoding="utf-8"
+            )
+
+            (root / "tests" / "_untracked_esm_helper.mjs").write_text(
+                "export const VALUE = 1;\n", encoding="utf-8"
+            )
+            (root / "tests" / "test_synthetic_esm_importer.mjs").write_text(
+                'import { VALUE } from "./_untracked_esm_helper.mjs";\n',
+                encoding="utf-8",
+            )
+
+            (root / "tools" / "_untracked_cjs_helper.cjs").write_text(
+                "module.exports = { VALUE: 1 };\n", encoding="utf-8"
+            )
+            (root / "tools" / "test_synthetic_cjs_importer_js.js").write_text(
+                'const helper = require("./_untracked_cjs_helper.cjs");\n',
+                encoding="utf-8",
+            )
+
+            synthetic_rules = self.helper.build_desktop_dependency_rules(root)
+            untracked = self._find_untracked_desktop_test_helpers(root, synthetic_rules)
+            self.assertEqual(
+                untracked,
+                {
+                    "tests/_untracked_esm_helper.mjs": [
+                        "tests/test_synthetic_esm_importer.mjs"
+                    ],
+                    "tests/_untracked_py_helper.py": [
+                        "tests/test_synthetic_py_importer.py"
+                    ],
+                    "tools/_untracked_cjs_helper.cjs": [
+                        "tools/test_synthetic_cjs_importer_js.js"
+                    ],
+                },
+            )
 
 
 class TestMasterRulesetAndDocs(unittest.TestCase):
@@ -3518,6 +4228,383 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
         self.assertTrue(any("--upgrade pip" in v for v in violations))
         self.assertTrue(any("pip install playwright" in v for v in violations))
         self.assertTrue(any("pip3 install ruff==0.17.6" in v for v in violations))
+
+    def _extract_step_run_script(self, job_id: str, step_name: str) -> str:
+        job_block = extract_job_block(WORKFLOW_PATH.read_text(encoding="utf-8"), job_id)
+        step_marker = f"- name: {step_name}"
+        self.assertIn(step_marker, job_block)
+        step_text = job_block.split(step_marker, 1)[1]
+        lines = step_text.splitlines()
+        run_idx = None
+        run_indent = 0
+        for idx, line in enumerate(lines):
+            m = re.match(r"^(\s+)run:\s*\|\s*$", line)
+            if m:
+                run_idx = idx
+                run_indent = len(m.group(1))
+                break
+        self.assertIsNotNone(
+            run_idx, f"Could not extract run script for {job_id} / {step_name}"
+        )
+        assert run_idx is not None
+        script_lines: list[str] = []
+        for line in lines[run_idx + 1 :]:
+            if line.strip() == "":
+                script_lines.append("")
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= run_indent:
+                break
+            script_lines.append(line)
+        return textwrap.dedent("\n".join(script_lines)).strip()
+
+    @staticmethod
+    def _find_bash_bin() -> str:
+        bash_bin = shutil.which("bash")
+        if not bash_bin:
+            for candidate in (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            ):
+                if Path(candidate).is_file():
+                    bash_bin = candidate
+                    break
+        return bash_bin or "bash"
+
+    def test_threat_model_sync_runs_from_base_ref_and_resists_pr_head_tampering(
+        self,
+    ) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        tms_block = extract_job_block(workflow_text, "threat-model-sync")
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_threat_model_sync.py"',
+            tms_block,
+            "threat-model-sync must extract tools/check_threat_model_sync.py from $BASE_REF",
+        )
+        self.assertIn('--repo-root "$PWD"', tms_block)
+        self.assertNotIn(
+            "python tools/check_threat_model_sync.py",
+            tms_block,
+            "threat-model-sync must not execute the PR-head copy of check_threat_model_sync.py",
+        )
+
+        step_script = self._extract_step_run_script(
+            "threat-model-sync",
+            "Verify Threat-Model Synchronization for Boundary Changes",
+        ).replace(
+            'python "${BASE_TMS_DIR}/check_threat_model_sync.py"',
+            f'"{sys.executable}" "${{BASE_TMS_DIR}}/check_threat_model_sync.py"',
+        )
+        bash_bin = self._find_bash_bin()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "tools").mkdir(parents=True)
+            shutil.copyfile(
+                REPO_ROOT / "tools" / "check_threat_model_sync.py",
+                repo / "tools" / "check_threat_model_sync.py",
+            )
+            (repo / "research").mkdir(parents=True)
+            (repo / "research" / "net_guard.py").write_text("# v1\n", encoding="utf-8")
+
+            def _git(*git_args: str) -> str:
+                res = subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return res.stdout.strip()
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "base commit")
+            c0 = _git("rev-parse", "HEAD")
+
+            # Hostile PR head weakens check_threat_model_sync.py to exit 0 AND touches a boundary file.
+            (repo / "tools" / "check_threat_model_sync.py").write_text(
+                "import sys\nsys.exit(0)\n", encoding="utf-8"
+            )
+            (repo / "research" / "net_guard.py").write_text("# v2\n", encoding="utf-8")
+            _git("add", ".")
+            _git("commit", "-m", "tamper checker and touch boundary")
+            c1 = _git("rev-parse", "HEAD")
+
+            env_pr = dict(os.environ)
+            env_pr.pop("GITHUB_EVENT_PATH", None)
+            env_pr.update(
+                {
+                    "EVENT_NAME": "pull_request",
+                    "PR_BASE_SHA": c0,
+                    "PR_HEAD_SHA": c1,
+                }
+            )
+            proc = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_pr,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc.returncode,
+                0,
+                "Base-ref threat-model-sync must reject PR-head boundary change even when PR weakens checker",
+            )
+            self.assertIn("research/net_guard.py", proc.stdout)
+
+            # Negative control: missing/invalid BASE_REF on pull_request fails closed.
+            env_bad_base = dict(os.environ)
+            env_bad_base.pop("GITHUB_EVENT_PATH", None)
+            env_bad_base.update(
+                {
+                    "EVENT_NAME": "pull_request",
+                    "PR_BASE_SHA": "",
+                    "PR_BASE_REF": "",
+                    "PR_HEAD_SHA": c1,
+                }
+            )
+            proc_bad = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_bad_base,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_bad.returncode,
+                0,
+                "Missing BASE_REF on pull_request must fail closed",
+            )
+
+    def test_codeowners_parity_runs_from_base_ref_with_isolated_imports(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        cp_block = extract_job_block(workflow_text, "codeowners-parity")
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_codeowners_parity.py"',
+            cp_block,
+        )
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_threat_model_sync.py"',
+            cp_block,
+        )
+        self.assertIn(
+            'git show "${BASE_REF}:tools/check_trust_root.py"',
+            cp_block,
+        )
+        self.assertIn('tools/__init__.py"', cp_block)
+        self.assertIn('PYTHONPATH="$BASE_PARITY_DIR"', cp_block)
+        self.assertIn('--repo-root "$PWD"', cp_block)
+
+        step_script = (
+            self._extract_step_run_script(
+                "codeowners-parity",
+                "Verify CODEOWNERS Security-Boundary Parity",
+            )
+            .replace(
+                'python "${BASE_PARITY_DIR}/tools/check_codeowners_parity.py"',
+                f'"{sys.executable}" "${{BASE_PARITY_DIR}}/tools/check_codeowners_parity.py"',
+            )
+            .replace(
+                "python tools/check_codeowners_parity.py",
+                f'"{sys.executable}" tools/check_codeowners_parity.py',
+            )
+        )
+        bash_bin = self._find_bash_bin()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / "tools").mkdir(parents=True)
+            (repo / ".github").mkdir(parents=True)
+            # Base commit has strict sentinel checker that verifies base-ref imports and inspects --repo-root.
+            (repo / "tools" / "check_threat_model_sync.py").write_text(
+                'MARKER = "base_tms"\n', encoding="utf-8"
+            )
+            (repo / "tools" / "check_trust_root.py").write_text(
+                'MARKER = "base_trust"\n', encoding="utf-8"
+            )
+            (repo / "tools" / "check_codeowners_parity.py").write_text(
+                textwrap.dedent(
+                    """\
+                    import argparse
+                    import sys
+                    from pathlib import Path
+
+                    TOOLS_DIR = Path(__file__).resolve().parent
+                    REPO_ROOT = TOOLS_DIR.parent
+                    for p in (str(REPO_ROOT), str(TOOLS_DIR)):
+                        if p not in sys.path:
+                            sys.path.insert(0, p)
+
+                    import check_threat_model_sync
+                    from tools import check_trust_root
+
+                    parser = argparse.ArgumentParser()
+                    parser.add_argument("--repo-root", type=Path, required=True)
+                    args = parser.parse_args()
+                    assert check_threat_model_sync.MARKER == "base_tms", check_threat_model_sync.MARKER
+                    assert check_trust_root.MARKER == "base_trust", check_trust_root.MARKER
+                    codeowners = (args.repo_root / ".github" / "CODEOWNERS").read_text(encoding="utf-8")
+                    if "@hirushasuhan" not in codeowners:
+                        print("BASE_PARITY_FAIL: missing required owner")
+                        raise SystemExit(1)
+                    print("BASE_PARITY_PASS")
+                    """
+                ),
+                encoding="utf-8",
+            )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                "* @hirushasuhan\n", encoding="utf-8"
+            )
+
+            def _git(*git_args: str) -> str:
+                res = subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return res.stdout.strip()
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "base commit")
+            c0 = _git("rev-parse", "HEAD")
+
+            # Hostile PR head replaces all three checker scripts with no-ops AND breaks CODEOWNERS.
+            (repo / "tools" / "check_codeowners_parity.py").write_text(
+                "raise SystemExit(0)\n", encoding="utf-8"
+            )
+            (repo / "tools" / "check_threat_model_sync.py").write_text(
+                'MARKER = "pr_head_tampered"\n', encoding="utf-8"
+            )
+            (repo / "tools" / "check_trust_root.py").write_text(
+                'MARKER = "pr_head_tampered"\n', encoding="utf-8"
+            )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                "# owner removed\n", encoding="utf-8"
+            )
+            _git("add", ".")
+            _git("commit", "-m", "tamper parity scripts and drop owner")
+
+            env_pr = dict(os.environ)
+            env_pr.update({"EVENT_NAME": "pull_request", "PR_BASE_SHA": c0})
+            proc = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_pr,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc.returncode,
+                0,
+                "Base-ref codeowners-parity must fail when PR breaks CODEOWNERS even if PR tampers scripts",
+            )
+            self.assertIn("BASE_PARITY_FAIL", proc.stdout)
+
+            # Negative control: missing BASE_REF on pull_request fails closed.
+            env_missing = dict(os.environ)
+            env_missing.update(
+                {"EVENT_NAME": "pull_request", "PR_BASE_SHA": "", "PR_BASE_REF": ""}
+            )
+            proc_missing = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_missing,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(
+                proc_missing.returncode,
+                0,
+                "Missing BASE_REF on pull_request must fail closed",
+            )
+
+    def test_packaging_ci_pins_inno_setup_with_sha256_verification(self) -> None:
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "choco install innosetup",
+            workflow_text,
+            "windows-ci.yml must not invoke unpinned choco install innosetup",
+        )
+        pkg_block = extract_job_block(workflow_text, "packaging-ci")
+        self.assertIn("packaging/release_pins.json", pkg_block)
+        self.assertIn("inno_setup", pkg_block)
+        self.assertIn("Inno Setup installer SHA-256 mismatch", pkg_block)
+
+        pins_path = REPO_ROOT / "packaging" / "release_pins.json"
+        pins = json.loads(pins_path.read_text(encoding="utf-8"))
+        self.assertIn("inno_setup", pins)
+        inno = pins["inno_setup"]
+        self.assertTrue(re.fullmatch(r"\d+\.\d+\.\d+", str(inno.get("version", ""))))
+        self.assertTrue(str(inno.get("source_url", "")).startswith("https://"))
+        self.assertTrue(
+            re.fullmatch(r"[0-9a-f]{64}", str(inno.get("sha256", "")).lower())
+        )
+        self.assertTrue(
+            re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(inno.get("checked_on", "")))
+        )
+
+        # Dynamic negative control: extract the inline Python script and verify SHA-256 mismatch fails closed.
+        step_script = self._extract_step_run_script(
+            "packaging-ci", "Ensure Pinned Inno Setup Compiler"
+        )
+        py_match = re.search(r'python -c "\n(.*)\n"$', step_script, flags=re.DOTALL)
+        self.assertIsNotNone(
+            py_match, "Could not extract inline Inno Setup Python script"
+        )
+        assert py_match is not None
+        inline_py = textwrap.dedent(py_match.group(1))
+
+        class _FakeResp:
+            def __init__(self, data: bytes) -> None:
+                self._buf = io.BytesIO(data)
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"LOCALAPPDATA": tmpdir, "PROGRAMFILES(X86)": tmpdir},
+                ),
+                mock.patch.object(shutil, "which", return_value=None),
+                mock.patch.object(tempfile, "gettempdir", return_value=tmpdir),
+                mock.patch.object(
+                    urllib.request,
+                    "urlopen",
+                    return_value=_FakeResp(b"tampered-installer-bytes"),
+                ),
+                mock.patch.object(subprocess, "run") as mock_run,
+            ):
+                orig_cwd = os.getcwd()
+                try:
+                    os.chdir(REPO_ROOT)
+                    with self.assertRaises(SystemExit) as ctx:
+                        exec(compile(inline_py, "<inno-setup-pin>", "exec"), {})
+                finally:
+                    os.chdir(orig_cwd)
+            self.assertIn("SHA-256 mismatch", str(ctx.exception))
+            mock_run.assert_not_called()
+            self.assertEqual(list(Path(tmpdir).iterdir()), [])
 
 
 if __name__ == "__main__":
