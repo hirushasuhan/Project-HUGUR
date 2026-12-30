@@ -207,7 +207,6 @@ class DesktopController:
                         "encoding": "utf-8",
                         "errors": "replace",
                         "timeout": timeout,
-                        "check": False,
                     }
                 ),
                 check=False,

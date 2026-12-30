@@ -1197,7 +1197,6 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
                     "input": req_json.encode("utf-8"),
                     "stdout": subprocess.PIPE,
                     "stderr": subprocess.PIPE,
-                    "check": False,
                     "timeout": 5,
                 }
             ),

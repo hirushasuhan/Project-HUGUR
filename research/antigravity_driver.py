@@ -294,7 +294,6 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                                 "capture_output": True,
                                 "text": True,
                                 "timeout": 5,
-                                "check": False,
                             }
                         ),
                         check=False,
@@ -311,7 +310,6 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                                 "capture_output": True,
                                 "text": True,
                                 "timeout": 5,
-                                "check": False,
                             }
                         ),
                         check=False,
@@ -514,7 +512,6 @@ def run_antigravity_continuous_task(
                         "capture_output": True,
                         "text": True,
                         "timeout": turn_timeout,
-                        "check": False,
                     }
                 ),
                 check=False,

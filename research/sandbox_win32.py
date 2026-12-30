@@ -591,7 +591,7 @@ def ensure_sandbox_runtime() -> str:
                 f"*{ALL_APPLICATION_PACKAGES_SID}:(OI)(CI)RX",
                 "/T",
             ],
-            **no_window_kwargs({"capture_output": True, "check": False}),
+            **no_window_kwargs({"capture_output": True}),
             check=False,
         )
 
@@ -723,7 +723,7 @@ class Win32Sandbox:
         icacls_bin = _get_icacls_bin()
         res = subprocess.run(
             [icacls_bin, self.scratch_dir, "/grant", f"*{self.sid_str}:(OI)(CI)F"],
-            **no_window_kwargs({"capture_output": True, "check": False}),
+            **no_window_kwargs({"capture_output": True}),
             check=False,
         )
         if res.returncode != 0:
@@ -736,7 +736,7 @@ class Win32Sandbox:
             if os.path.exists(ed):
                 subprocess.run(
                     [icacls_bin, ed, "/grant", f"*{self.sid_str}:(OI)(CI)F"],
-                    **no_window_kwargs({"capture_output": True, "check": False}),
+                    **no_window_kwargs({"capture_output": True}),
                     check=False,
                 )
 

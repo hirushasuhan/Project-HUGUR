@@ -1513,7 +1513,6 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
                             "encoding": "utf-8",
                             "errors": "replace",
                             "timeout": 8,
-                            "check": False,
                         }
                     ),
                     check=False,

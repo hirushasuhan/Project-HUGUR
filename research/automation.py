@@ -250,7 +250,6 @@ def copy_to_clipboard(text: str) -> bool:
                         "encoding": "utf-8",
                         "capture_output": True,
                         "timeout": 6,
-                        "check": False,
                     }
                 ),
                 check=False,

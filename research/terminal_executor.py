@@ -293,7 +293,6 @@ def _detect_descendant_listening_url(
                         "capture_output": True,
                         "text": True,
                         "timeout": probe_timeout,
-                        "check": False,
                     }
                 ),
                 check=False,
@@ -1338,9 +1337,7 @@ def stop_dev_server(server_id: str) -> dict[str, Any]:
             if sys.platform == "win32":
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    **no_window_kwargs(
-                        {"capture_output": True, "timeout": 6.0, "check": False}
-                    ),
+                    **no_window_kwargs({"capture_output": True, "timeout": 6.0}),
                     check=False,
                 )
                 try:
