@@ -28,6 +28,7 @@
 /tools/check_release_version.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
 /tools/windows_parity_run.py @hirushasuhan
+/tools/fetch_push_pr_metadata.py @hirushasuhan
 /pyproject.toml @hirushasuhan
 /.stylelintrc.json @hirushasuhan
 /eslint.config.mjs @hirushasuhan
@@ -126,6 +127,7 @@
 /desktop/asset_manifest.py @hirushasuhan
 /desktop/desktop_launcher.py @hirushasuhan
 /research/safe_xml.py @hirushasuhan
+/research/path_security.py @hirushasuhan
 /desktop/src-tauri/ @hirushasuhan
 /desktop/src-tauri/tauri.conf.json @hirushasuhan
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
