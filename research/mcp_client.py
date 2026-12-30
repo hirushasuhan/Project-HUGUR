@@ -37,10 +37,8 @@ if __package__ == "research":
     )
     from research.subprocess_win32 import no_window_kwargs
 else:
-    import cloud_ai
-    import ingest
-    import net_guard
-    from capabilities import (
+    from research import cloud_ai, ingest, net_guard
+    from research.capabilities import (
         Grant,
         PermissionDenied,
         Risk,
@@ -48,7 +46,7 @@ else:
         ToolBroker,
         ToolRequest,
     )
-    from subprocess_win32 import no_window_kwargs
+    from research.subprocess_win32 import no_window_kwargs
 
 
 SAFE_MCP_ENV_ALLOWLIST: tuple[str, ...] = (

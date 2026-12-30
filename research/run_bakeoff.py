@@ -12,27 +12,11 @@ import os
 import time
 from typing import Any
 
-if __package__:
-    from .code_extraction import extract_python_code
-    from .eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-    from .hardware_telemetry import HardwareBudget, HardwareTelemetry
-    from .reasoner import LocalLLMReasoner
-else:
-    from code_extraction import extract_python_code  # type: ignore[no-redef]
-    from eval_sets.hidden_tests.test_coding_tasks import (  # type: ignore[no-redef]
-        HIDDEN_TESTS,
-    )
-    from hardware_telemetry import (  # type: ignore[no-redef]
-        HardwareBudget,
-        HardwareTelemetry,
-    )
-    from reasoner import LocalLLMReasoner  # type: ignore[no-redef]
-
-
-if __package__:
-    from .safe_code_runner import run_isolated_task_eval
-else:
-    from safe_code_runner import run_isolated_task_eval  # type: ignore[no-redef]
+from research.code_extraction import extract_python_code
+from research.eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
+from research.hardware_telemetry import HardwareBudget, HardwareTelemetry
+from research.reasoner import LocalLLMReasoner
+from research.safe_code_runner import run_isolated_task_eval
 
 
 def evaluate_coding_task(
@@ -233,10 +217,8 @@ def evaluate_model_bakeoff(
     # Footprint via Ollama ps
     footprint_mb = 0.0
     try:
-        try:
-            from research.service_manager import fetch_ollama_ps
-        except ImportError:
-            from service_manager import fetch_ollama_ps
+        from research.service_manager import fetch_ollama_ps
+
         ps_data = fetch_ollama_ps(ollama_base, timeout=2.0)
         for m in ps_data.get("models", []):
             if model_name.split(":")[0] in m.get("name", ""):
@@ -249,10 +231,8 @@ def evaluate_model_bakeoff(
     # Query Ollama version
     ollama_ver = "unknown"
     try:
-        try:
-            from research.service_manager import fetch_ollama_version
-        except ImportError:
-            from service_manager import fetch_ollama_version
+        from research.service_manager import fetch_ollama_version
+
         ollama_ver = fetch_ollama_version(ollama_base, timeout=2.0).get(
             "version", "unknown"
         )
@@ -359,10 +339,8 @@ def evaluate_model_bakeoff(
 
 def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):
     try:
-        try:
-            from research.service_manager import evict_ollama_model
-        except ImportError:
-            from service_manager import evict_ollama_model
+        from research.service_manager import evict_ollama_model
+
         evict_ollama_model(model_name, endpoint=base_url, timeout=5.0)
     except Exception:
         pass

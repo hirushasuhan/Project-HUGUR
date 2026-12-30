@@ -12,12 +12,8 @@ from __future__ import annotations
 import tracemalloc
 from dataclasses import dataclass, field
 
-if __package__:
-    from .agent_core import StatelessAgentCore
-    from .data_verifier import VerifiedPayload
-else:
-    from agent_core import StatelessAgentCore  # type: ignore[no-redef]
-    from data_verifier import VerifiedPayload  # type: ignore[no-redef]
+from research.agent_core import StatelessAgentCore
+from research.data_verifier import VerifiedPayload
 
 DEFAULT_QUERIES = [
     "Explain Rust borrow checker",

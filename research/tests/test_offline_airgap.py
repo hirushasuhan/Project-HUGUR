@@ -35,18 +35,6 @@ from unittest.mock import patch
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import main as research_main  # noqa: E402
-import pai_setup  # noqa: E402
-import terminal_executor  # noqa: E402
-from net_guard import (  # noqa: E402
-    GuardedRedirect,
-    OfflineModeRejected,
-    UrlRejected,
-    guarded_urlopen,
-    validate_url,
-)
-from outbound_policy import OutboundPolicy  # noqa: E402
-
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
@@ -55,6 +43,11 @@ from desktop.bridge_server import (  # noqa: E402
     _update_manager,
     get_current_model,
     set_current_model,
+)
+from research import main as research_main  # noqa: E402
+from research import (  # noqa: E402
+    pai_setup,
+    terminal_executor,
 )
 from research.cloud_ai import (  # noqa: E402
     generate_image_cloud,
@@ -80,6 +73,14 @@ from research.internet_service import (  # noqa: E402
     search_wikidata_entities,
     set_internet_enabled,
 )
+from research.net_guard import (  # noqa: E402
+    GuardedRedirect,
+    OfflineModeRejected,
+    UrlRejected,
+    guarded_urlopen,
+    validate_url,
+)
+from research.outbound_policy import OutboundPolicy  # noqa: E402
 
 
 class TestOfflineAirGapDirect(unittest.TestCase):

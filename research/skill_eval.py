@@ -18,8 +18,8 @@ if __package__ == "research":
     from research import ingest
     from research.plugin_manager import PluginScanner
 else:
-    import ingest
-    from plugin_manager import PluginScanner
+    from research import ingest
+    from research.plugin_manager import PluginScanner
 
 
 @dataclass

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
-"""Stdlib-only AST verifier for Python package import boundaries and sys.path hygiene.
+"""Stdlib-only AST verifier for Python package import boundaries, cycles, and module size.
 
-Enforces three architectural invariants across HUGUR AI:
+Enforces five architectural invariants across HUGUR AI:
   1. NO_SYS_PATH_MUTATION: Production modules under desktop/, packaging/, research/,
      non-protected tools/, and unit test suites under tests/, research/tests/ (excluding
      the single shared _bootstrap.py), and desktop/scripts/ must not call
      sys.path.insert() or sys.path.append().
   2. NO_RESEARCH_TO_DESKTOP_IMPORT: Production modules under research/ (excluding
-     research/tests/) must not import desktop or any desktop.* submodule.
-  3. NO_UNGUARDED_SIBLING_IMPORT: Production modules under research/ (excluding
-     research/tests/ and research/eval_sets/) must not perform bare imports of
-     research/ sibling modules outside an `if __package__:` script-mode branch or a
-     package-first `try: from .<mod>/research.<mod> ... except (ImportError, ModuleNotFoundError):`
-     fallback.
+     research/tests/ and research/eval_sets/) must not import desktop or any desktop.*
+     submodule.
+  3. NO_BARE_SIBLING_IMPORT: Production modules under research/ must use canonical
+     `research.*` or package-relative imports rather than bare top-level sibling imports.
+  4. NO_INTRA_RESEARCH_CYCLE: Full-graph AST dependency analysis (including lazy
+     function-level imports) over production research/ modules must contain zero
+     strongly connected components of size > 1.
+  5. MODULE_SIZE_RATCHET: Production research/ modules must stay at or below 1,500 LOC
+     (with explicit per-file ratchet ceilings for deferred legacy monoliths).
 
 Uses only Python 3.12 standard library modules. Exits 0 on PASS, 1 on FAIL.
 """
@@ -23,6 +26,7 @@ import argparse
 import ast
 import dataclasses
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -77,6 +81,34 @@ SCANNED_ROOTS: tuple[str, ...] = (
     "tools",
 )
 
+# Default maximum line count for production research/ modules (including the 5 refactored
+# facades: shell.py, pai.py, multi_agent.py, pai_core_bridge.py, verify_loop.py).
+DEFAULT_MAX_RESEARCH_MODULE_LOC: int = 1500
+
+# Explicit per-file LOC ratchet ceilings for deferred legacy monoliths in research/.
+# Modules listed here may shrink over follow-up waves but must never grow past their cap.
+LEGACY_MODULE_SIZE_RATCHET: dict[str, int] = {
+    "research/humanizer_engine.py": 3800,
+    "research/cloud_ai.py": 3520,
+    "research/local_sidecars.py": 3360,
+    "research/graph_bridge.py": 3090,
+    "research/mcp_hub.py": 2990,
+    "research/model_hub.py": 2840,
+    "research/conformance.py": 2800,
+    "research/skill_learner.py": 2260,
+    "research/conversation_dag.py": 2120,
+    "research/pai_setup.py": 2010,
+    "research/eval_harness.py": 1910,
+    "research/hardware_deep_probe.py": 1840,
+    "research/plugin_manager.py": 1830,
+    "research/local_rag.py": 1810,
+    "research/automation.py": 1740,
+    "research/mcp_client.py": 1740,
+    "research/terminal_executor.py": 1660,
+    "research/ingest.py": 1660,
+    "research/thinking_engine.py": 1540,
+}
+
 
 @dataclasses.dataclass(frozen=True)
 class BoundaryViolation:
@@ -121,7 +153,7 @@ def _should_check_sys_path(rel_path: str) -> bool:
 
 
 def _should_check_research_desktop_import(rel_path: str) -> bool:
-    """Return True if rel_path is subject to NO_RESEARCH_TO_DESKTOP_IMPORT."""
+    """Return True if rel_path is a production module under research/."""
     return (
         rel_path.startswith("research/")
         and not rel_path.startswith("research/tests/")
@@ -129,232 +161,161 @@ def _should_check_research_desktop_import(rel_path: str) -> bool:
     )
 
 
-def _should_check_unguarded_sibling_import(rel_path: str) -> bool:
-    """Return True if rel_path is subject to NO_UNGUARDED_SIBLING_IMPORT."""
-    return _should_check_research_desktop_import(rel_path)
-
-
-def discover_research_sibling_modules(repo_root: Path) -> frozenset[str]:
-    """Return top-level module and package names residing under <repo_root>/research/."""
-    research_dir = Path(repo_root) / "research"
+def _discover_research_siblings(
+    repo_root: Path,
+) -> tuple[frozenset[str], dict[str, str]]:
+    """Return (top_level_sibling_names, module_name -> rel_path) for production research/."""
+    research_dir = repo_root / "research"
     if not research_dir.is_dir():
-        return frozenset()
+        return frozenset(), {}
+
     siblings: set[str] = set()
-    for entry in research_dir.iterdir():
-        if entry.name.startswith("__") or entry.name in ("tests", "eval_sets"):
+    mod_to_path: dict[str, str] = {}
+
+    for py_file in sorted(research_dir.rglob("*.py")):
+        if any(part in _SKIP_DIRS for part in py_file.parts):
             continue
-        if entry.is_file() and entry.suffix == ".py":
-            siblings.add(entry.stem)
-        elif entry.is_dir() and (entry / "__init__.py").is_file():
-            siblings.add(entry.name)
-    return frozenset(siblings)
+        rel_path = py_file.relative_to(repo_root).as_posix()
+        if not _should_check_research_desktop_import(rel_path):
+            continue
+        rel_to_res = py_file.relative_to(research_dir)
+        parts = list(rel_to_res.parts)
+        if parts[-1] == "__init__.py":
+            mod_parts = parts[:-1]
+        else:
+            mod_parts = parts[:-1] + [parts[-1][:-3]]
+        if mod_parts:
+            siblings.add(mod_parts[0])
+            mod_name = "research." + ".".join(mod_parts)
+            mod_to_path[mod_name] = rel_path
+        else:
+            mod_to_path["research"] = rel_path
+
+    siblings.discard("research")
+    return frozenset(siblings), mod_to_path
 
 
-def _is_falsy_pkg_constant(node: ast.AST) -> bool:
-    return isinstance(node, ast.Constant) and node.value in (None, "")
+def _rel_path_to_module_info(rel_path: str) -> tuple[str, list[str]]:
+    """Return (canonical_module_name, package_parts) for a research/ POSIX rel_path."""
+    rel_inside = rel_path.removeprefix("research/")
+    parts = rel_inside.split("/")
+    is_pkg = parts[-1] == "__init__.py"
+    mod_parts = parts[:-1] if is_pkg else parts[:-1] + [parts[-1][:-3]]
+    src_mod = "research" + ("." + ".".join(mod_parts) if mod_parts else "")
+    pkg_parts = ["research"] + (mod_parts if is_pkg else mod_parts[:-1])
+    return src_mod, pkg_parts
 
 
-def _is_truthy_pkg_constant(node: ast.AST) -> bool:
-    return (
-        isinstance(node, ast.Constant)
-        and isinstance(node.value, str)
-        and bool(node.value)
-    )
+def _resolve_research_import_targets(
+    node: ast.Import | ast.ImportFrom,
+    pkg_parts: list[str],
+    known_modules: set[str],
+) -> list[str]:
+    """Resolve canonical production research.* module targets referenced by an import AST node."""
+    targets: list[str] = []
 
+    def _match_deepest(cand: str) -> str | None:
+        cur = cand
+        while cur and cur != "research":
+            if cur in known_modules:
+                return cur
+            cur = cur.rsplit(".", 1)[0]
+        return None
 
-def _is_package_truthy_test(test: ast.AST) -> bool:
-    """Match `if __package__:`, `if __package__ == 'research':`, or `if __package__ in ('research', ...)`."""
-    if isinstance(test, ast.Name) and test.id == "__package__":
-        return True
-    if (
-        isinstance(test, ast.Compare)
-        and isinstance(test.left, ast.Name)
-        and test.left.id == "__package__"
-        and len(test.ops) == 1
-        and len(test.comparators) == 1
-    ):
-        op = test.ops[0]
-        comp = test.comparators[0]
-        if isinstance(op, ast.Eq) and _is_truthy_pkg_constant(comp):
-            return True
-        if isinstance(op, ast.In) and isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
-            return bool(comp.elts) and all(
-                _is_truthy_pkg_constant(elt) for elt in comp.elts
-            )
-        if isinstance(op, (ast.IsNot, ast.NotEq)) and _is_falsy_pkg_constant(comp):
-            return True
-    return False
-
-
-def _is_package_falsy_test(test: ast.AST) -> bool:
-    """Match `if not __package__:`, `if __package__ is None:`, `if __package__ == '':`, etc."""
-    if (
-        isinstance(test, ast.UnaryOp)
-        and isinstance(test.op, ast.Not)
-        and isinstance(test.operand, ast.Name)
-        and test.operand.id == "__package__"
-    ):
-        return True
-    if (
-        isinstance(test, ast.Compare)
-        and isinstance(test.left, ast.Name)
-        and test.left.id == "__package__"
-        and len(test.ops) == 1
-        and len(test.comparators) == 1
-    ):
-        op = test.ops[0]
-        comp = test.comparators[0]
-        if isinstance(op, (ast.Is, ast.Eq)) and _is_falsy_pkg_constant(comp):
-            return True
-        if isinstance(op, ast.In) and isinstance(comp, (ast.Tuple, ast.List, ast.Set)):
-            return bool(comp.elts) and all(
-                _is_falsy_pkg_constant(elt) for elt in comp.elts
-            )
-        if isinstance(op, ast.NotEq) and _is_truthy_pkg_constant(comp):
-            return True
-    return False
-
-
-def _is_import_error_handler(handler: ast.ExceptHandler) -> bool:
-    """Return True if an except handler catches ImportError or ModuleNotFoundError."""
-    if handler.type is None:
-        return True
-    if isinstance(handler.type, ast.Name) and handler.type.id in (
-        "ImportError",
-        "ModuleNotFoundError",
-    ):
-        return True
-    if isinstance(handler.type, ast.Tuple):
-        return any(
-            isinstance(elt, ast.Name)
-            and elt.id in ("ImportError", "ModuleNotFoundError")
-            for elt in handler.type.elts
-        )
-    return False
-
-
-def _collect_package_qualified_siblings(stmts: list[ast.stmt]) -> frozenset[str]:
-    """Collect sibling module names imported via relative `.` or `research.` in stmts."""
-    found: set[str] = set()
-    wrapper = ast.Module(body=stmts, type_ignores=[])
-    for node in ast.walk(wrapper):
-        if isinstance(node, ast.ImportFrom):
-            if node.level >= 1:
-                if node.module:
-                    found.add(node.module.split(".")[0])
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            if alias.name.startswith("research."):
+                matched = _match_deepest(alias.name)
+                if matched:
+                    targets.append(matched)
+    else:
+        if node.level > 0:
+            drop = node.level - 1
+            if drop <= len(pkg_parts):
+                base = pkg_parts[: len(pkg_parts) - drop]
+                full = (
+                    ".".join(base + node.module.split("."))
+                    if node.module
+                    else ".".join(base)
+                )
+                matched = _match_deepest(full)
+                if matched:
+                    targets.append(matched)
                 else:
                     for alias in node.names:
-                        found.add(alias.name.split(".")[0])
-            elif node.level == 0 and node.module:
-                if node.module == "research":
-                    for alias in node.names:
-                        found.add(alias.name.split(".")[0])
-                elif node.module.startswith("research."):
-                    found.add(node.module.split(".")[1])
-        elif isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name.startswith("research."):
-                    found.add(alias.name.split(".")[1])
-    return frozenset(found)
+                        sub = _match_deepest(f"{full}.{alias.name}")
+                        if sub:
+                            targets.append(sub)
+        else:
+            mod = node.module or ""
+            if mod == "research":
+                for alias in node.names:
+                    sub = _match_deepest(f"research.{alias.name}")
+                    if sub:
+                        targets.append(sub)
+            elif mod.startswith("research."):
+                matched = _match_deepest(mod)
+                if matched:
+                    targets.append(matched)
+
+    return targets
 
 
-class _SiblingImportVisitor(ast.NodeVisitor):
-    """AST visitor detecting unguarded bare sibling imports in research/ modules."""
+def _find_strongly_connected_components(
+    nodes: list[str],
+    graph: dict[str, set[str]],
+) -> list[list[str]]:
+    """Return sorted list of strongly connected components of size > 1 (Tarjan's algorithm)."""
+    index_counter = 0
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    indices: dict[str, int] = {}
+    lowlinks: dict[str, int] = {}
+    sccs: list[list[str]] = []
 
-    def __init__(self, rel_path: str, sibling_modules: frozenset[str]) -> None:
-        self.rel_path = rel_path
-        self.sibling_modules = sibling_modules
-        self.in_script_fallback = False
-        self.except_allowed_siblings: list[frozenset[str]] = []
-        self.violations: list[BoundaryViolation] = []
+    def strongconnect(v: str) -> None:
+        nonlocal index_counter
+        indices[v] = index_counter
+        lowlinks[v] = index_counter
+        index_counter += 1
+        stack.append(v)
+        on_stack.add(v)
 
-    def _is_guarded_for(self, sibling_name: str) -> bool:
-        if self.in_script_fallback:
-            return True
-        return any(sibling_name in allowed for allowed in self.except_allowed_siblings)
+        for w in sorted(graph.get(v, ())):
+            if w not in indices:
+                strongconnect(w)
+                lowlinks[v] = min(lowlinks[v], lowlinks[w])
+            elif w in on_stack:
+                lowlinks[v] = min(lowlinks[v], indices[w])
 
-    def visit_If(self, node: ast.If) -> None:
-        if _is_package_truthy_test(node.test):
-            for stmt in node.body:
-                self.visit(stmt)
-            prev = self.in_script_fallback
-            self.in_script_fallback = True
-            for stmt in node.orelse:
-                self.visit(stmt)
-            self.in_script_fallback = prev
-            return
-        if _is_package_falsy_test(node.test):
-            prev = self.in_script_fallback
-            self.in_script_fallback = True
-            for stmt in node.body:
-                self.visit(stmt)
-            self.in_script_fallback = prev
-            for stmt in node.orelse:
-                self.visit(stmt)
-            return
-        self.generic_visit(node)
+        if lowlinks[v] == indices[v]:
+            scc: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                scc.append(w)
+                if w == v:
+                    break
+            if len(scc) > 1:
+                sccs.append(sorted(scc))
 
-    def visit_Try(self, node: ast.Try) -> None:
-        for stmt in node.body:
-            self.visit(stmt)
-        pkg_mods = _collect_package_qualified_siblings(node.body)
-        for handler in node.handlers:
-            if pkg_mods and _is_import_error_handler(handler):
-                self.except_allowed_siblings.append(pkg_mods)
-                try:
-                    for stmt in handler.body:
-                        self.visit(stmt)
-                finally:
-                    self.except_allowed_siblings.pop()
-            else:
-                for stmt in handler.body:
-                    self.visit(stmt)
-        for stmt in node.orelse:
-            self.visit(stmt)
-        for stmt in node.finalbody:
-            self.visit(stmt)
+    for n in sorted(nodes):
+        if n not in indices:
+            strongconnect(n)
 
-    def visit_Import(self, node: ast.Import) -> None:
-        for alias in node.names:
-            top = alias.name.split(".")[0]
-            if top in self.sibling_modules and not self._is_guarded_for(top):
-                self.violations.append(
-                    BoundaryViolation(
-                        rel_path=self.rel_path,
-                        lineno=node.lineno,
-                        rule="NO_UNGUARDED_SIBLING_IMPORT",
-                        message=(
-                            f"Unguarded bare sibling import 'import {alias.name}' "
-                            "inside research/; guard with `if __package__:` relative "
-                            "import or package-first try/except fallback."
-                        ),
-                    )
-                )
-
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.level == 0 and node.module:
-            top = node.module.split(".")[0]
-            if top in self.sibling_modules and not self._is_guarded_for(top):
-                self.violations.append(
-                    BoundaryViolation(
-                        rel_path=self.rel_path,
-                        lineno=node.lineno,
-                        rule="NO_UNGUARDED_SIBLING_IMPORT",
-                        message=(
-                            f"Unguarded bare sibling import 'from {node.module} import ...' "
-                            "inside research/; guard with `if __package__:` relative "
-                            "import or package-first try/except fallback."
-                        ),
-                    )
-                )
+    sccs.sort()
+    return sccs
 
 
 def scan_file(
     file_path: Path,
     rel_path: str,
-    sibling_modules: frozenset[str] | None = None,
+    *,
+    research_siblings: frozenset[str] = frozenset(),
+    size_ratchet: dict[str, int] | None = None,
+    max_research_loc: int = DEFAULT_MAX_RESEARCH_MODULE_LOC,
 ) -> list[BoundaryViolation]:
-    """Parse a single Python file and return any boundary violations."""
+    """Parse a single Python file and return any per-file boundary violations."""
     violations: list[BoundaryViolation] = []
     try:
         source = file_path.read_text(encoding="utf-8", errors="replace")
@@ -371,10 +332,28 @@ def scan_file(
         return violations
 
     check_syspath = _should_check_sys_path(rel_path)
-    check_layer = _should_check_research_desktop_import(rel_path)
-    check_siblings = _should_check_unguarded_sibling_import(rel_path)
-    if not check_syspath and not check_layer and not check_siblings:
+    check_research_prod = _should_check_research_desktop_import(rel_path)
+    if not check_syspath and not check_research_prod:
         return violations
+
+    if check_research_prod:
+        ratchet_map = (
+            LEGACY_MODULE_SIZE_RATCHET if size_ratchet is None else size_ratchet
+        )
+        loc = len(source.splitlines())
+        limit = ratchet_map.get(rel_path, max_research_loc)
+        if loc > limit:
+            violations.append(
+                BoundaryViolation(
+                    rel_path=rel_path,
+                    lineno=1,
+                    rule="MODULE_SIZE_RATCHET",
+                    message=(
+                        f"Module has {loc} LOC, exceeding ceiling of {limit} LOC; "
+                        "split new logic into cohesive submodules."
+                    ),
+                )
+            )
 
     for node in ast.walk(tree):
         if check_syspath:
@@ -391,7 +370,7 @@ def scan_file(
                         ),
                     )
                 )
-        if check_layer:
+        if check_research_prod:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.name == "desktop" or alias.name.startswith("desktop."):
@@ -406,6 +385,21 @@ def scan_file(
                                 ),
                             )
                         )
+                    else:
+                        first = alias.name.split(".")[0]
+                        if first in research_siblings:
+                            violations.append(
+                                BoundaryViolation(
+                                    rel_path=rel_path,
+                                    lineno=node.lineno,
+                                    rule="NO_BARE_SIBLING_IMPORT",
+                                    message=(
+                                        f"Forbidden bare sibling import 'import {alias.name}' "
+                                        f"inside research/; use 'from research import {alias.name}' "
+                                        "or a relative import."
+                                    ),
+                                )
+                            )
             elif isinstance(node, ast.ImportFrom):
                 mod = node.module or ""
                 if mod == "desktop" or mod.startswith("desktop."):
@@ -420,40 +414,104 @@ def scan_file(
                             ),
                         )
                     )
-
-    if check_siblings:
-        if sibling_modules is None:
-            inferred_root = file_path.resolve().parent
-            while (
-                inferred_root.name != "research"
-                and inferred_root != inferred_root.parent
-            ):
-                inferred_root = inferred_root.parent
-            sibling_modules = (
-                discover_research_sibling_modules(inferred_root.parent)
-                if inferred_root.name == "research"
-                else frozenset()
-            )
-        if sibling_modules:
-            visitor = _SiblingImportVisitor(rel_path, sibling_modules)
-            visitor.visit(tree)
-            violations.extend(visitor.violations)
+                elif node.level == 0 and mod:
+                    first = mod.split(".")[0]
+                    if first in research_siblings:
+                        violations.append(
+                            BoundaryViolation(
+                                rel_path=rel_path,
+                                lineno=node.lineno,
+                                rule="NO_BARE_SIBLING_IMPORT",
+                                message=(
+                                    f"Forbidden bare sibling import 'from {mod} import ...' "
+                                    f"inside research/; use 'from research.{mod} import ...' "
+                                    "or a relative import."
+                                ),
+                            )
+                        )
 
     violations.sort(key=lambda v: (v.lineno, v.rule, v.message))
     return violations
 
 
+def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
+    """Detect any strongly connected components (size > 1) across production research/ modules."""
+    root = Path(repo_root).resolve()
+    _siblings, mod_to_path = _discover_research_siblings(root)
+    if not mod_to_path:
+        return []
+
+    known_modules = set(mod_to_path.keys())
+    graph: dict[str, set[str]] = defaultdict(set)
+    edge_lines: dict[tuple[str, str], int] = {}
+
+    for _mod_name, rel_path in sorted(mod_to_path.items()):
+        py_file = root / rel_path
+        try:
+            source = py_file.read_text(encoding="utf-8", errors="replace")
+            tree = ast.parse(source, filename=rel_path)
+        except SyntaxError:
+            continue
+
+        src_mod, pkg_parts = _rel_path_to_module_info(rel_path)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                for target in _resolve_research_import_targets(
+                    node, pkg_parts, known_modules
+                ):
+                    if target != src_mod:
+                        graph[src_mod].add(target)
+                        edge_key = (src_mod, target)
+                        if (
+                            edge_key not in edge_lines
+                            or node.lineno < edge_lines[edge_key]
+                        ):
+                            edge_lines[edge_key] = node.lineno
+
+    sccs = _find_strongly_connected_components(list(known_modules), graph)
+    violations: list[BoundaryViolation] = []
+    for scc in sccs:
+        scc_set = set(scc)
+        rep_mod = scc[0]
+        rep_rel = mod_to_path[rep_mod]
+        # Pick the earliest cycle edge leaving rep_mod into another SCC member
+        out_edges = sorted(
+            (edge_lines[(rep_mod, tgt)], tgt)
+            for tgt in graph.get(rep_mod, ())
+            if tgt in scc_set and (rep_mod, tgt) in edge_lines
+        )
+        lineno = out_edges[0][0] if out_edges else 1
+        cycle_desc = " <-> ".join(scc)
+        violations.append(
+            BoundaryViolation(
+                rel_path=rep_rel,
+                lineno=lineno,
+                rule="NO_INTRA_RESEARCH_CYCLE",
+                message=(
+                    f"Circular intra-research import cycle detected ({len(scc)} modules): "
+                    f"{cycle_desc}"
+                ),
+            )
+        )
+
+    violations.sort(key=lambda v: (v.rel_path, v.lineno, v.rule))
+    return violations
+
+
 def check_repo_import_boundaries(
     repo_root: Path = REPO_ROOT,
+    *,
+    size_ratchet: dict[str, int] | None = None,
+    max_research_loc: int = DEFAULT_MAX_RESEARCH_MODULE_LOC,
 ) -> tuple[bool, list[BoundaryViolation], int]:
     """Scan all relevant Python files under repo_root.
 
     Returns (passed, violations, files_scanned).
     """
     root = Path(repo_root).resolve()
-    sibling_modules = discover_research_sibling_modules(root)
     violations: list[BoundaryViolation] = []
     files_scanned = 0
+    research_siblings, _ = _discover_research_siblings(root)
 
     for subdir in SCANNED_ROOTS:
         base = root / subdir
@@ -465,9 +523,16 @@ def check_repo_import_boundaries(
             rel_path = py_file.relative_to(root).as_posix()
             files_scanned += 1
             violations.extend(
-                scan_file(py_file, rel_path, sibling_modules=sibling_modules)
+                scan_file(
+                    py_file,
+                    rel_path,
+                    research_siblings=research_siblings,
+                    size_ratchet=size_ratchet,
+                    max_research_loc=max_research_loc,
+                )
             )
 
+    violations.extend(check_intra_research_cycles(root))
     violations.sort(key=lambda v: (v.rel_path, v.lineno, v.rule))
     return len(violations) == 0, violations, files_scanned
 
@@ -476,7 +541,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Verify Python package import boundaries (no research->desktop imports, "
-            "no runtime sys.path.insert/append mutations)."
+            "no runtime sys.path.insert/append mutations, no bare sibling imports, "
+            "no intra-research import cycles, and module-size ratchet)."
         )
     )
     parser.add_argument(
@@ -489,7 +555,7 @@ def main(argv: list[str] | None = None) -> int:
 
     passed, violations, files_scanned = check_repo_import_boundaries(args.repo_root)
     print("=" * 80)
-    print("HUGUR AI PYTHON IMPORT BOUNDARY & SYS.PATH HYGIENE AUDIT")
+    print("HUGUR AI PYTHON IMPORT BOUNDARY, CYCLE & MODULE-SIZE AUDIT")
     print("=" * 80)
     print(f"Files scanned : {files_scanned}")
     print(f"Violations    : {len(violations)}")

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import local_sidecars
+from research import local_sidecars
 
 
 class _FakeHTTPResp:

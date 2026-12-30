@@ -46,8 +46,8 @@ except ImportError:
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 
-import ed25519_ref  # noqa: E402
-from pai_setup import (  # noqa: E402
+from research import ed25519_ref  # noqa: E402
+from research.pai_setup import (  # noqa: E402
     CancelToken,
     CatalogSecurityError,
     DownloadCancelledError,
@@ -686,7 +686,7 @@ class TestPaiSetupP3(unittest.TestCase):
             with patch.dict(
                 os.environ, {"PSModulePath": injected, "SystemRoot": str(system_root)}
             ):
-                with patch("pai_setup.subprocess.run") as run_mock:
+                with patch("research.pai_setup.subprocess.run") as run_mock:
                     run_mock.return_value = subprocess.CompletedProcess([], 0, "", "")
                     self.assertTrue(verify_authenticode_publisher(fake_bin))
                     cmd = run_mock.call_args.args[0]
@@ -841,7 +841,7 @@ class TestPaiSetupP3(unittest.TestCase):
         """
         import socket
 
-        import pai_setup
+        from research import pai_setup
 
         # Case A: External installer downloader removed completely
         self.assertFalse(
@@ -1255,7 +1255,8 @@ class TestPaiSetupP3(unittest.TestCase):
 
         with patch("urllib.request.build_opener", return_value=mock_opener_good):
             with patch(
-                "pai_setup.query_ollama_model_digest", return_value=bare_daemon_digest
+                "research.pai_setup.query_ollama_model_digest",
+                return_value=bare_daemon_digest,
             ):
                 res = pull_model_stream(
                     model_id="verified:model",
@@ -1279,10 +1280,11 @@ class TestPaiSetupP3(unittest.TestCase):
         deleted_models = []
         with patch("urllib.request.build_opener", return_value=mock_opener_bad):
             with patch(
-                "pai_setup.query_ollama_model_digest", return_value=bad_daemon_digest
+                "research.pai_setup.query_ollama_model_digest",
+                return_value=bad_daemon_digest,
             ):
                 with patch(
-                    "pai_setup.delete_ollama_model",
+                    "research.pai_setup.delete_ollama_model",
                     side_effect=lambda ep, m: deleted_models.append(m),
                 ):
                     with self.assertRaises(ModelPullError) as ctx:
@@ -1322,9 +1324,11 @@ class TestPaiSetupP3(unittest.TestCase):
         mock_opener_a = MagicMock()
         mock_opener_a.open.return_value = make_success_resp()
         with patch("urllib.request.build_opener", return_value=mock_opener_a):
-            with patch("pai_setup.query_ollama_model_digest", return_value=None):
+            with patch(
+                "research.pai_setup.query_ollama_model_digest", return_value=None
+            ):
                 with patch(
-                    "pai_setup.delete_ollama_model",
+                    "research.pai_setup.delete_ollama_model",
                     side_effect=lambda ep, m: deleted_models.append(m),
                 ):
                     with self.assertRaises(ModelPullError) as ctx:
@@ -1345,9 +1349,11 @@ class TestPaiSetupP3(unittest.TestCase):
         mock_opener_b = MagicMock()
         mock_opener_b.open.return_value = make_success_resp()
         with patch("urllib.request.build_opener", return_value=mock_opener_b):
-            with patch("pai_setup.query_ollama_model_digest", return_value=None):
+            with patch(
+                "research.pai_setup.query_ollama_model_digest", return_value=None
+            ):
                 with patch(
-                    "pai_setup.delete_ollama_model",
+                    "research.pai_setup.delete_ollama_model",
                     side_effect=lambda ep, m: deleted_models.append(m),
                 ):
                     res = pull_model_stream(
@@ -1724,7 +1730,7 @@ class TestPaiSetupP3(unittest.TestCase):
         )
 
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(RESEARCH_DIR)
+        env["PYTHONPATH"] = str(RESEARCH_DIR.parent)
 
         # Test A: pai setup --help works and lists options
         proc_help = subprocess.run(
@@ -1901,7 +1907,7 @@ class TestPaiSetupP3(unittest.TestCase):
         """
         # Case A: HardwareTelemetry returns empty or None fields
         with patch(
-            "hardware_telemetry.HardwareTelemetry.get_system_snapshot",
+            "research.hardware_telemetry.HardwareTelemetry.get_system_snapshot",
             return_value={"total_ram_gb": None, "avail_ram_mb": None},
         ):
             tot, avail, src = survey_ram_windows()
@@ -1913,7 +1919,7 @@ class TestPaiSetupP3(unittest.TestCase):
 
         # Case B: HardwareTelemetry raises exception
         with patch(
-            "hardware_telemetry.HardwareTelemetry.get_system_snapshot",
+            "research.hardware_telemetry.HardwareTelemetry.get_system_snapshot",
             side_effect=RuntimeError("Simulated WMI failure"),
         ):
             tot, avail, src = survey_ram_windows()
@@ -1979,11 +1985,12 @@ class TestPaiSetupP3(unittest.TestCase):
         # Case E: CLI --survey-only emits null RAM and ram_source 'unavailable'
         RESEARCH_DIR / "pai.py"
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(RESEARCH_DIR)
+        env["PYTHONPATH"] = str(RESEARCH_DIR.parent)
         with patch(
-            "pai_setup.survey_ram_windows", return_value=(None, None, "unavailable")
+            "research.pai_setup.survey_ram_windows",
+            return_value=(None, None, "unavailable"),
         ):
-            import pai_setup
+            from research import pai_setup
 
             parser = pai_setup.build_setup_parser()
             args = parser.parse_args(["--survey-only"])
@@ -1991,7 +1998,7 @@ class TestPaiSetupP3(unittest.TestCase):
             from contextlib import redirect_stdout
 
             f = io.StringIO()
-            with patch("pai_setup.collect_hardware_survey") as mock_survey:
+            with patch("research.pai_setup.collect_hardware_survey") as mock_survey:
                 mock_survey.return_value = profile_no_ram
                 with redirect_stdout(f):
                     rc = pai_setup.run_setup(args)
@@ -2006,7 +2013,7 @@ class TestPaiSetupP3(unittest.TestCase):
     )
     def test_30_real_hardware_telemetry_ram_survey_windows(self) -> None:
         """Finding DY: runs the real survey without stubs and asserts ram_source == 'telemetry'."""
-        from hardware_telemetry import HardwareTelemetry
+        from research.hardware_telemetry import HardwareTelemetry
 
         tot_mb, avail_mb, src = survey_ram_windows()
         snap = HardwareTelemetry().get_system_snapshot()
@@ -2035,7 +2042,7 @@ class TestPaiSetupP3(unittest.TestCase):
         import datetime
         from unittest.mock import patch
 
-        import pai_setup
+        from research import pai_setup
 
         # Create a catalog with issued_utc 150 days ago (> 90 days)
         old_dt = datetime.datetime.now(datetime.UTC) - datetime.timedelta(days=150)
@@ -2153,8 +2160,8 @@ class TestPaiSetupP3(unittest.TestCase):
         """
         from unittest.mock import patch
 
-        import pai_setup
-        from pai_setup import HardwareProfile, build_setup_parser
+        from research import pai_setup
+        from research.pai_setup import HardwareProfile, build_setup_parser
 
         parser = build_setup_parser()
         mock_profile = HardwareProfile(
@@ -2182,16 +2189,20 @@ class TestPaiSetupP3(unittest.TestCase):
         # Branch (a): no --catalog + catalog at default path -> loaded successfully (Finding EP)
         with (
             patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_default_cat),
-            patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
-            patch("pai_setup.get_highest_seen_catalog_version", return_value=0),
-            patch("pai_setup.record_catalog_version"),
-            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch("research.pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
             patch(
-                "pai_setup.probe_ollama_daemon",
+                "research.pai_setup.get_highest_seen_catalog_version", return_value=0
+            ),
+            patch("research.pai_setup.record_catalog_version"),
+            patch(
+                "research.pai_setup.collect_hardware_survey", return_value=mock_profile
+            ),
+            patch(
+                "research.pai_setup.probe_ollama_daemon",
                 return_value={"running": True, "version": "0.1.0"},
             ),
             patch(
-                "pai_setup.load_and_verify_catalog",
+                "research.pai_setup.load_and_verify_catalog",
                 wraps=pai_setup.load_and_verify_catalog,
             ) as spy_load_catalog,
         ):
@@ -2232,9 +2243,11 @@ class TestPaiSetupP3(unittest.TestCase):
         nonexistent_cat = Path(self.tmp_dir) / "does_not_exist_catalog.json"
         with (
             patch.object(pai_setup, "DEFAULT_CATALOG_PATH", nonexistent_cat),
-            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
             patch(
-                "pai_setup.probe_ollama_daemon",
+                "research.pai_setup.collect_hardware_survey", return_value=mock_profile
+            ),
+            patch(
+                "research.pai_setup.probe_ollama_daemon",
                 return_value={"running": True, "version": "0.1.0"},
             ),
         ):
@@ -2272,10 +2285,12 @@ class TestPaiSetupP3(unittest.TestCase):
 
         with (
             patch.object(pai_setup, "DEFAULT_CATALOG_PATH", fake_corrupt_cat),
-            patch("pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
-            patch("pai_setup.collect_hardware_survey", return_value=mock_profile),
+            patch("research.pai_setup.load_trust_keys", return_value=TEST_TRUST_KEYS),
             patch(
-                "pai_setup.probe_ollama_daemon",
+                "research.pai_setup.collect_hardware_survey", return_value=mock_profile
+            ),
+            patch(
+                "research.pai_setup.probe_ollama_daemon",
                 return_value={"running": True, "version": "0.1.0"},
             ),
         ):

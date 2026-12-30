@@ -25,10 +25,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from .atomic_io import atomic_write_json
-else:
-    from atomic_io import atomic_write_json
+from .atomic_io import atomic_write_json
 
 
 @dataclass
@@ -350,10 +347,8 @@ class CoworkOrchestrator:
 
         selected_rb: dict[str, Any] = {}
         try:
-            try:
-                from research.skill_learner import classify_nexus_runbook
-            except ModuleNotFoundError:
-                from skill_learner import classify_nexus_runbook
+            from research.skill_learner import classify_nexus_runbook
+
             selected_rb = classify_nexus_runbook(
                 f"{title} {goal}", requested_runbook=runbook
             )
@@ -362,10 +357,8 @@ class CoworkOrchestrator:
 
         summoned_handles: list[str] = []
         try:
-            try:
-                from research.agency_registry import resolve_agent_mentions
-            except ModuleNotFoundError:
-                from agency_registry import resolve_agent_mentions
+            from research.agency_registry import resolve_agent_mentions
+
             m_res = resolve_agent_mentions(f"{title}\n{goal}")
             summoned_handles = [
                 f"@{a.get('short_alias') or a.get('id')}" for a in m_res.matched_agents
@@ -629,10 +622,8 @@ class CoworkOrchestrator:
                             f"Python syntax error in deliverable {p.name}: {exc}"
                         )
                 try:
-                    try:
-                        from research.ingest import scan_secret_content
-                    except ModuleNotFoundError:
-                        from ingest import scan_secret_content
+                    from research.ingest import scan_secret_content
+
                     hit = scan_secret_content(raw_text)
                     if hit is not None:
                         issues.append(
@@ -645,12 +636,9 @@ class CoworkOrchestrator:
             gp = Path(graph_path)
             if gp.exists():
                 try:
-                    try:
-                        from research.reasoning_engine import RadialExplorer
-                        from research.thought_graph import ThoughtGraph
-                    except ImportError:
-                        from reasoning_engine import RadialExplorer
-                        from thought_graph import ThoughtGraph
+                    from research.reasoning_engine import RadialExplorer
+                    from research.thought_graph import ThoughtGraph
+
                     g = ThoughtGraph.load(gp)
                     ok_g, _, rep = RadialExplorer.verify_zero_incomplete_leaves(g)
                     if not ok_g:

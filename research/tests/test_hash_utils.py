@@ -9,9 +9,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import hash_utils
-import sidecar_installer
-import updater
+from research import hash_utils, sidecar_installer, updater
 
 
 class TestHashUtils(unittest.TestCase):

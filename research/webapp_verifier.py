@@ -20,8 +20,7 @@ from urllib.parse import urljoin, urlparse
 if __package__ == "research":
     from research import net_guard, terminal_executor
 else:
-    import net_guard
-    import terminal_executor
+    from research import net_guard, terminal_executor
 
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})

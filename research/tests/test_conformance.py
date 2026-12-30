@@ -7,10 +7,9 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import conformance
-import ed25519_ref
-from hardware_telemetry import HardwareTelemetry
-from ingest import (
+from research import conformance, ed25519_ref
+from research.hardware_telemetry import HardwareTelemetry
+from research.ingest import (
     defang_envelope_markers,
     get_ingest_limits,
     is_junk_dir,
@@ -21,15 +20,15 @@ from ingest import (
     scan_secret_content,
     wrap_untrusted_envelope,
 )
-from net_guard import UrlRejected, validate_url
-from value_codec import (
+from research.net_guard import UrlRejected, validate_url
+from research.value_codec import (
     CodecError,
     decode_envelope_json,
     decode_value,
     encode_value,
     get_codec_policy,
 )
-from verify_loop import extract_example_assertions, verify_verdict_frame
+from research.verify_loop import extract_example_assertions, verify_verdict_frame
 
 DIR = conformance.OUT_DIR
 

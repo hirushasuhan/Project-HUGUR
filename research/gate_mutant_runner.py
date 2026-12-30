@@ -13,16 +13,11 @@ import json
 import os
 from typing import Any
 
-_DIR = os.path.dirname(os.path.abspath(__file__))
+from .eval_sets.mutants import MUTANTS
+from .eval_sets.mutants_holdout import MUTANTS_HOLDOUT
+from .verify_loop import FrozenTestSuite, VerifyLoop
 
-if __package__:
-    from .eval_sets.mutants import MUTANTS
-    from .eval_sets.mutants_holdout import MUTANTS_HOLDOUT
-    from .verify_loop import FrozenTestSuite, VerifyLoop
-else:
-    from eval_sets.mutants import MUTANTS  # type: ignore[no-redef]
-    from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # type: ignore[no-redef]
-    from verify_loop import FrozenTestSuite, VerifyLoop  # type: ignore[no-redef]
+_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def load_diag_jsonl(path: str) -> dict[str, dict[str, Any]]:

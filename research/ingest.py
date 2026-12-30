@@ -1447,7 +1447,7 @@ def ingest_folder(
         )
 
     items: list[IngestedItem] = []
-    rejections: list[IngestionRejection] = []
+    rejections = []
     rejection_counts: dict[str, int] = {}
     rejections_capped = False
     total_bytes = 0

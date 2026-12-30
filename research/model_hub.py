@@ -38,23 +38,14 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from . import (
-        atomic_io,
-        ingest,
-        internet_service,
-        local_sidecars,
-        model_resource_manager,
-        net_guard,
-    )
-else:
-    import atomic_io  # type: ignore[no-redef]
-    import ingest  # type: ignore[no-redef]
-    import internet_service  # type: ignore[no-redef]
-    import local_sidecars  # type: ignore[no-redef]
-    import model_resource_manager  # type: ignore[no-redef]
-    import net_guard  # type: ignore[no-redef]
-
+from research import (
+    atomic_io,
+    gguf_utils,
+    ingest,
+    internet_service,
+    model_resource_manager,
+    net_guard,
+)
 
 # ---------------------------------------------------------------------------
 # Constants & Guardrail Caps
@@ -75,7 +66,7 @@ ALLOWED_HUB_HOST_SUFFIXES = (
     "registry.ollama.ai",
 )
 
-SHARD_RE = local_sidecars.GGUF_SHARD_RE
+SHARD_RE = gguf_utils.GGUF_SHARD_RE
 
 PARAM_SIZE_RE = re.compile(r"(?<![A-Za-z0-9])(\d+(?:\.\d+)?)\s*[bB](?![A-Za-z0-9])")
 
@@ -745,7 +736,7 @@ def _infer_param_label(
 
 
 def _extract_quant_from_filename(filename: str) -> str:
-    return local_sidecars.parse_gguf_quantization(filename)
+    return gguf_utils.parse_gguf_quantization(filename)
 
 
 def _fit_badge_from_mode(fit_mode: str) -> dict[str, str]:
@@ -1043,10 +1034,8 @@ def search_models(
     online = bool(check_net())
     snap = hw_snapshot
     if snap is None:
-        if __package__:
-            from . import hardware_deep_probe
-        else:
-            import hardware_deep_probe  # type: ignore[no-redef]
+        from research import hardware_deep_probe
+
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 
     results: list[dict[str, Any]] = []
@@ -1180,10 +1169,8 @@ def get_model_detail(
 
     snap = hw_snapshot
     if snap is None:
-        if __package__:
-            from . import hardware_deep_probe
-        else:
-            import hardware_deep_probe  # type: ignore[no-redef]
+        from research import hardware_deep_probe
+
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 
     # Ollama catalog detail
@@ -1642,7 +1629,7 @@ class LocalGGUFIndexer:
 
     def _safe_walk_gguf(self, root: Path) -> tuple[list[Path], int, bool]:
         """Bounded, symlink-safe recursive directory traversal returning (.gguf paths, skipped_symlinks, capped)."""
-        return local_sidecars._walk_safe_gguf_files(
+        return gguf_utils._walk_safe_gguf_files(
             root,
             max_depth=self.max_depth,
             max_files=self.max_files,
@@ -1702,7 +1689,7 @@ class LocalGGUFIndexer:
                 capped_any = capped_any or was_capped
 
                 # Group by parent directory to associate mmproj files & split shards cleanly
-                for bundle in local_sidecars.group_gguf_bundles(gguf_files):
+                for bundle in gguf_utils.group_gguf_bundles(gguf_files):
                     gf = bundle.primary_path
                     shard_count = bundle.shard_count
                     shard_paths = [str(sp) for sp in bundle.shard_paths]
@@ -1848,7 +1835,7 @@ class LocalGGUFIndexer:
         fit_rows = model_resource_manager.build_model_fit_matrix(
             raw_models, hw_snapshot=hw_snapshot
         )
-        out: list[dict[str, Any]] = []
+        out = []
         for idx, m in enumerate(raw_models):
             fit_raw = fit_rows[idx] if idx < len(fit_rows) else {}
             badge_info = _fit_badge_from_mode(

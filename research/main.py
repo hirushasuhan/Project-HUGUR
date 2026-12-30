@@ -14,7 +14,7 @@ import json
 import logging
 import sys
 from dataclasses import asdict
-from typing import Any
+from typing import Any, cast
 
 _log = logging.getLogger(__name__)
 
@@ -25,24 +25,14 @@ if hasattr(sys.stdout, "reconfigure"):
     except Exception:
         pass
 
-if __package__:
-    from .agent_core import StatelessAgentCore  # noqa: E402
-    from .ast_guard import check_source  # noqa: E402
-    from .benchmark import OfflineNetwork, run_purge_benchmark  # noqa: E402
-    from .hardware_telemetry import HardwareTelemetry, format_snapshot  # noqa: E402
-    from .local_knowledge import CompositeKnowledge, LocalKnowledge  # noqa: E402
-    from .network_pipeline import NetworkPipeline  # noqa: E402
-    from .outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy  # noqa: E402
-    from .reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner  # noqa: E402
-else:
-    from agent_core import StatelessAgentCore  # type: ignore[no-redef]  # noqa: E402
-    from ast_guard import check_source  # type: ignore[no-redef]  # noqa: E402
-    from benchmark import OfflineNetwork, run_purge_benchmark  # type: ignore[no-redef]  # noqa: E402
-    from hardware_telemetry import HardwareTelemetry, format_snapshot  # type: ignore[no-redef]  # noqa: E402
-    from local_knowledge import CompositeKnowledge, LocalKnowledge  # type: ignore[no-redef]  # noqa: E402
-    from network_pipeline import NetworkPipeline  # type: ignore[no-redef]  # noqa: E402
-    from outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy  # type: ignore[no-redef]  # noqa: E402
-    from reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner  # type: ignore[no-redef]  # noqa: E402
+from research.agent_core import StatelessAgentCore  # noqa: E402
+from research.ast_guard import check_source  # noqa: E402
+from research.benchmark import OfflineNetwork, run_purge_benchmark  # noqa: E402
+from research.hardware_telemetry import HardwareTelemetry, format_snapshot  # noqa: E402
+from research.local_knowledge import CompositeKnowledge, LocalKnowledge  # noqa: E402
+from research.network_pipeline import NetworkPipeline  # noqa: E402
+from research.outbound_policy import DEFAULT_ALLOWED_DOMAINS, OutboundPolicy  # noqa: E402
+from research.reasoner import LocalLLMReasoner, NeuroSymbolicReasoner, TemplateReasoner  # noqa: E402
 
 BANNER = """
 ========================================================================
@@ -150,8 +140,7 @@ def interactive(telemetry, agent_factory, lang, transport) -> None:
             elif choice == "3":
                 run_benchmark(
                     lambda: StatelessAgentCore(
-                        telemetry=telemetry,
-                        network=OfflineNetwork(),  # type: ignore[arg-type]
+                        telemetry=telemetry, network=cast(Any, OfflineNetwork())
                     ),
                     8,
                     online=False,
@@ -242,10 +231,7 @@ def main(argv=None) -> int:
     )
     args = ap.parse_args(argv)
 
-    if __package__:
-        from .net_guard import is_internet_enabled as _is_internet_enabled
-    else:
-        from net_guard import is_internet_enabled as _is_internet_enabled  # type: ignore[no-redef]
+    from research.net_guard import is_internet_enabled as _is_internet_enabled
 
     telemetry = HardwareTelemetry()
     policy = OutboundPolicy(

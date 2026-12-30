@@ -6,11 +6,11 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from agent_core import StatelessAgentCore
-from local_knowledge import CompositeKnowledge, LocalKnowledge
-from net_guard import UrlRejected
-from network_pipeline import NetworkPipeline
-from outbound_policy import OutboundPolicy
+from research.agent_core import StatelessAgentCore
+from research.local_knowledge import CompositeKnowledge, LocalKnowledge
+from research.net_guard import UrlRejected
+from research.network_pipeline import NetworkPipeline
+from research.outbound_policy import OutboundPolicy
 
 NOTE = (
     "Rust ownership means every value has a single owner and the value is dropped when the owner goes out of scope. "

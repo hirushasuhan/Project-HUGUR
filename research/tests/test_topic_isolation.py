@@ -6,12 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import context_engine
-import conversation_dag
-import thinking_engine
-import topic_router
-
 from desktop.bridge_server import ChatJobManager, PAIBridgeHandler
+from research import context_engine, conversation_dag, thinking_engine, topic_router
 
 
 def _fake_github_token() -> str:
@@ -820,9 +816,8 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         import os
         from unittest import mock
 
-        import graph_bridge
-
         from desktop import bridge_server
+        from research import graph_bridge
 
         class _StopAfterRouting(Exception):
             pass

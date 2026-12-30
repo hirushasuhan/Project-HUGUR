@@ -26,15 +26,9 @@ import os
 import sys
 from ctypes import wintypes
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from research.atomic_io import atomic_write_text
-else:
-    if __package__:
-        from .atomic_io import atomic_write_text
-    else:
-        from atomic_io import atomic_write_text
+from research.atomic_io import atomic_write_text
 
 DPAPI_PREFIX = "dpapi:"
 CRYPTPROTECT_UI_FORBIDDEN = 0x01

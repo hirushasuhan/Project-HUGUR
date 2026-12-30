@@ -20,8 +20,8 @@ from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 
-import shell  # noqa: E402
-from shell import (  # noqa: E402
+from research import shell  # noqa: E402
+from research.shell import (  # noqa: E402
     DEVELOPER_CREDIT,
     MAX_HISTORY_BYTES,
     SHELL_HELP,
@@ -229,7 +229,7 @@ class VirtualTerminalStream(DummyStream):
 
 class TestInteractiveShellADR014(unittest.TestCase):
     def setUp(self) -> None:
-        import shell
+        from research import shell
 
         shell._active_model_override = None
         shell._session_active_project = None
@@ -237,7 +237,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         os.environ.pop("PAI_ACTIVE_PROJECT", None)
 
     def tearDown(self) -> None:
-        import shell
+        from research import shell
 
         shell._active_model_override = None
         shell._session_active_project = None
@@ -252,10 +252,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
         When isatty() is True on stdin/stdout, running pai without args enters shell.
         When isatty() is False (piped/redirected), prints help text and exits 0.
         """
-        from pai import main as pai_main
+        from research.pai import main as pai_main
 
         # Case A: Non-interactive (redirected/piped) -> prints CLI help and exits 0
-        with patch("shell.is_interactive_terminal", return_value=False):
+        with patch("research.shell.is_interactive_terminal", return_value=False):
             with patch("sys.stdout", new_callable=io.StringIO) as mock_stdout:
                 exit_code = pai_main([])
                 self.assertEqual(exit_code, 0)
@@ -264,8 +264,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 self.assertIn("subcommands", out.lower())
 
         # Case B: Interactive terminal -> enters shell
-        with patch("shell.is_interactive_terminal", return_value=True):
-            with patch("shell.run_interactive_shell", return_value=0) as mock_shell:
+        with patch("research.shell.is_interactive_terminal", return_value=True):
+            with patch(
+                "research.shell.run_interactive_shell", return_value=0
+            ) as mock_shell:
                 exit_code = pai_main([])
                 self.assertEqual(exit_code, 0)
                 mock_shell.assert_called_once()
@@ -336,7 +338,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             outputs: list[str] = []
             inputs = iter([rejected_cmd, "/exit"])
 
-            with patch("pai.main") as mock_pai_main:
+            with patch("research.pai.main") as mock_pai_main:
                 exit_code = run_interactive_shell(
                     input_fn=lambda _, _inputs=inputs: next(_inputs),
                     output_fn=outputs.append,
@@ -368,7 +370,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         inputs = iter(["Can you write a poem about rust?", "/exit"])
         outputs: list[str] = []
 
-        with patch("shell.execute_subcommand") as mock_exec:
+        with patch("research.shell.execute_subcommand") as mock_exec:
             exit_code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -388,7 +390,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertEqual(act, "chat")
         self.assertEqual(argv, ["chat", "--", prompt])
 
-        from pai import build_parser
+        from research.pai import build_parser
 
         parser = build_parser()
         args = parser.parse_args(argv)
@@ -454,7 +456,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         def failing_exec(argv):
             raise KeyboardInterrupt()
 
-        with patch("shell.execute_subcommand", side_effect=failing_exec):
+        with patch("research.shell.execute_subcommand", side_effect=failing_exec):
             code_b = run_interactive_shell(
                 input_fn=lambda _: next(exec_inputs),
                 output_fn=outputs_b.append,
@@ -530,7 +532,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
           - Explicitly declare local models rely on static training data without web/clock access.
         """
         # When no model is resident
-        with patch("router.ModelRouter.get_live_resident_model", return_value=None):
+        with patch(
+            "research.router.ModelRouter.get_live_resident_model", return_value=None
+        ):
             banner = get_shell_banner()
             self.assertIn("HUGUR AI Interactive Shell", banner)
             self.assertIn("127.0.0.1:11434", banner)
@@ -543,7 +547,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         # When a model is resident
         with patch(
-            "router.ModelRouter.get_live_resident_model", return_value="qwen2.5:0.5b"
+            "research.router.ModelRouter.get_live_resident_model",
+            return_value="qwen2.5:0.5b",
         ):
             banner_loaded = get_shell_banner()
             self.assertIn("Model: qwen2.5:0.5b", banner_loaded)
@@ -588,7 +593,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
           - TERM='dumb' disables colors.
           - Colors enabled when simulated TTY is active: styled prompt and yellow notice.
         """
-        from shell import BRIGHT_CYAN, YELLOW, colorize, should_enable_color
+        from research.shell import BRIGHT_CYAN, YELLOW, colorize, should_enable_color
 
         # Case A: Not a TTY -> no colors, no escape bytes
         mock_non_tty = MagicMock()
@@ -613,7 +618,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("NO_COLOR", None)
             os.environ.pop("TERM", None)
-            with patch("shell.enable_windows_vt", return_value=True):
+            with patch("research.shell.enable_windows_vt", return_value=True):
                 self.assertTrue(should_enable_color(mock_tty))
                 colored_text = colorize("HUGUR", BRIGHT_CYAN, True)
                 self.assertIn("\033[96mHUGUR\033[0m", colored_text)
@@ -634,7 +639,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         # Case A: Probe passes -> verification message printed exactly once
         outputs: list[str] = []
         inputs = iter(["/exit"])
-        with patch("pai.enforce_sandbox_boundary") as mock_enforce:
+        with patch("research.pai.enforce_sandbox_boundary") as mock_enforce:
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -652,7 +657,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         def fail_closed():
             raise SystemExit(5)
 
-        with patch("pai.enforce_sandbox_boundary", side_effect=fail_closed):
+        with patch("research.pai.enforce_sandbox_boundary", side_effect=fail_closed):
             with self.assertRaises(SystemExit) as ctx:
                 run_interactive_shell(
                     input_fn=lambda _: "/exit",
@@ -677,10 +682,12 @@ class TestInteractiveShellADR014(unittest.TestCase):
         outputs: list[str] = []
         inputs = iter(["/time", "/exit"])
 
-        real_dt = datetime.datetime
-        with patch("datetime.datetime") as mock_dt, patch("pai.main") as mock_pai_main:
+        with (
+            patch("datetime.datetime") as mock_dt,
+            patch("research.pai.main") as mock_pai_main,
+        ):
             mock_dt.now.return_value.astimezone.return_value = fake_time
-            mock_dt.side_effect = real_dt
+            mock_dt.side_effect = datetime.datetime
 
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -709,7 +716,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         import argparse
         import datetime
 
-        from pai import cmd_chat
+        from research.pai import cmd_chat
 
         fake_now = datetime.datetime(2026, 10, 28, 14, 30, 0, tzinfo=datetime.UTC)
         captured_prompt: list[str] = []
@@ -731,7 +738,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         real_dt = datetime.datetime
         with (
             patch("datetime.datetime") as mock_dt,
-            patch("pai.call_model_generate", side_effect=mock_call_generate),
+            patch("research.pai.call_model_generate", side_effect=mock_call_generate),
         ):
             mock_dt.now.return_value.astimezone.return_value = fake_now
             mock_dt.side_effect = real_dt
@@ -767,7 +774,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
         """
         import argparse
 
-        from pai import TIME_SENSITIVE_NOTICE, cmd_chat, is_time_sensitive_prompt
+        from research.pai import (
+            TIME_SENSITIVE_NOTICE,
+            cmd_chat,
+            is_time_sensitive_prompt,
+        )
 
         # Finding EV & FA: Positive controls across domains and languages
         self.assertTrue(is_time_sensitive_prompt("what is the price of bitcoin"))
@@ -826,7 +837,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
             seed=42,
         )
         with patch(
-            "pai.call_model_generate", return_value="The president is John Doe."
+            "research.pai.call_model_generate",
+            return_value="The president is John Doe.",
         ):
             with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
                 rc = cmd_chat(args_temporal)
@@ -845,7 +857,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
             temperature=0.0,
             seed=42,
         )
-        with patch("pai.call_model_generate", return_value="def solve(): return 42"):
+        with patch(
+            "research.pai.call_model_generate", return_value="def solve(): return 42"
+        ):
             with patch("sys.stdout", new_callable=io.StringIO) as mock_out:
                 rc = cmd_chat(args_coding)
                 self.assertEqual(rc, 0)
@@ -868,7 +882,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         import argparse
         import json
 
-        from pai import cmd_chat, is_plain_datetime_query
+        from research.pai import cmd_chat, is_plain_datetime_query
 
         # Recognizer positive controls (English, Singlish, Sinhala) - must be True
         positives = [
@@ -924,9 +938,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
             )
             with (
                 patch(
-                    "shell.get_current_system_clock_context", return_value=fake_clock
+                    "research.shell.get_current_system_clock_context",
+                    return_value=fake_clock,
                 ),
-                patch("pai.call_model_generate") as mock_gen,
+                patch("research.pai.call_model_generate") as mock_gen,
                 patch("sys.stdout", new_callable=io.StringIO) as mock_out,
             ):
                 rc = cmd_chat(args)
@@ -950,10 +965,12 @@ class TestInteractiveShellADR014(unittest.TestCase):
             )
             with (
                 patch(
-                    "shell.get_current_system_clock_context", return_value=fake_clock
+                    "research.shell.get_current_system_clock_context",
+                    return_value=fake_clock,
                 ),
                 patch(
-                    "pai.call_model_generate", return_value="Model answer for query"
+                    "research.pai.call_model_generate",
+                    return_value="Model answer for query",
                 ) as mock_gen,
                 patch("sys.stdout", new_callable=io.StringIO) as mock_out,
             ):
@@ -974,8 +991,11 @@ class TestInteractiveShellADR014(unittest.TestCase):
             seed=42,
         )
         with (
-            patch("shell.get_current_system_clock_context", return_value=fake_clock),
-            patch("pai.call_model_generate") as mock_gen,
+            patch(
+                "research.shell.get_current_system_clock_context",
+                return_value=fake_clock,
+            ),
+            patch("research.pai.call_model_generate") as mock_gen,
             patch("sys.stdout", new_callable=io.StringIO) as mock_out,
         ):
             rc = cmd_chat(args_json)
@@ -1006,8 +1026,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 patch("sys.stdout", new_callable=io.StringIO) as mock_out,
                 patch("sys.stderr", new_callable=io.StringIO),
             ):
-                with patch("pai.enforce_sandbox_boundary"):
-                    from pai import cmd_code
+                with patch("research.pai.enforce_sandbox_boundary"):
+                    from research.pai import cmd_code
 
                     cmd_code(
                         MagicMock(
@@ -1025,8 +1045,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 patch("sys.stdout", new_callable=io.StringIO) as mock_out,
                 patch("sys.stderr", new_callable=io.StringIO),
             ):
-                with patch("pai.enforce_sandbox_boundary"):
-                    from pai import cmd_code
+                with patch("research.pai.enforce_sandbox_boundary"):
+                    from research.pai import cmd_code
 
                     cmd_code(
                         MagicMock(
@@ -1053,9 +1073,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
         mock_stream = DummyStream(encoding="utf-8", is_tty=True)
 
         with (
-            patch("shell.is_interactive_terminal", return_value=True),
-            patch("shell.enable_windows_vt", return_value=True),
-            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
+            patch("research.shell.is_interactive_terminal", return_value=True),
+            patch("research.shell.enable_windows_vt", return_value=True),
+            patch("research.shell.get_terminal_dimensions", return_value=(80, 24)),
             patch.dict(os.environ, {"PAI_PINNED_HEADER": "1"}, clear=False),
         ):
             os.environ.pop("PAI_NO_PINNED_HEADER", None)
@@ -1066,7 +1086,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             inputs = iter(["/exit"])
             outputs: list[str] = []
 
-            with patch("pai.enforce_sandbox_boundary"):
+            with patch("research.pai.enforce_sandbox_boundary"):
                 code = run_interactive_shell(
                     input_fn=lambda _: next(inputs),
                     output_fn=outputs.append,
@@ -1121,15 +1141,15 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         # Case D: Height < 20
         with (
-            patch("shell.is_interactive_terminal", return_value=True),
-            patch("shell.get_terminal_dimensions", return_value=(80, 19)),
+            patch("research.shell.is_interactive_terminal", return_value=True),
+            patch("research.shell.get_terminal_dimensions", return_value=(80, 19)),
         ):
             self.assertFalse(should_pin_header(mock_tty))
 
         # Case E: Width < 60
         with (
-            patch("shell.is_interactive_terminal", return_value=True),
-            patch("shell.get_terminal_dimensions", return_value=(59, 25)),
+            patch("research.shell.is_interactive_terminal", return_value=True),
+            patch("research.shell.get_terminal_dimensions", return_value=(59, 25)),
         ):
             self.assertFalse(should_pin_header(mock_tty))
 
@@ -1139,7 +1159,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         inputs = iter(["/exit"])
         outputs: list[str] = []
 
-        with patch("pai.enforce_sandbox_boundary"):
+        with patch("research.pai.enforce_sandbox_boundary"):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
                 output_fn=outputs.append,
@@ -1166,13 +1186,13 @@ class TestInteractiveShellADR014(unittest.TestCase):
         mock_stream = DummyStream(encoding="utf-8", is_tty=True)
 
         # Case 1: Dimensions unchanged -> returns same dimensions, writes nothing
-        with patch("shell.get_terminal_dimensions", return_value=(80, 24)):
+        with patch("research.shell.get_terminal_dimensions", return_value=(80, 24)):
             res = check_and_apply_resize((80, 24), stream=mock_stream)
             self.assertEqual(res, (80, 24))
             self.assertEqual(mock_stream.getvalue(), "")
 
         # Case 2: Terminal resized from 80x24 to 120x40
-        with patch("shell.get_terminal_dimensions", return_value=(120, 40)):
+        with patch("research.shell.get_terminal_dimensions", return_value=(120, 40)):
             res = check_and_apply_resize((80, 24), stream=mock_stream)
             self.assertEqual(res, (120, 40))
             out = mock_stream.getvalue()
@@ -1279,7 +1299,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             patch("builtins.open", side_effect=spy_open),
             patch("pathlib.Path.write_text") as mock_write_text,
             patch("pathlib.Path.write_bytes") as mock_write_bytes,
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -1337,8 +1357,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
         pinned_stream = DummyStream(encoding="utf-8", is_tty=True)
 
         with (
-            patch("shell.should_pin_header", return_value=True),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.should_pin_header", return_value=True),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             inputs = iter(["/clear", "/exit"])
             outputs: list[str] = []
@@ -1356,8 +1376,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
         unpinned_stream = DummyStream(encoding="utf-8", is_tty=False)
 
         with (
-            patch("shell.should_pin_header", return_value=False),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.should_pin_header", return_value=False),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             inputs = iter(["/clear", "/exit"])
             outputs = []
@@ -1419,9 +1439,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
             raise RuntimeError("Model crashed")
 
         with (
-            patch("shell.execute_subcommand", side_effect=bomb),
-            patch("shell.should_pin_header", return_value=False),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.execute_subcommand", side_effect=bomb),
+            patch("research.shell.should_pin_header", return_value=False),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             inputs = iter(["/chat boom", "/exit"])
             outputs: list[str] = []
@@ -1443,7 +1463,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         or \033[2J to clear the screen) are sanitized by sanitize_terminal_output,
         guaranteeing that untrusted model responses cannot break out of or corrupt terminal margins.
         """
-        from ingest import sanitize_terminal_output
+        from research.ingest import sanitize_terminal_output
 
         malicious_model_payloads = [
             "Normal answer \033[r breaking scroll region",
@@ -1475,11 +1495,17 @@ class TestInteractiveShellADR014(unittest.TestCase):
           - 'python -c "import shell"' outputs exactly 0 bytes to both stdout and stderr.
         """
         repo_root = str(RESEARCH_DIR.parent)
-        pai_py = str(RESEARCH_DIR / "pai.py")
 
         # 1. JSON mode with piped stdout
         res_json = subprocess.run(
-            [sys.executable, pai_py, "chat", "what is the date", "--json"],
+            [
+                sys.executable,
+                "-m",
+                "research.pai",
+                "chat",
+                "what is the date",
+                "--json",
+            ],
             capture_output=True,
             cwd=repo_root,
             check=False,
@@ -1492,7 +1518,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         # 2. Text mode with piped stdout
         res_text = subprocess.run(
-            [sys.executable, pai_py, "chat", "what is the date"],
+            [sys.executable, "-m", "research.pai", "chat", "what is the date"],
             capture_output=True,
             cwd=repo_root,
             check=False,
@@ -1504,7 +1530,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         self.assertIn("Current local time:", res_text.stdout.decode("utf-8"))
 
         # 3. Import shell and exit: exactly 0 bytes on stdout and stderr
-        cmd_import = "import sys; sys.path.insert(0, 'research'); import shell"
+        cmd_import = "import research.shell"
         res_import = subprocess.run(
             [sys.executable, "-c", cmd_import],
             capture_output=True,
@@ -1547,10 +1573,13 @@ class TestInteractiveShellADR014(unittest.TestCase):
             return cmd
 
         with (
-            patch("shell.should_pin_header", return_value=True),
-            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
-            patch("shell.get_resident_model_name", return_value="no model loaded yet"),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.should_pin_header", return_value=True),
+            patch("research.shell.get_terminal_dimensions", return_value=(80, 24)),
+            patch(
+                "research.shell.get_resident_model_name",
+                return_value="no model loaded yet",
+            ),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=turn_input,
@@ -1560,7 +1589,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
             self.assertEqual(code, 0)
 
         # Retrieve reference header lines for 80 columns without color
-        with patch("shell.get_resident_model_name", return_value="no model loaded yet"):
+        with patch(
+            "research.shell.get_resident_model_name", return_value="no model loaded yet"
+        ):
             ref_lines = get_pinned_header_lines(80, color_enabled=False, stream=stream)
         self.assertEqual(len(ref_lines), 5)
 
@@ -1612,8 +1643,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
         stream = VirtualTerminalStream(screen, encoding="utf-8", is_tty=True)
 
         with (
-            patch("shell.should_enable_color", return_value=False),
-            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
+            patch("research.shell.should_enable_color", return_value=False),
+            patch("research.shell.get_terminal_dimensions", return_value=(80, 24)),
         ):
             setup_pinned_layout(stream)
 
@@ -1626,8 +1657,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
         # Event A: Resize smaller to 20 rows, 70 cols
         screen.resize(20, 70)
         with (
-            patch("shell.should_enable_color", return_value=False),
-            patch("shell.get_terminal_dimensions", return_value=(70, 20)),
+            patch("research.shell.should_enable_color", return_value=False),
+            patch("research.shell.get_terminal_dimensions", return_value=(70, 20)),
         ):
             new_dims = check_and_apply_resize((80, 24), stream=stream)
             self.assertEqual(new_dims, (70, 20))
@@ -1648,8 +1679,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
         # Event B: Resize larger to 35 rows, 100 cols
         screen.resize(35, 100)
         with (
-            patch("shell.should_enable_color", return_value=False),
-            patch("shell.get_terminal_dimensions", return_value=(100, 35)),
+            patch("research.shell.should_enable_color", return_value=False),
+            patch("research.shell.get_terminal_dimensions", return_value=(100, 35)),
         ):
             new_dims2 = check_and_apply_resize((70, 20), stream=stream)
             self.assertEqual(new_dims2, (100, 35))
@@ -1683,9 +1714,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         inputs = iter(["/time", "/clear", "/exit"])
         with (
-            patch("shell.should_pin_header", return_value=True),
-            patch("shell.get_terminal_dimensions", return_value=(80, 24)),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.should_pin_header", return_value=True),
+            patch("research.shell.get_terminal_dimensions", return_value=(80, 24)),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=lambda prompt: next(inputs),
@@ -1716,10 +1747,13 @@ class TestInteractiveShellADR014(unittest.TestCase):
         inputs = iter(["/exit"])
 
         with (
-            patch("shell.should_pin_header", return_value=True),
-            patch("shell.setup_pinned_layout"),
-            patch("shell.get_resident_model_name", return_value="no model loaded yet"),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.should_pin_header", return_value=True),
+            patch("research.shell.setup_pinned_layout"),
+            patch(
+                "research.shell.get_resident_model_name",
+                return_value="no model loaded yet",
+            ),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -1759,8 +1793,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {"NO_COLOR": "1"}),
-            patch("shell.should_pin_header", return_value=False),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.should_pin_header", return_value=False),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -1913,7 +1947,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_save_command_extracted_code_and_text(self) -> None:
         """Asserts /save extracts fenced code and writes files with directory creation."""
-        from shell import (
+        from research.shell import (
             add_to_session_history,
             clear_session_history,
             save_session_output_to_file,
@@ -1954,7 +1988,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_wifi_command_and_format(self) -> None:
         """Asserts /wifi parses and format_wifi_report displays table with signals."""
-        from shell import format_wifi_report
+        from research.shell import format_wifi_report
 
         action, argv = parse_shell_line("/wifi")
         self.assertEqual(action, "wifi")
@@ -1988,10 +2022,10 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
         with (
             patch(
-                "shell.execute_subcommand",
+                "research.shell.execute_subcommand",
                 side_effect=lambda a: executed_cmds.append(a) or 0,
             ),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -2006,7 +2040,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_smart_folder_save(self) -> None:
         """Asserts /save to directory targets automatically chooses smart filename."""
-        from shell import (
+        from research.shell import (
             add_to_session_history,
             clear_session_history,
             save_session_output_to_file,
@@ -2057,7 +2091,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             self.assertIn("Drone Simulator", saved_file.read_text(encoding="utf-8"))
 
         # Natural language save intent parsing
-        from shell import parse_shell_line
+        from research.shell import parse_shell_line
 
         act_s1, args_s1 = parse_shell_line(
             "save that game in dron simulator folder in downloads"
@@ -2083,7 +2117,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_terminal_title_and_compact_prompt(self) -> None:
         """Asserts set_terminal_title emits OSC 0 and compact prompt header contains HUGUR and model."""
-        from shell import get_compact_prompt_header, set_terminal_title
+        from research.shell import get_compact_prompt_header, set_terminal_title
 
         stream = DummyStream()
         set_terminal_title("Test Title", stream=stream)
@@ -2096,7 +2130,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_multiturn_chat_memory(self) -> None:
         """Asserts multi-turn chat in shell tracks turns and injects PAI_CHAT_HISTORY env var."""
-        from shell import _session_chat_turns
+        from research.shell import _session_chat_turns
 
         _session_chat_turns.clear()
 
@@ -2111,8 +2145,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
             return 0
 
         with (
-            patch("shell.execute_subcommand", side_effect=mock_exec),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.execute_subcommand", side_effect=mock_exec),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -2132,7 +2166,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_resolve_target_file_and_edit_file(self) -> None:
         """Asserts resolve_target_file and edit_target_file correctly update file and create backup."""
-        from shell import edit_target_file, resolve_target_file
+        from research.shell import edit_target_file, resolve_target_file
 
         with tempfile.TemporaryDirectory() as td:
             temp_dir = Path(td)
@@ -2182,7 +2216,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_edit_parsing_and_repl_execution(self) -> None:
         """Asserts /edit, edit, and natural language file editing parse and execute in REPL."""
-        from shell import _session_chat_turns, parse_shell_line
+        from research.shell import _session_chat_turns, parse_shell_line
 
         _session_chat_turns.clear()
 
@@ -2226,8 +2260,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 return 0
 
             with (
-                patch("shell.execute_subcommand", side_effect=mock_exec),
-                patch("pai.enforce_sandbox_boundary"),
+                patch("research.shell.execute_subcommand", side_effect=mock_exec),
+                patch("research.pai.enforce_sandbox_boundary"),
             ):
                 code = run_interactive_shell(
                     input_fn=lambda _: next(inputs),
@@ -2244,7 +2278,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_model_switching(self) -> None:
         """Asserts model listing, resolving, switching, and REPL argv injection."""
-        from shell import (
+        from research.shell import (
             format_models_list,
             get_available_models,
             parse_shell_line,
@@ -2300,8 +2334,8 @@ class TestInteractiveShellADR014(unittest.TestCase):
             return 0
 
         with (
-            patch("shell.execute_subcommand", side_effect=mock_exec),
-            patch("pai.enforce_sandbox_boundary"),
+            patch("research.shell.execute_subcommand", side_effect=mock_exec),
+            patch("research.pai.enforce_sandbox_boundary"),
         ):
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),
@@ -2321,7 +2355,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         if "--" in matching_cmd:
             self.assertLess(matching_cmd.index("--model"), matching_cmd.index("--"))
 
-        from pai import build_parser
+        from research.pai import build_parser
 
         parser = build_parser()
         for cmd in executed_argvs:
@@ -2330,7 +2364,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_project_scaffold(self) -> None:
         """Asserts create_project_scaffold generates web, 3d, and python project files."""
-        from shell import create_project_scaffold, parse_shell_line
+        from research.shell import create_project_scaffold, parse_shell_line
 
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
@@ -2438,7 +2472,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_bug_analysis_and_fix(self) -> None:
         """Asserts analyze_and_fix_bugs finds issues, creates backup, and writes fixed code."""
-        from shell import analyze_and_fix_bugs, parse_shell_line
+        from research.shell import analyze_and_fix_bugs, parse_shell_line
 
         with tempfile.TemporaryDirectory() as td:
             temp_dir = Path(td)
@@ -2478,7 +2512,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_browser_integration(self) -> None:
         """Asserts open_in_browser opens URLs, files, auto-detects index.html, and handles errors."""
-        from shell import open_in_browser, parse_shell_line
+        from research.shell import open_in_browser, parse_shell_line
 
         with patch("webbrowser.open", return_value=True) as mock_wb:
             # 1. URL opening
@@ -2520,7 +2554,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
 
     def test_shell_skills_system(self) -> None:
         """Asserts starter skills seeding, listing, getting, saving, deleting, and matching."""
-        from shell import (
+        from research.shell import (
             delete_skill,
             ensure_starter_skills,
             find_matching_skills,
@@ -2641,9 +2675,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
                 outputs: list[str] = []
 
                 with (
-                    patch("shell.execute_subcommand", side_effect=mock_exec),
+                    patch("research.shell.execute_subcommand", side_effect=mock_exec),
                     patch("webbrowser.open", return_value=True),
-                    patch("pai.enforce_sandbox_boundary"),
+                    patch("research.pai.enforce_sandbox_boundary"),
                 ):
                     code = run_interactive_shell(
                         input_fn=lambda _: next(inputs),
@@ -2665,7 +2699,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from shell import (
+        from research.shell import (
             format_project_status,
             get_active_project_dir,
             parse_shell_line,
@@ -2740,9 +2774,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
             )
             outputs: list[str] = []
             with (
-                patch("shell.execute_subcommand", side_effect=mock_exec_sub),
+                patch("research.shell.execute_subcommand", side_effect=mock_exec_sub),
                 patch("webbrowser.open", return_value=True),
-                patch("pai.enforce_sandbox_boundary"),
+                patch("research.pai.enforce_sandbox_boundary"),
             ):
                 code = run_interactive_shell(
                     input_fn=lambda _: next(inputs),
@@ -2768,9 +2802,9 @@ class TestInteractiveShellADR014(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        from capabilities import Risk, create_agent_capability_broker
-        from graphql_agent import GraphQLClient
-        from shell import (
+        from research.capabilities import Risk, create_agent_capability_broker
+        from research.graphql_agent import GraphQLClient
+        from research.shell import (
             parse_shell_line,
             run_interactive_shell,
             set_active_project_dir,
@@ -2862,9 +2896,9 @@ console.log('CCTV Drone Weapons Active');
             )
             outputs: list[str] = []
             with (
-                patch("shell.execute_subcommand", side_effect=mock_exec_cctv),
+                patch("research.shell.execute_subcommand", side_effect=mock_exec_cctv),
                 patch("webbrowser.open", return_value=True),
-                patch("pai.enforce_sandbox_boundary"),
+                patch("research.pai.enforce_sandbox_boundary"),
             ):
                 code = run_interactive_shell(
                     input_fn=lambda _: next(inputs),
@@ -2892,12 +2926,8 @@ console.log('CCTV Drone Weapons Active');
 
     def test_multimodel_team_fipa_acl_and_auto_failover(self) -> None:
         """Verifies multi-model autonomous team roster, FIPA-ACL messaging, and model failover."""
-        from shell import parse_shell_line, set_active_project_dir
-
-        try:
-            from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
-        except ModuleNotFoundError:
-            from multi_agent import MultiAgentTeam, TeamRoleModelRegistry
+        from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
+        from research.shell import parse_shell_line, set_active_project_dir
 
         # 1. Test natural language parsing for developer team and playability fixes
         act_team, args_team = parse_shell_line(
@@ -3108,10 +3138,8 @@ console.log('Playable Verified');
         # 7. Regression: Interactive TTY preflight starts/prompts Ollama before redirect_stdout
         from unittest.mock import MagicMock
 
-        try:
-            from research.service_manager import OllamaServiceManager
-        except ModuleNotFoundError:
-            from service_manager import OllamaServiceManager
+        from research.service_manager import OllamaServiceManager
+
         fake_sm = MagicMock()
         fake_sm.is_running.return_value = False
         fake_sm.ensure_service_running.return_value = (
@@ -3156,10 +3184,8 @@ console.log('Playable Verified');
         import contextlib
         from argparse import Namespace
 
-        try:
-            from research import pai as pai_mod
-        except ModuleNotFoundError:
-            import pai as pai_mod
+        from research import pai as pai_mod
+
         chat_args = Namespace(
             model="llama3.2:3b",
             gemma4_opt_in=False,
@@ -3210,7 +3236,7 @@ console.log('Playable Verified');
 
     def test_project_edit_fix_accuracy_and_safeguards(self) -> None:
         """Asserts active-project /fix resolution, sibling context, stub guard, and syntax self-repair."""
-        from shell import (
+        from research.shell import (
             analyze_and_fix_bugs,
             edit_target_file,
             parse_shell_line,
@@ -3329,8 +3355,8 @@ console.log('Playable Verified');
 
     def test_computer_and_email_automation(self) -> None:
         """Asserts natural Singlish/English email compose, browser search, and allowlisted app automation."""
-        import automation as auto_mod
-        from shell import parse_shell_line
+        from research import automation as auto_mod
+        from research.shell import parse_shell_line
 
         # 1. Natural & slash routing checks
         act_m1, argv_m1 = parse_shell_line(
@@ -3518,10 +3544,8 @@ console.log('Playable Verified');
             mock_wa_clip.assert_called_with("Hello")
 
         # 9. Anti-repetition loop truncation defense
-        try:
-            from pai import _truncate_repetitive_loops
-        except ModuleNotFoundError:
-            from research.pai import _truncate_repetitive_loops
+        from research.pai import _truncate_repetitive_loops
+
         looping_14k = "Mata ada wether eka hoyala denna. " * 300
         truncated = _truncate_repetitive_loops(looping_14k)
         self.assertLess(len(truncated), 200)
@@ -3529,9 +3553,9 @@ console.log('Playable Verified');
 
     def test_antigravity_continuous_agent(self) -> None:
         """Asserts Antigravity IDE and headless agy supervisor loop execution & routing."""
-        import antigravity_driver as agy_drv
-        import automation as auto_mod
-        from shell import parse_shell_line
+        from research import antigravity_driver as agy_drv
+        from research import automation as auto_mod
+        from research.shell import parse_shell_line
 
         # 1. Slash command and natural language routing
         act_a1, argv_a1 = parse_shell_line("/antigravity Three.js 3D game ekak hadanna")
@@ -3669,8 +3693,8 @@ console.log('Playable Verified');
 
     def test_internet_service_and_weather_routing(self) -> None:
         """Asserts live internet commands, Open-Meteo weather and online web search."""
-        import internet_service as net_svc
-        from shell import parse_shell_line
+        from research import internet_service as net_svc
+        from research.shell import parse_shell_line
 
         # 1. Shell routing
         act_w, argv_w = parse_shell_line("/weather Kandy")
@@ -3767,8 +3791,12 @@ console.log('Playable Verified');
 
     def test_cloud_ai_provider_and_switching(self) -> None:
         """Asserts 3rd-party Cloud AI provider configuration, key isolation, and model switching."""
-        import cloud_ai
-        from shell import format_models_list, parse_shell_line, switch_active_model
+        from research import cloud_ai
+        from research.shell import (
+            format_models_list,
+            parse_shell_line,
+            switch_active_model,
+        )
 
         # 1. Shell routing
         act_api, argv_api = parse_shell_line("/api status")
@@ -3832,12 +3860,8 @@ console.log('Playable Verified');
 
     def test_fact_checker_engine_and_shell_routing(self) -> None:
         """Asserts that fact-checking claims, entailment scoring, and shell routing function correctly."""
-        try:
-            import research.fact_checker as fact_checker
-        except ModuleNotFoundError:
-            import fact_checker
-
-        from shell import parse_shell_line
+        import research.fact_checker as fact_checker
+        from research.shell import parse_shell_line
 
         # 1. Shell line parsing
         act_fc, argv_fc = parse_shell_line("/factcheck on")
@@ -3902,7 +3926,7 @@ console.log('Playable Verified');
         self,
     ) -> None:
         """Regression: span-based slicing preserves exact trailing arguments without stray quotes or command-name collisions."""
-        from shell import tokenize_windows_line_with_spans
+        from research.shell import tokenize_windows_line_with_spans
 
         # 1. Direct span tokenizer checks
         line = '/project "my app" build a game'

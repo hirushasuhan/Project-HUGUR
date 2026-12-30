@@ -7,7 +7,12 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from sandbox_policy import SandboxSpec, make_wsb, read_sandbox_results, validate_wsb
+from research.sandbox_policy import (
+    SandboxSpec,
+    make_wsb,
+    read_sandbox_results,
+    validate_wsb,
+)
 
 SPEC = SandboxSpec(
     r"C:\work\candidate", r"C:\work\out", r"python C:\pai\input\run_tests.py"

@@ -16,10 +16,9 @@ from unittest import mock
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import conversation_dag  # noqa: E402
-
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import PAI_BRIDGE_TOKEN, ChatJobManager, PAIBridgeHandler  # noqa: E402
+from research import conversation_dag  # noqa: E402
 
 RICH_ASSISTANT_KEYS = (
     "thinking",

@@ -8,9 +8,9 @@ import threading
 import unittest
 from unittest import mock
 
-import pai
-from hardware_telemetry import HardwareBudget
-from router import (
+from research import pai
+from research.hardware_telemetry import HardwareBudget
+from research.router import (
     ModelRouter,
     check_singlish_promotion_gate,
     detect_singlish_or_sinhala,

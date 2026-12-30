@@ -16,11 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import ingest
-except ModuleNotFoundError:
-    import ingest
-
+from research import ingest
 
 _EXCLUDED_DIRS = frozenset(
     {

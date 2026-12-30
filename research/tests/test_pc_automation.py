@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 # Ensure research directory is in sys.path
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 
-import automation as auto_mod  # noqa: E402
+from research import automation as auto_mod  # noqa: E402
 
 
 class TestPCAutomation(unittest.TestCase):
@@ -257,10 +257,7 @@ class TestPCAutomation(unittest.TestCase):
         # Negative control + 7-day Open-Meteo parsing check
         import json as _json
 
-        try:
-            import internet_service as net_svc
-        except ImportError:
-            from research import internet_service as net_svc
+        from research import internet_service as net_svc
 
         fake_open_meteo = _json.dumps(
             {

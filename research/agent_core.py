@@ -22,18 +22,11 @@ from typing import Any
 
 _log = logging.getLogger(__name__)
 
-if __package__:
-    from .hardware_telemetry import HardwareBudget, HardwareTelemetry  # noqa: E402
-    from .memory_probe import rss_bytes  # noqa: E402
-    from .network_pipeline import NetworkPipeline  # noqa: E402
-    from .reasoner import Reasoner, TemplateReasoner  # noqa: E402
-    from .secure_buffer import SecureBuffer  # noqa: E402
-else:
-    from hardware_telemetry import HardwareBudget, HardwareTelemetry  # type: ignore[no-redef]  # noqa: E402
-    from memory_probe import rss_bytes  # type: ignore[no-redef]  # noqa: E402
-    from network_pipeline import NetworkPipeline  # type: ignore[no-redef]  # noqa: E402
-    from reasoner import Reasoner, TemplateReasoner  # type: ignore[no-redef]  # noqa: E402
-    from secure_buffer import SecureBuffer  # type: ignore[no-redef]  # noqa: E402
+from research.hardware_telemetry import HardwareBudget, HardwareTelemetry  # noqa: E402
+from research.memory_probe import rss_bytes  # noqa: E402
+from research.network_pipeline import NetworkPipeline  # noqa: E402
+from research.reasoner import Reasoner, TemplateReasoner  # noqa: E402
+from research.secure_buffer import SecureBuffer  # noqa: E402
 
 _TRIGGER = re.compile(
     r"^\s*(?:what is|what are|who is|who was|explain|research|how does|summari[sz]e|tell me about)\s+(.+?)[\s?.!]*$",

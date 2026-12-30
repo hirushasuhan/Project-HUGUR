@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 RESEARCH_DIR = os.path.dirname(TEST_DIR)
 
-import cloud_ai  # noqa: E402
-from quota_engine import QuotaLedger  # noqa: E402
+from research import cloud_ai  # noqa: E402
+from research.quota_engine import QuotaLedger  # noqa: E402
 
 
 class TestEnhancedCloudAI(unittest.TestCase):
@@ -401,10 +401,8 @@ class TestEnhancedCloudAI(unittest.TestCase):
         import tempfile
         from pathlib import Path
 
-        import cowork
-        import multi_agent
-
         from desktop import bridge_server
+        from research import cowork, multi_agent
 
         # 1. Explicit zero-key cloud model routes via cloud when online even with zero personal API keys; fails closed offline
         with (
@@ -626,9 +624,8 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
     def test_cold_and_warm_load_regression_guard(self):
         from pathlib import Path
 
-        import multi_agent
-
         from desktop import bridge_server
+        from research import multi_agent
 
         num_keys = 20
         cloud_ai.save_cloud_config(self._build_multi_key_config(num_keys))
@@ -959,7 +956,7 @@ class TestCloudStatusJsonRedaction(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
 
-        import pai  # noqa: E402
+        from research import pai  # noqa: E402
 
         list_secret = "".join(["sk-", "LISTSECRETKEY", "1234567890"])
         str_secret = "".join(["gsk_", "STRINGSECRET", "0987654321"])
@@ -1036,7 +1033,7 @@ class TestCloudStatusJsonRedaction(unittest.TestCase):
         import tempfile
         from contextlib import redirect_stdout
 
-        import pai  # noqa: E402
+        from research import pai  # noqa: E402
 
         provider_secret = "".join(["sk-", "PERSISTEDPROVIDER", "11223344"])
         model_secret = "".join(["sk-", "PERSISTEDMODEL", "55667788"])
