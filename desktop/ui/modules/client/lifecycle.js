@@ -1616,10 +1616,15 @@ export function switchTab(tab) {
   const runTabActivation = () => {
     if (currentTab !== tab) return;
     if (tab === "models") {
-      if (typeof loadInstalledModels === "function") loadInstalledModels();
-      if (typeof loadHubSearch === "function") loadHubSearch();
-      if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
-      if (typeof loadHubQueue === "function") loadHubQueue();
+      if (typeof loadInstalledModels === "function") loadInstalledModels({ forceFit: false });
+      const activeHubTab = (typeof _hubState !== "undefined" && _hubState && _hubState.activeTab) || "discover";
+      if (activeHubTab === "local") {
+        if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
+      } else if (activeHubTab === "queue") {
+        if (typeof loadHubQueue === "function") loadHubQueue();
+      } else {
+        if (typeof loadHubSearch === "function") loadHubSearch();
+      }
     }
     if (tab === "cloud" && typeof loadCloudModels === "function") {
       loadCloudModels();

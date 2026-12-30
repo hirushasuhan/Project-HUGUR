@@ -64,7 +64,7 @@ export function switchHubTab(tabName, options = {}) {
   }
   if (tabName === "local") {
     loadHubWatchFolders();
-    loadInstalledModels();
+    loadInstalledModels({ forceFit: false });
   } else if (tabName === "queue") {
     loadHubQueue();
   } else if (tabName === "discover" && _hubState.models.length === 0) {
@@ -181,7 +181,7 @@ export function initModelHub() {
             "GGUF Index Updated"
           );
           await loadHubWatchFolders();
-          await loadInstalledModels();
+          await loadInstalledModels({ forceFit: true });
         }
       } catch (err) {
         showToast(`Re-index failed: ${err.message}`, "error");
@@ -239,7 +239,7 @@ export async function addHubWatchFolder(folderPath, label = "") {
       showToast(`Connected watch folder (${cnt} GGUF models indexed).`, "success", "Folder Imported");
       switchHubTab("local");
       await loadHubWatchFolders();
-      await loadInstalledModels();
+      await loadInstalledModels({ forceFit: true });
       return data;
     } else {
       showToast(data.error || "Could not add watch folder.", "error");
@@ -888,7 +888,7 @@ export function renderHubWatchFolders() {
               }
               showToast(`Unlinked watch folder (disk files untouched).`, "info", "Watch Folder Removed");
               await loadHubWatchFolders();
-              await loadInstalledModels();
+              await loadInstalledModels({ forceFit: true });
             } catch (err) {
               const errMsg = _sanitizeHubErrorMessage(err, "Could not unlink watch folder.");
               showToast(errMsg, "error", "Watch Folder Error");
@@ -1159,7 +1159,7 @@ export function renderHubQueue(jobs) {
           await loadHubQueue();
           if (action === "resume" || job.status === "completed") {
             loadHubWatchFolders();
-            loadInstalledModels();
+            loadInstalledModels({ forceFit: true });
           }
         } catch (err) {
           const errMsg = _sanitizeHubErrorMessage(
