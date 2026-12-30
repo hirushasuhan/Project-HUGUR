@@ -459,220 +459,241 @@ class TestMcpApprovalPersistenceAndRetry(unittest.TestCase):
         finally:
             context.close()
 
-    def test_http_403_permission_denied_locks_card_as_blocked_by_policy(self) -> None:
-        s1 = self._make_pending_session(
-            "s_mcp_403", "Policy Blocked Tool", tool="delete_repo", risk="DESTRUCTIVE"
-        )
-        _McpApprovalMockHandler.call_tool_queue = [
-            (
-                403,
-                {
-                    "success": False,
-                    "error": "PermissionDenied: Server is locked in read-only mode.",
-                },
+    def test_http_403_policy_block_and_deny_failure_recovery(self) -> None:
+        with self.subTest("http_403_permission_denied_locks_card_as_blocked_by_policy"):
+            s1 = self._make_pending_session(
+                "s_mcp_403",
+                "Policy Blocked Tool",
+                tool="delete_repo",
+                risk="DESTRUCTIVE",
             )
-        ]
-        context, page = self._open_seeded_page([s1], "s_mcp_403")
-        try:
-            card = page.locator(".hitl-action-card").first
-            card.locator(".btn-approve-mcp-tool").click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-resolved.is-blocked') !== null"
-            )
-            self.assertEqual(
-                card.locator(".hitl-status-badge").text_content(), "Blocked by Policy"
-            )
-            self.assertEqual(card.locator(".hitl-actions button").count(), 0)
-            self.assertIn(
-                "read-only mode",
-                card.locator(".hitl-detail").text_content() or "",
-            )
+            _McpApprovalMockHandler.call_tool_queue = [
+                (
+                    403,
+                    {
+                        "success": False,
+                        "error": "PermissionDenied: Server is locked in read-only mode.",
+                    },
+                )
+            ]
+            context, page = self._open_seeded_page([s1], "s_mcp_403")
+            try:
+                card = page.locator(".hitl-action-card").first
+                card.locator(".btn-approve-mcp-tool").click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-resolved.is-blocked') !== null"
+                )
+                self.assertEqual(
+                    card.locator(".hitl-status-badge").text_content(),
+                    "Blocked by Policy",
+                )
+                self.assertEqual(card.locator(".hitl-actions button").count(), 0)
+                self.assertIn(
+                    "read-only mode",
+                    card.locator(".hitl-detail").text_content() or "",
+                )
 
-            # Verify persisted across reload
-            page.evaluate("async () => { await chatHistoryStore.flushDirty(); }")
-            page.reload(wait_until="load")
-            page.wait_for_function(
-                "typeof switchChatSession === 'function' && Array.isArray(chatSessions) && chatSessions.length > 0"
-            )
-            page.evaluate("switchChatSession('s_mcp_403')")
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-resolved.is-blocked') !== null"
-            )
-            self.assertEqual(
-                page.locator(".hitl-action-card .hitl-actions button").count(), 0
-            )
-        finally:
-            context.close()
+                # Verify persisted across reload
+                page.evaluate("async () => { await chatHistoryStore.flushDirty(); }")
+                page.reload(wait_until="load")
+                page.wait_for_function(
+                    "typeof switchChatSession === 'function' && Array.isArray(chatSessions) && chatSessions.length > 0"
+                )
+                page.evaluate("switchChatSession('s_mcp_403')")
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-resolved.is-blocked') !== null"
+                )
+                self.assertEqual(
+                    page.locator(".hitl-action-card .hitl-actions button").count(), 0
+                )
+            finally:
+                context.close()
 
-    def test_deny_failure_keeps_card_actionable_and_reports_error(self) -> None:
-        s1 = self._make_pending_session("s_mcp_deny_err", "Deny Failure Flow")
-        _McpApprovalMockHandler.call_tool_queue = [
-            (500, {"success": False, "error": "ToolFirewall audit write unavailable"}),
-            (200, {"success": False, "error": "Denial rejected by bridge"}),
-            (200, {"success": True, "denied": True}),
-        ]
-        context, page = self._open_seeded_page([s1], "s_mcp_deny_err")
-        try:
-            card = page.locator(".hitl-action-card").first
-            deny_btn = card.locator(".btn-deny-mcp-tool")
+        with self.subTest("deny_failure_keeps_card_actionable_and_reports_error"):
+            s2 = self._make_pending_session("s_mcp_deny_err", "Deny Failure Flow")
+            _McpApprovalMockHandler.call_tool_queue = [
+                (
+                    500,
+                    {"success": False, "error": "ToolFirewall audit write unavailable"},
+                ),
+                (200, {"success": False, "error": "Denial rejected by bridge"}),
+                (200, {"success": True, "denied": True}),
+            ]
+            context, page = self._open_seeded_page([s2], "s_mcp_deny_err")
+            try:
+                card = page.locator(".hitl-action-card").first
+                deny_btn = card.locator(".btn-deny-mcp-tool")
 
-            # First attempt: HTTP 500 -> stays unlocked, no ToolFirewall logged claim
-            deny_btn.click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-error') !== null"
-            )
-            self.assertFalse(deny_btn.is_disabled())
-            self.assertEqual(
-                card.locator(".hitl-status-badge").text_content(), "Deny Failed"
-            )
-            self.assertIn(
-                "audit write unavailable",
-                card.locator(".hitl-error-notice").text_content() or "",
-            )
-            self.assertNotIn(
-                "logged to ToolFirewall",
-                card.locator(".hitl-detail").text_content() or "",
-            )
+                # First attempt: HTTP 500 -> stays unlocked, no ToolFirewall logged claim
+                deny_btn.click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-error') !== null"
+                )
+                self.assertFalse(deny_btn.is_disabled())
+                self.assertEqual(
+                    card.locator(".hitl-status-badge").text_content(), "Deny Failed"
+                )
+                self.assertIn(
+                    "audit write unavailable",
+                    card.locator(".hitl-error-notice").text_content() or "",
+                )
+                self.assertNotIn(
+                    "logged to ToolFirewall",
+                    card.locator(".hitl-detail").text_content() or "",
+                )
 
-            # Second attempt: HTTP 200 with success: false -> still unlocked
-            deny_btn.click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-error-notice')?.textContent?.includes('Denial rejected')"
-            )
-            self.assertFalse(deny_btn.is_disabled())
+                # Second attempt: HTTP 200 with success: false -> still unlocked
+                deny_btn.click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-error-notice')?.textContent?.includes('Denial rejected')"
+                )
+                self.assertFalse(deny_btn.is_disabled())
 
-            # Third attempt: HTTP 200 with success: true -> locks as Denied
-            deny_btn.click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-resolved.is-denied') !== null"
-            )
-            self.assertEqual(
-                card.locator(".hitl-status-badge").text_content(), "Denied"
-            )
-            self.assertIn(
-                "logged to ToolFirewall",
-                card.locator(".hitl-detail").text_content() or "",
-            )
-            self.assertEqual(card.locator(".hitl-actions button").count(), 0)
-        finally:
-            context.close()
+                # Third attempt: HTTP 200 with success: true -> locks as Denied
+                deny_btn.click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-resolved.is-denied') !== null"
+                )
+                self.assertEqual(
+                    card.locator(".hitl-status-badge").text_content(), "Denied"
+                )
+                self.assertIn(
+                    "logged to ToolFirewall",
+                    card.locator(".hitl-detail").text_content() or "",
+                )
+                self.assertEqual(card.locator(".hitl-actions button").count(), 0)
+            finally:
+                context.close()
 
-    def test_multi_version_assistant_preserves_independent_mcp_approval_state(
-        self,
-    ) -> None:
-        s1 = {
-            "id": "s_mcp_versions",
-            "title": "Versioned Approvals",
-            "createdAt": "2026-12-29T10:00:00Z",
-            "updatedAt": "2026-12-29T10:05:00Z",
-            "archived": False,
-            "messages": [
-                {"id": "v_u1", "role": "user", "text": "Prepare release"},
-                {
-                    "id": "v_a1",
-                    "role": "assistant",
-                    "text": "Version 2 text",
-                    "activeVersionIndex": 1,
-                    "versions": [
-                        {
-                            "text": "Version 1 text",
-                            "pending_mcp_confirmation": {
-                                "server": "github-mcp",
-                                "tool": "create_branch",
-                                "risk": "WRITE",
-                                "arguments": {"branch": "v1"},
-                                "reason": "Version 1 tool",
+    def test_multi_version_approval_state_and_xss_negative_control(self) -> None:
+        with self.subTest(
+            "multi_version_assistant_preserves_independent_mcp_approval_state"
+        ):
+            s1 = {
+                "id": "s_mcp_versions",
+                "title": "Versioned Approvals",
+                "createdAt": "2026-12-29T10:00:00Z",
+                "updatedAt": "2026-12-29T10:05:00Z",
+                "archived": False,
+                "messages": [
+                    {"id": "v_u1", "role": "user", "text": "Prepare release"},
+                    {
+                        "id": "v_a1",
+                        "role": "assistant",
+                        "text": "Version 2 text",
+                        "activeVersionIndex": 1,
+                        "versions": [
+                            {
+                                "text": "Version 1 text",
+                                "pending_mcp_confirmation": {
+                                    "server": "github-mcp",
+                                    "tool": "create_branch",
+                                    "risk": "WRITE",
+                                    "arguments": {"branch": "v1"},
+                                    "reason": "Version 1 tool",
+                                },
+                                "mcp_confirmation_resolution": None,
                             },
-                            "mcp_confirmation_resolution": None,
-                        },
-                        {
-                            "text": "Version 2 text",
-                            "pending_mcp_confirmation": {
-                                "server": "github-mcp",
-                                "tool": "create_issue",
-                                "risk": "WRITE",
-                                "arguments": {"title": "v2"},
-                                "reason": "Version 2 tool",
+                            {
+                                "text": "Version 2 text",
+                                "pending_mcp_confirmation": {
+                                    "server": "github-mcp",
+                                    "tool": "create_issue",
+                                    "risk": "WRITE",
+                                    "arguments": {"title": "v2"},
+                                    "reason": "Version 2 tool",
+                                },
+                                "mcp_confirmation_resolution": None,
                             },
-                            "mcp_confirmation_resolution": None,
-                        },
-                    ],
-                },
-            ],
-            "_messagesLoaded": True,
-        }
-        _McpApprovalMockHandler.call_tool_queue = [
-            (
-                200,
-                {
-                    "success": True,
-                    "result": "Version 2 issue created.",
-                    "session_approved": False,
-                },
-            )
-        ]
-        context, page = self._open_seeded_page([s1], "s_mcp_versions")
-        try:
-            card = page.locator(".hitl-action-card").first
-            self.assertIn(
-                "create_issue", card.locator(".hitl-detail").text_content() or ""
-            )
-            card.locator(".btn-approve-mcp-tool").click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-resolved.is-approved') !== null"
-            )
+                        ],
+                    },
+                ],
+                "_messagesLoaded": True,
+            }
+            _McpApprovalMockHandler.call_tool_queue = [
+                (
+                    200,
+                    {
+                        "success": True,
+                        "result": "Version 2 issue created.",
+                        "session_approved": False,
+                    },
+                )
+            ]
+            context, page = self._open_seeded_page([s1], "s_mcp_versions")
+            try:
+                card = page.locator(".hitl-action-card").first
+                self.assertIn(
+                    "create_issue", card.locator(".hitl-detail").text_content() or ""
+                )
+                card.locator(".btn-approve-mcp-tool").click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-resolved.is-approved') !== null"
+                )
 
-            # Switch to version 0: must still show live pending approval for create_branch
-            page.locator(".btn-version-prev").first.click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-detail')?.textContent?.includes('create_branch')"
-            )
-            self.assertEqual(
-                page.locator(".hitl-action-card .btn-approve-mcp-tool").count(), 1
-            )
+                # Switch to version 0: must still show live pending approval for create_branch
+                page.locator(".btn-version-prev").first.click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-detail')?.textContent?.includes('create_branch')"
+                )
+                self.assertEqual(
+                    page.locator(".hitl-action-card .btn-approve-mcp-tool").count(), 1
+                )
 
-            # Switch back to version 1: must show resolved read-only card for create_issue
-            page.locator(".btn-version-next").first.click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-resolved.is-approved') !== null"
-            )
-            self.assertEqual(
-                page.locator(".hitl-action-card .hitl-actions button").count(), 0
-            )
-        finally:
-            context.close()
+                # Switch back to version 1: must show resolved read-only card for create_issue
+                page.locator(".btn-version-next").first.click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-resolved.is-approved') !== null"
+                )
+                self.assertEqual(
+                    page.locator(".hitl-action-card .hitl-actions button").count(), 0
+                )
+            finally:
+                context.close()
 
-    def test_negative_control_xss_escaped_in_error_and_resolution(self) -> None:
-        s1 = self._make_pending_session(
-            "s_mcp_xss",
-            "XSS Guard",
-            server="srv<img src=x onerror=window.__mcpXss=1>",
-            tool="tool<b>bold</b>",
-            arguments={"payload": "<script>window.__mcpXss=2</script>"},
-        )
-        _McpApprovalMockHandler.call_tool_queue = [
-            (400, {"success": False, "error": "<img src=x onerror=window.__mcpXss=3>"}),
-            (200, {"success": True, "result": "<img src=x onerror=window.__mcpXss=4>"}),
-        ]
-        context, page = self._open_seeded_page([s1], "s_mcp_xss")
-        try:
-            card = page.locator(".hitl-action-card").first
-            card.locator(".btn-approve-mcp-tool").click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-error') !== null"
+        with self.subTest("negative_control_xss_escaped_in_error_and_resolution"):
+            s2 = self._make_pending_session(
+                "s_mcp_xss",
+                "XSS Guard",
+                server="srv<img src=x onerror=window.__mcpXss=1>",
+                tool="tool<b>bold</b>",
+                arguments={"payload": "<script>window.__mcpXss=2</script>"},
             )
-            card.locator(".btn-approve-mcp-tool").click()
-            page.wait_for_function(
-                "document.querySelector('.hitl-action-card.is-resolved.is-approved') !== null"
-            )
-            xss_val = page.evaluate("window.__mcpXss || null")
-            self.assertIsNone(xss_val)
-            self.assertIn(
-                "<img src=x onerror=window.__mcpXss=4>",
-                card.locator(".hitl-detail").text_content() or "",
-            )
-        finally:
-            context.close()
+            _McpApprovalMockHandler.call_tool_queue = [
+                (
+                    400,
+                    {
+                        "success": False,
+                        "error": "<img src=x onerror=window.__mcpXss=3>",
+                    },
+                ),
+                (
+                    200,
+                    {
+                        "success": True,
+                        "result": "<img src=x onerror=window.__mcpXss=4>",
+                    },
+                ),
+            ]
+            context, page = self._open_seeded_page([s2], "s_mcp_xss")
+            try:
+                card = page.locator(".hitl-action-card").first
+                card.locator(".btn-approve-mcp-tool").click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-error') !== null"
+                )
+                card.locator(".btn-approve-mcp-tool").click()
+                page.wait_for_function(
+                    "document.querySelector('.hitl-action-card.is-resolved.is-approved') !== null"
+                )
+                xss_val = page.evaluate("window.__mcpXss || null")
+                self.assertIsNone(xss_val)
+                self.assertIn(
+                    "<img src=x onerror=window.__mcpXss=4>",
+                    card.locator(".hitl-detail").text_content() or "",
+                )
+            finally:
+                context.close()
 
 
 if __name__ == "__main__":
