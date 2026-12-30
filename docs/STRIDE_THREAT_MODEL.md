@@ -1261,6 +1261,16 @@ Residual: authenticated local callers holding `X-PAI-Token` can still select `tr
 - **Elevation of privilege:** `research/desktop_hook.py` rejects shell interpolation (`shell=False`) and resolves `desktop/desktop_launcher.py` relative to the repository/install root rather than `PATH` or untrusted caller input.
 Residual: `research/tests/_bootstrap.py` retains a centralized test-runner path helper for legacy `cd research` unittest invocations, and `desktop/bridge_server.py` retains its flat-install fallback (`_import_research_module`) for released slot layouts. Verified by `tools/test_check_import_boundaries.py`, `tools/test_build_payload.py`, and `research/tests/test_linux_integration.py`.
 
+### T217 — Desktop Rust `unsafe` Isolation (`platform_win32.rs`) & Repo-Wide CI/Clippy Gates (`B1`/`B6`/`B8`)
+
+- **Spoofing:** `tools/check_unsafe_isolation.py` rejects symlinks and decoy nested filenames (such as `desktop/src-tauri/src/sub/platform_win32.rs` or `core/src/sub/win32.rs`) by verifying both lexical and resolved canonical paths against the exact 3-file ADR-009 allowlist (`core/src/win32.rs`, `core/pai_core_ext/src/lib.rs`, `desktop/src-tauri/src/platform_win32.rs`).
+- **Tampering:** `desktop/src-tauri/src/main.rs` enforces `#![deny(unsafe_code)]`, while `tools/check_unsafe_isolation.py` scans all 21 repository Rust files across `core`, `core/pai_core_ext`, and `desktop/src-tauri` (excluding `target/`) in `desktop-ci.yml`, `windows-ci.yml`, and `release.yml` to block unreviewed `unsafe` blocks or `#[allow(unsafe_code)]` overrides.
+- **Repudiation:** Every `unsafe` block across all Rust crates must carry an inline `// SAFETY:` justification enforced by `-D clippy::undocumented_unsafe_blocks` across CI workflows and `.pre-commit-config.yaml`, and all three allowlisted files plus CI workflows remain protected by `.github/CODEOWNERS` and `docs/adr/ADR-009-rust-toolchain-and-unsafe-boundary.md`.
+- **Information disclosure:** WebView2 microphone permission requests handled in `desktop/src-tauri/src/platform_win32.rs` continue to gate `COREWEBVIEW2_PERMISSION_STATE_ALLOW` strictly on `crate::is_allowed_local_media_origin(&uri)`, denying remote or non-local origins.
+- **Denial of service:** Win32 Job Object lifecycle management (`BridgeJobObject` `Drop` + `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK`) and DWM titlebar theming are preserved identically in `platform_win32.rs`, preventing handle double-close and orphaned bridge processes without adding third-party crate dependencies.
+- **Elevation of privilege:** Isolating Win32/WebView2 FFI into a single auditable module (`desktop/src-tauri/src/platform_win32.rs`) prevents accidental raw-pointer or FFI misuse in Tauri command handlers in `main.rs`.
+Residual: `platform_win32.rs` keeps hand-written `extern "system"` Win32 declarations (migrating to `windows-sys` is out of scope for this change), and `// SAFETY:` comments remain subject to human code-owner review. Verified by `tools/check_unsafe_isolation.py`, `tools/test_check_unsafe_isolation.py`, and `cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks` on Linux and Windows GNU targets.
+
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
