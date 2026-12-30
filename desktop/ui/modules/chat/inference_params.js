@@ -443,7 +443,7 @@ export function extractStructuredJsonFromReply(rawText) {
       };
     }
     return { valid: false, jsonText: candidate, parsed: null };
-  } catch (_) {
+  } catch {
     return { valid: false, jsonText: candidate, parsed: null };
   }
 }
@@ -720,7 +720,7 @@ export function setParamsInspectorOpen(isOpen, options = {}) {
   if (open) {
     inspector.classList.remove("collapsed");
     inspector.removeAttribute("inert");
-    try { inspector.inert = false; } catch (_) {}
+    try { inspector.inert = false; } catch {}
     inspector.setAttribute("aria-hidden", "false");
     if (toggleBtn) {
       toggleBtn.setAttribute("aria-expanded", "true");
@@ -744,7 +744,7 @@ export function setParamsInspectorOpen(isOpen, options = {}) {
     );
     inspector.classList.add("collapsed");
     inspector.setAttribute("inert", "");
-    try { inspector.inert = true; } catch (_) {}
+    try { inspector.inert = true; } catch {}
     inspector.setAttribute("aria-hidden", "true");
     if (toggleBtn) {
       toggleBtn.setAttribute("aria-expanded", "false");

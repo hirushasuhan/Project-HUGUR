@@ -101,14 +101,104 @@ export function getResidencySignature(memStatus) {
   return `${names}|llama:${memStatus.llama_running ? 1 : 0}|load:${memStatus.loading_model || ""}`;
 }
 
+export function updateModelTriggerDescription() {
+  const trigger = document.getElementById("custom-model-trigger");
+  if (!trigger) return;
+
+  // Derive accessible name directly from visible DOM text (WCAG 2.2 SC 2.5.3 / G211).
+  if (trigger.hasAttribute("aria-label")) {
+    trigger.removeAttribute("aria-label");
+  }
+
+  const descParts = ["Model selector"];
+  const statusBadge = document.getElementById("cmd-model-status-badge");
+  if (statusBadge && !statusBadge.classList.contains("hidden") && statusBadge.textContent.trim()) {
+    descParts.push(`Status: ${statusBadge.textContent.trim()}`);
+  }
+
+  const fitEl = document.getElementById("cmd-trigger-fit");
+  if (fitEl && !fitEl.classList.contains("hidden") && fitEl.textContent.trim()) {
+    descParts.push(`Fit: ${fitEl.textContent.trim()}`);
+  }
+
+  const memEl = document.getElementById("cmd-trigger-mem");
+  if (_latestMemoryStatus) {
+    const availMb = Number(_latestMemoryStatus.avail_ram_mb || 0);
+    const totalRamMb = Number(_latestMemoryStatus.total_ram_mb || 0);
+    const availGb = _formatMemGb(availMb, 1);
+    const ramDesc = totalRamMb > 0
+      ? `RAM: ${availGb} of ${_formatMemGb(totalRamMb, 1)} GB free`
+      : `RAM: ${availGb} GB free`;
+    const vramTotalMb = _latestMemoryStatus.vram_total_mb != null
+      ? Number(_latestMemoryStatus.vram_total_mb)
+      : (_latestMemoryStatus.vram_mb != null ? Number(_latestMemoryStatus.vram_mb) : 0);
+    const hasVram = Number.isFinite(vramTotalMb) && vramTotalMb > 0;
+    const vramUsedMb = _latestMemoryStatus.vram_used_mb != null && Number.isFinite(Number(_latestMemoryStatus.vram_used_mb))
+      ? Number(_latestMemoryStatus.vram_used_mb)
+      : null;
+    let vramDesc = "VRAM: CPU mode";
+    if (hasVram && vramUsedMb != null) {
+      vramDesc = `VRAM: ${_formatMemGb(vramUsedMb, 1)} of ${_formatMemGb(vramTotalMb, 1)} GB used`;
+    } else if (hasVram) {
+      vramDesc = `VRAM: ${_formatMemGb(vramTotalMb, 1)} GB available`;
+    } else if (vramUsedMb != null && vramUsedMb > 0) {
+      vramDesc = `VRAM: ${_formatMemGb(vramUsedMb, 1)} GB used`;
+    }
+    descParts.push(`${ramDesc}, ${vramDesc}`);
+  } else if (memEl && memEl.textContent.trim()) {
+    descParts.push(memEl.textContent.trim());
+  }
+
+  const barFill = document.getElementById("header-vram-bar-fill");
+  const warningLabels = [];
+  if (barFill && barFill.classList.contains("vram-crit")) {
+    warningLabels.push("Critical VRAM");
+  } else if (barFill && barFill.classList.contains("vram-warn")) {
+    warningLabels.push("High VRAM");
+  }
+  if (trigger.classList.contains("mem-low")) {
+    warningLabels.push("Low memory");
+  }
+  if (warningLabels.length > 0) {
+    descParts.push(`Warning: ${warningLabels.join(", ")}`);
+  }
+
+  descParts.push("Select AI model, inspect VRAM fit, switch KV profile, and optimize memory");
+  const descText = `${descParts.join(". ")}.`;
+
+  if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.setAccessibleDescription === "function") {
+    window.HugurA11y.setAccessibleDescription(trigger, descText, { id: "custom-model-trigger-desc" });
+  } else {
+    let descEl = document.getElementById("custom-model-trigger-desc");
+    if (!descEl && trigger.parentNode) {
+      descEl = document.createElement("span");
+      descEl.id = "custom-model-trigger-desc";
+      descEl.className = "sr-only";
+      if (typeof trigger.parentNode.insertBefore === "function") {
+        trigger.parentNode.insertBefore(descEl, trigger.nextSibling || null);
+      } else if (typeof trigger.parentNode.appendChild === "function") {
+        trigger.parentNode.appendChild(descEl);
+      }
+    }
+    if (descEl) {
+      descEl.textContent = descText;
+      trigger.setAttribute("aria-describedby", "custom-model-trigger-desc");
+    }
+  }
+}
+
 export function updateModelTriggerStatusBadge() {
   const badge = document.getElementById("cmd-model-status-badge");
-  if (!badge) return;
+  if (!badge) {
+    updateModelTriggerDescription();
+    return;
+  }
 
   const current = activeModel || (headerModelSelect ? headerModelSelect.value : "");
   if (!isLocalModelName(current)) {
     badge.classList.add("hidden");
     badge.classList.remove("is-loaded", "is-loading", "is-standby", "is-error");
+    updateModelTriggerDescription();
     return;
   }
 
@@ -138,6 +228,8 @@ export function updateModelTriggerStatusBadge() {
     badge.classList.add("is-standby");
     badge.title = `${current} is installed on disk (not loaded in VRAM)`;
   }
+
+  updateModelTriggerDescription();
 }
 
 export async function retryPreloadModel(modelName, triggerBtn = null) {
@@ -245,7 +337,7 @@ async function applyPreloadRecoveryAction(modelName, action, triggerBtn = null) 
         }
       });
     }
-  } catch (_) {
+  } catch {
     // Fall back to posting the selected recovery override alone if reading current overrides fails.
   }
   Object.assign(mergedConfig, overridePatch);
@@ -472,13 +564,19 @@ export function updateUnifiedHeaderTrigger() {
       warnEl.classList.remove("is-crit");
       warnEl.textContent = "";
       if (isVramCrit || isVramWarn || isMemLow) {
-        const shortText = isVramCrit ? "\u26a0 Crit" : (isVramWarn ? "\u26a0 High" : "\u26a0 Low");
+        const shortText = isVramCrit ? " Crit" : (isVramWarn ? " High" : " Low");
         const detailText = isVramCrit ? "ical VRAM" : (isVramWarn ? " VRAM" : " memory");
-        warnEl.appendChild(document.createTextNode(shortText));
+        const warnContent = document.createElement("span");
+        const iconSpan = document.createElement("span");
+        iconSpan.setAttribute("aria-hidden", "true");
+        iconSpan.textContent = "\u26a0";
+        warnContent.appendChild(iconSpan);
+        warnContent.appendChild(document.createTextNode(shortText));
         const detailSpan = document.createElement("span");
         detailSpan.className = "cmd-trigger-warn-detail";
         detailSpan.textContent = detailText;
-        warnEl.appendChild(detailSpan);
+        warnContent.appendChild(detailSpan);
+        warnEl.appendChild(warnContent);
         if (isVramCrit) {
           warnEl.classList.add("is-crit");
         }
@@ -490,30 +588,6 @@ export function updateUnifiedHeaderTrigger() {
   }
 
   updateModelTriggerStatusBadge();
-
-  if (trigger) {
-    const ariaParts = [`Model: ${displayName}`];
-    const statusBadge = document.getElementById("cmd-model-status-badge");
-    if (statusBadge && !statusBadge.classList.contains("hidden") && statusBadge.textContent.trim()) {
-      ariaParts.push(statusBadge.textContent.trim());
-    }
-    if (memEl && memEl.textContent.trim()) {
-      ariaParts.push(memEl.textContent.trim());
-    }
-    const warningLabels = [];
-    if (barFill && barFill.classList.contains("vram-crit")) {
-      warningLabels.push("Critical VRAM");
-    } else if (barFill && barFill.classList.contains("vram-warn")) {
-      warningLabels.push("High VRAM");
-    }
-    if (trigger.classList.contains("mem-low")) {
-      warningLabels.push("Low memory");
-    }
-    if (warningLabels.length > 0) {
-      ariaParts.push(`Warning: ${warningLabels.join(", ")}`);
-    }
-    trigger.setAttribute("aria-label", ariaParts.join(" · "));
-  }
 }
 
 export function renderUnifiedMemoryPane(data) {
@@ -793,7 +867,7 @@ export function applyMemoryStatusPayload(data) {
   if (typeof window.__hugurOnMemoryStatus === "function") {
     try {
       window.__hugurOnMemoryStatus(data);
-    } catch (_) {}
+    } catch {}
   }
   const footerStatus = document.querySelector("#cmd-hw-footer .cmd-hw-footer-status span:last-child");
   if (footerStatus && typeof formatLiveMemorySummary === "function") {
@@ -874,7 +948,7 @@ export async function refreshModelFitMatrix(profileOverride = null) {
           prof = dJson.profile;
           _activeHwProfile = prof;
         }
-      } catch (_) {}
+      } catch {}
       _hwProfileInitialized = true;
       syncHardwareProfileSelects(prof);
     }
@@ -887,7 +961,7 @@ export async function refreshModelFitMatrix(profileOverride = null) {
     }
     applyFitMatrixRows(data.matrix || []);
     return data;
-  } catch (_) {
+  } catch {
     return null;
   }
 }
@@ -910,7 +984,7 @@ export async function refreshMemoryOptimizerPill(includeApps = false) {
       renderUnifiedMemoryUnavailable();
     }
     return applied;
-  } catch (_) {
+  } catch {
     if (!_latestMemoryStatus) {
       renderUnifiedMemoryUnavailable();
     }
@@ -1123,7 +1197,7 @@ export async function ejectResidentModel({ model = "", engine = "ollama", ejectA
   }
 }
 
-export async function applyHardwareResourceProfile(nextProf, source = "popover") {
+export async function applyHardwareResourceProfile(nextProf) {
   if (!nextProf) return;
   try {
     const r = await fetch(`${API_BASE}/api/hardware/tune_profile`, {
@@ -1372,7 +1446,7 @@ export function setupMemoryOptimizer() {
       onClose: () => {
         try {
           localStorage.setItem("hugur_vram_drawer_open", "0");
-        } catch (_) {}
+        } catch {}
       },
     });
   }
@@ -1421,7 +1495,7 @@ export function setupMemoryOptimizer() {
     ) {
       setVramInspectorDrawerOpen(true, { focus: false });
     }
-  } catch (_) {}
+  } catch {}
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", () => {
@@ -1429,7 +1503,7 @@ export function setupMemoryOptimizer() {
         disconnectRuntimeTelemetryStream({ paused: true });
       } else {
         if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
-          try { _runtimeSseController.abort(); } catch (_) {}
+          try { _runtimeSseController.abort(); } catch {}
         }
         if (typeof stopRuntimePollingFallback === "function") {
           stopRuntimePollingFallback();
@@ -1474,7 +1548,7 @@ export function setupMemoryOptimizer() {
 }
 
 
-registerCompatGlobals({ _formatMemGb, modelNamesMatch, isLocalModelName, getNormalizedLoadedModels, getResidentModelEntry, hasAnyResidentLocalModel, getResidencySignature, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, scheduleNextMemoryPoll, triggerActiveMemoryPolling, renderUnifiedMemoryUnavailable, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, ejectResidentModel, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, openMemoryOptimizerModal, closeMemoryOptimizerModal, setupMemoryOptimizer, MEM_POLL_ACTIVE_MS, applyPreloadRecoveryAction, _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS }, "models/header_memory.js");
+registerCompatGlobals({ _formatMemGb, modelNamesMatch, isLocalModelName, getNormalizedLoadedModels, getResidentModelEntry, hasAnyResidentLocalModel, getResidencySignature, updateModelTriggerDescription, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, scheduleNextMemoryPoll, triggerActiveMemoryPolling, renderUnifiedMemoryUnavailable, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, ejectResidentModel, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, openMemoryOptimizerModal, closeMemoryOptimizerModal, setupMemoryOptimizer, MEM_POLL_ACTIVE_MS, applyPreloadRecoveryAction, _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS }, "models/header_memory.js");
 defineGlobalState("_latestMemoryStatus", () => _latestMemoryStatus, (__v) => { _latestMemoryStatus = __v; });
 defineGlobalState("_latestFitMatrixList", () => _latestFitMatrixList, (__v) => { _latestFitMatrixList = __v; });
 defineGlobalState("_latestFitMatrixByModel", () => _latestFitMatrixByModel, (__v) => { _latestFitMatrixByModel = __v; });

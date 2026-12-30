@@ -324,18 +324,23 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                         updateUnifiedHeaderTrigger();
                         const trigger = document.getElementById('custom-model-trigger');
                         const warn = document.getElementById('cmd-trigger-warn');
+                        const desc = document.getElementById('custom-model-trigger-desc');
                         return {
                             memLow: trigger.classList.contains('mem-low'),
                             warnHidden: warn.classList.contains('hidden'),
                             warnText: warn.textContent,
-                            ariaLabel: trigger.getAttribute('aria-label') || '',
+                            ariaLabel: trigger.getAttribute('aria-label'),
+                            describedBy: trigger.getAttribute('aria-describedby') || '',
+                            descText: desc ? desc.textContent : '',
                         };
                     }"""
                 )
                 self.assertTrue(res["memLow"])
                 self.assertFalse(res["warnHidden"])
                 self.assertIn("Low memory", res["warnText"])
-                self.assertIn("Low memory", res["ariaLabel"])
+                self.assertIsNone(res["ariaLabel"])
+                self.assertIn("custom-model-trigger-desc", res["describedBy"])
+                self.assertIn("Low memory", res["descText"])
 
                 # 2. High VRAM (.vram-warn) across trigger, telemetry bar, and drawer
                 res = page.evaluate(
@@ -355,12 +360,18 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                             vram_total_mb: 8192,
                             vram_used_mb: 6900,
                         });
+                        const trigger = document.getElementById('custom-model-trigger');
+                        const triggerDesc = document.getElementById('custom-model-trigger-desc');
+                        const gaugeBtn = document.getElementById('rt-vram-gauge-btn');
+                        const gaugeDesc = document.getElementById('rt-vram-gauge-desc');
                         return {
                             headerWarn: document.getElementById('header-vram-bar-fill').classList.contains('vram-warn'),
                             cmdWarnText: document.getElementById('cmd-trigger-warn').textContent,
-                            triggerAria: document.getElementById('custom-model-trigger').getAttribute('aria-label') || '',
+                            triggerAriaLabel: trigger.getAttribute('aria-label'),
+                            triggerDesc: triggerDesc ? triggerDesc.textContent : '',
                             rtVramText: document.getElementById('rt-vram-text').textContent,
-                            rtGaugeAria: document.getElementById('rt-vram-gauge-btn').getAttribute('aria-label') || '',
+                            rtGaugeAriaLabel: gaugeBtn.getAttribute('aria-label'),
+                            rtGaugeDesc: gaugeDesc ? gaugeDesc.textContent : '',
                             drawerBreakdown: document.getElementById('vram-drawer-breakdown').textContent,
                             drawerNoteHidden: document.getElementById('vram-drawer-status-note').classList.contains('hidden'),
                             drawerNoteText: document.getElementById('vram-drawer-status-note').textContent,
@@ -369,10 +380,12 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                 )
                 self.assertTrue(res["headerWarn"])
                 self.assertIn("High VRAM", res["cmdWarnText"])
-                self.assertIn("High VRAM", res["triggerAria"])
+                self.assertIsNone(res["triggerAriaLabel"])
+                self.assertIn("High VRAM", res["triggerDesc"])
                 self.assertIn("(High)", res["rtVramText"])
                 self.assertIn("⚠", res["rtVramText"])
-                self.assertIn("High VRAM", res["rtGaugeAria"])
+                self.assertIsNone(res["rtGaugeAriaLabel"])
+                self.assertIn("High VRAM", res["rtGaugeDesc"])
                 self.assertIn("(High)", res["drawerBreakdown"])
                 self.assertIn("⚠", res["drawerBreakdown"])
                 self.assertFalse(res["drawerNoteHidden"])
@@ -396,12 +409,18 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                             vram_total_mb: 8192,
                             vram_used_mb: 7900,
                         });
+                        const trigger = document.getElementById('custom-model-trigger');
+                        const triggerDesc = document.getElementById('custom-model-trigger-desc');
+                        const gaugeBtn = document.getElementById('rt-vram-gauge-btn');
+                        const gaugeDesc = document.getElementById('rt-vram-gauge-desc');
                         return {
                             headerCrit: document.getElementById('header-vram-bar-fill').classList.contains('vram-crit'),
                             cmdWarnText: document.getElementById('cmd-trigger-warn').textContent,
-                            triggerAria: document.getElementById('custom-model-trigger').getAttribute('aria-label') || '',
+                            triggerAriaLabel: trigger.getAttribute('aria-label'),
+                            triggerDesc: triggerDesc ? triggerDesc.textContent : '',
                             rtVramText: document.getElementById('rt-vram-text').textContent,
-                            rtGaugeAria: document.getElementById('rt-vram-gauge-btn').getAttribute('aria-label') || '',
+                            rtGaugeAriaLabel: gaugeBtn.getAttribute('aria-label'),
+                            rtGaugeDesc: gaugeDesc ? gaugeDesc.textContent : '',
                             drawerBreakdown: document.getElementById('vram-drawer-breakdown').textContent,
                             drawerNoteText: document.getElementById('vram-drawer-status-note').textContent,
                         };
@@ -409,9 +428,11 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                 )
                 self.assertTrue(res["headerCrit"])
                 self.assertIn("Critical VRAM", res["cmdWarnText"])
-                self.assertIn("Critical VRAM", res["triggerAria"])
+                self.assertIsNone(res["triggerAriaLabel"])
+                self.assertIn("Critical VRAM", res["triggerDesc"])
                 self.assertIn("(Critical)", res["rtVramText"])
-                self.assertIn("Critical VRAM", res["rtGaugeAria"])
+                self.assertIsNone(res["rtGaugeAriaLabel"])
+                self.assertIn("Critical VRAM", res["rtGaugeDesc"])
                 self.assertIn("(Critical)", res["drawerBreakdown"])
                 self.assertIn("Critical VRAM", res["drawerNoteText"])
 
