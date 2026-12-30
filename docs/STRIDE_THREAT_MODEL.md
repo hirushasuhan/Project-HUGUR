@@ -1298,6 +1298,16 @@ Residual: client-side UI escaping and layout containment apply to `desktop/ui/` 
 - **Denial of service:** Preventing keyless cloud models from entering the active state eliminates delayed chat failure loops, while preserving direct activation for zero-key public providers, local Ollama/GGUF models, and virtual presets (`auto`, `auto:fast`, `auto:smart`, `fusion`).
 - **Elevation of privilege:** No new HTTP routes, Tauri commands, or CSP relaxations are introduced; existing `X-PAI-Token` authentication (`B1`) and offline air-gap consent (`B7`) remain enforced.
 Residual: authenticated local callers holding `X-PAI-Token` can still call `/api/cloud/remove_key` directly, and remote API key validity is verified on ping or inference rather than during local key save. Verified by `tests/test_cloud_keyless_gating.py`.
+
+### T223 — Premature Bridge Readiness Abort & False Release Rollback on Verbose/Non-UTF-8 Stdout (`B1`/`B8`)
+
+- **Spoofing:** `parse_bridge_ready_port` in `desktop/src-tauri/src/main.rs` still requires a valid `PAI_BRIDGE_READY` JSON object with a non-zero `u16` `port`, and loopback bridge routes remain gated by per-launch `X-PAI-Token` (`B1`).
+- **Tampering:** Removing the hardcoded 30-line cap (`BRIDGE_STARTUP_MAX_LINES`) and reading raw bytes with `BufRead::read_until(b'\n', ...)` + `String::from_utf8_lossy` prevents verbose startup warnings or non-UTF-8 preamble bytes from aborting readiness discovery and triggering false `release_slots::rollback_current_release` slot rollbacks (`B8`).
+- **Repudiation:** Readiness timeout or early EOF continues to terminate the bridge child via `spawn_bridge_once` and log rollback actions to `stderr` in `spawn_bridge_daemon`.
+- **Information disclosure:** No bridge tokens or credentials are printed on stdout (`desktop/bridge/server.py` emits only the ephemeral port in `PAI_BRIDGE_READY`), and no new IPC commands or external endpoints are introduced.
+- **Denial of service:** Removing the 30-line cap stops healthy verbose launches from being killed, while `BRIDGE_STARTUP_TIMEOUT` (15s) and deadline checks (`Instant::now().checked_add(timeout)`) inside the background reader thread bound parsing under continuous non-ready stdout floods; the post-ready drain loop prevents the bridge child from blocking on a full stdout pipe.
+- **Elevation of privilege:** No new Tauri capabilities, process privileges, or CSP relaxations are introduced; child process lifetime remains bound to Win32 Job Objects and POSIX parent-PID watchdogs (`T29`).
+Residual: a single unterminated line without `\n` from a misbehaving bridge child buffers in memory until `BRIDGE_STARTUP_TIMEOUT` (15s) terminates the child process. Verified by `desktop/src-tauri/src/main.rs` unit tests (`wait_for_bridge_ready_port_handles_verbose_preamble_and_drains_stdout`, `wait_for_bridge_ready_port_ignores_non_utf8_preamble_lines`, `wait_for_bridge_ready_port_times_out_on_continuous_non_ready_output`).
 ## 4. Feature-Change Sync Protocol
 
 Whenever a feature is added or changed:
