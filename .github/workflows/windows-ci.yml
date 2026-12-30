@@ -578,7 +578,7 @@ jobs:
       - name: Rust Clippy
         working-directory: core
         run: |
-          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+          cargo clippy --all-targets -- -D warnings
 
       - name: Rust Test Suite
         working-directory: core

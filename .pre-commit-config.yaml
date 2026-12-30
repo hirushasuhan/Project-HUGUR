@@ -37,7 +37,7 @@ repos:
 
       - id: cargo-clippy
         name: Rust clippy lint (core/)
-        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings -A clippy::needless_bool
+        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
         language: system
         files: ^core/.*(\.rs|Cargo\.(toml|lock))$
         pass_filenames: false
@@ -74,7 +74,7 @@ repos:
         name: Rust unsafe isolation check (tools/check_unsafe_isolation.py)
         entry: python tools/check_unsafe_isolation.py
         language: system
-        files: ^(core/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation\.py)$
+        files: ^(core/(src/.*\.rs|build\.rs)|desktop/src-tauri/(src/.*\.rs|build\.rs)|tools/check_unsafe_isolation\.py)$
         pass_filenames: false
 
       - id: check-codeowners-parity

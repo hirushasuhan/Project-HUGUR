@@ -204,6 +204,11 @@ jobs:
           python desktop/scripts/validate_tauri_ipc.py
           python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
+      - name: Verify Unsafe Isolation (ADR-009)
+        run: |
+          python tools/check_unsafe_isolation.py
+          python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
+
       - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
           python tools/ci_gate_runner.py js-suite

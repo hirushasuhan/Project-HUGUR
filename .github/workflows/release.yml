@@ -80,7 +80,7 @@ jobs:
 
       - name: Core Rust Clippy (core)
         working-directory: core
-        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Rust Test Suite & Release Core Build
         working-directory: core

@@ -891,10 +891,7 @@ fn is_literal_like_unquoted_rhs(raw_val: &str) -> bool {
     }
     let v = raw_val.trim_matches(is_python_space);
     let parts: Vec<&str> = v.split('.').collect();
-    if parts.iter().all(|p| is_ascii_identifier(p)) && !v.chars().any(|c| c.is_ascii_digit()) {
-        return false;
-    }
-    true
+    !(parts.iter().all(|p| is_ascii_identifier(p)) && !v.chars().any(|c| c.is_ascii_digit()))
 }
 
 fn is_cred_key_part(key: &str) -> bool {
@@ -1269,17 +1266,15 @@ pub fn has_ads_colon(path: &str) -> bool {
 }
 
 pub fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if (meta.file_attributes() & 0x400) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x400) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn normalize_abs_path(p: &Path) -> PathBuf {
