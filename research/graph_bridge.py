@@ -889,28 +889,36 @@ def _extract_python_file_ast(
 
 
 def _extract_python_batch_worker(
-    batch: Sequence[tuple[int, str, str]],
-) -> list[tuple[int, list[dict[str, Any]], list[dict[str, Any]]]]:
-    """Top-level picklable worker for bounded ProcessPoolExecutor extraction."""
-    out: list[tuple[int, list[dict[str, Any]], list[dict[str, Any]]]] = []
-    for idx, rel_path, text in batch:
-        f_nodes, f_edges = _extract_python_file_ast(rel_path, text)
-        out.append((idx, f_nodes, f_edges))
+    batch: Sequence[tuple[int, str, str, str]],
+) -> list[tuple[int, bool, list[dict[str, Any]], list[dict[str, Any]]]]:
+    """Top-level picklable worker for bounded ProcessPoolExecutor scan and extraction."""
+    out: list[tuple[int, bool, list[dict[str, Any]], list[dict[str, Any]]]] = []
+    for idx, rel_path, text, suffix in batch:
+        if ingest.scan_secret_content(text, file_path=rel_path) is not None:
+            out.append((idx, False, [], []))
+            continue
+        if suffix == ".py":
+            f_nodes, f_edges = _extract_python_file_ast(rel_path, text)
+        else:
+            f_nodes, f_edges = _extract_generic_file_text(
+                rel_path, text, lang=suffix.lstrip(".")
+            )
+        out.append((idx, True, f_nodes, f_edges))
     return out
 
 
 def _partition_python_tasks(
-    tasks: Sequence[tuple[str, str, int, int, str]],
+    tasks: Sequence[tuple[str, str, int, int, str, str]],
     num_chunks: int,
-) -> list[list[tuple[int, str, str]]]:
-    """Load-balances Python parse tasks into chunks by text length."""
+) -> list[list[tuple[int, str, str, str]]]:
+    """Load-balances uncached file scan/parse tasks into chunks by text length."""
     bucket_count = max(1, min(num_chunks, len(tasks)))
-    buckets: list[list[tuple[int, str, str]]] = [[] for _ in range(bucket_count)]
+    buckets: list[list[tuple[int, str, str, str]]] = [[] for _ in range(bucket_count)]
     weights = [0] * bucket_count
     indexed = sorted(
         (
-            (idx, rel_path, text)
-            for idx, (rel_path, text, _m, _s, _d) in enumerate(tasks)
+            (idx, rel_path, text, suffix)
+            for idx, (rel_path, text, _m, _s, _d, suffix) in enumerate(tasks)
         ),
         key=lambda item: len(item[2]),
         reverse=True,
@@ -1801,11 +1809,11 @@ class WorkspaceGraphBridge:
         return {}
 
     def _parse_python_tasks(
-        self, pending_py_tasks: Sequence[tuple[str, str, int, int, str]]
-    ) -> list[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
-        py_results: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] | None = (
-            None
-        )
+        self, pending_py_tasks: Sequence[tuple[str, str, int, int, str, str]]
+    ) -> list[tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]]:
+        py_results: (
+            list[tuple[bool, list[dict[str, Any]], list[dict[str, Any]]]] | None
+        ) = None
         worker_count = min(_MAX_PARSE_WORKERS, os.cpu_count() or 1)
         is_daemon = bool(getattr(multiprocessing.current_process(), "daemon", False))
         if (
@@ -1816,14 +1824,14 @@ class WorkspaceGraphBridge:
             chunks = _partition_python_tasks(pending_py_tasks, worker_count * 2)
             try:
                 ordered_results: list[
-                    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None
+                    tuple[bool, list[dict[str, Any]], list[dict[str, Any]]] | None
                 ] = [None] * len(pending_py_tasks)
                 with concurrent.futures.ProcessPoolExecutor(
                     max_workers=worker_count
                 ) as pool:
                     for chunk_out in pool.map(_extract_python_batch_worker, chunks):
-                        for idx, f_nodes, f_edges in chunk_out:
-                            ordered_results[idx] = (f_nodes, f_edges)
+                        for idx, is_clean, f_nodes, f_edges in chunk_out:
+                            ordered_results[idx] = (is_clean, f_nodes, f_edges)
                 py_results = [res for res in ordered_results if res is not None]
                 if len(py_results) != len(pending_py_tasks):
                     py_results = None
@@ -1839,10 +1847,18 @@ class WorkspaceGraphBridge:
                 py_results = None
 
         if py_results is None:
-            py_results = [
-                self._extract_python_file(rel, text)
-                for rel, text, _mtime_ns, _size, _digest in pending_py_tasks
-            ]
+            py_results = []
+            for rel, text, _mtime_ns, _size, _digest, suffix in pending_py_tasks:
+                if ingest.scan_secret_content(text, file_path=rel) is not None:
+                    py_results.append((False, [], []))
+                    continue
+                if suffix == ".py":
+                    f_nodes, f_edges = self._extract_python_file(rel, text)
+                else:
+                    f_nodes, f_edges = self._extract_generic_file(
+                        rel, text, lang=suffix.lstrip(".")
+                    )
+                py_results.append((True, f_nodes, f_edges))
         return py_results
 
     def ensure_index(
@@ -1873,7 +1889,7 @@ class WorkspaceGraphBridge:
         upserts: dict[str, dict[str, Any]] = {}
         deletes: set[str] = set()
         stat_refreshed: dict[str, Any] = {}
-        pending_py_tasks: list[tuple[str, str, int, int, str]] = []
+        pending_py_tasks: list[tuple[str, str, int, int, str, str]] = []
 
         # Fast path when WorkspaceGraphWatcher provides exact changed paths
         if (
@@ -1973,38 +1989,22 @@ class WorkspaceGraphBridge:
                     continue
 
                 text = raw_bytes.decode("utf-8", errors="replace")
-                if ingest.scan_secret_content(text, file_path=rel) is not None:
-                    if rel in file_cache:
-                        deletes.add(rel)
-                    skipped_cnt += 1
-                    continue
+                pending_py_tasks.append(
+                    (rel, text, st.st_mtime_ns, st.st_size, digest, suffix)
+                )
 
-                if suffix == ".py":
-                    pending_py_tasks.append(
-                        (rel, text, st.st_mtime_ns, st.st_size, digest)
-                    )
-                else:
-                    f_nodes, f_edges = self._extract_generic_file(
-                        rel, text, lang=suffix.lstrip(".")
-                    )
-                    parsed_cnt += 1
-                    upserts[rel] = {
-                        "mtime_ns": st.st_mtime_ns,
-                        "size": st.st_size,
-                        "sha256": digest,
-                        "secret_clean": True,
-                        "nodes": f_nodes,
-                        "edges": f_edges,
-                    }
-
-            cached_cnt += max(
-                0, len(file_cache) - len(upserts) - len(deletes) - cached_cnt
-            )
             if pending_py_tasks:
                 py_results = self._parse_python_tasks(pending_py_tasks)
-                for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
-                    pending_py_tasks, py_results
-                ):
+                for (rel, _text, mtime_ns, size, digest, _suffix), (
+                    is_clean,
+                    f_nodes,
+                    f_edges,
+                ) in zip(pending_py_tasks, py_results):
+                    if not is_clean:
+                        if rel in file_cache:
+                            deletes.add(rel)
+                        skipped_cnt += 1
+                        continue
                     parsed_cnt += 1
                     upserts[rel] = {
                         "mtime_ns": mtime_ns,
@@ -2014,6 +2014,9 @@ class WorkspaceGraphBridge:
                         "nodes": f_nodes,
                         "edges": f_edges,
                     }
+            cached_cnt += max(
+                0, len(file_cache) - len(upserts) - len(deletes) - cached_cnt
+            )
 
             if not upserts and not deletes:
                 with self._lock:
@@ -2097,37 +2100,23 @@ class WorkspaceGraphBridge:
                     continue
 
                 text = raw_bytes.decode("utf-8", errors="replace")
-                if ingest.scan_secret_content(text, file_path=rel) is not None:
-                    skipped_cnt += 1
-                    continue
-
-                seen_rels.add(rel)
-                if suffix == ".py":
-                    new_cache[rel] = None
-                    pending_py_tasks.append(
-                        (rel, text, st.st_mtime_ns, st.st_size, digest)
-                    )
-                else:
-                    f_nodes, f_edges = self._extract_generic_file(
-                        rel, text, lang=suffix.lstrip(".")
-                    )
-                    parsed_cnt += 1
-                    entry_dict = {
-                        "mtime_ns": st.st_mtime_ns,
-                        "size": st.st_size,
-                        "sha256": digest,
-                        "secret_clean": True,
-                        "nodes": f_nodes,
-                        "edges": f_edges,
-                    }
-                    new_cache[rel] = entry_dict
-                    upserts[rel] = entry_dict
+                new_cache[rel] = None
+                pending_py_tasks.append(
+                    (rel, text, st.st_mtime_ns, st.st_size, digest, suffix)
+                )
 
             if pending_py_tasks:
                 py_results = self._parse_python_tasks(pending_py_tasks)
-                for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
-                    pending_py_tasks, py_results
-                ):
+                for (rel, _text, mtime_ns, size, digest, _suffix), (
+                    is_clean,
+                    f_nodes,
+                    f_edges,
+                ) in zip(pending_py_tasks, py_results):
+                    if not is_clean:
+                        new_cache.pop(rel, None)
+                        skipped_cnt += 1
+                        continue
+                    seen_rels.add(rel)
                     parsed_cnt += 1
                     entry_dict = {
                         "mtime_ns": mtime_ns,
