@@ -1312,7 +1312,7 @@
   .form-label .req { color: var(--accent-red); }
   .field-hint, .form-hint { font-size: var(--text-xs); color: var(--text-dim); margin-top: 2px; line-height: 1.4; }
   .checkbox-container { display: flex; align-items: center; gap: 8px; color: var(--text-main); }
-  .checkbox-container input[type="checkbox"] { accent-color: var(--text-main); width: 15px; height: 15px; cursor: pointer; }
+  .checkbox-container input[type="checkbox"] { accent-color: var(--text-main); width: 15px; height: 15px; flex-shrink: 0; cursor: pointer; }
 
   .input-text,
   .textarea-field,
@@ -1368,12 +1368,21 @@
   .input-with-action,
   .input-with-button,
   .input-pw-wrap,
-  .input-group,
   .pull-form,
   .task-form {
     display: flex;
     gap: 8px;
     align-items: center;
+  }
+  .input-group {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  .input-group .input-text {
+    flex: 1 1 200px;
+    min-width: 0;
   }
   .input-with-action .input-text,
   .input-with-button .form-input { flex: 1; }
@@ -1394,6 +1403,7 @@
     border: 1px solid transparent;
     transition: all 0.14s ease;
     white-space: nowrap;
+    flex-shrink: 0;
   }
   .btn-primary {
     background: var(--btn-primary-bg);
