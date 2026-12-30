@@ -40,6 +40,7 @@ else:
     except ImportError:  # pragma: no cover
         fcntl = None
 
+from research import path_security
 from research.ingest import (
     sanitize_text_content,
     scan_secret_content,
@@ -108,13 +109,7 @@ class _CachedMemoryType:
     formatted_lines: tuple[str, ...]
 
 
-def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    attrs = getattr(st, "st_file_attributes", None)
-    if attrs is None:
-        return False
-    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+_stat_is_symlink_or_reparse = path_security.stat_is_symlink_or_reparse
 
 
 def _clone_memory_entry(entry: MemoryEntry) -> MemoryEntry:

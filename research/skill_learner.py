@@ -29,24 +29,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-if __package__ == "research":
-    from research import ephemeral_policy, ingest
-    from research.atomic_io import atomic_write_json
-    from research.plugin_manager import (
-        PluginBundleManager,
-        PluginScanner,
-        parse_skill_md_frontmatter,
-        sanitize_skill_slug,
-    )
-else:
-    from research import ephemeral_policy, ingest
-    from research.atomic_io import atomic_write_json
-    from research.plugin_manager import (
-        PluginBundleManager,
-        PluginScanner,
-        parse_skill_md_frontmatter,
-        sanitize_skill_slug,
-    )
+from research import ephemeral_policy, ingest, path_security
+from research.atomic_io import atomic_write_json
+from research.plugin_manager import (
+    PluginBundleManager,
+    PluginScanner,
+    parse_skill_md_frontmatter,
+    sanitize_skill_slug,
+)
 
 
 @dataclass
@@ -1754,12 +1744,7 @@ class SkillDistiller:
 
     @staticmethod
     def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
-        if stat.S_ISLNK(st.st_mode):
-            return True
-        attrs = getattr(st, "st_file_attributes", None)
-        if attrs is None:
-            return False
-        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+        return path_security.stat_is_symlink_or_reparse(st)
 
     def _load_instincts(self) -> list[dict[str, Any]]:
         p = self._instincts_path()

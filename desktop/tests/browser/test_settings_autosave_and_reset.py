@@ -125,7 +125,6 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
 
         self.page.select_option("#setting-font-family", "fira")
         self.page.select_option("#setting-font-size", "16px")
-        self.page.click("#settings-tab-voice")
         self.page.uncheck("#setting-notify-complete")
 
         stored = self.page.evaluate(
@@ -515,6 +514,200 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
             self.page.locator("#update-status-title").inner_text().strip(),
             "HUGUR Studio v1.6.0-rc.1",
         )
+
+    def test_github_token_buttons_have_zero_clipping_at_1024_and_1280(self):
+        for width, height in ((1024, 768), (1280, 800)):
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.page.click("#settings-tab-integrations")
+            metrics = self.page.evaluate(
+                """() => {
+                    const card = document.getElementById('settings-integrations-card');
+                    const input = document.getElementById('github-token-input');
+                    const saveBtn = document.getElementById('btn-save-github-token');
+                    const clearBtn = document.getElementById('btn-clear-github-token');
+                    const cardRect = card.getBoundingClientRect();
+                    const saveRect = saveBtn.getBoundingClientRect();
+                    const clearRect = clearBtn.getBoundingClientRect();
+                    const inputRect = input.getBoundingClientRect();
+                    return {
+                        saveClipped: saveBtn.scrollWidth > saveBtn.clientWidth + 1,
+                        clearClipped: clearBtn.scrollWidth > clearBtn.clientWidth + 1,
+                        saveOverflowRight: saveRect.right > cardRect.right + 1,
+                        clearOverflowRight: clearRect.right > cardRect.right + 1,
+                        inputWidth: inputRect.width,
+                        saveWidth: saveRect.width,
+                        clearWidth: clearRect.width,
+                    };
+                }"""
+            )
+            self.assertFalse(
+                metrics["saveClipped"],
+                f"#btn-save-github-token clipped at {width}x{height}: {metrics}",
+            )
+            self.assertFalse(
+                metrics["clearClipped"],
+                f"#btn-clear-github-token clipped at {width}x{height}: {metrics}",
+            )
+            self.assertFalse(
+                metrics["saveOverflowRight"],
+                f"#btn-save-github-token overflowed card at {width}x{height}: {metrics}",
+            )
+            self.assertFalse(
+                metrics["clearOverflowRight"],
+                f"#btn-clear-github-token overflowed card at {width}x{height}: {metrics}",
+            )
+            self.assertGreater(metrics["inputWidth"], 120)
+
+    def test_lab_toggle_labels_reflect_checked_state(self):
+        self.page.click("#settings-tab-integrations")
+        hm_label = self.page.locator(
+            "label.toggle-pill:has(#setting-lab-humanizer) .toggle-text"
+        )
+        ft_label = self.page.locator(
+            "label.toggle-pill:has(#setting-lab-finetune) .toggle-text"
+        )
+
+        # Default unset state -> Off
+        self.assertEqual(hm_label.inner_text().strip(), "Off")
+        self.assertEqual(ft_label.inner_text().strip(), "Off")
+
+        # Toggle both on -> Enabled
+        self.page.locator("label.toggle-pill:has(#setting-lab-humanizer)").click()
+        self.page.locator("label.toggle-pill:has(#setting-lab-finetune)").click()
+        self.assertEqual(hm_label.inner_text().strip(), "Enabled")
+        self.assertEqual(ft_label.inner_text().strip(), "Enabled")
+
+        # Reload preserves Enabled label from localStorage
+        self.page.reload(wait_until="domcontentloaded")
+        self.page.wait_for_selector("#view-settings", state="attached", timeout=10000)
+        self._open_settings_view()
+        self.page.click("#settings-tab-integrations")
+        self.assertEqual(hm_label.inner_text().strip(), "Enabled")
+        self.assertEqual(ft_label.inner_text().strip(), "Enabled")
+
+        # Toggle back off -> Off
+        self.page.locator("label.toggle-pill:has(#setting-lab-humanizer)").click()
+        self.page.locator("label.toggle-pill:has(#setting-lab-finetune)").click()
+        self.assertEqual(hm_label.inner_text().strip(), "Off")
+        self.assertEqual(ft_label.inner_text().strip(), "Off")
+
+    def test_startup_update_checkbox_aligns_horizontally_at_1024(self):
+        self.page.set_viewport_size({"width": 1024, "height": 768})
+        self.page.click("#settings-tab-updates")
+        layout = self.page.evaluate(
+            """() => {
+                const chk = document.getElementById('setting-auto-check-update');
+                const label = chk.closest('label');
+                const span = label.querySelector('span');
+                const chkRect = chk.getBoundingClientRect();
+                const spanRect = span.getBoundingClientRect();
+                return {
+                    hasWrapClass: label.classList.contains('flex-center-gap'),
+                    chkLeft: chkRect.left,
+                    chkRight: chkRect.right,
+                    chkTop: chkRect.top,
+                    chkBottom: chkRect.bottom,
+                    spanLeft: spanRect.left,
+                    spanTop: spanRect.top,
+                };
+            }"""
+        )
+        self.assertFalse(layout["hasWrapClass"])
+        self.assertGreaterEqual(layout["spanLeft"], layout["chkRight"] - 1)
+        self.assertLess(layout["spanTop"], layout["chkBottom"])
+
+    def test_cross_tab_search_syncs_tabs_match_counts_and_restores_prior_tab(self):
+        # Start on Integrations & Labs tab so restoring prior tab is verified
+        self.page.click("#settings-tab-integrations")
+        self.assertEqual(
+            self.page.locator("#settings-tab-integrations").get_attribute(
+                "aria-selected"
+            ),
+            "true",
+        )
+
+        search = self.page.locator("#settings-search-input")
+        search.fill("github")
+
+        # All category tabs lose .active and aria-selected="true" during active search
+        tab_states = self.page.evaluate(
+            """() => Array.from(document.querySelectorAll('.settings-category-tab')).map((btn) => ({
+                key: btn.getAttribute('data-settings-tab'),
+                active: btn.classList.contains('active'),
+                ariaSelected: btn.getAttribute('aria-selected'),
+                badgeVisible: !btn.querySelector('.settings-tab-match-count').classList.contains('hidden'),
+                badgeText: btn.querySelector('.settings-tab-match-count').textContent.trim(),
+            }))"""
+        )
+        by_key = {item["key"]: item for item in tab_states}
+        for item in tab_states:
+            self.assertFalse(item["active"], f"Stale active tab during search: {item}")
+            self.assertEqual(item["ariaSelected"], "false")
+            self.assertTrue(item["badgeVisible"])
+
+        # Integrations and Updates each match 'github'; General and Voice match 0
+        self.assertEqual(by_key["general"]["badgeText"], "0")
+        self.assertEqual(by_key["voice"]["badgeText"], "0")
+        self.assertGreaterEqual(int(by_key["integrations"]["badgeText"]), 1)
+        self.assertGreaterEqual(int(by_key["updates"]["badgeText"]), 1)
+
+        # Compact search results bar is visible with Clear Search button
+        results_bar = self.page.locator("#settings-search-results-bar")
+        self.assertTrue(results_bar.is_visible())
+        self.assertIn(
+            'for "github"',
+            self.page.locator("#settings-search-results-summary").inner_text(),
+        )
+
+        # Clicking Clear Search in the results bar restores Integrations & Labs tab
+        self.page.click("#btn-clear-settings-search-bar")
+        self.assertEqual(search.input_value(), "")
+        self.assertFalse(results_bar.is_visible())
+        self.assertEqual(
+            self.page.locator("#settings-tab-integrations").get_attribute(
+                "aria-selected"
+            ),
+            "true",
+        )
+        self.assertTrue(
+            self.page.evaluate(
+                "() => document.getElementById('settings-tab-integrations').classList.contains('active')"
+            )
+        )
+        self.assertTrue(self.page.locator("#settings-integrations-card").is_visible())
+        self.assertFalse(self.page.locator("#card-software-update").is_visible())
+
+        # Match count badges are hidden again after clearing search
+        hidden_badges = self.page.evaluate(
+            """() => Array.from(document.querySelectorAll('.settings-tab-match-count')).every(
+                (el) => el.classList.contains('hidden')
+            )"""
+        )
+        self.assertTrue(hidden_badges)
+
+    def test_lifecycle_card_in_general_and_header_subtitle_covers_all_categories(self):
+        lifecycle_parent = self.page.evaluate(
+            """() => {
+                const card = document.getElementById('settings-lifecycle-card');
+                const panel = card ? card.closest('.settings-tab-panel') : null;
+                return {
+                    panelId: panel ? panel.id : null,
+                    category: card ? card.getAttribute('data-settings-category') : null,
+                };
+            }"""
+        )
+        self.assertEqual(lifecycle_parent["panelId"], "settings-panel-general")
+        self.assertEqual(lifecycle_parent["category"], "general")
+        self.assertTrue(self.page.locator("#settings-lifecycle-card").is_visible())
+
+        subtitle = (
+            self.page.locator("#view-settings .settings-panel-header-copy p")
+            .inner_text()
+            .strip()
+            .lower()
+        )
+        for keyword in ("appearance", "voice", "integrations", "updates"):
+            self.assertIn(keyword, subtitle)
 
 
 if __name__ == "__main__":

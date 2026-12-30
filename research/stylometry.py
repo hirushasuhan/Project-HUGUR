@@ -24,6 +24,8 @@ import threading
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
+from research import path_security
+
 # AI cliché words to track and avoid
 AI_CLICHE_WORDS = {
     "delve",
@@ -136,13 +138,7 @@ _VOICE_PROFILE_CACHE: dict[
 ] = {}
 
 
-def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    attrs = getattr(st, "st_file_attributes", None)
-    if attrs is None:
-        return False
-    return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+_stat_is_symlink_or_reparse = path_security.stat_is_symlink_or_reparse
 
 
 def _voice_profile_cache_key(path: Path) -> str:

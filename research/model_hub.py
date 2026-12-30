@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from . import (
+    atomic_io,
     gguf_utils,
     ingest,
     internet_service,
@@ -93,21 +94,13 @@ def get_download_queue_path() -> Path:
 
 
 def _atomic_write_json(path: Path, payload: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 4:
-                try:
-                    tmp.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                raise
-            time.sleep(0.02 * (attempt + 1))
+    atomic_io.atomic_write_json(
+        path,
+        payload,
+        indent=2,
+        ensure_ascii=True,
+        max_attempts=5,
+    )
 
 
 # ---------------------------------------------------------------------------

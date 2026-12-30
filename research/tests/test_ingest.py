@@ -1022,6 +1022,58 @@ class TestSafeIngestModule(unittest.TestCase):
             f"scan_secret_content on ~1 MB clean JSON regressed to {median_ms:.2f} ms",
         )
 
+    def test_scan_secret_content_native_rust_large_clean_json_performance(self):
+        """Asserts native Rust release secret scanner scans ~1.13 MB clean JSON in under 20 ms."""
+        import json
+        import statistics
+        import time
+
+        try:
+            import pai_core_ext
+        except ImportError:
+            from research import pai_core_ext
+
+        ext = pai_core_ext.load_native_ext()
+        if ext is None:
+            if os.environ.get("PAI_REQUIRE_RUST_CORE", "").lower() in (
+                "1",
+                "true",
+                "yes",
+            ):
+                self.fail(
+                    "Native Rust extension libpai_core_ext not loaded while PAI_REQUIRE_RUST_CORE=1"
+                )
+            return
+
+        record = {
+            "id": "node-000001",
+            "role": "assistant",
+            "timestamp": "2026-12-13T12:00:00Z",
+            "metadata": {"tokens": 128, "latency_ms": 42, "status": "ok"},
+            "content": "The quick brown fox jumps over the lazy dog while analyzing repository architecture.",
+        }
+        # ~1.13 MB clean JSON payload
+        payload = json.dumps({"nodes": [record] * 3600}, indent=2)
+        self.assertGreaterEqual(len(payload), 1_100_000)
+
+        # Warmup
+        self.assertIsNone(ext.scan_secret_content(payload, None))
+
+        samples_ms = []
+        for _ in range(5):
+            t0 = time.perf_counter()
+            res = ext.scan_secret_content(payload, None)
+            samples_ms.append((time.perf_counter() - t0) * 1000.0)
+            self.assertIsNone(res)
+
+        median_ms = statistics.median(samples_ms)
+        # Unprefiltered Rust took ~352.86 ms; prefiltered zero-alloc release Rust takes ~5 ms.
+        self.assertLess(
+            median_ms,
+            20.0,
+            f"Native Rust scan_secret_content on ~1.13 MB clean JSON regressed to {median_ms:.2f} ms",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

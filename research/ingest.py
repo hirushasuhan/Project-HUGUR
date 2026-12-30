@@ -35,6 +35,8 @@ import stat
 import sys
 from typing import Any
 
+from research import path_security
+
 # -----------------------------------------------------------------------------
 # Ingestion Limits & Defaults
 # -----------------------------------------------------------------------------
@@ -1076,22 +1078,14 @@ def has_ads_colon(path: str | os.PathLike) -> bool:
     return ":" in p
 
 
-def _is_symlink_or_reparse(path: str) -> bool:
+def _is_symlink_or_reparse(path: str | os.PathLike[str]) -> bool:
     """
     Returns True if path is a symlink or a Windows directory junction / reparse point
     (FILE_ATTRIBUTE_REPARSE_POINT = 0x400).
     """
-    if os.path.islink(path):
-        return True
-    if sys.platform == "win32":
-        try:
-            st = os.lstat(path)
-            attrs = getattr(st, "st_file_attributes", 0)
-            if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-                return True
-        except Exception:
-            pass
-    return False
+    return path_security.is_symlink_or_reparse(
+        path, fail_closed=False, check_junction=False
+    )
 
 
 # -----------------------------------------------------------------------------

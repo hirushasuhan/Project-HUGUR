@@ -2491,5 +2491,56 @@ class TestHubQueueSSESubscriberCap(unittest.TestCase):
                 srv_thread.join(timeout=3.0)
 
 
+class TestModelHubAtomicWriteJson(unittest.TestCase):
+    def test_atomic_write_json_delegates_with_fsync_and_five_attempts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            target = Path(tmp_dir) / "nested" / "hub_state.json"
+            payload = {"version": 1, "note": "caf\u00e9"}
+
+            with (
+                patch.object(
+                    model_hub.atomic_io,
+                    "atomic_write_json",
+                    wraps=model_hub.atomic_io.atomic_write_json,
+                ) as spy_write,
+                patch.object(
+                    model_hub.atomic_io.os, "fsync", wraps=os.fsync
+                ) as spy_fsync,
+            ):
+                model_hub._atomic_write_json(target, payload)
+
+            spy_write.assert_called_once_with(
+                target,
+                payload,
+                indent=2,
+                ensure_ascii=True,
+                max_attempts=5,
+            )
+            self.assertEqual(spy_fsync.call_count, 1)
+            raw = target.read_text(encoding="utf-8")
+            self.assertIn("\\u00e9", raw)
+            self.assertEqual(json.loads(raw), payload)
+            self.assertEqual(list(target.parent.glob("*.tmp")), [])
+
+            # Permanent PermissionError retries 5 times, cleans up temp file, and preserves target
+            perm_calls = {"count": 0}
+
+            def always_lock(src: str, dst: str) -> None:
+                perm_calls["count"] += 1
+                raise PermissionError("simulated persistent lock")
+
+            with (
+                patch("os.replace", side_effect=always_lock),
+                patch.object(model_hub.atomic_io.time, "sleep") as spy_sleep,
+            ):
+                with self.assertRaises(PermissionError):
+                    model_hub._atomic_write_json(target, {"version": 2})
+
+            self.assertEqual(perm_calls["count"], 5)
+            self.assertEqual(spy_sleep.call_count, 4)
+            self.assertEqual(list(target.parent.glob("*.tmp")), [])
+            self.assertEqual(json.loads(target.read_text(encoding="utf-8")), payload)
+
+
 if __name__ == "__main__":
     unittest.main()
