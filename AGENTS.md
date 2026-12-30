@@ -73,7 +73,8 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 ruff check .                                         # Strict E,F,W,I + UP006,UP007,UP035,UP045 on packaging/, tests/, tools/ (matches CI python-lint)
 ruff format --check .                                # Strict repo-wide format check (matches CI python-lint)
 python tools/check_subprocess_win32.py               # AST guard enforcing research/subprocess_win32.no_window_kwargs (matches CI python-lint)
-pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, and core/ + desktop/src-tauri/ Rust hooks
+python tools/check_import_boundaries.py              # AST guard enforcing T216 import boundaries & sys.path hygiene (matches CI python-lint)
+pre-commit run --all-files                           # Run ruff-check, ruff-format, check-secrets, check-subprocess-win32, check-import-boundaries, check-codeowners-parity, check-trust-root, ui-stylelint, check-unsafe-isolation, validate-tauri-config, and core/ + desktop/src-tauri/ Rust hooks
 ```
 
 ### Python Research & Policy Suites (run from `research/` unless noted)

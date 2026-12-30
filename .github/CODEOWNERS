@@ -24,6 +24,7 @@
 /tools/check_ruleset_drift.py @hirushasuhan
 /tools/apply_ruleset.py @hirushasuhan
 /tools/check_subprocess_win32.py @hirushasuhan
+/tools/check_import_boundaries.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
