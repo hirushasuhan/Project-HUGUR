@@ -29,6 +29,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+try:
+    from research import path_security
+except ImportError:
+    import path_security  # type: ignore[no-redef]
+
 if __package__ == "research":
     from research import ephemeral_policy, ingest
     from research.atomic_io import atomic_write_json
@@ -1753,14 +1758,7 @@ class SkillDistiller:
             out.append(copied)
         return out
 
-    @staticmethod
-    def _stat_is_symlink_or_reparse(st: os.stat_result) -> bool:
-        if stat.S_ISLNK(st.st_mode):
-            return True
-        attrs = getattr(st, "st_file_attributes", None)
-        if attrs is None:
-            return False
-        return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+    _stat_is_symlink_or_reparse = staticmethod(path_security.stat_is_symlink_or_reparse)
 
     def _load_instincts(self) -> list[dict[str, Any]]:
         p = self._instincts_path()

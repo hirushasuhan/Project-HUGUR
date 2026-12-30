@@ -4100,26 +4100,16 @@ _HF_MAX_API_BYTES = 2 * 1024 * 1024  # 2 MiB cap for HF JSON API responses
 
 def _has_symlink_or_reparse_component(path: Path) -> bool:
     """Return True if `path` or any of its ancestor directories is a symlink or reparse point."""
-    candidates: list[Path] = []
-    seen: set[str] = set()
+    try:
+        from research import path_security
+    except ImportError:
+        import path_security  # type: ignore[no-redef]
 
-    def _collect(p: Path) -> None:
-        for item in (p, *p.parents):
-            s = str(item)
-            if not s or s in seen:
-                continue
-            seen.add(s)
-            candidates.append(item)
-
-    _collect(path)
-    if not path.is_absolute():
-        _collect(Path.cwd() / path)
-    _collect(Path(os.path.abspath(str(path))))
-
-    for item in candidates:
-        if item.is_symlink() or ingest._is_symlink_or_reparse(str(item)):
-            return True
-    return False
+    return path_security.has_symlink_or_reparse_ancestor(
+        path,
+        check_fn=ingest._is_symlink_or_reparse,
+        fail_closed_on_os_error=False,
+    )
 
 
 def _validate_external_gguf_path(raw_path: str) -> tuple[bool, str, Path | None]:

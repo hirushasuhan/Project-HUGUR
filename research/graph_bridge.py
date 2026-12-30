@@ -38,6 +38,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+try:
+    from research import path_security
+except ImportError:
+    import path_security  # type: ignore[no-redef]
+
 if __package__ == "research":
     from research import ingest
     from research.atomic_io import atomic_write_bytes
@@ -1697,7 +1702,7 @@ class WorkspaceGraphBridge:
         # Stack items: (abs_dir_path, rel_dir_posix)
         stack: list[tuple[str, str]] = [(str(self.root), "")]
         is_win = sys.platform == "win32"
-        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        reparse_flag = path_security.FILE_ATTRIBUTE_REPARSE_POINT
 
         while stack and len(found) < max_files:
             cur_dir, rel_dir = stack.pop()
@@ -2971,7 +2976,7 @@ class WorkspaceGraphWatcher:
         stats_map: dict[str, tuple[int, int]] = {}
         stack: list[tuple[str, str]] = [(str(self.bridge.root), "")]
         is_win = sys.platform == "win32"
-        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+        reparse_flag = path_security.FILE_ATTRIBUTE_REPARSE_POINT
 
         while stack:
             cur_dir, rel_dir = stack.pop()

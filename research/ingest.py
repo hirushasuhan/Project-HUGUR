@@ -35,6 +35,11 @@ import stat
 import sys
 from typing import Any
 
+try:
+    from research import path_security
+except ImportError:
+    import path_security  # type: ignore[no-redef]
+
 # -----------------------------------------------------------------------------
 # Ingestion Limits & Defaults
 # -----------------------------------------------------------------------------
@@ -1081,17 +1086,7 @@ def _is_symlink_or_reparse(path: str) -> bool:
     Returns True if path is a symlink or a Windows directory junction / reparse point
     (FILE_ATTRIBUTE_REPARSE_POINT = 0x400).
     """
-    if os.path.islink(path):
-        return True
-    if sys.platform == "win32":
-        try:
-            st = os.lstat(path)
-            attrs = getattr(st, "st_file_attributes", 0)
-            if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-                return True
-        except Exception:
-            pass
-    return False
+    return path_security.is_symlink_or_reparse(path)
 
 
 # -----------------------------------------------------------------------------

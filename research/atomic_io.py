@@ -11,14 +11,23 @@ Provides durable atomic writes with:
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import secrets
-import stat
-import sys
 import time
 from pathlib import Path
 from typing import Any
+
+
+def _load_path_security() -> Any:
+    try:
+        return importlib.import_module("research.path_security")
+    except ImportError:
+        return importlib.import_module("path_security")
+
+
+_path_security = _load_path_security()
 
 DEFAULT_REPLACE_ATTEMPTS = 4
 DEFAULT_RETRY_BASE_DELAY = 0.02
@@ -41,18 +50,7 @@ def _to_path(path: PathLike) -> Path:
 
 def _is_symlink_or_reparse(path: PathLike) -> bool:
     """Return True if path is a POSIX symlink or Windows reparse point / junction."""
-    path_str = str(path)
-    if os.path.islink(path_str):
-        return True
-    if sys.platform == "win32":
-        try:
-            st = os.lstat(path_str)
-            attrs = getattr(st, "st_file_attributes", 0)
-            if attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
-                return True
-        except OSError:
-            pass
-    return False
+    return bool(_path_security.is_symlink_or_reparse(path))
 
 
 def _replace_with_retry(
