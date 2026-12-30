@@ -18,9 +18,13 @@ from ..events import (
     _validate_model_name_param,
 )
 from ..lazy import (
+    CLOUD_PROVIDERS,
+    VIRTUAL_MODELS,
     _model_hub_mod,
     assess_install_and_run_readiness,
+    get_provider_keys,
     is_internet_enabled,
+    load_cloud_config,
     memory_optimizer,
 )
 from ..logging_store import _log
@@ -449,7 +453,7 @@ def _check_cloud_model_key_requirement(
         return False, None, None
 
     # 1. Virtual routing models are unaffected
-    virtual_models = globals().get("VIRTUAL_MODELS") or ()
+    virtual_models = VIRTUAL_MODELS or ()
     if m_lower in virtual_models or m_lower.startswith("auto:"):
         return False, None, None
 
