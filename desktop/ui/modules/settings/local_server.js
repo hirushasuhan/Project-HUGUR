@@ -450,7 +450,7 @@ export function _devFormatPayloadText(value, emptyLabel) {
   }
   try {
     return _devScrubSecretsText(JSON.stringify(value, null, 2));
-  } catch (_) {
+  } catch {
     return _devScrubSecretsText(String(value));
   }
 }
@@ -639,11 +639,11 @@ export async function openDeveloperLogInspector(logId, triggerEl = null) {
   } else {
     drawer.classList.remove("hidden");
     drawer.setAttribute("aria-hidden", "false");
-    try { drawer.inert = false; } catch (_) {}
+    try { drawer.inert = false; } catch {}
     drawer.removeAttribute("inert");
     const closeBtn = document.getElementById("dev-inspector-close-btn");
     if (closeBtn && typeof closeBtn.focus === "function") {
-      try { closeBtn.focus(); } catch (_) {}
+      try { closeBtn.focus(); } catch {}
     }
   }
   _devRenderInspectorDetail(null);
@@ -686,7 +686,7 @@ export function closeDeveloperLogInspector(options = {}) {
   _devServerState.inspectorDetail = null;
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
-  try { drawer.inert = true; } catch (_) {}
+  try { drawer.inert = true; } catch {}
   drawer.setAttribute("inert", "");
   _devSyncSelectedLogRowHighlight();
   if (options.restoreFocus !== false) {
@@ -694,13 +694,13 @@ export function closeDeveloperLogInspector(options = {}) {
     if (trig && trig.isConnected && typeof trig.focus === "function") {
       try {
         trig.focus();
-      } catch (_) {}
+      } catch {}
     } else {
       const fallback = document.querySelector(".dev-logs-table-wrap");
       if (fallback && typeof fallback.focus === "function") {
         try {
           fallback.focus();
-        } catch (_) {}
+        } catch {}
       }
     }
   }
@@ -994,7 +994,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyUrlBtn.textContent;
         copyUrlBtn.textContent = "Copied!";
         setTimeout(() => { copyUrlBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy URL to clipboard.", "warning");
       }
     });
@@ -1066,7 +1066,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyKeyBtn.textContent;
         copyKeyBtn.textContent = "Copied";
         setTimeout(() => { copyKeyBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy API key to clipboard.", "warning");
       }
     });
@@ -1193,7 +1193,7 @@ export function setupDeveloperLocalServer() {
         } else {
           showToast("Copied Quick Connect snippet to clipboard.", "info", "Snippet Copied");
         }
-      } catch (_) {
+      } catch {
         showToast("Unable to copy snippet.", "warning");
       }
     });
@@ -1234,7 +1234,7 @@ export function setupDeveloperLocalServer() {
           { total: 0, logs: [], reset: true },
           { incremental: false, filter: _devServerState.logFilter || "all" }
         );
-      } catch (_) {}
+      } catch {}
     });
   }
 
@@ -1296,7 +1296,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyJsonBtn.textContent;
         copyJsonBtn.textContent = "Copied!";
         setTimeout(() => { copyJsonBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy JSON.", "warning");
       }
     });
@@ -1312,7 +1312,7 @@ export function setupDeveloperLocalServer() {
         const orig = copyCurlBtn.textContent;
         copyCurlBtn.textContent = "Copied!";
         setTimeout(() => { copyCurlBtn.textContent = orig; }, 1400);
-      } catch (_) {
+      } catch {
         showToast("Unable to copy cURL command.", "warning");
       }
     });
