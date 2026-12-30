@@ -1,4 +1,4 @@
-# ruff: noqa: F821
+# ruff: noqa: E402, F821
 """Bridge HTTP server bootstrap entrypoint."""
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
+from .state import bridge_state
+
 
 def run_bridge_server():
     """Start the bridge HTTP server with optional --port override, readiness marker,
@@ -21,12 +23,14 @@ def run_bridge_server():
     FINDING-01: Supports ephemeral port (port=0), reads PAI_BRIDGE_TOKEN from env,
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
     """
-    global PORT
     import argparse
 
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument(
-        "--port", type=int, default=PORT, help="Port to bind (0 for ephemeral)"
+        "--port",
+        type=int,
+        default=bridge_state.port,
+        help="Port to bind (0 for ephemeral)",
     )
     parser.add_argument(
         "--parent-pid",
@@ -35,7 +39,8 @@ def run_bridge_server():
         help="Optional parent PID to monitor on POSIX (0 disables watchdog)",
     )
     args, _unknown = parser.parse_known_args()
-    PORT = args.port
+    with bridge_state.port_lock:
+        bridge_state.port = args.port
 
     # Fail-closed local-first defaults (respects explicit PAI_INTERNET_ENABLED env override or saved desktop_config.json)
     init_desktop_privacy_state()
@@ -47,7 +52,7 @@ def run_bridge_server():
         _log.debug("Startup GGUF root migration failed", exc_info=True)
 
     try:
-        server = ThreadingHTTPServer((HOST, PORT), PAIBridgeHandler)
+        server = ThreadingHTTPServer((HOST, bridge_state.port), PAIBridgeHandler)
     except Exception as e:
         log_path = Path.home() / ".pai" / "bridge_error.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -69,7 +74,8 @@ def run_bridge_server():
             _start_parent_watchdog(server, monitored_pid)
 
     actual_port = server.server_address[1]
-    PORT = actual_port
+    with bridge_state.port_lock:
+        bridge_state.port = actual_port
     append_log(
         f"HUGUR Desktop Bridge Server active on http://{HOST}:{actual_port} (loopback verified)",
         level="INFO",

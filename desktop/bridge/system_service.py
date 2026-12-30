@@ -1,4 +1,4 @@
-# ruff: noqa: F821
+# ruff: noqa: E402, F821
 """Hardware telemetry, preflight, cowork worker, preview server, audio STT/TTS, and UI dir resolution."""
 
 from __future__ import annotations
@@ -32,6 +32,8 @@ from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
+
+from .state import bridge_state
 
 
 def _default_update_verification(pai_dir: Path | None = None) -> dict[str, Any]:
@@ -1171,9 +1173,8 @@ def _canonical_office_json(val: Any) -> str:
 
 def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
     """Thread-safely merge full telemetry into _TEAM_RUNS and publish compact SSE deltas."""
-    global _TEAM_LATEST_RUN_ID
     delta_payload: dict[str, Any] | None = None
-    with _TEAM_RUNS_LOCK:
+    with bridge_state.team_runs_lock:
         entry = _TEAM_RUNS.setdefault(
             run_id,
             {
@@ -1207,7 +1208,7 @@ def _store_team_run_snapshot(run_id: str, patch: dict[str, Any]) -> None:
         entry["_office_seq"] = seq
         entry["seq"] = seq
         entry["run_id"] = run_id
-        _TEAM_LATEST_RUN_ID = run_id
+        bridge_state.team_latest_run_id = run_id
         if len(_TEAM_RUNS) > 25:
             oldest = next(iter(_TEAM_RUNS))
             if oldest != run_id:
@@ -1753,12 +1754,14 @@ def detect_system_hardware(
     deep_snapshot: dict[str, Any] | None = None, fresh: bool = False
 ) -> dict[str, Any]:
     """Inspect local hardware: exact OS, CPU, GPU, RAM, Commit, VRAM and Storage."""
-    global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     now = time.time()
+    with bridge_state.hardware_cache_lock:
+        cached_hw = bridge_state.hardware_cache
+        cached_ts = bridge_state.hardware_cache_ts
     if (
         fresh
-        or _HARDWARE_CACHE is None
-        or (now - _HARDWARE_CACHE_TS) > _HARDWARE_CACHE_TTL
+        or cached_hw is None
+        or (now - cached_ts) > _HARDWARE_CACHE_TTL
     ):
         try:
             deep = (
@@ -1785,7 +1788,7 @@ def detect_system_hardware(
                     f"{label} ({round(v_tot / 1024.0, 1)} GB VRAM)" if v_tot else label
                 )
             default_root = platform_ops.get_default_storage_root()
-            _HARDWARE_CACHE = {
+            new_cache = {
                 "os": deep.get("os") or platform.platform(),
                 "cpu": cpu.get("name")
                 or (platform.processor() or "Multi-Core Processor"),
@@ -1804,41 +1807,47 @@ def detect_system_hardware(
                     "used_gb": 0.0,
                 },
             }
-            _HARDWARE_CACHE_TS = now
-            return _HARDWARE_CACHE
+            with bridge_state.hardware_cache_lock:
+                bridge_state.hardware_cache = new_cache
+                bridge_state.hardware_cache_ts = now
+            return new_cache
         except Exception:
             _log.debug(
                 "detect_system_hardware (line 2509) suppressed exception", exc_info=True
             )
 
-    if _HARDWARE_CACHE is not None:
+    with bridge_state.hardware_cache_lock:
+        cached_hw = bridge_state.hardware_cache
+    if cached_hw is not None:
         try:
             if isinstance(deep_snapshot, dict):
                 snap_storage = deep_snapshot.get("storage")
-                if isinstance(snap_storage, dict):
-                    _HARDWARE_CACHE["storage"] = dict(snap_storage)
                 snap_mem = deep_snapshot.get("memory") or {}
-                if snap_mem.get("avail_phys_mb") is not None:
-                    _HARDWARE_CACHE["ram_avail_gb"] = round(
-                        float(snap_mem["avail_phys_mb"]) / 1024.0, 2
-                    )
+                with bridge_state.hardware_cache_lock:
+                    if isinstance(snap_storage, dict):
+                        cached_hw["storage"] = dict(snap_storage)
+                    if snap_mem.get("avail_phys_mb") is not None:
+                        cached_hw["ram_avail_gb"] = round(
+                            float(snap_mem["avail_phys_mb"]) / 1024.0, 2
+                        )
             else:
                 default_root = platform_ops.get_default_storage_root()
                 total, used, free = shutil.disk_usage(default_root)
-                _HARDWARE_CACHE["storage"]["drive"] = default_root
-                _HARDWARE_CACHE["storage"]["total_gb"] = round(total / (1024**3), 1)
-                _HARDWARE_CACHE["storage"]["free_gb"] = round(free / (1024**3), 1)
-                _HARDWARE_CACHE["storage"]["used_gb"] = round(used / (1024**3), 1)
                 mem_live = hardware_deep_probe.read_memory_commit_info()
-                if mem_live.get("avail_phys_mb") is not None:
-                    _HARDWARE_CACHE["ram_avail_gb"] = round(
-                        float(mem_live["avail_phys_mb"]) / 1024.0, 2
-                    )
+                with bridge_state.hardware_cache_lock:
+                    cached_hw["storage"]["drive"] = default_root
+                    cached_hw["storage"]["total_gb"] = round(total / (1024**3), 1)
+                    cached_hw["storage"]["free_gb"] = round(free / (1024**3), 1)
+                    cached_hw["storage"]["used_gb"] = round(used / (1024**3), 1)
+                    if mem_live.get("avail_phys_mb") is not None:
+                        cached_hw["ram_avail_gb"] = round(
+                            float(mem_live["avail_phys_mb"]) / 1024.0, 2
+                        )
         except Exception:
             _log.debug(
                 "detect_system_hardware (line 2521) suppressed exception", exc_info=True
             )
-        return _HARDWARE_CACHE
+        return cached_hw
 
     os_caption = platform.platform()
     cpu_name = platform.processor() or "Multi-Core Processor"
@@ -1929,7 +1938,8 @@ def detect_system_hardware(
             "used_gb": round(used / (1024**3), 1),
         },
     }
-    _HARDWARE_CACHE = hw
+    with bridge_state.hardware_cache_lock:
+        bridge_state.hardware_cache = hw
     return hw
 
 

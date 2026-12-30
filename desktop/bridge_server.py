@@ -48,8 +48,18 @@ for _name, _value in _bridge_pkg._EXPORTED_SYMBOLS.items():
         globals()[_name] = _value
 
 # Explicit re-exports for static analyzers and launcher callers.
+BridgeState = _bridge_pkg.BridgeState
+bridge_state = _bridge_pkg.bridge_state
+_bridge_state = bridge_state
+_LEGACY_STATE_ATTR_MAP: dict[str, str] = _bridge_pkg.LEGACY_STATE_ATTR_MAP
+
+# Seed legacy state keys in module __dict__ so dir() and unittest.mock.patch.object
+# treat them as local attributes while __getattribute__ always reads live values
+# from bridge_state.
+for _legacy_name, _field_name in _LEGACY_STATE_ATTR_MAP.items():
+    globals()[_legacy_name] = getattr(_bridge_state, _field_name)
+
 HOST = _bridge_pkg.HOST
-PORT = _bridge_pkg.PORT
 PAI_BRIDGE_TOKEN = _bridge_pkg.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = _bridge_pkg.PAIBridgeHandler
 BRIDGE_ROUTER = _bridge_pkg.BRIDGE_ROUTER
@@ -65,24 +75,21 @@ BridgeEventBus = _bridge_pkg.BridgeEventBus
 run_bridge_server = _bridge_pkg.run_bridge_server
 
 
-_LIVE_COUNTER_MODULES = {
-    "_ACTIVE_CHAT_SSE_CLIENTS": "chat_pipeline",
-    "_ACTIVE_RUNTIME_SSE_CLIENTS": "events",
-}
-
-
 class _BridgeFacadeModule(types.ModuleType):
-    """Module subclass that forwards attribute patches into ``desktop.bridge``."""
+    """Module subclass that forwards legacy state access and patches into ``desktop.bridge``."""
 
     def __getattribute__(self, name: str) -> Any:
-        mod_name = _LIVE_COUNTER_MODULES.get(name)
-        if mod_name is not None:
-            target = getattr(_bridge_pkg, mod_name, None)
-            if target is not None and name in target.__dict__:
-                return target.__dict__[name]
+        field_name = _LEGACY_STATE_ATTR_MAP.get(name)
+        if field_name is not None:
+            return getattr(_bridge_state, field_name)
         return super().__getattribute__(name)
 
     def __setattr__(self, name: str, value: Any) -> None:
+        field_name = _LEGACY_STATE_ATTR_MAP.get(name)
+        if field_name is not None:
+            setattr(_bridge_state, field_name, value)
+            super().__setattr__(name, value)
+            return
         super().__setattr__(name, value)
         if name == "__file__":
             _bridge_pkg.propagate_attr("_BRIDGE_SERVER_FILE", value)
@@ -90,6 +97,14 @@ class _BridgeFacadeModule(types.ModuleType):
             _bridge_pkg.propagate_attr(name, value)
 
     def __delattr__(self, name: str) -> None:
+        field_name = _LEGACY_STATE_ATTR_MAP.get(name)
+        if field_name is not None:
+            _bridge_state.reset_field(field_name)
+            try:
+                super().__delattr__(name)
+            except AttributeError:
+                pass
+            return
         super().__delattr__(name)
         if name == "__file__":
             _bridge_pkg.propagate_attr("_BRIDGE_SERVER_FILE", None)

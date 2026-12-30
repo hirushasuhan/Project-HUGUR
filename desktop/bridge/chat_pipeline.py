@@ -27,6 +27,7 @@ sys.dont_write_bytecode = True
 
 from .lazy import CURR_DIR
 from .logging_store import _log
+from .state import bridge_state
 
 
 def _sanitize_temperature(raw: Any, *, default: float = 0.3) -> float:
@@ -3487,7 +3488,8 @@ class _ChatPipelineHandlerMixin:
                     f"[Automation] Intercepted PC automation '{kind}' for prompt: {clean_auto_prompt[:80]}"
                 )
                 pc_control_active = bool(
-                    _desktop_control_enabled or body.get("pc_control_mode", False)
+                    bridge_state.desktop_control_enabled
+                    or body.get("pc_control_mode", False)
                 )
                 plan_fn, vision_fn, vision_mode, _ = _build_desktop_model_callbacks(
                     model
@@ -3638,7 +3640,7 @@ class _ChatPipelineHandlerMixin:
 
         # Check Git & GitHub Integration Workflows + Terminal PowerShell/CMD Execution + Live PC Diagnostics
         pc_control_active = bool(
-            _desktop_control_enabled or body.get("pc_control_mode", False)
+            bridge_state.desktop_control_enabled or body.get("pc_control_mode", False)
         )
         try:
             gh_intent = github_tools.detect_github_intent(raw_prompt)
@@ -5927,7 +5929,6 @@ class _ChatPipelineHandlerMixin:
 
     def _handle_chat_stream(self, task_id: str, offset: int = 0) -> None:
         """Stream chat job events (phase, think, token, done, error, aborted) over SSE."""
-        global _ACTIVE_CHAT_SSE_CLIENTS
         if not task_id:
             self._send_json({"success": False, "error": "task_id required"}, status=400)
             return
@@ -5939,10 +5940,12 @@ class _ChatPipelineHandlerMixin:
             )
             return
 
-        with _CHAT_SSE_LOCK:
-            at_capacity = _ACTIVE_CHAT_SSE_CLIENTS >= _MAX_CHAT_SSE_CLIENTS
+        with bridge_state.chat_sse_lock:
+            at_capacity = (
+                bridge_state.active_chat_sse_clients >= _MAX_CHAT_SSE_CLIENTS
+            )
             if not at_capacity:
-                _ACTIVE_CHAT_SSE_CLIENTS += 1
+                bridge_state.active_chat_sse_clients += 1
         if at_capacity:
             self._send_json(
                 {"success": False, "error": "Too many active chat streams"},
@@ -6060,8 +6063,10 @@ class _ChatPipelineHandlerMixin:
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
             return
         finally:
-            with _CHAT_SSE_LOCK:
-                _ACTIVE_CHAT_SSE_CLIENTS = max(0, _ACTIVE_CHAT_SSE_CLIENTS - 1)
+            with bridge_state.chat_sse_lock:
+                bridge_state.active_chat_sse_clients = max(
+                    0, bridge_state.active_chat_sse_clients - 1
+                )
 
     def _handle_chat_submit(self, body: dict[str, Any]) -> None:
         """Submit a background chat job (single model, in-place continue, or 2-4 model compare) and return task_id(s) immediately."""

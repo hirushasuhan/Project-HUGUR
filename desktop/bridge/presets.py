@@ -30,6 +30,7 @@ from .lazy import (
     is_internet_enabled,
 )
 from .models_service import get_model_storage_path
+from .state import bridge_state
 
 
 class AssistantPresetStore:
@@ -863,41 +864,38 @@ _hub_download_mgr = _LazySingletonProxy(
     )
 )
 
-_PRESET_SEED_LOCK = threading.Lock()
-_PRESET_SEED_DONE = False
+_PRESET_SEED_LOCK = bridge_state.preset_seed_lock
 
 
 def _ensure_agency_presets_seeded_once() -> None:
     """Idempotently seed core agency presets once (deferred out of module import)."""
-    global _PRESET_SEED_DONE
-    if _PRESET_SEED_DONE:
+    if bridge_state.preset_seed_done:
         return
     if os.environ.get("PAI_SKIP_PRESET_SEED") == "1":
-        _PRESET_SEED_DONE = True
+        with bridge_state.preset_seed_lock:
+            bridge_state.preset_seed_done = True
         return
-    with _PRESET_SEED_LOCK:
-        if _PRESET_SEED_DONE:
+    with bridge_state.preset_seed_lock:
+        if bridge_state.preset_seed_done:
             return
         try:
             _skill_learner.ensure_agency_presets_seeded(enable_core=True)
         except Exception:
             _log.warning("Agency preset seeding failed", exc_info=True)
         finally:
-            _PRESET_SEED_DONE = True
+            bridge_state.preset_seed_done = True
 
 
 _sync_chat_abort_event = threading.Event()
 # Backwards-compatible alias for anonymous synchronous /api/chat aborts
 # (background /api/chat/submit jobs use per-task events inside ChatJobManager).
 _chat_abort_event = _sync_chat_abort_event
-_TEAM_RUNS_LOCK = threading.Lock()
+_TEAM_RUNS_LOCK = bridge_state.team_runs_lock
 _TEAM_RUNS: dict[str, dict[str, Any]] = {}
 _TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
-_TEAM_LATEST_RUN_ID: str = ""
-_SUPERVISOR_RUNS_LOCK = threading.Lock()
+_SUPERVISOR_RUNS_LOCK = bridge_state.supervisor_runs_lock
 _SUPERVISOR_RUNS: dict[str, dict[str, Any]] = {}
 _SUPERVISOR_CANCEL_EVENTS: dict[str, threading.Event] = {}
-_SUPERVISOR_LATEST_RUN_ID: str = ""
 _SUPERVISOR_MAX_LOG_LINES = 200
 _SUPERVISOR_MAX_RUNS = 50
 _SUPERVISOR_MAX_LINE_CHARS = 500

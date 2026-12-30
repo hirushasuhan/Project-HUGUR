@@ -21,6 +21,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from .lazy import WorkspaceGraphBridge, _LazySingletonProxy, memory_optimizer
+from .state import bridge_state
 from .system_service import _MAX_STATUS_SSE_CLIENTS
 
 
@@ -187,18 +188,14 @@ _GRAPH_BRIDGE_LOCK = threading.RLock()
 _runtime_lifecycle_mgr = _LazySingletonProxy(
     lambda: memory_optimizer.get_runtime_lifecycle_manager()
 )
-_RUNTIME_SSE_LOCK = threading.Lock()
-_ACTIVE_RUNTIME_SSE_CLIENTS = 0
+_RUNTIME_SSE_LOCK = bridge_state.runtime_sse_lock
 _MAX_RUNTIME_SSE_CLIENTS = 8
 _RUNTIME_SSE_WAIT_SLICE_SEC = 0.5
-_CHAT_SSE_LOCK = threading.Lock()
-_ACTIVE_CHAT_SSE_CLIENTS = 0
+_CHAT_SSE_LOCK = bridge_state.chat_sse_lock
 _MAX_CHAT_SSE_CLIENTS = 16
-_HUB_QUEUE_SSE_LOCK = threading.Lock()
-_ACTIVE_HUB_QUEUE_SSE_CLIENTS = 0
+_HUB_QUEUE_SSE_LOCK = bridge_state.hub_queue_sse_lock
 _MAX_HUB_QUEUE_SSE_CLIENTS = 8
-_MODEL_SWITCH_SEQ_LOCK = threading.Lock()
-_MODEL_SWITCH_SEQ = 0
+_MODEL_SWITCH_SEQ_LOCK = bridge_state.model_switch_seq_lock
 
 
 def _wake_runtime_lifecycle_waiters() -> None:
@@ -577,10 +574,9 @@ def _validate_model_name_param(model_name: str) -> tuple[bool, str]:
 
 def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -> None:
     """Emits RuntimeLifecycleManager transitions when switching to a local model."""
-    global _MODEL_SWITCH_SEQ
-    with _MODEL_SWITCH_SEQ_LOCK:
-        _MODEL_SWITCH_SEQ += 1
-        my_seq = _MODEL_SWITCH_SEQ
+    with bridge_state.model_switch_seq_lock:
+        bridge_state.model_switch_seq += 1
+        my_seq = bridge_state.model_switch_seq
 
     if _is_cloud_or_auto_model_name(model_name):
         # Do not attempt Ollama preload for Auto or cloud models; reconcile existing local state
@@ -602,8 +598,8 @@ def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -
 
     def _warmup_worker() -> None:
         def _is_current() -> bool:
-            with _MODEL_SWITCH_SEQ_LOCK:
-                return _MODEL_SWITCH_SEQ == my_seq
+            with bridge_state.model_switch_seq_lock:
+                return bridge_state.model_switch_seq == my_seq
 
         try:
             if not _is_current():

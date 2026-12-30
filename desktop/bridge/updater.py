@@ -23,6 +23,7 @@ sys.dont_write_bytecode = True
 
 from .chat_pipeline import GITHUB_REPO_NAME, GITHUB_REPO_OWNER, PAI_CURRENT_VERSION
 from .lazy import _LazySingletonProxy
+from .state import bridge_state
 
 
 class _PinnedReleaseRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -1265,7 +1266,12 @@ class PAIUpdateManager:
                 or ""
             ).strip() or None
             swap_file = pai_dir / "pending_update.json"
-            bridge_port = int(PORT) if isinstance(PORT, int) and PORT > 0 else None
+            current_port = bridge_state.port
+            bridge_port = (
+                int(current_port)
+                if isinstance(current_port, int) and current_port > 0
+                else None
+            )
 
             swap_file.write_text(
                 json.dumps(

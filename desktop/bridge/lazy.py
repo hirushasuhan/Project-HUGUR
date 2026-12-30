@@ -715,7 +715,6 @@ trajectory_evals = _LazyModuleProxy("trajectory_evals")
 webapp_verifier = _LazyModuleProxy("webapp_verifier")
 
 # Desktop PC Control Governance & HITL Pending Actions
-_desktop_control_enabled: bool = False
 _desktop_abort_event = threading.Event()
 _pending_hitl_actions: dict[str, dict[str, Any]] = {}
 _resolved_hitl_actions: dict[str, dict[str, Any]] = {}
@@ -735,9 +734,6 @@ _LOCAL_VISION_HINTS = (
 
 
 HOST = "127.0.0.1"
-PORT = int(
-    os.environ.get("HUGUR_BRIDGE_PORT") or os.environ.get("PAI_BRIDGE_PORT", "8765")
-)
 
 # --- FINDING-01: Per-launch bridge token for all /api/* routes ---
 PAI_BRIDGE_TOKEN: str = (

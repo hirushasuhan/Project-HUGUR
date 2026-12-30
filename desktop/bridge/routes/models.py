@@ -11,6 +11,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..router import RouteContext, RouteRegistry
+from ..state import bridge_state
 
 
 def _get_route_5(self: Any, ctx: RouteContext) -> None:
@@ -324,7 +325,7 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
             )
         else:
             ollama_ok = ensure_ollama_server(custom_models_path=custom_p)
-            switch_info = _LAST_OLLAMA_SWITCH_RESULT
+            switch_info = bridge_state.last_ollama_switch_result
             st = get_disk_free_for_path(custom_p)
             resp_payload: dict[str, Any] = {
                 "success": True,
@@ -332,8 +333,10 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
                 "storage": st,
                 "ollama_restarted": bool(ollama_ok),
             }
-            if not ollama_ok and _LAST_OLLAMA_STATUS_MESSAGE:
-                resp_payload["ollama_warning"] = _LAST_OLLAMA_STATUS_MESSAGE
+            if not ollama_ok and bridge_state.last_ollama_status_message:
+                resp_payload["ollama_warning"] = (
+                    bridge_state.last_ollama_status_message
+                )
             if isinstance(switch_info, dict):
                 resp_payload["ollama_service"] = switch_info
                 if switch_info.get("requires_remediation") and switch_info.get(

@@ -14,6 +14,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..router import RouteContext, RouteRegistry
+from ..state import bridge_state
 
 
 def _get_route_1(self: Any, ctx: RouteContext) -> None:
@@ -40,7 +41,7 @@ def _get_route_30(self: Any, ctx: RouteContext) -> None:
         {
             "success": True,
             "ui_agent_available": bool(ui_bin and ui_bin.is_file()),
-            "control_enabled": _desktop_control_enabled,
+            "control_enabled": bridge_state.desktop_control_enabled,
             "vision_mode": v_mode,
             "vision_model": v_model,
         }
@@ -302,7 +303,6 @@ def _post_route_149(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
     body = ctx.body
-    global _desktop_control_enabled
     target_enabled = bool(body.get("enabled", False))
     if target_enabled and not body.get("confirm") and not body.get("confirmed"):
         self._send_json(
@@ -313,19 +313,21 @@ def _post_route_149(self: Any, ctx: RouteContext) -> None:
             status=403,
         )
         return
-    _desktop_control_enabled = target_enabled
-    if not target_enabled:
-        _desktop_abort_event.set()
-    else:
-        _desktop_abort_event.clear()
-    self._send_json({"success": True, "control_enabled": _desktop_control_enabled})
+    with bridge_state.desktop_control_lock:
+        bridge_state.desktop_control_enabled = target_enabled
+        if not target_enabled:
+            _desktop_abort_event.set()
+        else:
+            _desktop_abort_event.clear()
+        current_enabled = bridge_state.desktop_control_enabled
+    self._send_json({"success": True, "control_enabled": current_enabled})
 
 
 def _post_route_150(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
     body = ctx.body
-    if not _desktop_control_enabled and not body.get("confirm"):
+    if not bridge_state.desktop_control_enabled and not body.get("confirm"):
         self._send_json(
             {"success": False, "error": "PC Control Mode is disabled."},
             status=403,

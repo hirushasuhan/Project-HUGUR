@@ -33,6 +33,7 @@ sys.dont_write_bytecode = True
 
 from .chat_pipeline import _ChatPipelineHandlerMixin
 from .routes import BRIDGE_ROUTER
+from .state import bridge_state
 
 
 class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
@@ -1427,16 +1428,17 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
     ) -> dict[str, Any]:
         lookup_id = run_id or (f"cowork_{task_id}" if task_id else "")
         snap: dict[str, Any] | None = None
-        with _TEAM_RUNS_LOCK:
+        with bridge_state.team_runs_lock:
+            latest_team_id = bridge_state.team_latest_run_id
             if lookup_id and lookup_id in _TEAM_RUNS:
                 raw_snap = _TEAM_RUNS[lookup_id]
                 snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
             elif (
                 not lookup_id
-                and _TEAM_LATEST_RUN_ID
-                and _TEAM_LATEST_RUN_ID in _TEAM_RUNS
+                and latest_team_id
+                and latest_team_id in _TEAM_RUNS
             ):
-                raw_snap = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+                raw_snap = _TEAM_RUNS[latest_team_id]
                 snap = {k: v for k, v in raw_snap.items() if not str(k).startswith("_")}
         built_idle = snap is None
         if built_idle:
@@ -2832,9 +2834,10 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 )
                 return
             entry = res.get("agent") or {}
-            with _TEAM_RUNS_LOCK:
-                if _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
-                    r_map = _TEAM_RUNS[_TEAM_LATEST_RUN_ID].get("roles") or {}
+            with bridge_state.team_runs_lock:
+                latest_team_id = bridge_state.team_latest_run_id
+                if latest_team_id and latest_team_id in _TEAM_RUNS:
+                    r_map = _TEAM_RUNS[latest_team_id].get("roles") or {}
                     if entry.get("role") in r_map:
                         r_map[entry["role"]]["lifecycle_state"] = state
                         if state == "paused":
@@ -2902,9 +2905,10 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 )
                 return
             entry = res.get("agent") or {}
-            with _TEAM_RUNS_LOCK:
-                if _TEAM_LATEST_RUN_ID and _TEAM_LATEST_RUN_ID in _TEAM_RUNS:
-                    latest_run = _TEAM_RUNS[_TEAM_LATEST_RUN_ID]
+            with bridge_state.team_runs_lock:
+                latest_team_id = bridge_state.team_latest_run_id
+                if latest_team_id and latest_team_id in _TEAM_RUNS:
+                    latest_run = _TEAM_RUNS[latest_team_id]
                     r_map = latest_run.get("roles")
                     if isinstance(r_map, dict):
                         r_map.pop(role_slug, None)
@@ -3056,8 +3060,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         run_id = str(body.get("run_id") or "").strip()
         snap: dict[str, Any] = {}
         ev = None
-        with _TEAM_RUNS_LOCK:
-            target_id = run_id or _TEAM_LATEST_RUN_ID
+        with bridge_state.team_runs_lock:
+            target_id = run_id or bridge_state.team_latest_run_id
             ev = _TEAM_CANCEL_EVENTS.get(target_id) if target_id else None
             if ev is not None and hasattr(ev, "set"):
                 ev.set()
@@ -3659,11 +3663,12 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         """Streams Model Hub download queue progress & SHA-256 verification events via SSE."""
         import queue as _queue
 
-        global _ACTIVE_HUB_QUEUE_SSE_CLIENTS
-        with _HUB_QUEUE_SSE_LOCK:
-            at_capacity = _ACTIVE_HUB_QUEUE_SSE_CLIENTS >= _MAX_HUB_QUEUE_SSE_CLIENTS
+        with bridge_state.hub_queue_sse_lock:
+            at_capacity = (
+                bridge_state.active_hub_queue_sse_clients >= _MAX_HUB_QUEUE_SSE_CLIENTS
+            )
             if not at_capacity:
-                _ACTIVE_HUB_QUEUE_SSE_CLIENTS += 1
+                bridge_state.active_hub_queue_sse_clients += 1
         if at_capacity:
             self._send_json(
                 {
@@ -3716,9 +3721,9 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         finally:
             if sub_q is not None:
                 _hub_download_mgr.unsubscribe(sub_q)
-            with _HUB_QUEUE_SSE_LOCK:
-                _ACTIVE_HUB_QUEUE_SSE_CLIENTS = max(
-                    0, _ACTIVE_HUB_QUEUE_SSE_CLIENTS - 1
+            with bridge_state.hub_queue_sse_lock:
+                bridge_state.active_hub_queue_sse_clients = max(
+                    0, bridge_state.active_hub_queue_sse_clients - 1
                 )
 
     def _handle_pull_model(self, body: dict[str, Any]) -> None:
@@ -4067,7 +4072,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         )
         if not ensure_ollama_server(custom_models_path=target_storage):
             err_msg = (
-                _LAST_OLLAMA_STATUS_MESSAGE
+                bridge_state.last_ollama_status_message
                 or "Ollama service is offline and could not be started. Please start Ollama."
             )
             _emit_sse({"status": "error", "error": err_msg})
@@ -4328,11 +4333,12 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
 
     def _handle_runtime_stream(self) -> None:
         """Streams live GPU VRAM, host RAM, resident engines, and lifecycle state over SSE."""
-        global _ACTIVE_RUNTIME_SSE_CLIENTS
-        with _RUNTIME_SSE_LOCK:
-            at_capacity = _ACTIVE_RUNTIME_SSE_CLIENTS >= _MAX_RUNTIME_SSE_CLIENTS
+        with bridge_state.runtime_sse_lock:
+            at_capacity = (
+                bridge_state.active_runtime_sse_clients >= _MAX_RUNTIME_SSE_CLIENTS
+            )
             if not at_capacity:
-                _ACTIVE_RUNTIME_SSE_CLIENTS += 1
+                bridge_state.active_runtime_sse_clients += 1
         if at_capacity:
             self._send_json(
                 {
@@ -4418,12 +4424,13 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         finally:
             if subscribed:
                 _runtime_telemetry_broadcaster.unsubscribe()
-            with _RUNTIME_SSE_LOCK:
-                _ACTIVE_RUNTIME_SSE_CLIENTS = max(0, _ACTIVE_RUNTIME_SSE_CLIENTS - 1)
+            with bridge_state.runtime_sse_lock:
+                bridge_state.active_runtime_sse_clients = max(
+                    0, bridge_state.active_runtime_sse_clients - 1
+                )
 
     def _handle_antigravity_run(self, body: dict[str, Any]) -> None:
         """Run Antigravity continuous agent task supervisor in background with AI Team support."""
-        global _SUPERVISOR_LATEST_RUN_ID
         task_prompt = str(body.get("task") or "").strip()
         project_path = str(body.get("project_path") or "").strip()
         use_team = bool(body.get("use_team", True))
@@ -4443,7 +4450,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         now = time.time()
         max_turns = 6
 
-        with _SUPERVISOR_RUNS_LOCK:
+        with bridge_state.supervisor_runs_lock:
             _SUPERVISOR_RUNS[run_id] = {
                 "run_id": run_id,
                 "task": task_prompt,
@@ -4460,7 +4467,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 "logs": [],
             }
             _SUPERVISOR_CANCEL_EVENTS[run_id] = cancel_ev
-            _SUPERVISOR_LATEST_RUN_ID = run_id
+            bridge_state.supervisor_latest_run_id = run_id
             _prune_supervisor_runs_locked()
 
         mode_label = (
@@ -4668,8 +4675,8 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
     def _handle_antigravity_stop(self, body: dict[str, Any]) -> None:
         """Signal cooperative cancellation for an active Continuous Supervisor run."""
         run_id = str(body.get("run_id") or "").strip()
-        with _SUPERVISOR_RUNS_LOCK:
-            target_id = run_id or _SUPERVISOR_LATEST_RUN_ID
+        with bridge_state.supervisor_runs_lock:
+            target_id = run_id or bridge_state.supervisor_latest_run_id
             entry = _SUPERVISOR_RUNS.get(target_id) if target_id else None
             ev = _SUPERVISOR_CANCEL_EVENTS.get(target_id) if target_id else None
             if entry is None:

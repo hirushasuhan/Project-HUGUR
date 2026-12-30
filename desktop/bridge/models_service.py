@@ -21,13 +21,14 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from .lazy import _LazySingletonProxy, _LazySymbolProxy, memory_optimizer
+from .state import bridge_state
 
 
 def _invalidate_deep_hardware_snapshot_cache() -> None:
-    global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     _DEEP_HW_SNAPSHOT_COORDINATOR.invalidate()
-    _HARDWARE_CACHE = None
-    _HARDWARE_CACHE_TS = 0.0
+    with bridge_state.hardware_cache_lock:
+        bridge_state.hardware_cache = None
+        bridge_state.hardware_cache_ts = 0.0
 
 
 def _is_truthy_query_flag(query_params: dict[str, list[str]] | None, key: str) -> bool:
@@ -578,34 +579,22 @@ def _handle_post_model_load_config(
     return 200, resp
 
 
-# Active active model memory
-_CURRENT_ACTIVE_MODEL: str = os.environ.get("PAI_ACTIVE_MODEL", "llama3.2:3b")
-
-
 def get_current_model() -> str:
-    global _CURRENT_ACTIVE_MODEL
-    return _CURRENT_ACTIVE_MODEL
+    with bridge_state.active_model_lock:
+        return bridge_state.current_active_model
 
 
 def set_current_model(m: str) -> None:
-    global _CURRENT_ACTIVE_MODEL
-    _CURRENT_ACTIVE_MODEL = m
+    with bridge_state.active_model_lock:
+        bridge_state.current_active_model = m
     os.environ["PAI_ACTIVE_MODEL"] = m
     if is_cloud_model(m):
         set_active_cloud_model(m)
 
 
 _VIRTUAL_MODEL_PRESETS = {"auto", "auto:fast", "auto:smart", "fusion"}
-_MODEL_PRELOAD_LOCK = threading.Lock()
-_LOADING_MODEL_NAME: str | None = None
-_LOADING_MODEL_RUNTIME: str | None = None
-_LOADING_MODEL_STARTED_AT: float = 0.0
+_MODEL_PRELOAD_LOCK = bridge_state.model_preload_lock
 _LOADING_MODEL_TTL_SEC: float = 180.0
-_LOADING_MODEL_GENERATION: int = 0
-_PRELOAD_WORKER_ACTIVE: bool = False
-_PRELOAD_WORKER_THREAD: threading.Thread | None = None
-_PENDING_PRELOAD_REQUEST: tuple[int, str, str, Path | None] | None = None
-_PRELOAD_ERROR_STATE: dict[str, Any] | None = None
 
 
 _VALID_PRELOAD_ERROR_CODES = frozenset(
@@ -761,8 +750,7 @@ def _record_preload_error(
     *,
     error_code: str | None = None,
 ) -> dict[str, Any]:
-    """Store structured preload failure state under _MODEL_PRELOAD_LOCK."""
-    global _PRELOAD_ERROR_STATE
+    """Store structured preload failure state under bridge_state.model_preload_lock."""
     classified_code, sanitized_msg = _classify_preload_error(
         error_message, runtime=runtime
     )
@@ -780,8 +768,8 @@ def _record_preload_error(
         "recovery_actions": recovery_actions,
         "timestamp": round(time.time(), 3),
     }
-    with _MODEL_PRELOAD_LOCK:
-        _PRELOAD_ERROR_STATE = entry
+    with bridge_state.model_preload_lock:
+        bridge_state.preload_error_state = entry
     _wake_runtime_lifecycle_waiters()
     return {
         **entry,
@@ -801,11 +789,11 @@ def _record_preload_error(
 
 def _get_preload_error() -> dict[str, Any] | None:
     """Return the latest structured preload error, or None."""
-    with _MODEL_PRELOAD_LOCK:
-        if _PRELOAD_ERROR_STATE is None:
+    with bridge_state.model_preload_lock:
+        if bridge_state.preload_error_state is None:
             return None
-        entry = dict(_PRELOAD_ERROR_STATE)
-        raw_actions = _PRELOAD_ERROR_STATE.get("recovery_actions")
+        entry = dict(bridge_state.preload_error_state)
+        raw_actions = bridge_state.preload_error_state.get("recovery_actions")
         entry["recovery_actions"] = (
             [
                 {
@@ -830,22 +818,25 @@ def _clear_preload_error(
     expected_runtime: str | None = None,
 ) -> bool:
     """Clear stored preload error unconditionally or when model/runtime matches."""
-    global _PRELOAD_ERROR_STATE
     cleared = False
-    with _MODEL_PRELOAD_LOCK:
-        if _PRELOAD_ERROR_STATE is None:
+    with bridge_state.model_preload_lock:
+        if bridge_state.preload_error_state is None:
             return False
         if expected_model is None and expected_runtime is None:
-            _PRELOAD_ERROR_STATE = None
+            bridge_state.preload_error_state = None
             cleared = True
         elif expected_model is not None:
             if _model_names_match(
-                str(_PRELOAD_ERROR_STATE.get("model") or ""), expected_model
+                str(bridge_state.preload_error_state.get("model") or ""),
+                expected_model,
             ):
-                _PRELOAD_ERROR_STATE = None
+                bridge_state.preload_error_state = None
                 cleared = True
-        elif str(_PRELOAD_ERROR_STATE.get("runtime") or "") == expected_runtime:
-            _PRELOAD_ERROR_STATE = None
+        elif (
+            str(bridge_state.preload_error_state.get("runtime") or "")
+            == expected_runtime
+        ):
+            bridge_state.preload_error_state = None
             cleared = True
     if cleared:
         _wake_runtime_lifecycle_waiters()
@@ -915,16 +906,16 @@ def _model_names_match(a: str, b: str) -> bool:
 
 def _get_loading_model() -> str | None:
     """Returns the model name currently warming into VRAM/RAM, or None."""
-    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
-    with _MODEL_PRELOAD_LOCK:
+    with bridge_state.model_preload_lock:
         if (
-            _LOADING_MODEL_NAME
-            and (time.time() - _LOADING_MODEL_STARTED_AT) > _LOADING_MODEL_TTL_SEC
+            bridge_state.loading_model_name
+            and (time.time() - bridge_state.loading_model_started_at)
+            > _LOADING_MODEL_TTL_SEC
         ):
-            _LOADING_MODEL_NAME = None
-            _LOADING_MODEL_RUNTIME = None
-            _LOADING_MODEL_STARTED_AT = 0.0
-        return _LOADING_MODEL_NAME
+            bridge_state.loading_model_name = None
+            bridge_state.loading_model_runtime = None
+            bridge_state.loading_model_started_at = 0.0
+        return bridge_state.loading_model_name
 
 
 def _clear_loading_model(
@@ -933,47 +924,48 @@ def _clear_loading_model(
     expected_runtime: str | None = None,
 ) -> bool:
     """Clears loading_model state unconditionally or only if generation/model/runtime matches."""
-    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
-    global _LOADING_MODEL_GENERATION, _PENDING_PRELOAD_REQUEST
-    with _MODEL_PRELOAD_LOCK:
+    with bridge_state.model_preload_lock:
         if expected_generation is not None:
-            if _LOADING_MODEL_GENERATION != expected_generation:
+            if bridge_state.loading_model_generation != expected_generation:
                 return False
-            _LOADING_MODEL_NAME = None
-            _LOADING_MODEL_RUNTIME = None
-            _LOADING_MODEL_STARTED_AT = 0.0
+            bridge_state.loading_model_name = None
+            bridge_state.loading_model_runtime = None
+            bridge_state.loading_model_started_at = 0.0
             return True
         if expected_model is None and expected_runtime is None:
-            _LOADING_MODEL_NAME = None
-            _LOADING_MODEL_RUNTIME = None
-            _LOADING_MODEL_STARTED_AT = 0.0
-            _PENDING_PRELOAD_REQUEST = None
-            _LOADING_MODEL_GENERATION += 1
+            bridge_state.loading_model_name = None
+            bridge_state.loading_model_runtime = None
+            bridge_state.loading_model_started_at = 0.0
+            bridge_state.pending_preload_request = None
+            bridge_state.loading_model_generation += 1
             return True
         if expected_model is not None:
-            if _LOADING_MODEL_NAME and _model_names_match(
-                _LOADING_MODEL_NAME, expected_model
+            if bridge_state.loading_model_name and _model_names_match(
+                bridge_state.loading_model_name, expected_model
             ):
-                _LOADING_MODEL_NAME = None
-                _LOADING_MODEL_RUNTIME = None
-                _LOADING_MODEL_STARTED_AT = 0.0
-                _LOADING_MODEL_GENERATION += 1
-                if _PENDING_PRELOAD_REQUEST and _model_names_match(
-                    _PENDING_PRELOAD_REQUEST[1], expected_model
+                bridge_state.loading_model_name = None
+                bridge_state.loading_model_runtime = None
+                bridge_state.loading_model_started_at = 0.0
+                bridge_state.loading_model_generation += 1
+                if bridge_state.pending_preload_request and _model_names_match(
+                    bridge_state.pending_preload_request[1], expected_model
                 ):
-                    _PENDING_PRELOAD_REQUEST = None
+                    bridge_state.pending_preload_request = None
                 return True
             return False
-        if _LOADING_MODEL_NAME and _LOADING_MODEL_RUNTIME == expected_runtime:
-            _LOADING_MODEL_NAME = None
-            _LOADING_MODEL_RUNTIME = None
-            _LOADING_MODEL_STARTED_AT = 0.0
-            _LOADING_MODEL_GENERATION += 1
+        if (
+            bridge_state.loading_model_name
+            and bridge_state.loading_model_runtime == expected_runtime
+        ):
+            bridge_state.loading_model_name = None
+            bridge_state.loading_model_runtime = None
+            bridge_state.loading_model_started_at = 0.0
+            bridge_state.loading_model_generation += 1
             if (
-                _PENDING_PRELOAD_REQUEST
-                and _PENDING_PRELOAD_REQUEST[2] == expected_runtime
+                bridge_state.pending_preload_request
+                and bridge_state.pending_preload_request[2] == expected_runtime
             ):
-                _PENDING_PRELOAD_REQUEST = None
+                bridge_state.pending_preload_request = None
             return True
         return False
 
@@ -1044,15 +1036,14 @@ def _preload_local_model_worker(
 
 def _preload_coordinator_loop() -> None:
     """Single-flight bounded preload loop: runs one warm at a time and coalesces switches."""
-    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
     try:
         while True:
-            with _MODEL_PRELOAD_LOCK:
-                req = _PENDING_PRELOAD_REQUEST
-                _PENDING_PRELOAD_REQUEST = None
+            with bridge_state.model_preload_lock:
+                req = bridge_state.pending_preload_request
+                bridge_state.pending_preload_request = None
                 if req is None:
-                    _PRELOAD_WORKER_ACTIVE = False
-                    _PRELOAD_WORKER_THREAD = None
+                    bridge_state.preload_worker_active = False
+                    bridge_state.preload_worker_thread = None
                     return
                 if len(req) == 5:
                     gen, model_name, runtime, gguf_path, force_restart = req
@@ -1096,72 +1087,65 @@ def _preload_coordinator_loop() -> None:
                         _runtime_lifecycle_mgr.mark_resident(model_name, engine=runtime)
                     _publish_memory_status_event()
     finally:
-        with _MODEL_PRELOAD_LOCK:
-            _PRELOAD_WORKER_ACTIVE = False
-            _PRELOAD_WORKER_THREAD = None
+        with bridge_state.model_preload_lock:
+            bridge_state.preload_worker_active = False
+            bridge_state.preload_worker_thread = None
 
 
 def _start_async_model_preload(model_name: str, force_restart: bool = False) -> bool:
     """Starts bounded single-flight async weight warming for a local Ollama or llama.cpp model."""
-    global _LOADING_MODEL_NAME, _LOADING_MODEL_RUNTIME, _LOADING_MODEL_STARTED_AT
-    global _LOADING_MODEL_GENERATION, _PRELOAD_ERROR_STATE
-    global _PRELOAD_WORKER_ACTIVE, _PRELOAD_WORKER_THREAD, _PENDING_PRELOAD_REQUEST
     runtime, gguf_path = _resolve_local_model_runtime(model_name)
     if runtime == "non_local":
         return False
     spawn_thread: threading.Thread | None = None
-    with _MODEL_PRELOAD_LOCK:
-        _PRELOAD_ERROR_STATE = None
+    with bridge_state.model_preload_lock:
+        bridge_state.preload_error_state = None
         if (
             not force_restart
-            and _PRELOAD_WORKER_ACTIVE
-            and _LOADING_MODEL_NAME
-            and _model_names_match(_LOADING_MODEL_NAME, model_name)
-            and _PENDING_PRELOAD_REQUEST is None
+            and bridge_state.preload_worker_active
+            and bridge_state.loading_model_name
+            and _model_names_match(bridge_state.loading_model_name, model_name)
+            and bridge_state.pending_preload_request is None
         ):
-            _LOADING_MODEL_STARTED_AT = time.time()
+            bridge_state.loading_model_started_at = time.time()
             return True
-        _LOADING_MODEL_GENERATION += 1
-        gen = _LOADING_MODEL_GENERATION
-        _LOADING_MODEL_NAME = model_name
-        _LOADING_MODEL_RUNTIME = runtime
-        _LOADING_MODEL_STARTED_AT = time.time()
-        _PENDING_PRELOAD_REQUEST = (
+        bridge_state.loading_model_generation += 1
+        gen = bridge_state.loading_model_generation
+        bridge_state.loading_model_name = model_name
+        bridge_state.loading_model_runtime = runtime
+        bridge_state.loading_model_started_at = time.time()
+        bridge_state.pending_preload_request = (
             gen,
             model_name,
             runtime,
             gguf_path,
             bool(force_restart),
         )
-        if not _PRELOAD_WORKER_ACTIVE:
-            _PRELOAD_WORKER_ACTIVE = True
+        if not bridge_state.preload_worker_active:
+            bridge_state.preload_worker_active = True
             spawn_thread = threading.Thread(
                 target=_preload_coordinator_loop,
                 name="hugur_model_preload",
                 daemon=True,
             )
-            _PRELOAD_WORKER_THREAD = spawn_thread
+            bridge_state.preload_worker_thread = spawn_thread
     if spawn_thread is not None:
         try:
             spawn_thread.start()
         except Exception:
-            with _MODEL_PRELOAD_LOCK:
-                _PRELOAD_WORKER_ACTIVE = False
-                _PRELOAD_WORKER_THREAD = None
-                _PENDING_PRELOAD_REQUEST = None
-                if _LOADING_MODEL_GENERATION == gen:
-                    _LOADING_MODEL_NAME = None
-                    _LOADING_MODEL_RUNTIME = None
-                    _LOADING_MODEL_STARTED_AT = 0.0
+            with bridge_state.model_preload_lock:
+                bridge_state.preload_worker_active = False
+                bridge_state.preload_worker_thread = None
+                bridge_state.pending_preload_request = None
+                if bridge_state.loading_model_generation == gen:
+                    bridge_state.loading_model_name = None
+                    bridge_state.loading_model_runtime = None
+                    bridge_state.loading_model_started_at = 0.0
             raise
     return True
 
 
-_CURRENT_ACTIVE_OLLAMA_PATH: str | None = None
-_OLLAMA_BOOT_LOCK = threading.Lock()
-_OLLAMA_BOOT_THREAD: threading.Thread | None = None
-_LAST_OLLAMA_STATUS_MESSAGE: str = ""
-_LAST_OLLAMA_SWITCH_RESULT: dict[str, Any] | None = None
+_OLLAMA_BOOT_LOCK = bridge_state.ollama_boot_lock
 
 
 def _get_ollama_service_manager():
@@ -1174,7 +1158,7 @@ def _get_ollama_service_manager():
 
 def get_last_ollama_status_message() -> str:
     """Return the latest actionable Ollama lifecycle status message (if any)."""
-    return _LAST_OLLAMA_STATUS_MESSAGE
+    return bridge_state.last_ollama_status_message
 
 
 def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
@@ -1182,9 +1166,11 @@ def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
 
     Returns True when a new boot thread is started, or False if one is already running.
     """
-    global _OLLAMA_BOOT_THREAD
-    with _OLLAMA_BOOT_LOCK:
-        if _OLLAMA_BOOT_THREAD is not None and _OLLAMA_BOOT_THREAD.is_alive():
+    with bridge_state.ollama_boot_lock:
+        if (
+            bridge_state.ollama_boot_thread is not None
+            and bridge_state.ollama_boot_thread.is_alive()
+        ):
             return False
 
         def _boot_worker() -> None:
@@ -1198,29 +1184,23 @@ def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
             name="hugur-ollama-boot",
             daemon=True,
         )
-        _OLLAMA_BOOT_THREAD = thread
+        bridge_state.ollama_boot_thread = thread
         thread.start()
         return True
 
 
-_OLLAMA_PROBE_CACHE_LOCK = threading.Lock()
-_OLLAMA_PROBE_CACHE_VALUE: bool | None = None
-_OLLAMA_PROBE_CACHE_TS: float = 0.0
-_OLLAMA_PROBE_INFLIGHT: bool = False
-_OLLAMA_PROBE_GENERATION: int = 0
+_OLLAMA_PROBE_CACHE_LOCK = bridge_state.ollama_probe_cache_lock
 _OLLAMA_PROBE_TTL_SEC: float = 5.0
 _OLLAMA_PROBE_STALE_MAX_SEC: float = 15.0
 
 
 def _reset_ollama_probe_cache() -> None:
     """Clear the cached Ollama liveness probe state (used by tests)."""
-    global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
-    global _OLLAMA_PROBE_INFLIGHT, _OLLAMA_PROBE_GENERATION
-    with _OLLAMA_PROBE_CACHE_LOCK:
-        _OLLAMA_PROBE_CACHE_VALUE = None
-        _OLLAMA_PROBE_CACHE_TS = 0.0
-        _OLLAMA_PROBE_INFLIGHT = False
-        _OLLAMA_PROBE_GENERATION += 1
+    with bridge_state.ollama_probe_cache_lock:
+        bridge_state.ollama_probe_cache_value = None
+        bridge_state.ollama_probe_cache_ts = 0.0
+        bridge_state.ollama_probe_inflight = False
+        bridge_state.ollama_probe_generation += 1
 
 
 def _check_ollama_online(timeout: float = 0.5) -> bool:
@@ -1238,16 +1218,13 @@ def _check_ollama_online(timeout: float = 0.5) -> bool:
 
 def _schedule_ollama_probe_refresh(timeout: float = 0.5) -> bool:
     """Trigger at most one background Ollama liveness probe (single-flight bounded)."""
-    global _OLLAMA_PROBE_INFLIGHT
-    with _OLLAMA_PROBE_CACHE_LOCK:
-        if _OLLAMA_PROBE_INFLIGHT:
+    with bridge_state.ollama_probe_cache_lock:
+        if bridge_state.ollama_probe_inflight:
             return False
-        _OLLAMA_PROBE_INFLIGHT = True
-        gen = _OLLAMA_PROBE_GENERATION
+        bridge_state.ollama_probe_inflight = True
+        gen = bridge_state.ollama_probe_generation
 
     def _probe_worker() -> None:
-        global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
-        global _OLLAMA_PROBE_INFLIGHT
         online = False
         try:
             online = bool(_check_ollama_online(timeout=timeout))
@@ -1255,11 +1232,11 @@ def _schedule_ollama_probe_refresh(timeout: float = 0.5) -> bool:
             _log.debug("Background Ollama health probe failed", exc_info=True)
             online = False
         finally:
-            with _OLLAMA_PROBE_CACHE_LOCK:
-                if _OLLAMA_PROBE_GENERATION == gen:
-                    _OLLAMA_PROBE_CACHE_VALUE = online
-                    _OLLAMA_PROBE_CACHE_TS = time.monotonic()
-                    _OLLAMA_PROBE_INFLIGHT = False
+            with bridge_state.ollama_probe_cache_lock:
+                if bridge_state.ollama_probe_generation == gen:
+                    bridge_state.ollama_probe_cache_value = online
+                    bridge_state.ollama_probe_cache_ts = time.monotonic()
+                    bridge_state.ollama_probe_inflight = False
 
     thread = threading.Thread(
         target=_probe_worker,
@@ -1269,9 +1246,9 @@ def _schedule_ollama_probe_refresh(timeout: float = 0.5) -> bool:
     try:
         thread.start()
     except Exception:
-        with _OLLAMA_PROBE_CACHE_LOCK:
-            if _OLLAMA_PROBE_GENERATION == gen:
-                _OLLAMA_PROBE_INFLIGHT = False
+        with bridge_state.ollama_probe_cache_lock:
+            if bridge_state.ollama_probe_generation == gen:
+                bridge_state.ollama_probe_inflight = False
         _log.debug("Failed to start background Ollama probe thread", exc_info=True)
         return False
     return True
@@ -1293,18 +1270,17 @@ def _get_ollama_health_state(
     - ``"expired"``: cached probe older than ``_OLLAMA_PROBE_STALE_MAX_SEC``; fail-closed ``False``,
       background refresh scheduled.
     """
-    global _OLLAMA_PROBE_CACHE_VALUE, _OLLAMA_PROBE_CACHE_TS
     if allow_blocking:
         online = bool(_check_ollama_online(timeout=timeout))
-        with _OLLAMA_PROBE_CACHE_LOCK:
-            _OLLAMA_PROBE_CACHE_VALUE = online
-            _OLLAMA_PROBE_CACHE_TS = time.monotonic()
+        with bridge_state.ollama_probe_cache_lock:
+            bridge_state.ollama_probe_cache_value = online
+            bridge_state.ollama_probe_cache_ts = time.monotonic()
         return online, "fresh"
 
     now = time.monotonic()
-    with _OLLAMA_PROBE_CACHE_LOCK:
-        cached_val = _OLLAMA_PROBE_CACHE_VALUE
-        cached_ts = _OLLAMA_PROBE_CACHE_TS
+    with bridge_state.ollama_probe_cache_lock:
+        cached_val = bridge_state.ollama_probe_cache_value
+        cached_ts = bridge_state.ollama_probe_cache_ts
 
     if cached_val is None:
         _schedule_ollama_probe_refresh(timeout=timeout)
@@ -1322,23 +1298,24 @@ def _get_ollama_health_state(
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
     """Delegate Ollama service lifecycle to research.service_manager.OllamaServiceManager (FINDING-10)."""
-    global _CURRENT_ACTIVE_OLLAMA_PATH, _LAST_OLLAMA_STATUS_MESSAGE
     target_dir = str(Path(models_path).resolve())
     os.environ["OLLAMA_MODELS"] = target_dir
     try:
         mgr = _get_ollama_service_manager()
         if mgr.is_running():
-            _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
-            _LAST_OLLAMA_STATUS_MESSAGE = ""
+            bridge_state.current_active_ollama_path = target_dir
+            bridge_state.last_ollama_status_message = ""
             return True
         ok = mgr.start_service(readiness_timeout=timeout)
         if ok:
-            _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
-            _LAST_OLLAMA_STATUS_MESSAGE = ""
+            bridge_state.current_active_ollama_path = target_dir
+            bridge_state.last_ollama_status_message = ""
         return ok
     except Exception as exc:
-        _LAST_OLLAMA_STATUS_MESSAGE = f"OllamaServiceManager delegation failed ({exc})."
-        append_log(f"[Ollama] {_LAST_OLLAMA_STATUS_MESSAGE}")
+        bridge_state.last_ollama_status_message = (
+            f"OllamaServiceManager delegation failed ({exc})."
+        )
+        append_log(f"[Ollama] {bridge_state.last_ollama_status_message}")
         return False
 
 
@@ -1364,14 +1341,10 @@ def ensure_ollama_server(
     timeout: float = 8.0, custom_models_path: str | None = None
 ) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
-    global \
-        _CURRENT_ACTIVE_OLLAMA_PATH, \
-        _LAST_OLLAMA_STATUS_MESSAGE, \
-        _LAST_OLLAMA_SWITCH_RESULT
-    _LAST_OLLAMA_STATUS_MESSAGE = ""
+    bridge_state.last_ollama_status_message = ""
     models_dir = custom_models_path or get_model_storage_path()
     resolved_models = str(Path(models_dir).resolve())
-    _LAST_OLLAMA_SWITCH_RESULT = None
+    bridge_state.last_ollama_switch_result = None
 
     # Check if Ollama is currently online
     is_online = probe_ollama_endpoint(
@@ -1392,7 +1365,10 @@ def ensure_ollama_server(
 
     # If custom_models_path is provided and different from the currently running daemon path, stop & respawn it
     if is_online:
-        if custom_models_path and _CURRENT_ACTIVE_OLLAMA_PATH != resolved_models:
+        if (
+            custom_models_path
+            and bridge_state.current_active_ollama_path != resolved_models
+        ):
             try:
                 mgr = _get_ollama_service_manager()
             except Exception:
@@ -1408,12 +1384,12 @@ def ensure_ollama_server(
                         resolved_models, readiness_timeout=timeout
                     )
                     if isinstance(switch_res, dict):
-                        _LAST_OLLAMA_SWITCH_RESULT = switch_res
+                        bridge_state.last_ollama_switch_result = switch_res
                         if switch_res.get("ok"):
-                            _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
+                            bridge_state.current_active_ollama_path = resolved_models
                             return True
                         if switch_res.get("requires_remediation"):
-                            _LAST_OLLAMA_STATUS_MESSAGE = str(
+                            bridge_state.last_ollama_status_message = str(
                                 switch_res.get("remediation") or ""
                             )
                             return False
@@ -1426,13 +1402,13 @@ def ensure_ollama_server(
                 port_release_timeout=5.0,
             )
             if not stopped:
-                _LAST_OLLAMA_STATUS_MESSAGE = stop_msg
+                bridge_state.last_ollama_status_message = stop_msg
                 append_log(f"[Ollama] {stop_msg}")
                 _log.warning("[Ollama] %s", stop_msg)
                 return False
             is_online = False
         else:
-            _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
+            bridge_state.current_active_ollama_path = resolved_models
 
     if is_online:
         return True
@@ -1697,22 +1673,20 @@ _CLOUD_VISION_MODEL_PATTERNS = (
     "vision",
 )
 
-_OLLAMA_VISION_CACHE_LOCK = threading.Lock()
+_OLLAMA_VISION_CACHE_LOCK = bridge_state.ollama_vision_cache_lock
 _OLLAMA_VISION_CAP_CACHE: dict[str, tuple[bool | None, float, float]] = {}
 _OLLAMA_VISION_CACHE = _OLLAMA_VISION_CAP_CACHE
 _OLLAMA_VISION_CACHE_TTL = 300.0
 _OLLAMA_VISION_NEGATIVE_TTL = 15.0
 _OLLAMA_VISION_INFLIGHT: dict[str, threading.Event] = {}
-_OLLAMA_VISION_GENERATION: int = 0
 _OLLAMA_VISION_PROBE_MAX_WORKERS = 6
 
 
 def _invalidate_ollama_vision_cache() -> None:
     """Clear cached Ollama vision capability entries and bump generation to prevent stale inflight writes."""
-    global _OLLAMA_VISION_GENERATION
-    with _OLLAMA_VISION_CACHE_LOCK:
+    with bridge_state.ollama_vision_cache_lock:
         _OLLAMA_VISION_CAP_CACHE.clear()
-        _OLLAMA_VISION_GENERATION += 1
+        bridge_state.ollama_vision_generation += 1
 
 
 def _is_ollama_owned_local_model(
@@ -1825,7 +1799,7 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> bool | 
             else:
                 inflight_event = threading.Event()
                 _OLLAMA_VISION_INFLIGHT[cache_key] = inflight_event
-                probe_gen = _OLLAMA_VISION_GENERATION
+                probe_gen = bridge_state.ollama_vision_generation
                 break
         if wait_event is not None:
             wait_event.wait()
@@ -1869,8 +1843,8 @@ def _probe_ollama_model_vision(model_name: str, timeout: float = 0.8) -> bool | 
         cache_ttl = _OLLAMA_VISION_NEGATIVE_TTL
         should_cache = True
     finally:
-        with _OLLAMA_VISION_CACHE_LOCK:
-            if should_cache and _OLLAMA_VISION_GENERATION == probe_gen:
+        with bridge_state.ollama_vision_cache_lock:
+            if should_cache and bridge_state.ollama_vision_generation == probe_gen:
                 _OLLAMA_VISION_CAP_CACHE[cache_key] = (
                     result_val,
                     time.monotonic(),
@@ -2217,22 +2191,17 @@ _compute_local_rag_embeddings.prepare_batch = _prepare_local_rag_batch_embed_fn 
 _compute_local_rag_embeddings.get_model_name = _get_local_rag_embedding_model_name  # type: ignore[attr-defined]
 
 
-_LOCAL_MODELS_CACHE_LOCK = threading.Lock()
-_LOCAL_MODELS_CACHE: tuple[list[dict[str, Any]], bool] | None = None
-_LOCAL_MODELS_CACHE_TS: float = 0.0
+_LOCAL_MODELS_CACHE_LOCK = bridge_state.local_models_cache_lock
 _LOCAL_MODELS_CACHE_TTL: float = 10.0
 _LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
-_LOCAL_MODELS_INFLIGHT: threading.Event | None = None
-_LOCAL_MODELS_GENERATION: int = 0
 
 
 def invalidate_local_models_cache() -> None:
     """Invalidate cached local model discovery results so the next read rescans."""
-    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_GENERATION
-    with _LOCAL_MODELS_CACHE_LOCK:
-        _LOCAL_MODELS_CACHE = None
-        _LOCAL_MODELS_CACHE_TS = 0.0
-        _LOCAL_MODELS_GENERATION += 1
+    with bridge_state.local_models_cache_lock:
+        bridge_state.local_models_cache = None
+        bridge_state.local_models_cache_ts = 0.0
+        bridge_state.local_models_generation += 1
     _invalidate_ollama_vision_cache()
 
 
@@ -2437,28 +2406,26 @@ def get_all_installed_local_models(
     force_refresh: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Return locally installed models and Ollama online status with TTL caching and single-flight coalescing."""
-    global _LOCAL_MODELS_CACHE, _LOCAL_MODELS_CACHE_TS, _LOCAL_MODELS_INFLIGHT
-
     while True:
         wait_event: threading.Event | None = None
         cached_hit: tuple[list[dict[str, Any]], bool] | None = None
-        with _LOCAL_MODELS_CACHE_LOCK:
-            if not force_refresh and _LOCAL_MODELS_CACHE is not None:
-                cached_models, cached_online = _LOCAL_MODELS_CACHE
+        with bridge_state.local_models_cache_lock:
+            if not force_refresh and bridge_state.local_models_cache is not None:
+                cached_models, cached_online = bridge_state.local_models_cache
                 ttl = (
                     _LOCAL_MODELS_CACHE_TTL
                     if cached_online
                     else _LOCAL_MODELS_NEGATIVE_TTL
                 )
-                if (time.monotonic() - _LOCAL_MODELS_CACHE_TS) < ttl:
+                if (time.monotonic() - bridge_state.local_models_cache_ts) < ttl:
                     cached_hit = (cached_models, cached_online)
             if cached_hit is None:
-                if _LOCAL_MODELS_INFLIGHT is not None:
-                    wait_event = _LOCAL_MODELS_INFLIGHT
+                if bridge_state.local_models_inflight is not None:
+                    wait_event = bridge_state.local_models_inflight
                 else:
                     inflight_event = threading.Event()
-                    _LOCAL_MODELS_INFLIGHT = inflight_event
-                    scan_gen = _LOCAL_MODELS_GENERATION
+                    bridge_state.local_models_inflight = inflight_event
+                    scan_gen = bridge_state.local_models_generation
                     break
         if cached_hit is not None:
             return _materialize_local_models(cached_hit[0]), cached_hit[1]
@@ -2472,12 +2439,12 @@ def get_all_installed_local_models(
         model_list, ollama_online = _scan_installed_local_models()
         scan_ok = True
     finally:
-        with _LOCAL_MODELS_CACHE_LOCK:
-            if scan_ok and _LOCAL_MODELS_GENERATION == scan_gen:
-                _LOCAL_MODELS_CACHE = (model_list, ollama_online)
-                _LOCAL_MODELS_CACHE_TS = time.monotonic()
-            if _LOCAL_MODELS_INFLIGHT is inflight_event:
-                _LOCAL_MODELS_INFLIGHT = None
+        with bridge_state.local_models_cache_lock:
+            if scan_ok and bridge_state.local_models_generation == scan_gen:
+                bridge_state.local_models_cache = (model_list, ollama_online)
+                bridge_state.local_models_cache_ts = time.monotonic()
+            if bridge_state.local_models_inflight is inflight_event:
+                bridge_state.local_models_inflight = None
             inflight_event.set()
 
     return _materialize_local_models(model_list), ollama_online
@@ -3803,22 +3770,20 @@ def _sync_privacy_skills_catalog() -> None:
             s["enabled"] = factcheck_on
 
 
-_MEMORY_ENABLED_LOCK = threading.Lock()
-_MEMORY_ENABLED: bool = True
+_MEMORY_ENABLED_LOCK = bridge_state.memory_enabled_lock
 
 
 def is_memory_enabled() -> bool:
     """Return whether persistent auto-memory extraction and prompt injection are enabled."""
-    with _MEMORY_ENABLED_LOCK:
-        return bool(_MEMORY_ENABLED)
+    with bridge_state.memory_enabled_lock:
+        return bool(bridge_state.memory_enabled)
 
 
 def set_memory_enabled(enabled: bool) -> bool:
     """Set whether persistent auto-memory extraction and prompt injection are enabled."""
-    global _MEMORY_ENABLED
-    with _MEMORY_ENABLED_LOCK:
-        _MEMORY_ENABLED = bool(enabled)
-        return _MEMORY_ENABLED
+    with bridge_state.memory_enabled_lock:
+        bridge_state.memory_enabled = bool(enabled)
+        return bridge_state.memory_enabled
 
 
 def _persist_privacy_preferences(
@@ -4936,6 +4901,4 @@ def create_physical_model_folder(
         )
 
 
-_HARDWARE_CACHE: dict[str, Any] | None = None
-_HARDWARE_CACHE_TS: float = 0.0
 _HARDWARE_CACHE_TTL: float = 300.0
