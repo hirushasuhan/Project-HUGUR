@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `mcp` domain namespace."""
 
 from __future__ import annotations
@@ -10,7 +10,21 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..auth import _get_workspace_graph_bridge, _mcp_apps_host, _WorkspaceAccessError
+from ..lazy import (
+    _desktop_abort_event,
+    _mcp_hub_mod,
+    _safe_asdict,
+    asdict,
+    mcp_client,
+    openui_tools,
+)
+from ..logging_store import _log
+from ..models_service import get_current_project_path, get_mcp_config_path
+from ..presets import _mcp_hub, _mcp_vault, _plugin_mgr
+from ..prompts import load_mcp_servers, save_mcp_servers
 from ..router import RouteContext, RouteRegistry
+from ..system_service import _get_enriched_mcp_servers, _get_vault_storage_metadata
 
 
 def _get_route_15(self: Any, ctx: RouteContext) -> None:

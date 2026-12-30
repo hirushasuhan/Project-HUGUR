@@ -618,8 +618,18 @@ fn app_window_ready(app: tauri::AppHandle) {
     reveal_main_and_close_splash(&app);
 }
 
+fn has_explicit_install_dir_override() -> bool {
+    ["HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"].iter().any(|k| {
+        std::env::var(k)
+            .ok()
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+    })
+}
+
 fn resolve_python_path() -> PathBuf {
-    for root in local_appdata_install_roots() {
+    let explicit_override = has_explicit_install_dir_override();
+    if let Some(root) = resolve_install_dir() {
         let pyw = root.join("python/pythonw.exe");
         if pyw.is_file() {
             return pyw;
@@ -627,6 +637,18 @@ fn resolve_python_path() -> PathBuf {
         let py = root.join("python/python.exe");
         if py.is_file() {
             return py;
+        }
+    }
+    if !explicit_override {
+        for root in local_appdata_install_roots() {
+            let pyw = root.join("python/pythonw.exe");
+            if pyw.is_file() {
+                return pyw;
+            }
+            let py = root.join("python/python.exe");
+            if py.is_file() {
+                return py;
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -826,6 +848,22 @@ fn build_bridge_pythonpath(
     std::env::join_paths(entries).ok()
 }
 
+// Pass package root and script path strictly via sys.argv (no code interpolation).
+// Works identically on standard Python and Windows embeddable Python (where ._pth ignores PYTHONPATH).
+const BRIDGE_BOOTSTRAP_CODE: &str = "import runpy, sys; root, script = sys.argv[1], sys.argv[2]; sys.argv = [script] + sys.argv[3:]; sys.path.insert(0, root); runpy.run_path(script, run_name='__main__')";
+
+fn bridge_package_root(script: &Path) -> Option<PathBuf> {
+    let script_dir = script_working_dir(script)?;
+    if script_dir.file_name().and_then(|n| n.to_str()) == Some("desktop") {
+        if let Some(parent) = script_dir.parent() {
+            if !parent.as_os_str().is_empty() {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+    Some(script_dir.to_path_buf())
+}
+
 fn spawn_bridge_once(
     script: &Path,
     active_release_dir: Option<&Path>,
@@ -841,7 +879,18 @@ fn spawn_bridge_once(
     };
 
     let mut cmd = Command::new(&py_bin);
-    cmd.arg(&resolved_script);
+    if let Some(package_root) = bridge_package_root(&resolved_script) {
+        cmd.arg("-c");
+        cmd.arg(BRIDGE_BOOTSTRAP_CODE);
+        cmd.arg(&package_root);
+        cmd.arg(&resolved_script);
+        cmd.current_dir(&package_root);
+    } else {
+        cmd.arg(&resolved_script);
+        if let Some(script_dir) = script_working_dir(&resolved_script) {
+            cmd.current_dir(script_dir);
+        }
+    }
     cmd.arg("--port");
     cmd.arg("0");
     cmd.arg("--parent-pid");
@@ -869,11 +918,6 @@ fn spawn_bridge_once(
     ) {
         cmd.env("PYTHONPATH", pythonpath);
     }
-
-    if let Some(script_dir) = script_working_dir(&resolved_script) {
-        cmd.current_dir(script_dir);
-    }
-
     #[cfg(windows)]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     cmd.stdout(std::process::Stdio::piped());
@@ -1303,6 +1347,29 @@ mod tests {
         let abs_missing = std::env::temp_dir().join("hugur_nonexistent_bridge_server.py");
         let resolved_abs = normalize_script_path(&abs_missing);
         assert_eq!(resolved_abs, abs_missing);
+    }
+
+    #[test]
+    fn bridge_package_root_resolves_repo_and_flat_slot_layouts() {
+        let repo_script = Path::new("/opt/hugur/desktop/bridge_server.py");
+        assert_eq!(
+            bridge_package_root(repo_script),
+            Some(PathBuf::from("/opt/hugur"))
+        );
+
+        let flat_slot_script = Path::new("/opt/hugur/releases/1.5.4-beta.10/bridge_server.py");
+        assert_eq!(
+            bridge_package_root(flat_slot_script),
+            Some(PathBuf::from("/opt/hugur/releases/1.5.4-beta.10"))
+        );
+
+        let bare_filename = Path::new("bridge_server.py");
+        assert_eq!(bridge_package_root(bare_filename), None);
+
+        assert!(
+            !BRIDGE_BOOTSTRAP_CODE.contains('{') && !BRIDGE_BOOTSTRAP_CODE.contains('}'),
+            "bootstrap snippet must remain a static constant without path interpolation"
+        );
     }
 
     #[cfg(target_os = "linux")]

@@ -4718,7 +4718,7 @@ export function setupFineTuneLab() {
 export function setupModels() {
   if (btnRefreshModels) {
     btnRefreshModels.addEventListener("click", () => {
-      loadInstalledModels();
+      loadInstalledModels({ forceFit: true });
       if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
     });
   }
@@ -5094,7 +5094,7 @@ export function setupModels() {
         if (data.success) {
           showToast(data.message || "Local GGUF model registered successfully.", "success", "Model Registered");
           await loadHubWatchFolders();
-          await loadInstalledModels();
+          await loadInstalledModels({ forceFit: true });
           closeHubImportDrawer();
         } else {
           showGgufError(data.error || "Failed to register local GGUF model.");
@@ -5164,7 +5164,7 @@ export function setupModels() {
                 showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Configured");
               }
               loadModelStoragePath();
-              loadInstalledModels();
+              loadInstalledModels({ forceFit: true });
             } else {
               showToast(data.error || "Failed to update storage path", "error");
             }
@@ -5253,7 +5253,7 @@ export function setupModels() {
         closeDeleteModelModal();
         if (data.success) {
           showToast(data.message || `Model '${m.name}' uninstalled successfully.`, "success", "Model Removed");
-          await loadInstalledModels();
+          await loadInstalledModels({ forceFit: true });
           await loadRecommendedModels();
           await loadModelStoragePath();
         } else {
@@ -5385,7 +5385,7 @@ export function setupModels() {
                 showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Updated");
               }
               loadModelStoragePath();
-              loadInstalledModels();
+              loadInstalledModels({ forceFit: true });
             } else {
               showToast(`Failed to update storage: ${data.error || "Unknown error"}`, "error");
             }

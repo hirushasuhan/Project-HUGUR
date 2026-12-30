@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `rag` domain namespace."""
 
 from __future__ import annotations
@@ -6,14 +6,28 @@ from __future__ import annotations
 import base64
 import os
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
 from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..auth import _get_workspace_graph_bridge, _WorkspaceAccessError
+from ..chat_pipeline import _is_ephemeral_request
+from ..lazy import (
+    _local_rag_store,
+    _safe_asdict,
+    fetch_live_weather,
+    format_factcheck_report,
+    is_internet_enabled,
+    search_web,
+    verify_text_claims,
+)
+from ..models_service import (
+    _compute_local_rag_embeddings,
+    get_local_rag_embedding_status,
+    get_rag_char_budget,
+)
 from ..router import RouteContext, RouteRegistry
+from ..system_service import parse_uploaded_file_content
 
 
 def _get_route_14(self: Any, ctx: RouteContext) -> None:
@@ -337,8 +351,7 @@ def _delete_route_238(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
     body = ctx.body
-    q_params = urllib.parse.parse_qs(parsed_url.query)
-    col_id = (q_params.get("id", [""])[0] or "").strip()
+    col_id = (query_params.get("id", [""])[0] or "").strip()
     if not col_id:
         self._send_json(
             {"success": False, "error": "Collection id is required."},

@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821, F841
+# ruff: noqa: E402, F841
 """Bridge HTTP route handlers for the `agents` domain namespace."""
 
 from __future__ import annotations
@@ -12,7 +12,34 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..chat_jobs import _chat_job_manager
+from ..chat_pipeline import _execute_local_ollama_query, _is_ephemeral_request
+from ..lazy import (
+    AGENCY_SPECIALIST_SKILLS,
+    NEXUS_RUNBOOKS,
+    _cowork_orchestrator,
+    activate_agent_as_skill,
+    asdict,
+    get_agency_agent,
+    list_agency_divisions,
+    load_agency_catalog,
+    query_cloud_ai,
+    resolve_local_virtual_model,
+    sanitize_skill_slug,
+    search_agency_agents,
+    workspace_guard,
+)
+from ..logging_store import _log
+from ..models_service import (
+    get_all_installed_local_models,
+    get_current_model,
+    is_ollama_running,
+    load_plugins_list,
+)
+from ..presets import _ensure_agency_presets_seeded_once, _plugin_mgr, _skill_learner
+from ..prompts import get_plugins_config_path
 from ..router import RouteContext, RouteRegistry
+from ..system_service import _can_route_model_via_cloud
 
 
 def _get_route_11(self: Any, ctx: RouteContext) -> None:
