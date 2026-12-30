@@ -31,6 +31,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -290,7 +291,7 @@ class LinuxSandbox:
         max_processes: int = 1,
     ):
         self.memory_mb = min(float(memory_mb), 2048.0)
-        self.timeout_sec = min(float(timeout_sec), 30.0)
+        self.timeout_sec = min(float(timeout_sec), 60.0)
         self.max_output_bytes = max_output_bytes
         self.max_processes = max(1, int(max_processes))
         self.scratch_dir = scratch_dir or tempfile.mkdtemp(prefix="pai_sandbox_linux_")
@@ -440,12 +441,17 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             if os.path.exists(extra_path):
                 args.extend(["--ro-bind", extra_path, extra_path])
 
-        # Interpreter base prefix access (supports pyenv/venv/custom python paths)
-        py_prefix = os.path.abspath(sys.base_prefix)
-        if os.path.exists(py_prefix) and not py_prefix.startswith(
-            ("/usr", "/lib", "/bin")
-        ):
-            args.extend(["--ro-bind", py_prefix, py_prefix])
+        # Interpreter base prefix and active venv prefix access (supports pyenv/venv/custom python paths)
+        seen_py_prefixes: set[str] = set()
+        for raw_prefix in (sys.base_prefix, sys.prefix):
+            py_prefix = os.path.abspath(raw_prefix)
+            if (
+                py_prefix not in seen_py_prefixes
+                and os.path.exists(py_prefix)
+                and not py_prefix.startswith(("/usr", "/lib", "/bin"))
+            ):
+                seen_py_prefixes.add(py_prefix)
+                args.extend(["--ro-bind", py_prefix, py_prefix])
 
         # Bind scratch directory as the ONLY writable location by default
         scratch_abs = os.path.abspath(self.scratch_dir)
@@ -537,9 +543,11 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
         script_path: str,
         args: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> SandboxResult:
         """
         Executes a Python script inside the bubblewrap sandbox with resource limits.
+        Supports cooperative cancellation via ``cancel_event``.
         """
         if sys.platform != "linux" and not sys.platform.startswith("linux"):
             return SandboxResult(
@@ -571,9 +579,62 @@ exec(code, {{'__name__': '__main__', '__file__': target}})
             )
 
             try:
-                stdout_data, stderr_data = proc.communicate(
-                    input=input_payload, timeout=self.timeout_sec
-                )
+                if cancel_event is None:
+                    stdout_data, stderr_data = proc.communicate(
+                        input=input_payload, timeout=self.timeout_sec
+                    )
+                else:
+                    if input_payload is not None and proc.stdin is not None:
+                        try:
+                            proc.stdin.write(input_payload)
+                            proc.stdin.flush()
+                        except BrokenPipeError:
+                            pass
+                        finally:
+                            try:
+                                proc.stdin.close()
+                            except OSError:
+                                pass
+
+                    deadline = start_time + self.timeout_sec
+                    cancelled = False
+                    timed_out = False
+                    stdout_data = b""
+                    stderr_data = b""
+                    while True:
+                        if cancel_event.is_set():
+                            cancelled = True
+                            break
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            timed_out = True
+                            break
+                        try:
+                            stdout_data, stderr_data = proc.communicate(
+                                timeout=min(0.05, remaining)
+                            )
+                            break
+                        except subprocess.TimeoutExpired:
+                            continue
+
+                    if cancelled:
+                        proc.kill()
+                        stdout_data, stderr_data = proc.communicate()
+                        wall_time = time.monotonic() - start_time
+                        return SandboxResult(
+                            status="terminated",
+                            exit_code=-15,
+                            stdout=stdout_data[: self.max_output_bytes].decode(
+                                "utf-8", errors="replace"
+                            ),
+                            stderr=stderr_data[: self.max_output_bytes].decode(
+                                "utf-8", errors="replace"
+                            ),
+                            wall_time_sec=wall_time,
+                        )
+                    if timed_out:
+                        raise subprocess.TimeoutExpired(cmd, self.timeout_sec)
+
                 wall_time = time.monotonic() - start_time
                 exit_code = proc.returncode
 

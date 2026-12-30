@@ -51,6 +51,8 @@ from .lazy import (
     TreeOfThoughtsEngine,
     _auto_memory_mgr,
     _desktop_abort_event,
+    _LazyModuleProxy,
+    _LazySymbolProxy,
     _local_rag_store,
     _open_ollama_loopback,
     _safe_asdict,
@@ -257,22 +259,21 @@ def _sanitize_stop_sequences(raw: Any) -> list[str] | None:
     return cleaned or None
 
 
-VALID_REASONING_EFFORT_LEVELS = ("auto", "off", "low", "medium", "high")
+_reasoning_effort_mod = _LazyModuleProxy("reasoning_effort")
+VALID_REASONING_EFFORT_LEVELS = _LazySymbolProxy(
+    _reasoning_effort_mod, "VALID_REASONING_EFFORT_LEVELS"
+)
+_sanitize_reasoning_effort = _LazySymbolProxy(
+    _reasoning_effort_mod, "sanitize_reasoning_effort"
+)
+_build_provider_reasoning_params = _LazySymbolProxy(
+    _reasoning_effort_mod, "build_provider_reasoning_params"
+)
 VALID_CONTEXT_OVERFLOW_POLICIES = (
     "truncate_middle",
     "rolling_window",
     "stop_at_limit",
 )
-
-
-def _sanitize_reasoning_effort(val: Any, default: str = "auto") -> str:
-    """Validate reasoning_effort against the allowlist; fall back to default ('auto')."""
-    if not isinstance(val, str):
-        return default
-    cleaned = val.strip().lower()
-    if cleaned in VALID_REASONING_EFFORT_LEVELS:
-        return cleaned
-    return default
 
 
 def _sanitize_context_overflow_policy(
@@ -285,30 +286,6 @@ def _sanitize_context_overflow_policy(
     if cleaned in VALID_CONTEXT_OVERFLOW_POLICIES:
         return cleaned
     return default
-
-
-def _build_provider_reasoning_params(
-    reasoning_effort: str | None,
-    provider: str,
-) -> dict[str, Any]:
-    """Map canonical reasoning_effort to provider-specific request fields.
-
-    Returns an empty dict when reasoning_effort is 'auto' or invalid so non-reasoning
-    models and older runtimes never receive unknown keys.
-    """
-    level = _sanitize_reasoning_effort(reasoning_effort, default="auto")
-    if level == "auto":
-        return {}
-    prov = (provider or "").strip().lower()
-    if prov == "ollama":
-        if level == "off":
-            return {"think": False}
-        return {"think": level}
-    if prov in ("llama_cpp", "llama-server", "openai", "cloud"):
-        if level == "off":
-            return {"reasoning_effort": "none"}
-        return {"reasoning_effort": level}
-    return {}
 
 
 def _is_ollama_bool_only_think_error(status_code: int, err_text: str) -> bool:
@@ -333,24 +310,11 @@ def _is_ollama_bool_only_think_error(status_code: int, err_text: str) -> bool:
 
 def _is_unsupported_reasoning_param_error(status_code: int, err_text: str) -> bool:
     """Detect HTTP 400 errors indicating the endpoint/model rejected a reasoning parameter."""
-    if status_code != 400:
-        return False
-    low = (err_text or "").lower()
-    if not low:
-        return False
-    return any(
-        tok in low
-        for tok in (
-            "think",
-            "reasoning_effort",
-            "reasoning",
-            "does not support thinking",
-            "unknown field",
-            "unrecognized",
-            "unsupported",
-            "unexpected",
-            "additional properties",
-            "invalid param",
+    return bool(
+        _reasoning_effort_mod.is_unsupported_reasoning_param_error(
+            status_code,
+            err_text,
+            include_ollama_tokens=True,
         )
     )
 
@@ -1455,6 +1419,9 @@ def _execute_local_ollama_chat(
             finish_reason = "tool_calls"
         return True, {
             "content": str(res_l.get("content") or ""),
+            "reasoning": str(
+                res_l.get("reasoning") or res_l.get("reasoning_content") or ""
+            ),
             "tool_calls": norm_tcs,
             "finish_reason": finish_reason,
             "usage": res_l.get("usage"),
@@ -1542,6 +1509,7 @@ def _execute_local_ollama_chat(
             with _open_ollama_loopback(req, timeout=timeout) as resp:
                 if use_stream and hasattr(resp, "readline"):
                     content_chunks: list[str] = []
+                    reasoning_chunks: list[str] = []
                     all_tool_calls: list[dict[str, Any]] = []
                     prompt_eval_count: int | None = None
                     eval_count: int | None = None
@@ -1571,6 +1539,19 @@ def _execute_local_ollama_chat(
                             if isinstance(obj.get("message"), dict)
                             else {}
                         )
+                        think_tok = (
+                            msg.get("thinking") or msg.get("reasoning_content") or ""
+                        )
+                        if isinstance(think_tok, str) and think_tok:
+                            reasoning_chunks.append(think_tok)
+                            if callable(on_delta):
+                                try:
+                                    on_delta({"reasoning": think_tok})
+                                except Exception:
+                                    _log.debug(
+                                        "_execute_local_ollama_chat: on_delta reasoning error",
+                                        exc_info=True,
+                                    )
                         tok = msg.get("content") or ""
                         if isinstance(tok, str) and tok:
                             content_chunks.append(tok)
@@ -1626,6 +1607,7 @@ def _execute_local_ollama_chat(
                         }
                     return True, {
                         "content": "".join(content_chunks),
+                        "reasoning": "".join(reasoning_chunks),
                         "tool_calls": all_tool_calls,
                         "finish_reason": finish_reason,
                         "usage": usage,
@@ -1634,6 +1616,9 @@ def _execute_local_ollama_chat(
                 d = json.loads(resp.read().decode("utf-8"))
                 msg = d.get("message") if isinstance(d.get("message"), dict) else {}
                 content_str = str(msg.get("content") or "")
+                reasoning_str = str(
+                    msg.get("thinking") or msg.get("reasoning_content") or ""
+                )
                 norm_tcs = _normalize_openai_tool_calls(msg.get("tool_calls"))
                 done_reason = str(d.get("done_reason") or "").strip().lower()
                 finish_reason = (
@@ -1653,6 +1638,14 @@ def _execute_local_ollama_chat(
                         "total_tokens": pt + ct,
                     }
                 if use_stream and callable(on_delta):
+                    if reasoning_str:
+                        try:
+                            on_delta({"reasoning": reasoning_str})
+                        except Exception:
+                            _log.debug(
+                                "_execute_local_ollama_chat: fallback on_delta reasoning error",
+                                exc_info=True,
+                            )
                     if content_str:
                         try:
                             on_delta({"content": content_str})
@@ -1678,6 +1671,7 @@ def _execute_local_ollama_chat(
                             )
                 return True, {
                     "content": content_str,
+                    "reasoning": reasoning_str,
                     "tool_calls": norm_tcs,
                     "finish_reason": finish_reason,
                     "usage": usage,
@@ -6544,7 +6538,7 @@ class _ChatPipelineHandlerMixin:
         handler_self = self
         local_seen = 0
 
-        for idx, m_name in enumerate(cleaned_models):
+        for _idx, m_name in enumerate(cleaned_models):
             task_id = f"chat_{uuid.uuid4().hex[:10]}"
             is_local = not bool(is_cloud_model(m_name))
             is_queued = bool(queue_local_seq and is_local and local_seen > 0)

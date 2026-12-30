@@ -397,7 +397,7 @@ export const TrustStateStore = {
       const data = await res.json();
       if (data.success) {
         showToast(`Updated MCP policy for "${serverName}" (${changes.join(", ")})`, "success", "MCP Policy Saved");
-        await loadMcpServers();
+        await loadMcpServers({ reason: `${serverName} policy changed` });
         await this.syncFromServer();
       } else {
         showToast(`Failed to update MCP policy: ${data.error || "Forbidden"}`, "error");
@@ -416,7 +416,14 @@ export const TrustStateStore = {
     const srv =
       (Array.isArray(this.mcpServers) ? this.mcpServers.find((s) => s.name === serverName) : null) ||
       studioList.find((s) => s.name === serverName);
-    if (!srv || !toolName) return false;
+    if (!srv || !toolName) {
+      const detail = !srv
+        ? `Server "${serverName || "unknown"}" is no longer available.`
+        : "Tool name is missing.";
+      showToast(`Failed to update tool policy: ${detail}`, "error");
+      if (typeof renderMcpInspector === "function") renderMcpInspector();
+      return false;
+    }
 
     const currentExcluded = Array.isArray(srv.excluded_tools)
       ? srv.excluded_tools.map((t) => String(t).trim()).filter(Boolean)
@@ -468,7 +475,7 @@ export const TrustStateStore = {
           "success",
           "Tool Policy Updated",
         );
-        await loadMcpServers();
+        await loadMcpServers({ reason: `${serverName} tool policy changed` });
         await this.syncFromServer();
         return true;
       }
@@ -3380,24 +3387,16 @@ export function bindOfficeControlPlaneEvents() {
     }
   });
 
-  document.getElementById("btn-add-para")?.addEventListener("click", async (ev) => {
-    const addParaBtn = ev.currentTarget || document.getElementById("btn-add-para");
-    const cat = document.getElementById("para-new-cat")?.value || "daily";
-    const nameEl = document.getElementById("para-new-name");
-    const bodyEl = document.getElementById("para-new-content");
-    const content = (bodyEl?.value || "").trim();
-    if (!content) return;
-    const result = await runBridgeAction("/api/team/para_memory", {
-      body: { action: "save", category: cat, name: (nameEl?.value || "note").trim() || "note", content },
-      button: addParaBtn,
-      busyLabel: "Saving...",
-      errorTitle: "Team Memory Save Failed",
-      errorMessage: "Could not save to Team Memory (secret protection active).",
-    });
-    if (result.ok) {
-      if (bodyEl) bodyEl.value = "";
-      showToast("Saved note to Team Memory.", "success", "Team Memory");
-      await fetchOfficeControlPlane();
+  document.getElementById("btn-open-team-memory-hub")?.addEventListener("click", async () => {
+    const memoryTab = document.getElementById("cowork-tab-memory");
+    if (memoryTab) {
+      memoryTab.click();
+    }
+    if (typeof setMemoryManagerScope === "function") {
+      setMemoryManagerScope("team");
+    }
+    if (typeof fetchMemoryManagerEntries === "function") {
+      await fetchMemoryManagerEntries({ surface: "cowork" });
     }
   });
 }

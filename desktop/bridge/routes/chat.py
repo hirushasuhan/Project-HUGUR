@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import base64
+import math
 import os
 import re
 import sys
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -810,6 +813,172 @@ def _post_route_session_clone(self: Any, ctx: RouteContext) -> None:
     self._handle_session_clone(ctx.path, ctx.body)
 
 
+_ACTIVE_PYTHON_RUNS_LOCK = threading.Lock()
+_ACTIVE_PYTHON_RUNS: dict[str, threading.Event] = {}
+_MAX_CONCURRENT_PYTHON_RUNS = 4
+_MAX_PYTHON_CODE_BYTES = 200_000
+_PYTHON_RUN_ID_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def _load_interactive_python_runner() -> Any:
+    """Lazily imports ``run_interactive_python`` without eager bridge-startup imports."""
+    try:
+        from research.safe_code_runner import run_interactive_python
+
+        return run_interactive_python
+    except ImportError:
+        from safe_code_runner import run_interactive_python  # type: ignore[no-redef]
+
+        return run_interactive_python
+
+
+def _post_route_chat_execute_python(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body
+    if not isinstance(body, dict):
+        self._send_json(
+            {"success": False, "error": "Invalid JSON request body."},
+            status=400,
+        )
+        return
+
+    code = body.get("code")
+    if not isinstance(code, str) or not code.strip():
+        self._send_json(
+            {"success": False, "error": "Missing or empty 'code' string."},
+            status=400,
+        )
+        return
+
+    if len(code.encode("utf-8")) > _MAX_PYTHON_CODE_BYTES:
+        self._send_json(
+            {
+                "success": False,
+                "error": f"Python snippet exceeds {_MAX_PYTHON_CODE_BYTES} byte limit.",
+            },
+            status=400,
+        )
+        return
+
+    raw_run_id = body.get("run_id")
+    if raw_run_id is None or raw_run_id == "":
+        run_id = f"pyrun-{uuid.uuid4().hex[:16]}"
+    elif isinstance(raw_run_id, str) and _PYTHON_RUN_ID_RE.match(raw_run_id.strip()):
+        run_id = raw_run_id.strip()
+    else:
+        self._send_json(
+            {"success": False, "error": "Invalid 'run_id' format."},
+            status=400,
+        )
+        return
+
+    raw_timeout = body.get("timeout_sec", 60.0)
+    try:
+        timeout_sec = float(raw_timeout)
+        if not math.isfinite(timeout_sec):
+            raise ValueError("non-finite timeout")
+    except (TypeError, ValueError):
+        self._send_json(
+            {"success": False, "error": "Invalid 'timeout_sec' value."},
+            status=400,
+        )
+        return
+    timeout_sec = max(1.0, min(timeout_sec, 60.0))
+
+    cancel_event = threading.Event()
+    with _ACTIVE_PYTHON_RUNS_LOCK:
+        if run_id in _ACTIVE_PYTHON_RUNS:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": f"Execution run_id '{run_id}' is already active.",
+                },
+                status=409,
+            )
+            return
+        if len(_ACTIVE_PYTHON_RUNS) >= _MAX_CONCURRENT_PYTHON_RUNS:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Too many concurrent Python executions. Wait for an active run to finish or stop it first.",
+                },
+                status=429,
+            )
+            return
+        _ACTIVE_PYTHON_RUNS[run_id] = cancel_event
+
+    try:
+        runner = _load_interactive_python_runner()
+        outcome = runner(
+            code,
+            timeout_sec=timeout_sec,
+            cancel_event=cancel_event,
+        )
+    except Exception as exc:
+        self._send_json(
+            {
+                "success": False,
+                "run_id": run_id,
+                "status": "error",
+                "stdout": "",
+                "stderr": "",
+                "stdout_truncated": False,
+                "stderr_truncated": False,
+                "result": None,
+                "images": [],
+                "elapsed_ms": 0,
+                "sandbox_engine": "unavailable",
+                "error": f"Python runner bridge error: {type(exc).__name__}: {exc}",
+                "violations": [],
+            },
+            status=500,
+        )
+        return
+    finally:
+        with _ACTIVE_PYTHON_RUNS_LOCK:
+            _ACTIVE_PYTHON_RUNS.pop(run_id, None)
+
+    http_status = 503 if outcome.get("status") == "sandbox_unavailable" else 200
+    self._send_json(
+        {
+            "success": bool(outcome.get("ok")),
+            "run_id": run_id,
+            **outcome,
+        },
+        status=http_status,
+    )
+
+
+def _post_route_chat_execute_python_stop(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body
+    if not isinstance(body, dict):
+        self._send_json(
+            {"success": False, "error": "Invalid JSON request body."},
+            status=400,
+        )
+        return
+
+    raw_run_id = body.get("run_id")
+    if not isinstance(raw_run_id, str) or not _PYTHON_RUN_ID_RE.match(
+        raw_run_id.strip()
+    ):
+        self._send_json(
+            {"success": False, "error": "Missing or invalid 'run_id'."},
+            status=400,
+        )
+        return
+
+    run_id = raw_run_id.strip()
+    with _ACTIVE_PYTHON_RUNS_LOCK:
+        ev = _ACTIVE_PYTHON_RUNS.get(run_id)
+        if ev is not None:
+            ev.set()
+            stopped = True
+        else:
+            stopped = False
+
+    self._send_json({"success": True, "stopped": stopped, "run_id": run_id})
+
+
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `chat` routes on the central RouteRegistry."""
     registry.register("GET", "/api/chat/status", _get_route_74, namespace="chat")
@@ -858,6 +1027,18 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register("POST", "/api/chat/attach_url", _post_route_103, namespace="chat")
     registry.register(
         "POST", "/api/chat/attachments/delete", _post_route_104, namespace="chat"
+    )
+    registry.register(
+        "POST",
+        "/api/chat/execute-python",
+        _post_route_chat_execute_python,
+        namespace="chat",
+    )
+    registry.register(
+        "POST",
+        "/api/chat/execute-python/stop",
+        _post_route_chat_execute_python_stop,
+        namespace="chat",
     )
     registry.register(
         "POST",
