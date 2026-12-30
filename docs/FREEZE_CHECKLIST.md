@@ -4,7 +4,7 @@
 
 These pins track the current development tree after the published beta.7 tag. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; published tags must not be moved.
 
-- `core/` tree ID: `76744725d67a4dfde55beea1f587d1cc61f46d2e`
+- `core/` tree ID: `65a7c795df70601c7fd152d1de8205c986d58725`
 - `research/` tree ID: `455a33dd8af5ac9bf157645e41af15ca46c2abbf`
 - `pai-core.exe` SHA-256: `2b6e7d82f7ac0fef9663bb5e53ed73e794718ce545365cac564125633b52b0ad`
 

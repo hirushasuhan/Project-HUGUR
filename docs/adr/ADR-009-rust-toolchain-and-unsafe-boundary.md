@@ -37,3 +37,20 @@ Call the Python reader through IPC and keep the Rust crate free of `unsafe` code
 4. **FFI safety rules:** Every `unsafe` block in `core/pai_core_ext/src/lib.rs` carries a `// SAFETY:` comment stating pointer/slice/lifetime invariants; every `extern "C"` entrypoint wraps execution in `std::panic::catch_unwind` so Rust panics never unwind across FFI; heap buffers transfer ownership via `Box<[u8]>` and are released via `pai_ext_free_buffer`.
 5. **Kill-switch & fallback:** Setting `HUGUR_DISABLE_NATIVE_EXT=1` (or `PAI_DISABLE_NATIVE_EXT=1`) disables in-process loading and restores `--bridge` subprocess process isolation.
 
+---
+
+## Amendment (2026-12-29) — Desktop Win32 & WebView2 Boundary (`desktop/src-tauri/src/platform_win32.rs`)
+
+### Context
+* `desktop/src-tauri/src/main.rs` performs Windows-specific Job Object lifecycle management (`CreateJobObjectW`, `SetInformationJobObject`, `AssignProcessToJobObject`, `CloseHandle`), WebView2 COM microphone permission filtering (`PermissionRequestedEventHandler`), and DWM titlebar theming (`DwmSetWindowAttribute`).
+* Previously, those `unsafe` blocks and `extern "system"` declarations lived directly in `desktop/src-tauri/src/main.rs` without `#![deny(unsafe_code)]`, `// SAFETY:` comments, or coverage by `tools/check_unsafe_isolation.py`.
+
+### Decision
+1. **Isolated desktop platform module (`desktop/src-tauri/src/platform_win32.rs`):** All Windows `unsafe` constructs and `extern "system"` blocks in `desktop/src-tauri` are isolated into `desktop/src-tauri/src/platform_win32.rs` with `#![allow(unsafe_code)]`. `desktop/src-tauri/src/main.rs` enforces `#![deny(unsafe_code)]`.
+2. **Authorized repo-wide `unsafe` allowlist:** Across the entire repository (`core`, `core/pai_core_ext`, and `desktop/src-tauri`), `unsafe` code is permitted **only** in the following three exact non-symlink files:
+   * `core/src/win32.rs`
+   * `core/pai_core_ext/src/lib.rs`
+   * `desktop/src-tauri/src/platform_win32.rs`
+3. **Automated CI & Clippy enforcement:** `tools/check_unsafe_isolation.py` audits `core/build.rs`, `core/src/**/*.rs`, `core/pai_core_ext/**/*.rs`, and `desktop/src-tauri/**/*.rs` (excluding `target/`), and CI workflows (`windows-ci.yml`, `desktop-ci.yml`, and `release.yml`) enforce both `tools/check_unsafe_isolation.py` and `-D clippy::undocumented_unsafe_blocks` so every `unsafe` block carries an explicit `// SAFETY:` comment.
+
+

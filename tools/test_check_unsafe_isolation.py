@@ -148,6 +148,118 @@ class TestCheckUnsafeIsolation(unittest.TestCase):
                 violations,
             )
 
+    def test_catches_unsafe_in_desktop_main_rs(self) -> None:
+        with self._make_repo(
+            {
+                "desktop/src-tauri/src/main.rs": (
+                    "#![deny(unsafe_code)]\nfn bad() {\n    unsafe { let _ = 1; }\n}\n"
+                ),
+                "desktop/src-tauri/src/platform_win32.rs": (
+                    "#![allow(unsafe_code)]\nfn ok() { unsafe {} }\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, scanned = cui.audit_unsafe_isolation(Path(tmp))
+            self.assertEqual(scanned, 2)
+            self.assertFalse(passed)
+            self.assertTrue(
+                any(
+                    v.rel_path == "desktop/src-tauri/src/main.rs"
+                    and v.kind == "unsafe block"
+                    and v.line == 3
+                    for v in violations
+                ),
+                violations,
+            )
+
+    def test_catches_unsafe_in_desktop_build_rs(self) -> None:
+        with self._make_repo(
+            {
+                "desktop/src-tauri/build.rs": (
+                    "fn main() {\n    unsafe { let _ = 1; }\n}\n"
+                ),
+                "desktop/src-tauri/src/main.rs": "#![deny(unsafe_code)]\nfn main() {}\n",
+            }
+        ) as tmp:
+            passed, violations, scanned = cui.audit_unsafe_isolation(Path(tmp))
+            self.assertEqual(scanned, 2)
+            self.assertFalse(passed)
+            self.assertTrue(
+                any(
+                    v.rel_path == "desktop/src-tauri/build.rs"
+                    and v.kind == "unsafe block"
+                    and v.line == 2
+                    for v in violations
+                ),
+                violations,
+            )
+
+    def test_catches_unsafe_in_non_allowlisted_pai_core_ext_file(self) -> None:
+        with self._make_repo(
+            {
+                "core/pai_core_ext/src/lib.rs": (
+                    '#![allow(unsafe_code)]\npub unsafe extern "C" fn ok() {}\n'
+                ),
+                "core/pai_core_ext/src/helper.rs": (
+                    "fn sneak() {\n    unsafe { let _ = 42; }\n}\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, scanned = cui.audit_unsafe_isolation(Path(tmp))
+            self.assertEqual(scanned, 2)
+            self.assertFalse(passed)
+            self.assertTrue(
+                all(
+                    v.rel_path == "core/pai_core_ext/src/helper.rs" for v in violations
+                ),
+                violations,
+            )
+            self.assertTrue(
+                any(v.kind == "unsafe block" and v.line == 2 for v in violations),
+                violations,
+            )
+
+    def test_catches_decoy_nested_desktop_platform_win32_rs(self) -> None:
+        with self._make_repo(
+            {
+                "desktop/src-tauri/src/platform_win32.rs": (
+                    "#![allow(unsafe_code)]\nfn ok() { unsafe {} }\n"
+                ),
+                "desktop/src-tauri/src/sub/platform_win32.rs": (
+                    "#![allow(unsafe_code)]\nunsafe fn decoy() {}\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = cui.audit_unsafe_isolation(Path(tmp))
+            self.assertFalse(passed)
+            self.assertTrue(
+                all(
+                    v.rel_path == "desktop/src-tauri/src/sub/platform_win32.rs"
+                    for v in violations
+                ),
+                violations,
+            )
+            kinds = {v.kind for v in violations}
+            self.assertIn("unsafe fn", kinds)
+            self.assertIn("unsafe_code lint override", kinds)
+
+    def test_excludes_target_build_directories(self) -> None:
+        with self._make_repo(
+            {
+                "core/src/lib.rs": "#![deny(unsafe_code)]\n",
+                "core/pai_core_ext/src/lib.rs": "#![allow(unsafe_code)]\nfn ok() { unsafe {} }\n",
+                "core/pai_core_ext/target/debug/build/gen.rs": "fn gen() { unsafe {} }\n",
+                "desktop/src-tauri/src/main.rs": "#![deny(unsafe_code)]\nfn main() {}\n",
+                "desktop/src-tauri/target/debug/build/out.rs": "fn out() { unsafe {} }\n",
+            }
+        ) as tmp:
+            passed, violations, scanned = cui.audit_unsafe_isolation(Path(tmp))
+            self.assertEqual(scanned, 3)
+            self.assertTrue(
+                passed, f"Expected target/ files to be excluded: {violations}"
+            )
+            self.assertEqual(violations, [])
+
 
 if __name__ == "__main__":
     unittest.main()

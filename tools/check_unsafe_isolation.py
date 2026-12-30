@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Cross-platform Rust `unsafe` isolation verifier for Project HUGUR (ADR-009).
 
-Scans `core/src/**/*.rs` and `core/build.rs` and rejects any occurrence of:
+Scans `core/build.rs`, `core/src/**/*.rs`, `core/pai_core_ext/**/*.rs`, and
+`desktop/src-tauri/**/*.rs` (excluding `target/` build directories) and rejects
+any occurrence of:
 - `unsafe` blocks (`unsafe { ... }`)
 - `unsafe fn` (including `async`/`const` qualifiers)
 - `unsafe trait`
@@ -10,8 +12,10 @@ Scans `core/src/**/*.rs` and `core/build.rs` and rejects any occurrence of:
 - `allow(unsafe_code)` / `expect(unsafe_code)` lint overrides
 
 Comments (line and nested block) and string/char literals are stripped before
-matching while preserving line numbers. Only the exact canonical relative path
-`core/src/win32.rs` (non-symlink) is exempt per ADR-009.
+matching while preserving line numbers. Only the exact canonical non-symlink
+relative paths in `ALLOWED_UNSAFE_RELPATHS` (`core/src/win32.rs`,
+`core/pai_core_ext/src/lib.rs`, and `desktop/src-tauri/src/platform_win32.rs`)
+are exempt per ADR-009.
 
 Stdlib-only so it runs identically on Windows and Linux without extra packages.
 """
@@ -24,7 +28,12 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-ALLOWED_UNSAFE_RELPATH = "core/src/win32.rs"
+ALLOWED_UNSAFE_RELPATHS: tuple[str, ...] = (
+    "core/src/win32.rs",
+    "core/pai_core_ext/src/lib.rs",
+    "desktop/src-tauri/src/platform_win32.rs",
+)
+_ALLOWED_UNSAFE_RELPATH_SET: frozenset[str] = frozenset(ALLOWED_UNSAFE_RELPATHS)
 
 FORBIDDEN_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bunsafe\s*\{"), "unsafe block"),
@@ -203,36 +212,63 @@ def _match_char_literal(source: str, quote_idx: int) -> int | None:
     return None
 
 
+def _is_under_target_dir(path: Path, base_dir: Path) -> bool:
+    """Return True if `path` resides inside a `target/` directory under `base_dir`."""
+    try:
+        rel_parts = path.relative_to(base_dir).parts
+    except ValueError:
+        return False
+    return "target" in rel_parts
+
+
 def collect_rust_targets(repo_root: Path) -> list[Path]:
-    """Collect `core/build.rs` and all `.rs` files under `core/src/`."""
+    """Collect Rust targets across `core`, `core/pai_core_ext`, and `desktop/src-tauri`.
+
+    Scans `core/build.rs`, `core/src/**/*.rs`, `core/pai_core_ext/**/*.rs`, and
+    `desktop/src-tauri/**/*.rs`, excluding any `target/` build directories.
+    """
     targets: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(path: Path) -> None:
+        if path not in seen:
+            seen.add(path)
+            targets.append(path)
+
     build_rs = repo_root / "core" / "build.rs"
     if build_rs.exists() or build_rs.is_symlink():
-        targets.append(build_rs)
+        _add(build_rs)
 
-    src_dir = repo_root / "core" / "src"
-    if src_dir.is_dir():
-        for path in sorted(src_dir.rglob("*.rs")):
-            targets.append(path)
+    scan_roots = (
+        repo_root / "core" / "src",
+        repo_root / "core" / "pai_core_ext",
+        repo_root / "desktop" / "src-tauri",
+    )
+    for root_dir in scan_roots:
+        if root_dir.is_dir():
+            for path in sorted(root_dir.rglob("*.rs")):
+                if _is_under_target_dir(path, root_dir):
+                    continue
+                _add(path)
 
     return targets
 
 
 def is_allowed_unsafe_path(path: Path, repo_root: Path) -> bool:
-    """Return True only for the exact canonical non-symlink `core/src/win32.rs`."""
+    """Return True only for exact canonical non-symlink paths in `ALLOWED_UNSAFE_RELPATHS`."""
     if path.is_symlink():
         return False
     try:
         rel = path.relative_to(repo_root).as_posix()
     except ValueError:
         return False
-    if rel != ALLOWED_UNSAFE_RELPATH:
+    if rel not in _ALLOWED_UNSAFE_RELPATH_SET:
         return False
     try:
         resolved_rel = path.resolve().relative_to(repo_root.resolve()).as_posix()
     except ValueError:
         return False
-    return resolved_rel == ALLOWED_UNSAFE_RELPATH
+    return resolved_rel == rel and resolved_rel in _ALLOWED_UNSAFE_RELPATH_SET
 
 
 def scan_file(path: Path, repo_root: Path) -> list[Violation]:
@@ -275,8 +311,12 @@ def audit_unsafe_isolation(repo_root: Path) -> tuple[bool, list[Violation], int]
 
 
 def main(argv: list[str] | None = None) -> int:
+    allowed_display = ", ".join(ALLOWED_UNSAFE_RELPATHS)
     parser = argparse.ArgumentParser(
-        description="Verify Rust unsafe code is isolated strictly to core/src/win32.rs (ADR-009)."
+        description=(
+            "Verify Rust unsafe code is isolated strictly to ADR-009 allowlisted "
+            f"files ({allowed_display})."
+        )
     )
     parser.add_argument(
         "--repo-root",
@@ -289,12 +329,15 @@ def main(argv: list[str] | None = None) -> int:
 
     passed, violations, scanned_count = audit_unsafe_isolation(repo_root)
     if scanned_count == 0:
-        print(f"ERROR: No Rust files found under {repo_root / 'core'}", file=sys.stderr)
+        print(
+            f"ERROR: No Rust files found under {repo_root / 'core'} or {repo_root / 'desktop' / 'src-tauri'}",
+            file=sys.stderr,
+        )
         return 1
 
     if not passed:
         print(
-            f"CRITICAL: Forbidden unsafe Rust code or lint override detected outside {ALLOWED_UNSAFE_RELPATH}:",
+            f"CRITICAL: Forbidden unsafe Rust code or lint override detected outside allowlist ({allowed_display}):",
             file=sys.stderr,
         )
         for v in violations:
@@ -302,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     print(
-        f"PASS: Audited {scanned_count} Rust file(s); no forbidden unsafe code or lint overrides outside {ALLOWED_UNSAFE_RELPATH}."
+        f"PASS: Audited {scanned_count} Rust file(s); no forbidden unsafe code or lint overrides outside allowlist ({allowed_display})."
     )
     return 0
 
