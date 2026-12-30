@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -137,6 +138,194 @@ def _resolve_hw_resource_profile(
 
 _ALLOWED_LOAD_CONFIG_KV_DTYPES = ("f16", "q8_0", "q4_0")
 _MAX_LOAD_CONFIG_IDLE_TTL_MINUTES = 10080
+_MIN_DRAFT_MAX_TOKENS = 1
+_MAX_DRAFT_MAX_TOKENS = 64
+_DEFAULT_DRAFT_MAX_TOKENS = 16
+_DEFAULT_DRAFT_P_MIN = 0.25
+
+
+def _validate_draft_model_name(draft_name: str) -> tuple[bool, str]:
+    """Validates a draft model name against path traversal and unsafe characters."""
+    clean = str(draft_name or "").strip()
+    if not clean:
+        return False, "Draft model name cannot be empty."
+    ok_m, err_m = _validate_model_name_param(clean)
+    if not ok_m:
+        return False, f"Invalid draft model name: {err_m}"
+    if (
+        ".." in clean
+        or "/" in clean
+        or "\\" in clean
+        or any(ord(ch) < 32 for ch in clean)
+    ):
+        return False, "Invalid draft model name: path traversal rejected."
+    return True, ""
+
+
+def _resolve_and_validate_draft_model(
+    target_model_name: str,
+    target_gguf_path: Path | None,
+    draft_model_name: str,
+) -> tuple[bool, str, Path | None, float, str]:
+    """Resolves and validates a candidate draft GGUF model against the target model."""
+    clean_draft = str(draft_model_name or "").strip()
+    ok_name, err_name = _validate_draft_model_name(clean_draft)
+    if not ok_name:
+        return False, err_name, None, 0.0, ""
+    if _model_names_match(target_model_name, clean_draft):
+        return (
+            False,
+            "Draft model cannot be the same as the target model.",
+            None,
+            0.0,
+            "",
+        )
+
+    draft_path, draft_size_gb = _resolve_gguf_model_metadata(clean_draft)
+    if draft_path is None:
+        return (
+            False,
+            f"Draft model '{clean_draft}' was not found among installed local GGUF models.",
+            None,
+            0.0,
+            "",
+        )
+    if draft_path.is_symlink() or ingest._is_symlink_or_reparse(str(draft_path)):
+        return False, "Symlinked draft model path rejected.", None, 0.0, ""
+    if not draft_path.is_file():
+        return (
+            False,
+            f"Draft model '{clean_draft}' is not a regular GGUF file.",
+            None,
+            0.0,
+            "",
+        )
+
+    if target_gguf_path is None or not target_gguf_path.is_file():
+        return (
+            False,
+            "Cannot verify draft model compatibility because target GGUF file is unavailable.",
+            None,
+            0.0,
+            "",
+        )
+    if target_gguf_path.is_symlink() or ingest._is_symlink_or_reparse(
+        str(target_gguf_path)
+    ):
+        return (
+            False,
+            "Target GGUF path is symlinked; rejecting draft pairing.",
+            None,
+            0.0,
+            "",
+        )
+
+    target_meta = model_resource_manager.inspect_gguf_metadata(target_gguf_path)
+    draft_meta = model_resource_manager.inspect_gguf_metadata(draft_path)
+    ok_compat, compat_msg = model_resource_manager.check_draft_model_compatibility(
+        target_meta, draft_meta
+    )
+    if not ok_compat:
+        return False, compat_msg, None, 0.0, ""
+
+    eff_size_gb = float(draft_meta.get("file_size_gb") or draft_size_gb or 0.5)
+    return True, "", draft_path, eff_size_gb, compat_msg
+
+
+def _list_compatible_draft_candidates(
+    target_model_name: str,
+    target_gguf_path: Path | None,
+) -> list[dict[str, Any]]:
+    """Lists smaller, vocabulary-compatible installed/indexed local GGUF draft models."""
+    if target_gguf_path is None or not target_gguf_path.is_file():
+        return []
+    if target_gguf_path.is_symlink() or ingest._is_symlink_or_reparse(
+        str(target_gguf_path)
+    ):
+        return []
+    target_meta = model_resource_manager.inspect_gguf_metadata(target_gguf_path)
+    if not target_meta.get("valid"):
+        return []
+
+    raw_entries: list[dict[str, Any]] = []
+    try:
+        mgr = _get_active_sidecar_manager()
+        raw_entries.extend(mgr.list_installed_gguf_models() or [])
+    except Exception:
+        _log.debug(
+            "_list_compatible_draft_candidates installed lookup suppressed",
+            exc_info=True,
+        )
+    try:
+        raw_entries.extend(_gguf_indexer.list_indexed_models(include_fit=False) or [])
+    except Exception:
+        _log.debug(
+            "_list_compatible_draft_candidates indexed lookup suppressed",
+            exc_info=True,
+        )
+
+    candidates: list[dict[str, Any]] = []
+    seen_resolved: set[str] = set()
+    try:
+        seen_resolved.add(str(target_gguf_path.resolve()))
+    except OSError:
+        pass
+
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            continue
+        p_raw = str(entry.get("path") or "").strip()
+        if not p_raw:
+            continue
+        p = Path(p_raw)
+        if p.is_symlink() or ingest._is_symlink_or_reparse(str(p)) or not p.is_file():
+            continue
+        try:
+            resolved = str(p.resolve())
+        except OSError:
+            continue
+        if resolved in seen_resolved:
+            continue
+        seen_resolved.add(resolved)
+
+        cand_name = str(entry.get("name") or p.name).strip()
+        if not cand_name or _model_names_match(cand_name, target_model_name):
+            continue
+
+        draft_meta = model_resource_manager.inspect_gguf_metadata(p)
+        ok_compat, compat_label = (
+            model_resource_manager.check_draft_model_compatibility(
+                target_meta, draft_meta
+            )
+        )
+        if not ok_compat:
+            continue
+
+        size_gb = float(
+            draft_meta.get("file_size_gb")
+            or entry.get("size_gb")
+            or entry.get("file_size_gb")
+            or 0.0
+        )
+        candidates.append(
+            {
+                "name": cand_name,
+                "size_gb": round(size_gb, 2),
+                "arch": draft_meta.get("arch"),
+                "tokenizer_model": draft_meta.get("tokenizer_model"),
+                "tokenizer_pre": draft_meta.get("tokenizer_pre"),
+                "vocab_size": draft_meta.get("vocab_size"),
+                "compatibility_label": compat_label,
+            }
+        )
+
+    candidates.sort(
+        key=lambda item: (
+            float(item.get("size_gb") or 0.0),
+            str(item.get("name") or "").lower(),
+        )
+    )
+    return candidates
 
 
 def _resolve_gguf_model_metadata(model_name: str) -> tuple[Path | None, float]:
@@ -217,6 +406,8 @@ def _build_effective_load_config_response(
     prof: str,
     *,
     preview_overrides: dict[str, Any] | None = None,
+    compatible_draft_models: list[dict[str, Any]] | None = None,
+    draft_compatibility_label: str = "",
 ) -> dict[str, Any]:
     defaults_ttl = cfg_d.get("default_idle_ttl_minutes")
     default_ttl_min = (
@@ -250,6 +441,17 @@ def _build_effective_load_config_response(
     )
     eff_kv_k = str(solved.get("kv_cache_k") or solved.get("kv_dtype") or "q8_0")
     eff_kv_v = str(solved.get("kv_cache_v") or solved.get("kv_dtype") or "q8_0")
+    eff_draft_model = solved.get("draft_model") or None
+    raw_draft_max_tokens = solved.get("draft_max_tokens")
+    eff_draft_max_tokens = (
+        int(raw_draft_max_tokens)
+        if raw_draft_max_tokens is not None
+        else _DEFAULT_DRAFT_MAX_TOKENS
+    )
+    raw_draft_p_min = solved.get("draft_p_min")
+    eff_draft_p_min = (
+        float(raw_draft_p_min) if raw_draft_p_min is not None else _DEFAULT_DRAFT_P_MIN
+    )
     return {
         "success": True,
         "model": model_name,
@@ -260,6 +462,7 @@ def _build_effective_load_config_response(
             "idle_ttl_minutes": default_ttl_min,
             "auto_evict": default_auto_evict,
         },
+        "compatible_draft_models": list(compatible_draft_models or []),
         "effective": {
             "ctx_size": int(solved.get("recommended_ctx_size") or 4096),
             "native_ctx": native_ctx,
@@ -271,6 +474,12 @@ def _build_effective_load_config_response(
             "offload_kv_cache_to_gpu": bool(solved.get("kv_on_gpu", True)),
             "idle_ttl_minutes": eff_ttl,
             "auto_evict": eff_auto_evict,
+            "draft_model": eff_draft_model,
+            "draft_max_tokens": eff_draft_max_tokens,
+            "draft_p_min": eff_draft_p_min,
+            "draft_compatibility_label": draft_compatibility_label
+            if eff_draft_model
+            else "",
         },
         "fit": solved,
     }
@@ -366,7 +575,68 @@ def _handle_get_model_load_config(
                     "error": f"'{bool_key}' must be a boolean",
                 }
 
+    draft_query_provided = "draft_model" in query_params
+    if draft_query_provided:
+        raw_draft = str((query_params.get("draft_model") or [""])[0] or "").strip()
+        if raw_draft == "" or raw_draft.lower() in ("none", "off"):
+            preview_ovr.pop("draft_model", None)
+        else:
+            preview_ovr["draft_model"] = raw_draft
+
+    raw_draft_max = _qp("draft_max_tokens")
+    if raw_draft_max is not None:
+        try:
+            parsed_dmax = int(raw_draft_max)
+        except ValueError:
+            return 400, {
+                "success": False,
+                "error": "'draft_max_tokens' must be an integer",
+            }
+        if parsed_dmax < _MIN_DRAFT_MAX_TOKENS or parsed_dmax > _MAX_DRAFT_MAX_TOKENS:
+            return 400, {
+                "success": False,
+                "error": f"'draft_max_tokens' must be an integer between {_MIN_DRAFT_MAX_TOKENS} and {_MAX_DRAFT_MAX_TOKENS}",
+            }
+        preview_ovr["draft_max_tokens"] = parsed_dmax
+
+    raw_draft_pmin = _qp("draft_p_min")
+    if raw_draft_pmin is not None:
+        try:
+            parsed_pmin = float(raw_draft_pmin)
+        except ValueError:
+            return 400, {"success": False, "error": "'draft_p_min' must be a number"}
+        if not math.isfinite(parsed_pmin) or parsed_pmin < 0.0 or parsed_pmin > 1.0:
+            return 400, {
+                "success": False,
+                "error": "'draft_p_min' must be a number between 0.0 and 1.0",
+            }
+        preview_ovr["draft_p_min"] = round(parsed_pmin, 4)
+
     gguf_path, size_gb = _resolve_gguf_model_metadata(model_name)
+    compatible_drafts = _list_compatible_draft_candidates(model_name, gguf_path)
+
+    draft_name_eff: str | None = None
+    draft_path_eff: Path | None = None
+    draft_size_eff: float | None = None
+    draft_compat_label = ""
+    raw_preview_draft = preview_ovr.get("draft_model")
+    if isinstance(raw_preview_draft, str) and raw_preview_draft.strip():
+        ok_draft, err_draft, d_path, d_size, d_label = (
+            _resolve_and_validate_draft_model(
+                model_name, gguf_path, raw_preview_draft.strip()
+            )
+        )
+        if not ok_draft:
+            if draft_query_provided:
+                return 400, {"success": False, "error": err_draft}
+            # Saved draft model may have been deleted; ignore gracefully on initial GET
+            preview_ovr.pop("draft_model", None)
+        else:
+            draft_name_eff = raw_preview_draft.strip()
+            draft_path_eff = d_path
+            draft_size_eff = d_size
+            draft_compat_label = d_label
+
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
     try:
         solved = model_resource_manager.solve_optimal_runtime_profile(
@@ -376,6 +646,9 @@ def _handle_get_model_load_config(
             gguf_path=gguf_path,
             profile=prof,
             overrides=preview_ovr or None,
+            draft_model_name=draft_name_eff,
+            draft_weight_gb=draft_size_eff,
+            draft_gguf_path=draft_path_eff,
         )
     except ValueError as exc:
         return 400, {"success": False, "error": str(exc)}
@@ -387,6 +660,8 @@ def _handle_get_model_load_config(
         solved,
         prof,
         preview_overrides=preview_ovr,
+        compatible_draft_models=compatible_drafts,
+        draft_compatibility_label=draft_compat_label,
     )
 
 
@@ -483,6 +758,11 @@ def _handle_post_model_load_config(
     mlc = dict(cfg_d.get("model_load_configs") or {})
     matched_key, _ = _lookup_saved_model_load_override(cfg_d, model_name)
 
+    draft_name_eff: str | None = None
+    draft_path_eff: Path | None = None
+    draft_size_eff: float | None = None
+    draft_compat_label = ""
+
     if reset_flag:
         mlc.pop(matched_key, None)
         mlc.pop(model_name, None)
@@ -503,6 +783,9 @@ def _handle_post_model_load_config(
                     "offload_kv_cache_to_gpu",
                     "idle_ttl_minutes",
                     "auto_evict",
+                    "draft_model",
+                    "draft_max_tokens",
+                    "draft_p_min",
                 )
                 if k in body
             }
@@ -519,6 +802,9 @@ def _handle_post_model_load_config(
             "offload_kv_cache_to_gpu",
             "idle_ttl_minutes",
             "auto_evict",
+            "draft_model",
+            "draft_max_tokens",
+            "draft_p_min",
         }
         unknown_keys = set(raw_cfg.keys()) - allowed_keys
         if unknown_keys:
@@ -578,6 +864,59 @@ def _handle_post_model_load_config(
                 }
             cleaned["idle_ttl_minutes"] = int(v)
 
+        if "draft_model" in raw_cfg and raw_cfg["draft_model"] is not None:
+            v = raw_cfg["draft_model"]
+            if not isinstance(v, str):
+                return 400, {
+                    "success": False,
+                    "error": "'draft_model' must be a string or null",
+                }
+            clean_draft = v.strip()
+            if clean_draft and clean_draft.lower() not in ("none", "off"):
+                ok_draft, err_draft, d_path, d_size, d_label = (
+                    _resolve_and_validate_draft_model(
+                        model_name, gguf_path, clean_draft
+                    )
+                )
+                if not ok_draft:
+                    return 400, {"success": False, "error": err_draft}
+                cleaned["draft_model"] = clean_draft
+                draft_name_eff = clean_draft
+                draft_path_eff = d_path
+                draft_size_eff = d_size
+                draft_compat_label = d_label
+
+        if "draft_max_tokens" in raw_cfg and raw_cfg["draft_max_tokens"] is not None:
+            v = raw_cfg["draft_max_tokens"]
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, int)
+                or v < _MIN_DRAFT_MAX_TOKENS
+                or v > _MAX_DRAFT_MAX_TOKENS
+            ):
+                return 400, {
+                    "success": False,
+                    "error": f"'draft_max_tokens' must be an integer between {_MIN_DRAFT_MAX_TOKENS} and {_MAX_DRAFT_MAX_TOKENS}",
+                }
+            if draft_name_eff is not None:
+                cleaned["draft_max_tokens"] = int(v)
+
+        if "draft_p_min" in raw_cfg and raw_cfg["draft_p_min"] is not None:
+            v = raw_cfg["draft_p_min"]
+            if (
+                isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or not math.isfinite(float(v))
+                or float(v) < 0.0
+                or float(v) > 1.0
+            ):
+                return 400, {
+                    "success": False,
+                    "error": "'draft_p_min' must be a number between 0.0 and 1.0",
+                }
+            if draft_name_eff is not None:
+                cleaned["draft_p_min"] = round(float(v), 4)
+
         if matched_key != model_name:
             mlc.pop(matched_key, None)
         if cleaned:
@@ -595,6 +934,7 @@ def _handle_post_model_load_config(
         )
         return 500, {"success": False, "error": f"Failed to persist config: {exc}"}
 
+    compatible_drafts = _list_compatible_draft_candidates(model_name, gguf_path)
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
     solved = model_resource_manager.solve_optimal_runtime_profile(
         model_name=model_name,
@@ -603,9 +943,18 @@ def _handle_post_model_load_config(
         gguf_path=gguf_path,
         profile=prof,
         overrides=saved_override or None,
+        draft_model_name=draft_name_eff,
+        draft_weight_gb=draft_size_eff,
+        draft_gguf_path=draft_path_eff,
     )
     resp = _build_effective_load_config_response(
-        model_name, cfg_d, saved_override, solved, prof
+        model_name,
+        cfg_d,
+        saved_override,
+        solved,
+        prof,
+        compatible_draft_models=compatible_drafts,
+        draft_compatibility_label=draft_compat_label,
     )
     reloading = False
     reload_reason: str | None = None
@@ -639,7 +988,6 @@ _CURRENT_ACTIVE_MODEL: str = os.environ.get("PAI_ACTIVE_MODEL", "llama3.2:3b")
 
 
 def get_current_model() -> str:
-    global _CURRENT_ACTIVE_MODEL
     return _CURRENT_ACTIVE_MODEL
 
 
@@ -3801,8 +4149,8 @@ def register_gguf_in_ollama(
         with _open_ollama_loopback(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace").strip()
             if raw:
-                for line in reversed(raw.splitlines()):
-                    line = line.strip()
+                for raw_line in reversed(raw.splitlines()):
+                    line = raw_line.strip()
                     if not line:
                         continue
                     try:

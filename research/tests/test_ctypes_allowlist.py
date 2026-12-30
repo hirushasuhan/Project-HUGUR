@@ -45,7 +45,7 @@ def _scan_ctypes_imports(root_dir: str) -> tuple[list[str], list[str]]:
     offending_modules: list[str] = []
     scan_errors: list[str] = []
 
-    for root, dirs, files in os.walk(root_dir):
+    for root, _dirs, files in os.walk(root_dir):
         # Skip test directory, caches, and build artifacts
         rel_root = os.path.relpath(root, root_dir)
         rel_parts = () if rel_root == "." else rel_root.replace("\\", "/").split("/")

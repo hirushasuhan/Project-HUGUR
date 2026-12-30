@@ -1084,6 +1084,49 @@ class LocalRAGStore:
             finally:
                 conn.close()
 
+    def rename_collection(self, collection_id: str, name: str) -> dict[str, Any]:
+        col_id = (collection_id or "").strip()
+        if not col_id:
+            raise ValueError("Collection id cannot be empty.")
+        clean_name = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean_name:
+            raise ValueError("Collection name cannot be empty.")
+        if len(clean_name) > 80:
+            raise ValueError("Collection name must be 80 characters or fewer.")
+        now = time.time()
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                current = conn.execute(
+                    "SELECT id, name, description, created_at, updated_at "
+                    "FROM collections WHERE id = ?",
+                    (col_id,),
+                ).fetchone()
+                if not current:
+                    raise ValueError(f"Collection not found: {col_id}")
+                conflict = conn.execute(
+                    "SELECT id, name FROM collections "
+                    "WHERE LOWER(name) = LOWER(?) AND id != ?",
+                    (clean_name, col_id),
+                ).fetchone()
+                if conflict:
+                    raise ValueError(
+                        f"A collection named '{conflict['name']}' already exists."
+                    )
+                conn.execute(
+                    "UPDATE collections SET name = ?, updated_at = ? WHERE id = ?",
+                    (clean_name, now, col_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        updated = self.get_collection(col_id)
+        if updated is None:
+            raise ValueError(f"Collection not found: {col_id}")
+        return updated
+
     def delete_collection(self, collection_id: str) -> bool:
         if not collection_id:
             return False
@@ -1295,7 +1338,7 @@ class LocalRAGStore:
                 return existing_meta
 
             update_rows: list[tuple[bytes, int, float, str, int]] = []
-            for (cid, _txt), vec in zip(backfill_chunks, backfill_vectors):
+            for (cid, _txt), vec in zip(backfill_chunks, backfill_vectors, strict=True):
                 if not vec:
                     return existing_meta
                 norm = _vector_norm(vec)
@@ -1694,7 +1737,7 @@ class LocalRAGStore:
 
             update_rows: list[tuple[bytes, int, float, str, int]] = []
             valid_all = True
-            for (cid, _txt), vec in zip(chunk_pairs, vecs):
+            for (cid, _txt), vec in zip(chunk_pairs, vecs, strict=True):
                 if not vec:
                     valid_all = False
                     break
@@ -2138,7 +2181,9 @@ class LocalRAGStore:
                             if hasattr(scores_np, "tolist")
                             else list(scores_np)
                         )
-                        for cid, cidx, raw_cos in zip(cids_t, cidxs_t, scores_list):
+                        for cid, cidx, raw_cos in zip(
+                            cids_t, cidxs_t, scores_list, strict=False
+                        ):
                             cos = float(raw_cos)
                             if not isfinite(cos):
                                 has_uncovered_chunks = True
@@ -2157,7 +2202,7 @@ class LocalRAGStore:
                     elif np_mod is not None:
                         np_dot = np_mod.dot
                         for cid, cidx, unit_vec in zip(
-                            cids_t, cidxs_t, entry.unit_arrays
+                            cids_t, cidxs_t, entry.unit_arrays, strict=False
                         ):
                             cos = float(np_dot(q_unit, unit_vec))
                             if not isfinite(cos):
@@ -2176,7 +2221,7 @@ class LocalRAGStore:
                                 heapreplace(top_heap, entry_item)
                     else:
                         for cid, cidx, unit_vec in zip(
-                            cids_t, cidxs_t, entry.unit_arrays
+                            cids_t, cidxs_t, entry.unit_arrays, strict=False
                         ):
                             cos = float(dot_fn(q_unit, unit_vec))
                             if not isfinite(cos):

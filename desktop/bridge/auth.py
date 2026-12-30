@@ -77,7 +77,9 @@ def _create_mcp_apps_host() -> Any:
 
 
 _mcp_apps_host = _LazySingletonProxy(_create_mcp_apps_host)
-_trace_collector = _LazySingletonProxy(lambda: agent_trace_otel.TraceCollector())
+_trace_collector = _LazySingletonProxy(
+    lambda: agent_trace_otel.TraceCollector()  # noqa: PLW0108  # Late lookup preserves lazy module proxy and monkeypatching
+)
 
 
 class _WorkspaceAccessError(PermissionError):
@@ -191,6 +193,9 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/mcp_apps/resource"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/weather"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/search"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/search/config"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/search/config"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/search/test"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp/list"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp/config_json"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/mcp/registry"): _WORKSPACE_FREE_POLICY,
@@ -356,6 +361,8 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/parse_file"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attach_url"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/chat/attachments/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/execute-python"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/chat/execute-python/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/speech"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
@@ -445,6 +452,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/local-server/config"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/local-server/logs/clear"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/rag/collections/rename"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections/upload"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/documents/delete"): _WORKSPACE_FREE_POLICY,
@@ -774,12 +782,15 @@ def _build_bridge_api_route_registry(
             )
         )
     for spec in prefix_specs:
-        if (
-            spec.max_body_bytes_attr is None
-            and spec.max_body_bytes == _MAX_REQUEST_BODY
-        ):
-            spec = spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
-        registry.register(spec)
+        registered_spec = (
+            spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
+            if (
+                spec.max_body_bytes_attr is None
+                and spec.max_body_bytes == _MAX_REQUEST_BODY
+            )
+            else spec
+        )
+        registry.register(registered_spec)
     return registry
 
 

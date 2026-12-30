@@ -472,6 +472,238 @@ class TestOpenAIPayloadStoreAndDetailAPI(unittest.TestCase):
         finally:
             tmp.cleanup()
 
+    def test_responses_api_payload_inspector_capture_and_redaction(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        srv = OpenAILocalServer(config_path=Path(tmp.name) / "cfg.json")
+        srv.require_auth = False
+        try:
+            res = srv.start(port=_free_loopback_port())
+            self.assertTrue(res["success"])
+            responses_url = f"http://127.0.0.1:{srv._bound_port}/v1/responses"
+            fake_b64 = "B" * 2048
+            secret_tok = _dynamic_bearer("respsecret999")
+
+            def _fake_chat(**kwargs):
+                return (
+                    True,
+                    {
+                        "content": "Calling tool.",
+                        "tool_calls": [
+                            {
+                                "id": "call_r_insp_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "search_repo",
+                                    "arguments": '{"q":"responses"}',
+                                },
+                            }
+                        ],
+                        "finish_reason": "tool_calls",
+                        "usage": {
+                            "prompt_tokens": 55,
+                            "completion_tokens": 17,
+                            "total_tokens": 72,
+                        },
+                    },
+                )
+
+            req = urllib.request.Request(
+                responses_url,
+                data=json.dumps(
+                    {
+                        "model": "qwen2.5-coder:7b",
+                        "input": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {
+                                        "type": "input_text",
+                                        "text": f"Find responses with {secret_tok}",
+                                    },
+                                    {
+                                        "type": "input_image",
+                                        "image_url": f"data:image/png;base64,{fake_b64}",
+                                    },
+                                ],
+                            }
+                        ],
+                    }
+                ).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": secret_tok,
+                },
+            )
+            with (
+                patch.object(bridge_server, "_execute_local_ollama_chat", _fake_chat),
+                patch.object(bridge_server, "_openai_local_server", srv),
+            ):
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+
+                st_list, list_data = self._bridge_get(
+                    "/api/local-server/logs?include_headers=false"
+                )
+                self.assertEqual(st_list, 200)
+                row = list_data["logs"][0]
+                self.assertEqual(row["path"], "/v1/responses")
+                self.assertEqual(row["prompt_tokens"], 55)
+                self.assertEqual(row["completion_tokens"], 17)
+                self.assertEqual(row["total_tokens"], 72)
+                self.assertEqual(row["tool_call_count"], 1)
+
+                st_det, det_data = self._bridge_get(
+                    f"/api/local-server/logs/{row['id']}"
+                )
+                self.assertEqual(st_det, 200)
+                detail = det_data["log"]
+                serialized = json.dumps(detail)
+                self.assertNotIn("respsecret999", serialized)
+                self.assertNotIn(fake_b64, serialized)
+                self.assertIn("[base64 image/png omitted: 2,048 bytes]", serialized)
+                self.assertEqual(detail["response_payload"]["id"], body["id"])
+                fn_items = [
+                    it
+                    for it in detail["response_payload"]["output"]
+                    if it.get("type") == "function_call"
+                ]
+                self.assertEqual(len(fn_items), 1)
+                self.assertEqual(fn_items[0]["name"], "search_repo")
+        finally:
+            srv.stop()
+            tmp.cleanup()
+
+    def test_developer_ui_codex_quick_connect_and_responses_inspector_js(self) -> None:
+        import shutil
+        import subprocess
+
+        repo_root = Path(__file__).resolve().parents[1]
+        index_html = (repo_root / "desktop" / "ui" / "index.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn('id="dev-tab-codex"', index_html)
+        self.assertIn('data-dev-snippet="codex"', index_html)
+        self.assertIn('id="dev-inspector-chain-meta"', index_html)
+        self.assertIn('id="dev-inspector-prev-id"', index_html)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node binary not installed")
+
+        js_script = r"""
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+
+const src = fs.readFileSync('desktop/ui/modules/settings/local_server.js', 'utf8')
+  .replace(/^export\s+(const|let|var|function|async\s+function)\s+/gm, '$1 ')
+  .replace(/^export\s+\{[^}]*\};?/gm, '')
+  .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];?/gm, '');
+
+const exported = {};
+const sandbox = {
+  window: {},
+  document: { getElementById: () => null, querySelectorAll: () => [], addEventListener: () => {} },
+  console,
+  URL,
+  setTimeout,
+  clearTimeout,
+  createSingleFlightPoller: () => ({ start() {}, stop() {}, trigger() {} }),
+  registerVisibilityListener: () => {},
+  registerCompatGlobals: (obj) => Object.assign(exported, obj),
+  availableModels: ['qwen2.5-coder:7b'],
+  escapeHtml: (s) => String(s ?? ''),
+};
+vm.createContext(sandbox);
+vm.runInContext(src, sandbox);
+exported._devServerState.port = 11435;
+exported._devServerState.baseUrl = 'http://127.0.0.1:11435/v1';
+exported._devServerState.requireAuth = true;
+exported._devServerState.apiKey = ['sk', 'hugur', 'livekey123456'].join('-');
+exported._devServerState.apiKeyMasked = ['sk', 'hugur', '****56'].join('-');
+
+// 1. Codex CLI snippet masked vs live key
+exported._devServerState.snippetTab = 'codex';
+const codexMasked = exported._devBuildQuickConnectSnippet({ includeLiveKey: false });
+assert.match(codexMasked, /export OPENAI_BASE_URL="http:\/\/127\.0\.0\.1:11435\/v1"/);
+assert.match(codexMasked, /export OPENAI_API_KEY="sk-hugur-\*\*\*\*56"/);
+assert.match(codexMasked, /codex --model qwen2\.5-coder:7b/);
+
+const codexLive = exported._devBuildQuickConnectSnippet({ includeLiveKey: true });
+assert.match(codexLive, /livekey123456/);
+
+// 2. cURL snippet includes /v1/responses example
+exported._devServerState.snippetTab = 'curl';
+const curlSnippet = exported._devBuildQuickConnectSnippet({ includeLiveKey: false });
+assert.match(curlSnippet, /\/v1\/chat\/completions/);
+assert.match(curlSnippet, /\/v1\/responses/);
+
+// 3. _devExtractToolsView parses Responses API function_call items & previous_response_id
+const toolsView = exported._devExtractToolsView({
+  request_payload: {
+    model: 'qwen2.5-coder:7b',
+    previous_response_id: 'resp_prev_001',
+    tools: [{ type: 'function', name: 'read_file', parameters: {} }],
+  },
+  response_payload: {
+    id: 'resp_cur_002',
+    object: 'response',
+    output: [
+      {
+        type: 'function_call',
+        id: 'fc_1',
+        call_id: 'call_42',
+        name: 'read_file',
+        arguments: '{"path":"main.py"}',
+      },
+    ],
+  },
+});
+assert.equal(toolsView.count, 1);
+assert.equal(toolsView.payload.previous_response_id, 'resp_prev_001');
+assert.equal(toolsView.payload.response_id, 'resp_cur_002');
+assert.equal(toolsView.payload.tool_calls.length, 1);
+assert.equal(toolsView.payload.tool_calls[0].call_id, 'call_42');
+assert.equal(toolsView.payload.tool_calls[0].name, 'read_file');
+assert.equal(toolsView.payload.tool_calls[0].arguments, '{"path":"main.py"}');
+
+// 4. _devBuildReplayCurl handles POST /v1/responses and DELETE /v1/responses/{id}
+const postCurl = exported._devBuildReplayCurl({
+  method: 'POST',
+  path: '/v1/responses',
+  headers: { Authorization: 'Bearer [REDACTED]' },
+  request_payload: { model: 'qwen2.5-coder:7b', input: 'hi' },
+});
+assert.match(postCurl, /-X POST/);
+assert.match(postCurl, /\/v1\/responses/);
+assert.match(postCurl, /Authorization: Bearer <YOUR_HUGUR_API_KEY>/);
+assert.match(postCurl, /-d '/);
+
+const delCurl = exported._devBuildReplayCurl({
+  method: 'DELETE',
+  path: '/v1/responses/resp_abc',
+  headers: { Authorization: 'Bearer [REDACTED]' },
+});
+assert.match(delCurl, /-X DELETE/);
+assert.match(delCurl, /\/v1\/responses\/resp_abc/);
+assert.doesNotMatch(delCurl, /-d '/);
+"""
+        proc = subprocess.run(
+            [node_bin, "--input-type=module", "-e", js_script],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Node JS inspector verification failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

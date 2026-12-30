@@ -1275,7 +1275,8 @@ class MultiAgentTeam:
         if overall_pct is not None:
             self._office_state["overall_progress_pct"] = max(
                 int(self._office_state.get("overall_progress_pct") or 0),
-                max(0, min(100, int(overall_pct))),
+                0,
+                min(100, int(overall_pct)),
             )
         self._office_state["updated_at"] = time.time()
         self._emit_office_state()
