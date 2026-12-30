@@ -55,6 +55,7 @@
 /research/ed25519_ref.py @hirushasuhan
 /research/updater.py @hirushasuhan
 /research/sign_release.py @hirushasuhan
+/research/pai_setup.py @hirushasuhan
 /desktop/apply_pending_update.py @hirushasuhan
 /packaging/ @hirushasuhan
 /tools/package_release.py @hirushasuhan
@@ -73,6 +74,7 @@
 /research/cloud_ai.py @hirushasuhan
 /research/data_verifier.py @hirushasuhan
 /research/ingest.py @hirushasuhan
+/research/safe_xml.py @hirushasuhan
 /research/graphql_agent.py @hirushasuhan
 /research/github_tools.py @hirushasuhan
 /research/fact_checker.py @hirushasuhan
@@ -84,7 +86,9 @@
 /research/memory_probe.py @hirushasuhan
 /research/model_family_spec.py @hirushasuhan
 /research/model_profiles.json @hirushasuhan
+/research/model_hub.py @hirushasuhan
 /research/service_manager.py @hirushasuhan
+/research/linux_binary_resolver.py @hirushasuhan
 /research/local_sidecars.py @hirushasuhan
 /research/sidecar_installer.py @hirushasuhan
 /research/hardware_telemetry.py @hirushasuhan
@@ -102,6 +106,9 @@
 /desktop/bridge/ @hirushasuhan
 /desktop/workspace_guard.py @hirushasuhan
 /desktop/desktop_launcher.py @hirushasuhan
+/desktop/attachment_vault.py @hirushasuhan
+/desktop/linux_portal.py @hirushasuhan
+/desktop/platform_ops.py @hirushasuhan
 /desktop/src-tauri/ @hirushasuhan
 /desktop/src-tauri/tauri.conf.json @hirushasuhan
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
@@ -143,6 +150,7 @@
 /research/mcp_client.py @hirushasuhan
 /research/mcp_hub.py @hirushasuhan
 /research/mcp_apps_host.py @hirushasuhan
+/research/mcp_stdio_server.py @hirushasuhan
 /research/windows_mcp_server.py @hirushasuhan
 /research/crash_reasoning_mcp.py @hirushasuhan
 /research/capabilities.py @hirushasuhan
@@ -171,6 +179,7 @@
 /research/credential_store.py @hirushasuhan
 /research/secure_buffer.py @hirushasuhan
 /research/local_knowledge.py @hirushasuhan
+/research/local_rag.py @hirushasuhan
 /research/thought_graph.py @hirushasuhan
 /research/office_control_plane.py @hirushasuhan
 /research/conversation_dag.py @hirushasuhan

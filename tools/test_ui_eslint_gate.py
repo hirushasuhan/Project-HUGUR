@@ -21,7 +21,7 @@ ESLINT_DIR = REPO_ROOT / "tools" / "eslint"
 ESLINT_CONFIG = REPO_ROOT / "eslint.config.mjs"
 DESKTOP_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
-EXPECTED_FIRST_PARTY_UI_JS_COUNT = 48
+EXPECTED_FIRST_PARTY_UI_JS_COUNT = 51
 
 
 def _resolve_eslint_bin() -> Path:

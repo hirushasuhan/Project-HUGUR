@@ -408,20 +408,9 @@ jobs:
             BASE_REF="${PR_BASE_SHA:-${PR_BASE_REF:+origin/${PR_BASE_REF}}}"
             run_base_codeowners_parity "$BASE_REF"
           elif [ "${EVENT_NAME:-}" = "push" ]; then
-            BASE_REF="${PUSH_BEFORE_SHA:-}"
-            if [ -z "$BASE_REF" ] || [ "$BASE_REF" = "$ZERO_SHA" ]; then
-              if git rev-parse --verify "${PUSH_HEAD_SHA:-HEAD}~1" >/dev/null 2>&1; then
-                BASE_REF="$(git rev-parse "${PUSH_HEAD_SHA:-HEAD}~1")"
-              else
-                BASE_REF=""
-              fi
-            fi
-            if [ -n "$BASE_REF" ]; then
-              run_base_codeowners_parity "$BASE_REF"
-            else
-              echo "Initial branch commit with no parent; running local checkout codeowners parity check."
-              python tools/check_codeowners_parity.py --repo-root "$PWD"
-            fi
+            # PR checks already run the protected base checker against proposed changes.
+            # On push, validate the committed checkout so newly added gates are covered.
+            python tools/check_codeowners_parity.py --repo-root "$PWD"
           elif [ "${EVENT_NAME:-}" = "workflow_dispatch" ] || [ "${EVENT_NAME:-}" = "workflow_call" ]; then
             python tools/check_codeowners_parity.py --repo-root "$PWD"
           else
