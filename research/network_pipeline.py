@@ -222,13 +222,13 @@ class NetworkPipeline:
                     len(body) > max_bytes,
                 )
         except UrlRejected as e:
-            raise NetworkError(f"URL rejected by outbound policy: {e}")
+            raise NetworkError(f"URL rejected by outbound policy: {e}") from e
         except urllib.error.HTTPError as e:
-            raise NetworkError(f"HTTP {e.code} {e.reason}")
+            raise NetworkError(f"HTTP {e.code} {e.reason}") from e
         except urllib.error.URLError as e:
-            raise NetworkError(f"connection failed: {e.reason}")
+            raise NetworkError(f"connection failed: {e.reason}") from e
         except (TimeoutError, OSError) as e:
-            raise NetworkError(f"{type(e).__name__}: {e}")
+            raise NetworkError(f"{type(e).__name__}: {e}") from e
 
     def _raw_get(
         self, url: str, max_bytes: int, accept: str | None
@@ -241,7 +241,7 @@ class NetworkPipeline:
                     max_bytes=max_bytes,
                 )
             except RawHttpError as e:
-                raise NetworkError(str(e))
+                raise NetworkError(str(e)) from e
             if r.status in (301, 302, 303, 307, 308) and "location" in r.headers:
                 url = urllib.parse.urljoin(url, r.headers["location"])
                 self.policy.check(url, "redirect")
