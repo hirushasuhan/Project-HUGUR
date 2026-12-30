@@ -5,8 +5,8 @@
     "S110",
     "S112"
   ],
-  "research_file_count": 113,
-  "clean_file_count": 65,
+  "research_file_count": 115,
+  "clean_file_count": 67,
   "legacy_file_count": 48,
   "total_legacy_violations": 229,
   "baseline_violations": {
@@ -16,6 +16,7 @@
     "research/cloud_ai.py": 10,
     "research/context_engine.py": 2,
     "research/cowork.py": 2,
+    "research/desktop_hook.py": 1,
     "research/desktop_orchestrator.py": 1,
     "research/ephemeral_policy.py": 1,
     "research/eval_harness.py": 8,
@@ -26,7 +27,6 @@
     "research/hardware_deep_probe.py": 11,
     "research/hardware_telemetry.py": 3,
     "research/humanizer_engine.py": 1,
-    "research/ingest.py": 1,
     "research/internet_service.py": 14,
     "research/local_sidecars.py": 10,
     "research/main.py": 1,
