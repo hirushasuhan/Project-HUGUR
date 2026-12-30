@@ -878,7 +878,7 @@ class TestCiGateWorkflow(unittest.TestCase):
             "python tools/check_import_boundaries.py",
         ):
             with self.subTest(removed_command=command):
-                mutated = agents_text.replace(command, "", 1)
+                mutated = agents_text.replace(command, "")
                 self.assertNotEqual(mutated, agents_text)
                 violations = find_agents_md_lint_parity_violations(mutated)
                 self.assertTrue(
@@ -4582,6 +4582,10 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             with (
+                mock.patch.dict(
+                    os.environ,
+                    {"LOCALAPPDATA": tmpdir, "PROGRAMFILES(X86)": tmpdir},
+                ),
                 mock.patch.object(shutil, "which", return_value=None),
                 mock.patch.object(tempfile, "gettempdir", return_value=tmpdir),
                 mock.patch.object(

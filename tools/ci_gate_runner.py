@@ -141,7 +141,7 @@ TOOLS_PROFILE_ALLOWED_SKIPS: dict[str, tuple[str, ...]] = {
 # Default minimum test floors per gate mode and platform.
 DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
     "sandbox-suite": {
-        "win32": 25,
+        "win32": 30,
         "linux": 22,
     },
     "full-suite": {

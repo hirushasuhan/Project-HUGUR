@@ -1195,6 +1195,7 @@ class TestModelHubHardening(unittest.TestCase):
             with self.subTest(tab=tab_name):
                 if tab_name != "discover":
                     self.page.click(tab_sel)
+                    self.page.wait_for_load_state("networkidle")
                 self.page.wait_for_selector(retry_sel, timeout=10000)
 
                 # Negative control: no dynamically injected role="status" or aria-live
@@ -1383,7 +1384,7 @@ class TestModelHubHardening(unittest.TestCase):
                 "#hub-tab-queue",
                 "#hub-queue-list",
                 "#btn-hub-queue-retry",
-                ".btn-q-action",
+                ".btn-q-use-chat, .btn-q-action",
                 "Download Queue loaded.",
                 lambda: setattr(self.mock_state, "queue_get_mode", "ok"),
             ),
@@ -1401,6 +1402,8 @@ class TestModelHubHardening(unittest.TestCase):
             with self.subTest(mode="populated", tab=tab_name):
                 if tab_name != "discover":
                     self.page.click(tab_sel)
+                    # Wait for the tab-switch fetch to settle before flipping the mock to ok.
+                    self.page.wait_for_load_state("networkidle")
                 self.page.wait_for_selector(retry_sel, timeout=10000)
                 recover_fn()
                 self.page.locator(retry_sel).focus()
@@ -1409,16 +1412,13 @@ class TestModelHubHardening(unittest.TestCase):
                 self.page.wait_for_selector(
                     f"{container_sel} {first_item_sel}", timeout=10000
                 )
-                focused_first = self.page.evaluate(
+                self.page.wait_for_function(
                     """([cSel, itemSel]) => {
                         const first = document.querySelector(`${cSel} ${itemSel}`);
                         return Boolean(first) && document.activeElement === first;
                     }""",
-                    [container_sel, first_item_sel],
-                )
-                self.assertTrue(
-                    focused_first,
-                    f"Expected focus on first interactive item {first_item_sel} in {container_sel}",
+                    arg=[container_sel, first_item_sel],
+                    timeout=5000,
                 )
 
                 self.page.wait_for_function(
