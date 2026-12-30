@@ -4064,7 +4064,7 @@
             </button>
             <button type="button" id="cowork-tab-memory" class="cowork-subnav-btn" role="tab" aria-selected="false" aria-controls="cowork-subview-memory" tabindex="-1" data-subview="memory">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
-              <span>Memory &amp; Tone Profile</span>
+              <span>Memory &amp; Folders</span>
             </button>
           </div>
 
@@ -4139,6 +4139,7 @@
                         </button>
                       </div>
                       <div class="form-hint text-xs text-muted mt-1" id="cowork-run-folder-hint">Defaults to the active project directory in the top bar.</div>
+                      <div class="cowork-folder-error-alert hidden" id="cowork-run-folder-error" role="alert"></div>
                     </div>
 
                     <div class="form-group mb-2">
@@ -4385,37 +4386,15 @@
                 </div>
               </div>
 
-              <!-- Pane 3: PARA Organizational Memory -->
+              <!-- Pane 3: Team Memory Summary (links to Cowork Context Hub) -->
               <div id="office-ctrl-pane-para" class="office-ctrl-pane hidden" role="tabpanel" aria-labelledby="office-ctrl-tab-para">
-                <div class="office-inline-form mb-2">
-                  <div class="form-group mb-0" style="max-width: 120px;">
-                    <label for="para-new-cat" class="form-label">Category</label>
-                    <select id="para-new-cat" class="select-field" style="max-width: 120px;">
-                      <option value="projects">Projects</option>
-                      <option value="areas">Areas</option>
-                      <option value="resources">Resources</option>
-                      <option value="daily">Daily Note</option>
-                    </select>
-                  </div>
-                  <div class="form-group mb-0" style="max-width: 160px;">
-                    <label for="para-new-name" class="form-label">Topic</label>
-                    <input type="text" id="para-new-name" class="input-text" style="max-width: 160px;" placeholder="Topic (e.g. architecture)" />
-                  </div>
-                  <div class="form-group mb-0" style="flex: 1; min-width: 160px;">
-                    <label for="para-new-content" class="form-label">Memory Entry</label>
-                    <input type="text" id="para-new-content" class="input-text" placeholder="Save enduring team convention or architecture decision..." />
-                  </div>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-add-para">+ Save Memory</button>
+                <div class="office-para-summary-bar mb-2">
+                  <span class="text-xs text-muted" id="office-para-summary-note">Read-only preview of shared Team Memory entries.</span>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-open-team-memory-hub">Manage in Team Memory</button>
                 </div>
                 <div id="office-para-list" class="office-list-stack">
                   <div class="text-xs text-muted">Team Memory stores durable project facts across sessions in local app data.</div>
                 </div>
-                <details class="tech-details-disclosure mt-2">
-                  <summary>Technical details (Local storage path)</summary>
-                  <div class="tech-details-body">
-                    <div><strong>Storage path:</strong> Durable team notes are stored under <code>~/.pai/virtual_office</code>.</div>
-                  </div>
-                </details>
               </div>
             </div>
           </div>
@@ -4493,45 +4472,82 @@
             </div>
           </div>
 
-          <!-- SUBVIEW 4: Memory & Tone Profile -->
+          <!-- SUBVIEW 4: Cowork Context Hub (Memory & Folders) -->
           <div id="cowork-subview-memory" class="cowork-subview hidden" role="tabpanel" aria-labelledby="cowork-tab-memory">
-            <div class="cowork-grid mb-4">
-              <!-- Persistent Auto-Memory -->
-              <div class="glass-card">
-                <div class="card-header flex-between mb-3">
-                  <h3 class="card-title flex-center-gap">
-                    <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>
-                    <span>Persistent Auto-Memory</span>
-                  </h3>
-                  <div class="flex-center-gap">
-                    <span class="badge badge-subtle" id="cowork-memory-count">0 entries</span>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-manage-memories" title="Open Memory Manager to add, edit, search, or clear entries">Manage Memories</button>
+            <div class="cowork-context-hub-grid mb-4" id="cowork-context-hub">
+              <!-- Left Column: Unified Persistent Memory Explorer (Personal + Team PARA) -->
+              <section class="glass-card cowork-hub-memory-card" aria-label="Persistent Memory">
+                <div class="cowork-hub-card-header">
+                  <div class="cowork-hub-title-group">
+                    <h3 class="card-title mb-0">Persistent Memory</h3>
+                    <span class="badge badge-subtle font-mono" id="cowork-memory-count">0 entries</span>
+                  </div>
+                  <div class="cowork-hub-header-actions">
+                    <div class="cowork-hub-toggle-wrap">
+                      <span class="cowork-hub-toggle-label" id="cowork-memory-toggle-label">Memory Active</span>
+                      <button type="button" id="btn-cowork-memory-toggle" class="memory-switch-btn" role="switch" aria-checked="true" aria-labelledby="cowork-memory-toggle-label">
+                        <span class="memory-switch-thumb" aria-hidden="true"></span>
+                      </button>
+                    </div>
+                    <button type="button" class="btn btn-primary btn-xs" id="btn-cowork-add-memory">+ Add Memory</button>
                   </div>
                 </div>
-                <p class="text-xs text-muted mb-3">Categorized persistent knowledge (User profile, feedback, project conventions).</p>
-                <div id="cowork-memory-list" class="cowork-items-list">
+
+                <div id="cowork-memory-paused-banner" class="memory-manager-paused-banner cowork-hub-paused-banner hidden" role="status" aria-live="polite">
+                  Memory is currently paused. Saved entries remain intact on disk, and automatic Personal and Team Memory reads and writes are paused.
+                </div>
+
+                <div class="cowork-hub-controls">
+                  <div class="cowork-hub-controls-row">
+                    <div class="memory-scope-segmented" id="cowork-memory-scope-tabs" role="tablist" aria-label="Memory scope">
+                      <button type="button" class="memory-scope-btn is-active" data-memory-scope="personal" role="tab" aria-selected="true">Personal</button>
+                      <button type="button" class="memory-scope-btn" data-memory-scope="team" role="tab" aria-selected="false">Team (PARA)</button>
+                    </div>
+                    <div class="memory-manager-search-wrap cowork-hub-search-wrap">
+                      <svg class="memory-manager-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <circle cx="11" cy="11" r="8"></circle>
+                        <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                      </svg>
+                      <input type="text" id="cowork-memory-search" class="memory-manager-search-input" placeholder="Search memories..." aria-label="Search cowork memories" autocomplete="off" spellcheck="false" />
+                    </div>
+                  </div>
+                  <div class="memory-manager-category-filters" id="cowork-memory-category-filters" role="group" aria-label="Filter cowork memories by category">
+                    <button type="button" class="memory-cat-filter-btn is-active" data-memory-cat="" aria-pressed="true">All</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="user" aria-pressed="false">User</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="feedback" aria-pressed="false">Feedback</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="project" aria-pressed="false">Project</button>
+                    <button type="button" class="memory-cat-filter-btn" data-memory-cat="reference" aria-pressed="false">Reference</button>
+                  </div>
+                </div>
+
+                <div id="cowork-memory-list" class="cowork-hub-memory-list" role="list" aria-label="Persistent memory entries">
                   <div class="text-xs text-muted">No memory entries yet.</div>
                 </div>
-              </div>
+              </section>
 
-              <!-- Author Writing Style & Tone Calibration Profile -->
-              <div class="glass-card">
-                <div class="card-header flex-between mb-3">
-                  <h3 class="card-title flex-center-gap">
-                    <svg class="title-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"></path><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path><path d="M2 2l7.586 7.586"></path><circle cx="11" cy="11" r="2"></circle></svg>
-                    <span>Author Writing Style & Tone</span>
-                  </h3>
-                  <div class="flex-center-gap">
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-voice-setup" title="Calibrate your authentic writing tone and phrasing style">
-                      <span>Calibrate Style</span>
-                    </button>
+              <!-- Right Rail: Connected Workspace Folders & Compact Author Writing Style Summary -->
+              <section class="glass-card cowork-hub-folders-card" aria-label="Connected Workspace Folders">
+                <div class="cowork-hub-folders-top">
+                  <div class="cowork-hub-card-header cowork-hub-folders-header">
+                    <h3 class="card-title mb-0">Connected Workspace Folders</h3>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-hub-mount-folder" title="Mount local folder">+ Mount Folder</button>
+                  </div>
+                  <div id="cowork-folders-error-banner" class="cowork-folder-error-alert hidden" role="alert"></div>
+                  <div id="cowork-hub-folders-list" class="cowork-hub-folders-list">
+                    <div class="text-xs text-muted">No folders mounted. Click '+ Mount Folder' to connect your workspace.</div>
                   </div>
                 </div>
-                <p class="text-xs text-muted mb-3">Calibrates AI syntax, sentence cadence, and vocabulary to match your authentic writing style across sprints and reports.</p>
-                <div id="cowork-voice-summary" class="cowork-items-list">
-                  <div class="text-xs text-muted">No writing style calibrated yet. Click 'Calibrate Style' to train your authentic persona.</div>
+
+                <div class="cowork-hub-style-footer">
+                  <div class="cowork-hub-style-copy">
+                    <div class="cowork-hub-style-title">Author Writing Style</div>
+                    <div id="cowork-voice-summary" class="cowork-hub-voice-summary">
+                      <div class="text-xs text-muted">No writing style calibrated yet. Click 'Calibrate Style' to train your authentic persona.</div>
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-cowork-voice-setup" title="Calibrate your authentic writing tone and phrasing style">Calibrate Style</button>
                 </div>
-              </div>
+              </section>
             </div>
           </div>
         </section>
@@ -5887,6 +5903,10 @@
       </div>
 
       <div class="memory-manager-toolbar">
+        <div class="memory-scope-segmented" id="memory-manager-scope-tabs" role="tablist" aria-label="Memory Manager scope">
+          <button type="button" class="memory-scope-btn is-active" data-memory-scope="personal" role="tab" aria-selected="true">Personal</button>
+          <button type="button" class="memory-scope-btn" data-memory-scope="team" role="tab" aria-selected="false">Team (PARA)</button>
+        </div>
         <div class="memory-manager-search-wrap">
           <svg class="memory-manager-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8"></circle>

@@ -5,6 +5,7 @@
  */
 
 import "./state/store.js";
+import "./state/workspace_context_store.js";
 import "./client/bridge.js";
 import "./client/lifecycle.js";
 import "./chat/followups.js";
@@ -39,6 +40,7 @@ import "./chat/compare.js";
 
 export const LOADED_UI_MODULES = Object.freeze([
   "state/store.js",
+  "state/workspace_context_store.js",
   "client/bridge.js",
   "client/lifecycle.js",
   "chat/followups.js",

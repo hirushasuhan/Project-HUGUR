@@ -6,150 +6,173 @@ import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/
 // ============================================================================
 
 export const _coworkTasksById = new Map();
+let _workspaceFoldersSubscribed = false;
+
+function _resolveActiveTargetPath(snap) {
+  const sel = document.getElementById("cowork-run-folder");
+  const selectedVal = sel && sel.value ? String(sel.value).trim() : "";
+  if (selectedVal) return selectedVal;
+  if (snap && snap.activeRunFolder) return String(snap.activeRunFolder).trim();
+  if (typeof activeProjectPath !== "undefined" && activeProjectPath) {
+    return String(activeProjectPath).trim();
+  }
+  return "";
+}
+
+function _isSameFolderPath(a, b) {
+  if (!a || !b) return false;
+  if (typeof pathsMatch === "function") return pathsMatch(a, b);
+  return String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+}
+
+function _bindDisconnectButtons(container) {
+  if (!container) return;
+  container.querySelectorAll(".btn-disconnect-folder").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      const btnEl = e.currentTarget || e.target?.closest?.("button");
+      const fid = btnEl?.getAttribute("data-id");
+      if (!fid) return;
+      const ok = await showPaiConfirm({
+        title: "Disconnect Mounted Folder",
+        badge: "Cowork",
+        badgeTone: "warn",
+        message: `Disconnect folder '${fid}'?`,
+        confirmText: "Disconnect",
+        cancelText: "Cancel",
+        danger: true,
+      });
+      if (!ok) return;
+      const result = await WorkspaceContextStore.disconnectFolder(fid, {
+        button: btnEl,
+        busyLabel: "Disconnecting...",
+      });
+      if (result.ok) {
+        showToast(`Disconnected folder '${fid}'.`, "success", "Folder Disconnected");
+      }
+    });
+  });
+}
+
+export function renderCoworkFoldersFromStore(snap) {
+  const state = snap || WorkspaceContextStore.getSnapshot();
+  const folders = Array.isArray(state.folders) ? state.folders : [];
+  const activeTarget = _resolveActiveTargetPath(state);
+
+  const errBanner = document.getElementById("cowork-folders-error-banner");
+  if (errBanner) {
+    if (state.lastError) {
+      errBanner.textContent = state.lastError;
+      errBanner.classList.remove("hidden");
+    } else {
+      errBanner.textContent = "";
+      errBanner.classList.add("hidden");
+    }
+  }
+
+  const foldersList = document.getElementById("cowork-folders-list");
+  if (foldersList && !foldersList.querySelector(".bridge-inline-error")) {
+    if (folders.length > 0) {
+      foldersList.innerHTML = folders.map((f) => `
+        <div class="cowork-card-item">
+          <div>
+            <div class="font-semibold text-sm">${escapeHtml(f.name)}</div>
+            <div class="font-mono text-xs text-muted">${escapeHtml(f.host_path)}</div>
+            <div class="text-xs text-muted" style="margin-top:2px;">Citations: <code>computer://${escapeHtml(f.folder_id)}/</code></div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-xs btn-disconnect-folder" data-id="${escapeHtml(f.folder_id)}">Disconnect</button>
+        </div>
+      `).join("");
+      _bindDisconnectButtons(foldersList);
+    } else {
+      foldersList.innerHTML = `<div class="text-xs text-muted">No folders mounted. Click '+ Mount Folder' to connect your workspace.</div>`;
+    }
+  }
+
+  const hubFoldersList = document.getElementById("cowork-hub-folders-list");
+  if (hubFoldersList && !hubFoldersList.querySelector(".bridge-inline-error")) {
+    if (folders.length > 0) {
+      hubFoldersList.innerHTML = folders.map((f, idx) => {
+        const isActiveTarget = activeTarget
+          ? _isSameFolderPath(activeTarget, f.host_path)
+          : idx === 0;
+        const activePill = isActiveTarget
+          ? `<span class="cowork-active-target-pill">Active Run Target</span>`
+          : "";
+        return `
+          <div class="cowork-hub-folder-row" data-folder-id="${escapeHtml(f.folder_id)}" data-host-path="${escapeHtml(f.host_path)}">
+            <div class="cowork-hub-folder-info">
+              <div class="cowork-hub-folder-heading">
+                <span class="cowork-hub-folder-name">${escapeHtml(f.name)}</span>
+                ${activePill}
+              </div>
+              <div class="cowork-hub-folder-path" title="${escapeHtml(f.host_path)}">${escapeHtml(f.host_path)}</div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs btn-disconnect-folder" data-id="${escapeHtml(f.folder_id)}">Disconnect</button>
+          </div>
+        `;
+      }).join("");
+      _bindDisconnectButtons(hubFoldersList);
+    } else {
+      hubFoldersList.innerHTML = `<div class="text-xs text-muted">No folders mounted. Click '+ Mount Folder' to connect your workspace.</div>`;
+    }
+  }
+}
+
+function _ensureWorkspaceFoldersSubscription() {
+  if (_workspaceFoldersSubscribed) return;
+  _workspaceFoldersSubscribed = true;
+  WorkspaceContextStore.subscribe((snap) => {
+    renderCoworkFoldersFromStore(snap);
+  });
+}
 
 export async function loadCoworkFolders() {
+  _ensureWorkspaceFoldersSubscription();
   const foldersList = document.getElementById("cowork-folders-list");
-  if (!foldersList) return;
+  const hubFoldersList = document.getElementById("cowork-hub-folders-list");
+  if (!foldersList && !hubFoldersList) return;
 
-  const res = await fetchBridgeJson("/api/cowork/folders");
-  if (!res.ok || !res.data || res.data.success === false) {
-    console.error("Error loading cowork folders:", res.message || res.status);
-    renderPanelErrorState(foldersList, {
-      message: formatPanelErrorMessage("connected folders", res),
-      onRetry: loadCoworkFolders,
-      panelKey: "cowork-folders",
-    });
+  const { ok, res, folders } = await WorkspaceContextStore.refreshFolders();
+  if (!ok) {
+    console.error("Error loading cowork folders:", res?.message || res?.status);
+    if (foldersList) {
+      renderPanelErrorState(foldersList, {
+        message: formatPanelErrorMessage("connected folders", res),
+        onRetry: loadCoworkFolders,
+        panelKey: "cowork-folders",
+      });
+    }
+    if (hubFoldersList) {
+      renderPanelErrorState(hubFoldersList, {
+        message: formatPanelErrorMessage("connected folders", res),
+        onRetry: loadCoworkFolders,
+        panelKey: "cowork-folders",
+      });
+    }
     return;
   }
 
   BridgeConnectionStore.clearFailedPanel("cowork-folders");
-  const data = res.data;
-  if (Array.isArray(data.folders) && data.folders.length > 0) {
-    foldersList.innerHTML = data.folders.map((f) => `
-      <div class="cowork-card-item">
-        <div>
-          <div class="font-semibold text-sm">${escapeHtml(f.name)}</div>
-          <div class="font-mono text-xs text-muted">${escapeHtml(f.host_path)}</div>
-          <div class="text-xs text-muted" style="margin-top:2px;">Citations: <code>computer://${escapeHtml(f.folder_id)}/</code></div>
-        </div>
-        <button type="button" class="btn btn-secondary btn-xs btn-disconnect-folder" data-id="${escapeHtml(f.folder_id)}">Disconnect</button>
-      </div>
-    `).join("");
-
-    foldersList.querySelectorAll(".btn-disconnect-folder").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        const btnEl = e.currentTarget || e.target?.closest?.("button");
-        const fid = btnEl?.getAttribute("data-id");
-        if (!fid) return;
-        const ok = await showPaiConfirm({
-          title: "Disconnect Mounted Folder",
-          badge: "Cowork",
-          badgeTone: "warn",
-          message: `Disconnect folder '${fid}'?`,
-          confirmText: "Disconnect",
-          cancelText: "Cancel",
-          danger: true,
-        });
-        if (!ok) return;
-        const result = await runBridgeAction("/api/cowork/folders/disconnect", {
-          body: { folder_id: fid },
-          button: btnEl,
-          busyLabel: "Disconnecting...",
-          errorTitle: "Disconnect Failed",
-          errorMessage: "Could not disconnect folder.",
-        });
-        if (result.ok) {
-          showToast(`Disconnected folder '${fid}'.`, "success", "Folder Disconnected");
-          await loadCoworkFolders();
-        }
-      });
-    });
-  } else {
-    foldersList.innerHTML = `<div class="text-xs text-muted">No folders mounted. Click '+ Mount Folder' to connect your workspace.</div>`;
+  if (foldersList && foldersList.querySelector(".bridge-inline-error")) {
+    foldersList.textContent = "";
+  }
+  if (hubFoldersList && hubFoldersList.querySelector(".bridge-inline-error")) {
+    hubFoldersList.textContent = "";
+  }
+  renderCoworkFoldersFromStore({ ...WorkspaceContextStore.getSnapshot(), folders });
+  if (typeof window.populateCoworkRunComposerSelectors === "function") {
+    window.populateCoworkRunComposerSelectors({ folders });
   }
 }
 
 export async function loadCoworkMemory() {
   const memoryList = document.getElementById("cowork-memory-list");
-  const memoryCount = document.getElementById("cowork-memory-count");
   if (!memoryList) return;
-
-  const res = await fetchBridgeJson("/api/cowork/memory");
-  if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
-    console.error("Error loading cowork memory:", res.message || res.status);
-    if (memoryCount) memoryCount.textContent = "Unavailable";
-    renderPanelErrorState(memoryList, {
-      message: formatPanelErrorMessage("persistent memory entries", res),
-      onRetry: loadCoworkMemory,
-      panelKey: "cowork-memory",
-    });
-    return;
+  if (typeof initCoworkMemoryHub === "function") {
+    initCoworkMemoryHub();
   }
-
-  BridgeConnectionStore.clearFailedPanel("cowork-memory");
-  const data = res.data;
-  const allEntries = [];
-  for (const [cat, items] of Object.entries(data.memory)) {
-    if (Array.isArray(items)) {
-      items.forEach((item) => allEntries.push({ cat, ...item }));
-    }
-  }
-  if (memoryCount) memoryCount.textContent = formatMemoryEntryCount(allEntries.length);
-  if (typeof syncMemoryCountBadges === "function") {
-    syncMemoryCountBadges(allEntries.length);
-  }
-  if (data.memory_enabled !== undefined && typeof syncMemoryToggleUI === "function") {
-    syncMemoryToggleUI(Boolean(data.memory_enabled));
-  }
-
-  if (allEntries.length > 0) {
-    memoryList.innerHTML = allEntries.map((entry) => `
-      <div class="cowork-card-item">
-        <div>
-          <span class="badge badge-subtle" style="text-transform:uppercase; font-size:10px;">${escapeHtml(entry.cat)}</span>
-          <strong style="margin-left:4px; font-size:12px;">${escapeHtml(entry.key)}:</strong>
-          <div class="text-xs" style="margin-top:2px;">${escapeHtml(entry.content)}</div>
-        </div>
-        ${renderAccessibleIconButtonHtml({
-          label: `Delete memory ${entry.key || ""}`.trim(),
-          title: "Delete memory",
-          className: "btn-clear-proj btn-del-mem",
-          attrs: { "data-cat": entry.cat, "data-key": entry.key },
-          iconText: "&times;",
-        })}
-      </div>
-    `).join("");
-
-    memoryList.querySelectorAll(".btn-del-mem").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
-        const btnEl = e.currentTarget || e.target?.closest?.("button");
-        const cat = btnEl?.getAttribute("data-cat");
-        const k = btnEl?.getAttribute("data-key");
-        if (!cat || !k) return;
-        const ok = await showPaiConfirm({
-          title: "Delete Memory Entry",
-          badge: "Cowork",
-          message: `Delete memory entry '${k}' from ${String(cat).toUpperCase()}? This action cannot be undone.`,
-          confirmText: "Delete",
-          cancelText: "Cancel",
-          danger: true,
-        });
-        if (!ok) return;
-        const result = await runBridgeAction("/api/cowork/memory/delete", {
-          body: { mem_type: cat, key: k },
-          button: btnEl,
-          busyLabel: "",
-          errorTitle: "Delete Memory Failed",
-          errorMessage: "Could not delete memory entry.",
-        });
-        if (result.ok) {
-          showToast(`Deleted memory entry '${k}'.`, "success", "Memory Deleted");
-          await loadCoworkMemory();
-        }
-      });
-    });
-  } else {
-    memoryList.innerHTML = `<div class="text-xs text-muted">No memory entries yet. Use chat to say "Remember that..." or "Don't use...".</div>`;
+  if (typeof fetchMemoryManagerEntries === "function") {
+    await fetchMemoryManagerEntries({ surface: "cowork" });
   }
 }
 
@@ -449,4 +472,4 @@ export async function loadCoworkData() {
 }
 
 
-registerCompatGlobals({ loadCoworkFolders, loadCoworkMemory, loadCoworkVoiceProfile, loadCoworkTasks, loadCoworkData, _coworkTasksById }, "cowork/cowork_controller.js");
+registerCompatGlobals({ renderCoworkFoldersFromStore, loadCoworkFolders, loadCoworkMemory, loadCoworkVoiceProfile, loadCoworkTasks, loadCoworkData, _coworkTasksById }, "cowork/cowork_controller.js");
