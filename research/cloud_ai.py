@@ -45,8 +45,8 @@ from urllib.parse import urlsplit
 
 _log = logging.getLogger(__name__)
 
-try:
-    from credential_store import (
+if __package__:
+    from .credential_store import (
         CredentialStoreError,
         harden_secret_file,
         is_dpapi_protected,
@@ -54,13 +54,13 @@ try:
         unprotect_secret,
         write_secret_file,
     )
-    from net_guard import (
+    from .net_guard import (
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
-    from net_guard import (
+    from .net_guard import (
         NoRedirect as _NoRedirect,  # noqa: F401
     )
-    from net_guard import (
+    from .net_guard import (
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -69,12 +69,16 @@ try:
         is_loopback_url,
         validate_url,
     )
-    from net_guard import (
+    from .net_guard import (
         read_bounded as _read_bounded,
     )
-    from quota_engine import QuotaLedger
-except ImportError:
-    from research.credential_store import (  # type: ignore[no-redef]
+    from .quota_engine import QuotaLedger
+    from .reasoning_effort import (
+        is_unsupported_reasoning_param_error,
+        normalize_openai_reasoning_effort,
+    )
+else:
+    from credential_store import (  # type: ignore[no-redef]
         CredentialStoreError,
         harden_secret_file,
         is_dpapi_protected,
@@ -82,13 +86,13 @@ except ImportError:
         unprotect_secret,
         write_secret_file,
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         NoRedirect as _NoRedirect,  # noqa: F401
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         OfflineModeRejected,
         UrlRejected,
         _get_blocked_bridge_port,  # noqa: F401
@@ -97,21 +101,25 @@ except ImportError:
         is_loopback_url,
         validate_url,
     )
-    from research.net_guard import (  # type: ignore[no-redef]
+    from net_guard import (  # type: ignore[no-redef]
         read_bounded as _read_bounded,
     )
-    from research.quota_engine import QuotaLedger  # type: ignore[no-redef]
+    from quota_engine import QuotaLedger  # type: ignore[no-redef]
+    from reasoning_effort import (  # type: ignore[no-redef]
+        is_unsupported_reasoning_param_error,
+        normalize_openai_reasoning_effort,
+    )
 
 try:
-    from internet_service import is_internet_enabled
+    if __package__:
+        from .internet_service import is_internet_enabled
+    else:
+        from internet_service import is_internet_enabled  # type: ignore[no-redef]
 except ImportError:
-    try:
-        from research.internet_service import is_internet_enabled
-    except ImportError:
 
-        def is_internet_enabled() -> bool:
-            flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
-            return flag not in ("0", "false", "no", "off")
+    def is_internet_enabled() -> bool:
+        flag = os.environ.get("PAI_INTERNET_ENABLED", "1").strip().lower()
+        return flag not in ("0", "false", "no", "off")
 
 
 USER_AGENT = "PersonalAgenticAI/1.2 (Universal Cloud LLM Pool; Windows x64)"
@@ -2453,41 +2461,6 @@ def _map_response_format_to_gemini_config(
     return cfg
 
 
-def _normalize_cloud_reasoning_effort(raw: Any) -> str | None:
-    """Normalize reasoning_effort for OpenAI-compatible cloud endpoints; return None on 'auto'."""
-    if not isinstance(raw, str):
-        return None
-    val = raw.strip().lower()
-    if val in ("", "auto"):
-        return None
-    if val in ("off", "none"):
-        return "none"
-    if val in ("low", "medium", "high"):
-        return val
-    return None
-
-
-def _is_unsupported_reasoning_param_error(status_code: int, err_body: str) -> bool:
-    if status_code != 400:
-        return False
-    low = (err_body or "").lower()
-    if not low:
-        return False
-    return any(
-        tok in low
-        for tok in (
-            "reasoning_effort",
-            "reasoning",
-            "unknown field",
-            "unrecognized",
-            "unsupported",
-            "unexpected",
-            "additional properties",
-            "invalid param",
-        )
-    )
-
-
 def _execute_single_cloud_request(
     candidate: dict[str, Any],
     prompt: str,
@@ -2587,7 +2560,7 @@ def _execute_single_cloud_request(
         "max_tokens": effective_max_tokens,
     }
     safe_response_format = sanitize_response_format(response_format)
-    safe_reasoning_effort = _normalize_cloud_reasoning_effort(reasoning_effort)
+    safe_reasoning_effort = normalize_openai_reasoning_effort(reasoning_effort)
     if safe_top_p is not None:
         payload["top_p"] = safe_top_p
     if safe_reasoning_effort is not None and not (
@@ -2739,7 +2712,7 @@ def _execute_single_cloud_request(
             if (
                 _reasoning_attempt == 0
                 and "reasoning_effort" in payload
-                and _is_unsupported_reasoning_param_error(exc.code, err_body)
+                and is_unsupported_reasoning_param_error(exc.code, err_body)
             ):
                 dropped_val = payload.pop("reasoning_effort", None)
                 _log.warning(
