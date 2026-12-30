@@ -1,7 +1,8 @@
 """HUGUR Desktop Loopback API Bridge Package.
 
 Decomposes the HUGUR Studio loopback backend into domain-focused Python modules
-with a centralized declarative ``RouteRegistry`` and per-namespace route modules.
+with a centralized declarative ``RouteRegistry``, a shared ``BridgeRuntimeState``
+container, and explicit static imports across all domain and route modules.
 
 Every package entrypoint enforces ``sys.dont_write_bytecode = True`` so Python
 never writes unlisted ``__pycache__`` artifacts into Ed25519-signed release slots.
@@ -31,21 +32,28 @@ from . import (  # noqa: E402
     router,
     routes,
     server,
+    state,
     system_service,
     updater,
 )
+from .state import (  # noqa: E402
+    RUNTIME_STATE_ATTR_MAP,
+    BridgeRuntimeState,
+    runtime_state,
+)
 
-# Ordered core domain modules (later modules override nothing; each owns distinct symbols).
+# Ordered core domain modules in acyclic dependency order.
 DOMAIN_MODULES: tuple[ModuleType, ...] = (
+    state,
     logging_store,
     lazy,
-    auth,
-    models_service,
-    presets,
-    prompts,
-    system_service,
     events,
+    presets,
+    models_service,
+    auth,
+    prompts,
     chat_jobs,
+    system_service,
     chat_pipeline,
     updater,
     openai_local,
@@ -60,56 +68,53 @@ ALL_BRIDGE_MODULES: tuple[ModuleType, ...] = (
     *routes.ROUTE_MODULES,
 )
 
-_SKIP_EXPORT_NAMES = frozenset(
-    {
-        "__builtins__",
-        "__cached__",
-        "__doc__",
-        "__file__",
-        "__loader__",
-        "__name__",
-        "__package__",
-        "__path__",
-        "__spec__",
-        "register_routes",
-        "ROUTE_MODULES",
-    }
-)
+_MISSING = object()
 
 
-def _bind_shared_symbols() -> dict[str, Any]:
-    """Collect domain exports and bind cross-module references across bridge modules."""
-    shared: dict[str, Any] = {}
+def resolve_attr(name: str) -> Any:
+    """Resolve a bridge symbol from ``BridgeRuntimeState`` or its owning domain module."""
+    state_attr = RUNTIME_STATE_ATTR_MAP.get(name)
+    if state_attr is not None:
+        return getattr(runtime_state, state_attr)
     for mod in DOMAIN_MODULES:
-        for name, val in vars(mod).items():
-            if name in _SKIP_EXPORT_NAMES:
-                continue
-            if name not in shared:
-                shared[name] = val
+        val = mod.__dict__.get(name, _MISSING)
+        if val is not _MISSING:
+            return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-    # Populate missing cross-domain globals in every bridge and route module so
-    # domain functions resolve sibling helpers without circular top-level imports.
+
+def snapshot_attr_bindings(name: str) -> list[tuple[ModuleType, Any]]:
+    """Capture current per-module bindings of ``name`` across ``ALL_BRIDGE_MODULES``."""
+    bindings: list[tuple[ModuleType, Any]] = []
     for mod in ALL_BRIDGE_MODULES:
-        mod_dict = mod.__dict__
-        for name, val in shared.items():
-            if name not in mod_dict:
-                mod_dict[name] = val
-
-    return shared
+        if name in mod.__dict__:
+            bindings.append((mod, mod.__dict__[name]))
+    return bindings
 
 
-_EXPORTED_SYMBOLS: dict[str, Any] = _bind_shared_symbols()
-
-# Export collected symbols onto the desktop.bridge package namespace as well.
-for _sym_name, _sym_val in _EXPORTED_SYMBOLS.items():
-    if _sym_name not in globals():
-        globals()[_sym_name] = _sym_val
+def restore_attr_bindings(name: str, bindings: list[tuple[ModuleType, Any]]) -> None:
+    """Restore previously snapshotted bindings of ``name`` across bridge modules."""
+    restored_mods = {mod for mod, _ in bindings}
+    for mod, orig_val in bindings:
+        mod.__dict__[name] = orig_val
+    for mod in ALL_BRIDGE_MODULES:
+        if mod not in restored_mods:
+            mod.__dict__.pop(name, None)
+    if name in globals():
+        if bindings:
+            globals()[name] = bindings[0][1]
+        else:
+            globals().pop(name, None)
 
 
 def propagate_attr(name: str, value: Any) -> None:
-    """Propagate a patched attribute (e.g. from unit tests) across all bridge modules."""
-    _EXPORTED_SYMBOLS[name] = value
-    globals()[name] = value
+    """Propagate a patched attribute (e.g. from unit tests) across bridge modules."""
+    state_attr = RUNTIME_STATE_ATTR_MAP.get(name)
+    if state_attr is not None:
+        setattr(runtime_state, state_attr, value)
+        return
+    if name in globals():
+        globals()[name] = value
     for mod in ALL_BRIDGE_MODULES:
         if name in mod.__dict__:
             mod.__dict__[name] = value
@@ -117,15 +122,20 @@ def propagate_attr(name: str, value: Any) -> None:
 
 def delete_propagated_attr(name: str) -> None:
     """Remove a dynamically added attribute across bridge modules when restored."""
-    _EXPORTED_SYMBOLS.pop(name, None)
+    if name in RUNTIME_STATE_ATTR_MAP:
+        return
     globals().pop(name, None)
     for mod in ALL_BRIDGE_MODULES:
         mod.__dict__.pop(name, None)
 
 
+def __getattr__(name: str) -> Any:
+    """Support backward-compatible attribute lookups on ``desktop.bridge``."""
+    return resolve_attr(name)
+
+
 # Explicit public surface re-exports
 HOST = lazy.HOST
-PORT = lazy.PORT
 PAI_BRIDGE_TOKEN = lazy.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = handler.PAIBridgeHandler
 BRIDGE_ROUTER = routes.BRIDGE_ROUTER
@@ -141,3 +151,31 @@ OpenAILocalServer = openai_local.OpenAILocalServer
 RuntimeTelemetryBroadcaster = events.RuntimeTelemetryBroadcaster
 BridgeEventBus = events.BridgeEventBus
 run_bridge_server = server.run_bridge_server
+
+__all__ = [
+    "ALL_BRIDGE_MODULES",
+    "BRIDGE_ROUTER",
+    "DOMAIN_MODULES",
+    "HOST",
+    "PAI_BRIDGE_TOKEN",
+    "AssistantPresetStore",
+    "BridgeEventBus",
+    "BridgeRuntimeState",
+    "ChatJobManager",
+    "OpenAILocalHandler",
+    "OpenAILocalServer",
+    "PAIBridgeHandler",
+    "PAIUpdateManager",
+    "PromptTemplateStore",
+    "RouteContext",
+    "RouteRegistry",
+    "RouteSpec",
+    "RuntimeTelemetryBroadcaster",
+    "delete_propagated_attr",
+    "propagate_attr",
+    "resolve_attr",
+    "restore_attr_bindings",
+    "run_bridge_server",
+    "runtime_state",
+    "snapshot_attr_bindings",
+]
