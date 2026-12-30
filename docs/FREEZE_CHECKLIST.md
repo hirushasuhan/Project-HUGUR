@@ -36,7 +36,7 @@ All preconditions must be verified and formally accepted before tagging the free
   - Offline Ed25519 private key for `rel-1` is held exclusively by repository owner (never committed or logged).
   - First canonical signed catalog is generated and committed to `research/catalog.json` via the 5-step procedure:
     1. Prepare `catalog_input.json` with model definitions, digests, and measured profiles. [Completed in commit `9734457`]
-    2. Sign: `python tools/sign_catalog.py --catalog docs/catalog/catalog_input_2026-11-03.json --private-key-file <offline_key_path> --out research/catalog.json`. Verify the printed `Trust root:` line matches `research/trust.json`. [Completed]
+    2. Sign: `python -m tools.sign_catalog --catalog docs/catalog/catalog_input_2026-11-03.json --private-key-file <offline_key_path> --out research/catalog.json`. Verify the printed `Trust root:` line matches `research/trust.json`. [Completed]
     3. Commit `research/catalog.json` to git. [Completed in commit `e618920`]
     4. Regenerate evidence logs on the new clean tree via `python tools/save_unit_test_evidence.py`.
     5. Record new research tree ID and update pins:
@@ -88,7 +88,7 @@ python tools/check_pins.py --ref v1.1.0-rc4 --require-binary
 ### Step 2.4: Build Final Payload & Installer from Tag
 Build the complete installer directly from the tag:
 ```powershell
-python packaging/build_installer.py --version 1.1.0-rc4 --tag v1.1.0-rc4
+python -m packaging.build_installer --version 1.1.0-rc4 --tag v1.1.0-rc4
 ```
 Verify the payload manifest fields:
 - `catalog_source`: `research-tree`
