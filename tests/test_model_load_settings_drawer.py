@@ -22,6 +22,39 @@ import research.model_resource_manager as model_resource_manager  # noqa: E402
 
 INDEX_HTML = REPO_ROOT / "desktop" / "ui" / "index.html"
 APP_JS = REPO_ROOT / "desktop" / "ui" / "app.js"
+LAYOUT_CSS = REPO_ROOT / "desktop" / "ui" / "styles" / "layout.css"
+TOKENS_CSS = REPO_ROOT / "desktop" / "ui" / "styles" / "tokens.css"
+UI_DIR = REPO_ROOT / "desktop" / "ui"
+LOAD_SETTINGS_JS = UI_DIR / "modules" / "models" / "load_settings_drawer.js"
+MODEL_HUB_JS = UI_DIR / "modules" / "models" / "model_hub.js"
+
+
+def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
+    cleaned = hex_color.strip().lstrip("#")
+    if len(cleaned) == 3:
+        cleaned = "".join(ch * 2 for ch in cleaned)
+    return (
+        int(cleaned[0:2], 16),
+        int(cleaned[2:4], 16),
+        int(cleaned[4:6], 16),
+    )
+
+
+def _relative_luminance(rgb: tuple[int, int, int]) -> float:
+    def _channel(c: int) -> float:
+        s = c / 255.0
+        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+
+    r, g, b = rgb
+    return 0.2126 * _channel(r) + 0.7152 * _channel(g) + 0.0722 * _channel(b)
+
+
+def _contrast_ratio(rgb1: tuple[int, int, int], rgb2: tuple[int, int, int]) -> float:
+    l1 = _relative_luminance(rgb1)
+    l2 = _relative_luminance(rgb2)
+    lighter, darker = max(l1, l2), min(l1, l2)
+    return (lighter + 0.05) / (darker + 0.05)
+
 
 RAW_FIT_ENUMS = (
     "GPU_FULL",
@@ -284,6 +317,114 @@ class TestModelLoadSettingsDrawerMarkup(unittest.TestCase):
             "load-settings-reload-notice-text",
         ):
             self.assertIn(f'id="{elem_id}"', self.drawer_html)
+
+    def test_dialog_accessibility_attributes_and_heading_labelledby(self) -> None:
+        open_tag_match = re.match(r"<aside\b[^>]*>", self.drawer_html)
+        self.assertIsNotNone(open_tag_match)
+        open_tag = open_tag_match.group(0)
+        self.assertIn('role="dialog"', open_tag)
+        self.assertIn('aria-modal="true"', open_tag)
+        self.assertIn('aria-labelledby="model-load-settings-title"', open_tag)
+        self.assertIn('aria-hidden="true"', open_tag)
+        self.assertRegex(open_tag, r"\binert\b")
+        self.assertNotIn("aria-label=", open_tag)
+        self.assertIn(
+            '<h2 id="model-load-settings-title" class="model-load-drawer-title">Load Settings</h2>',
+            self.drawer_html,
+        )
+
+    def test_overlay_registration_and_modal_close_wiring_in_source(self) -> None:
+        drawer_js = LOAD_SETTINGS_JS.read_text(encoding="utf-8")
+        self.assertIn(
+            'DisclosureOverlayController.register("model-load-settings-drawer"',
+            drawer_js,
+        )
+        self.assertIn(
+            'DisclosureOverlayController.open("model-load-settings-drawer"',
+            drawer_js,
+        )
+        self.assertIn(
+            'DisclosureOverlayController.close("model-load-settings-drawer"',
+            drawer_js,
+        )
+        self.assertIn("onDomReady(() => _initModelLoadSettingsDrawer())", drawer_js)
+        self.assertIn("if (!managedByDisclosure)", drawer_js)
+
+        hub_js = MODEL_HUB_JS.read_text(encoding="utf-8")
+        self.assertIn('case "model-load-settings-drawer":', hub_js)
+        self.assertIn("closeModelLoadSettingsDrawer();", hub_js)
+
+    def test_switch_contrast_tokens_meet_wcag_aa_in_dark_and_light_themes(
+        self,
+    ) -> None:
+        layout_css = LAYOUT_CSS.read_text(encoding="utf-8")
+        switch_block = re.search(
+            r"\.model-load-switch\s*\{([^}]*)\}", layout_css, flags=re.DOTALL
+        )
+        self.assertIsNotNone(switch_block)
+        self.assertIn("border: 1px solid var(--border-control);", switch_block.group(1))
+        self.assertNotIn("--border-frost", switch_block.group(1))
+
+        checked_knob_block = re.search(
+            r'\.model-load-switch\[aria-checked="true"\]\s+\.model-load-switch-knob\s*\{([^}]*)\}',
+            layout_css,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(checked_knob_block)
+        self.assertIn("background: var(--btn-success-fg);", checked_knob_block.group(1))
+        self.assertNotIn("--text-primary", checked_knob_block.group(1))
+
+        tokens_css = TOKENS_CSS.read_text(encoding="utf-8")
+        dark_match = re.search(
+            r':root\[data-theme="dark"\]\s*\{(.*?)\n  \}',
+            tokens_css,
+            flags=re.DOTALL,
+        )
+        light_match = re.search(
+            r':root\[data-theme="light"\]\s*\{(.*?)\n  \}',
+            tokens_css,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(dark_match)
+        self.assertIsNotNone(light_match)
+
+        for theme_name, block in (
+            ("dark", dark_match.group(1)),
+            ("light", light_match.group(1)),
+        ):
+            tokens = dict(re.findall(r"(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{3,6});", block))
+            bg_surface = _hex_to_rgb(tokens["--bg-surface"])
+            bg_elevated = _hex_to_rgb(tokens["--bg-elevated"])
+            border_control = _hex_to_rgb(tokens["--border-control"])
+            text_muted = _hex_to_rgb(tokens["--text-muted"])
+            accent_green = _hex_to_rgb(tokens["--accent-green"])
+            btn_success_fg = _hex_to_rgb(tokens["--btn-success-fg"])
+
+            self.assertGreaterEqual(
+                _contrast_ratio(border_control, bg_surface),
+                3.0,
+                f"{theme_name} unchecked switch border vs drawer surface < 3:1",
+            )
+            self.assertGreaterEqual(
+                _contrast_ratio(border_control, bg_elevated),
+                3.0,
+                f"{theme_name} unchecked switch border vs track < 3:1",
+            )
+            self.assertGreaterEqual(
+                _contrast_ratio(text_muted, bg_elevated),
+                3.0,
+                f"{theme_name} unchecked switch knob vs track < 3:1",
+            )
+            self.assertGreaterEqual(
+                _contrast_ratio(accent_green, bg_surface),
+                3.0,
+                f"{theme_name} checked switch track vs drawer surface < 3:1",
+            )
+            self.assertGreaterEqual(
+                _contrast_ratio(btn_success_fg, accent_green),
+                3.0,
+                f"{theme_name} checked switch knob vs track < 3:1",
+            )
 
 
 class TestModelLoadSettingsDrawerDynamicBehavior(unittest.TestCase):

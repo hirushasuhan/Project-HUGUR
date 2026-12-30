@@ -67,6 +67,7 @@ class _ProjectsDrawerMockState:
                     "cli.py": "print('local-agent-cli')\n",
                 },
             }
+            self.files_error_response = None
 
 
 class _MockProjectsDrawerHandler(SimpleHTTPRequestHandler):
@@ -139,6 +140,8 @@ class _MockProjectsDrawerHandler(SimpleHTTPRequestHandler):
             if path == "/api/projects/files":
                 proj = (qs.get("path") or [""])[0]
                 with st.lock:
+                    if st.files_error_response is not None:
+                        return self._send_json(dict(st.files_error_response))
                     fmap = st.files_by_project.get(proj, {})
                     files = [{"relative_path": k, "name": k} for k in fmap.keys()]
                 return self._send_json({"success": True, "files": files})
@@ -664,6 +667,244 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
         self.page.wait_for_function(
             "() => document.activeElement && document.activeElement.id === 'proj-path-input'"
         )
+
+    def test_07_viewport_flex_lock_and_pinned_drawer_header_at_1280x800_and_1024x768(
+        self,
+    ):
+        self._open_projects_view()
+
+        for width, height in ((1280, 800), (1024, 768)):
+            self.page.set_viewport_size({"width": width, "height": height})
+            self.page.wait_for_timeout(50)
+
+            # 1. #view-projects has zero outer vertical overflow
+            view_metrics = self.page.evaluate(
+                """() => {
+                    const view = document.getElementById('view-projects');
+                    const cs = window.getComputedStyle(view);
+                    return {
+                        scrollHeight: view.scrollHeight,
+                        clientHeight: view.clientHeight,
+                        overflowY: cs.overflowY,
+                        display: cs.display,
+                        flexDirection: cs.flexDirection,
+                    };
+                }"""
+            )
+            self.assertEqual(view_metrics["display"], "flex")
+            self.assertEqual(view_metrics["flexDirection"], "column")
+            self.assertEqual(view_metrics["overflowY"], "hidden")
+            self.assertLessEqual(
+                view_metrics["scrollHeight"],
+                view_metrics["clientHeight"],
+                f"#view-projects overflowed at {width}x{height}: scrollHeight={view_metrics['scrollHeight']} > clientHeight={view_metrics['clientHeight']}",
+            )
+
+            # 2. Open drawer and verify header pinned below telemetry bar, Saved Workspaces on top,
+            #    initial focus on close button, and zero drawer-body scroll jump.
+            self.page.click("#btn-toggle-projects-workspaces-drawer")
+            self.page.wait_for_selector("#projects-workspaces-drawer:not(.collapsed)")
+
+            drawer_metrics = self.page.evaluate(
+                """() => {
+                    const viewRect = document.getElementById('view-projects').getBoundingClientRect();
+                    const telemetry = document.getElementById('runtime-telemetry-bar');
+                    const telemetryBottom = telemetry ? telemetry.getBoundingClientRect().bottom : 0;
+                    const drawer = document.getElementById('projects-workspaces-drawer');
+                    const drawerRect = drawer.getBoundingClientRect();
+                    const headerRect = drawer.querySelector('.projects-workspaces-drawer-header').getBoundingClientRect();
+                    const closeRect = document.getElementById('btn-close-projects-workspaces-drawer').getBoundingClientRect();
+                    const body = drawer.querySelector('.projects-workspaces-drawer-body');
+                    const bodyRect = body.getBoundingClientRect();
+                    const savedCardRect = document.getElementById('projects-saved-workspaces-card').getBoundingClientRect();
+                    const newCardRect = document.getElementById('projects-new-workspace-card').getBoundingClientRect();
+                    const firstCard = drawer.querySelector('#projects-list-container .project-card');
+                    const firstCardRect = firstCard ? firstCard.getBoundingClientRect() : null;
+                    return {
+                        telemetryBottom,
+                        viewTop: viewRect.top,
+                        viewBottom: viewRect.bottom,
+                        drawerTop: drawerRect.top,
+                        drawerBottom: drawerRect.bottom,
+                        headerTop: headerRect.top,
+                        headerBottom: headerRect.bottom,
+                        closeTop: closeRect.top,
+                        closeBottom: closeRect.bottom,
+                        bodyScrollTop: body.scrollTop,
+                        bodyBottom: bodyRect.bottom,
+                        savedBottom: savedCardRect.bottom,
+                        newTop: newCardRect.top,
+                        firstCardBottom: firstCardRect ? firstCardRect.bottom : 0,
+                        activeElementId: document.activeElement ? document.activeElement.id : '',
+                        innerHeight: window.innerHeight,
+                    };
+                }"""
+            )
+            self.assertGreaterEqual(
+                drawer_metrics["headerTop"],
+                drawer_metrics["telemetryBottom"] - 1,
+                f"Drawer header clipped behind telemetry bar at {width}x{height}",
+            )
+            self.assertGreaterEqual(
+                drawer_metrics["closeTop"],
+                drawer_metrics["telemetryBottom"] - 1,
+            )
+            self.assertLessEqual(
+                drawer_metrics["closeBottom"], drawer_metrics["innerHeight"]
+            )
+            self.assertAlmostEqual(
+                drawer_metrics["drawerBottom"],
+                drawer_metrics["viewBottom"],
+                delta=2,
+                msg=f"Uncovered bottom strip below drawer at {width}x{height}",
+            )
+            self.assertLessEqual(
+                drawer_metrics["savedBottom"],
+                drawer_metrics["newTop"] + 1,
+                "Saved Workspaces card must render above New Project Workspace card",
+            )
+            self.assertLessEqual(
+                drawer_metrics["firstCardBottom"],
+                drawer_metrics["bodyBottom"],
+                "First saved workspace card must be visible without scrolling",
+            )
+            self.assertEqual(
+                drawer_metrics["activeElementId"],
+                "btn-close-projects-workspaces-drawer",
+            )
+            self.assertEqual(drawer_metrics["bodyScrollTop"], 0)
+
+            if os.environ.get("HUGUR_CAPTURE_PROJECTS_DRAWER_SCREENSHOTS") == "1":
+                self.page.screenshot(
+                    path=f"/tmp/code_studio_{width}x{height}_drawer_open.png"
+                )
+
+            self.page.click("#btn-close-projects-workspaces-drawer")
+            self.page.wait_for_selector(
+                "#projects-workspaces-drawer.collapsed", state="attached"
+            )
+
+    def test_08_long_file_paths_truncate_with_ellipsis_and_dirty_dot_preserved(self):
+        long_path = "desktop/ui/modules/security/very_deeply_nested_component_trust_drawer_handler.js"
+        with self.mock_state.lock:
+            self.mock_state.files_by_project["/workspaces/Project-HUGUR"][long_path] = (
+                "export const ok = true;\n"
+            )
+
+        self.page.set_viewport_size({"width": 1280, "height": 800})
+        self._open_projects_view(expect_file=long_path)
+
+        # Open the long-path file and mark it dirty so the dirty indicator dot renders.
+        self.page.click(f"#file-tree-container .file-item[data-rel-path='{long_path}']")
+        self.page.wait_for_function(
+            "() => !document.getElementById('code-editor-textarea').readOnly"
+        )
+        self.page.fill("#code-editor-textarea", "export const ok = false;\n")
+        self.page.wait_for_selector(
+            f"#file-tree-container .file-item[data-rel-path='{long_path}'].is-dirty .file-item-dirty-dot"
+        )
+
+        trunc = self.page.evaluate(
+            """(relPath) => {
+                const item = document.querySelector(`#file-tree-container .file-item[data-rel-path='${relPath}']`);
+                const label = item.querySelector('.font-mono-target');
+                const icon = item.querySelector('svg');
+                const dot = item.querySelector('.file-item-dirty-dot');
+                const labelCs = window.getComputedStyle(label);
+                const itemRect = item.getBoundingClientRect();
+                const iconRect = icon.getBoundingClientRect();
+                const dotRect = dot.getBoundingClientRect();
+                return {
+                    title: item.title,
+                    textOverflow: labelCs.textOverflow,
+                    overflowX: labelCs.overflowX,
+                    whiteSpace: labelCs.whiteSpace,
+                    minWidth: labelCs.minWidth,
+                    labelScrollWidth: label.scrollWidth,
+                    labelClientWidth: label.clientWidth,
+                    itemLeft: itemRect.left,
+                    itemRight: itemRect.right,
+                    iconLeft: iconRect.left,
+                    iconWidth: iconRect.width,
+                    dotRight: dotRect.right,
+                    dotWidth: dotRect.width,
+                };
+            }""",
+            long_path,
+        )
+        self.assertEqual(trunc["title"], long_path)
+        self.assertEqual(trunc["textOverflow"], "ellipsis")
+        self.assertEqual(trunc["overflowX"], "hidden")
+        self.assertEqual(trunc["whiteSpace"], "nowrap")
+        self.assertEqual(trunc["minWidth"], "0px")
+        self.assertGreater(
+            trunc["labelScrollWidth"],
+            trunc["labelClientWidth"],
+            "Expected long path label to overflow and trigger ellipsis truncation",
+        )
+        self.assertGreaterEqual(trunc["iconWidth"], 12)
+        self.assertGreaterEqual(trunc["iconLeft"], trunc["itemLeft"] - 1)
+        self.assertGreaterEqual(trunc["dotWidth"], 5)
+        self.assertLessEqual(
+            trunc["dotRight"],
+            trunc["itemRight"] + 1,
+            "Dirty indicator dot was clipped outside .file-item",
+        )
+
+    def test_09_file_tree_error_fallback_retry_and_xss_negative_control(self):
+        # 1. Missing error string -> fallback plain-language message + working Retry button
+        with self.mock_state.lock:
+            self.mock_state.files_error_response = {"success": False}
+
+        self._open_projects_view(expect_file=None)
+        self.page.wait_for_selector(
+            "#file-tree-container .file-tree-error[role='alert']"
+        )
+
+        error_text = (
+            self.page.locator("#file-tree-container .file-tree-error .error-text")
+            .text_content()
+            .strip()
+        )
+        self.assertTrue(len(error_text) > 10)
+        self.assertIn("Could not load project files", error_text)
+        retry_btn = self.page.locator(
+            "#file-tree-container [data-action='retry-load-files']"
+        )
+        self.assertTrue(retry_btn.is_visible())
+
+        if os.environ.get("HUGUR_CAPTURE_PROJECTS_DRAWER_SCREENSHOTS") == "1":
+            self.page.screenshot(path="/tmp/code_studio_1024x768_file_tree_error.png")
+
+        # 2. Clicking Retry after backend recovers loads the project file tree
+        with self.mock_state.lock:
+            self.mock_state.files_error_response = None
+        retry_btn.click()
+        self.page.wait_for_selector(
+            "#file-tree-container .file-item[data-rel-path='desktop/ui/app.js']"
+        )
+
+        # 3. Negative control: XSS payload in error string is HTML-escaped, never executed
+        xss_payload = "<img src=x onerror=window.__xssProbe=1>"
+        with self.mock_state.lock:
+            self.mock_state.files_error_response = {
+                "success": False,
+                "error": xss_payload,
+            }
+        self.page.click("#btn-refresh-files")
+        self.page.wait_for_selector(
+            "#file-tree-container .file-tree-error[role='alert']"
+        )
+        xss_check = self.page.evaluate(
+            """() => ({
+                probe: window.__xssProbe || false,
+                imgCount: document.querySelectorAll('#file-tree-container img').length,
+                text: document.querySelector('#file-tree-container .file-tree-error .error-text').textContent.trim(),
+            })"""
+        )
+        self.assertFalse(xss_check["probe"])
+        self.assertEqual(xss_check["imgCount"], 0)
+        self.assertEqual(xss_check["text"], xss_payload)
 
 
 if __name__ == "__main__":

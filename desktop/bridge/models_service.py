@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Local model lifecycle, Ollama probes/vision, GGUF import, catalog, and storage."""
 
 from __future__ import annotations
@@ -21,14 +21,70 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .lazy import _LazySingletonProxy, _LazySymbolProxy, memory_optimizer
+from .events import (
+    _DEEP_HW_SNAPSHOT_COORDINATOR,
+    _bridge_event_bus,
+    _get_shared_deep_hardware_snapshot,
+    _runtime_lifecycle_mgr,
+    _runtime_telemetry_broadcaster,
+    _validate_model_name_param,
+    _wake_runtime_lifecycle_waiters,
+)
+from .lazy import (
+    BONSAI_MODEL_CATALOG,
+    FREE_CLOUD_IMAGE_CATALOG,
+    LOCAL_IMAGE_MODEL_CATALOG,
+    OLLAMA_LOOPBACK_ENDPOINT,
+    SidecarRuntimeManager,
+    _atomic_io_mod,
+    _connected_folders_mgr,
+    _iter_safe_gguf_files,
+    _LazySingletonProxy,
+    _LazySymbolProxy,
+    _model_hub_mod,
+    _model_resource_manager_mod,
+    _open_ollama_loopback,
+    _sidecar_installer_mod,
+    _walk_safe_gguf_files,
+    append_log,
+    assess_model_hardware_fit,
+    fetch_ollama_tags,
+    get_gguf_models_dir,
+    get_image_models_dir,
+    get_model_spec,
+    get_provider_key,
+    get_user_config_path,
+    ingest,
+    inspect_gguf_metadata,
+    is_cloud_model,
+    is_factcheck_enabled,
+    is_internet_enabled,
+    iterative_retrieve_workspace_context,
+    list_available_cloud_models,
+    load_cloud_config,
+    load_user_config,
+    memory_optimizer,
+    model_resource_manager,
+    net_guard,
+    parse_gguf_quantization,
+    platform_ops,
+    probe_hardware_fit_inputs,
+    probe_ollama_endpoint,
+    save_user_config,
+    set_active_cloud_model,
+    set_factcheck_enabled,
+    set_internet_enabled,
+    workspace_guard,
+)
+from .logging_store import _log
+from .presets import _gguf_indexer, _plugin_mgr, _sidecar_mgr
+from .state import runtime_state
 
 
 def _invalidate_deep_hardware_snapshot_cache() -> None:
-    global _HARDWARE_CACHE, _HARDWARE_CACHE_TS
     _DEEP_HW_SNAPSHOT_COORDINATOR.invalidate()
-    _HARDWARE_CACHE = None
-    _HARDWARE_CACHE_TS = 0.0
+    runtime_state.hardware_cache = None
+    runtime_state.hardware_cache_ts = 0.0
 
 
 def _is_truthy_query_flag(query_params: dict[str, list[str]] | None, key: str) -> bool:
@@ -1509,8 +1565,6 @@ def _start_async_model_preload(model_name: str, force_restart: bool = False) -> 
 _CURRENT_ACTIVE_OLLAMA_PATH: str | None = None
 _OLLAMA_BOOT_LOCK = threading.Lock()
 _OLLAMA_BOOT_THREAD: threading.Thread | None = None
-_LAST_OLLAMA_STATUS_MESSAGE: str = ""
-_LAST_OLLAMA_SWITCH_RESULT: dict[str, Any] | None = None
 
 
 def _get_ollama_service_manager():
@@ -1523,7 +1577,7 @@ def _get_ollama_service_manager():
 
 def get_last_ollama_status_message() -> str:
     """Return the latest actionable Ollama lifecycle status message (if any)."""
-    return _LAST_OLLAMA_STATUS_MESSAGE
+    return runtime_state.last_ollama_status_message
 
 
 def _trigger_ollama_background_boot(timeout: float = 8.0) -> bool:
@@ -1671,23 +1725,24 @@ def _get_ollama_health_state(
 
 def _spawn_ollama_daemon(models_path: str, timeout: float = 8.0) -> bool:
     """Delegate Ollama service lifecycle to research.service_manager.OllamaServiceManager (FINDING-10)."""
-    global _CURRENT_ACTIVE_OLLAMA_PATH, _LAST_OLLAMA_STATUS_MESSAGE
+    global _CURRENT_ACTIVE_OLLAMA_PATH
     target_dir = str(Path(models_path).resolve())
     os.environ["OLLAMA_MODELS"] = target_dir
     try:
         mgr = _get_ollama_service_manager()
         if mgr.is_running():
             _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
-            _LAST_OLLAMA_STATUS_MESSAGE = ""
+            runtime_state.last_ollama_status_message = ""
             return True
         ok = mgr.start_service(readiness_timeout=timeout)
         if ok:
             _CURRENT_ACTIVE_OLLAMA_PATH = target_dir
-            _LAST_OLLAMA_STATUS_MESSAGE = ""
+            runtime_state.last_ollama_status_message = ""
         return ok
     except Exception as exc:
-        _LAST_OLLAMA_STATUS_MESSAGE = f"OllamaServiceManager delegation failed ({exc})."
-        append_log(f"[Ollama] {_LAST_OLLAMA_STATUS_MESSAGE}")
+        msg = f"OllamaServiceManager delegation failed ({exc})."
+        runtime_state.last_ollama_status_message = msg
+        append_log(f"[Ollama] {msg}")
         return False
 
 
@@ -1713,14 +1768,11 @@ def ensure_ollama_server(
     timeout: float = 8.0, custom_models_path: str | None = None
 ) -> bool:
     """Ensure Ollama daemon is running on 127.0.0.1:11434 pointing to desired models path."""
-    global \
-        _CURRENT_ACTIVE_OLLAMA_PATH, \
-        _LAST_OLLAMA_STATUS_MESSAGE, \
-        _LAST_OLLAMA_SWITCH_RESULT
-    _LAST_OLLAMA_STATUS_MESSAGE = ""
+    global _CURRENT_ACTIVE_OLLAMA_PATH
+    runtime_state.last_ollama_status_message = ""
     models_dir = custom_models_path or get_model_storage_path()
     resolved_models = str(Path(models_dir).resolve())
-    _LAST_OLLAMA_SWITCH_RESULT = None
+    runtime_state.last_ollama_switch_result = None
 
     # Check if Ollama is currently online
     is_online = probe_ollama_endpoint(
@@ -1757,12 +1809,12 @@ def ensure_ollama_server(
                         resolved_models, readiness_timeout=timeout
                     )
                     if isinstance(switch_res, dict):
-                        _LAST_OLLAMA_SWITCH_RESULT = switch_res
+                        runtime_state.last_ollama_switch_result = switch_res
                         if switch_res.get("ok"):
                             _CURRENT_ACTIVE_OLLAMA_PATH = resolved_models
                             return True
                         if switch_res.get("requires_remediation"):
-                            _LAST_OLLAMA_STATUS_MESSAGE = str(
+                            runtime_state.last_ollama_status_message = str(
                                 switch_res.get("remediation") or ""
                             )
                             return False
@@ -1775,7 +1827,7 @@ def ensure_ollama_server(
                 port_release_timeout=5.0,
             )
             if not stopped:
-                _LAST_OLLAMA_STATUS_MESSAGE = stop_msg
+                runtime_state.last_ollama_status_message = stop_msg
                 append_log(f"[Ollama] {stop_msg}")
                 _log.warning("[Ollama] %s", stop_msg)
                 return False
@@ -2496,11 +2548,13 @@ def _prepare_local_rag_batch_embed_fn(
     model_name: str | None = None,
 ) -> Any | None:
     """Hoist embedding model discovery and Ollama preflight once per indexed document."""
+    from . import chat_pipeline as _chat_pipeline
+
     emb_model = (model_name or "").strip() or detect_local_embedding_model()
     if not emb_model:
         return None
     active_sc = _get_active_sidecar_manager()
-    if _is_gguf_sidecar_model(emb_model, active_sc):
+    if _chat_pipeline._is_gguf_sidecar_model(emb_model, active_sc):
 
         def _embed_gguf_batch(
             batch_texts: list[str],
@@ -2519,7 +2573,7 @@ def _prepare_local_rag_batch_embed_fn(
         _embed_gguf_batch.embedding_model = emb_model  # type: ignore[attr-defined]
         return _embed_gguf_batch
 
-    ok_pre, _ = _preflight_local_ollama_embeddings(emb_model, active_sc)
+    ok_pre, _ = _chat_pipeline._preflight_local_ollama_embeddings(emb_model, active_sc)
     if not ok_pre:
         return None
 
@@ -2528,7 +2582,7 @@ def _prepare_local_rag_batch_embed_fn(
     ) -> tuple[list[list[float]] | None, str]:
         if not batch_texts:
             return None, ""
-        ok, res = _execute_local_ollama_embeddings(
+        ok, res = _chat_pipeline._execute_local_ollama_embeddings(
             emb_model,
             batch_texts,
             timeout=60.0,
@@ -2546,12 +2600,16 @@ def _compute_local_rag_embeddings(
     texts: list[str], model_name: str | None = None
 ) -> tuple[list[list[float]] | None, str]:
     """Compute embeddings strictly locally via Ollama or llama-server sidecar."""
+    from . import chat_pipeline as _chat_pipeline
+
     if not texts:
         return None, ""
     emb_model = (model_name or "").strip() or detect_local_embedding_model()
     if not emb_model:
         return None, ""
-    ok, res = _execute_local_ollama_embeddings(emb_model, texts, timeout=60.0)
+    ok, res = _chat_pipeline._execute_local_ollama_embeddings(
+        emb_model, texts, timeout=60.0
+    )
     if ok and isinstance(res, dict) and isinstance(res.get("embeddings"), list):
         return res["embeddings"], emb_model
     return None, ""
@@ -5285,6 +5343,4 @@ def create_physical_model_folder(
         )
 
 
-_HARDWARE_CACHE: dict[str, Any] | None = None
-_HARDWARE_CACHE_TS: float = 0.0
 _HARDWARE_CACHE_TTL: float = 300.0
