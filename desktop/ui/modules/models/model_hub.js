@@ -1521,6 +1521,56 @@ export const DisclosureOverlayController = (() => {
     return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(isElementFocusable);
   }
 
+  function resolveInertTargets(entry, panel) {
+    if (!entry || !Array.isArray(entry.inertTargets) || entry.inertTargets.length === 0) {
+      return [];
+    }
+    const out = [];
+    for (const ref of entry.inertTargets) {
+      const el = resolveEl(ref);
+      if (!el || out.includes(el)) continue;
+      if (panel && (el === panel || (typeof el.contains === "function" && el.contains(panel)))) {
+        continue;
+      }
+      out.push(el);
+    }
+    return out;
+  }
+
+  function applyInertTargets(entry, panel, nextOpen) {
+    if (!entry || !entry._inertedState) return;
+    if (nextOpen) {
+      const targets = resolveInertTargets(entry, panel);
+      for (const el of targets) {
+        if (entry._inertedState.has(el)) continue;
+        const alreadyInert = Boolean(el.inert) || (typeof el.hasAttribute === "function" && el.hasAttribute("inert"));
+        if (alreadyInert) continue;
+        const prevAriaHidden = typeof el.getAttribute === "function" ? el.getAttribute("aria-hidden") : null;
+        entry._inertedState.set(el, { prevAriaHidden });
+        try { el.inert = true; } catch { /* ignore */ }
+        if (typeof el.setAttribute === "function") {
+          el.setAttribute("inert", "");
+          el.setAttribute("aria-hidden", "true");
+        }
+      }
+      return;
+    }
+
+    for (const [el, prev] of entry._inertedState.entries()) {
+      if (!el) continue;
+      try { el.inert = false; } catch { /* ignore */ }
+      if (typeof el.removeAttribute === "function") {
+        el.removeAttribute("inert");
+        if (prev && prev.prevAriaHidden !== null) {
+          el.setAttribute("aria-hidden", prev.prevAriaHidden);
+        } else {
+          el.removeAttribute("aria-hidden");
+        }
+      }
+    }
+    entry._inertedState.clear();
+  }
+
   function hasHigherPriorityModal() {
     if (typeof document === "undefined") return false;
     const candidates = document.querySelectorAll(
@@ -1533,7 +1583,8 @@ export const DisclosureOverlayController = (() => {
         el.id === "branches-drawer" ||
         el.id === "documents-drawer" ||
         el.id === "prompts-drawer" ||
-        el.id === "artifact-preview-drawer"
+        (el.id === "artifact-preview-drawer" && !el.classList.contains("fullscreen")) ||
+        el.id === "projects-workspaces-drawer"
       ) {
         continue;
       }
@@ -1548,7 +1599,7 @@ export const DisclosureOverlayController = (() => {
     return false;
   }
 
-  function applyPanelState(entry, nextOpen) {
+  function applyPanelState(entry, nextOpen, opts = {}) {
     const panel = resolveEl(entry.panel);
     if (!panel) return null;
     const hiddenClass = entry.hiddenClass || "hidden";
@@ -1567,6 +1618,7 @@ export const DisclosureOverlayController = (() => {
     } else {
       panel.setAttribute("inert", "");
     }
+    applyInertTargets(entry, panel, nextOpen && opts.inertBackground !== false);
 
     const triggers = resolveTriggers(entry);
     for (const trig of triggers) {
@@ -1647,7 +1699,7 @@ export const DisclosureOverlayController = (() => {
     globalListenersBound = true;
 
     document.addEventListener("keydown", (e) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if ((e.key !== "Escape" && e.key !== "Tab") || e.defaultPrevented) return;
       if (hasHigherPriorityModal()) return;
       // Prune any overlays closed externally
       for (let i = openStack.length - 1; i >= 0; i--) {
@@ -1656,16 +1708,70 @@ export const DisclosureOverlayController = (() => {
           openStack.splice(i, 1);
         }
       }
-      for (let i = openStack.length - 1; i >= 0; i--) {
-        const id = openStack[i];
-        const entry = registry.get(id);
-        if (entry && entry.closeOnEscape !== false && isPanelOpen(entry)) {
-          e.preventDefault();
-          e.stopPropagation();
-          if (typeof e.stopImmediatePropagation === "function") {
-            e.stopImmediatePropagation();
+      if (e.key === "Escape") {
+        for (let i = openStack.length - 1; i >= 0; i--) {
+          const id = openStack[i];
+          const entry = registry.get(id);
+          if (entry && entry.closeOnEscape !== false && isPanelOpen(entry)) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === "function") {
+              e.stopImmediatePropagation();
+            }
+            close(id, { restoreFocus: true, reason: "escape" });
+            return;
           }
-          close(id, { restoreFocus: true, reason: "escape" });
+        }
+        return;
+      }
+
+      if (e.key === "Tab") {
+        const active = typeof document !== "undefined" ? document.activeElement : null;
+        for (let i = openStack.length - 1; i >= 0; i--) {
+          const entry = registry.get(openStack[i]);
+          if (!entry || !isPanelOpen(entry)) continue;
+          const panel = resolveEl(entry.panel);
+          if (!panel) continue;
+          if (!entry.trapFocus) {
+            if (active && typeof panel.contains === "function" && panel.contains(active)) {
+              return;
+            }
+            continue;
+          }
+          const focusables = getFocusableIn(panel);
+          if (focusables.length === 0) {
+            e.preventDefault();
+            if (!panel.hasAttribute("tabindex")) {
+              panel.setAttribute("tabindex", "-1");
+            }
+            if (typeof panel.focus === "function") {
+              try { panel.focus(); } catch { /* ignore */ }
+            }
+            return;
+          }
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (!panel.contains(active)) {
+            e.preventDefault();
+            const target = e.shiftKey ? last : first;
+            if (target && typeof target.focus === "function") {
+              try { target.focus(); } catch { /* ignore */ }
+            }
+            return;
+          }
+          if (e.shiftKey) {
+            if (active === first || active === panel) {
+              e.preventDefault();
+              if (typeof last.focus === "function") {
+                try { last.focus(); } catch { /* ignore */ }
+              }
+            }
+          } else if (active === last) {
+            e.preventDefault();
+            if (typeof first.focus === "function") {
+              try { first.focus(); } catch { /* ignore */ }
+            }
+          }
           return;
         }
       }
@@ -1695,6 +1801,10 @@ export const DisclosureOverlayController = (() => {
   function register(id, config = {}) {
     if (!id) return null;
     bindGlobalListeners();
+    const existing = registry.get(id);
+    if (existing && existing._inertedState && existing._inertedState.size > 0) {
+      applyInertTargets(existing, resolveEl(existing.panel), false);
+    }
     const entry = {
       id,
       panel: config.panel || `#${id}`,
@@ -1707,14 +1817,17 @@ export const DisclosureOverlayController = (() => {
       closeOnOutsideClick: Boolean(config.closeOnOutsideClick),
       outsideClickContainer: config.outsideClickContainer || null,
       closeOnEscape: config.closeOnEscape !== false,
+      trapFocus: Boolean(config.trapFocus),
+      inertTargets: Array.isArray(config.inertTargets) ? config.inertTargets : [],
       onOpen: typeof config.onOpen === "function" ? config.onOpen : null,
       onClose: typeof config.onClose === "function" ? config.onClose : null,
       lastTrigger: null,
+      _inertedState: new Map(),
     };
     registry.set(id, entry);
     // Synchronize initial DOM state without moving focus
     const currentlyOpen = isPanelOpen(entry);
-    applyPanelState(entry, currentlyOpen);
+    applyPanelState(entry, currentlyOpen, { inertBackground: false });
     if (currentlyOpen) {
       pushToStack(id);
     }
@@ -1741,7 +1854,7 @@ export const DisclosureOverlayController = (() => {
       if (triggers.length > 0) entry.lastTrigger = triggers[0];
     }
 
-    applyPanelState(entry, true);
+    applyPanelState(entry, true, opts);
     pushToStack(id);
     if (entry.onOpen) {
       try { entry.onOpen(panel, opts); } catch { /* ignore */ }
@@ -1887,7 +2000,7 @@ export function setupModalAccessibilityController() {
     '[tabindex]:not([tabindex="-1"])',
   ].join(", ");
 
-  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"]:not(#artifact-preview-drawer), #chat-interactive-dock, #cowork-handoff-modal';
+  const MANAGED_DIALOG_SELECTOR = '.modal-backdrop, [role="dialog"][aria-modal="true"]:not(#artifact-preview-drawer):not(#projects-workspaces-drawer), #chat-interactive-dock, #cowork-handoff-modal';
   const DESTRUCTIVE_SELECTOR = ".btn-danger, .btn-danger-solid";
   const DESTRUCTIVE_MODAL_IDS = new Set([
     "model-delete-confirm-modal",
