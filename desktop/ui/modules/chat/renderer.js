@@ -2608,7 +2608,7 @@ export function setupProjects() {
       triggers: ["#btn-toggle-projects-workspaces-drawer"],
       hiddenClass: "collapsed",
       activeClassOnTrigger: "active",
-      initialFocus: "#proj-name-input",
+      initialFocus: "#btn-close-projects-workspaces-drawer",
       closeOnOutsideClick: false,
       closeOnEscape: true,
       onOpen: () => {
@@ -3015,7 +3015,7 @@ export function renderProjectsList(projects, activePath) {
   savedProjectsCount.textContent = (projects || []).length;
   updateProjectsWorkspaceToggleLabel(projects || [], activePath);
   if (!projects || projects.length === 0) {
-    projectsListContainer.innerHTML = `<div class="text-muted text-sm" style="padding: 10px;">No projects saved yet. Create one above or click Browse.</div>`;
+    projectsListContainer.innerHTML = `<div class="text-muted text-sm" style="padding: 10px;">No projects saved yet. Create one below or click Browse.</div>`;
     return;
   }
 
