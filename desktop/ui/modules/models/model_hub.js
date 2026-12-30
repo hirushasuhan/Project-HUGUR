@@ -2079,6 +2079,12 @@ export function setupModalAccessibilityController() {
           return;
         }
         break;
+      case "model-load-settings-drawer":
+        if (typeof closeModelLoadSettingsDrawer === "function") {
+          closeModelLoadSettingsDrawer();
+          return;
+        }
+        break;
       case "prompt-variables-modal":
         if (typeof closePromptVariablesModal === "function") {
           closePromptVariablesModal({ cancelled: true });

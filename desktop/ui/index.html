@@ -4651,11 +4651,11 @@
       </aside>
 
       <!-- Per-Model Load Settings Slide-Over Drawer -->
-      <aside id="model-load-settings-drawer" class="model-load-drawer hidden" aria-label="Model Load Settings" aria-hidden="true">
+      <aside id="model-load-settings-drawer" class="model-load-drawer hidden" role="dialog" aria-modal="true" aria-labelledby="model-load-settings-title" aria-hidden="true" inert>
         <div class="model-load-drawer-header">
           <div class="model-load-drawer-title-wrap">
             <div class="model-load-drawer-title-row">
-              <h2 class="model-load-drawer-title">Load Settings</h2>
+              <h2 id="model-load-settings-title" class="model-load-drawer-title">Load Settings</h2>
               <span id="load-settings-mode-badge" class="model-load-mode-badge font-mono-target">Auto Profile</span>
             </div>
             <p id="load-settings-model-name" class="model-load-model-name font-mono-target">No model selected</p>
