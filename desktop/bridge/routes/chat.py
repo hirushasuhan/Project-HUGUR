@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F841
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `chat` domain namespace."""
 
 from __future__ import annotations
@@ -44,9 +44,7 @@ from ..router import RouteContext, RouteRegistry
 
 
 def _get_route_74(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     task_id = query_params.get("task_id", [""])[0]
     job = _chat_job_manager.get_job(task_id)
     if job:
@@ -58,9 +56,7 @@ def _get_route_74(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_75(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     task_id = query_params.get("task_id", [""])[0]
     try:
         offset = max(0, int(query_params.get("offset", ["0"])[0] or "0"))
@@ -70,16 +66,11 @@ def _get_route_75(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_76(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json({"success": True, "jobs": _chat_job_manager.list_jobs()})
 
 
 def _get_route_77(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     parts = [p for p in path[len("/api/chat/attachments/") :].split("/") if p]
     if len(parts) == 3 and parts[2] in ("thumbnail", "preview"):
         sess_id, att_id, kind = parts
@@ -147,9 +138,7 @@ def _get_route_77(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_81(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     status_filter = (
         (query_params.get("status", ["active"])[0] or "active").strip().lower()
     )
@@ -213,62 +202,45 @@ def _get_route_81(self: Any, ctx: RouteContext) -> None:
 def _get_route_82(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     self._handle_session_dag_get(path, query_params=query_params)
 
 
 def _post_route_92(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_chat(body)
 
 
 def _post_route_93(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_chat_submit(body)
 
 
 def _post_route_94(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_chat_compare_merge(body)
 
 
 def _post_route_95(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_chat_followups(body)
 
 
 def _post_route_96(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_promote_chat_session(body)
 
 
 def _post_route_97(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_close_ephemeral_session(body)
 
 
 def _post_route_98(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_chat_title(body)
 
 
 def _post_route_99(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     task_id = str(body.get("task_id") or "").strip() if isinstance(body, dict) else ""
     if task_id:
@@ -286,8 +258,6 @@ def _post_route_99(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_102(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
 
     fname = body.get("name") or body.get("filename") or "document.txt"
@@ -440,8 +410,6 @@ def _post_route_102(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_103(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     raw_url = str(body.get("url") or "").strip()
     session_id = body.get("session_id") or "default_session"
@@ -663,8 +631,6 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_104(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     vault = get_attachment_vault()
     session_id = body.get("session_id")
@@ -788,72 +754,55 @@ def _post_route_104(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_213(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_session_import(body)
 
 
 def _post_route_214(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_sessions_archive_all()
 
 
 def _post_route_215(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_sessions_unarchive_all()
 
 
 def _post_route_216(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_session_archive(path, body)
 
 
 def _post_route_217(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_session_branch_switch(path, body)
 
 
 def _post_route_218(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_session_branch_fork(path, body)
 
 
 def _patch_route_233(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_session_turn_patch(path, body)
 
 
 def _patch_route_234(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     self._handle_session_branch_patch(path, body)
 
 
 def _delete_route_236(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_session_turn_delete(path)
 
 
 def _delete_route_237(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._handle_session_branch_delete(path)
 
 
