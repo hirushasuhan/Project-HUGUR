@@ -2487,6 +2487,144 @@ class TestGraphifyAndHeavyMemory(unittest.TestCase):
                 self.assertIsNone(pending)
                 self.assertEqual(partition, gb.communities)
 
+    def test_parallel_worker_secret_rejection_and_delta_eviction(self) -> None:
+        secret_token = _fake_secret_key()
+        batch_size = graph_bridge._PARALLEL_PYTHON_THRESHOLD + 2
+        with (
+            tempfile.TemporaryDirectory() as td_par,
+            tempfile.TemporaryDirectory() as td_seq,
+        ):
+            for td in (td_par, td_seq):
+                ws = Path(td)
+                for i in range(batch_size):
+                    (ws / f"clean_mod_{i:02d}.py").write_text(
+                        f"def clean_fn_{i:02d}(x):\n    return x + {i}\n",
+                        encoding="utf-8",
+                    )
+                (ws / "leaked_mod.py").write_text(
+                    f'API_KEY = "{secret_token}"\n\ndef leaked_secret_fn():\n    return API_KEY\n',
+                    encoding="utf-8",
+                )
+                (ws / "leaked_notes.md").write_text(
+                    f'# Secret Doc\n\nTOKEN = "{secret_token}"\n',
+                    encoding="utf-8",
+                )
+                (ws / "clean_notes.md").write_text(
+                    "# Clean Doc\n\nSafe architecture overview.\n",
+                    encoding="utf-8",
+                )
+
+            gb_par = graph_bridge.WorkspaceGraphBridge(Path(td_par))
+            with mock.patch.object(
+                graph_bridge.ingest,
+                "scan_secret_content",
+                wraps=graph_bridge.ingest.scan_secret_content,
+            ) as main_scan_spy:
+                rep_par = gb_par.ensure_index(incremental=False)
+            gb_par.flush_compaction(timeout=5.0)
+
+            gb_seq = graph_bridge.WorkspaceGraphBridge(Path(td_seq))
+            with mock.patch.object(graph_bridge, "_PARALLEL_PYTHON_THRESHOLD", 10_000):
+                rep_seq = gb_seq.ensure_index(incremental=False)
+            gb_seq.flush_compaction(timeout=5.0)
+
+            if (os.cpu_count() or 1) > 1 and not bool(
+                getattr(graph_bridge.multiprocessing.current_process(), "daemon", False)
+            ):
+                self.assertEqual(main_scan_spy.call_count, 0)
+
+            self.assertEqual(rep_par.parsed_files, batch_size + 1)
+            self.assertGreaterEqual(rep_par.skipped_files, 2)
+            self.assertNotIn("leaked_mod.py::leaked_secret_fn", gb_par.nodes)
+            self.assertNotIn("file::leaked_mod.py", gb_par.nodes)
+            self.assertNotIn("leaked_mod.py", gb_par._file_cache)
+            self.assertNotIn("file::leaked_notes.md", gb_par.nodes)
+            self.assertNotIn("leaked_notes.md", gb_par._file_cache)
+            self.assertIn("clean_mod_00.py::clean_fn_00", gb_par.nodes)
+            self.assertIn("file::clean_notes.md", gb_par.nodes)
+
+            # Exact parity between parallel and sequential builds
+            self.assertEqual(rep_par.total_nodes, rep_seq.total_nodes)
+            self.assertEqual(rep_par.total_edges, rep_seq.total_edges)
+            self.assertEqual(gb_par.nodes, gb_seq.nodes)
+            self.assertEqual(gb_par.edges, gb_seq.edges)
+            self.assertEqual(gb_par.communities, gb_seq.communities)
+
+            # Delta eviction via changed_paths when a cached file becomes dirty
+            ws_par = Path(td_par)
+            dirty_target = ws_par / "clean_mod_00.py"
+            dirty_target.write_text(
+                f'SECRET = "{secret_token}"\n\ndef clean_fn_00(x):\n    return SECRET\n',
+                encoding="utf-8",
+            )
+            rep_delta = gb_par.ensure_index(
+                incremental=True, changed_paths=["clean_mod_00.py"]
+            )
+            self.assertGreaterEqual(rep_delta.skipped_files, 1)
+            self.assertNotIn("clean_mod_00.py::clean_fn_00", gb_par.nodes)
+            self.assertNotIn("file::clean_mod_00.py", gb_par.nodes)
+            self.assertNotIn("clean_mod_00.py", gb_par._file_cache)
+            gb_par.flush_compaction(timeout=5.0)
+
+    def test_sequential_fallback_secret_rejection_parity(self) -> None:
+        secret_token = _fake_secret_key()
+        with tempfile.TemporaryDirectory() as td_small:
+            ws = Path(td_small)
+            (ws / "good.py").write_text(
+                "def good_fn():\n    return 1\n", encoding="utf-8"
+            )
+            (ws / "bad.py").write_text(
+                f'API_KEY = "{secret_token}"\n\ndef bad_fn():\n    return API_KEY\n',
+                encoding="utf-8",
+            )
+            gb = graph_bridge.WorkspaceGraphBridge(ws)
+            rep = gb.ensure_index(incremental=False)
+            self.assertEqual(rep.parsed_files, 1)
+            self.assertGreaterEqual(rep.skipped_files, 1)
+            self.assertIn("good.py::good_fn", gb.nodes)
+            self.assertNotIn("bad.py::bad_fn", gb.nodes)
+            self.assertNotIn("file::bad.py", gb.nodes)
+            self.assertNotIn("bad.py", gb._file_cache)
+            gb.flush_compaction(timeout=5.0)
+
+        batch_size = graph_bridge._PARALLEL_PYTHON_THRESHOLD + 2
+        for fallback_name, patch_ctx in (
+            (
+                "single_core",
+                mock.patch.object(graph_bridge.os, "cpu_count", return_value=1),
+            ),
+            (
+                "broken_executor",
+                mock.patch.object(
+                    graph_bridge.concurrent.futures,
+                    "ProcessPoolExecutor",
+                    side_effect=OSError("pool unavailable"),
+                ),
+            ),
+        ):
+            with self.subTest(fallback=fallback_name):
+                with tempfile.TemporaryDirectory() as td_fb:
+                    ws = Path(td_fb)
+                    for i in range(batch_size):
+                        (ws / f"mod_{i:02d}.py").write_text(
+                            f"def fn_{i:02d}():\n    return {i}\n",
+                            encoding="utf-8",
+                        )
+                    (ws / "secret_mod.py").write_text(
+                        f'API_KEY = "{secret_token}"\n\ndef secret_fn():\n    return API_KEY\n',
+                        encoding="utf-8",
+                    )
+                    gb = graph_bridge.WorkspaceGraphBridge(ws)
+                    with patch_ctx:
+                        rep = gb.ensure_index(incremental=False)
+                    self.assertEqual(rep.parsed_files, batch_size)
+                    self.assertGreaterEqual(rep.skipped_files, 1)
+                    self.assertNotIn("secret_mod.py::secret_fn", gb.nodes)
+                    self.assertNotIn("file::secret_mod.py", gb.nodes)
+                    self.assertNotIn("secret_mod.py", gb._file_cache)
+                    self.assertIn("mod_00.py::fn_00", gb.nodes)
+                    gb.flush_compaction(timeout=5.0)
+
 
 if __name__ == "__main__":
     unittest.main()

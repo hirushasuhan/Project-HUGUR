@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Static asset route handlers for HUGUR Studio UI (HTML, CSS, ES modules, assets)."""
 
 from __future__ import annotations
@@ -10,6 +10,8 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..router import RouteContext, RouteRegistry
+from ..state import runtime_state
+from ..updater import _resolve_ui_dir
 
 _TOP_LEVEL_JS_ROUTES = (
     "/a11y_live.js",
@@ -29,7 +31,7 @@ _TOP_LEVEL_JS_ROUTES = (
 
 
 def _desktop_dir() -> Path:
-    override = globals().get("_BRIDGE_SERVER_FILE")
+    override = runtime_state.bridge_server_file
     if override:
         return Path(override).resolve().parent
     return Path(__file__).resolve().parent.parent.parent

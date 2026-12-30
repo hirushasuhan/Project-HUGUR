@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F821
+# ruff: noqa: E402
 """Bridge SSE event bus, runtime telemetry broadcaster, and hardware snapshot coordinator."""
 
 from __future__ import annotations
@@ -20,8 +20,19 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .lazy import WorkspaceGraphBridge, _LazySingletonProxy, memory_optimizer
-from .system_service import _MAX_STATUS_SSE_CLIENTS
+from .lazy import (
+    WorkspaceGraphBridge,
+    _LazyModuleProxy,
+    _LazySingletonProxy,
+    _open_ollama_loopback,
+    ephemeral_policy,
+    hardware_deep_probe,
+    list_available_cloud_models,
+    memory_optimizer,
+)
+from .logging_store import _log
+
+_MAX_STATUS_SSE_CLIENTS = 16
 
 
 def _is_socket_closed(sock: Any) -> bool:
@@ -188,14 +199,11 @@ _runtime_lifecycle_mgr = _LazySingletonProxy(
     lambda: memory_optimizer.get_runtime_lifecycle_manager()
 )
 _RUNTIME_SSE_LOCK = threading.Lock()
-_ACTIVE_RUNTIME_SSE_CLIENTS = 0
 _MAX_RUNTIME_SSE_CLIENTS = 8
 _RUNTIME_SSE_WAIT_SLICE_SEC = 0.5
 _CHAT_SSE_LOCK = threading.Lock()
-_ACTIVE_CHAT_SSE_CLIENTS = 0
 _MAX_CHAT_SSE_CLIENTS = 16
 _HUB_QUEUE_SSE_LOCK = threading.Lock()
-_ACTIVE_HUB_QUEUE_SSE_CLIENTS = 0
 _MAX_HUB_QUEUE_SSE_CLIENTS = 8
 _MODEL_SWITCH_SEQ_LOCK = threading.Lock()
 _MODEL_SWITCH_SEQ = 0
@@ -430,8 +438,10 @@ class RuntimeTelemetryBroadcaster:
                         if self._should_stop_locked(gen):
                             break
 
+                from . import models_service as _models_service
+
                 try:
-                    sc_mgr = _get_active_sidecar_manager()
+                    sc_mgr = _models_service._get_active_sidecar_manager()
                     snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
                 except Exception:
                     _log.debug(
@@ -441,8 +451,8 @@ class RuntimeTelemetryBroadcaster:
                     time.sleep(0.25)
                     continue
 
-                snap["loading_model"] = _get_loading_model()
-                snap["preload_error"] = _get_preload_error()
+                snap["loading_model"] = _models_service._get_loading_model()
+                snap["preload_error"] = _models_service._get_preload_error()
                 preload_err = snap.get("preload_error")
                 preload_err_ts = (
                     preload_err.get("timestamp")
@@ -584,7 +594,11 @@ def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -
 
     if _is_cloud_or_auto_model_name(model_name):
         # Do not attempt Ollama preload for Auto or cloud models; reconcile existing local state
-        _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=_get_active_sidecar_manager())
+        from . import models_service as _models_service
+
+        _runtime_lifecycle_mgr.get_snapshot(
+            sidecar_mgr=_models_service._get_active_sidecar_manager()
+        )
         return
 
     low = model_name.lower()
