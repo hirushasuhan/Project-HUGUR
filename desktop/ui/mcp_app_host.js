@@ -154,7 +154,7 @@
       const focusables = this._getFocusableElements();
       const target = focusables.length > 0 ? focusables[0] : this._panelEl;
       if (target && typeof target.focus === "function") {
-        try { target.focus(); } catch (_) {}
+        try { target.focus(); } catch {}
       }
     },
 
@@ -174,7 +174,7 @@
         if (focusables.length === 0) {
           ev.preventDefault();
           if (this._panelEl && typeof this._panelEl.focus === "function") {
-            try { this._panelEl.focus(); } catch (_) {}
+            try { this._panelEl.focus(); } catch {}
           }
           return;
         }
@@ -223,7 +223,7 @@
       let data = {};
       try {
         data = await resp.json();
-      } catch (_) {
+      } catch {
         data = { success: false, error: `HTTP ${resp.status}` };
       }
       return { status: resp.status, ok: resp.ok, data: data };
@@ -242,7 +242,7 @@
       let formattedArgs = "{}";
       try {
         formattedArgs = JSON.stringify(toolArgs || {}, null, 2).slice(0, 4000);
-      } catch (_) {
+      } catch {
         formattedArgs = String(toolArgs || "");
       }
       return Boolean(
@@ -1831,9 +1831,9 @@
       this._openerEl = null;
       if (wasOpen && opts.restoreFocus !== false) {
         if (prev && prev.isConnected && typeof prev.focus === "function") {
-          try { prev.focus(); } catch (_) {}
+          try { prev.focus(); } catch {}
         } else if (document.body && typeof document.body.focus === "function") {
-          try { document.body.focus(); } catch (_) {}
+          try { document.body.focus(); } catch {}
         }
       }
     },
