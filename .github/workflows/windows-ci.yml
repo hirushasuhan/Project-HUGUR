@@ -107,7 +107,7 @@ jobs:
 
       - name: S110/S112 Silent-Exception Baseline Ratchet
         run: |
-          python tools/check_s110_ratchet.py
+          python tools/ci_gate_runner.py s110-ratchet
 
       - name: Run Mypy & Ruff Typing Gate Tests
         run: |
