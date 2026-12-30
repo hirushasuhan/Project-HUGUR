@@ -403,7 +403,7 @@ def _validate_envelope_json_tree(
             raise CodecError(f"JSON nesting depth limit exceeded: {max_depth}")
         t = type(node)
         if t is dict:
-            for k, v in node.items():
+            for _k, v in node.items():
                 nodes += 1
                 if nodes > max_nodes:
                     raise CodecError(f"JSON node count limit exceeded: {max_nodes}")

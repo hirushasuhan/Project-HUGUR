@@ -314,7 +314,6 @@ def is_rust_core_required() -> bool:
 
 def is_core_binary_available() -> bool:
     """Checks whether a valid pai-core binary exists and passes handshake."""
-    global _CORE_BIN_NOT_FOUND
     if _CORE_BIN_NOT_FOUND:
         return False
     try:
@@ -516,7 +515,6 @@ def is_telemetry_driver() -> bool:
 
 
 def _get_discrepancy_log_path() -> Path:
-    global _DISCREPANCY_LOG_PATH_CACHE
     override = os.environ.get("PAI_SHADOW_LOG")
     pai_dir_env = os.environ.get("PAI_DIR")
     home_dir = Path.home()
@@ -744,8 +742,8 @@ def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
         log_file = _get_discrepancy_log_path()
         if log_file.exists() and log_file.is_file():
             with open(log_file, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
+                for raw_line in f:
+                    line = raw_line.strip()
                     if line:
                         try:
                             obj = json.loads(line)
@@ -769,8 +767,8 @@ def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
         try:
             if marker_path.exists() and marker_path.is_file():
                 with open(marker_path, encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
+                    for raw_line in f:
+                        line = raw_line.strip()
                         if line:
                             try:
                                 obj = json.loads(line)
@@ -869,8 +867,8 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
         log_file = _get_discrepancy_log_path()
         if log_file.exists() and log_file.is_file():
             with open(log_file, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
+                for raw_line in f:
+                    line = raw_line.strip()
                     if not line:
                         continue
                     try:
@@ -1249,7 +1247,6 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
 
 def _verify_pinned_binary_hash(bin_path: str) -> None:
     """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (cached by path/mtime/pin)."""
-    global _PINNED_BIN_VERIFIED_CACHE
     pinned = _env_first("HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
     if pinned:
         pinned = pinned.strip().lower()

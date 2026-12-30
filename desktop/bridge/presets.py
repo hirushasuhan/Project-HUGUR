@@ -701,7 +701,8 @@ class AssistantPresetStore:
             now_base = time.time()
             conn = self._connect()
             try:
-                for idx, fields in enumerate(normalized_entries):
+                for idx, raw_fields in enumerate(normalized_entries):
+                    fields = raw_fields
                     now = now_base + (idx * 0.0001)
                     name_key = fields["name"].strip().lower()
                     existing = by_name_lower.get(name_key)
@@ -808,20 +809,21 @@ class AssistantPresetStore:
             }
 
 
-_assistant_preset_store = _LazySingletonProxy(lambda: AssistantPresetStore())
-_stylometry_analyzer = _LazySingletonProxy(lambda: StylometryAnalyzer())
-_council_runner = _LazySingletonProxy(lambda: ModelCouncilRunner())
-_mcp_vault = _LazySingletonProxy(lambda: MCPVaultManager())
+_assistant_preset_store = _LazySingletonProxy(AssistantPresetStore)
+_stylometry_analyzer = _LazySingletonProxy(StylometryAnalyzer)
+_council_runner = _LazySingletonProxy(ModelCouncilRunner)
+_mcp_vault = _LazySingletonProxy(MCPVaultManager)
 _mcp_hub = _LazySingletonProxy(
     lambda: MCPHubManager(
-        vault=_mcp_vault._lazy_resolve(), offline_check_fn=lambda: is_internet_enabled()
+        vault=_mcp_vault._lazy_resolve(),
+        offline_check_fn=lambda: is_internet_enabled(),  # noqa: PLW0108  # Late lookup preserves test monkeypatching of is_internet_enabled
     )
 )
-_plugin_mgr = _LazySingletonProxy(lambda: PluginBundleManager())
+_plugin_mgr = _LazySingletonProxy(PluginBundleManager)
 _skill_learner = _LazySingletonProxy(
     lambda: SkillDistiller(plugin_mgr=_plugin_mgr._lazy_resolve())
 )
-_office_control = _LazySingletonProxy(lambda: OfficeControlPlane())
+_office_control = _LazySingletonProxy(OfficeControlPlane)
 
 
 def _remove_office_agent(office_control: Any, role: str) -> dict[str, Any]:
@@ -865,7 +867,9 @@ def _remove_office_agent(office_control: Any, role: str) -> dict[str, Any]:
 _backlog_ticket_board = _LazySingletonProxy(
     lambda: TicketBoard(goal_title="Office Task & Issue Queue")
 )
-_sidecar_mgr = _LazySingletonProxy(lambda: SidecarRuntimeManager())
+_sidecar_mgr = _LazySingletonProxy(
+    lambda: SidecarRuntimeManager()  # noqa: PLW0108  # Late lookup preserves test monkeypatching of SidecarRuntimeManager
+)
 
 
 class _DynamicGGUFIndexerProxy:
@@ -881,11 +885,13 @@ def _resolve_model_storage_root() -> Path:
     return Path(_models_service.get_model_storage_path())
 
 
-_gguf_indexer = _LazySingletonProxy(lambda: _model_hub_mod.LocalGGUFIndexer())
+_gguf_indexer = _LazySingletonProxy(
+    lambda: _model_hub_mod.LocalGGUFIndexer()  # noqa: PLW0108  # Late lookup preserves lazy module proxy and monkeypatching
+)
 _hub_download_mgr = _LazySingletonProxy(
     lambda: _model_hub_mod.HubDownloadManager(
         storage_root_fn=_resolve_model_storage_root,
-        internet_enabled_fn=lambda: is_internet_enabled(),
+        internet_enabled_fn=lambda: is_internet_enabled(),  # noqa: PLW0108  # Late lookup preserves test monkeypatching of is_internet_enabled
         indexer=_DynamicGGUFIndexerProxy(),
     )
 )

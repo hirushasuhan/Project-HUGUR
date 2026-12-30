@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
+from datetime import UTC, datetime
 from http.server import (
     ThreadingHTTPServer,
 )
@@ -14,9 +16,98 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from .handler import PAIBridgeHandler
-from .lazy import HOST, append_log
+from .lazy import HOST, PAI_BRIDGE_TOKEN, append_log
 from .logging_store import _log
 from .state import runtime_state
+
+
+def get_bridge_runtime_path() -> Path:
+    """Return the owner-only runtime discovery file path (~/.pai/bridge_runtime.json)."""
+    return Path.home() / ".pai" / "bridge_runtime.json"
+
+
+def _write_bridge_runtime_file(
+    actual_port: int,
+    *,
+    host: str | None = None,
+    token: str | None = None,
+    pid: int | None = None,
+    runtime_path: Path | None = None,
+) -> Path:
+    """Atomically write the owner-only bridge runtime discovery file (POSIX 0600)."""
+    target = runtime_path or get_bridge_runtime_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(target.parent, 0o700)
+        except OSError:
+            pass
+
+    resolved_host = str(host if host is not None else HOST)
+    resolved_token = str(token if token is not None else PAI_BRIDGE_TOKEN)
+    resolved_pid = int(pid if pid is not None else os.getpid())
+    payload = {
+        "host": resolved_host,
+        "port": int(actual_port),
+        "pid": resolved_pid,
+        "token": resolved_token,
+        "started_at": datetime.now(UTC).isoformat(),
+    }
+    encoded = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+
+    tmp_path = target.with_name(f".{target.name}.{resolved_pid}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(str(tmp_path), flags, 0o600)
+    try:
+        if os.name != "nt":
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+            handle.flush()
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+    os.replace(str(tmp_path), str(target))
+    if os.name != "nt":
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    return target
+
+
+def _remove_bridge_runtime_file(
+    *,
+    expected_pid: int | None = None,
+    runtime_path: Path | None = None,
+) -> bool:
+    """Remove the bridge runtime discovery file on clean shutdown if owned by expected_pid."""
+    target = runtime_path or get_bridge_runtime_path()
+    try:
+        if not target.exists():
+            return False
+        if expected_pid is not None:
+            try:
+                existing = json.loads(target.read_text(encoding="utf-8"))
+                file_pid = existing.get("pid") if isinstance(existing, dict) else None
+                if file_pid is not None and int(file_pid) != int(expected_pid):
+                    return False
+            except Exception:
+                # If unreadable/corrupt, remove it only if we cannot prove another PID owns it.
+                pass
+        target.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
 
 
 def run_bridge_server():
@@ -88,6 +179,13 @@ def run_bridge_server():
 
     actual_port = server.server_address[1]
     runtime_state.port = actual_port
+    server_pid = os.getpid()
+    try:
+        _write_bridge_runtime_file(
+            actual_port, host=HOST, token=PAI_BRIDGE_TOKEN, pid=server_pid
+        )
+    except Exception:
+        _log.debug("Failed to write bridge_runtime.json discovery file", exc_info=True)
     append_log(
         f"HUGUR Desktop Bridge Server active on http://{HOST}:{actual_port} (loopback verified)",
         level="INFO",
@@ -123,14 +221,12 @@ def run_bridge_server():
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
         print("\nShutting down bridge server...")
-        _shutdown_runtime_telemetry_resources()
-        _chat_job_manager.compact_all_sessions()
-        _openai_local_server.stop()
-        server.server_close()
     except Exception as e:
         log_path = Path.home() / ".pai" / "bridge_error.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(f"serve_forever error: {e}\n", encoding="utf-8")
+    finally:
+        _remove_bridge_runtime_file(expected_pid=server_pid)
         _shutdown_runtime_telemetry_resources()
         _chat_job_manager.compact_all_sessions()
         _openai_local_server.stop()
