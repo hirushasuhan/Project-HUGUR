@@ -1,9 +1,55 @@
 // HUGUR Studio ES Module: rag/documents_drawer.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
+let ragDropzoneTargetId = "";
+let ragEditingCollectionId = "";
+let ragRenameDraft = "";
+let ragRenameError = "";
+let ragRenameSubmitting = false;
+
+export function validateRagCollectionName(rawName, options = {}) {
+  const excludeId = options && options.excludeId ? String(options.excludeId) : "";
+  const normalized = String(rawName || "").trim().replace(/\s+/g, " ");
+  if (!normalized) {
+    return { ok: false, name: "", error: "Collection name cannot be empty." };
+  }
+  if (normalized.length > 80) {
+    return { ok: false, name: normalized, error: "Collection name must be 80 characters or fewer." };
+  }
+  const cols = Array.isArray(ragCollections) ? ragCollections : [];
+  const lower = normalized.toLowerCase();
+  const duplicate = cols.find(
+    (c) => c && c.id !== excludeId && String(c.name || "").trim().toLowerCase() === lower
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      name: normalized,
+      error: `A collection named "${duplicate.name}" already exists.`,
+    };
+  }
+  return { ok: true, name: normalized, error: "" };
+}
+
+export function resolveRagDropzoneTarget() {
+  const cols = Array.isArray(ragCollections) ? ragCollections : [];
+  if (cols.length === 0) {
+    ragDropzoneTargetId = "";
+    return null;
+  }
+  if (ragDropzoneTargetId) {
+    const explicit = cols.find((c) => c && c.id === ragDropzoneTargetId);
+    if (explicit) return explicit;
+    ragDropzoneTargetId = "";
+  }
+  const activeIds = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [];
+  const activeFirst = cols.find((c) => c && activeIds.includes(c.id));
+  return activeFirst || null;
+}
+
 export function setDocumentsDrawerOpen(isOpen, options = {}) {
   const drawer = document.getElementById("documents-drawer");
   const btn = document.getElementById("btn-toggle-documents-drawer");
@@ -94,6 +140,15 @@ export async function fetchRagCollections() {
       activeRagCollectionIds = pruned;
       saveActiveRagCollections();
     }
+    if (ragDropzoneTargetId && !validIds.has(ragDropzoneTargetId)) {
+      ragDropzoneTargetId = "";
+    }
+    if (ragEditingCollectionId && !validIds.has(ragEditingCollectionId)) {
+      ragEditingCollectionId = "";
+      ragRenameDraft = "";
+      ragRenameError = "";
+      ragRenameSubmitting = false;
+    }
     ragCollectionsLoading = false;
     renderRagEmbeddingNotice();
     renderRagCollectionsList();
@@ -143,18 +198,51 @@ export function renderRagCollectionsList() {
   const listEl = document.getElementById("rag-collections-list");
   const dropzoneEl = document.getElementById("rag-dropzone");
   const targetHint = document.getElementById("rag-dropzone-target");
+  const targetSelect = document.getElementById("rag-dropzone-target-select");
   if (!listEl) return;
 
+  const cols = Array.isArray(ragCollections) ? ragCollections : [];
+  const hasCollections = cols.length > 0;
+  const resolvedTarget = resolveRagDropzoneTarget();
   const isUploading = ragPendingUploads.length > 0;
+
   if (dropzoneEl) {
     dropzoneEl.classList.toggle("is-busy", isUploading);
+    dropzoneEl.classList.toggle("is-muted", !hasCollections);
     dropzoneEl.setAttribute("aria-busy", isUploading ? "true" : "false");
+  }
+
+  if (targetSelect) {
+    targetSelect.innerHTML = "";
+    if (!hasCollections) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "Create a collection first";
+      targetSelect.appendChild(opt);
+      targetSelect.value = "";
+      targetSelect.disabled = true;
+    } else {
+      if (!resolvedTarget) {
+        const placeholder = document.createElement("option");
+        placeholder.value = "";
+        placeholder.textContent = "Select a collection...";
+        targetSelect.appendChild(placeholder);
+      }
+      for (const col of cols) {
+        const opt = document.createElement("option");
+        opt.value = col.id;
+        opt.textContent = col.name;
+        targetSelect.appendChild(opt);
+      }
+      targetSelect.value = resolvedTarget ? resolvedTarget.id : "";
+      targetSelect.disabled = isUploading;
+    }
   }
 
   if (targetHint) {
     if (isUploading) {
       const latestPending = ragPendingUploads[ragPendingUploads.length - 1];
-      const pendingCol = ragCollections.find(c => c.id === latestPending.collectionId);
+      const pendingCol = cols.find(c => c.id === latestPending.collectionId);
       if (ragPendingUploads.length === 1 && pendingCol) {
         targetHint.textContent = `Indexing into ${pendingCol.name}...`;
       } else if (ragPendingUploads.length === 1) {
@@ -162,15 +250,12 @@ export function renderRagCollectionsList() {
       } else {
         targetHint.textContent = `Indexing ${ragPendingUploads.length} files...`;
       }
+    } else if (resolvedTarget) {
+      targetHint.textContent = `Uploads into ${resolvedTarget.name}`;
+    } else if (hasCollections) {
+      targetHint.textContent = "Select a collection above to index files";
     } else {
-      const activeFirst = ragCollections.find(c => activeRagCollectionIds.includes(c.id));
-      if (activeFirst) {
-        targetHint.textContent = `Uploads into ${activeFirst.name}`;
-      } else if (Array.isArray(ragCollections) && ragCollections.length > 0) {
-        targetHint.textContent = "Select a collection above to index files";
-      } else {
-        targetHint.textContent = "Create a collection above to index files";
-      }
+      targetHint.textContent = "Create a collection above to index files";
     }
   }
 
@@ -200,13 +285,14 @@ export function renderRagCollectionsList() {
     return;
   }
 
-  if (!Array.isArray(ragCollections) || ragCollections.length === 0) {
-    listEl.innerHTML = `<div class="rag-collections-empty">No saved collections yet. Create a collection or drop files below to index locally.</div>`;
+  if (!hasCollections) {
+    listEl.innerHTML = `<div class="rag-collections-empty">No saved collections yet. Create a collection above to index files locally.</div>`;
     return;
   }
 
-  listEl.innerHTML = ragCollections.map((col) => {
+  listEl.innerHTML = cols.map((col) => {
     const isActive = activeRagCollectionIds.includes(col.id);
+    const isEditing = ragEditingCollectionId === col.id;
     const docs = Array.isArray(col.documents) ? col.documents : [];
     const pendingForCol = ragPendingUploads.filter(u => u.collectionId === col.id);
     const fileLabel = `${col.file_count || 0} ${(col.file_count || 0) === 1 ? "file" : "files"} · Indexed`;
@@ -225,8 +311,23 @@ export function renderRagCollectionsList() {
     const docsHtml = (docs.length > 0 || pendingForCol.length > 0)
       ? `<div class="rag-collection-files">${docsItemsHtml}${pendingItemsHtml}</div>`
       : "";
-    return `
-      <div class="rag-collection-card ${isActive ? "is-active" : ""}${pendingForCol.length > 0 ? " is-indexing" : ""}" data-col-id="${escapeHtml(col.id)}">
+    const renameErrorId = `rag-rename-error-${escapeHtml(col.id)}`;
+    const rowHeaderHtml = isEditing
+      ? `
+        <div class="rag-collection-row is-editing">
+          <input type="checkbox" class="rag-collection-checkbox" data-action="toggle-rag-collection" data-col-id="${escapeHtml(col.id)}" ${isActive ? "checked" : ""} aria-label="Activate collection ${escapeHtml(col.name)}" />
+          <div class="rag-collection-info">
+            <div class="rag-collection-rename-row">
+              <input type="text" class="form-input form-input-sm rag-collection-rename-input" data-col-id="${escapeHtml(col.id)}" value="${escapeHtml(ragRenameDraft)}" maxlength="80" autocomplete="off" aria-label="Rename collection ${escapeHtml(col.name)}" aria-invalid="${ragRenameError ? "true" : "false"}" ${ragRenameError ? `aria-describedby="${renameErrorId}"` : ""} ${ragRenameSubmitting ? "disabled" : ""} />
+              <button type="button" class="btn btn-primary btn-xs rag-rename-save-btn" data-action="save-rag-collection-rename" data-col-id="${escapeHtml(col.id)}" ${ragRenameSubmitting ? "disabled" : ""}>Save</button>
+              <button type="button" class="btn btn-xs rag-rename-cancel-btn" data-action="cancel-rag-collection-rename" data-col-id="${escapeHtml(col.id)}" ${ragRenameSubmitting ? "disabled" : ""}>Cancel</button>
+            </div>
+            ${ragRenameError ? `<div id="${renameErrorId}" class="rag-form-error" role="alert">${escapeHtml(ragRenameError)}</div>` : ""}
+            <span class="rag-collection-meta">${escapeHtml(fileLabel)}</span>
+          </div>
+        </div>
+      `
+      : `
         <label class="rag-collection-row">
           <input type="checkbox" class="rag-collection-checkbox" data-action="toggle-rag-collection" data-col-id="${escapeHtml(col.id)}" ${isActive ? "checked" : ""} aria-label="Activate collection ${escapeHtml(col.name)}" />
           <div class="rag-collection-info">
@@ -237,9 +338,14 @@ export function renderRagCollectionsList() {
             <span class="rag-collection-meta">${escapeHtml(fileLabel)}</span>
           </div>
         </label>
+      `;
+    return `
+      <div class="rag-collection-card ${isActive ? "is-active" : ""}${pendingForCol.length > 0 ? " is-indexing" : ""}" data-col-id="${escapeHtml(col.id)}">
+        ${rowHeaderHtml}
         ${docsHtml}
         <div class="rag-collection-actions">
           <button type="button" class="rag-col-action-btn" data-action="upload-to-rag-collection" data-col-id="${escapeHtml(col.id)}">+ Add File</button>
+          <button type="button" class="rag-col-action-btn" data-action="rename-rag-collection" data-col-id="${escapeHtml(col.id)}" data-col-name="${escapeHtml(col.name)}">Rename</button>
           <button type="button" class="rag-col-action-btn danger" data-action="delete-rag-collection" data-col-id="${escapeHtml(col.id)}" data-col-name="${escapeHtml(col.name)}">Delete</button>
         </div>
       </div>
@@ -335,11 +441,108 @@ export function initDocumentsDrawer() {
   const btnNew = document.getElementById("btn-new-rag-collection");
   const formNew = document.getElementById("rag-new-collection-form");
   const inputNew = document.getElementById("rag-new-collection-name");
+  const errorNew = document.getElementById("rag-new-collection-error");
   const btnCancelNew = document.getElementById("btn-cancel-rag-collection");
   const btnInstallEmbed = document.getElementById("btn-rag-install-embed");
   const listEl = document.getElementById("rag-collections-list");
   const dropzone = document.getElementById("rag-dropzone");
+  const targetSelect = document.getElementById("rag-dropzone-target-select");
   const fileInput = document.getElementById("rag-file-input");
+
+  const setNewCollectionValidationError = (message) => {
+    const msg = String(message || "").trim();
+    if (errorNew) {
+      errorNew.textContent = msg;
+      errorNew.classList.toggle("hidden", !msg);
+    }
+    if (inputNew) {
+      inputNew.setAttribute("aria-invalid", msg ? "true" : "false");
+    }
+  };
+
+  const openNewCollectionForm = () => {
+    if (!formNew || !inputNew) return;
+    formNew.classList.remove("hidden");
+    setNewCollectionValidationError("");
+    inputNew.focus();
+  };
+
+  const focusRenameInput = (colId, selectAll = false) => {
+    if (!listEl || !colId) return;
+    const input = listEl.querySelector(`.rag-collection-rename-input[data-col-id="${CSS.escape(colId)}"]`);
+    if (input) {
+      input.focus();
+      if (selectAll && typeof input.select === "function") {
+        input.select();
+      }
+    }
+  };
+
+  const cancelCollectionRename = (colId) => {
+    ragEditingCollectionId = "";
+    ragRenameDraft = "";
+    ragRenameError = "";
+    ragRenameSubmitting = false;
+    renderRagCollectionsList();
+    if (listEl && colId) {
+      const renameBtn = listEl.querySelector(`[data-action="rename-rag-collection"][data-col-id="${CSS.escape(colId)}"]`);
+      if (renameBtn) renameBtn.focus();
+    }
+  };
+
+  const submitCollectionRename = async (colId) => {
+    if (!colId || ragRenameSubmitting) return;
+    const input = listEl
+      ? listEl.querySelector(`.rag-collection-rename-input[data-col-id="${CSS.escape(colId)}"]`)
+      : null;
+    const rawValue = input ? input.value : ragRenameDraft;
+    ragRenameDraft = rawValue;
+    const validation = validateRagCollectionName(rawValue, { excludeId: colId });
+    if (!validation.ok) {
+      ragRenameError = validation.error;
+      renderRagCollectionsList();
+      focusRenameInput(colId, false);
+      return;
+    }
+    const existingCol = (Array.isArray(ragCollections) ? ragCollections : []).find(c => c && c.id === colId);
+    if (existingCol && existingCol.name === validation.name) {
+      cancelCollectionRename(colId);
+      return;
+    }
+    ragRenameSubmitting = true;
+    ragRenameError = "";
+    renderRagCollectionsList();
+    try {
+      const res = await fetch(`${API_BASE}/api/rag/collections/rename`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ collection_id: colId, name: validation.name }),
+      });
+      const data = await res.json();
+      if (res.ok && data && data.success && data.collection) {
+        ragEditingCollectionId = "";
+        ragRenameDraft = "";
+        ragRenameError = "";
+        ragRenameSubmitting = false;
+        showToast(`Renamed collection to ${data.collection.name}`, "success");
+        await fetchRagCollections();
+        if (listEl) {
+          const renameBtn = listEl.querySelector(`[data-action="rename-rag-collection"][data-col-id="${CSS.escape(colId)}"]`);
+          if (renameBtn) renameBtn.focus();
+        }
+        return;
+      }
+      ragRenameSubmitting = false;
+      ragRenameError = (data && data.error) || `Could not rename collection (HTTP ${res.status}).`;
+      renderRagCollectionsList();
+      focusRenameInput(colId, false);
+    } catch (err) {
+      ragRenameSubmitting = false;
+      ragRenameError = err && err.message ? `Error renaming collection: ${err.message}` : "Could not rename collection.";
+      renderRagCollectionsList();
+      focusRenameInput(colId, false);
+    }
+  };
 
   if (typeof DisclosureOverlayController !== "undefined") {
     DisclosureOverlayController.register("documents-drawer", {
@@ -390,31 +593,44 @@ export function initDocumentsDrawer() {
 
   if (btnNew && formNew && inputNew) {
     btnNew.addEventListener("click", () => {
-      formNew.classList.remove("hidden");
       inputNew.value = "";
-      inputNew.focus();
+      openNewCollectionForm();
     });
   }
   if (btnCancelNew && formNew) {
     btnCancelNew.addEventListener("click", () => {
+      setNewCollectionValidationError("");
       formNew.classList.add("hidden");
+    });
+  }
+  if (inputNew) {
+    inputNew.addEventListener("input", () => {
+      if (inputNew.getAttribute("aria-invalid") === "true") {
+        setNewCollectionValidationError("");
+      }
     });
   }
   if (formNew && inputNew) {
     formNew.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const name = (inputNew.value || "").trim();
-      if (!name) return;
+      const validation = validateRagCollectionName(inputNew.value);
+      if (!validation.ok) {
+        setNewCollectionValidationError(validation.error);
+        inputNew.focus();
+        return;
+      }
+      setNewCollectionValidationError("");
       try {
         const res = await fetch(`${API_BASE}/api/rag/collections`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ name: validation.name }),
         });
         const data = await res.json();
-        if (data.success && data.collection) {
+        if (res.ok && data && data.success && data.collection) {
           formNew.classList.add("hidden");
           inputNew.value = "";
+          setNewCollectionValidationError("");
           if (!activeRagCollectionIds.includes(data.collection.id)) {
             activeRagCollectionIds.push(data.collection.id);
             saveActiveRagCollections();
@@ -422,10 +638,12 @@ export function initDocumentsDrawer() {
           showToast(`Created collection: ${data.collection.name}`, "success");
           await fetchRagCollections();
         } else {
-          showToast(data.error || "Could not create collection", "warning");
+          setNewCollectionValidationError((data && data.error) || "Could not create collection.");
+          inputNew.focus();
         }
       } catch (err) {
-        showToast(`Error creating collection: ${err.message}`, "error");
+        setNewCollectionValidationError(`Error creating collection: ${err.message}`);
+        inputNew.focus();
       }
     });
   }
@@ -469,10 +687,65 @@ export function initDocumentsDrawer() {
       renderChatAttachmentsTray();
     });
 
+    listEl.addEventListener("input", (e) => {
+      const renameInput = e.target.closest(".rag-collection-rename-input");
+      if (!renameInput) return;
+      ragRenameDraft = renameInput.value;
+      if (ragRenameError) {
+        ragRenameError = "";
+        renameInput.setAttribute("aria-invalid", "false");
+        const colId = renameInput.dataset.colId || "";
+        const errEl = colId ? document.getElementById(`rag-rename-error-${colId}`) : null;
+        if (errEl) errEl.remove();
+      }
+    });
+
+    listEl.addEventListener("keydown", async (e) => {
+      const renameInput = e.target.closest(".rag-collection-rename-input");
+      if (!renameInput) return;
+      const colId = renameInput.dataset.colId || "";
+      if (e.key === "Enter") {
+        e.preventDefault();
+        await submitCollectionRename(colId);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelCollectionRename(colId);
+      }
+    });
+
     listEl.addEventListener("click", async (e) => {
       const retryBtn = e.target.closest("[data-action='retry-rag-collections']");
       if (retryBtn) {
         await fetchRagCollections();
+        return;
+      }
+
+      const renameBtn = e.target.closest("[data-action='rename-rag-collection']");
+      if (renameBtn) {
+        const cid = renameBtn.dataset.colId || "";
+        const col = (Array.isArray(ragCollections) ? ragCollections : []).find(c => c && c.id === cid);
+        if (!col) return;
+        ragEditingCollectionId = cid;
+        ragRenameDraft = col.name || "";
+        ragRenameError = "";
+        ragRenameSubmitting = false;
+        renderRagCollectionsList();
+        focusRenameInput(cid, true);
+        return;
+      }
+
+      const saveRenameBtn = e.target.closest("[data-action='save-rag-collection-rename']");
+      if (saveRenameBtn) {
+        const cid = saveRenameBtn.dataset.colId || "";
+        await submitCollectionRename(cid);
+        return;
+      }
+
+      const cancelRenameBtn = e.target.closest("[data-action='cancel-rag-collection-rename']");
+      if (cancelRenameBtn) {
+        const cid = cancelRenameBtn.dataset.colId || "";
+        cancelCollectionRename(cid);
         return;
       }
 
@@ -507,6 +780,15 @@ export function initDocumentsDrawer() {
           const data = await res.json();
           if (data.success) {
             activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== cid);
+            if (ragDropzoneTargetId === cid) {
+              ragDropzoneTargetId = "";
+            }
+            if (ragEditingCollectionId === cid) {
+              ragEditingCollectionId = "";
+              ragRenameDraft = "";
+              ragRenameError = "";
+              ragRenameSubmitting = false;
+            }
             saveActiveRagCollections();
             showToast(`Deleted collection: ${cname}`, "info");
             await fetchRagCollections();
@@ -555,18 +837,40 @@ export function initDocumentsDrawer() {
     });
   }
 
+  if (targetSelect) {
+    targetSelect.addEventListener("click", (e) => {
+      e.stopPropagation();
+    });
+    targetSelect.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+    });
+    targetSelect.addEventListener("change", () => {
+      ragDropzoneTargetId = targetSelect.value || "";
+      renderRagCollectionsList();
+    });
+  }
+
   if (dropzone && fileInput) {
     const triggerDropzonePicker = () => {
-      const firstActive = activeRagCollectionIds[0] || "";
-      ragTargetUploadCollectionId = firstActive;
+      const cols = Array.isArray(ragCollections) ? ragCollections : [];
+      if (cols.length === 0) {
+        openNewCollectionForm();
+        return;
+      }
+      const target = resolveRagDropzoneTarget();
+      ragTargetUploadCollectionId = target ? target.id : "";
       fileInput.value = "";
       fileInput.click();
     };
     dropzone.addEventListener("click", (e) => {
       if (e.target === fileInput) return;
+      if (e.target && typeof e.target.closest === "function" && e.target.closest("#rag-dropzone-target-row, select, label, button, input")) {
+        return;
+      }
       triggerDropzonePicker();
     });
     dropzone.addEventListener("keydown", (e) => {
+      if (e.target && e.target !== dropzone) return;
       if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
         triggerDropzonePicker();
@@ -583,7 +887,8 @@ export function initDocumentsDrawer() {
       e.preventDefault();
       dropzone.classList.remove("is-dragover");
       const files = Array.from(e.dataTransfer?.files || []);
-      const targetCol = activeRagCollectionIds[0] || "";
+      const target = resolveRagDropzoneTarget();
+      const targetCol = target ? target.id : "";
       for (const f of files) {
         const ok = await uploadFileToRagCollection(f, targetCol);
         if (!targetCol && !ok) break;
@@ -591,7 +896,8 @@ export function initDocumentsDrawer() {
     });
     fileInput.addEventListener("change", async () => {
       const files = Array.from(fileInput.files || []);
-      const targetCol = ragTargetUploadCollectionId || activeRagCollectionIds[0] || "";
+      const resolved = resolveRagDropzoneTarget();
+      const targetCol = ragTargetUploadCollectionId || (resolved ? resolved.id : "");
       ragTargetUploadCollectionId = "";
       for (const f of files) {
         const ok = await uploadFileToRagCollection(f, targetCol);
@@ -609,3 +915,4 @@ export function initDocumentsDrawer() {
 
 
 registerCompatGlobals({ setDocumentsDrawerOpen, fetchRagCollections, renderRagCollectionsList, uploadFileToRagCollection, initDocumentsDrawer }, "rag/documents_drawer.js");
+defineGlobalState("ragDropzoneTargetId", () => ragDropzoneTargetId, (__v) => { ragDropzoneTargetId = __v; });

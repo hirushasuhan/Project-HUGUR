@@ -258,7 +258,7 @@ def _build_skill_inverted_index(
     pinned_list: list[int] = []
     id_slug_buckets: dict[str, list[int]] = {}
 
-    for pos, (p, idx) in enumerate(zip(skills, indices)):
+    for pos, (p, idx) in enumerate(zip(skills, indices, strict=True)):
         if p.get("scan_blocked") or not idx.has_body:
             continue
         pid = str(p.get("id") or "")
@@ -987,7 +987,7 @@ class PluginBundleManager:
                 for old_p in self._legacy_cache[1]:
                     self._unregister_precomputed(old_p)
             self._legacy_cache = (fp, scanned_list)
-            for p, idx in zip(scanned_list, indices):
+            for p, idx in zip(scanned_list, indices, strict=True):
                 self._register_precomputed(p, idx)
         return scanned_list
 
@@ -1550,7 +1550,9 @@ class PluginBundleManager:
                         and _ECC_SKILLS_INDEX is not None
                         and len(_ECC_SKILLS_INDEX) == len(ecc_skills)
                     ):
-                        indexed_skills.extend(zip(ecc_skills, _ECC_SKILLS_INDEX))
+                        indexed_skills.extend(
+                            zip(ecc_skills, _ECC_SKILLS_INDEX, strict=True)
+                        )
                     else:
                         indexed_skills.extend(
                             (p, _precompute_skill_index(p)) for p in ecc_skills
