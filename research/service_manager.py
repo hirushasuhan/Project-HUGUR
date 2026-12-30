@@ -31,6 +31,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
 
@@ -316,7 +317,7 @@ def ollama_loopback_request(
         status = getattr(resp, "status", None)
         if isinstance(status, int) and status != 200:
             raise urllib.error.HTTPError(
-                url, status, f"Unexpected HTTP status {status}", {}, None
+                url, status, f"Unexpected HTTP status {status}", HTTPMessage(), None
             )
         raw = _read_bounded_response(resp, max_bytes=max_bytes)
 
