@@ -31,6 +31,11 @@ target/
 build/
 /bin/
 !desktop/bin/
+desktop/bin/obj/
+desktop/bin/*.exe.config
+desktop/bin/tests/bin/
+desktop/bin/tests/obj/
+*.pdb
 
 # IDE / Editor
 .vscode/

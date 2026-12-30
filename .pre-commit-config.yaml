@@ -37,7 +37,7 @@ repos:
 
       - id: cargo-clippy
         name: Rust clippy lint (core/)
-        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings -A clippy::needless_bool
+        entry: cargo clippy --manifest-path core/Cargo.toml --workspace --all-targets -- -D warnings
         language: system
         files: ^core/.*(\.rs|Cargo\.(toml|lock))$
         pass_filenames: false

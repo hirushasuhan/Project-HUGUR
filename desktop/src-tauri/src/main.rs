@@ -32,6 +32,8 @@ impl Drop for BridgeJobObject {
             fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
         }
         if !self.0.is_null() {
+            // SAFETY: `self.0` is an owned non-null Win32 Job Object handle created by
+            // `CreateJobObjectW` and is nulled immediately after closing so it cannot be double-closed.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -101,6 +103,9 @@ fn attach_child_to_kill_on_close_job(child: &Child) -> Option<BridgeJobObject> {
     const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
     const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 
+    // SAFETY: Win32 Job Object FFI calls receive valid pointers to stack-allocated POD
+    // `JobObjectExtendedLimitInformation`, a valid job handle, and the live child process handle;
+    // any intermediate failure closes the job handle before returning `None`.
     unsafe {
         let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
         if job.is_null() {
@@ -191,35 +196,39 @@ fn configure_webview_microphone_permissions(window: &tauri::WebviewWindow) {
     };
     use webview2_com::{take_pwstr, PermissionRequestedEventHandler};
 
-    let _ = window.with_webview(|platform_webview| unsafe {
-        let Ok(core_webview) = platform_webview.controller().CoreWebView2() else {
-            return;
-        };
-        let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
-            let Some(args) = args else {
-                return Ok(());
+    let _ = window.with_webview(|platform_webview| {
+        // SAFETY: `platform_webview.controller()` returns a live WebView2 controller on the UI thread;
+        // COM interface calls and `PermissionRequestedEventHandler` follow WebView2 ownership rules.
+        unsafe {
+            let Ok(core_webview) = platform_webview.controller().CoreWebView2() else {
+                return;
             };
-            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-            if args.PermissionKind(&mut kind).is_ok()
-                && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
-            {
-                let mut uri_ptr = webview2_com::pwstr_from_str("");
-                let uri = if args.Uri(&mut uri_ptr).is_ok() {
-                    take_pwstr(uri_ptr)
-                } else {
-                    String::new()
+            let handler = PermissionRequestedEventHandler::create(Box::new(|_, args| {
+                let Some(args) = args else {
+                    return Ok(());
                 };
-                let state = if is_allowed_local_media_origin(&uri) {
-                    COREWEBVIEW2_PERMISSION_STATE_ALLOW
-                } else {
-                    COREWEBVIEW2_PERMISSION_STATE_DENY
-                };
-                let _ = args.SetState(state);
-            }
-            Ok(())
-        }));
-        let mut token = 0i64;
-        let _ = core_webview.add_PermissionRequested(&handler, &mut token);
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                if args.PermissionKind(&mut kind).is_ok()
+                    && kind == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                {
+                    let mut uri_ptr = webview2_com::pwstr_from_str("");
+                    let uri = if args.Uri(&mut uri_ptr).is_ok() {
+                        take_pwstr(uri_ptr)
+                    } else {
+                        String::new()
+                    };
+                    let state = if is_allowed_local_media_origin(&uri) {
+                        COREWEBVIEW2_PERMISSION_STATE_ALLOW
+                    } else {
+                        COREWEBVIEW2_PERMISSION_STATE_DENY
+                    };
+                    let _ = args.SetState(state);
+                }
+                Ok(())
+            }));
+            let mut token = 0i64;
+            let _ = core_webview.add_PermissionRequested(&handler, &mut token);
+        }
     });
 }
 
@@ -360,7 +369,13 @@ fn generate_token() -> Result<String, String> {
 
 fn generate_token_or_panic() -> String {
     generate_token().unwrap_or_else(|err| {
-        panic!("Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}");
+        // Fail closed at startup: bridge must never start without a CSPRNG token.
+        #[allow(clippy::panic)]
+        {
+            panic!(
+                "Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}"
+            );
+        }
     })
 }
 
@@ -401,6 +416,8 @@ fn apply_native_titlebar_theme(window: &tauri::WebviewWindow, dark: bool) {
         let text_color: u32 = if dark { 0x00FF_FFFF } else { 0x0000_0000 };
         let border_color: u32 = if dark { 0x0022_2222 } else { 0x00E5_E5E5 };
 
+        // SAFETY: `raw_hwnd` is a valid top-level HWND returned by Tauri, and each attribute pointer
+        // references a stack-allocated scalar with its exact `size_of` byte length.
         unsafe {
             let _ = DwmSetWindowAttribute(
                 raw_hwnd,
@@ -887,7 +904,7 @@ fn fallback_app_icon_resource<'a>() -> Option<tauri::image::Image<'a>> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<AppState>();
             if !state.main_revealed.load(Ordering::SeqCst) {
@@ -1041,8 +1058,11 @@ fn main() {
                 _ => {}
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running HUGUR Studio Tauri application");
+        .run(tauri::generate_context!());
+    if let Err(err) = run_result {
+        eprintln!("error while running HUGUR Studio Tauri application: {err}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]

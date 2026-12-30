@@ -88,7 +88,7 @@ python conformance.py --fuzz 10000 --seed 42                    # Cross-language
 ```powershell
 cd core
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run -- --conformance ../research/conformance
 cargo build --release

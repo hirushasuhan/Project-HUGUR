@@ -80,7 +80,7 @@ jobs:
 
       - name: Core Rust Clippy (core)
         working-directory: core
-        run: cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Rust Test Suite & Release Core Build
         working-directory: core
@@ -99,6 +99,16 @@ jobs:
       - name: Desktop Rust Unit Tests (desktop/src-tauri)
         working-directory: desktop/src-tauri
         run: cargo test
+
+      - name: Desktop Win32 C# Helpers Build & Unit Tests
+        shell: pwsh
+        run: |
+          dotnet build desktop/bin/pai_folder_picker.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build desktop/bin/pai_ui_agent.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test desktop/bin/tests/PaiWin32Helpers.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Validate Tauri Config, Capabilities Schema, and IPC Parity
         run: |
