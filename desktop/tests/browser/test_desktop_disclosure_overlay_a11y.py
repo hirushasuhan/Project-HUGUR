@@ -412,11 +412,12 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
             "btn-toggle-params-inspector",
         )
 
-        # 2. #vram-inspector-drawer
-        self.page.focus("#rt-vram-gauge-btn")
-        self.page.click("#rt-vram-gauge-btn")
+        # 2. #vram-inspector-drawer (triggered via top-nav Inspector toggle while telemetry bar is idle)
+        self.page.focus("#btn-vram-inspector-toggle")
+        self.page.click("#btn-vram-inspector-toggle")
         self.assertEqual(
-            self.page.get_attribute("#rt-vram-gauge-btn", "aria-expanded"), "true"
+            self.page.get_attribute("#btn-vram-inspector-toggle", "aria-expanded"),
+            "true",
         )
         self.assertTrue(
             self.page.evaluate(
@@ -425,11 +426,12 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
         )
         self.page.keyboard.press("Escape")
         self.assertEqual(
-            self.page.get_attribute("#rt-vram-gauge-btn", "aria-expanded"), "false"
+            self.page.get_attribute("#btn-vram-inspector-toggle", "aria-expanded"),
+            "false",
         )
         self.assertEqual(
             self.page.evaluate("() => document.activeElement?.id"),
-            "rt-vram-gauge-btn",
+            "btn-vram-inspector-toggle",
         )
 
         # 3. #engine-health-popover
@@ -712,7 +714,7 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
         )
         self.page.keyboard.press("Escape")
 
-        self.page.click("#rt-vram-gauge-btn")
+        self.page.click("#btn-vram-inspector-toggle")
         self.page.wait_for_timeout(50)
         self.page.evaluate(
             "() => document.querySelector('#vram-inspector-drawer .vram-drawer-scroll').focus()"

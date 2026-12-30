@@ -68,6 +68,7 @@ from .lazy import (
     OllamaLogprobScorer,
     PlagiarismChecker,
     TextHumanizer,
+    _atomic_io_mod,
     _bridge_log_store,
     _connected_folders_mgr,
     _cowork_orchestrator,
@@ -116,6 +117,7 @@ from .logging_store import (
     _collect_known_runtime_secrets,
     _log,
     _normalize_log_level,
+    _redaction_secrets_signature,
     redact_diagnostics_text,
     redact_diagnostics_value,
 )
@@ -992,10 +994,36 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             )
             return
         payload = body if isinstance(body, dict) else {}
+        raw_mode = payload.get("mode")
+        mode = "clone"
+        if raw_mode is not None:
+            if not isinstance(raw_mode, str) or raw_mode.strip().lower() not in {
+                "split",
+                "clone",
+            }:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Field 'mode' must be 'split' or 'clone'.",
+                    },
+                    status=400,
+                )
+                return
+            mode = raw_mode.strip().lower()
         raw_turn_id = payload.get("up_to_turn_id")
         if raw_turn_id is not None and not isinstance(raw_turn_id, str):
             self._send_json(
                 {"success": False, "error": "Field 'up_to_turn_id' must be a string."},
+                status=400,
+            )
+            return
+        clean_turn_id = raw_turn_id.strip() if isinstance(raw_turn_id, str) else ""
+        if mode == "split" and not clean_turn_id:
+            self._send_json(
+                {
+                    "success": False,
+                    "error": "Field 'up_to_turn_id' is required when mode is 'split'.",
+                },
                 status=400,
             )
             return
@@ -1009,7 +1037,7 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         try:
             res = _chat_job_manager.clone_session(
                 session_id,
-                up_to_turn_id=raw_turn_id,
+                up_to_turn_id=clean_turn_id or None,
                 title=raw_title,
             )
         except KeyError as exc:
@@ -1947,38 +1975,72 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         except (ValueError, TypeError):
             since_seq = 0
 
+        src_q = source.lower()
+        text_q = q_text.lower()
+        compact = (query_params.get("compact", [""])[0] or "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+        has_text_filter = bool(src_q or text_q)
+
         entries, total = _bridge_log_store.query(
             level=level,
-            limit=_LOG_RING_BUFFER_MAX,
+            limit=_LOG_RING_BUFFER_MAX if has_text_filter else capped_limit,
             after_id=after_id,
             since_seq=since_seq,
         )
         extra_secrets = _collect_known_runtime_secrets()
-        src_q = source.lower()
-        text_q = q_text.lower()
-        capped_limit = max(1, min(int(limit or 200), _LOG_RING_BUFFER_MAX))
+        current_sig = _redaction_secrets_signature(extra_secrets)
+        redaction_sigs = _bridge_log_store.snapshot_redaction_signatures()
+
         safe_entries: list[dict[str, Any]] = []
-        for entry in entries:
-            safe_entry = self._redact_log_entry(entry, extra_secrets=extra_secrets)
-            if src_q and src_q not in str(safe_entry.get("source", "")).lower():
-                continue
-            if text_q:
-                hay = f"{safe_entry.get('level', '')} {safe_entry.get('source', '')} {safe_entry.get('message', '')}".lower()
-                if text_q not in hay:
+        if has_text_filter:
+            for entry in reversed(entries):
+                entry_id = entry.get("id")
+                if (
+                    isinstance(entry_id, int)
+                    and redaction_sigs.get(entry_id) == current_sig
+                ):
+                    safe_entry = entry
+                else:
+                    safe_entry = self._redact_log_entry(
+                        entry, extra_secrets=extra_secrets
+                    )
+                if src_q and src_q not in str(safe_entry.get("source", "")).lower():
                     continue
-            safe_entries.append(safe_entry)
-        if len(safe_entries) > capped_limit:
-            safe_entries = safe_entries[-capped_limit:]
-        self._send_json(
-            {
-                "success": True,
-                "entries": safe_entries,
-                "logs": safe_entries,
-                "latest_seq": _bridge_log_store.latest_seq,
-                "total_buffered": total,
-                "log_file": "~/.pai/logs/bridge.log",
-            }
-        )
+                if text_q:
+                    hay = f"{safe_entry.get('level', '')} {safe_entry.get('source', '')} {safe_entry.get('message', '')}".lower()
+                    if text_q not in hay:
+                        continue
+                safe_entries.append(safe_entry)
+                if len(safe_entries) >= capped_limit:
+                    break
+            safe_entries.reverse()
+        else:
+            for entry in entries:
+                entry_id = entry.get("id")
+                if (
+                    isinstance(entry_id, int)
+                    and redaction_sigs.get(entry_id) == current_sig
+                ):
+                    safe_entries.append(entry)
+                else:
+                    safe_entries.append(
+                        self._redact_log_entry(entry, extra_secrets=extra_secrets)
+                    )
+
+        payload: dict[str, Any] = {
+            "success": True,
+            "entries": safe_entries,
+            "latest_seq": _bridge_log_store.latest_seq,
+            "total_buffered": total,
+            "log_file": "~/.pai/logs/bridge.log",
+        }
+        if not compact:
+            payload["logs"] = safe_entries
+        self._send_json(payload)
 
     def _handle_diagnostics_export(self) -> None:
         doctor_data = self._collect_doctor_payload()
@@ -3687,6 +3749,43 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             },
         )
 
+    @staticmethod
+    def _get_ecc_skills_state_path() -> Path:
+        return get_plugins_config_path().parent / "ecc_skills_state.json"
+
+    @classmethod
+    def _load_ecc_skills_state(cls) -> dict[str, bool]:
+        state_path = cls._get_ecc_skills_state_path()
+        try:
+            if state_path.is_symlink() or not state_path.is_file():
+                return {}
+            raw = json.loads(state_path.read_text(encoding="utf-8"))
+            if not isinstance(raw, dict):
+                return {}
+            return {str(k): bool(v) for k, v in raw.items() if isinstance(k, str) and k}
+        except Exception:
+            _log.debug(
+                "PAIBridgeHandler._load_ecc_skills_state suppressed exception",
+                exc_info=True,
+            )
+            return {}
+
+    @classmethod
+    def _save_ecc_skills_state(cls, state: dict[str, bool]) -> bool:
+        state_path = cls._get_ecc_skills_state_path()
+        try:
+            if state_path.is_symlink() or state_path.parent.is_symlink():
+                return False
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_io_mod.atomic_write_json(state_path, state, indent=2)
+            return True
+        except Exception:
+            _log.debug(
+                "PAIBridgeHandler._save_ecc_skills_state failed",
+                exc_info=True,
+            )
+            return False
+
     def _handle_skills_list(
         self, query_params: dict[str, list[str]] | None = None
     ) -> None:
@@ -3698,20 +3797,27 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
             "yes",
         )
         ecc_raw = load_ecc_skills_catalog()
-        ecc_compact = [
-            {
-                "id": s.get("id"),
-                "slug": s.get("slug"),
-                "name": s.get("name"),
-                "category": s.get("category"),
-                "description": s.get("description"),
-                "tags": s.get("tags", [])[:6],
-                "enabled": bool(s.get("enabled", True)),
-                "trust_score": s.get("trust_score", 95),
-                "trust_badge": s.get("trust_badge", "VERIFIED"),
-            }
-            for s in ecc_raw
-        ]
+        ecc_state = self._load_ecc_skills_state()
+        ecc_compact = []
+        for s in ecc_raw:
+            sid = str(s.get("id") or "")
+            enabled_val = (
+                ecc_state[sid] if sid in ecc_state else bool(s.get("enabled", True))
+            )
+            ecc_compact.append(
+                {
+                    "id": s.get("id"),
+                    "slug": s.get("slug"),
+                    "name": s.get("name"),
+                    "category": s.get("category"),
+                    "description": s.get("description"),
+                    "tags": s.get("tags", [])[:6],
+                    "enabled": enabled_val,
+                    "trust_score": s.get("trust_score", 95),
+                    "trust_badge": s.get("trust_badge", "VERIFIED"),
+                    "skill_prompt": s.get("skill_prompt", ""),
+                }
+            )
         self._send_json(
             {
                 "success": True,
@@ -3762,7 +3868,13 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
         return {"success": False, "error": f"Unknown diagnostic kind: {kind}"}
 
     def _handle_skill_toggle(self, body: dict[str, Any]) -> None:
-        s_id = body.get("skill", "").strip()
+        s_id = str(body.get("skill") or "").strip()
+        if not s_id:
+            self._send_json(
+                {"success": False, "error": "Skill identifier is required."},
+                status=400,
+            )
+            return
         val = bool(body.get("enabled", True))
         if s_id == "internet":
             set_internet_enabled(val)
@@ -3800,6 +3912,23 @@ class PAIBridgeHandler(_ChatPipelineHandlerMixin, BaseHTTPRequestHandler):
                 s["enabled"] = val
         if s_id in ("internet", "factcheck"):
             _sync_privacy_skills_catalog()
+        # Update ECC curated skill state if applicable
+        ecc_raw = load_ecc_skills_catalog()
+        matched_ecc = [s for s in ecc_raw if str(s.get("id") or "") == s_id]
+        if matched_ecc:
+            ecc_state = self._load_ecc_skills_state()
+            ecc_state[s_id] = val
+            if not self._save_ecc_skills_state(ecc_state):
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Failed to persist ECC skill toggle state.",
+                    },
+                    status=500,
+                )
+                return
+            for s in matched_ecc:
+                s["enabled"] = val
         # Update custom plugins config if applicable
         p_cfg = get_plugins_config_path()
         if p_cfg.is_file():

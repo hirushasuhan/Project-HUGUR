@@ -1,4 +1,4 @@
-# ruff: noqa: E402, F841
+# ruff: noqa: E402
 """Bridge HTTP route handlers for the `rag` domain namespace."""
 
 from __future__ import annotations
@@ -31,9 +31,7 @@ from ..system_service import parse_uploaded_file_content
 
 
 def _get_route_14(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     proj_q = query_params.get("project_path", [""])[0].strip()
     try:
         gb = _get_workspace_graph_bridge(proj_q)
@@ -65,27 +63,20 @@ def _get_route_14(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_19(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     city = query_params.get("city", [""])[0]
     ok, msg, raw = fetch_live_weather(city)
     self._send_json({"success": ok, "message": msg, "data": raw})
 
 
 def _get_route_20(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     q = query_params.get("q", [""])[0]
     ok, msg, res = search_web(q)
     self._send_json({"success": ok, "message": msg, "results": res})
 
 
 def _get_route_86(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(
         {
             "success": True,
@@ -97,9 +88,6 @@ def _get_route_86(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_87(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
-    body = ctx.body
     self._send_json(
         {
             "success": True,
@@ -111,8 +99,6 @@ def _get_route_87(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_140(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     try:
         gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
@@ -143,8 +129,6 @@ def _post_route_140(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_141(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     try:
         gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
@@ -168,8 +152,6 @@ def _post_route_141(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_142(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     try:
         gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
@@ -199,8 +181,6 @@ def _post_route_142(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_145(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     if not is_internet_enabled():
         self._send_json(
@@ -229,8 +209,6 @@ def _post_route_145(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_225(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     col_name = str(body.get("name") or "").strip()
     col_desc = str(body.get("description") or "").strip()
@@ -244,8 +222,6 @@ def _post_route_225(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_229(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     col_id = str(body.get("collection_id") or body.get("id") or "").strip()
     if not col_id:
@@ -265,8 +241,6 @@ def _post_route_229(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_230(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
 
     col_id = str(body.get("collection_id") or "").strip()
@@ -330,8 +304,6 @@ def _post_route_230(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_231(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
-    query_params = ctx.query_params
     body = ctx.body
     doc_id = str(body.get("doc_id") or body.get("id") or "").strip()
     if not doc_id:
@@ -348,9 +320,7 @@ def _post_route_231(self: Any, ctx: RouteContext) -> None:
 
 
 def _delete_route_238(self: Any, ctx: RouteContext) -> None:
-    path = ctx.path
     query_params = ctx.query_params
-    body = ctx.body
     col_id = (query_params.get("id", [""])[0] or "").strip()
     if not col_id:
         self._send_json(
