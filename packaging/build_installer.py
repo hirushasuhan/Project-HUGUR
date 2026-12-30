@@ -207,6 +207,7 @@ def build_inno_installer(
                 cwd=repo_root,
                 capture_output=True,
                 text=True,
+                check=False,
             )
             if proc.returncode == 0:
                 tag_found = True
@@ -232,7 +233,7 @@ def build_inno_installer(
         except Exception as e:
             raise InstallerBuildError(
                 f"Failed to read payload manifest at {manifest_file}: {e}"
-            )
+            ) from e
 
         manifest_files = manifest_data.get("files", {})
         if "tools/update_path.ps1" not in manifest_files:
@@ -370,7 +371,7 @@ def build_inno_installer(
     ]
 
     logger.info("Running ISCC: %s", " ".join(cmd))
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise InstallerBuildError(
             f"ISCC compilation failed (exit code {proc.returncode}):\n{proc.stdout}\n{proc.stderr}"

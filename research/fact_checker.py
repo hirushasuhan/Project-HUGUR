@@ -44,7 +44,6 @@ _AUTO_FACTCHECK_ENABLED: bool = True
 
 def is_factcheck_enabled() -> bool:
     """Return whether automated fact-checking is globally enabled."""
-    global _AUTO_FACTCHECK_ENABLED
     return _AUTO_FACTCHECK_ENABLED
 
 
@@ -233,8 +232,8 @@ def extract_verifiable_claims(text: str, max_claims: int = 3) -> list[str]:
         )
         raw_parts = re.split(r"(?<=[.!?])\s+", safe)
         parts = [p.replace("<PROTECTED_SPACE>", " ") for p in raw_parts]
-        for p in parts:
-            p = p.strip()
+        for raw_p in parts:
+            p = raw_p.strip()
             if not p:
                 continue
             if len(p) < 20 or len(p) > 280:
@@ -921,7 +920,7 @@ def verify_text_claims(text: str, max_claims: int = 3) -> list[FactualClaim]:
         executor.shutdown(wait=False, cancel_futures=True)
 
     results: list[FactualClaim] = []
-    for prepared, fut in zip(prepared_claims, futures):
+    for prepared, fut in zip(prepared_claims, futures, strict=False):
         if fut.done() and not fut.cancelled():
             try:
                 results.append(fut.result())

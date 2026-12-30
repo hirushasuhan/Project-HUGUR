@@ -6394,7 +6394,7 @@ class _ChatPipelineHandlerMixin:
         handler_self = self
         local_seen = 0
 
-        for idx, m_name in enumerate(cleaned_models):
+        for _idx, m_name in enumerate(cleaned_models):
             task_id = f"chat_{uuid.uuid4().hex[:10]}"
             is_local = not bool(is_cloud_model(m_name))
             is_queued = bool(queue_local_seq and is_local and local_seen > 0)

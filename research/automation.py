@@ -253,6 +253,7 @@ def copy_to_clipboard(text: str) -> bool:
                         "check": False,
                     }
                 ),
+                check=False,
             )
             return proc.returncode == 0
         if sys.platform == "darwin" and shutil.which("pbcopy"):

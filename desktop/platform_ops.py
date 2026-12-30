@@ -160,7 +160,7 @@ def _run_tkinter_folder_dialog(
         if is_windows:
             run_kwargs = no_window_kwargs(run_kwargs)
 
-        proc = subprocess.run(cmd, **run_kwargs)
+        proc = subprocess.run(cmd, **run_kwargs, check=False)
 
         selected_path = ""
         if os.path.exists(tmp_path):
@@ -218,6 +218,7 @@ def _open_windows_folder_dialog(
                         "timeout": 300.0,
                     }
                 ),
+                check=False,
             )
             if proc.returncode == 0:
                 if os.path.isfile(out_txt):
@@ -294,6 +295,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.SelectedPath) {
                     "timeout": 180.0,
                 }
             ),
+            check=False,
         )
         try:
             os.remove(ps1_file)
@@ -447,6 +449,7 @@ def stop_ollama_for_storage_switch(
                             "timeout": 3.0,
                         }
                     ),
+                    check=False,
                 )
             except Exception:
                 _log.debug("taskkill ollama.exe failed on win32", exc_info=True)

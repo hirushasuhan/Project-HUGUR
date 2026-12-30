@@ -183,7 +183,10 @@ class TestChatRecoveryAndVersioning(unittest.TestCase):
 
         # Syntax check full app.js
         chk = subprocess.run(
-            [node_bin, "--check", str(APP_JS)], capture_output=True, text=True
+            [node_bin, "--check", str(APP_JS)],
+            capture_output=True,
+            text=True,
+            check=False,
         )
         self.assertEqual(chk.returncode, 0, f"node --check failed:\n{chk.stderr}")
 
@@ -263,7 +266,9 @@ assert.deepStrictEqual(histBeforeQ2, [
 console.log(JSON.stringify({ ok: true }));
 """
         )
-        proc = subprocess.run([node_bin, "-e", driver], capture_output=True, text=True)
+        proc = subprocess.run(
+            [node_bin, "-e", driver], capture_output=True, text=True, check=False
+        )
         self.assertEqual(
             proc.returncode,
             0,

@@ -297,6 +297,7 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                                 "check": False,
                             }
                         ),
+                        check=False,
                     )
                     if proc.returncode != 0:
                         syntax_errors.append(
@@ -313,6 +314,7 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                                 "check": False,
                             }
                         ),
+                        check=False,
                     )
                     if proc.returncode != 0:
                         syntax_errors.append(
@@ -515,6 +517,7 @@ def run_antigravity_continuous_task(
                         "check": False,
                     }
                 ),
+                check=False,
             )
             out_preview = (proc.stdout or "").strip()
             if out_preview:

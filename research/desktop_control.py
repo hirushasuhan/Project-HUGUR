@@ -210,6 +210,7 @@ class DesktopController:
                         "check": False,
                     }
                 ),
+                check=False,
             )
         except subprocess.TimeoutExpired as exc:
             raise DesktopControlError(

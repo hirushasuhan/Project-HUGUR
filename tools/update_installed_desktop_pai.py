@@ -78,6 +78,7 @@ def update_pai_installation():
                         "capture_output": True,
                     }
                 ),
+                check=False,
             )
             subprocess.run(
                 ["taskkill", "/F", "/IM", "pai-desktop.exe"],
@@ -87,6 +88,7 @@ def update_pai_installation():
                         "capture_output": True,
                     }
                 ),
+                check=False,
             )
             out = subprocess.check_output(
                 [
@@ -104,8 +106,8 @@ def update_pai_installation():
                 ),
             )
             pids = set()
-            for line in out.splitlines():
-                line = line.strip()
+            for raw_line in out.splitlines():
+                line = raw_line.strip()
                 if line.isdigit():
                     pid = int(line)
                     if pid > 0 and pid != os.getpid():
@@ -119,6 +121,7 @@ def update_pai_installation():
                             "capture_output": True,
                         }
                     ),
+                    check=False,
                 )
             time.sleep(0.4)
         except Exception as e:

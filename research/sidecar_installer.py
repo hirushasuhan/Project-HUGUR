@@ -287,6 +287,7 @@ def _verify_binary_runnable(exe_path: Path) -> bool:
                     "timeout": 5.0,
                 }
             ),
+            check=False,
         )
         return proc.returncode not in _WIN_STATUS_DLL_NOT_FOUND
     except (OSError, subprocess.SubprocessError):
@@ -476,7 +477,7 @@ def _stream_download_resumable(
             if isinstance(exc, net_guard.UrlRejected):
                 raise
             if abort_event is not None and abort_event.is_set():
-                raise InterruptedError("Download cancelled by user.")
+                raise InterruptedError("Download cancelled by user.") from exc
             if attempt >= max_retries:
                 raise
             wait_s = min(2**attempt, 8)

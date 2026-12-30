@@ -120,11 +120,28 @@ def run_mypy(
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def load_baseline(baseline_path: Path = DEFAULT_BASELINE_PATH) -> dict[str, int]:
-    """Load committed per-file mypy error baseline counts."""
+def load_baseline_payload(
+    baseline_path: Path = DEFAULT_BASELINE_PATH,
+) -> dict[str, object]:
+    """Load the raw JSON payload from mypy_baseline.json."""
     if not baseline_path.is_file():
         raise FileNotFoundError(f"Mypy baseline file not found: {baseline_path}")
     raw = json.loads(baseline_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(
+            "Invalid mypy_baseline.json: top-level JSON must be an object."
+        )
+    errors_map = raw.get("baseline_errors", {})
+    if not isinstance(errors_map, dict):
+        raise ValueError(
+            "Invalid mypy_baseline.json: 'baseline_errors' must be a dict."
+        )
+    return raw
+
+
+def load_baseline(baseline_path: Path = DEFAULT_BASELINE_PATH) -> dict[str, int]:
+    """Load committed per-file mypy error baseline counts."""
+    raw = load_baseline_payload(baseline_path)
     errors_map = raw.get("baseline_errors", {})
     if not isinstance(errors_map, dict):
         raise ValueError(
@@ -168,11 +185,16 @@ def evaluate_ratchet(
     production_files: list[str],
     errors_by_file: dict[str, list[str]],
     baseline: dict[str, int],
+    *,
+    strict_headroom: bool = True,
+    baseline_metadata: dict[str, object] | None = None,
 ) -> tuple[bool, list[str]]:
     """Compare live mypy errors against committed baseline counts."""
     prod_set = set(production_files)
     regressions: list[tuple[str, int, int, list[str]]] = []
     improvements: list[tuple[str, int, int]] = []
+    stale_entries: list[tuple[str, int]] = []
+    header_mismatches: list[str] = []
     clean_count = 0
     total_actual = 0
 
@@ -188,6 +210,11 @@ def evaluate_ratchet(
         elif actual_count < expected_max:
             improvements.append((rel_path, expected_max, actual_count))
 
+    # Catch stale baseline entries whose files were removed or renamed
+    for rel_path, expected_max in sorted(baseline.items()):
+        if rel_path not in prod_set:
+            stale_entries.append((rel_path, expected_max))
+
     # Also catch any error emitted for an unexpected file outside baseline
     for rel_path, actual_lines in sorted(errors_by_file.items()):
         if rel_path not in prod_set and rel_path.startswith(("research/", "desktop/")):
@@ -200,6 +227,28 @@ def evaluate_ratchet(
                         (rel_path, expected_max, len(actual_lines), actual_lines)
                     )
 
+    if baseline_metadata is not None:
+        expected_headers: dict[str, int] = {
+            "production_file_count": len(production_files),
+            "clean_file_count": clean_count,
+            "legacy_file_count": len(production_files) - clean_count,
+            "total_legacy_errors": total_actual,
+        }
+        for key, expected_val in expected_headers.items():
+            raw_val = baseline_metadata.get(key)
+            if (
+                not isinstance(raw_val, int)
+                or isinstance(raw_val, bool)
+                or raw_val != expected_val
+            ):
+                header_mismatches.append(
+                    f"  - {key}: baseline={raw_val!r}, live={expected_val}"
+                )
+
+    headroom_points = sum(
+        old_cnt - new_cnt for _, old_cnt, new_cnt in improvements
+    ) + sum(cnt for _, cnt in stale_entries)
+
     lines: list[str] = [
         "=" * 80,
         f"MYPY BASELINE RATCHET GATE (mypy=={PINNED_MYPY_VERSION}, Python 3.12)",
@@ -207,17 +256,36 @@ def evaluate_ratchet(
         f"Production modules checked : {len(production_files)}",
         f"Strict 0-error clean files : {clean_count}",
         f"Total legacy mypy errors   : {total_actual} (baseline cap: {sum(baseline.values())})",
+        f"Strict headroom mode       : {'ENABLED' if strict_headroom else 'DISABLED'}",
     ]
 
     if improvements:
         lines.append("")
+        status_label = "STALE HEADROOM" if strict_headroom else "IMPROVEMENTS"
         lines.append(
-            f"IMPROVEMENTS ({len(improvements)} file(s) reduced mypy errors; "
+            f"{status_label} ({len(improvements)} file(s), {headroom_points} headroom point(s) below baseline; "
             "run `python tools/check_mypy_ratchet.py --update-baseline` to lock in):"
         )
         for rel_path, old_cnt, new_cnt in improvements:
             promo = " [PROMOTED TO STRICT 0-ERROR]" if new_cnt == 0 else ""
             lines.append(f"  - {rel_path}: {old_cnt} -> {new_cnt}{promo}")
+
+    if stale_entries:
+        lines.append("")
+        lines.append(
+            f"STALE BASELINE ENTRIES ({len(stale_entries)} file(s) no longer in discovered production files; "
+            "run `python tools/check_mypy_ratchet.py --update-baseline` to prune):"
+        )
+        for rel_path, old_cnt in stale_entries:
+            lines.append(f"  - {rel_path}: baseline {old_cnt} (file absent)")
+
+    if header_mismatches:
+        lines.append("")
+        lines.append(
+            "STALE BASELINE HEADER (header counts drifted from discovered production files; "
+            "run `python tools/check_mypy_ratchet.py --update-baseline` to refresh):"
+        )
+        lines.extend(header_mismatches)
 
     if regressions:
         lines.append("")
@@ -229,6 +297,11 @@ def evaluate_ratchet(
                 lines.append(f"         {err}")
             if len(err_lines) > 20:
                 lines.append(f"         ... and {len(err_lines) - 20} more error(s)")
+
+    has_headroom_failure = strict_headroom and bool(
+        improvements or stale_entries or header_mismatches
+    )
+    if regressions or has_headroom_failure:
         lines.append("=" * 80)
         lines.append("MYPY RATCHET VERDICT: FAIL")
         lines.append("=" * 80)
@@ -260,6 +333,11 @@ def main(argv: list[str] | None = None) -> int:
         "--update-baseline",
         action="store_true",
         help="Regenerate tools/mypy_baseline.json from current mypy output.",
+    )
+    parser.add_argument(
+        "--allow-headroom",
+        action="store_true",
+        help="Allow live errors below baseline caps and stale header counts without failing.",
     )
     args = parser.parse_args(argv)
 
@@ -301,9 +379,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        baseline_payload = load_baseline_payload(baseline_path)
         baseline = load_baseline(baseline_path)
         passed, report_lines = evaluate_ratchet(
-            production_files, errors_by_file, baseline
+            production_files,
+            errors_by_file,
+            baseline,
+            strict_headroom=not args.allow_headroom,
+            baseline_metadata=baseline_payload,
         )
         print("\n".join(report_lines))
         return 0 if passed else 1

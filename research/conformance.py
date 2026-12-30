@@ -2754,7 +2754,9 @@ def run_differential_test(num_cases: int, seed: int) -> int:
     )
     cmd = [cargo_exe, "run", "--quiet", "--", "--differential", fuzz_file]
 
-    proc = subprocess.run(cmd, cwd=core_dir, env=env, capture_output=True, text=True)
+    proc = subprocess.run(
+        cmd, cwd=core_dir, env=env, capture_output=True, text=True, check=False
+    )
     print(proc.stdout)
     if proc.stderr:
         print(proc.stderr, file=sys.stderr)

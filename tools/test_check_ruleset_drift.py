@@ -432,7 +432,7 @@ class TestCheckRulesetDrift(unittest.TestCase):
         requested_urls: list[str] = []
 
         def fake_urlopen(req: object, timeout: int = 20) -> mock.MagicMock:
-            url = getattr(req, "full_url")
+            url = req.full_url
             requested_urls.append(url)
             resp = mock.MagicMock()
             resp.__enter__.return_value = resp
@@ -500,7 +500,7 @@ class TestCheckRulesetDrift(unittest.TestCase):
                     next_url: str = bad_next,
                     _urls: list[str] = requested_urls,
                 ) -> mock.MagicMock:
-                    _urls.append(getattr(req, "full_url"))
+                    _urls.append(req.full_url)
                     resp = mock.MagicMock()
                     resp.__enter__.return_value = resp
                     resp.read.return_value = b"[]"

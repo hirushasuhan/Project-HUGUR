@@ -113,7 +113,9 @@ class TestModelHubAccessibility(unittest.TestCase):
             ("hub-tab-queue", "hub-panel-queue", "false", "-1"),
         ]
         self.assertEqual(len(tabs), len(expected))
-        for tab, (tab_id, panel_id, selected, tabindex) in zip(tabs, expected):
+        for tab, (tab_id, panel_id, selected, tabindex) in zip(
+            tabs, expected, strict=False
+        ):
             self.assertEqual(tab.get("id"), tab_id)
             self.assertEqual(tab.get("role"), "tab")
             self.assertEqual(tab.get("aria-controls"), panel_id)

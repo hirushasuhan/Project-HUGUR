@@ -199,7 +199,7 @@ def check_n_plus_1_progress(
         cmd = [sys.executable, str(pai_py), "doctor", "--json", "--skip-smoke"]
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     except Exception:
         proc = None
 
@@ -214,7 +214,9 @@ def check_n_plus_1_progress(
                 "--json",
                 "--skip-smoke",
             ]
-            proc = subprocess.run(fallback_cmd, capture_output=True, text=True)
+            proc = subprocess.run(
+                fallback_cmd, capture_output=True, text=True, check=False
+            )
 
     data = None
     if proc.stdout.strip():
@@ -280,6 +282,7 @@ def check_n_plus_1_progress(
                     cwd=repo_root,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 res_tree_res = subprocess.run(
                     ["git", "rev-parse", "HEAD:research"],
@@ -293,6 +296,7 @@ def check_n_plus_1_progress(
                     cwd=repo_root,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 if (
                     eval_core_tree_res.returncode == 0

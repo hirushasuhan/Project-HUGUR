@@ -972,6 +972,7 @@ def _terminate_pid(pid: int | None, timeout: float = 2.5) -> None:
             subprocess.run(
                 ["taskkill", "/F", "/PID", str(pid)],
                 **no_window_kwargs({"capture_output": True}),
+                check=False,
             )
         except Exception:
             pass
@@ -1096,10 +1097,12 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
             subprocess.run(
                 ["taskkill", "/F", "/IM", "hugur-desktop.exe"],
                 **no_window_kwargs({"capture_output": True}),
+                check=False,
             )
             subprocess.run(
                 ["taskkill", "/F", "/IM", "pai-desktop.exe"],
                 **no_window_kwargs({"capture_output": True}),
+                check=False,
             )
             time.sleep(0.4)
         except Exception as exc:

@@ -181,6 +181,7 @@ def probe_nvidia_smi_vram() -> float:
                     "timeout": 5,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return float(proc.stdout.strip().splitlines()[0].strip())
@@ -216,6 +217,7 @@ def survey_gpu_windows() -> tuple[str | None, float, str | None, list[dict[str, 
                     "timeout": 10,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -298,6 +300,7 @@ def survey_cpu_windows() -> tuple[int, int, str]:
                     "timeout": 10,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -341,6 +344,7 @@ def survey_npu_windows() -> tuple[bool, str | None]:
                     "timeout": 10,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -454,7 +458,9 @@ def load_trust_keys(trust_path: Path | str | None = None) -> list[dict[str, Any]
     try:
         data = json.loads(resolved_path.read_text(encoding="utf-8"))
     except Exception as e:
-        raise CatalogSecurityError(f"Failed to read trust root '{resolved_path}': {e}")
+        raise CatalogSecurityError(
+            f"Failed to read trust root '{resolved_path}': {e}"
+        ) from e
 
     keys = data.get("keys")
     if not isinstance(keys, list) or len(keys) == 0:
@@ -585,7 +591,7 @@ def verify_catalog_payload(
             if age_seconds < -86400:  # Clock skew beyond 24h into future
                 raise CatalogSecurityError("Catalog issued_utc is in the future")
         except ValueError as ve:
-            raise CatalogSecurityError(f"Malformed issued_utc timestamp: {ve}")
+            raise CatalogSecurityError(f"Malformed issued_utc timestamp: {ve}") from ve
 
     # 6. Optional Publisher Block Validation (Finding CL)
     # Allows certificate rotation for external binaries (Ollama) via signed catalog
@@ -691,7 +697,7 @@ def verify_catalog_payload(
     try:
         sig_bytes = bytes.fromhex(sig_hex)
     except ValueError:
-        raise CatalogSecurityError("Invalid hex signature in catalog")
+        raise CatalogSecurityError("Invalid hex signature in catalog") from None
 
     verified = False
     for key_entry in active_keys:
@@ -1061,6 +1067,7 @@ def verify_authenticode_publisher(
                     "timeout": 15,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0:
             return True
@@ -1081,7 +1088,7 @@ def verify_authenticode_publisher(
             raise
         raise OllamaVerificationError(
             f"Failed to execute Authenticode verification: {e}"
-        )
+        ) from e
 
 
 # -----------------------------------------------------------------------------
@@ -1701,7 +1708,7 @@ def pull_model_stream(
             if cancel_token and cancel_token.is_cancelled():
                 raise DownloadCancelledError(
                     f"Model download '{model_id}' was cancelled by user"
-                )
+                ) from err
             # Finding CX: 4xx client errors fail immediately without retrying!
             if 400 <= err.code < 500:
                 body = ""
@@ -1758,7 +1765,7 @@ def pull_model_stream(
             if cancel_token and cancel_token.is_cancelled():
                 raise DownloadCancelledError(
                     f"Model download '{model_id}' was cancelled by user"
-                )
+                ) from e
             retries_left -= 1
             if retries_left < 0:
                 msg = f"Network connection lost after {max_retries} retries: {e}"
@@ -1768,7 +1775,7 @@ def pull_model_stream(
                     )
                 if bar:
                     bar.finish(success=False, message=msg)
-                raise ModelPullError("NETWORK_ERROR", msg)
+                raise ModelPullError("NETWORK_ERROR", msg) from e
 
             logger.warning(
                 "Network interruption pulling %s: %s; retrying in %.2fs (retries left: %d)",

@@ -43,7 +43,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: dict[str, str] = None
+    output_files: dict[str, str] | None = None
 
 
 _NPROC_HEADROOM_MARGIN = 4
@@ -265,6 +265,7 @@ def is_bwrap_functional() -> bool:
                 probe_cmd,
                 capture_output=True,
                 timeout=2.0,
+                check=False,
             )
             if res.returncode == 0:
                 return True
@@ -791,6 +792,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             cwd=pos_control_dir,
             capture_output=True,
             timeout=5.0,
+            check=False,
         )
         pos_report = os.path.join(pos_control_dir, "probe_report.txt")
         if not os.path.exists(pos_report):

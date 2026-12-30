@@ -83,6 +83,7 @@ def launch_desktop_app_via_boundary(wait_for_exit: bool = False) -> tuple[bool, 
             encoding="utf-8",
             errors="replace",
             **no_window_kwargs(),
+            check=False,
         )
     except OSError as exc:
         return False, f"Failed to invoke desktop launcher subprocess: {exc}"

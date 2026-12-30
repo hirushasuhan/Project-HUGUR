@@ -22,8 +22,10 @@ import socket
 import ssl
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
+
+_GLOBAL_DEFAULT_TIMEOUT: Any = getattr(socket, "_GLOBAL_DEFAULT_TIMEOUT", None)
 
 ALLOWED_SCHEMES = {"http", "https"}
 ALLOWED_PORTS = {80, 443}
@@ -178,7 +180,7 @@ def _parse_literal_ip(
         try:
             return ipaddress.IPv6Address(host_str)
         except ValueError as e:
-            raise UrlRejected(f"invalid IPv6 literal: {e}")
+            raise UrlRejected(f"invalid IPv6 literal: {e}") from e
     octets = host_str.split(".")
     if len(octets) == 4 and all(o and o.isascii() and o.isdigit() for o in octets):
         if any(len(o) > 1 and o.startswith("0") for o in octets):
@@ -239,7 +241,7 @@ def is_ip_blocked(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 def validate_resolved_ips(
-    ips: list[str | ipaddress.IPv4Address | ipaddress.IPv6Address],
+    ips: Sequence[str | ipaddress.IPv4Address | ipaddress.IPv6Address],
     allow_private: bool = False,
 ) -> list[str]:
     """Pure validator for resolved IP addresses."""
@@ -373,9 +375,9 @@ def validate_url(
     try:
         infos = socket.getaddrinfo(host_str, port, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
-        raise UrlRejected(f"DNS resolution failed: {e}")
+        raise UrlRejected(f"DNS resolution failed: {e}") from e
 
-    raw_ips: list[str] = [info[4][0].split("%")[0] for info in infos]
+    raw_ips: list[str] = [str(info[4][0]).split("%")[0] for info in infos]
     validated_ips = validate_resolved_ips(
         raw_ips,
         allow_private=allow_private or loopback_permitted,
@@ -440,7 +442,7 @@ def _get_pinned_ips(req: urllib.request.Request) -> list[str] | None:
 def _connect_pinned_ip(
     ip_str: str,
     port: int,
-    timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+    timeout: Any = _GLOBAL_DEFAULT_TIMEOUT,
     source_address: tuple[str, int] | None = None,
 ) -> socket.socket:
     """Open a TCP socket directly to a validated IPv4/IPv6 literal without invoking getaddrinfo."""
@@ -454,7 +456,7 @@ def _connect_pinned_ip(
 
     sock = socket.socket(family, socket.SOCK_STREAM)
     try:
-        if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+        if timeout is not _GLOBAL_DEFAULT_TIMEOUT:
             sock.settimeout(timeout)
         if source_address:
             sock.bind(source_address)
@@ -468,7 +470,7 @@ def _connect_pinned_ip(
 def _connect_pinned_ips(
     ips: list[str],
     port: int,
-    timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+    timeout: Any = _GLOBAL_DEFAULT_TIMEOUT,
     source_address: tuple[str, int] | None = None,
 ) -> socket.socket:
     """Connect to the first reachable validated IP without performing a second DNS lookup."""
@@ -489,11 +491,14 @@ def _connect_pinned_ips(
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """HTTPConnection that connects directly to validated IPs while preserving the Host header."""
 
+    source_address: tuple[str, int] | None
+    _tunnel_host: str | None
+
     def __init__(
         self,
         host: str,
         port: int | None = None,
-        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+        timeout: Any = _GLOBAL_DEFAULT_TIMEOUT,
         source_address: tuple[str, int] | None = None,
         blocksize: int = 8192,
         *,
@@ -516,18 +521,24 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
             source_address=self.source_address,
         )
         if self._tunnel_host:
-            self._tunnel()
+            tunnel_fn = getattr(self, "_tunnel", None)
+            if callable(tunnel_fn):
+                tunnel_fn()
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """HTTPSConnection that connects directly to validated IPs while preserving Host and TLS SNI/verification."""
+
+    source_address: tuple[str, int] | None
+    _tunnel_host: str | None
+    _context: ssl.SSLContext
 
     def __init__(
         self,
         host: str,
         port: int | None = None,
         *,
-        timeout: Any = socket._GLOBAL_DEFAULT_TIMEOUT,
+        timeout: Any = _GLOBAL_DEFAULT_TIMEOUT,
         source_address: tuple[str, int] | None = None,
         context: ssl.SSLContext | None = None,
         blocksize: int = 8192,
@@ -552,7 +563,9 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         )
         self.sock = raw_sock
         if self._tunnel_host:
-            self._tunnel()
+            tunnel_fn = getattr(self, "_tunnel", None)
+            if callable(tunnel_fn):
+                tunnel_fn()
             server_hostname = self._tunnel_host
         else:
             server_hostname = self.host
@@ -671,7 +684,7 @@ class PinnedHTTPSHandler(_PinnedHandlerMixin, urllib.request.HTTPSHandler):
         def _conn_factory(host: str, **kwargs: Any) -> _PinnedHTTPSConnection:
             return _PinnedHTTPSConnection(host, pinned_ips=pinned_ips, **kwargs)
 
-        return self.do_open(_conn_factory, req, context=self._context)
+        return self.do_open(_conn_factory, req, context=getattr(self, "_context", None))
 
 
 def _call_validator(
@@ -719,7 +732,7 @@ class GuardedRedirectHandler(urllib.request.HTTPRedirectHandler):
         effective_max = (
             self.max_redirections if max_redirections is None else max_redirections
         )
-        self.max_redirections = max(0, int(effective_max))
+        self.__dict__["max_redirections"] = max(0, int(effective_max))
         self.strip_auth_on_cross_origin = bool(strip_auth_on_cross_origin)
         self.allow_cross_origin = bool(allow_cross_origin)
         self.allow_loopback = bool(allow_loopback)

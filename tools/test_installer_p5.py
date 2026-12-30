@@ -143,7 +143,9 @@ class TestInstallerP5(unittest.TestCase):
                     f"$sc.Save(); "
                 )
                 subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", ps_script], timeout=5
+                    ["powershell", "-NoProfile", "-Command", ps_script],
+                    timeout=5,
+                    check=False,
                 )
             except Exception:
                 pass
@@ -165,6 +167,7 @@ class TestInstallerP5(unittest.TestCase):
                     ],
                     capture_output=True,
                     timeout=5,
+                    check=False,
                 )
             except Exception:
                 pass
@@ -184,7 +187,9 @@ class TestInstallerP5(unittest.TestCase):
             f"New-Item -Path 'HKCU:\\{subkey_name}' -Force | Out-Null; "
             f"Set-ItemProperty -Path 'HKCU:\\{subkey_name}' -Name 'Path' -Value '{initial_path}' -Type ExpandString",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=5, check=False
+        )
         self.assertEqual(
             res.returncode,
             0,
@@ -212,6 +217,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=5,
+            check=False,
         )
         self.assertEqual(
             res.returncode,
@@ -233,7 +239,9 @@ class TestInstallerP5(unittest.TestCase):
             "-Command",
             "Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8B7B61CA-C450-4E87-9F1B-4198A82711C9}_is1'",
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        res = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=5, check=False
+        )
         return (res.stdout or "").strip().lower() == "true"
 
     def test_01_agreement_text_completeness_and_sha256(self) -> None:
@@ -300,6 +308,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            check=False,
         )
         self.assertEqual(res.returncode, 0, f"update_path.ps1 Add failed: {res.stderr}")
         details = self._get_reg_path_details(sub)
@@ -328,6 +337,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            check=False,
         )
         self.assertEqual(res.returncode, 0)
         details = self._get_reg_path_details(sub)
@@ -355,6 +365,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            check=False,
         )
         self.assertEqual(
             res.returncode, 0, f"update_path.ps1 Remove failed: {res.stderr}"
@@ -385,6 +396,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            check=False,
         )
         self.assertNotEqual(res.returncode, 0, "Unsafe RegSubKey must fail closed")
         self.assertIn("Rejected non-test PAI_REG_SUBKEY", res.stderr)
@@ -478,6 +490,7 @@ class TestInstallerP5(unittest.TestCase):
             errors="replace",
             env=env,
             timeout=60,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -546,6 +559,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=10,
+            check=False,
         )
         self.assertEqual(
             ver_proc.returncode, 0, f"pai.exe --version failed: {ver_proc.stderr}"
@@ -588,6 +602,7 @@ class TestInstallerP5(unittest.TestCase):
             errors="replace",
             env=env,
             timeout=60,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0)
         self.assertTrue((install_target / "unins000.exe").is_file())
@@ -605,6 +620,7 @@ class TestInstallerP5(unittest.TestCase):
             errors="replace",
             env=env,
             timeout=60,
+            check=False,
         )
         self.assertEqual(
             uninst_proc.returncode, 0, f"Uninstaller failed: {uninst_proc.stderr}"
@@ -656,6 +672,7 @@ class TestInstallerP5(unittest.TestCase):
             errors="replace",
             env=env,
             timeout=60,
+            check=False,
         )
         self.assertEqual(res1.returncode, 0)
 
@@ -668,6 +685,7 @@ class TestInstallerP5(unittest.TestCase):
             errors="replace",
             env=env,
             timeout=60,
+            check=False,
         )
         self.assertEqual(res2.returncode, 0)
 
@@ -829,6 +847,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
         self.assertNotEqual(
             proc.returncode,
@@ -938,6 +957,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -1017,6 +1037,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
         self.assertEqual(
             proc.returncode, 0, f"Installer failed: {proc.stdout}\n{proc.stderr}"
@@ -1036,7 +1057,7 @@ class TestInstallerP5(unittest.TestCase):
         # 3. Run uninstaller silently
         unins_cmd = f'"{uninstaller_exe}" /VERYSILENT /SUPPRESSMSGBOXES'
         unins_proc = subprocess.run(
-            unins_cmd, capture_output=True, text=True, timeout=60
+            unins_cmd, capture_output=True, text=True, timeout=60, check=False
         )
         self.assertEqual(
             unins_proc.returncode,
@@ -1113,6 +1134,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
 
         # Must exit non-zero (PrepareToInstall failure)
@@ -1179,6 +1201,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
 
         # Must fail closed with non-zero exit code
@@ -1287,6 +1310,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -1358,6 +1382,7 @@ class TestInstallerP5(unittest.TestCase):
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -1452,6 +1477,7 @@ class TestInstallerP5(unittest.TestCase):
             errors="replace",
             env=env,
             timeout=60,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, f"Installer failed: {proc.stderr}")
 

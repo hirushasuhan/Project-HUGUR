@@ -751,12 +751,13 @@ def _build_bridge_api_route_registry(
             )
         )
     for spec in prefix_specs:
+        reg_spec = spec
         if (
-            spec.max_body_bytes_attr is None
-            and spec.max_body_bytes == _MAX_REQUEST_BODY
+            reg_spec.max_body_bytes_attr is None
+            and reg_spec.max_body_bytes == _MAX_REQUEST_BODY
         ):
-            spec = spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
-        registry.register(spec)
+            reg_spec = reg_spec._replace(max_body_bytes_attr="_MAX_REQUEST_BODY")
+        registry.register(reg_spec)
     return registry
 
 

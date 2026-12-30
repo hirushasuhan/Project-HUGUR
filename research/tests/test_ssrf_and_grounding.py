@@ -1315,7 +1315,9 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
                 "network_pipeline._http_get",
             )
             self.assertEqual(len(recorded_builds), len(labels))
-            for (op, first_handler), label in zip(recorded_builds, labels):
+            for (op, first_handler), label in zip(
+                recorded_builds, labels, strict=False
+            ):
                 _assert_proxy_free(op, first_handler, label)
 
 

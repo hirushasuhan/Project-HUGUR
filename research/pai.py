@@ -77,6 +77,7 @@ def probe_gpu() -> str:
                     "timeout": 1.5,
                 }
             ),
+            check=False,
         )
         if res.returncode == 0 and res.stdout.strip():
             return "; ".join(
@@ -105,6 +106,7 @@ def probe_gpu() -> str:
                         "timeout": 2.5,
                     }
                 ),
+                check=False,
             )
             if res.returncode == 0 and res.stdout.strip():
                 gpus = [
@@ -118,7 +120,9 @@ def probe_gpu() -> str:
     # 3. Linux: lspci or DRM
     elif sys.platform.startswith("linux"):
         try:
-            res = subprocess.run(["lspci"], capture_output=True, text=True, timeout=1.5)
+            res = subprocess.run(
+                ["lspci"], capture_output=True, text=True, timeout=1.5, check=False
+            )
             if res.returncode == 0 and res.stdout.strip():
                 gpus = [
                     line.split(":")[-1].strip()
@@ -138,6 +142,7 @@ def probe_gpu() -> str:
                 capture_output=True,
                 text=True,
                 timeout=2.5,
+                check=False,
             )
             if res.returncode == 0 and res.stdout.strip():
                 models = [
@@ -1480,10 +1485,10 @@ def call_model_generate(
 
             from service_manager import SERVICE_OFFLINE_GUIDANCE
 
-            raise RuntimeError(SERVICE_OFFLINE_GUIDANCE)
+            raise RuntimeError(SERVICE_OFFLINE_GUIDANCE) from e
         raise RuntimeError(
             f"Failed to generate from model '{model_name}' at {url}: {e}"
-        )
+        ) from e
 
 
 def _resolve_route_or_exit(
@@ -2921,8 +2926,8 @@ def cmd_analyze(args) -> int:
     py_imports = set()
     for it in report.items:
         if it.path.endswith(".py"):
-            for line in it.text.splitlines():
-                line = line.strip()
+            for raw_line in it.text.splitlines():
+                line = raw_line.strip()
                 if line.startswith("import ") or line.startswith("from "):
                     parts = line.split()
                     if len(parts) >= 2:

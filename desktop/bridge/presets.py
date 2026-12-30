@@ -680,7 +680,8 @@ class AssistantPresetStore:
             now_base = time.time()
             conn = self._connect()
             try:
-                for idx, fields in enumerate(normalized_entries):
+                for idx, raw_fields in enumerate(normalized_entries):
+                    fields = raw_fields
                     now = now_base + (idx * 0.0001)
                     name_key = fields["name"].strip().lower()
                     existing = by_name_lower.get(name_key)

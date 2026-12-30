@@ -565,6 +565,7 @@ def get_top_external_memory_consumers(limit: int = 5) -> list[dict[str, Any]]:
                     "timeout": 3.5,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -1307,7 +1308,8 @@ def evict_engine(
                         sd_proc.kill()
                     except Exception:
                         pass
-                setattr(mgr, "_sd_proc", None)
+                sd_proc_attr = "_sd_proc"
+                setattr(mgr, sd_proc_attr, None)
                 evicted.append("sd.cpp")
                 actions.append("Stopped sd.cpp sidecar process")
 

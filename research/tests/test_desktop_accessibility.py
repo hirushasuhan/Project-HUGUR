@@ -728,6 +728,7 @@ vm.runInContext(`${bundle}\n\n${navChangeSnippet}`, ctx);
             capture_output=True,
             text=True,
             timeout=15,
+            check=False,
         )
         self.assertEqual(
             res.returncode,
@@ -950,6 +951,7 @@ vm.runInContext(bundle, ctx);
             capture_output=True,
             text=True,
             timeout=15,
+            check=False,
         )
         self.assertEqual(
             res.returncode,

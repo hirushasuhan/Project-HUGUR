@@ -572,7 +572,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
         self.assertIsNotNone(next_req)
         self.assertNotIn("Authorization", dict(next_req.header_items()))
 
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             handler.redirect_request(
                 orig_req,
                 None,
@@ -581,7 +581,7 @@ class TestTernaryBonsaiAndImageGeneration(unittest.TestCase):
                 {},
                 "https://evil.example.com/payload.gguf",
             )
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             handler.redirect_request(
                 orig_req, None, 302, "Found", {}, "http://127.0.0.1:8080/internal"
             )

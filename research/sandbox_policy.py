@@ -134,9 +134,10 @@ def validate_wsb(xml_text: str) -> list[str]:
             v.append(f"<{name}> must be {required}")
 
     mem = root.findall("MemoryInMB")
-    if len(mem) != 1 or not (mem[0].text or "").strip().isdigit():
+    mem_text = (mem[0].text or "").strip() if len(mem) == 1 else ""
+    if not mem_text.isdigit():
         v.append("<MemoryInMB> must be set once to an integer")
-    elif int(mem[0].text.strip()) > MAX_MEMORY_MB:
+    elif int(mem_text) > MAX_MEMORY_MB:
         v.append(f"<MemoryInMB> exceeds {MAX_MEMORY_MB}")
 
     folders = root.findall("MappedFolders/MappedFolder")
@@ -169,7 +170,7 @@ def validate_wsb(xml_text: str) -> list[str]:
     return v
 
 
-_RESULT_SCHEMA = {
+_RESULT_SCHEMA: dict[str, type | tuple[type, ...]] = {
     "tests_passed": int,
     "tests_failed": int,
     "benchmark_ms": (int, float),
@@ -196,7 +197,7 @@ def read_sandbox_results(output_dir: str) -> dict:
             # utf-8-sig: Windows PowerShell 5.1 `Set-Content -Encoding utf8` writes a BOM; tolerate it.
             data = json.loads(f.read().decode("utf-8-sig"))
         except (ValueError, UnicodeDecodeError):
-            raise ValueError("results.json is not valid UTF-8 JSON")
+            raise ValueError("results.json is not valid UTF-8 JSON") from None
     if not isinstance(data, dict) or set(data) != set(_RESULT_SCHEMA):
         raise ValueError("results.json keys do not match the schema")
     for k, t in _RESULT_SCHEMA.items():

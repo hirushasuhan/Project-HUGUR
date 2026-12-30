@@ -36,16 +36,21 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-if __package__ == "research":
+if TYPE_CHECKING:
     from research import ingest
     from research.atomic_io import atomic_write_bytes
     from research.memory_reflector import ReflectionStore
 else:
-    import ingest
-    from atomic_io import atomic_write_bytes
-    from memory_reflector import ReflectionStore
+    if __package__ == "research":
+        from research import ingest
+        from research.atomic_io import atomic_write_bytes
+        from research.memory_reflector import ReflectionStore
+    else:
+        import ingest
+        from atomic_io import atomic_write_bytes
+        from memory_reflector import ReflectionStore
 
 
 DEFAULT_MAX_GRAPH_BYTES = 64 * 1024 * 1024
@@ -1371,6 +1376,7 @@ class WorkspaceGraphBridge:
                 )
                 stem = mname.split(".")[-1]
                 m_hits = stem_files.get(mname)
+                hit_file: str | None
                 if m_hits:
                     hit_file = m_hits[-1]
                 else:
@@ -1416,7 +1422,7 @@ class WorkspaceGraphBridge:
         self._ordered_file_keys = [_walk_order_key(r) for r in ordered_rels]
 
         topo_acc = 0
-        for rel, wk in zip(ordered_rels, self._ordered_file_keys):
+        for rel, wk in zip(ordered_rels, self._ordered_file_keys, strict=False):
             entry = cache[rel]
             file_node_map: dict[str, dict[str, Any]] = {}
             for nd in entry.get("nodes") or ():
@@ -1630,9 +1636,9 @@ class WorkspaceGraphBridge:
             pos_map = {f: i for i, f in enumerate(self._ordered_files)}
             earliest_idx = len(self._ordered_files)
             for rel, new_edges in reversed(span_changes):
-                idx = pos_map.get(rel)
-                if idx is not None and idx < earliest_idx:
-                    earliest_idx = idx
+                file_idx = pos_map.get(rel)
+                if file_idx is not None and file_idx < earliest_idx:
+                    earliest_idx = file_idx
                 span = self._file_edge_spans.get(rel)
                 if span is not None:
                     start, end = span
@@ -1641,8 +1647,8 @@ class WorkspaceGraphBridge:
                 else:
                     # Newly added file: locate start of next existing file in walk order
                     ins_pos = len(self.edges)
-                    if idx is not None:
-                        for nxt_idx in range(idx + 1, len(self._ordered_files)):
+                    if file_idx is not None:
+                        for nxt_idx in range(file_idx + 1, len(self._ordered_files)):
                             nxt_span = self._file_edge_spans.get(
                                 self._ordered_files[nxt_idx]
                             )
@@ -1655,12 +1661,12 @@ class WorkspaceGraphBridge:
             if deletes:
                 for rel in sorted(deletes, key=_walk_order_key, reverse=True):
                     self._file_edge_spans.pop(rel, None)
-                    idx = pos_map.get(rel)
-                    if idx is not None:
-                        if idx < earliest_idx:
-                            earliest_idx = idx
-                        del self._ordered_files[idx]
-                        del self._ordered_file_keys[idx]
+                    del_idx = pos_map.get(rel)
+                    if del_idx is not None:
+                        if del_idx < earliest_idx:
+                            earliest_idx = del_idx
+                        del self._ordered_files[del_idx]
+                        del self._ordered_file_keys[del_idx]
 
             # Recompute edge spans from earliest_idx forward
             if earliest_idx < len(self._ordered_files):
@@ -2003,7 +2009,7 @@ class WorkspaceGraphBridge:
             if pending_py_tasks:
                 py_results = self._parse_python_tasks(pending_py_tasks)
                 for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
-                    pending_py_tasks, py_results
+                    pending_py_tasks, py_results, strict=False
                 ):
                     parsed_cnt += 1
                     upserts[rel] = {
@@ -2126,7 +2132,7 @@ class WorkspaceGraphBridge:
             if pending_py_tasks:
                 py_results = self._parse_python_tasks(pending_py_tasks)
                 for (rel, _text, mtime_ns, size, digest), (f_nodes, f_edges) in zip(
-                    pending_py_tasks, py_results
+                    pending_py_tasks, py_results, strict=False
                 ):
                     parsed_cnt += 1
                     entry_dict = {
@@ -2165,7 +2171,7 @@ class WorkspaceGraphBridge:
                             graph_path=str(self.graph_path),
                         )
 
-            stat_refreshed: dict[str, Any] = {}
+            stat_refreshed = {}
             if incremental and use_delta_path:
                 deletes = set(file_cache.keys()) - seen_rels
                 for rel, entry in new_cache.items():
@@ -2543,8 +2549,8 @@ class WorkspaceGraphBridge:
 
         cache = self._load_file_cache_from_disk()
         applied = 0
-        for line in raw_text.splitlines():
-            line = line.strip()
+        for raw_line in raw_text.splitlines():
+            line = raw_line.strip()
             if not line:
                 continue
             try:

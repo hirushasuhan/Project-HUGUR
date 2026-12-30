@@ -75,7 +75,7 @@ def _run_argv(argv: list[str], timeout: float = 8.0) -> tuple[bool, str]:
             "stdin": subprocess.DEVNULL,
             "timeout": timeout,
         }
-        proc = subprocess.run(argv, **no_window_kwargs(kwargs))
+        proc = subprocess.run(argv, **no_window_kwargs(kwargs), check=False)
         out = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         return proc.returncode == 0, out or err
