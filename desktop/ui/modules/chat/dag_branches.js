@@ -708,7 +708,9 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
     const elTurnId = el.getAttribute("data-turn-id") || "";
     if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
 
-    const compareSibsForCheck = getCompareSiblingsForDagNode(node, dagData.turns);
+    const compareSibsForCheck = typeof getCompareSiblingsForDagNode === "function"
+      ? getCompareSiblingsForDagNode(node, dagData.turns)
+      : [];
     const isCompareNode = compareSibsForCheck.length >= 2;
     const isCompareEl = el.classList.contains("compare-turn-message");
     if (isCompareNode !== isCompareEl) break;
@@ -778,7 +780,9 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
           skipScroll: true,
         });
       } else if (node.role === "assistant") {
-        const compareSibs = getCompareSiblingsForDagNode(node, dagData.turns);
+        const compareSibs = typeof getCompareSiblingsForDagNode === "function"
+          ? getCompareSiblingsForDagNode(node, dagData.turns)
+          : [];
         if (compareSibs.length >= 2) {
           const mergedCouncilNode = getMergedCouncilSiblingForDagNode(node, dagData.turns);
           const compareEl = renderHydratedCompareTurnCard({

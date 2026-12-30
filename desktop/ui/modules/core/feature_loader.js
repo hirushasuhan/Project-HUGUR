@@ -196,7 +196,6 @@ export const LAZY_FEATURE_MODULES = Object.freeze([
   "settings/updater_controller.js",
   "models/model_hub.js",
   "presets/presets_controller.js",
-  "ui/command_palette.js",
   "settings/preflight_runtime.js",
   "settings/local_server.js",
   "chat/import_modal.js",
@@ -228,7 +227,9 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/providers.css?v=20261212",
     ],
     init: () => {
-      _callGlobalIfFn("setupCustomModelDropdown");
+      if (typeof setupCustomModelDropdown === "function") {
+        setupCustomModelDropdown();
+      }
       _callGlobalIfFn("setupChatToolsMenu");
       _callGlobalIfFn("setupChatOptionsPopover");
       _callGlobalIfFn("setupHardwareReadinessControls");
@@ -289,13 +290,6 @@ export const FEATURE_REGISTRY = Object.freeze({
     module: "presets/presets_controller.js",
     styles: ["styles/views/prompts_presets.css?v=20261212"],
     init: () => {},
-  },
-  command_palette: {
-    module: "ui/command_palette.js",
-    styles: [],
-    init: () => {
-      _callGlobalIfFn("setupCommandPaletteAndShortcuts");
-    },
   },
   preflight_runtime: {
     module: "settings/preflight_runtime.js",
@@ -569,8 +563,11 @@ export function scheduleIdleFeaturePrefetch(featureKeys = Object.keys(FEATURE_RE
   const loadOne = (key) => {
     const entry = FEATURE_REGISTRY[key];
     if (!entry || _initializedFeatures.has(key)) return Promise.resolve();
-    return ensureModule(entry.module)
-      .then((mod) => {
+    return Promise.all([
+      ensureStylesheets(entry.styles),
+      ensureModule(entry.module),
+    ])
+      .then(([, mod]) => {
         if (!_initializedFeatures.has(key)) {
           _initializedFeatures.add(key);
           if (typeof entry.init === "function") {
@@ -644,7 +641,7 @@ const _LAZY_ASYNC_STUBS = [
   ["loadPromptTemplates", "compare"],
   ["dispatchCompareChatRequest", "compare"],
   ["openPresetEditorDrawer", "presets"],
-  ["openCommandPalette", "command_palette"],
+  ["syncDynamicMcpPromptsToSlashCommands", "virtual_office"],
   ["openDeliverableProjectFile", "trust_drawer"],
   ["loadProjectFiles", "trust_drawer"],
   ["openProjectFile", "trust_drawer"],
@@ -705,7 +702,6 @@ export function setupLazyFeatureTriggers() {
     { selector: "#btn-chat-options", feature: "hardware_fit" },
     { selector: "#btn-open-presets-drawer, #btn-manage-presets, [data-action='open-presets-drawer']", feature: "presets" },
     { selector: "#btn-compare-mode-toggle, #compare-mode-toggle", feature: "compare" },
-    { selector: "#btn-command-palette", feature: "command_palette" },
     { selector: "#btn-zero-key-setup, [data-zero-key-preset]", feature: "workspace_providers" },
   ];
 
@@ -729,33 +725,6 @@ export function setupLazyFeatureTriggers() {
             console.warn(`[feature_loader] failed to load ${trigger.feature}:`, err);
           });
         return;
-      }
-    },
-    true
-  );
-
-  document.addEventListener(
-    "keydown",
-    (e) => {
-      if (!e || isFeatureLoaded("command_palette")) return;
-      const key = String(e.key || "").toLowerCase();
-      const hasAccel = Boolean(e.ctrlKey || e.metaKey);
-      if (hasAccel && (key === "k" || key === "f" || key === "/")) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        ensureFeature("command_palette")
-          .then(() => {
-            if (key === "k" && typeof globalThis.openCommandPalette === "function") {
-              globalThis.openCommandPalette();
-            } else if (key === "f" && typeof globalThis.openChatFindBar === "function") {
-              globalThis.openChatFindBar();
-            } else if (key === "/" && typeof globalThis.openShortcutsHelpModal === "function") {
-              globalThis.openShortcutsHelpModal();
-            }
-          })
-          .catch((err) => {
-            console.warn("[feature_loader] failed to load command_palette:", err);
-          });
       }
     },
     true

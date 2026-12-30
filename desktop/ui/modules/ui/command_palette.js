@@ -1530,6 +1530,49 @@ export function toggleShortcutsHelpModal() {
   }
 }
 
+if (!("_modalA11yController" in globalThis)) {
+  globalThis._modalA11yController = null;
+}
+
+let _globalShortcutsBound = false;
+
+export function shouldBlockGlobalShortcutForModal(e) {
+  const modalController = globalThis._modalA11yController || null;
+  const topModal = modalController
+    ? modalController.getTopModal()
+    : Array.from(document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock'))
+        .filter(isElementVisibleOverlay)
+        .pop() || null;
+  if (!topModal) return false;
+
+  const modKey = Boolean(e && (e.ctrlKey || e.metaKey));
+  const key = String((e && e.key) || "");
+
+  // Allow Ctrl+K / Cmd+K to close Command Palette when it is topmost
+  if (
+    topModal.id === "command-palette-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "k" || key === "K")
+  ) {
+    return false;
+  }
+
+  // Allow Ctrl+/ / Cmd+/ to close Keyboard Shortcuts Help modal when it is topmost
+  if (
+    topModal.id === "shortcuts-help-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "/" || (e && e.code === "Slash"))
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export function setupCommandPaletteAndShortcuts() {
   const paletteModal = document.getElementById("command-palette-modal");
   const paletteInput = document.getElementById("command-palette-input");
@@ -1594,10 +1637,185 @@ export function setupCommandPaletteAndShortcuts() {
   });
   btnCloseShortcuts?.addEventListener("click", closeShortcutsHelpModal);
   btnDoneShortcuts?.addEventListener("click", closeShortcutsHelpModal);
+
+  if (_globalShortcutsBound) return;
+  _globalShortcutsBound = true;
+
+  // Capture-phase Escape tracker: ensures open modals/popups take precedence over generation abort
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const modal = document.getElementById("command-palette-modal");
+    if (modal && !modal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCommandPalette();
+      return;
+    }
+    const helpModal = document.getElementById("shortcuts-help-modal");
+    if (helpModal && !helpModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeShortcutsHelpModal();
+      return;
+    }
+    const chatFindBar = document.getElementById("chat-find-bar");
+    const hasModalBackdrop = Array.from(document.querySelectorAll(".modal-backdrop")).some(isElementVisibleOverlay);
+    if (!hasModalBackdrop && isElementVisibleOverlay(chatFindBar)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof closeChatFindBar === "function") {
+        closeChatFindBar({ restoreFocus: true });
+      }
+      return;
+    }
+    if (hasOpenOverlayForEscape()) {
+      e.__hugurEscapeHandledOverlay = true;
+    }
+  }, true);
+
+  // Desktop Global Shortcuts & Browser Interceptions
+  window.addEventListener("keydown", (e) => {
+    if (shouldBlockGlobalShortcutForModal(e)) return;
+    const modKey = e.ctrlKey || e.metaKey;
+    const target = e.target;
+    const isEditableTarget = Boolean(
+      target &&
+        (target.isContentEditable ||
+          target.closest?.("input, textarea, select, [contenteditable='true']"))
+    );
+
+    // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
+      e.preventDefault();
+      const next = (currentColorMode === "light") ? "dark" : "light";
+      setColorMode(next);
+      showToast(`Switched to ${next.toUpperCase()} mode theme!`, "info", "Theme Changed");
+      return;
+    }
+
+    // 1b. Toggle Sidebar Rail: Ctrl + B
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
+      e.preventDefault();
+      toggleSidebarCollapse();
+      return;
+    }
+
+    // 2. Toggle Command Palette: Ctrl + K / Cmd + K
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      toggleCommandPalette();
+      return;
+    }
+
+    // 2a. In-Chat Find Bar: Ctrl + F / Cmd + F (only on Chat tab; let Projects editor handle its own find)
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+      if (currentTab === "chat" && typeof openChatFindBar === "function") {
+        e.preventDefault();
+        openChatFindBar();
+        return;
+      }
+    }
+
+    // 2a-ii. Sidebar Saved Chats Search: Ctrl + Shift + F / Cmd + Shift + F
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+      if (typeof focusSidebarChatSearch === "function") {
+        e.preventDefault();
+        focusSidebarChatSearch();
+        return;
+      }
+    }
+
+    // 2b. New Chat Session: Ctrl + N / Cmd + N
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      (async () => {
+        if (!(await confirmLeaveTemporaryChatIfNeeded())) return;
+        const prevTemp = chatSessions.find((s) => s.id === activeSessionId && s.ephemeral);
+        if (prevTemp) discardTemporarySession(prevTemp.id);
+        createNewChatSession();
+      })();
+      return;
+    }
+
+    // Temporary Chat: Ctrl + Shift + Quote
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "'" || e.key === '"' || e.code === "Quote")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      toggleTemporaryChatMode();
+      return;
+    }
+
+    // New Chat Folder: Ctrl + Shift + N
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      if (typeof createChatFolder === "function") createChatFolder({ startRename: true });
+      return;
+    }
+
+    // Keyboard Shortcuts Help: Ctrl + / or Cmd + /
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) {
+      e.preventDefault();
+      toggleShortcutsHelpModal();
+      return;
+    }
+
+    // 2d. Escape: Close remaining open modal/popup first, else stop active chat generation
+    if (e.key === "Escape") {
+      if (e.__hugurEscapeHandledOverlay) {
+        if (!e.defaultPrevented) {
+          closeTopmostGenericModal();
+        }
+        return;
+      }
+      if (!e.defaultPrevented && isSessionGenerating(activeSessionId)) {
+        e.preventDefault();
+        stopCurrentChatGeneration();
+      }
+      return;
+    }
+
+    // 3. Tab switching shortcuts: Ctrl/Cmd + 1..8 (when not inside an editable target)
+    if (modKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "8") {
+      if (!isEditableTarget) {
+        e.preventDefault();
+        const tabs = ["chat", "cowork", "projects", "skills", "models", "cloud", "developer", "settings"];
+        const idx = parseInt(e.key, 10) - 1;
+        if (tabs[idx]) {
+          switchTab(tabs[idx]);
+        }
+        return;
+      }
+    }
+
+    // 4. Block Developer Tools and Save-As Browser Key Shortcuts
+    if (
+      e.key === "F12" ||
+      (e.ctrlKey && e.shiftKey && ["I", "i", "J", "j", "C", "c"].includes(e.key)) ||
+      (e.ctrlKey && ["u", "U", "s", "S", "p", "P"].includes(e.key))
+    ) {
+      // Allow Ctrl+S specifically inside code editor to save file
+      if ((e.key === "s" || e.key === "S") && currentTab === "projects") {
+        e.preventDefault();
+        if (!btnSaveFile?.disabled && typeof saveCurrentProjectFile === "function") {
+          saveCurrentProjectFile();
+        }
+        return;
+      }
+      e.preventDefault();
+    }
+  });
 }
 
 
-registerCompatGlobals({ isEditableKeyboardTarget, CHAT_CONTENT_SURFACE_SELECTOR, getChatFindElements, isChatContentSurfaceElement, getChatContentSurfaceContainers, findChatFindAncestorByClass, getChatFindMatchContextLabel, revealChatFindMatch, shouldSkipChatFindElement, collectChatFindTextNodes, updateChatFindUi, clearChatFindHighlights, setActiveChatFindMatch, applyChatFindHighlights, stepChatFindMatch, scheduleChatFindReindex, stopChatFindObserver, startChatFindObserver, openChatFindBar, closeChatFindBar, focusSidebarChatSearch, initChatFindBar, isElementVisibleOverlay, hasOpenOverlayForEscape, closeTopmostGenericModal, buildCommandPaletteGroups, updateCommandPaletteSelection, executeCommandPaletteItem, cancelPendingCommandPaletteRender, flushPendingCommandPaletteRender, handleCommandPaletteSearchBackfillUpdate, renderCommandPalette, openCommandPalette, closeCommandPalette, toggleCommandPalette, renderShortcutsHelpModal, openShortcutsHelpModal, closeShortcutsHelpModal, toggleShortcutsHelpModal, setupCommandPaletteAndShortcuts, CHAT_FIND_MAX_MATCHES, CHAT_FIND_REINDEX_DEBOUNCE_MS, CHAT_FIND_SKIP_TAGS, chatFindState, cancelPendingChatFindInput, cancelPendingChatFindReindex, cancelPendingChatFindScroll, scheduleChatFindScroll, unwrapChatFindMarksInRoot, highlightChatFindBody, applyIncrementalChatFindHighlights, findEnclosingMsgBody, collectDirtyBodiesFromRecords, scheduleChatFindInput, flushPendingChatFindInput, CHAT_FIND_INPUT_DEBOUNCE_MS }, "ui/command_palette.js");
+registerCompatGlobals({ isEditableKeyboardTarget, CHAT_CONTENT_SURFACE_SELECTOR, getChatFindElements, isChatContentSurfaceElement, getChatContentSurfaceContainers, findChatFindAncestorByClass, getChatFindMatchContextLabel, revealChatFindMatch, shouldSkipChatFindElement, collectChatFindTextNodes, updateChatFindUi, clearChatFindHighlights, setActiveChatFindMatch, applyChatFindHighlights, stepChatFindMatch, scheduleChatFindReindex, stopChatFindObserver, startChatFindObserver, openChatFindBar, closeChatFindBar, focusSidebarChatSearch, initChatFindBar, isElementVisibleOverlay, hasOpenOverlayForEscape, closeTopmostGenericModal, shouldBlockGlobalShortcutForModal, buildCommandPaletteGroups, updateCommandPaletteSelection, executeCommandPaletteItem, cancelPendingCommandPaletteRender, flushPendingCommandPaletteRender, handleCommandPaletteSearchBackfillUpdate, renderCommandPalette, openCommandPalette, closeCommandPalette, toggleCommandPalette, renderShortcutsHelpModal, openShortcutsHelpModal, closeShortcutsHelpModal, toggleShortcutsHelpModal, setupCommandPaletteAndShortcuts, CHAT_FIND_MAX_MATCHES, CHAT_FIND_REINDEX_DEBOUNCE_MS, CHAT_FIND_SKIP_TAGS, chatFindState, cancelPendingChatFindInput, cancelPendingChatFindReindex, cancelPendingChatFindScroll, scheduleChatFindScroll, unwrapChatFindMarksInRoot, highlightChatFindBody, applyIncrementalChatFindHighlights, findEnclosingMsgBody, collectDirtyBodiesFromRecords, scheduleChatFindInput, flushPendingChatFindInput, CHAT_FIND_INPUT_DEBOUNCE_MS }, "ui/command_palette.js");
 defineGlobalState("_paletteFlatItems", () => _paletteFlatItems, (__v) => { _paletteFlatItems = __v; });
 defineGlobalState("_paletteActiveIndex", () => _paletteActiveIndex, (__v) => { _paletteActiveIndex = __v; });
 defineGlobalState("_paletteLastAnnouncedCount", () => _paletteLastAnnouncedCount, (__v) => { _paletteLastAnnouncedCount = __v; });

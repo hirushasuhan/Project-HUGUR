@@ -1,6 +1,6 @@
 # Trust Boundary Diagram & Inventory
 
-> **Living Security Architecture Document (synced 2026-12-29)**
+> **Living Security Architecture Document (synced 2026-12-30)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, HTTP route, Tauri command, CLI subcommand, IPC channel, network integration, model/cloud provider, MCP server/plugin, automation target, persistent store, or sandbox/updater path is added, modified, or removed, this document and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) **must be updated in the same change**.
 
@@ -115,6 +115,8 @@ Desktop hardware telemetry routes (`/api/doctor`, `/api/hardware/deep_status`, `
 Desktop custom context menu (`#desktop-context-menu`) enforces WAI-ARIA menu semantics, roving focus over visible enabled items, Escape/Tab focus restoration with disconnected-target guards, and viewport-clamped keyboard fallback coordinates (`T90`, `B1`).
 
 **B1 semantic-control addendum (T91):** Converted Studio icon buttons, form labels, chat-history controls, and model menus expose names, state, and keyboard focus through native elements and ARIA. The shared DOM helpers escape dynamic labels and values and reject event-handler or unsupported attribute names; the icon markup argument remains a trusted-template input. Target-size and keyboard improvements apply to converted controls, not every legacy widget. `research/tests/test_ui_accessibility.py`, `research/tests/test_focus_and_target_size_ui.py`, `research/tests/test_desktop_parity.py`, and the browser negative control in `tests/test_desktop_context_menu_a11y.py` verify the scope. Backend authorization remains at B1.
+
+**B1 lazy UI asset loading addendum (T29 / T34):** Non-initial Studio ES modules, view stylesheets (`desktop/ui/styles/views/*.css`), and deferred preview host scripts (`assets/artifact_preview_host.js`) load on demand through `desktop/ui/modules/core/feature_loader.js` using browser-native dynamic `import()`, `<link rel="stylesheet">`, and `<script>` elements from same-origin relative paths under the existing `script-src 'self'` CSP and `desktop/bridge/routes/static.py` path-containment rules, without external network fetches or changes to `X-PAI-Token` / `Origin` bridge authorization. Verified by `tests/test_ui_es_modules_behavioral.mjs` and `research/tests/test_desktop_security.py`.
 
 ### 2.1 Desktop UI, Loopback Bridge & Local Persistence (`B1`, `B5`, `B7`, `B8`)
 

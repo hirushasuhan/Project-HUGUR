@@ -1832,43 +1832,7 @@ export function setupModalAccessibilityController() {
   return _modalA11yController;
 }
 
-export function shouldBlockGlobalShortcutForModal(e) {
-  const topModal = _modalA11yController
-    ? _modalA11yController.getTopModal()
-    : Array.from(document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock'))
-        .filter(isElementVisibleOverlay)
-        .pop() || null;
-  if (!topModal) return false;
 
-  const modKey = Boolean(e && (e.ctrlKey || e.metaKey));
-  const key = String((e && e.key) || "");
-
-  // Allow Ctrl+K / Cmd+K to close Command Palette when it is topmost
-  if (
-    topModal.id === "command-palette-modal" &&
-    modKey &&
-    !e.shiftKey &&
-    !e.altKey &&
-    (key === "k" || key === "K")
-  ) {
-    return false;
-  }
-
-  // Allow Ctrl+/ / Cmd+/ to close Keyboard Shortcuts Help modal when it is topmost
-  if (
-    topModal.id === "shortcuts-help-modal" &&
-    modKey &&
-    !e.shiftKey &&
-    !e.altKey &&
-    (key === "/" || (e && e.code === "Slash"))
-  ) {
-    return false;
-  }
-
-  return true;
-}
-
-
-registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
+registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, _hubState, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
 defineGlobalState("_modalA11yInitialized", () => _modalA11yInitialized, (__v) => { _modalA11yInitialized = __v; });
 defineGlobalState("_modalA11yController", () => _modalA11yController, (__v) => { _modalA11yController = __v; });

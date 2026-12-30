@@ -21,6 +21,7 @@ import "./chat/dispatcher.js";
 import "./chat/renderer.js";
 import "./diagnostics/telemetry_bar.js";
 import "./models/header_memory.js";
+import "./ui/command_palette.js";
 
 export const CORE_UI_MODULES = Object.freeze([
   "core/feature_loader.js",
@@ -40,6 +41,7 @@ export const CORE_UI_MODULES = Object.freeze([
   "chat/renderer.js",
   "diagnostics/telemetry_bar.js",
   "models/header_memory.js",
+  "ui/command_palette.js",
 ]);
 
 export const LAZY_UI_MODULES = Object.freeze([
@@ -55,7 +57,6 @@ export const LAZY_UI_MODULES = Object.freeze([
   "settings/updater_controller.js",
   "cowork/cowork_controller.js",
   "models/model_hub.js",
-  "ui/command_palette.js",
   "settings/local_server.js",
   "models/load_settings_drawer.js",
   "chat/compare.js",

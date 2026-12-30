@@ -2103,8 +2103,12 @@ export function getOllamaOsGuidance(pf) {
 export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
   if (!preset || !preset.model_name || !preset.provider_url) return false;
   if (!isZeroKeyOnlineConsented(latestPreflightData)) {
-    if (!silent && typeof openOnlineConsentModalFn === "function") {
-      openOnlineConsentModalFn("zero_key_cloud", preset);
+    if (!silent) {
+      if (typeof openOnlineConsentModalFn === "function") {
+        openOnlineConsentModalFn("zero_key_cloud", preset);
+      } else if (typeof openOnlineConsentModal === "function") {
+        openOnlineConsentModal("zero_key_cloud", preset);
+      }
     }
     return false;
   }
