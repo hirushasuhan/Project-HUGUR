@@ -196,7 +196,7 @@ _bridge_event_bus = BridgeEventBus()
 _GRAPH_BRIDGE_CACHE: dict[str, WorkspaceGraphBridge] = {}
 _GRAPH_BRIDGE_LOCK = threading.RLock()
 _runtime_lifecycle_mgr = _LazySingletonProxy(
-    lambda: memory_optimizer.get_runtime_lifecycle_manager()
+    lambda: memory_optimizer.get_runtime_lifecycle_manager()  # noqa: PLW0108  # Late lookup preserves lazy module proxy and monkeypatching
 )
 _RUNTIME_SSE_LOCK = threading.Lock()
 _MAX_RUNTIME_SSE_CLIENTS = 8
