@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: settings/preflight_runtime.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
 export async function checkStartupPreflight() {
@@ -1371,13 +1371,7 @@ export async function checkServerHealth({ manual = false, statusPayload = null }
 }
 
 
-registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setColorMode, setMotionMode, setupSettings, applySettings, applyStoredSettings, _diagCreateCell, renderDiagnosticsTableError, renderSidecarsTable, renderRecentTracesTable, fetchRuntimeSidecars, fetchRuntimeTraces, retryRuntimeDiagnosticsPanel, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, setupSettingsHealthMenus, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, applyHealthStatusPayload, checkServerHealth, HUGUR_REPORT_ISSUE_URL, switchSettingsCategoryTab, applySettingsSearchFilter, setupSettingsCategoryNavigation, SETTINGS_ACTIVE_TAB_STORAGE_KEY, SETTINGS_VALID_TABS }, "settings/preflight_runtime.js");
+registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setColorMode, setMotionMode, setupSettings, applyStoredSettings, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, applyHealthStatusPayload, checkServerHealth, HUGUR_REPORT_ISSUE_URL, switchSettingsCategoryTab }, "settings/preflight_runtime.js");
 defineGlobalState("currentColorMode", () => currentColorMode, (__v) => { currentColorMode = __v; });
-defineGlobalState("currentMotionMode", () => currentMotionMode, (__v) => { currentMotionMode = __v; });
-defineGlobalState("_diagConsoleInitialized", () => _diagConsoleInitialized, (__v) => { _diagConsoleInitialized = __v; });
 defineGlobalState("_diagActiveSubTab", () => _diagActiveSubTab, (__v) => { _diagActiveSubTab = __v; });
 defineGlobalState("_diagTabsController", () => _diagTabsController, (__v) => { _diagTabsController = __v; });
-defineGlobalState("_diagRequestInFlight", () => _diagRequestInFlight, (__v) => { _diagRequestInFlight = __v; });
-defineGlobalState("_settingsHealthMenusInitialized", () => _settingsHealthMenusInitialized, (__v) => { _settingsHealthMenusInitialized = __v; });
-defineGlobalState("_settingsTabsController", () => _settingsTabsController, (__v) => { _settingsTabsController = __v; });
-defineGlobalState("_settingsActiveCategory", () => _settingsActiveCategory, (__v) => { _settingsActiveCategory = __v; });

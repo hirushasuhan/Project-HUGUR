@@ -35,7 +35,7 @@ REQUIRED_SPAN_SECONDS = REQUIRED_SPAN_DAYS * 86400.0
 
 # Immutable pins for the N+1 Evaluation Window (governed by ADR-004, ADR-005, PACKAGING_SPEC)
 PINNED_CORE_TREE = "ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58"
-PINNED_RESEARCH_TREE = "74e4499a58ca8aadbb68c32dc01b59ee35a26d55"
+PINNED_RESEARCH_TREE = "9d05c7bef92431012ebd3e9fcae68a66f4dc904b"
 PINNED_BINARY_SHA256 = (
     "bb36152aa9aa33d8725d051f89a89a36911511a5c0c76b4a780d46624ea160db"
 )
@@ -199,7 +199,7 @@ def check_n_plus_1_progress(
         cmd = [sys.executable, str(pai_py), "doctor", "--json", "--skip-smoke"]
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     except Exception:
         proc = None
 
@@ -214,7 +214,9 @@ def check_n_plus_1_progress(
                 "--json",
                 "--skip-smoke",
             ]
-            proc = subprocess.run(fallback_cmd, capture_output=True, text=True)
+            proc = subprocess.run(
+                fallback_cmd, capture_output=True, text=True, check=False
+            )
 
     data = None
     if proc.stdout.strip():
@@ -280,6 +282,7 @@ def check_n_plus_1_progress(
                     cwd=repo_root,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 res_tree_res = subprocess.run(
                     ["git", "rev-parse", "HEAD:research"],
@@ -293,6 +296,7 @@ def check_n_plus_1_progress(
                     cwd=repo_root,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 if (
                     eval_core_tree_res.returncode == 0

@@ -413,6 +413,7 @@ def kill_stale_port_8765() -> None:
                 subprocess.run(
                     ["taskkill", "/F", "/PID", str(pid)],
                     **no_window_kwargs({"capture_output": True}),
+                    check=False,
                 )
             time.sleep(0.3)
         except Exception:

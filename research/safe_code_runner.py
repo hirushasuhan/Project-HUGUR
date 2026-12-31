@@ -24,21 +24,33 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
+if TYPE_CHECKING:
     from research.ast_guard import check_source
-except ImportError:
-    from ast_guard import check_source
-
-try:
     from research.sandbox import (
         get_sandbox,
         is_sandbox_supported,
         probe_system_boundary,
     )
-except ImportError:
-    from sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
+else:
+    try:
+        from research.ast_guard import check_source
+    except ImportError:
+        from ast_guard import check_source
+
+    try:
+        from research.sandbox import (
+            get_sandbox,
+            is_sandbox_supported,
+            probe_system_boundary,
+        )
+    except ImportError:
+        from sandbox import (
+            get_sandbox,
+            is_sandbox_supported,
+            probe_system_boundary,
+        )
 
 
 _SANDBOX_PROBE_LOCK = threading.Lock()

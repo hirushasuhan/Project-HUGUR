@@ -1800,6 +1800,7 @@ function closeServer(server) {
             encoding="utf-8",
             errors="replace",
             timeout=60,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -2166,6 +2167,7 @@ function makeHarness(customToastBlock) {
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             self.assertEqual(
                 res.returncode,
@@ -2330,6 +2332,7 @@ assert.ok(btnPullModel.innerHTML.includes("&lt;span data-model-canary=&quot;1&qu
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             self.assertEqual(
                 proc.returncode,

@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/archiving.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals } from "../compat/globals.js";
 
 // =========================================================================
 // Non-Destructive Chat Archiving & Archived Chats Modal
@@ -2072,9 +2072,4 @@ function initMemoryManagerModal() {
 
 
 
-registerCompatGlobals({ getArchivedChatSessions, updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, unarchiveAllChatSessions, exportArchivedChatSessions, renderArchivedChatsModal, openArchivedChatsModal, closeArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, applyMemoryEnabledState, flattenMemoryResponse, flattenTeamParaResponse, refreshMemorySummaryCount, fetchMemoryManagerEntries, fetchTeamMemoryEntries, setMemoryManagerScope, syncMemoryScopeControlsUI, findDuplicateMemoryEntry, buildMemoryInlineFormElement, submitMemoryManagerForm, deleteMemoryManagerEntry, clearAllMemoryManagerEntries, renderMemoryManagerList, renderCoworkContextHubMemory, renderAllMemorySurfaces, openMemoryManagerModal, closeMemoryManagerModal, initCoworkMemoryHub, initMemoryManagerModal, MEMORY_MANAGER_CATEGORIES, TEAM_MEMORY_CATEGORIES, memoryManagerState }, "chat/archiving.js");
-defineGlobalState("archivedChatsSearchQuery", () => archivedChatsSearchQuery, (__v) => { archivedChatsSearchQuery = __v; });
-defineGlobalState("archivedChatsSortMode", () => archivedChatsSortMode, (__v) => { archivedChatsSortMode = __v; });
-defineGlobalState("archivedChatsModalBound", () => archivedChatsModalBound, (__v) => { archivedChatsModalBound = __v; });
-defineGlobalState("memoryEnabledState", () => memoryEnabledState, (__v) => { memoryEnabledState = __v; });
-defineGlobalState("memoryManagerModalBound", () => memoryManagerModalBound, (__v) => { memoryManagerModalBound = __v; });
+registerCompatGlobals({ updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, renderArchivedChatsModal, openArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, flattenTeamParaResponse, refreshMemorySummaryCount, fetchMemoryManagerEntries, fetchTeamMemoryEntries, setMemoryManagerScope, syncMemoryScopeControlsUI, findDuplicateMemoryEntry, renderCoworkContextHubMemory, renderAllMemorySurfaces, openMemoryManagerModal, initCoworkMemoryHub, initMemoryManagerModal, TEAM_MEMORY_CATEGORIES }, "chat/archiving.js");

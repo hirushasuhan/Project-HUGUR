@@ -170,6 +170,7 @@ def verify_shadow_evaluation_gate(
     diff_proc = subprocess.run(
         ["git", "diff", "--quiet", target_commit, "--", "research", "core"],
         cwd=str(repo_root),
+        check=False,
     )
     if diff_proc.returncode != 0:
         raise RuntimeError(

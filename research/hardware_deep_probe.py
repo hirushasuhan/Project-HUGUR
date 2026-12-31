@@ -531,6 +531,7 @@ def _query_static_host_metadata() -> dict[str, Any]:
                         "timeout": 6.0,
                     }
                 ),
+                check=False,
             )
             if proc.returncode == 0 and proc.stdout.strip():
                 raw = proc.stdout.strip()
@@ -1201,6 +1202,7 @@ def _query_gpus_via_nvidia_smi() -> dict[str, Any] | None:
                     "creationflags": 0,
                 }
             ),
+            check=False,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
@@ -1445,6 +1447,7 @@ def _query_amd_gpus_via_rocm_smi() -> dict[str, Any] | None:
             capture_output=True,
             text=True,
             timeout=2.5,
+            check=False,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return None
