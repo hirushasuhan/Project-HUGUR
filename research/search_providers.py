@@ -63,6 +63,30 @@ DEFAULT_WEB_SEARCH_CONFIG: dict[str, Any] = {
 _DOMAIN_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
+def origin_of(endpoint_url: str) -> str:
+    """Return a normalized ``scheme://hostname[:port]`` origin for an endpoint URL.
+
+    Returns ``""`` for empty or unparseable URLs. Default ports (80/443) are
+    stripped so ``https://example.com`` and ``https://example.com:443`` match.
+    """
+    ep = (endpoint_url or "").strip()
+    if not ep:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(ep)
+    except ValueError:
+        return ""
+    scheme = (parsed.scheme or "https").lower().strip()
+    host = (parsed.hostname or "").lower().strip()
+    if not host:
+        return ""
+    port = parsed.port
+    default_port = 443 if scheme == "https" else 80
+    if port and port != default_port:
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
+
+
 class SearchProviderError(RuntimeError):
     """Raised when a search provider fails validation, authentication, or network I/O."""
 
@@ -73,6 +97,19 @@ def _search_credentials_file(config_dir: str | None = None) -> Path:
 
 
 def _load_raw_credentials_map(config_dir: str | None = None) -> dict[str, str]:
+    """Return provider -> protected_key (backward-compatible str view)."""
+    records = _load_credential_records(config_dir)
+    return {prov: rec["key"] for prov, rec in records.items()}
+
+
+def _load_credential_records(
+    config_dir: str | None = None,
+) -> dict[str, dict[str, str]]:
+    """Return provider -> {"key": protected_key, "origin": bound_origin}.
+
+    Backward compatible: legacy files store provider -> protected_key (str),
+    which is read as {"key": <str>, "origin": ""}.
+    """
     cred_file = _search_credentials_file(config_dir)
     if not cred_file.is_file():
         return {}
@@ -80,10 +117,18 @@ def _load_raw_credentials_map(config_dir: str | None = None) -> dict[str, str]:
         data = json.loads(cred_file.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             return {}
-        out: dict[str, str] = {}
+        out: dict[str, dict[str, str]] = {}
         for k, v in data.items():
-            if isinstance(k, str) and isinstance(v, str) and v.strip():
-                out[k.strip().lower()] = v.strip()
+            if not isinstance(k, str):
+                continue
+            prov = k.strip().lower()
+            if isinstance(v, str) and v.strip():
+                out[prov] = {"key": v.strip(), "origin": ""}
+            elif isinstance(v, dict):
+                key = str(v.get("key", "")).strip()
+                origin = str(v.get("origin", "")).strip()
+                if key:
+                    out[prov] = {"key": key, "origin": origin}
         return out
     except Exception:
         return {}
@@ -104,14 +149,21 @@ def _write_raw_credentials_map(
 
 
 def save_search_api_key(
-    provider: str, api_key: str, config_dir: str | None = None
+    provider: str,
+    api_key: str,
+    config_dir: str | None = None,
+    bound_origin: str | None = None,
 ) -> tuple[bool, str]:
-    """Encrypt and store (or clear) a search provider API key in search_credentials.json."""
+    """Encrypt and store (or clear) a search provider API key in search_credentials.json.
+
+    When ``bound_origin`` is provided, the credential is bound to that normalized
+    origin so it is never sent to a different endpoint (origin-mismatch send guard).
+    """
     prov = (provider or "").strip().lower()
     if prov not in SEARCH_PROVIDER_REGISTRY:
         return False, f"Unknown search provider: {provider!r}"
     key_clean = (api_key or "").strip()
-    mapping = _load_raw_credentials_map(config_dir)
+    mapping = _load_credential_records(config_dir)
     if not key_clean:
         if prov in mapping:
             mapping.pop(prov, None)
@@ -120,7 +172,7 @@ def save_search_api_key(
     if any(ch.isspace() for ch in key_clean):
         return False, "API key must not contain whitespace."
     protected = credential_store.protect_secret(key_clean)
-    mapping[prov] = protected
+    mapping[prov] = {"key": protected, "origin": bound_origin or ""}
     _write_raw_credentials_map(mapping, config_dir)
     return True, f"API key encrypted and saved for {prov}."
 
@@ -132,17 +184,30 @@ def clear_search_api_key(
     return save_search_api_key(provider, "", config_dir=config_dir)
 
 
-def get_search_api_key(provider: str, config_dir: str | None = None) -> str:
-    """Decrypt and return the stored API key for a search provider (empty if unset)."""
+def get_search_api_key(
+    provider: str,
+    config_dir: str | None = None,
+    endpoint_origin: str | None = None,
+) -> str:
+    """Decrypt and return the stored API key for a search provider (empty if unset).
+
+    If ``endpoint_origin`` is provided and the stored credential is bound to a
+    different origin, the key is withheld (origin-mismatch send guard).
+    """
     prov = (provider or "").strip().lower()
     if prov not in SEARCH_PROVIDER_REGISTRY:
         return ""
-    mapping = _load_raw_credentials_map(config_dir)
-    blob = mapping.get(prov, "")
-    if not blob:
+    records = _load_credential_records(config_dir)
+    rec = records.get(prov)
+    if not rec:
+        return ""
+    protected = rec["key"]
+    stored_origin = rec.get("origin", "")
+    if endpoint_origin and stored_origin and stored_origin != endpoint_origin:
+        # Origin mismatch: never send a credential bound to a different origin.
         return ""
     try:
-        return credential_store.unprotect_secret(blob).strip()
+        return credential_store.unprotect_secret(protected).strip()
     except Exception:
         return ""
 
@@ -554,7 +619,7 @@ def save_web_search_config(
         "fallback_to_builtin": fallback_to_builtin,
     }
 
-    # Persist non-secret config via research/config.py (enforces T22 + T26)
+    # Where config.json lives (computed early so we can read the previous origin).
     resolved_cfg_path = config_path or (
         os.path.join(config_dir, "config.json") if config_dir else None
     )
@@ -568,31 +633,51 @@ def save_web_search_config(
             "privacy_mode": "local-only",
         }
     prev_web_search = _normalize_web_search_dict(user_cfg.get("web_search"))
-    user_cfg["web_search"] = non_secret_cfg
-    try:
-        _config.save_user_config(user_cfg, config_path=resolved_cfg_path)
-    except ValueError as exc:
-        return False, str(exc), {}
 
-    # Persist or clear encrypted API key separately in search_credentials.json
+    # Decide whether the origin changed BEFORE writing config.json (T242).
+    origin_changed = (
+        prov_cls.supports_endpoint_url
+        and bool(endpoint_url)
+        and not _endpoint_matches_saved_origin(prov, endpoint_url, prev_web_search)
+    )
+
+    # ------------------------------------------------------------------
+    # CREDENTIALS FIRST (fail fast before touching config.json, T242).
+    # If any credential step fails, config.json is left untouched so the old
+    # origin is never paired with a new endpoint while still holding its key.
+    # ------------------------------------------------------------------
     cleared_for_origin_change = False
     if clear_api_key:
         ok_k, msg_k = clear_search_api_key(prov, config_dir=config_dir)
         if not ok_k:
             return False, msg_k, {}
     elif api_key is not None and str(api_key).strip():
-        ok_k, msg_k = save_search_api_key(prov, str(api_key), config_dir=config_dir)
+        ok_k, msg_k = save_search_api_key(
+            prov,
+            str(api_key),
+            config_dir=config_dir,
+            bound_origin=origin_of(endpoint_url) if endpoint_url else None,
+        )
         if not ok_k:
             return False, msg_k, {}
-    elif (
-        prov_cls.supports_endpoint_url
-        and not _endpoint_matches_saved_origin(prov, endpoint_url, prev_web_search)
-        and bool(get_search_credentials_status(config_dir=config_dir).get(prov, False))
+    elif origin_changed and bool(
+        get_search_credentials_status(config_dir=config_dir).get(prov, False)
     ):
+        # Origin changed with no new key: clear the old key so it cannot be
+        # replayed against the new origin (T242).
         ok_k, msg_k = clear_search_api_key(prov, config_dir=config_dir)
         if not ok_k:
             return False, msg_k, {}
         cleared_for_origin_change = True
+
+    # ------------------------------------------------------------------
+    # ONLY NOW persist the new config.json (T242).
+    # ------------------------------------------------------------------
+    user_cfg["web_search"] = non_secret_cfg
+    try:
+        _config.save_user_config(user_cfg, config_path=resolved_cfg_path)
+    except ValueError as exc:
+        return False, str(exc), {}
 
     msg = f"Web search settings saved ({prov_cls.label})."
     if cleared_for_origin_change:
@@ -1173,7 +1258,11 @@ def execute_provider_search(
     if explicit_key:
         resolved_key = explicit_key
     elif allow_stored_key:
-        resolved_key = get_search_api_key(prov_id, config_dir=config_dir)
+        resolved_key = get_search_api_key(
+            prov_id,
+            config_dir=config_dir,
+            endpoint_origin=origin_of(cfg.get("endpoint_url", "")),
+        )
     else:
         resolved_key = ""
 
