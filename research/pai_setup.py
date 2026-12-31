@@ -184,6 +184,7 @@ def probe_nvidia_smi_vram() -> float:
                     "timeout": 5,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return float(proc.stdout.strip().splitlines()[0].strip())
@@ -219,6 +220,7 @@ def survey_gpu_windows() -> tuple[str | None, float, str | None, list[dict[str, 
                     "timeout": 10,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -301,6 +303,7 @@ def survey_cpu_windows() -> tuple[int, int, str]:
                     "timeout": 10,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -344,6 +347,7 @@ def survey_npu_windows() -> tuple[bool, str | None]:
                     "timeout": 10,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)
@@ -1066,6 +1070,7 @@ def verify_authenticode_publisher(
                     "timeout": 15,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0:
             return True

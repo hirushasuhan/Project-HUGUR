@@ -135,6 +135,7 @@ class TemporaryPayloadOverlay:
                 ],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             if res.returncode == 0:
                 self.created_junctions.append(payload_evidence)
@@ -147,6 +148,7 @@ class TemporaryPayloadOverlay:
                 ["cmd", "/c", "mklink", "/J", str(payload_tools), str(repo_tools)],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             if res.returncode == 0:
                 self.created_junctions.append(payload_tools)
@@ -175,7 +177,10 @@ class TemporaryPayloadOverlay:
         for j in reversed(self.created_junctions):
             if j.exists():
                 subprocess.run(
-                    ["cmd", "/c", "rmdir", str(j)], capture_output=True, text=True
+                    ["cmd", "/c", "rmdir", str(j)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
                 )
 
         # Clean up empty parent directories created for junctions
