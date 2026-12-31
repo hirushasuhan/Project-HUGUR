@@ -126,6 +126,7 @@ TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "research/quota_engine.py",
             "core/src/url_policy.rs",
             "core/src/ingest.rs",
+            "core/src/ingest/*",
         ),
     ),
     (
@@ -175,6 +176,7 @@ TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
             "research/eval_harness.py",
             "research/code_synthesizer.py",
             "core/src/verify_loop.rs",
+            "core/src/verify_loop/*",
             "core/src/win32.rs",
         ),
     ),

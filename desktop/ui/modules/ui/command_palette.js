@@ -1,5 +1,48 @@
 // HUGUR Studio ES Module: ui/command_palette.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { archiveAllChatSessions, archiveChatSession, openArchivedChatsModal } from "../chat/archiving.js";
+import { getChatSearchSnippet, isSessionGenerating, matchChatSearchWithSnippet, matchesChatSearch } from "../chat/bulk_select.js";
+import {
+  activeSessionId,
+  confirmLeaveTemporaryChatIfNeeded,
+  createNewChatSession,
+  createNewTemporaryChatSession,
+  discardTemporarySession,
+  flushPendingHistoryRender,
+  switchChatSession,
+} from "../chat/dag_branches.js";
+import { ZERO_ARG_SLASH_COMMANDS } from "../chat/followups.js";
+import { stopCurrentChatGeneration } from "../chat/generation.js";
+import {
+  CHAT_SEARCH_DEBOUNCE_MS,
+  chatHistoryStore,
+  chatSessions,
+  setChatHistoryCollapsed,
+} from "../chat/history_db.js";
+import {
+  chatHistorySidebar,
+  chatInput,
+  contextMentionsPopup,
+  headerModelSelect,
+  mentionAgentsPopup,
+  slashCommandsPopup,
+} from "../client/bridge.js";
+import {
+  KEYBOARD_SHORTCUTS,
+  SLASH_COMMANDS,
+  currentTab,
+  getChatDraft,
+  hasChatDraft,
+  resizeChatInput,
+  setChatDraft,
+  showToast,
+  switchTab,
+  toggleSidebarCollapse,
+} from "../client/lifecycle.js";
+import { DisclosureOverlayController, _modalA11yController } from "../models/model_hub.js";
+import { currentColorMode, setColorMode } from "../settings/preflight_runtime.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { activeModel } from "../models/hardware_fit.js";
+
 
 // ==========================================================================
 // Command Palette (Ctrl+K) & Keyboard Shortcuts Help Modal (Ctrl+/)
@@ -805,7 +848,7 @@ export function stopChatFindObserver() {
   if (chatFindState.observer) {
     try {
       chatFindState.observer.disconnect();
-    } catch {}
+    } catch { /* ignore */ }
     chatFindState.observer = null;
   }
 }
@@ -1276,7 +1319,7 @@ export function executeCommandPaletteItem(item) {
     if (_modalA11yController && typeof _modalA11yController.restoreFocus === "function") {
       _modalA11yController.restoreFocus(closeResult.previousFocus);
     } else if (typeof closeResult.previousFocus.focus === "function") {
-      try { closeResult.previousFocus.focus(); } catch {}
+      try { closeResult.previousFocus.focus(); } catch { /* ignore */ }
     }
   }
 }
@@ -1595,10 +1638,3 @@ export function setupCommandPaletteAndShortcuts() {
   btnCloseShortcuts?.addEventListener("click", closeShortcutsHelpModal);
   btnDoneShortcuts?.addEventListener("click", closeShortcutsHelpModal);
 }
-
-
-registerCompatGlobals({ isEditableKeyboardTarget, CHAT_CONTENT_SURFACE_SELECTOR, getChatFindElements, getChatContentSurfaceContainers, collectChatFindTextNodes, updateChatFindUi, clearChatFindHighlights, setActiveChatFindMatch, applyChatFindHighlights, stepChatFindMatch, openChatFindBar, closeChatFindBar, focusSidebarChatSearch, isElementVisibleOverlay, hasOpenOverlayForEscape, closeTopmostGenericModal, buildCommandPaletteGroups, renderCommandPalette, openCommandPalette, closeCommandPalette, toggleCommandPalette, renderShortcutsHelpModal, openShortcutsHelpModal, closeShortcutsHelpModal, toggleShortcutsHelpModal, setupCommandPaletteAndShortcuts, CHAT_FIND_MAX_MATCHES, chatFindState, highlightChatFindBody }, "ui/command_palette.js");
-defineGlobalState("_paletteFlatItems", () => _paletteFlatItems, (__v) => { _paletteFlatItems = __v; });
-defineGlobalState("_paletteActiveIndex", () => _paletteActiveIndex, (__v) => { _paletteActiveIndex = __v; });
-defineGlobalState("_paletteLastAnnouncedCount", () => _paletteLastAnnouncedCount, (__v) => { _paletteLastAnnouncedCount = __v; });
-defineGlobalState("commandPaletteDebounceTimer", () => commandPaletteDebounceTimer, (__v) => { commandPaletteDebounceTimer = __v; });

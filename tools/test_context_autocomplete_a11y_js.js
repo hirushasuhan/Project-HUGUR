@@ -310,6 +310,7 @@ function createHarness(options = {}) {
     fetch: async () => ({ ok: true, status: 200, json: async () => ({ success: true }) }),
   };
 
+  sandbox.uiState = sandbox;
   vm.createContext(sandbox);
   sandbox.window = sandbox;
   vm.runInContext(

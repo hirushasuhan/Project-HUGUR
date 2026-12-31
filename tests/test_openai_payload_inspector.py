@@ -604,6 +604,7 @@ const src = fs.readFileSync('desktop/ui/modules/settings/local_server.js', 'utf8
 
 const exported = {};
 const sandbox = {
+  exported,
   window: {},
   document: { getElementById: () => null, querySelectorAll: () => [], addEventListener: () => {} },
   console,
@@ -612,12 +613,14 @@ const sandbox = {
   clearTimeout,
   createSingleFlightPoller: () => ({ start() {}, stop() {}, trigger() {} }),
   registerVisibilityListener: () => {},
-  registerCompatGlobals: (obj) => Object.assign(exported, obj),
   availableModels: ['qwen2.5-coder:7b'],
   escapeHtml: (s) => String(s ?? ''),
 };
 vm.createContext(sandbox);
-vm.runInContext(src, sandbox);
+vm.runInContext(
+  src + '\nObject.assign(exported, { _devServerState, _devBuildQuickConnectSnippet, _devExtractToolsView, _devBuildReplayCurl });',
+  sandbox
+);
 exported._devServerState.port = 11435;
 exported._devServerState.baseUrl = 'http://127.0.0.1:11435/v1';
 exported._devServerState.requireAuth = true;

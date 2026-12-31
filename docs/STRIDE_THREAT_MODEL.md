@@ -1551,7 +1551,15 @@ Residual: Saving a domain hostname while offline defers DNS-to-IP SSRF checks un
 - **Elevation of privilege:** Restricts stored search credential reuse strictly to the persisted origin for that provider, limiting credential exposure if a local caller invokes `POST /api/search/test` against an arbitrary URL.
 Residual: An authenticated local caller holding `X-HUGUR-Token`/`X-PAI-Token` on `B1` can still test an unsaved endpoint with an explicitly supplied `api_key` or save a new origin with a new key; DNS rebinding on the saved hostname remains mitigated separately by `net_guard` outbound URL validation. Verified by `tests/test_web_search_providers.py`.
 
-### T242 — Unowned transitive security/release helpers, `.pre-commit-config.yaml`, and CI workflow dependency lockfiles (B8)
+### T242 - Tauri owning install-root rollback, lifecycle state, and live bridge status (B1/B8, 2026-12-31)
+- **Spoofing/Tampering:** Bridge target resolution prefers a valid `releases/current.json`, records the owning install root, and keeps rollback/pruning scoped to that root.
+- **Repudiation:** `BridgeLifecycleState` records `Starting`, `Running`, or a concrete `Failed` reason, while `get_engine_status` probes the child with `Child::try_wait()` and clears stale port state after exit.
+- **Information disclosure:** No new network listener or credential surface is introduced; existing loopback token handling and readiness gate remain unchanged.
+- **Denial of service:** Failed readiness rolls back the active slot only through its owning root and background pruning targets that same root.
+- **Elevation of privilege:** ADR-009 unsafe isolation is preserved; only the existing platform Win32 modules retain unsafe code.
+Residual: abrupt process termination still relies on the existing Windows job object and POSIX parent watchdog. Verified by the Rust bridge lifecycle and release-slot tests.
+
+### T243 — Unowned transitive security/release helpers, `.pre-commit-config.yaml`, and CI workflow dependency lockfiles (B8)
 - **Spoofing:** `.github/CODEOWNERS` assigns `@hirushasuhan` ownership to all 13 previously unowned security-boundary and release-signing modules, `.pre-commit-config.yaml`, `eslint.config.mjs`, `tools/mypy_baseline.json`, and all CI dependency manifests and lockfiles, preventing unreviewed PRs from bypassing owner review.
 - **Tampering:** `tools/check_trust_root.py` (`PROTECTED_TRUST_ROOT_FILES`) and `.pre-commit-config.yaml` (`check-trust-root` regex) fail closed without `trust-root-approved` on modifications to `.pre-commit-config.yaml`, CI dependency lockfiles (`requirements-*.txt`, `tools/{stylelint,axe,eslint}/package*.json`), `eslint.config.mjs`, `tools/mypy_baseline.json`, transitive trust-root helpers (`research/hash_utils.py`, `research/atomic_io.py`, `desktop/asset_manifest.py`), and Ed25519 release-signing tools (`tools/finalize_signed_release.py`, `tools/sign_exact_manifest.py`, `tools/publish_release.py`).
 - **Repudiation:** `tools/check_codeowners_parity.py` requires explicit written rationales in `WORKFLOW_GATE_EXEMPT_SCRIPTS`, `TRUST_ROOT_IMPORT_EXEMPTIONS`, and `CORE_BOUNDARY_IMPORT_EXEMPTIONS` instead of silent omission, and reports exact remediation paths when any workflow lockfile or transitive local Python import is unregistered.

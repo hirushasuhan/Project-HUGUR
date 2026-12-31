@@ -120,7 +120,7 @@ repos:
 
       - id: ui-eslint
         name: UI ESLint JavaScript static analysis (tools/eslint)
-        entry: python -c "import pathlib, shutil, subprocess, sys; p = pathlib.Path('tools/eslint/node_modules/eslint/bin/eslint.js'); n = shutil.which('node'); sys.exit('Locked ESLint not installed; run `npm ci --prefix tools/eslint`') if not p.is_file() else sys.exit('Node.js not found on PATH; install Node.js 22 and run `npm ci --prefix tools/eslint`') if not n else sys.exit(subprocess.call([n, str(p), 'desktop/ui']))"
+        entry: python -c "import pathlib, shutil, subprocess, sys; p = pathlib.Path('tools/eslint/node_modules/eslint/bin/eslint.js'); n = shutil.which('node'); sys.exit('Locked ESLint not installed; run `npm ci --prefix tools/eslint`') if not p.is_file() else sys.exit('Node.js not found on PATH; install Node.js 22 and run `npm ci --prefix tools/eslint`') if not n else sys.exit(subprocess.call([n, str(p), '--max-warnings', '0', 'desktop/ui', 'tests', 'tools', 'desktop/openui_bundle', 'desktop/rich_bundle']))"
         language: system
-        files: ^(desktop/ui/.*\.js|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$
+        files: ^(desktop/ui/.*\.js|tests/.*\.mjs|tools/.*\.(js|cjs)|desktop/(openui|rich)_bundle/.*\.(js|mjs)|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$
         pass_filenames: false

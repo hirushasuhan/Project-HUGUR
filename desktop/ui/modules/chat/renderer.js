@@ -1,5 +1,135 @@
 // HUGUR Studio ES Module: chat/renderer.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { isSessionGenerating, saveChatSessions } from "./bulk_select.js";
+import { loadPromptTemplates } from "./compare.js";
+import {
+  __set_lastSentPrompt,
+  _applyAsyncHistoryMarkdownHtml,
+  _historyRenderGen,
+  _observeHistoryBodyForHydration,
+  activeDagState,
+  activeSessionId,
+  applyTurnMetaAttributes,
+  bindVersionSwitcher,
+  cloneOrSplitChatSession,
+  deleteTurnId,
+  ensureMessageId,
+  enterAssistantMessageEditMode,
+  forkFromTurnId,
+  getActiveAssistantVersion,
+  lastSentPrompt,
+  loadSessionMessages,
+  normalizeAssistantVersions,
+  rebuildChatHistoryFromSession,
+  regenerateAssistantMessage,
+  renderAssistantSessionRecord,
+  renderDagVersionSwitcherHtml,
+  syncRecordTopLevelFromVersion,
+} from "./dag_branches.js";
+import { _getStreamingMarkdownClient, dispatchChatRequest, renderHybridContentIntoContainer, resetStreamingContainerState } from "./dispatcher.js";
+import {
+  _activeReadAloud,
+  formatAudioSpeedLabel,
+  getAudioSettings,
+  saveAudioSettings,
+  toggleReadAloudForMessage,
+} from "./folders.js";
+import {
+  attachFollowupChipHandlers,
+  buildFollowupChipsHtml,
+  formatBytes,
+  formatTokenCount,
+  getAttachmentThumbnailUrl,
+  getAttachmentTokenEstimate,
+  getAttachmentTypeIconSvg,
+  getFollowUpPrefs,
+  getTruncationShortLabel,
+  hydrateAttachmentThumbnailsInContainer,
+  registerRenderedAttachmentForPreview,
+} from "./followups.js";
+import { continueAssistantMessageInPlace, stopCurrentChatGeneration } from "./generation.js";
+import {
+  extractStructuredJsonFromReply,
+  getActiveSessionObj,
+  normalizeContextOverflowPolicy,
+  persistActiveSessionInferenceParams,
+  setParamsInspectorOpen,
+  syncParamsInspectorFromSession,
+} from "./inference_params.js";
+import {
+  BridgeConnectionStore,
+  SVG_ICONS,
+  _scrollMessagesListToBottom,
+  btnBrowseProjFolder,
+  btnCloseProjectsWorkspacesDrawer,
+  btnEmptyBrowseFolder,
+  btnNewFile,
+  btnRefreshFiles,
+  btnRetryOpenFile,
+  btnSaveFile,
+  btnToggleFileTree,
+  btnToggleProjectsWorkspacesDrawer,
+  btnToggleProjectsWorkspacesLabel,
+  chatForm,
+  chatInput,
+  codeEditorTextarea,
+  createProjectForm,
+  editorSplitBody,
+  fetchBridgeJson,
+  fileTreeContainer,
+  formatPanelErrorMessage,
+  headerProjectSelect,
+  messagesList,
+  projNameInput,
+  projPathInput,
+  projectEditorState,
+  projectsListContainer,
+  projectsWorkspacesDrawer,
+  projectsWorkspacesDrawerBackdrop,
+  renderPanelErrorState,
+  savedProjectsCount,
+} from "../client/bridge.js";
+import { renderAccessibleIconButtonHtml, showToast } from "../client/lifecycle.js";
+import { syncChatOptionsUI } from "../models/hardware_fit.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { invalidateSkillsCache, openSkillDistillModal } from "../office/virtual_office.js";
+import {
+  TrustStateStore,
+  __set_activeProjectFiles,
+  __set_activeProjectFilesPath,
+  __set_projectEditorLoadSeq,
+  announceProjectEditorState,
+  confirmProjectEditorTransition,
+  deleteProject,
+  ensureActiveProjectFilesLoaded,
+  findMatchingWorkspaceFile,
+  loadProjectFiles,
+  normalizeWorkspaceRelPath,
+  openDeliverableProjectFile,
+  openProjectFile,
+  projectEditorLoadSeq,
+  resetProjectEditorState,
+  saveCurrentProjectFile,
+  showPaiModal,
+  showPaiPrompt,
+  syncProjectEditorUI,
+  updateActiveProjectUI,
+} from "../security/trust_drawer.js";
+import {
+  copyToClipboard,
+  escapeHtml,
+  formatMarkdown,
+  regeneratePrompt,
+  renderRichVisualCard,
+} from "../settings/updater_controller.js";
+import { API_BASE, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+import { chatSessions } from "./history_db.js";
+
+export let activeProjectName = "";
+export let activeProjectPath = "";
+export let chatHistory = [];
+export let projectsData = { active_project: "", projects: [] };
+
 
 // -----------------------------------------------------------------------------
 // Message Rendering, Editing & Regeneration
@@ -325,7 +455,7 @@ export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = [])
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
-  lastSentPrompt = newPrompt;
+  (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(newPrompt) : (globalThis.lastSentPrompt = (newPrompt)));
   dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam, {
     parentTurnId,
     hasExplicitParent: true,
@@ -728,7 +858,7 @@ export function setComposerContextPopoverOpen(open, opts) {
   }
   popover.classList.toggle("hidden", !shouldOpen);
   popover.setAttribute("aria-hidden", String(!shouldOpen));
-  try { popover.inert = !shouldOpen; } catch {}
+  try { popover.inert = !shouldOpen; } catch { /* ignore */ }
   if (shouldOpen) {
     if (typeof popover.removeAttribute === "function") popover.removeAttribute("inert");
   } else {
@@ -1145,7 +1275,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   }
   body.classList.remove("loading-indicator");
 
-  let html = "";
+  let html;
   let wasAsyncWorkerMarkdown = false;
   const visualData = extra && extra.visual_data;
   const isStructuredOutput = Boolean(extra && (extra.structured_output || extra.response_format));
@@ -1583,7 +1713,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     } else if (factcheck.report) {
       const cleanReport = factcheck.report
         .replace(/^─+/gm, "")
-        .replace(/(?:[\uD83D\uDEE1\uFE0F]\s*)?FACT-CHECK & WEB GROUNDING ENGINE \(Live Verification\):?/i, "")
+        .replace(/(?:(?:\u{1F6E1}\uFE0F?)\s*)?FACT-CHECK & WEB GROUNDING ENGINE \(Live Verification\):?/iu, "")
         .trim();
       detailsContent = `
         ${meterHtml}
@@ -2714,7 +2844,7 @@ function updateProjectsWorkspaceToggleLabel(projects, activePath) {
   const count = list.length;
   const activeObj = activePath ? list.find((p) => pathsMatch(p.path, activePath)) : null;
   const activeLabel = activePath
-    ? (activeObj && activeObj.name) || activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace"
+    ? (activeObj && activeObj.name) || activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace"
     : "";
 
   if (btnToggleProjectsWorkspacesLabel) {
@@ -2745,7 +2875,7 @@ function syncProjectsWorkspacesFallbackInert(open) {
       projectsWorkspacesFallbackInertState.set(el, {
         prevAriaHidden: el.getAttribute("aria-hidden"),
       });
-      try { el.inert = true; } catch (_) {}
+      try { el.inert = true; } catch { /* ignore */ }
       el.setAttribute("inert", "");
       el.setAttribute("aria-hidden", "true");
     }
@@ -2754,7 +2884,7 @@ function syncProjectsWorkspacesFallbackInert(open) {
 
   for (const [el, prev] of projectsWorkspacesFallbackInertState.entries()) {
     if (!el) continue;
-    try { el.inert = false; } catch (_) {}
+    try { el.inert = false; } catch { /* ignore */ }
     el.removeAttribute("inert");
     if (prev && prev.prevAriaHidden !== null) {
       el.setAttribute("aria-hidden", prev.prevAriaHidden);
@@ -2765,7 +2895,7 @@ function syncProjectsWorkspacesFallbackInert(open) {
   projectsWorkspacesFallbackInertState.clear();
 }
 
-function setProjectsWorkspacesDrawerOpen(open, options = {}) {
+export function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   const shouldOpen = Boolean(open);
   const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
   const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
@@ -2795,7 +2925,7 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   } else {
     drawer.classList.toggle("collapsed", !shouldOpen);
     drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
-    try { drawer.inert = !shouldOpen; } catch {}
+    try { drawer.inert = !shouldOpen; } catch { /* ignore */ }
     if (shouldOpen) {
       drawer.removeAttribute("inert");
     } else {
@@ -2826,7 +2956,7 @@ function setProjectFileTreeCollapsed(collapsed) {
   }
   if (pane) {
     pane.setAttribute("aria-hidden", isCollapsed ? "true" : "false");
-    try { pane.inert = isCollapsed; } catch {}
+    try { pane.inert = isCollapsed; } catch { /* ignore */ }
     if (isCollapsed) {
       pane.setAttribute("inert", "");
     } else {
@@ -2936,7 +3066,7 @@ export function setupProjects() {
       const picked = await openNativeFolderDialog("Select Project Workspace Folder", initPath, projPathInput);
       if (picked && picked.path) {
         const folderPath = picked.path;
-        const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+        const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
         projPathInput.value = folderPath;
         projNameInput.value = folderName;
         // Automatically save and activate the picked project folder immediately
@@ -3049,7 +3179,7 @@ export function setupProjects() {
         return;
       }
 
-      projectEditorLoadSeq += 1;
+      (typeof __set_projectEditorLoadSeq === "function" ? __set_projectEditorLoadSeq(projectEditorLoadSeq + (1)) : (globalThis.projectEditorLoadSeq = projectEditorLoadSeq + (1)));
       projectEditorState.projectPath = activeProjectPath;
       projectEditorState.filePath = normalizedName;
       projectEditorState.savedContent = "";
@@ -3152,7 +3282,7 @@ export async function browseAndActivateProjectFolder() {
     const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "", manualInput);
     if (picked && picked.path) {
       const folderPath = picked.path;
-      const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+      const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
       const saveRes = await fetch(`${API_BASE}/api/projects/save`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -3176,7 +3306,7 @@ export async function loadProjects() {
     projectsData = data;
     activeProjectPath = data.active_project || "";
     const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
-    activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+    activeProjectName = activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
     if (projectEditorState.projectPath && !pathsMatch(projectEditorState.projectPath, activeProjectPath)) {
       resetProjectEditorState();
@@ -3228,7 +3358,7 @@ export function populateHeaderProjectDropdown(projects, activePath) {
   if (activePath && matchedIndex < 0) {
     const opt = document.createElement("option");
     opt.value = activePath;
-    const folderName = activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+    const folderName = activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
     opt.textContent = folderName;
     opt.title = `${folderName} (${activePath})`;
     opt.selected = true;
@@ -3244,7 +3374,7 @@ export function populateHeaderProjectDropdown(projects, activePath) {
   if (activePath && matchedIndex > 0) {
     headerProjectSelect.selectedIndex = matchedIndex;
     const activeObj = projList.find(p => pathsMatch(p.path, activePath));
-    const displayName = activeObj ? activeObj.name : activePath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+    const displayName = activeObj ? activeObj.name : activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
     headerProjectSelect.title = `Active Project: ${displayName} (${activePath})`;
   } else {
     headerProjectSelect.selectedIndex = 0;
@@ -3307,7 +3437,7 @@ export async function activateProject(folderPath, options = {}) {
   if (isSwitchingWorkspace && !options.skipUnsavedGuard) {
     const targetObj = (projectsData.projects || []).find(p => pathsMatch(p.path, nextPath));
     const targetLabel = nextPath
-      ? (targetObj ? targetObj.name : (nextPath.split(/[\/\\]/).filter(Boolean).pop() || nextPath))
+      ? (targetObj ? targetObj.name : (nextPath.split(/[/\\]/).filter(Boolean).pop() || nextPath))
       : "Global mode";
     const actionDesc = nextPath ? `switching to ${targetLabel}` : "switching to Global mode";
     const canProceed = await confirmProjectEditorTransition(actionDesc);
@@ -3333,14 +3463,14 @@ export async function activateProject(folderPath, options = {}) {
         if (listData && (listData.success || Array.isArray(listData.projects))) {
           projectsData = listData;
         }
-      } catch {}
+      } catch { /* ignore */ }
 
       const projObj = (projectsData.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
-      activeProjectName = projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace" : "");
+      activeProjectName = projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
       if (didChangeProject || !activeProjectPath) {
-        activeProjectFiles = [];
-        activeProjectFilesPath = "";
+        (typeof __set_activeProjectFiles === "function" ? __set_activeProjectFiles([]) : (globalThis.activeProjectFiles = ([])));
+        (typeof __set_activeProjectFilesPath === "function" ? __set_activeProjectFilesPath("") : (globalThis.activeProjectFilesPath = ("")));
         resetProjectEditorState();
       }
 
@@ -3375,9 +3505,20 @@ export async function activateProject(folderPath, options = {}) {
   }
 }
 
-
-registerCompatGlobals({ renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, updateAssistantError, setupProjects, openNativeFolderDialog, openNativeFileDialog, pathsMatch, browseAndActivateProjectFolder, loadProjects, activateProject, setProjectsWorkspacesDrawerOpen }, "chat/renderer.js");
-defineGlobalState("composerContextBarEventsBound", () => composerContextBarEventsBound, (__v) => { composerContextBarEventsBound = __v; });
-defineGlobalState("_composerOverflowBannerEventsBound", () => _composerOverflowBannerEventsBound, (__v) => { _composerOverflowBannerEventsBound = __v; });
-defineGlobalState("_dismissedOverflowBannerSig", () => _dismissedOverflowBannerSig, (__v) => { _dismissedOverflowBannerSig = __v; });
-defineGlobalState("_activeOverflowBannerNextPolicy", () => _activeOverflowBannerNextPolicy, (__v) => { _activeOverflowBannerNextPolicy = __v; });
+// Cross-module state setters
+export function __set_activeProjectName(next) {
+  activeProjectName = next;
+  return activeProjectName;
+}
+export function __set_activeProjectPath(next) {
+  activeProjectPath = next;
+  return activeProjectPath;
+}
+export function __set_chatHistory(next) {
+  chatHistory = next;
+  return chatHistory;
+}
+export function __set_projectsData(next) {
+  projectsData = next;
+  return projectsData;
+}
