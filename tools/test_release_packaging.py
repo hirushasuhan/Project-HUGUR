@@ -362,6 +362,7 @@ class TestPackageReleaseFailClosed(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("[OK]", proc.stdout)
@@ -879,6 +880,7 @@ class TestVerifyReleaseArchiveNegativeControls(unittest.TestCase):
                 ],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("Outer manifest.json SHA-256 mismatch", proc.stderr)
@@ -1050,7 +1052,7 @@ class TestReleaseManifestModule(unittest.TestCase):
             require_forbidden_paths=True,
             strict_entries=True,
         )
-        with self.assertRaises(Exception):
+        with self.assertRaises(AttributeError):
             manifest.forbidden_paths = ()  # type: ignore[misc]
         with self.assertRaises(TypeError):
             manifest.required_paths["new_group"] = ()  # type: ignore[index]

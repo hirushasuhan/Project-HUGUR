@@ -943,6 +943,7 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
             **no_window_kwargs(
                 {"capture_output": True, "text": True, "timeout": timeout}
             ),
+            check=False,
         )
         out = proc.stdout
     except Exception:
@@ -1527,9 +1528,9 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
                             "encoding": "utf-8",
                             "errors": "replace",
                             "timeout": 8,
-                            "check": False,
                         }
                     ),
+                    check=False,
                 )
                 if proc.returncode != 0:
                     err = (
@@ -5659,6 +5660,7 @@ def run_interactive_shell(
                                 "timeout": 30,
                             }
                         ),
+                        check=False,
                     )
                     cmd_out = proc.stdout
                     if proc.stderr:

@@ -194,7 +194,7 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
                 "bad-ssrf": {"url": "http://169.254.169.254/latest/meta-data/"}
             }
         }
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             mcp_hub.mcp_json_to_servers_list(bad_url, allow_unpinned=True)
 
         bad_chain = {
@@ -213,7 +213,7 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
                 "bad-file-url": {"url": "file:///etc/passwd"},
             }
         }
-        with self.assertRaises(Exception):
+        with self.assertRaises(ValueError):
             mcp_hub.mcp_json_to_servers_list(bad_scheme, allow_unpinned=True)
 
         # Positive control: Cursor/Windsurf/LM Studio serverUrl & httpUrl aliases
@@ -425,7 +425,9 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
             )
 
             # 1. Denied confirmation callback must block probe before spawning child
-            with self.assertRaises(Exception):
+            import capabilities
+
+            with self.assertRaises(capabilities.PermissionDenied):
                 hub.probe_server_config(
                     {
                         "name": "denied-probe",
@@ -1540,6 +1542,7 @@ console.log("JSON_INSERT_VM_OK");
                 text=True,
                 encoding="utf-8",
                 timeout=15,
+                check=False,
             )
             self.assertEqual(
                 proc.returncode,

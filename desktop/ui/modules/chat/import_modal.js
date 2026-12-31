@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/import_modal.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals } from "../compat/globals.js";
 
 // =========================================================================
 // Guided Chat Import Modal (HUGUR, ChatGPT conversations.json, Open WebUI)
@@ -1088,4 +1088,4 @@ export async function exportChatFolder(folderId) {
 }
 
 
-registerCompatGlobals({ isUnsafeImportSessionId, sanitizeImportSessionId, normalizeImportIsoTimestamp, extractChatGptNodeText, parseTreeMapConversation, detectAndParseChatImportData, openChatImportModal, closeChatImportModal, applyConflictModeSelectionDefaults, parseLoadedChatImportFile, handleChatImportFileSelected, renderChatImportModal, allocateClientUniqueSessionId, commitChatImport, initChatImportUi, exportChatFolder, CHAT_IMPORT_WARN_BYTES, chatImportState }, "chat/import_modal.js");
+registerCompatGlobals({ isUnsafeImportSessionId, sanitizeImportSessionId, normalizeImportIsoTimestamp, parseTreeMapConversation, detectAndParseChatImportData, closeChatImportModal, renderChatImportModal, allocateClientUniqueSessionId, commitChatImport, initChatImportUi, exportChatFolder, chatImportState }, "chat/import_modal.js");

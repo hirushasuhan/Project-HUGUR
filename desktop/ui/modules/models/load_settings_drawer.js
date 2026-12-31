@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: models/load_settings_drawer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, onDomReady } from "../compat/globals.js";
 
 // ============================================================================
 // Per-Model Load Settings Slide-Over Drawer (Live VRAM Fit & Runtime Wiring)
@@ -961,4 +961,4 @@ if (typeof onDomReady === "function") {
   onDomReady(() => _initModelLoadSettingsDrawer());
 }
 
-registerCompatGlobals({ _isLocalGgufModelEntry, _findActiveLocalGgufModel, _getLoadSettingsSwitchState, _setLoadSettingsSwitchState, _readLoadSettingsIdleTtlMinutes, _applyLoadSettingsIdleTtlMinutes, _readLoadSettingsDraftConfig, _syncLoadSettingsDraftUi, _collectLoadSettingsPayload, _setLoadSettingsReloadNotice, _setLoadSettingsControlsDisabled, _resetLoadSettingsDrawerInputs, _setLoadSettingsDrawerState, _renderLoadSettingsPreviewUnavailable, _renderLoadSettingsFitBar, _applyLoadConfigResponseToDrawer, _scheduleLoadSettingsFitPreview, _initModelLoadSettingsDrawer, openModelLoadSettingsDrawer, closeModelLoadSettingsDrawer, _modelLoadDrawerState }, "models/load_settings_drawer.js");
+registerCompatGlobals({ _isLocalGgufModelEntry, _findActiveLocalGgufModel, _readLoadSettingsDraftConfig, _syncLoadSettingsDraftUi, _renderLoadSettingsFitBar, _scheduleLoadSettingsFitPreview, _initModelLoadSettingsDrawer, openModelLoadSettingsDrawer, closeModelLoadSettingsDrawer, _modelLoadDrawerState }, "models/load_settings_drawer.js");

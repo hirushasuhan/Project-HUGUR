@@ -87,6 +87,7 @@ def probe_gpu() -> str:
                     "timeout": 1.5,
                 }
             ),
+            check=False,
         )
         if res.returncode == 0 and res.stdout.strip():
             return "; ".join(
@@ -115,6 +116,7 @@ def probe_gpu() -> str:
                         "timeout": 2.5,
                     }
                 ),
+                check=False,
             )
             if res.returncode == 0 and res.stdout.strip():
                 gpus = [
@@ -128,7 +130,9 @@ def probe_gpu() -> str:
     # 3. Linux: lspci or DRM
     elif sys.platform.startswith("linux"):
         try:
-            res = subprocess.run(["lspci"], capture_output=True, text=True, timeout=1.5)
+            res = subprocess.run(
+                ["lspci"], capture_output=True, text=True, timeout=1.5, check=False
+            )
             if res.returncode == 0 and res.stdout.strip():
                 gpus = [
                     line.split(":")[-1].strip()
@@ -148,6 +152,7 @@ def probe_gpu() -> str:
                 capture_output=True,
                 text=True,
                 timeout=2.5,
+                check=False,
             )
             if res.returncode == 0 and res.stdout.strip():
                 models = [

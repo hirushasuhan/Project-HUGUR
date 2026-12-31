@@ -183,6 +183,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -243,6 +244,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
 
         has_binary = False
@@ -314,6 +316,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -362,6 +365,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -657,6 +661,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertIn("CRITICAL: Failed to write shadow telemetry record", proc1.stderr)
 
@@ -678,6 +683,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(
             proc2.returncode,
@@ -698,6 +704,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(
             proc_clear.returncode,
@@ -720,6 +727,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(
             proc3.returncode,
@@ -744,6 +752,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertIn("CRITICAL: Failed to write shadow telemetry record", proc4.stderr)
 
@@ -763,6 +772,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(
             proc5.returncode,
@@ -783,6 +793,7 @@ class TestShadowIsolationGuard(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+            check=False,
         )
         self.assertEqual(proc_final.returncode, 0)
 
