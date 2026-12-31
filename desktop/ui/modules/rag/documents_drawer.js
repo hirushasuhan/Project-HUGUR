@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: rag/documents_drawer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals } from "../compat/globals.js";
 
 // ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
@@ -1524,25 +1524,7 @@ export function initDocumentsDrawer() {
 }
 
 
-registerCompatGlobals(
-  {
-    validateRagCollectionName,
-    resolveRagDropzoneTarget,
-    setDocumentsDrawerOpen,
-    fetchRagCollections,
-    fetchRagSettings,
-    renderRagSettingsPanel,
-    validateRagSettingsClient,
-    persistRagSettings,
-    applyRag8kPreset,
-    reindexAllRagDocuments,
-    collectDroppedRagFiles,
-    uploadBatchToRagCollection,
-    renderRagEmbeddingNotice,
-    renderRagCollectionsList,
-    uploadFileToRagCollection,
-    initDocumentsDrawer,
-  },
+registerCompatGlobals({ validateRagCollectionName, resolveRagDropzoneTarget, setDocumentsDrawerOpen, fetchRagCollections, fetchRagSettings, renderRagSettingsPanel, validateRagSettingsClient, persistRagSettings, applyRag8kPreset, reindexAllRagDocuments, collectDroppedRagFiles, uploadBatchToRagCollection, renderRagCollectionsList, uploadFileToRagCollection, initDocumentsDrawer },
   "rag/documents_drawer.js"
 );
 defineGlobalState("ragDropzoneTargetId", () => ragDropzoneTargetId, (__v) => { ragDropzoneTargetId = __v; });

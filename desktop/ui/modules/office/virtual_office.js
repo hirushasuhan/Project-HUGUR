@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: office/virtual_office.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ============================================================================
 // Virtual Software Development Office Controller (Live Desks, Batons & Thoughts)
@@ -2685,13 +2685,6 @@ let _mcpSecretModalState = {
   canInsert: true,
   previousFocus: null,
 };
-
-export function getMcpVaultStoragePhrase() {
-  if (_mcpVaultStorageMeta.storage_mode === "windows_dpapi") {
-    return "protected with Windows Credential Protection";
-  }
-  return "stored locally with owner-only file permissions";
-}
 
 export function updateMcpVaultStorageCopy(meta) {
   if (meta && typeof meta === "object") {
@@ -6267,7 +6260,7 @@ export async function loadModelStoragePath() {
 }
 
 
-registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, _syncOfficeStatusBanner, buildOfficeDeskCardHtml, renderOfficeWires, renderOfficeRoleInspector, ensureOfficeDeskListeners, patchOfficeDeskCardInContainer, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, ECC_SKILLS_PAGE_SIZE, AGENCY_DIRECTORY_PAGE_SIZE, createCatalogPaginationController, renderCatalogPaginationControls, initEccSkillDetailDrawer, openEccSkillDetailDrawer, closeEccSkillDetailDrawer, renderEccSkillCategoryOptions, renderEccSkillsLibrary, _getSkillsCacheKey, _renderSkillsPayload, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, createAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, loadMcpVerifiedRegistry, getMcpVaultStoragePhrase, updateMcpVaultStorageCopy, sanitizeMcpVaultRef, analyzeMcpJsonInsertionPoint, insertMcpVaultPlaceholder, closeMcpSecretModal, detectPlaintextSecretsInMcpJson, renderMcpJsonErrorBar, parseMcpEditorConfigForMerge, lintMcpJsonEditor, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, connectMcpServer, setupMcpForm, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, MCP_PRESETS, PLUGIN_PRESETS, MCP_VAULT_PLACEHOLDER_RE, MCP_SECRET_KEY_RE, MCP_SECRET_VALUE_RE, _resetMcpSecretModalToVaultDefaults, openMcpRegistrySecretModal, hideMcpSyncBanner, isMcpEditorDirty, showMcpSyncBanner }, "office/virtual_office.js");
+registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, renderOfficeWires, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, renderEccSkillsLibrary, _getSkillsCacheKey, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, sanitizeMcpVaultRef, insertMcpVaultPlaceholder, closeMcpSecretModal, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, openMcpRegistrySecretModal, hideMcpSyncBanner, isMcpEditorDirty, showMcpSyncBanner }, "office/virtual_office.js");
 defineGlobalState("_activeOfficeRunId", () => _activeOfficeRunId, (__v) => { _activeOfficeRunId = __v; });
 defineGlobalState("_lastOfficeState", () => _lastOfficeState, (__v) => { _lastOfficeState = __v; });
 defineGlobalState("_selectedOfficeRole", () => _selectedOfficeRole, (__v) => { _selectedOfficeRole = __v; });
@@ -6277,37 +6270,18 @@ defineGlobalState("_lastOfficeRunId", () => _lastOfficeRunId, (__v) => { _lastOf
 defineGlobalState("_lastOfficeSeq", () => _lastOfficeSeq, (__v) => { _lastOfficeSeq = __v; });
 defineGlobalState("_lastOfficeRevisions", () => _lastOfficeRevisions, (__v) => { _lastOfficeRevisions = __v; });
 defineGlobalState("_officeRenderDirty", () => _officeRenderDirty, (__v) => { _officeRenderDirty = __v; });
-defineGlobalState("_officePendingMessages", () => _officePendingMessages, (__v) => { _officePendingMessages = __v; });
-defineGlobalState("_officeRafId", () => _officeRafId, (__v) => { _officeRafId = __v; });
-defineGlobalState("_officeResyncInFlight", () => _officeResyncInFlight, (__v) => { _officeResyncInFlight = __v; });
-defineGlobalState("_lastOfficeWireSig", () => _lastOfficeWireSig, (__v) => { _lastOfficeWireSig = __v; });
 defineGlobalState("_lastOfficeWireHandoffKey", () => _lastOfficeWireHandoffKey, (__v) => { _lastOfficeWireHandoffKey = __v; });
 defineGlobalState("_lastOfficeWireLayoutKey", () => _lastOfficeWireLayoutKey, (__v) => { _lastOfficeWireLayoutKey = __v; });
 defineGlobalState("_officeDeskListenersBound", () => _officeDeskListenersBound, (__v) => { _officeDeskListenersBound = __v; });
-defineGlobalState("_renderedFipaRunId", () => _renderedFipaRunId, (__v) => { _renderedFipaRunId = __v; });
-defineGlobalState("_renderedFipaMsgIds", () => _renderedFipaMsgIds, (__v) => { _renderedFipaMsgIds = __v; });
 defineGlobalState("_mcpPromptsSyncInFlight", () => _mcpPromptsSyncInFlight, (__v) => { _mcpPromptsSyncInFlight = __v; });
 defineGlobalState("eccSkillsCatalog", () => eccSkillsCatalog, (__v) => { eccSkillsCatalog = __v; });
 defineGlobalState("_skillsCacheData", () => _skillsCacheData, (__v) => { _skillsCacheData = __v; });
-defineGlobalState("_skillsCacheKey", () => _skillsCacheKey, (__v) => { _skillsCacheKey = __v; });
 defineGlobalState("_skillsCacheDirty", () => _skillsCacheDirty, (__v) => { _skillsCacheDirty = __v; });
-defineGlobalState("_skillsRenderedKey", () => _skillsRenderedKey, (__v) => { _skillsRenderedKey = __v; });
-defineGlobalState("_skillsCacheVersion", () => _skillsCacheVersion, (__v) => { _skillsCacheVersion = __v; });
 defineGlobalState("skillsInFlight", () => skillsInFlight, (__v) => { skillsInFlight = __v; });
-defineGlobalState("_skillsInFlightKey", () => _skillsInFlightKey, (__v) => { _skillsInFlightKey = __v; });
 defineGlobalState("mcpVerifiedCatalog", () => mcpVerifiedCatalog, (__v) => { mcpVerifiedCatalog = __v; });
 defineGlobalState("mcpInstalledNamesSet", () => mcpInstalledNamesSet, (__v) => { mcpInstalledNamesSet = __v; });
 defineGlobalState("_mcpStudioServers", () => _mcpStudioServers, (__v) => { _mcpStudioServers = __v; });
 defineGlobalState("_mcpStudioLiveTools", () => _mcpStudioLiveTools, (__v) => { _mcpStudioLiveTools = __v; });
 defineGlobalState("_mcpStudioProbeCache", () => _mcpStudioProbeCache, (__v) => { _mcpStudioProbeCache = __v; });
-defineGlobalState("_mcpServerErrors", () => _mcpServerErrors, (__v) => { _mcpServerErrors = __v; });
-defineGlobalState("_mcpLastValidJsonSnapshot", () => _mcpLastValidJsonSnapshot, (__v) => { _mcpLastValidJsonSnapshot = __v; });
 defineGlobalState("_mcpSelectedServerName", () => _mcpSelectedServerName, (__v) => { _mcpSelectedServerName = __v; });
 defineGlobalState("_mcpExpandedToolKeys", () => _mcpExpandedToolKeys, (__v) => { _mcpExpandedToolKeys = __v; });
-defineGlobalState("_mcpDetectedSecrets", () => _mcpDetectedSecrets, (__v) => { _mcpDetectedSecrets = __v; });
-defineGlobalState("_mcpVaultStorageMeta", () => _mcpVaultStorageMeta, (__v) => { _mcpVaultStorageMeta = __v; });
-defineGlobalState("_mcpSecretModalState", () => _mcpSecretModalState, (__v) => { _mcpSecretModalState = __v; });
-defineGlobalState("_skillModalState", () => _skillModalState, (__v) => { _skillModalState = __v; });
-defineGlobalState("lastFtDatasetPath", () => lastFtDatasetPath, (__v) => { lastFtDatasetPath = __v; });
-defineGlobalState("lastFtScriptPath", () => lastFtScriptPath, (__v) => { lastFtScriptPath = __v; });
-defineGlobalState("_mcpVaultRefsSet", () => _mcpVaultRefsSet, (__v) => { _mcpVaultRefsSet = __v; });
