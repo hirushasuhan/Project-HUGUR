@@ -3581,9 +3581,6 @@
     font-weight: 500;
     min-width: 0;
   }
-  .code-exec-status.is-ok .btn-icon-sm {
-    color: var(--status-success-fg);
-  }
   .code-exec-status.is-warn .btn-icon-sm {
     color: var(--status-warn-fg);
   }
