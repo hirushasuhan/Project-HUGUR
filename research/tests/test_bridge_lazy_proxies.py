@@ -58,6 +58,7 @@ class TestBridgeLazyImportIsolation(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=30,
+                check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertTrue(list(cache.rglob("cache_probe_before.*.pyc")))

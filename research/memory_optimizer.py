@@ -565,6 +565,7 @@ def get_top_external_memory_consumers(limit: int = 5) -> list[dict[str, Any]]:
                     "timeout": 3.5,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             raw = json.loads(proc.stdout)

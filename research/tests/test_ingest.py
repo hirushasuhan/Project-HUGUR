@@ -861,6 +861,7 @@ class TestSafeIngestModule(unittest.TestCase):
                 ["cmd", "/c", "mklink", "/J", junc_int, target_int],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             if r.returncode != 0:
                 self.skipTest(

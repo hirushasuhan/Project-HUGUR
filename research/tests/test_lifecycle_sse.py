@@ -965,6 +965,7 @@ const loadSessionMessages = () => {{}};
             capture_output=True,
             text=True,
             timeout=15,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,

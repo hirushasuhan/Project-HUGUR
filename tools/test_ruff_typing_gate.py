@@ -134,6 +134,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertNotEqual(
                     proc.returncode,
@@ -176,6 +177,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,
@@ -202,6 +204,7 @@ class TestRuffTypingGate(unittest.TestCase):
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -237,6 +240,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertNotEqual(
                     proc.returncode,
@@ -279,6 +283,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,
