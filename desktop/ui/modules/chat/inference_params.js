@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/inference_params.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals } from "../compat/globals.js";
 
 // ==========================================================================
 // Per-Chat Inference Parameters Inspector (System Prompt, Temp, Top-P, Tokens, Ctx)
@@ -1169,4 +1169,4 @@ export function initChatParamsInspector() {
 }
 
 
-registerCompatGlobals({ normalizeReasoningEffort, normalizeContextOverflowPolicy, _getJsonNestingDepth, validateStructuredOutputSchema, sanitizeSchemaName, buildResponseFormatFromStructuredState, normalizeStructuredOutputState, parseStopSequences, normalizeChatInferenceParams, hasActiveInferenceOverrides, extractStructuredJsonFromReply, renderStructuredOutputValidationStatus, ensureStructuredOutputValidBeforeSend, getActiveSessionObj, getActiveSessionInferenceParams, updateParamsToggleIndicator, syncParamsInspectorFromSession, persistActiveSessionInferenceParams, setParamsInspectorOpen, initChatParamsInspector, STRUCTURED_OUTPUT_TEMPLATES, DEFAULT_STRUCTURED_OUTPUT_STATE, VALID_REASONING_EFFORT_LEVELS, VALID_CONTEXT_OVERFLOW_POLICIES, CONTEXT_OVERFLOW_POLICY_HELPERS, DEFAULT_CHAT_INFERENCE_PARAMS }, "chat/inference_params.js");
+registerCompatGlobals({ normalizeReasoningEffort, normalizeContextOverflowPolicy, validateStructuredOutputSchema, sanitizeSchemaName, buildResponseFormatFromStructuredState, normalizeStructuredOutputState, parseStopSequences, normalizeChatInferenceParams, hasActiveInferenceOverrides, extractStructuredJsonFromReply, renderStructuredOutputValidationStatus, ensureStructuredOutputValidBeforeSend, getActiveSessionObj, getActiveSessionInferenceParams, syncParamsInspectorFromSession, persistActiveSessionInferenceParams, setParamsInspectorOpen, initChatParamsInspector, STRUCTURED_OUTPUT_TEMPLATES, DEFAULT_STRUCTURED_OUTPUT_STATE, VALID_REASONING_EFFORT_LEVELS, VALID_CONTEXT_OVERFLOW_POLICIES, DEFAULT_CHAT_INFERENCE_PARAMS }, "chat/inference_params.js");

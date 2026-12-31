@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from typing import Any
 
 from research._pai_pkg.runtime import (
     _generate_or_exit,
@@ -56,6 +57,7 @@ def cmd_code(args) -> int:
                 "- Implement all required functions and classes in module 'solution'.\n"
                 "- Return ONLY the Python solution code enclosed in ```python ... ``` without explanations.\n"
             )
+            assert model_name is not None
             raw_unv = call_model_generate(
                 model_name,
                 unv_prompt,
@@ -192,6 +194,7 @@ def cmd_code(args) -> int:
     )
     if route_err is not None:
         return route_err
+    assert model_name is not None
 
     if not getattr(args, "json", False):
         print(
@@ -223,6 +226,7 @@ def cmd_code(args) -> int:
         )
         if gen_err is not None:
             return gen_err
+        assert raw_tests is not None
         test_code = extract_python_code(raw_tests)
         try:
             suite = loop.prepare_test_suite(
@@ -323,6 +327,7 @@ def cmd_code(args) -> int:
     )
     if gen_err is not None:
         return gen_err
+    assert raw_sol is not None
 
     initial_solution = extract_python_code(raw_sol)
 
@@ -619,7 +624,7 @@ def cmd_analyze(args) -> int:
 
     # 1. Ingest folder via safe-ingestion module
     include_junk = getattr(args, "include_junk", False)
-    ingest_kwargs = {"include_junk": include_junk}
+    ingest_kwargs: dict[str, Any] = {"include_junk": include_junk}
     if getattr(args, "max_files", None) is not None:
         ingest_kwargs["max_file_count"] = args.max_files
     if getattr(args, "max_bytes", None) is not None:
@@ -808,6 +813,7 @@ def cmd_analyze(args) -> int:
         "- Language & Style: Reply in the same language and style as the user's question (if Singlish or Sinhala, reply in natural Singlish or Sinhala; otherwise reply in English), while keeping all code, file paths, identifiers, and technical terms in English.\n"
     )
 
+    assert model_name is not None
     raw_analysis, gen_err = _generate_or_exit(
         args,
         model_name,
@@ -815,6 +821,7 @@ def cmd_analyze(args) -> int:
     )
     if gen_err is not None:
         return gen_err
+    assert raw_analysis is not None
 
     # 5. Output results
     if getattr(args, "json", False):

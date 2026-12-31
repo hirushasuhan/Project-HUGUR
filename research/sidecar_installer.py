@@ -277,6 +277,7 @@ def _verify_binary_runnable(exe_path: Path) -> bool:
                     "timeout": 5.0,
                 }
             ),
+            check=False,
         )
         return proc.returncode not in _WIN_STATUS_DLL_NOT_FOUND
     except (OSError, subprocess.SubprocessError):

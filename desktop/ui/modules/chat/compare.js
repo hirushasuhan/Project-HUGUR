@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/compare.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ======================================================================
 // INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
@@ -244,6 +244,18 @@ export function buildChatSubmitPayload(options = {}) {
       ? [...activeRagCollectionIds]
       : [];
 
+  const resolvedRagSettings =
+    typeof ragSettings !== "undefined" && ragSettings && typeof ragSettings === "object"
+      ? ragSettings
+      : { top_k: 6, search_mode: "hybrid" };
+  const resolvedRagTopK = Number.isInteger(Number(opts.ragTopK ?? resolvedRagSettings.top_k))
+    ? Math.max(1, Math.min(12, Number(opts.ragTopK ?? resolvedRagSettings.top_k)))
+    : 6;
+  const rawRagSearchMode = String(opts.ragSearchMode ?? resolvedRagSettings.search_mode ?? "hybrid")
+    .trim()
+    .toLowerCase();
+  const resolvedRagSearchMode = rawRagSearchMode === "keyword" ? "keyword" : "hybrid";
+
   const payload = {
     prompt: promptText,
     model: opts.model ?? (typeof activeModel !== "undefined" ? activeModel : "auto"),
@@ -270,6 +282,8 @@ export function buildChatSubmitPayload(options = {}) {
     custom_system_prompt: activeInfParams.custom_system_prompt,
     response_format: activeInfParams.response_format ?? null,
     collection_ids: resolvedCollectionIds,
+    rag_top_k: resolvedRagTopK,
+    rag_search_mode: resolvedRagSearchMode,
   };
 
   if (Array.isArray(opts.models) && opts.models.length > 0) {
@@ -2872,9 +2886,6 @@ export function setupPromptsDrawer() {
 }
 
 
-registerCompatGlobals({ _collectConcreteAvailableModels, clearComposerValidationBanner, showComposerValidationBanner, validateBeforeChatSubmit, buildChatSubmitPayload, syncCompareModeOptionsAndStatusBar, syncCompareModeUi, toggleCompareModelSelection, setupCompareModeToggle, _formatCompareTelemetryText, getCompareSiblingsForDagNode, getMergedCouncilSiblingForDagNode, _renderCompareMarkdownInto, _getCompareColumnDom, _renderCompareLiveMarkdownInto, _renderCompareColumnStreamTick, _updateCompareCardFooterState, _renderCompareCouncilSynthesis, _applyCompareColumnUiState, createCompareTurnCardElement, renderHydratedCompareTurnCard, dispatchCompareChatRequest, streamCompareColumnJob, stopCompareColumnJob, retryCompareColumn, selectCompareWinner, mergeCompareWithCouncil, normalizePromptSlug, isBuiltInSlashCommand, parsePromptVariableOptions, parsePromptVariableQuotedAttr, parsePromptTemplateVariables, resolvePromptSystemVariables, substitutePromptTemplate, mergeUserPromptTemplatesIntoSlashCommands, insertExpandedPromptIntoComposer, invokePromptTemplate, openPromptVariablesModal, closePromptVariablesModal, setPromptsDrawerOpen, loadPromptTemplates, updatePromptsCountBadge, renderPromptsCategoryFilter, renderPromptsDrawerList, updatePromptCommandFeedback, openPromptEditor, closePromptEditor, deletePromptTemplate, exportPromptTemplatesJson, showPromptImportPreview, setupPromptsDrawer, PROMPT_SYSTEM_VARIABLES, _promptDrawerState }, "chat/compare.js");
+registerCompatGlobals({ clearComposerValidationBanner, showComposerValidationBanner, validateBeforeChatSubmit, buildChatSubmitPayload, syncCompareModeOptionsAndStatusBar, syncCompareModeUi, toggleCompareModelSelection, setupCompareModeToggle, _formatCompareTelemetryText, getCompareSiblingsForDagNode, getMergedCouncilSiblingForDagNode, _renderCompareMarkdownInto, _getCompareColumnDom, _renderCompareLiveMarkdownInto, _renderCompareColumnStreamTick, _updateCompareCardFooterState, _applyCompareColumnUiState, createCompareTurnCardElement, renderHydratedCompareTurnCard, dispatchCompareChatRequest, streamCompareColumnJob, stopCompareColumnJob, retryCompareColumn, selectCompareWinner, mergeUserPromptTemplatesIntoSlashCommands, invokePromptTemplate, openPromptVariablesModal, closePromptVariablesModal, setPromptsDrawerOpen, loadPromptTemplates, setupPromptsDrawer }, "chat/compare.js");
 defineGlobalState("_activeComposerValidationCode", () => _activeComposerValidationCode, (__v) => { _activeComposerValidationCode = __v; });
 defineGlobalState("_activeComposerValidationAction", () => _activeComposerValidationAction, (__v) => { _activeComposerValidationAction = __v; });
-defineGlobalState("userPromptTemplates", () => userPromptTemplates, (__v) => { userPromptTemplates = __v; });
-defineGlobalState("promptTemplateUserName", () => promptTemplateUserName, (__v) => { promptTemplateUserName = __v; });
-defineGlobalState("_promptVarsModalSession", () => _promptVarsModalSession, (__v) => { _promptVarsModalSession = __v; });

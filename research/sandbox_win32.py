@@ -174,7 +174,7 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: dict[str, str] = None
+    output_files: dict[str, str] | None = None
 
 
 def _get_last_error() -> int:
@@ -585,7 +585,8 @@ def ensure_sandbox_runtime() -> str:
                 f"*{ALL_APPLICATION_PACKAGES_SID}:(OI)(CI)RX",
                 "/T",
             ],
-            **no_window_kwargs({"capture_output": True, "check": False}),
+            **no_window_kwargs({"capture_output": True}),
+            check=False,
         )
 
     return target_exe
@@ -635,7 +636,7 @@ class Win32Sandbox:
         self.uenv = _get_uenv()
         self.adv = _get_adv()
 
-        self.profile_name = f"PAI_Box_{uuid.uuid4().hex[:12]}"
+        self.profile_name: str | None = f"PAI_Box_{uuid.uuid4().hex[:12]}"
         self.psid = None
         self.sid_str = None
         self.hJob = None
@@ -662,7 +663,7 @@ class Win32Sandbox:
         # SAFETY: CreateJobObjectW creates an unnamed Job Object with default security attributes.
         self.hJob = self.k32.CreateJobObjectW(None, None)
         if not self.hJob:
-            err = ctypes.get_last_error()
+            err = _get_last_error()
             raise OSError(f"CreateJobObjectW failed with error {err}")
 
         # Configure Job Object limits
@@ -699,7 +700,7 @@ class Win32Sandbox:
             ctypes.sizeof(eli),
         )
         if not ok:
-            err = ctypes.get_last_error()
+            err = _get_last_error()
             raise OSError(f"SetInformationJobObject failed with error {err}")
 
         # 3. Create AppContainer Profile
@@ -725,7 +726,7 @@ class Win32Sandbox:
         # SAFETY: ConvertSidToStringSidW converts a PSID pointer to a heap-allocated wide string.
         ok = self.adv.ConvertSidToStringSidW(self.psid, ctypes.byref(sid_str_p))
         if not ok:
-            err = ctypes.get_last_error()
+            err = _get_last_error()
             raise OSError(f"ConvertSidToStringSidW failed with error {err}")
         self.sid_str = sid_str_p.value
         # SAFETY: LocalFree frees the string allocated by ConvertSidToStringSidW.
@@ -735,7 +736,8 @@ class Win32Sandbox:
         icacls_bin = _get_icacls_bin()
         res = subprocess.run(
             [icacls_bin, self.scratch_dir, "/grant", f"*{self.sid_str}:(OI)(CI)F"],
-            **no_window_kwargs({"capture_output": True, "check": False}),
+            **no_window_kwargs({"capture_output": True}),
+            check=False,
         )
         if res.returncode != 0:
             raise OSError(
@@ -747,7 +749,8 @@ class Win32Sandbox:
             if os.path.exists(ed):
                 subprocess.run(
                     [icacls_bin, ed, "/grant", f"*{self.sid_str}:(OI)(CI)F"],
-                    **no_window_kwargs({"capture_output": True, "check": False}),
+                    **no_window_kwargs({"capture_output": True}),
+                    check=False,
                 )
 
         self._is_setup = True
@@ -765,16 +768,17 @@ class Win32Sandbox:
         """
         if not self._is_setup:
             self.setup()
-        if not self.scratch_dir:
+        scratch_dir = self.scratch_dir
+        if not scratch_dir:
             raise RuntimeError("Win32Sandbox scratch_dir is not initialized")
 
         runtime_py = ensure_sandbox_runtime()
-        out_file = os.path.join(self.scratch_dir, "std_output.txt")
-        err_file = os.path.join(self.scratch_dir, "std_error.txt")
+        out_file = os.path.join(scratch_dir, "std_output.txt")
+        err_file = os.path.join(scratch_dir, "std_error.txt")
 
         # Copy the target script into scratch if it is outside the canonical scratch_dir
-        if not _is_path_within_dir(script_path, self.scratch_dir):
-            target_script = os.path.join(self.scratch_dir, "run_target.py")
+        if not _is_path_within_dir(script_path, scratch_dir):
+            target_script = os.path.join(scratch_dir, "run_target.py")
             shutil.copy2(script_path, target_script)
         else:
             target_script = script_path
@@ -1255,6 +1259,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             **no_window_kwargs(
                 {"cwd": pos_control_dir, "capture_output": True, "timeout": 5.0}
             ),
+            check=False,
         )
         pos_report = os.path.join(pos_control_dir, "probe_report.txt")
         if not os.path.exists(pos_report):
@@ -1282,12 +1287,15 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             f.write(secret_token)
 
         sandbox.setup()
-        probe_target = os.path.join(sandbox.scratch_dir, "probe_script.py")
+        scratch_dir = sandbox.scratch_dir
+        if scratch_dir is None:
+            return False, "Win32Sandbox setup did not initialize scratch_dir"
+        probe_target = os.path.join(scratch_dir, "probe_script.py")
         with open(probe_target, "w", encoding="utf-8") as f:
             f.write(probe_script_code)
 
         res = sandbox.execute(probe_target)
-        report_file = os.path.join(sandbox.scratch_dir, "probe_report.txt")
+        report_file = os.path.join(scratch_dir, "probe_report.txt")
 
         # Step C: Parent-Side Verification of Canary File
         if not os.path.exists(canary_file):

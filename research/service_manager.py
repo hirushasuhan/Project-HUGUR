@@ -134,6 +134,7 @@ def _query_systemd_unit_props(
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         if proc.returncode != 0 and not proc.stdout.strip():
             return None
@@ -848,6 +849,7 @@ class OllamaServiceManager:
                                 capture_output=True,
                                 text=True,
                                 timeout=10.0,
+                                check=False,
                             )
                             deadline = time.monotonic() + readiness_timeout
                             while time.monotonic() < deadline:
@@ -951,6 +953,7 @@ class OllamaServiceManager:
                                 "timeout": 5.0,
                             }
                         ),
+                        check=False,
                     )
             except Exception as e:
                 logger.warning("taskkill failed for PID %s: %s", target_pid, e)

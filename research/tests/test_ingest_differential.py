@@ -769,6 +769,7 @@ class TestIngestDifferential(unittest.TestCase):
                 ["cmd", "/c", "mklink", "/J", int_junc, int_target],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             if r.returncode != 0:
                 self.skipTest(

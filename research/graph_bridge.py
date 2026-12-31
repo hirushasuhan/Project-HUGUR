@@ -1546,6 +1546,7 @@ class WorkspaceGraphBridge:
                 )
                 stem = mname.split(".")[-1]
                 m_hits = stem_files.get(mname)
+                hit_file: str | None
                 if m_hits:
                     hit_file = m_hits[-1]
                 else:
@@ -1807,9 +1808,9 @@ class WorkspaceGraphBridge:
             pos_map = {f: i for i, f in enumerate(self._ordered_files)}
             earliest_idx = len(self._ordered_files)
             for rel, new_edges in reversed(span_changes):
-                idx = pos_map.get(rel)
-                if idx is not None and idx < earliest_idx:
-                    earliest_idx = idx
+                file_idx = pos_map.get(rel)
+                if file_idx is not None and file_idx < earliest_idx:
+                    earliest_idx = file_idx
                 span = self._file_edge_spans.get(rel)
                 if span is not None:
                     start, end = span
@@ -1818,8 +1819,8 @@ class WorkspaceGraphBridge:
                 else:
                     # Newly added file: locate start of next existing file in walk order
                     ins_pos = len(self.edges)
-                    if idx is not None:
-                        for nxt_idx in range(idx + 1, len(self._ordered_files)):
+                    if file_idx is not None:
+                        for nxt_idx in range(file_idx + 1, len(self._ordered_files)):
                             nxt_span = self._file_edge_spans.get(
                                 self._ordered_files[nxt_idx]
                             )
@@ -1832,12 +1833,12 @@ class WorkspaceGraphBridge:
             if deletes:
                 for rel in sorted(deletes, key=_walk_order_key, reverse=True):
                     self._file_edge_spans.pop(rel, None)
-                    idx = pos_map.get(rel)
-                    if idx is not None:
-                        if idx < earliest_idx:
-                            earliest_idx = idx
-                        del self._ordered_files[idx]
-                        del self._ordered_file_keys[idx]
+                    del_idx = pos_map.get(rel)
+                    if del_idx is not None:
+                        if del_idx < earliest_idx:
+                            earliest_idx = del_idx
+                        del self._ordered_files[del_idx]
+                        del self._ordered_file_keys[del_idx]
 
             # Recompute edge spans from earliest_idx forward
             if earliest_idx < len(self._ordered_files):

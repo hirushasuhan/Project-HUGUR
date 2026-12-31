@@ -767,6 +767,7 @@ def scan_local_wifi(timeout: float = 8.0) -> list[dict]:
             **no_window_kwargs(
                 {"capture_output": True, "text": True, "timeout": timeout}
             ),
+            check=False,
         )
         out = proc.stdout
     except Exception:

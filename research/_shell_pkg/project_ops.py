@@ -506,9 +506,9 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
                             "encoding": "utf-8",
                             "errors": "replace",
                             "timeout": 8,
-                            "check": False,
                         }
                     ),
+                    check=False,
                 )
                 if proc.returncode != 0:
                     err = (
@@ -726,6 +726,7 @@ def edit_target_file(
         f"Do not omit code, do not use comments like '// rest unchanged', and provide complete runnable code."
     )
 
+    exec_fn: Callable[[list[str]], int]
     if executor is None:
         exec_fn = execute_subcommand
     else:

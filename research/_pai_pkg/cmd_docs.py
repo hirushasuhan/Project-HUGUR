@@ -536,6 +536,7 @@ def cmd_docs(args) -> int:
         "- Language & Style: Reply in the same language and style as the user's question (if Singlish or Sinhala, reply in natural Singlish or Sinhala; otherwise reply in English), while keeping all code, file paths, column names, identifiers, and technical terms in English.\n"
     )
 
+    assert model_name is not None
     raw_analysis, gen_err = _generate_or_exit(
         args,
         model_name,
@@ -543,6 +544,7 @@ def cmd_docs(args) -> int:
     )
     if gen_err is not None:
         return gen_err
+    assert raw_analysis is not None
 
     # 7. Output results
     if getattr(args, "json", False):
@@ -581,11 +583,13 @@ def cmd_docs(args) -> int:
             print(
                 f"CSV Metadata         : {csv_metadata['total_rows']} rows, {csv_metadata['columns']} columns (Sampling: {csv_metadata['sampling_method']})"
             )
-            if csv_metadata.get("formula_like_cells", 0) > 0:
-                print(f"Formula-like Cells   : {csv_metadata['formula_like_cells']}")
-            if csv_metadata.get("column_profiles"):
+            formula_cells = csv_metadata.get("formula_like_cells", 0)
+            if isinstance(formula_cells, int) and formula_cells > 0:
+                print(f"Formula-like Cells   : {formula_cells}")
+            col_profiles = csv_metadata.get("column_profiles")
+            if isinstance(col_profiles, (list, dict)):
                 print(
-                    f"Column Profiles      : {len(csv_metadata['column_profiles'])} columns profiled via Python"
+                    f"Column Profiles      : {len(col_profiles)} columns profiled via Python"
                 )
         if export_status:
             print(
@@ -821,6 +825,7 @@ def cmd_forecast(args) -> int:
             "- Explain the point forecasts (`point`), selected method, backtest MAE vs Naive, and uncertainty intervals accurately.\n"
             "- Language & Style: Reply in the same language and style as the user's question (if Singlish or Sinhala, reply in natural Singlish or Sinhala; otherwise reply in English), while keeping all numbers, dates, method names, and metric identifiers exact.\n"
         )
+        assert model_name is not None
         raw_exp, gen_err = _generate_or_exit(
             args,
             model_name,
@@ -828,6 +833,7 @@ def cmd_forecast(args) -> int:
         )
         if gen_err is not None:
             return gen_err
+        assert raw_exp is not None
         try:
             model_explanation = raw_exp.strip()
             model_explanation_check = verify_forecast_explanation_numbers(

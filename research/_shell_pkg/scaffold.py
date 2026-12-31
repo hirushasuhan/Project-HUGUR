@@ -728,7 +728,7 @@ def analyze_and_fix_bugs(
             is_dir = True
             resolved = cand_dir
 
-    if not is_file and not is_dir:
+    if resolved is None or (not is_file and not is_dir):
         return (
             False,
             f"Error: Target '{clean_target}' not found (must be an existing file or project directory).",
@@ -800,6 +800,7 @@ def analyze_and_fix_bugs(
     if not files_to_check:
         return False, f"No code files found in '{resolved}' to analyze.", []
 
+    exec_fn: Callable[[list[str]], int]
     if executor is None:
         ok_svc, msg_svc = _preflight_ollama_interactive(stream)
         if not ok_svc:

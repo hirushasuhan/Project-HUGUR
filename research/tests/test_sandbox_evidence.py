@@ -63,6 +63,7 @@ class TestSandboxEvidenceSchema(unittest.TestCase):
                     capture_output=True,
                     text=True,
                     timeout=2.0,
+                    check=False,
                 )
                 if proc.returncode == 0:
                     expected_ver = proc.stdout.strip()

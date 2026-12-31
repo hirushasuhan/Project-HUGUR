@@ -292,9 +292,9 @@ def _detect_descendant_listening_url(
                         "capture_output": True,
                         "text": True,
                         "timeout": probe_timeout,
-                        "check": False,
                     }
                 ),
+                check=False,
             )
             if proc.returncode == 0 and proc.stdout:
                 for tok in proc.stdout.split():
@@ -1336,9 +1336,8 @@ def stop_dev_server(server_id: str) -> dict[str, Any]:
             if sys.platform == "win32":
                 subprocess.run(
                     ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                    **no_window_kwargs(
-                        {"capture_output": True, "timeout": 6.0, "check": False}
-                    ),
+                    **no_window_kwargs({"capture_output": True, "timeout": 6.0}),
+                    check=False,
                 )
                 try:
                     proc.wait(timeout=3.0)
@@ -1488,7 +1487,7 @@ def run_terminal_task(
             "stdin": subprocess.DEVNULL,
             "timeout": timeout,
         }
-        proc = subprocess.run(argv, **no_window_kwargs(kwargs))
+        proc = subprocess.run(argv, **no_window_kwargs(kwargs), check=False)
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         stdout = _sanitize_output(proc.stdout)
         stderr = _sanitize_output(proc.stderr)

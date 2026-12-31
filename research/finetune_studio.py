@@ -244,6 +244,7 @@ def _detect_nvidia_vram_gb() -> tuple[bool, str, float]:
                 "--format=csv,noheader,nounits",
             ],
             **no_window_kwargs(kwargs),
+            check=False,
         )
         if proc.returncode == 0 and (proc.stdout or "").strip():
             first = proc.stdout.strip().splitlines()[0]

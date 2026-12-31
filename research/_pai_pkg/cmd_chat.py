@@ -413,6 +413,7 @@ def cmd_chat(args) -> int:
     )
 
     # Build cognitive system prompt using PAI Cognitive Engine v2
+    assert model_name is not None
     cognitive_sys = format_cognitive_system_prompt(
         clock_context=clock_ctx,
         workspace_path=str(Path.cwd()),
@@ -467,8 +468,8 @@ def cmd_chat(args) -> int:
             try:
                 from research.router import ModelRouter
 
-                r = ModelRouter()
-                inst_m = list(r.candidates.keys())
+                model_router = ModelRouter()
+                inst_m = list(model_router.candidates.keys())
             except Exception:
                 inst_m = []
             target_local_model = resolve_local_virtual_model(model_name, inst_m)

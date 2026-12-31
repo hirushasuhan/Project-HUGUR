@@ -745,6 +745,7 @@ def run_interactive_shell(
                                 "timeout": 30,
                             }
                         ),
+                        check=False,
                     )
                     cmd_out = proc.stdout
                     if proc.stderr:
@@ -1024,10 +1025,10 @@ def run_interactive_shell(
                             block_pattern = re.compile(
                                 r"(?:(?:###|####)\s*(?:\d+\.\s*)?(?:File:?\s*)?([a-zA-Z0-9_\-\.]+)[^\n]*\r?\n)?```([a-zA-Z0-9_\-]+)?\r?\n([\s\S]*?)(?:\r?\n```|\Z)"
                             )
-                            for m in block_pattern.finditer(cmd_out):
-                                target_fname = m.group(1)
-                                lang_tag = (m.group(2) or "").lower()
-                                block_code = m.group(3).strip()
+                            for match in block_pattern.finditer(cmd_out):
+                                target_fname = match.group(1)
+                                lang_tag = (match.group(2) or "").lower()
+                                block_code = match.group(3).strip()
                                 if not target_fname:
                                     if (
                                         lang_tag in ("javascript", "js")

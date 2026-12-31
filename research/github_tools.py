@@ -56,7 +56,7 @@ def _run_git(
             "stdin": subprocess.DEVNULL,
             "timeout": timeout,
         }
-        proc = subprocess.run(["git"] + argv, **no_window_kwargs(kwargs))
+        proc = subprocess.run(["git"] + argv, **no_window_kwargs(kwargs), check=False)
         return (
             proc.returncode == 0,
             (proc.stdout or "").strip(),
@@ -137,7 +137,9 @@ def _load_github_token() -> str:
             "errors": "replace",
             "timeout": 4.0,
         }
-        proc = subprocess.run(["git", "credential", "fill"], **no_window_kwargs(kwargs))
+        proc = subprocess.run(
+            ["git", "credential", "fill"], **no_window_kwargs(kwargs), check=False
+        )
         if proc.returncode == 0 and proc.stdout:
             for line in proc.stdout.splitlines():
                 if line.startswith("password="):

@@ -287,6 +287,7 @@ class TestImportBoundariesVerifier(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
         )
 
     def test_clean_syspath_imports_and_direct_script_entrypoints(self) -> None:

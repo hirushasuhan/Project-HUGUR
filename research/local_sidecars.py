@@ -980,6 +980,7 @@ def _probe_nvidia_vram_uncached() -> dict[str, int | None] | None:
                     "creationflags": 0,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return _parse_nvidia_smi_vram_csv(proc.stdout)
@@ -3469,6 +3470,7 @@ class SidecarRuntimeManager:
                         "timeout": timeout,
                     }
                 ),
+                check=False,
             )
             if proc.returncode != 0 or not out_path.is_file():
                 raw_log = (proc.stderr or "") + "\n" + (proc.stdout or "")

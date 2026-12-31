@@ -7,7 +7,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from research._multi_agent_pkg.policy import (
     BudgetPolicy,
@@ -35,6 +35,10 @@ logger = logging.getLogger("pai.multi_agent")
 
 
 class _MultiAgentCollaborativeMixin:
+    if TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any: ...
+
     def run_collaborative_workflow(
         self,
         task_prompt: str,
@@ -623,11 +627,7 @@ class _MultiAgentCollaborativeMixin:
         )
 
         if specialist_out:
-            spec_parsed = (
-                extract_structured_verdict(specialist_out)
-                if extract_structured_verdict
-                else {"confidence": 0.78}
-            )
+            spec_parsed = extract_structured_verdict(specialist_out)
             if blackboard is not None:
                 blackboard.post(
                     "specialist_developer",

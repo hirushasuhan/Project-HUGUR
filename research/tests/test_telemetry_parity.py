@@ -85,6 +85,7 @@ class TestTelemetryParity(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         self.assertEqual(proc.returncode, 0, f"pai-core failed: {proc.stderr}")
         rust_snap = json.loads(proc.stdout)

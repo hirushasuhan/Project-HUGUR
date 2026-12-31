@@ -115,6 +115,7 @@ def verify_authenticode_publisher(
                     "timeout": 15,
                 }
             ),
+            check=False,
         )
         if proc.returncode == 0:
             return True

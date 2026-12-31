@@ -120,6 +120,7 @@ from .models_service import (
     get_installed_image_models,
     get_project_codebase_context,
     get_rag_char_budget,
+    get_rag_settings,
     is_memory_enabled,
     is_model_vision_capable,
     set_current_model,
@@ -4564,12 +4565,15 @@ class _ChatPipelineHandlerMixin:
                     if not a_content:
                         continue
                     try:
+                        rag_cfg_auto = get_rag_settings()
                         idx_res = _local_rag_store.index_document(
                             filename=d_att["name"] or "document.txt",
                             text=a_content,
                             file_type=d_att["type"] or "txt",
                             session_id=session_id_for_rag,
                             embed_fn=_compute_local_rag_embeddings,
+                            chunk_size=rag_cfg_auto["chunk_size"],
+                            chunk_overlap=rag_cfg_auto["chunk_overlap"],
                         )
                         rag_doc_ids.append(idx_res["id"])
                     except Exception:
@@ -4579,13 +4583,33 @@ class _ChatPipelineHandlerMixin:
                             exc_info=True,
                         )
 
-            rag_top_k = max(1, min(12, int(body.get("rag_top_k") or 6)))
+            rag_saved_cfg = get_rag_settings()
+            raw_top_k = body.get("rag_top_k")
+            try:
+                resolved_top_k = (
+                    int(raw_top_k)
+                    if raw_top_k is not None and not isinstance(raw_top_k, bool)
+                    else int(rag_saved_cfg["top_k"])
+                )
+            except (TypeError, ValueError):
+                resolved_top_k = int(rag_saved_cfg["top_k"])
+            rag_top_k = max(1, min(12, resolved_top_k))
+
+            raw_search_mode = str(body.get("rag_search_mode") or "").strip().lower()
+            rag_search_mode = (
+                raw_search_mode
+                if raw_search_mode in ("hybrid", "keyword")
+                else str(rag_saved_cfg.get("search_mode") or "hybrid")
+            )
             rag_res = _local_rag_store.retrieve(
                 query=attachment_retrieval_query,
                 doc_ids=rag_doc_ids,
                 collection_ids=active_collection_ids,
                 top_k=rag_top_k,
-                embed_fn=_compute_local_rag_embeddings,
+                embed_fn=None
+                if rag_search_mode == "keyword"
+                else _compute_local_rag_embeddings,
+                search_mode=rag_search_mode,
             )
             enveloped_ctx, document_citations, rejected_cnt = (
                 sanitize_and_envelope_passages(rag_res.get("passages") or [])
