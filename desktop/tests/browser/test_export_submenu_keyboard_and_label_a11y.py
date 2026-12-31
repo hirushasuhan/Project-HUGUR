@@ -256,12 +256,15 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
                 # Open #chat-tools-menu and focus #btn-export-current-chat
                 page.click("#btn-chat-tools")
-                page.wait_for_timeout(60)
+                page.wait_for_selector("#chat-tools-menu:not(.hidden)", timeout=5000)
                 page.focus("#btn-export-current-chat")
 
                 # ArrowDown on #btn-export-current-chat opens submenu and lands on Markdown (.md)
                 page.keyboard.press("ArrowDown")
-                page.wait_for_timeout(60)
+                page.wait_for_function(
+                    "() => !document.getElementById('chat-header-export-menu')?.classList.contains('hidden') && document.activeElement?.getAttribute('data-export-format') === 'md'",
+                    timeout=5000,
+                )
                 first_focus = page.evaluate(
                     """() => ({
                         expanded: document.getElementById('btn-export-current-chat')?.getAttribute('aria-expanded'),
@@ -281,7 +284,10 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
                 # Second ArrowDown lands on JSON (.json)
                 page.keyboard.press("ArrowDown")
-                page.wait_for_timeout(40)
+                page.wait_for_function(
+                    "() => document.activeElement?.getAttribute('data-export-format') === 'json'",
+                    timeout=5000,
+                )
                 second_focus = page.evaluate(
                     """() => ({
                         activeFormat: document.activeElement?.getAttribute('data-export-format') || '',
@@ -295,7 +301,10 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
                 # ArrowUp returns to Markdown (.md)
                 page.keyboard.press("ArrowUp")
-                page.wait_for_timeout(40)
+                page.wait_for_function(
+                    "() => document.activeElement?.getAttribute('data-export-format') === 'md'",
+                    timeout=5000,
+                )
                 self.assertEqual(
                     page.evaluate(
                         "() => document.activeElement?.getAttribute('data-export-format') || ''"
@@ -305,7 +314,10 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
                 # Escape closes only the Export submenu and restores focus to #btn-export-current-chat
                 page.keyboard.press("Escape")
-                page.wait_for_timeout(60)
+                page.wait_for_function(
+                    "() => Boolean(document.getElementById('chat-header-export-menu')?.classList.contains('hidden')) && document.activeElement?.id === 'btn-export-current-chat'",
+                    timeout=5000,
+                )
                 after_esc = page.evaluate(
                     """() => ({
                         toolsHidden: document.getElementById('chat-tools-menu')?.classList.contains('hidden'),
@@ -323,7 +335,10 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
                 # Second Escape closes #chat-tools-menu and returns focus to #btn-chat-tools
                 page.keyboard.press("Escape")
-                page.wait_for_timeout(60)
+                page.wait_for_function(
+                    "() => Boolean(document.getElementById('chat-tools-menu')?.classList.contains('hidden')) && document.activeElement?.id === 'btn-chat-tools'",
+                    timeout=5000,
+                )
                 self.assertTrue(
                     page.evaluate(
                         "() => document.getElementById('chat-tools-menu')?.classList.contains('hidden')"
@@ -336,9 +351,12 @@ class TestExportSubmenuKeyboardAndLabelA11y(unittest.TestCase):
 
                 # Verify #btn-toggle-branches-drawer aria-label for 0 branches and custom active branch
                 page.click("#btn-chat-tools")
+                page.wait_for_selector("#chat-tools-menu:not(.hidden)", timeout=5000)
                 page.focus("#btn-export-current-chat")
                 page.keyboard.press("ArrowDown")
-                page.wait_for_timeout(60)
+                page.wait_for_selector(
+                    "#chat-header-export-menu:not(.hidden)", timeout=5000
+                )
 
                 label_states = page.evaluate(
                     """() => {
