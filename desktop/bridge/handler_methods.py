@@ -996,7 +996,6 @@ class _BridgeDomainHandlerMixin:
 
     def _handle_tools_extract_file(self, body: dict[str, Any]) -> None:
         import base64
-import datetime
 
         fname = (
             str(body.get("name") or body.get("filename") or "document.txt").strip()
