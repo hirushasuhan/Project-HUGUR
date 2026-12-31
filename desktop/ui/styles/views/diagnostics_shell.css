@@ -171,12 +171,6 @@
     gap: 10px;
   }
 
-  .hw-fit-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-    gap: 8px;
-  }
-
   /* ==========================================================================
      Engine Health Popover (Sidebar Footer — trigger button styles live in layout.css)
      ========================================================================== */

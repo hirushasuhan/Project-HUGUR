@@ -912,14 +912,6 @@
     color: var(--text-primary);
   }
 
-  .runtime-diag-table tbody td.diag-level-warn {
-    color: var(--accent-amber);
-  }
-
-  .runtime-diag-table tbody td.diag-level-error {
-    color: var(--accent-red);
-  }
-
   .runtime-diag-table tbody td.diag-level-debug {
     color: var(--text-dim);
   }

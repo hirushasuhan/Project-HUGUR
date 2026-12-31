@@ -459,8 +459,8 @@ def get_core_binary_hash() -> str | None:
         bin_path = find_core_binary()
         if bin_path and os.path.isfile(bin_path):
             return _get_or_compute_binary_hash(bin_path)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Failed to compute pai-core binary SHA-256 hash: %s", exc)
     return None
 
 
@@ -587,14 +587,14 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
 
     try:
         candidates.append(resolved_log.parent / marker_name)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Skipping log-parent write-failure marker path: %s", exc)
 
     try:
         candidates.append(Path(tempfile.gettempdir()) / f"hugur_{marker_name}")
         candidates.append(Path(tempfile.gettempdir()) / f"pai_{marker_name}")
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Skipping tempdir write-failure marker paths: %s", exc)
 
     try:
         dir_env = _env_first("HUGUR_DIR", "PAI_DIR")
@@ -602,8 +602,8 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
         candidates.append(state_dir / marker_name)
         if not dir_env:
             candidates.append(Path.home() / ".pai" / marker_name)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Skipping state-dir write-failure marker paths: %s", exc)
 
     dedup: list[Path] = []
     seen = set()
@@ -630,11 +630,9 @@ def _record_durable_write_failure(
     _LOG_WRITE_FAILURES_COUNT += 1
 
     msg = f"CRITICAL: Failed to write shadow telemetry record ({exc}); durable write-failure marker recorded.\n"
-    try:
+    with contextlib.suppress(OSError, ValueError):
         sys.stderr.write(msg)
         sys.stderr.flush()
-    except Exception:
-        pass
 
     entry = {
         "timestamp": time.time(),
@@ -649,8 +647,12 @@ def _record_durable_write_failure(
             marker_path.parent.mkdir(parents=True, exist_ok=True)
             with open(marker_path, "a", encoding="utf-8") as f:
                 f.write(line)
-        except Exception:
-            pass
+        except OSError as marker_exc:
+            logger.warning(
+                "Failed to write durable shadow write-failure marker %s: %s",
+                marker_path,
+                marker_exc,
+            )
 
 
 def record_shadow_comparison(op: str, **extra: Any) -> None:
@@ -775,10 +777,18 @@ def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
                                 obj["discrepancy_type"] = "log_write_failure"
                                 if obj not in marker_discrepancies:
                                     marker_discrepancies.append(obj)
-                            except Exception:
-                                pass
-        except Exception:
-            pass
+                            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                                logger.warning(
+                                    "Failed to parse write-failure marker entry in %s: %s",
+                                    marker_path,
+                                    exc,
+                                )
+        except OSError as exc:
+            logger.warning(
+                "Failed to read durable write-failure marker %s: %s",
+                marker_path,
+                exc,
+            )
     if marker_discrepancies:
         discrepancies.extend(marker_discrepancies)
 
@@ -1005,8 +1015,12 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
                                     first_marker_entry = {"corrupt": line_s}
                                     first_marker_path = str(marker_path)
                     durable_failures = max(durable_failures, cnt if cnt > 0 else 1)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.warning(
+                "Failed to inspect durable write-failure marker %s: %s",
+                marker_path,
+                exc,
+            )
 
     total_write_failures = max(_LOG_WRITE_FAILURES_COUNT, durable_failures)
 
@@ -1239,8 +1253,12 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
     try:
         if os.path.isfile(binary_path):
             result["binary_hash"] = _get_or_compute_binary_hash(binary_path)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning(
+            "Failed to compute binary hash during handshake for %s: %s",
+            binary_path,
+            exc,
+        )
 
     return result
 
@@ -1475,57 +1493,39 @@ class _BridgeWorker:
             # Kill the child first so the OS closes the pipe read end and unblocks any
             # stalled stdin write in the daemon writer thread on both Linux and Windows.
             if proc.poll() is None:
-                try:
+                with contextlib.suppress(OSError):
                     proc.kill()
-                except Exception:
-                    pass
-                try:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
                     proc.wait(timeout=1.0)
-                except Exception:
-                    pass
             if write_queue is not None:
-                try:
+                with contextlib.suppress(queue.Full):
                     write_queue.put_nowait(None)
-                except queue.Full:
-                    pass
         else:
             if write_queue is not None:
-                try:
+                with contextlib.suppress(queue.Full):
                     write_queue.put_nowait(None)
-                except queue.Full:
-                    pass
             if (
                 writer_thread is not None
                 and writer_thread is not threading.current_thread()
             ):
-                try:
+                with contextlib.suppress(RuntimeError):
                     writer_thread.join(timeout=0.5)
-                except Exception:
-                    pass
             if proc.stdin is not None:
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     proc.stdin.close()
-                except Exception:
-                    pass
             if proc.poll() is None:
                 try:
                     proc.wait(timeout=1.0)
-                except Exception:
-                    try:
+                except (OSError, subprocess.SubprocessError):
+                    with contextlib.suppress(OSError):
                         proc.terminate()
-                    except Exception:
-                        pass
                     try:
                         proc.wait(timeout=0.5)
-                    except Exception:
-                        try:
+                    except (OSError, subprocess.SubprocessError):
+                        with contextlib.suppress(OSError):
                             proc.kill()
-                        except Exception:
-                            pass
-                        try:
+                        with contextlib.suppress(OSError, subprocess.SubprocessError):
                             proc.wait(timeout=1.0)
-                        except Exception:
-                            pass
 
         err_msg = ""
         if proc.poll() is not None:
@@ -1535,26 +1535,20 @@ class _BridgeWorker:
             writer_thread is not None
             and writer_thread is not threading.current_thread()
         ):
-            try:
+            with contextlib.suppress(RuntimeError):
                 writer_thread.join(timeout=1.0)
-            except Exception:
-                pass
 
         if (
             reader_thread is not None
             and reader_thread is not threading.current_thread()
         ):
-            try:
+            with contextlib.suppress(RuntimeError):
                 reader_thread.join(timeout=1.0)
-            except Exception:
-                pass
 
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None:
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     pipe.close()
-                except Exception:
-                    pass
         return err_msg
 
     def close(self) -> None:
