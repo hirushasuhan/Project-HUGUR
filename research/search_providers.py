@@ -23,6 +23,7 @@ Security Properties (Threats T22, T220):
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -31,6 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -311,6 +313,76 @@ def get_web_search_config(config_path: str | None = None) -> dict[str, Any]:
         return dict(DEFAULT_WEB_SEARCH_CONFIG)
 
 
+_ALWAYS_BLOCKED_IPV4_NETWORKS = (
+    ipaddress.ip_network("0.0.0.0/8"),  # RFC 1122 Unspecified / "this host"
+    ipaddress.ip_network("169.254.0.0/16"),  # RFC 3927 Link-Local / Cloud Metadata
+)
+
+_ALWAYS_BLOCKED_IPV6_NETWORKS = (
+    ipaddress.ip_network("::/128"),  # RFC 4291 Unspecified
+    ipaddress.ip_network("fe80::/10"),  # RFC 4291 Link-Local
+)
+
+
+def _validate_search_resolved_ips(
+    parts: urllib.parse.SplitResult,
+    validated_ips: list[str],
+) -> None:
+    """Enforce link-local/metadata, unspecified, and loopback port rules on resolved IPs."""
+    if not validated_ips:
+        raise net_guard.UrlRejected("no validated IP addresses resolved")
+    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    for raw_ip in validated_ips:
+        cleaned = str(raw_ip).strip("[]").split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(cleaned)
+        except ValueError as exc:
+            raise net_guard.UrlRejected(
+                f"invalid resolved IP '{raw_ip}': {exc}"
+            ) from exc
+
+        if isinstance(ip_obj, ipaddress.IPv6Address):
+            if any(ip_obj in net for net in _ALWAYS_BLOCKED_IPV6_NETWORKS):
+                raise net_guard.UrlRejected(
+                    f"address {ip_obj} is link-local or unspecified and is blocked by outbound policy"
+                )
+            effective_ip: ipaddress.IPv4Address | ipaddress.IPv6Address = (
+                ip_obj.ipv4_mapped if ip_obj.ipv4_mapped is not None else ip_obj
+            )
+        else:
+            effective_ip = ip_obj
+
+        if isinstance(effective_ip, ipaddress.IPv4Address) and any(
+            effective_ip in net for net in _ALWAYS_BLOCKED_IPV4_NETWORKS
+        ):
+            raise net_guard.UrlRejected(
+                f"address {ip_obj} is link-local, metadata, or unspecified and is blocked by outbound policy"
+            )
+
+        if effective_ip.is_loopback:
+            forbidden, reason = net_guard.is_forbidden_loopback_port(port)
+            if forbidden:
+                raise net_guard.UrlRejected(reason)
+
+
+def _validate_search_request_url(
+    url: str,
+    allow_private: bool = False,
+    *,
+    allow_loopback: bool = False,
+    allowed_loopback_ports: Iterable[int] | None = None,
+) -> tuple[urllib.parse.SplitResult, list[str]]:
+    """Validate search provider URLs and resolved IPs for initial requests and redirects."""
+    parts, validated_ips = net_guard.validate_url(
+        url,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        allowed_loopback_ports=allowed_loopback_ports,
+    )
+    _validate_search_resolved_ips(parts, validated_ips)
+    return parts, validated_ips
+
+
 def _validate_endpoint_for_provider(
     provider_id: str,
     endpoint_url: str,
@@ -329,52 +401,31 @@ def _validate_endpoint_for_provider(
     if not ep.lower().startswith(("http://", "https://")):
         return False, "Endpoint URL must start with http:// or https://."
 
-    # Never allow targeting HUGUR's own bridge port on loopback even when allow_private=True
     parts = urllib.parse.urlsplit(ep)
     host = (parts.hostname or "").strip().lower()
     if not host:
         return False, "Endpoint URL must include a valid host."
-    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-    blocked_bridge_port = net_guard._get_blocked_bridge_port()
-    if host in ("127.0.0.1", "localhost", "::1") and port == blocked_bridge_port:
-        return (
-            False,
-            f"Endpoint URL cannot target HUGUR's own local bridge port ({blocked_bridge_port}).",
-        )
 
-    # Validate against net_guard SSRF rules (fail closed if private/local and unchecked)
-    if not allow_private_endpoint:
-        # Check private/loopback without failing solely due to offline mode during config save
-        prev_env = os.environ.get("PAI_INTERNET_ENABLED")
-        try:
-            # Temporarily check SSRF rules against URL syntax & IP ranges if offline
-            if not net_guard.is_internet_enabled():
-                os.environ["PAI_INTERNET_ENABLED"] = "1"
-            net_guard.validate_url(ep, allow_private=False)
-        except net_guard.UrlRejected as exc:
+    # Validate against net_guard SSRF rules and resolved IP checks without failing
+    # solely due to offline air-gap mode during config save.
+    prev_env = os.environ.get("PAI_INTERNET_ENABLED")
+    try:
+        if not net_guard.is_internet_enabled():
+            os.environ["PAI_INTERNET_ENABLED"] = "1"
+        _validate_search_request_url(ep, allow_private=allow_private_endpoint)
+    except net_guard.UrlRejected as exc:
+        if not allow_private_endpoint:
             return (
                 False,
                 f"Endpoint URL '{ep}' points to a local or private network address ({exc}). "
                 "Enable 'Allow local or private network endpoint' to opt in.",
             )
-        finally:
-            if prev_env is None:
-                os.environ.pop("PAI_INTERNET_ENABLED", None)
-            else:
-                os.environ["PAI_INTERNET_ENABLED"] = prev_env
-    else:
-        prev_env = os.environ.get("PAI_INTERNET_ENABLED")
-        try:
-            if not net_guard.is_internet_enabled():
-                os.environ["PAI_INTERNET_ENABLED"] = "1"
-            net_guard.validate_url(ep, allow_private=True)
-        except net_guard.UrlRejected as exc:
-            return False, f"Invalid endpoint URL: {exc}"
-        finally:
-            if prev_env is None:
-                os.environ.pop("PAI_INTERNET_ENABLED", None)
-            else:
-                os.environ["PAI_INTERNET_ENABLED"] = prev_env
+        return False, f"Invalid endpoint URL: {exc}"
+    finally:
+        if prev_env is None:
+            os.environ.pop("PAI_INTERNET_ENABLED", None)
+        else:
+            os.environ["PAI_INTERNET_ENABLED"] = prev_env
 
     return True, ""
 
@@ -529,18 +580,22 @@ def _guarded_json_request(
     *,
     timeout: float,
     allow_private: bool,
+    allow_redirects: bool = False,
 ) -> Any:
     """Execute an HTTP request through net_guard with bounded JSON decoding."""
     if not net_guard.is_internet_enabled():
         raise SearchProviderError(
             "Internet access is disabled in HUGUR settings (offline air-gap mode)."
         )
+    effective_allow_redirects = False if allow_private else bool(allow_redirects)
     try:
         with net_guard.guarded_urlopen(
             req,
             timeout=timeout,
             allow_private=allow_private,
+            allow_redirects=effective_allow_redirects,
             allow_loopback=False,
+            validator=_validate_search_request_url,
         ) as resp:
             raw_bytes, truncated = net_guard.read_bounded(
                 resp, max_bytes=MAX_RESPONSE_BYTES

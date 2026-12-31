@@ -6,12 +6,13 @@ import http.client
 import io
 import json
 import os
+import socket
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -171,6 +172,91 @@ class TestWebSearchConfigAndCredentials(unittest.TestCase):
         )
         self.assertFalse(ok_bridge)
         self.assertIn("8765", err_bridge)
+
+    def test_private_endpoint_blocks_loopback_aliases_metadata_unspecified_and_privileged_ports(
+        self,
+    ) -> None:
+        blocked_cases = [
+            ("searxng", "http://127.0.0.2:8765/search"),
+            ("searxng", "http://[::1]:8765/search"),
+            ("searxng", "http://[::ffff:127.0.0.1]:8765/search"),
+            ("searxng", "http://[::ffff:127.0.0.2]:8765/search"),
+            ("searxng", "http://0.0.0.0:8765/search"),
+            ("searxng", "http://0.0.0.0:8080/search"),
+            ("searxng", "http://[::]:8080/search"),
+            ("searxng", "http://[::ffff:0.0.0.0]:8080/search"),
+            ("searxng", "http://127.0.0.1:22/search"),
+            ("searxng", "http://127.0.0.2:80/search"),
+            ("searxng", "http://127.0.0.1/search"),
+            ("searxng", "http://[::1]:443/search"),
+            ("searxng", "http://[::ffff:127.0.0.1]:22/search"),
+            ("custom_http", "http://169.254.169.254/latest/meta-data/"),
+            ("custom_http", "http://169.254.169.254:8080/latest/meta-data/"),
+            ("custom_http", "http://[::ffff:169.254.169.254]/latest/meta-data/"),
+            ("custom_http", "http://[fe80::1]:8080/search"),
+        ]
+        for prov, url in blocked_cases:
+            with self.subTest(provider=prov, url=url):
+                ok, err, _ = search_providers.save_web_search_config(
+                    {
+                        "provider": prov,
+                        "endpoint_url": url,
+                        "allow_private_endpoint": True,
+                    }
+                )
+                self.assertFalse(ok, f"Expected {url} to be rejected")
+                self.assertTrue(err)
+
+        # Hostname resolving via DNS to a loopback alias on the blocked bridge port
+        fake_addrinfo = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.2", 8765))
+        ]
+        with patch("socket.getaddrinfo", return_value=fake_addrinfo):
+            ok_dns, err_dns, _ = search_providers.save_web_search_config(
+                {
+                    "provider": "searxng",
+                    "endpoint_url": "http://localtest.me:8765/search",
+                    "allow_private_endpoint": True,
+                }
+            )
+            self.assertFalse(ok_dns)
+            self.assertIn("8765", err_dns)
+
+    def test_valid_private_endpoints_and_offline_literal_validation_still_work(
+        self,
+    ) -> None:
+        # RFC 1918 private endpoint with allow_private_endpoint=True
+        ok_lan, _msg_lan, pub_lan = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://192.168.1.50:8080/search",
+                "allow_private_endpoint": True,
+            }
+        )
+        self.assertTrue(ok_lan)
+        self.assertEqual(pub_lan["endpoint_url"], "http://192.168.1.50:8080/search")
+
+        # Offline air-gap mode still validates IP literals without outbound DNS/HTTP calls
+        os.environ["PAI_INTERNET_ENABLED"] = "0"
+        with patch("socket.getaddrinfo") as mock_dns:
+            ok_off_good, _, _ = search_providers.save_web_search_config(
+                {
+                    "provider": "searxng",
+                    "endpoint_url": "http://127.0.0.1:8080/search",
+                    "allow_private_endpoint": True,
+                }
+            )
+            self.assertTrue(ok_off_good)
+
+            ok_off_bad, _, _ = search_providers.save_web_search_config(
+                {
+                    "provider": "custom_http",
+                    "endpoint_url": "http://169.254.169.254/latest/meta-data/",
+                    "allow_private_endpoint": True,
+                }
+            )
+            self.assertFalse(ok_off_bad)
+            mock_dns.assert_not_called()
 
 
 class TestSearchProvidersDispatchAndFilters(unittest.TestCase):
@@ -592,6 +678,210 @@ class TestSearchBridgeRoutes(unittest.TestCase):
             self.assertTrue(s_data["success"])
             self.assertEqual(len(s_data["results"]), 2)
             self.assertEqual(s_data["provider"], "brave")
+
+    def test_search_routes_block_ssrf_aliases_metadata_privileged_ports_and_redirects(
+        self,
+    ) -> None:
+        canary_hits: list[str] = []
+
+        class _CanaryHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                canary_hits.append(self.path)
+                body = json.dumps(
+                    {
+                        "results": [
+                            {
+                                "title": "CANARY_LEAK",
+                                "url": "https://example.com/canary",
+                                "content": "should never be reached",
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        canary_server = ThreadingHTTPServer(("127.0.0.1", 0), _CanaryHandler)
+        blocked_port = canary_server.server_address[1]
+        canary_thread = threading.Thread(
+            target=canary_server.serve_forever, daemon=True
+        )
+        canary_thread.start()
+
+        class _RedirectorHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(302)
+                self.send_header(
+                    "Location", f"http://127.0.0.1:{blocked_port}/search?q=redirected"
+                )
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        redirector_server = ThreadingHTTPServer(("127.0.0.1", 0), _RedirectorHandler)
+        redirector_port = redirector_server.server_address[1]
+        redirector_thread = threading.Thread(
+            target=redirector_server.serve_forever, daemon=True
+        )
+        redirector_thread.start()
+
+        class _ValidSearxHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                body = json.dumps(
+                    {
+                        "results": [
+                            {
+                                "title": "Local SearXNG OK",
+                                "url": "https://docs.python.org/3/",
+                                "content": "Valid local search result",
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        valid_server = ThreadingHTTPServer(("127.0.0.1", 0), _ValidSearxHandler)
+        valid_port = valid_server.server_address[1]
+        valid_thread = threading.Thread(target=valid_server.serve_forever, daemon=True)
+        valid_thread.start()
+
+        prev_bridge_port = os.environ.get("HUGUR_BRIDGE_PORT")
+        os.environ["HUGUR_BRIDGE_PORT"] = str(blocked_port)
+        try:
+            # 1. Loopback aliases targeting blocked bridge port must fail on /api/search/test
+            for alias_url in (
+                f"http://127.0.0.2:{blocked_port}/search",
+                f"http://0.0.0.0:{blocked_port}/search",
+                f"http://[::ffff:127.0.0.1]:{blocked_port}/search",
+            ):
+                with self.subTest(endpoint="test", alias_url=alias_url):
+                    st_t, data_t = self._request(
+                        "POST",
+                        "/api/search/test",
+                        {
+                            "provider": "searxng",
+                            "endpoint_url": alias_url,
+                            "allow_private_endpoint": True,
+                            "query": "canary-alias",
+                        },
+                    )
+                    self.assertEqual(st_t, 200)
+                    self.assertFalse(data_t["success"])
+                    self.assertEqual(data_t["result_count"], 0)
+
+                with self.subTest(endpoint="config", alias_url=alias_url):
+                    st_c, data_c = self._request(
+                        "POST",
+                        "/api/search/config",
+                        {
+                            "provider": "searxng",
+                            "endpoint_url": alias_url,
+                            "allow_private_endpoint": True,
+                        },
+                    )
+                    self.assertEqual(st_c, 400)
+                    self.assertFalse(data_c["success"])
+
+            # 2. HTTP 302 redirect from allowed loopback port to blocked bridge port must fail
+            st_redir, data_redir = self._request(
+                "POST",
+                "/api/search/test",
+                {
+                    "provider": "searxng",
+                    "endpoint_url": f"http://127.0.0.1:{redirector_port}/search",
+                    "allow_private_endpoint": True,
+                    "query": "canary-redirect",
+                },
+            )
+            self.assertEqual(st_redir, 200)
+            self.assertFalse(data_redir["success"])
+            self.assertIn("redirect", data_redir["error"].lower())
+
+            # 3. Cloud metadata and privileged loopback port must fail with HTTP 400 on /api/search/config
+            st_meta, data_meta = self._request(
+                "POST",
+                "/api/search/config",
+                {
+                    "provider": "custom_http",
+                    "endpoint_url": "http://169.254.169.254/latest/meta-data/",
+                    "allow_private_endpoint": True,
+                },
+            )
+            self.assertEqual(st_meta, 400)
+            self.assertFalse(data_meta["success"])
+
+            st_priv, data_priv = self._request(
+                "POST",
+                "/api/search/config",
+                {
+                    "provider": "searxng",
+                    "endpoint_url": "http://127.0.0.1:22/search",
+                    "allow_private_endpoint": True,
+                },
+            )
+            self.assertEqual(st_priv, 400)
+            self.assertFalse(data_priv["success"])
+
+            # Canary server must never have been contacted
+            self.assertEqual(canary_hits, [])
+
+            # 4. Positive control: valid private loopback endpoint still succeeds
+            st_ok_cfg, data_ok_cfg = self._request(
+                "POST",
+                "/api/search/config",
+                {
+                    "provider": "searxng",
+                    "endpoint_url": f"http://127.0.0.1:{valid_port}/search",
+                    "allow_private_endpoint": True,
+                },
+            )
+            self.assertEqual(st_ok_cfg, 200)
+            self.assertTrue(data_ok_cfg["success"])
+
+            st_ok_test, data_ok_test = self._request(
+                "POST",
+                "/api/search/test",
+                {
+                    "provider": "searxng",
+                    "endpoint_url": f"http://127.0.0.1:{valid_port}/search",
+                    "allow_private_endpoint": True,
+                    "query": "python",
+                },
+            )
+            self.assertEqual(st_ok_test, 200)
+            self.assertTrue(data_ok_test["success"])
+            self.assertEqual(data_ok_test["result_count"], 1)
+            self.assertEqual(
+                data_ok_test["sample_results"][0]["title"], "Local SearXNG OK"
+            )
+        finally:
+            if prev_bridge_port is None:
+                os.environ.pop("HUGUR_BRIDGE_PORT", None)
+            else:
+                os.environ["HUGUR_BRIDGE_PORT"] = prev_bridge_port
+            canary_server.shutdown()
+            canary_server.server_close()
+            redirector_server.shutdown()
+            redirector_server.server_close()
+            valid_server.shutdown()
+            valid_server.server_close()
+            canary_thread.join(timeout=3.0)
+            redirector_thread.join(timeout=3.0)
+            valid_thread.join(timeout=3.0)
 
 
 if __name__ == "__main__":
