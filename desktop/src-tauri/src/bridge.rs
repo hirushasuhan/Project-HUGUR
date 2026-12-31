@@ -1686,6 +1686,41 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bridge_target_binds_fallback_release_to_owning_install_root() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "hugur_bridge_owner_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let hugur = base.join("HUGUR");
+        let pai = base.join("PAI");
+        let releases = pai.join("releases");
+        let slot = releases.join("1.2.0");
+        std::fs::create_dir_all(&hugur).expect("create empty HUGUR root");
+        std::fs::create_dir_all(&slot).expect("create PAI release slot");
+        std::fs::write(slot.join("bridge_server.py"), "").expect("write bridge fixture");
+        std::fs::write(releases.join("current.json"), r#"{"version":"1.2.0"}"#)
+            .expect("write PAI current release");
+
+        let roots = [hugur.clone(), pai.clone()];
+        assert_eq!(
+            resolve_install_dir_from(None, &roots, None, &[]),
+            Some(pai.clone())
+        );
+        let target = resolve_bridge_script_from(Some(&hugur), None, &[], &roots)
+            .expect("resolve PAI slot after empty HUGUR root");
+        assert_eq!(target.script_path, slot.join("bridge_server.py"));
+        assert_eq!(target.active_release_dir, Some(slot));
+        assert_eq!(target.owning_install_root, Some(pai));
+        assert!(!hugur.join("releases").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
     fn background_release_pruner_deletes_old_slot_asynchronously() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
