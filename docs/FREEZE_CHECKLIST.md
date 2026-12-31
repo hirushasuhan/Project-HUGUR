@@ -5,7 +5,7 @@
 These pins track the current development tree after the published beta.7 tag. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; published tags must not be moved.
 
 - `core/` tree ID: `ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58`
-- `research/` tree ID: `93de4a2fdf066a046287853f4acb28ec1aae9ba0`
+- `research/` tree ID: `0866b9d3f2b2d4c728db4d57453328d7243efea9`
 - `pai-core.exe` SHA-256: `0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e`
 
 The development binary hash comes from the MSVC release artifact of [Rust integration PR #754 Windows CI run 52983586682](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52983586682). Its source commit has the pinned `core/` tree. Recheck the binary hash on the final integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
