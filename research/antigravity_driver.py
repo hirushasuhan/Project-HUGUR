@@ -294,9 +294,9 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                                 "capture_output": True,
                                 "text": True,
                                 "timeout": 5,
-                                "check": False,
                             }
                         ),
+                        check=False,
                     )
                     if proc.returncode != 0:
                         syntax_errors.append(
@@ -310,9 +310,9 @@ def audit_workspace_files(project_dir: Path) -> dict[str, Any]:
                                 "capture_output": True,
                                 "text": True,
                                 "timeout": 5,
-                                "check": False,
                             }
                         ),
+                        check=False,
                     )
                     if proc.returncode != 0:
                         syntax_errors.append(
@@ -512,9 +512,9 @@ def run_antigravity_continuous_task(
                         "capture_output": True,
                         "text": True,
                         "timeout": turn_timeout,
-                        "check": False,
                     }
                 ),
+                check=False,
             )
             out_preview = (proc.stdout or "").strip()
             if out_preview:

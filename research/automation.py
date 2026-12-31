@@ -250,9 +250,9 @@ def copy_to_clipboard(text: str) -> bool:
                         "encoding": "utf-8",
                         "capture_output": True,
                         "timeout": 6,
-                        "check": False,
                     }
                 ),
+                check=False,
             )
             return proc.returncode == 0
         if sys.platform == "darwin" and shutil.which("pbcopy"):

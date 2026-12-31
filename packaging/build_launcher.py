@@ -55,7 +55,11 @@ def get_toolchain_info() -> dict[str, str]:
     if rustc_exec:
         try:
             p = subprocess.run(
-                [rustc_exec, "--version"], capture_output=True, text=True, timeout=5
+                [rustc_exec, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
             )
             lines = (p.stdout or p.stderr).strip().splitlines()
             if lines:
@@ -72,7 +76,9 @@ def get_toolchain_info() -> dict[str, str]:
                 if "windres" in Path(rc_exec).stem.lower()
                 else [rc_exec, "/?"]
             )
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            p = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=5, check=False
+            )
             lines = (p.stdout or p.stderr).strip().splitlines()
             if lines:
                 rc_ver = lines[0].strip()
@@ -118,7 +124,7 @@ def detect_rustc_host_triple(rustc_exec: str) -> str | None:
     """Parses the `host: <triple>` line from `rustc -vV`."""
     try:
         proc = subprocess.run(
-            [rustc_exec, "-vV"], capture_output=True, text=True, timeout=10
+            [rustc_exec, "-vV"], capture_output=True, text=True, timeout=10, check=False
         )
         if proc.returncode == 0:
             for line in proc.stdout.splitlines():
@@ -200,7 +206,7 @@ def build_launcher(
     if target_dir is not None:
         cmd.extend(["--target-dir", str(Path(target_dir).resolve())])
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    proc = subprocess.run(cmd, capture_output=True, text=True, env=env, check=False)
     if proc.returncode != 0:
         raise LauncherBuildError(
             f"Cargo build for pai-launcher failed with exit code {proc.returncode}:\n{proc.stderr}\n{proc.stdout}"

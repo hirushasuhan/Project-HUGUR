@@ -31,6 +31,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/sha256.rs");
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| ".".into()));
+    // Cargo always provides OUT_DIR to build scripts; fail the build immediately if absent.
+    #[allow(clippy::expect_used)]
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
     // 1. Conformance vector hash binding
@@ -77,19 +79,27 @@ fn main() {
     println!("cargo:rerun-if-changed={}", trust_src.display());
 
     let trust_contents = fs::read_to_string(&trust_src).unwrap_or_else(|e| {
-        panic!(
-            "Failed to read trust root file '{}': {}",
-            trust_src.display(),
-            e
-        )
+        // Build script must fail closed if the embedded trust root cannot be read.
+        #[allow(clippy::panic)]
+        {
+            panic!(
+                "Failed to read trust root file '{}': {}",
+                trust_src.display(),
+                e
+            )
+        }
     });
     let trust_dest = out_dir.join("embedded_trust.json");
     fs::write(&trust_dest, trust_contents).unwrap_or_else(|e| {
-        panic!(
-            "Failed to write embedded trust root '{}': {}",
-            trust_dest.display(),
-            e
-        )
+        // Build script must fail closed if the embedded trust root cannot be written.
+        #[allow(clippy::panic)]
+        {
+            panic!(
+                "Failed to write embedded trust root '{}': {}",
+                trust_dest.display(),
+                e
+            )
+        }
     });
 
     // 3. Windows launcher PE hardening flags and icon resource
