@@ -1,6 +1,5 @@
 // HUGUR Studio ES Module: chat/python_runner.js
 // Inline OS-sandboxed Python code block execution controller for Chat Studio.
-import { registerCompatGlobals } from "../compat/globals.js";
 import { fetchBridgeJson } from "../client/bridge.js";
 
 const _VALID_PNG_B64_RE = /^[A-Za-z0-9+/=\r\n]+$/;
@@ -480,10 +479,12 @@ export async function stopPythonCodeBlock(wrapper) {
       body: JSON.stringify({ run_id: runState.runId }),
       timeoutMs: 5000,
     });
-  } catch (_) {
+  } catch {
     try {
       runState.abortController.abort();
-    } catch (_) {}
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -533,13 +534,3 @@ export const HugurPythonRunner = {
 if (typeof window !== "undefined") {
   window.HugurPythonRunner = HugurPythonRunner;
 }
-
-registerCompatGlobals(
-  {
-    HugurPythonRunner,
-    runPythonCodeBlock,
-    stopPythonCodeBlock,
-    clearPythonCodeOutput,
-  },
-  "chat/python_runner.js"
-);

@@ -12,7 +12,6 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");
@@ -291,6 +290,7 @@ function buildCoreSandbox({ fetchImpl, hiddenInitial = false, checkServerHealthI
     window: {},
   };
   sandbox.window = sandbox;
+  sandbox.uiState = sandbox;
 
   vm.createContext(sandbox);
   vm.runInContext(
@@ -395,6 +395,7 @@ function buildOfficeFallbackSandbox({ fetchImpl, hiddenInitial = false, sseConne
     loadCoworkData: () => {},
   };
   sandbox.window = sandbox;
+  sandbox.uiState = sandbox;
 
   vm.createContext(sandbox);
   vm.runInContext(

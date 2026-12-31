@@ -1,5 +1,16 @@
 // HUGUR Studio ES Module: settings/local_server.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import {
+  createSingleFlightPoller,
+  currentTab,
+  isAppWindowHidden,
+  registerVisibilityListener,
+  showToast,
+} from "../client/lifecycle.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { API_BASE } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+import { availableModels } from "../models/hardware_fit.js";
+
 
 // ============================================================================
 // Developer Tab · Local OpenAI-Compatible Loopback Server Controller
@@ -514,7 +525,7 @@ export function _devBuildReplayCurl(detail) {
     lines.push(`  -H "Authorization: Bearer <YOUR_HUGUR_API_KEY>"`);
   }
   if (hasBody) {
-    let bodyStr = "";
+    let bodyStr;
     if (typeof detail.request_payload === "string") {
       bodyStr = _devScrubSecretsText(detail.request_payload);
     } else {
@@ -700,11 +711,11 @@ export async function openDeveloperLogInspector(logId, triggerEl = null) {
   } else {
     drawer.classList.remove("hidden");
     drawer.setAttribute("aria-hidden", "false");
-    try { drawer.inert = false; } catch {}
+    try { drawer.inert = false; } catch { /* ignore */ }
     drawer.removeAttribute("inert");
     const closeBtn = document.getElementById("dev-inspector-close-btn");
     if (closeBtn && typeof closeBtn.focus === "function") {
-      try { closeBtn.focus(); } catch {}
+      try { closeBtn.focus(); } catch { /* ignore */ }
     }
   }
   _devRenderInspectorDetail(null);
@@ -747,7 +758,7 @@ export function closeDeveloperLogInspector(options = {}) {
   _devServerState.inspectorDetail = null;
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
-  try { drawer.inert = true; } catch {}
+  try { drawer.inert = true; } catch { /* ignore */ }
   drawer.setAttribute("inert", "");
   _devSyncSelectedLogRowHighlight();
   if (options.restoreFocus !== false) {
@@ -755,13 +766,13 @@ export function closeDeveloperLogInspector(options = {}) {
     if (trig && trig.isConnected && typeof trig.focus === "function") {
       try {
         trig.focus();
-      } catch {}
+      } catch { /* ignore */ }
     } else {
       const fallback = document.querySelector(".dev-logs-table-wrap");
       if (fallback && typeof fallback.focus === "function") {
         try {
           fallback.focus();
-        } catch {}
+        } catch { /* ignore */ }
       }
     }
   }
@@ -1295,7 +1306,7 @@ export function setupDeveloperLocalServer() {
           { total: 0, logs: [], reset: true },
           { incremental: false, filter: _devServerState.logFilter || "all" }
         );
-      } catch {}
+      } catch { /* ignore */ }
     });
   }
 
@@ -1381,6 +1392,3 @@ export function setupDeveloperLocalServer() {
 
   _devRenderQuickConnectSnippet();
 }
-
-
-registerCompatGlobals({ _devCreateLogRow, _devSyncSelectedLogRowHighlight, closeDeveloperLogInspector, onEnterDeveloperTab, onLeaveDeveloperTab, setupDeveloperLocalServer, _devServerState, _devBuildQuickConnectSnippet, _devBuildReplayCurl, _devExtractToolsView }, "settings/local_server.js");

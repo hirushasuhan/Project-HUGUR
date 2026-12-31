@@ -1,5 +1,74 @@
 // HUGUR Studio ES Module: chat/followups.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { isSessionGenerating, saveChatSessions } from "./bulk_select.js";
+import { invokePromptTemplate } from "./compare.js";
+import {
+  activeSessionId,
+  getActiveAssistantVersion,
+  isErrorAssistantRecord,
+  isTemporarySession,
+  loadSessionMessages,
+} from "./dag_branches.js";
+import { setSendButtonState } from "./generation.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  _scrollMessagesListToBottom,
+  chatAttachmentsTray,
+  chatForm,
+  chatInput,
+  contextMentionsPopup,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  isMessagesListSticky,
+  mentionAgentsList,
+  mentionAgentsPopup,
+  mentionDivisionPills,
+  mentionPopupTitle,
+  messagesList,
+  renderPanelErrorState,
+  slashCommandsList,
+  slashCommandsPopup,
+} from "../client/bridge.js";
+import {
+  SLASH_COMMANDS,
+  attachmentThumbCache,
+  currentTab,
+  getActiveContextWindowTokens,
+  hasVisionModelInstalled,
+  isInternetOnline,
+  openOnlineConsentModal,
+  renderAccessibleIconButtonHtml,
+  resizeChatInput,
+  setChatDraft,
+  showToast,
+} from "../client/lifecycle.js";
+import {
+  activeModel,
+  availableModels,
+  syncChatOptionsUI,
+  syncChatToolsBadge,
+} from "../models/hardware_fit.js";
+import { renderAgencyDirectory, renderAgencyDivisionOptions } from "../office/virtual_office.js";
+import {
+  fetchRagCollections,
+  ragCollections,
+  ragCollectionsLoadedOnce,
+  ragCollectionsLoading,
+  renderRagCollectionsList,
+} from "../rag/documents_drawer.js";
+import { renderHireCatalogDivisionOptions, renderHireCatalogResults, showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+import { isChatInputComposing } from "./folders.js";
+import { chatSessions } from "./history_db.js";
+
+export let activeFollowupGhostText = "";
+export let activeRagCollectionIds = [];
+export let activeSlashIndex = 0;
+export let attachmentInspectorCollapsed = false;
+export let currentChatAttachments = [];
+export let pendingAttachmentParses = [];
+export let serverContextWindow = 16384;
 
 // -----------------------------------------------------------------------------
 // Async Follow-Up Suggestions & Composer Tab Ghost Text
@@ -14,7 +83,7 @@ export const FOLLOWUP_PREF_KEYS = {
 
 let activeFollowupAbortController = null;
 let activeFollowupRequestSeq = 0;
-let activeFollowupGhostText = "";
+
 
 export function getFollowUpPrefs() {
   let autoGenerate = true;
@@ -27,7 +96,7 @@ export function getFollowUpPrefs() {
     keepInChat = localStorage.getItem(FOLLOWUP_PREF_KEYS.keepInChat) === "1";
     insertOnClick = localStorage.getItem(FOLLOWUP_PREF_KEYS.insertOnClick) === "1";
     model = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
-  } catch {}
+  } catch { /* ignore */ }
   const chkAuto = document.getElementById("chk-auto-followups");
   const chkKeep = document.getElementById("chk-keep-followups");
   const chkInsert = document.getElementById("chk-insert-followup");
@@ -44,12 +113,11 @@ export function abortPendingFollowupRequest() {
   if (activeFollowupAbortController) {
     try {
       activeFollowupAbortController.abort();
-    } catch {}
+    } catch { /* ignore */ }
     activeFollowupAbortController = null;
   }
 }
 
-let isChatInputComposing = false;
 
 export function syncComposerFollowupGhost() {
   const ghostEl = document.getElementById("chat-followup-ghost");
@@ -214,7 +282,7 @@ export function populateFollowUpModelSelector(models) {
   let savedVal = "";
   try {
     savedVal = String(localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "").trim();
-  } catch {}
+  } catch { /* ignore */ }
   const prevVal = savedVal || sel.value || "";
   sel.innerHTML = "";
   const optAuto = document.createElement("option");
@@ -455,7 +523,7 @@ export function setupPcControlBar() {
       try {
         await fetch(`${API_BASE}/api/desktop/abort`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
         showToast("Emergency Stop signal sent to PC Automation.", "warning");
-      } catch {}
+      } catch { /* ignore */ }
     });
   }
 }
@@ -683,7 +751,10 @@ export class ChatAutocompleteController {
   }
 }
 
-export const chatAutocompleteController = new ChatAutocompleteController(chatInput, chatAutocompleteStatus);
+export const chatAutocompleteController = new ChatAutocompleteController(
+  document.getElementById("chat-input"),
+  document.getElementById("chat-autocomplete-status")
+);
 
 export function setupSlashCommands() {
   if (!slashCommandsPopup || !slashCommandsList || !chatInput) return;
@@ -850,12 +921,12 @@ export function setupSlashCommands() {
 }
 
 // 2b. @Agent Mentions Autocomplete & Agency Directory (283 Specialist Roles)
-let agencyCatalog = [];
-let agencyDivisions = [];
-let agencyCatalogLoaded = false;
+export let agencyCatalog = [];
+export let agencyDivisions = [];
+export let agencyCatalogLoaded = false;
 let agencyCatalogInFlight = null;
-let _agencyDirectoryRendered = false;
-let activeMentionIndex = 0;
+export let _agencyDirectoryRendered = false;
+
 let activeMentionDivision = "all";
 let currentMentionRange = null; // { start, end, query }
 
@@ -995,7 +1066,7 @@ export function setupMentionAutocomplete() {
   function detectMentionAtCursor() {
     const pos = typeof chatInput.selectionStart === "number" ? chatInput.selectionStart : chatInput.value.length;
     const before = chatInput.value.slice(0, pos);
-    const m = before.match(/(?:^|[\s(\["'])@([a-zA-Z0-9_-]*)$/);
+    const m = before.match(/(?:^|[\s(["'])@([a-zA-Z0-9_-]*)$/);
     if (!m) return null;
     const atPos = pos - m[1].length - 1;
     return { start: atPos, end: pos, query: m[1] || "" };
@@ -1038,7 +1109,6 @@ export function setupMentionAutocomplete() {
       btn.addEventListener("click", () => {
         activeMentionDivision = d.id;
         chatAutocompleteController.setActiveIndex("mention", 0, { sync: false });
-        activeMentionIndex = 0;
         renderDivisionChips({ preserveFocusDivision: d.id });
         renderMentionList(currentMentionRange ? currentMentionRange.query : "", { announceImmediate: true });
       });
@@ -1071,10 +1141,8 @@ export function setupMentionAutocomplete() {
         const options = chatAutocompleteController.getOptions("mention");
         if (options.length > 1) {
           chatAutocompleteController.moveActive("mention", e.key === "ArrowDown" ? 1 : -1);
-          activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
         } else {
           chatAutocompleteController.syncActiveItem("mention");
-          activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
         }
         chatInput.focus();
       } else if (e.key === "Tab") {
@@ -1129,7 +1197,6 @@ export function setupMentionAutocomplete() {
     if (filtered.length === 0) {
       mentionAgentsList.innerHTML = `<div class="slash-item empty">No matching @agent found</div>`;
       chatAutocompleteController.setActiveIndex("mention", 0, { sync: true, scroll: false });
-      activeMentionIndex = 0;
       chatAutocompleteController.announce(
         `No matching specialist agents found${divSuffix}.`,
         { delayMs: announceImmediate ? 0 : 150 }
@@ -1140,7 +1207,6 @@ export function setupMentionAutocomplete() {
     let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("mention"), filtered.length - 1);
     if (nextIdx < 0) nextIdx = 0;
     chatAutocompleteController.setActiveIndex("mention", nextIdx, { sync: false });
-    activeMentionIndex = nextIdx;
 
     filtered.forEach((ag, idx) => {
       const handle = ag.short_alias || ag.id;
@@ -1169,7 +1235,6 @@ export function setupMentionAutocomplete() {
       });
       el.addEventListener("mouseenter", () => {
         chatAutocompleteController.setActiveIndex("mention", idx, { scroll: false });
-        activeMentionIndex = idx;
       });
       mentionAgentsList.appendChild(el);
     });
@@ -1186,7 +1251,6 @@ export function setupMentionAutocomplete() {
     if (det) {
       currentMentionRange = det;
       chatAutocompleteController.setActiveIndex("mention", 0, { sync: false });
-      activeMentionIndex = 0;
       chatAutocompleteController.open("mention");
       renderDivisionChips();
       renderMentionList(det.query);
@@ -1228,12 +1292,10 @@ export function setupMentionAutocomplete() {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("mention", 1);
-      activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("mention", -1);
-      activeMentionIndex = chatAutocompleteController.getActiveIndex("mention");
     } else if (e.key === "Enter" && !e.shiftKey) {
       const activeEl = chatAutocompleteController.getActiveOption("mention");
       const h = activeEl ? activeEl.dataset.handle : "";
@@ -1247,7 +1309,6 @@ export function setupMentionAutocomplete() {
 }
 
 // 2c. #Context Mentions Autocomplete (Saved RAG Collections & Webpage URLs)
-let activeContextIndex = 0;
 let currentContextRange = null; // { start, end, query }
 
 export function detectContextAtCursor(value, cursorPos) {
@@ -1256,7 +1317,7 @@ export function detectContextAtCursor(value, cursorPos) {
     ? cursorPos
     : (chatInput && typeof chatInput.selectionStart === "number" ? chatInput.selectionStart : text.length);
   const before = text.slice(0, pos);
-  const m = before.match(/(?:^|[\s(\["'])#([^\s]*)$/);
+  const m = before.match(/(?:^|[\s(["'])#([^\s]*)$/);
   if (!m) return null;
   const hashPos = pos - m[1].length - 1;
   return { start: hashPos, end: pos, query: m[1] || "" };
@@ -1278,7 +1339,7 @@ export function toggleRagCollectionById(collectionId) {
   const cid = String(collectionId || "").trim();
   if (!cid) return false;
   if (!Array.isArray(activeRagCollectionIds)) activeRagCollectionIds = [];
-  let isNowActive = false;
+  let isNowActive;
   if (activeRagCollectionIds.includes(cid)) {
     activeRagCollectionIds = activeRagCollectionIds.filter((id) => id !== cid);
     isNowActive = false;
@@ -1667,7 +1728,6 @@ export function setupContextAutocomplete() {
       });
       optEl.addEventListener("mouseenter", () => {
         chatAutocompleteController.setActiveIndex("context", idx, { scroll: false });
-        activeContextIndex = idx;
       });
     });
 
@@ -1675,11 +1735,9 @@ export function setupContextAutocomplete() {
       let nextIdx = Math.min(chatAutocompleteController.getActiveIndex("context"), optionEntries.length - 1);
       if (nextIdx < 0) nextIdx = 0;
       chatAutocompleteController.setActiveIndex("context", nextIdx, { sync: false });
-      activeContextIndex = nextIdx;
       chatAutocompleteController.syncActiveItem("context", { scroll: false });
     } else {
       chatAutocompleteController.setActiveIndex("context", 0, { sync: true, scroll: false });
-      activeContextIndex = 0;
     }
 
     const totalMatches = optionEntries.length;
@@ -1703,7 +1761,6 @@ export function setupContextAutocomplete() {
     if (det) {
       currentContextRange = det;
       chatAutocompleteController.setActiveIndex("context", 0, { sync: false });
-      activeContextIndex = 0;
       chatAutocompleteController.open("context");
       renderContextList(det.query);
     } else {
@@ -1736,12 +1793,10 @@ export function setupContextAutocomplete() {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("context", 1);
-      activeContextIndex = chatAutocompleteController.getActiveIndex("context");
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       e.stopImmediatePropagation();
       chatAutocompleteController.moveActive("context", -1);
-      activeContextIndex = chatAutocompleteController.getActiveIndex("context");
     } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
       const activeEl = chatAutocompleteController.getActiveOption("context");
       if (activeEl) {
@@ -1775,27 +1830,6 @@ export function formatTokenCount(tokens) {
 
 export const PINNED_ATTACHMENTS_STORAGE_KEY = "hugur_pinned_chat_attachments";
 export const ACTIVE_RAG_COLLECTIONS_STORAGE_KEY = "hugur_active_rag_collections";
-
-let ragCollections = [];
-let activeRagCollectionIds = [];
-let ragEmbeddingStatus = {
-  available: false,
-  model: "",
-  mode: "fts5_bm25",
-  recommended_model: "nomic-embed-text",
-};
-let ragTargetUploadCollectionId = "";
-let ragCollectionsLoading = false;
-let ragCollectionsLoadedOnce = false;
-let ragCollectionsError = "";
-let ragPendingUploads = [];
-let ragPendingUploadSeq = 0;
-let ragSettings = {
-  chunk_size: 1200,
-  chunk_overlap: 200,
-  top_k: 6,
-  search_mode: "hybrid",
-};
 
 export const DEFAULT_RAG_EMBEDDING_MODEL_META = {
   name: "nomic-embed-text",
@@ -1840,13 +1874,13 @@ export function savePinnedChatAttachments() {
         content: att.auto_rag && att.rag_doc_id ? "" : String(att.content || "").slice(0, 15000),
       }));
     localStorage.setItem(PINNED_ATTACHMENTS_STORAGE_KEY, JSON.stringify(toPersist));
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export function saveActiveRagCollections() {
   try {
     localStorage.setItem(ACTIVE_RAG_COLLECTIONS_STORAGE_KEY, JSON.stringify(activeRagCollectionIds || []));
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export function updateDocumentsActiveBadge() {
@@ -2035,7 +2069,7 @@ export async function loadAttachmentThumbnailIntoElement(att, imgEl) {
       attachmentThumbCache.set(cacheKey, dataUrl);
       imgEl.src = dataUrl;
     }
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export function hydrateAttachmentThumbnailsInContainer(container, attachments) {
@@ -2051,7 +2085,7 @@ export function hydrateAttachmentThumbnailsInContainer(container, attachments) {
   });
 }
 
-let pendingAttachmentParses = [];
+
 let pendingAttachmentSeq = 0;
 export const renderedAttachmentPreviewRegistry = new Map();
 let renderedAttachmentPreviewSeq = 0;
@@ -2108,12 +2142,12 @@ export function cancelPendingAttachment(pendingId) {
     if (entry.reader && entry.reader.readyState === 1) {
       entry.reader.abort();
     }
-  } catch {}
+  } catch { /* ignore */ }
   try {
     if (entry.abortController) {
       entry.abortController.abort();
     }
-  } catch {}
+  } catch { /* ignore */ }
   renderChatAttachmentsTray();
   syncAttachmentSendGuardState();
   if (window.HugurA11yLive && typeof window.HugurA11yLive.announceStatus === "function") {
@@ -2157,7 +2191,7 @@ export function closeAttachmentPreviewModal() {
   if (attachmentPreviewAbortController) {
     try {
       attachmentPreviewAbortController.abort();
-    } catch {}
+    } catch { /* ignore */ }
     attachmentPreviewAbortController = null;
   }
   const modal = document.getElementById("attachment-preview-modal");
@@ -2201,7 +2235,7 @@ export async function openAttachmentPreviewModal(att) {
   if (attachmentPreviewAbortController) {
     try {
       attachmentPreviewAbortController.abort();
-    } catch {}
+    } catch { /* ignore */ }
     attachmentPreviewAbortController = null;
   }
   const reqSeq = ++attachmentPreviewRequestSeq;
@@ -2402,7 +2436,7 @@ export function renderChatAttachmentsTray() {
       const truncLabel = getTruncationShortLabel(att);
       const thumbUrl = getAttachmentThumbnailUrl(att);
 
-      let subMetaHtml = "";
+      let subMetaHtml;
       if (isImg) {
         subMetaHtml = `${escapeHtml(att.size_str || formatBytes(att.size))} &middot; ${tokStr}`;
       } else {
@@ -2764,24 +2798,48 @@ export async function parseAndAddAttachment(file, options = {}) {
   });
 }
 
-
-registerCompatGlobals({ getFollowUpPrefs, abortPendingFollowupRequest, syncComposerFollowupGhost, setComposerFollowupGhostText, clearFollowupGhostText, clearRenderedFollowupChips, buildFollowupChipsHtml, attachFollowupChipHandlers, populateFollowUpModelSelector, requestAndRenderFollowups, setupPcControlBar, setupSlashCommands, isSkillsViewActive, loadAgencyCatalog, getFilteredAgencyAgentsWithTotal, getFilteredAgencyAgents, setupMentionAutocomplete, detectContextAtCursor, normalizeContextUrl, attachUrlToChat, setupContextAutocomplete, formatBytes, formatTokenCount, loadPersistedRagState, savePinnedChatAttachments, saveActiveRagCollections, getActiveModelContextWindow, getAttachmentTokenEstimate, isSafeImageDataUrl, getAttachmentThumbnailUrl, getAttachmentTypeIconSvg, getTruncationShortLabel, stripAttachmentForStorage, hydrateAttachmentThumbnailsInContainer, hasPendingAttachmentParses, getPendingAttachmentWaitLabel, syncAttachmentSendGuardState, cancelPendingAttachment, registerRenderedAttachmentForPreview, closeAttachmentPreviewModal, openAttachmentPreviewModal, renderChatAttachmentsTray, toggleAttachmentInspectorDock, setChatAttachmentFitMode, deactivateRagCollection, removeChatAttachment, parseAndAddAttachment, ChatAutocompleteController, FOLLOWUP_PREF_KEYS, ZERO_ARG_SLASH_COMMANDS, chatAutocompleteController, MAX_SINGLE_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_MESSAGE, MAX_TOTAL_ATTACHMENT_BYTES, MAX_STORED_THUMBNAIL_CHARS, DEFAULT_RAG_EMBEDDING_MODEL_META, renderedAttachmentPreviewRegistry }, "chat/followups.js");
-defineGlobalState("activeFollowupGhostText", () => activeFollowupGhostText, (__v) => { activeFollowupGhostText = __v; });
-defineGlobalState("agencyCatalog", () => agencyCatalog, (__v) => { agencyCatalog = __v; });
-defineGlobalState("agencyDivisions", () => agencyDivisions, (__v) => { agencyDivisions = __v; });
-defineGlobalState("agencyCatalogLoaded", () => agencyCatalogLoaded, (__v) => { agencyCatalogLoaded = __v; });
-defineGlobalState("agencyCatalogInFlight", () => agencyCatalogInFlight, (__v) => { agencyCatalogInFlight = __v; });
-defineGlobalState("_agencyDirectoryRendered", () => _agencyDirectoryRendered, (__v) => { _agencyDirectoryRendered = __v; });
-defineGlobalState("ragCollections", () => ragCollections, (__v) => { ragCollections = __v; });
-defineGlobalState("activeRagCollectionIds", () => activeRagCollectionIds, (__v) => { activeRagCollectionIds = __v; });
-defineGlobalState("ragEmbeddingStatus", () => ragEmbeddingStatus, (__v) => { ragEmbeddingStatus = __v; });
-defineGlobalState("ragTargetUploadCollectionId", () => ragTargetUploadCollectionId, (__v) => { ragTargetUploadCollectionId = __v; });
-defineGlobalState("ragCollectionsLoading", () => ragCollectionsLoading, (__v) => { ragCollectionsLoading = __v; });
-defineGlobalState("ragCollectionsLoadedOnce", () => ragCollectionsLoadedOnce, (__v) => { ragCollectionsLoadedOnce = __v; });
-defineGlobalState("ragCollectionsError", () => ragCollectionsError, (__v) => { ragCollectionsError = __v; });
-defineGlobalState("ragPendingUploads", () => ragPendingUploads, (__v) => { ragPendingUploads = __v; });
-defineGlobalState("ragPendingUploadSeq", () => ragPendingUploadSeq, (__v) => { ragPendingUploadSeq = __v; });
-defineGlobalState("ragSettings", () => ragSettings, (__v) => { ragSettings = __v; });
-defineGlobalState("pendingAttachmentParses", () => pendingAttachmentParses, (__v) => { pendingAttachmentParses = __v; });
-defineGlobalState("pendingAttachmentSeq", () => pendingAttachmentSeq, (__v) => { pendingAttachmentSeq = __v; });
-defineGlobalState("isChatInputComposing", () => isChatInputComposing, (__v) => { isChatInputComposing = __v; });
+// Cross-module state setters
+export function __set__agencyDirectoryRendered(next) {
+  _agencyDirectoryRendered = next;
+  return _agencyDirectoryRendered;
+}
+export function __set_activeFollowupGhostText(next) {
+  activeFollowupGhostText = next;
+  return activeFollowupGhostText;
+}
+export function __set_activeRagCollectionIds(next) {
+  activeRagCollectionIds = next;
+  return activeRagCollectionIds;
+}
+export function __set_activeSlashIndex(next) {
+  activeSlashIndex = next;
+  return activeSlashIndex;
+}
+export function __set_agencyCatalog(next) {
+  agencyCatalog = next;
+  return agencyCatalog;
+}
+export function __set_agencyCatalogLoaded(next) {
+  agencyCatalogLoaded = next;
+  return agencyCatalogLoaded;
+}
+export function __set_agencyDivisions(next) {
+  agencyDivisions = next;
+  return agencyDivisions;
+}
+export function __set_attachmentInspectorCollapsed(next) {
+  attachmentInspectorCollapsed = next;
+  return attachmentInspectorCollapsed;
+}
+export function __set_currentChatAttachments(next) {
+  currentChatAttachments = next;
+  return currentChatAttachments;
+}
+export function __set_pendingAttachmentParses(next) {
+  pendingAttachmentParses = next;
+  return pendingAttachmentParses;
+}
+export function __set_serverContextWindow(next) {
+  serverContextWindow = next;
+  return serverContextWindow;
+}
