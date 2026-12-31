@@ -36,5 +36,5 @@ Paste the commands executed after your final edit and their observed results:
 # python tools/check_secrets.py
 # python -m unittest discover -s research/tests -p "test_claims.py" -v
 # python -m unittest discover -s research/tests -v
-# cd core; cargo fmt --all --check; cargo clippy --all-targets -- -D warnings -A clippy::needless_bool; cargo test
+# cd core; cargo fmt --all --check; cargo clippy --all-targets -- -D warnings; cargo test
 ```

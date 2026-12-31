@@ -250,7 +250,7 @@ Requires a Rust toolchain (`rustup`; MSVC build tools or MinGW linker on Windows
 ```powershell
 cd core
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings -A clippy::needless_bool
+cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run -- --conformance ../research/conformance
 cargo build --release
