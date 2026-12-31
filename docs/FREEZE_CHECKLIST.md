@@ -6,7 +6,7 @@ These pins track the current development tree after the published beta.7 tag. Th
 
 - `core/` tree ID: `ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58`
 - `research/` tree ID: `9d05c7bef92431012ebd3e9fcae68a66f4dc904b`
-- `pai-core.exe` SHA-256: `bb36152aa9aa33d8725d051f89a89a36911511a5c0c76b4a780d46624ea160db`
+- `pai-core.exe` SHA-256: `0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e`
 
 The development binary hash comes from the MSVC release artifact (`rust-core-release-e653688476af940c20d52bc21f0bf40074eec0cf`) of [Batch 3B PR #624 Windows CI run 52532192834](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52532192834); its `core/` source tree ID matches this branch. Recheck the binary hash on the combined integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
 

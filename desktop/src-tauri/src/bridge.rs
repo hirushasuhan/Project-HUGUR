@@ -97,7 +97,6 @@ pub(crate) struct AppState {
 }
 
 pub(crate) static BRIDGE_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
-pub(crate) const STARTUP_WATCHDOG_DELAY: Duration = Duration::from_secs(6);
 
 fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
 where
@@ -156,6 +155,7 @@ fn platform_install_roots() -> Vec<PathBuf> {
             let base = Path::new(&home).join("Library/Application Support");
             return ["HUGUR", "PAI"].into_iter().map(|p| base.join(p)).collect();
         }
+        Vec::new()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -171,13 +171,12 @@ fn platform_install_roots() -> Vec<PathBuf> {
         if let Some(base) = xdg_base {
             return ["HUGUR", "PAI"].into_iter().map(|p| base.join(p)).collect();
         }
+        Vec::new()
     }
-    #[cfg(not(any(target_os = "macos", all(unix, not(target_os = "macos")))))]
+    #[cfg(not(unix))]
     {
         Vec::new()
     }
-    #[allow(unreachable_code)]
-    Vec::new()
 }
 
 fn resolve_install_dir_from(
@@ -264,6 +263,9 @@ pub(crate) fn shutdown_bridge_child(state: &AppState) {
     if let Ok(mut job_lock) = state.bridge_job.lock() {
         let _ = job_lock.take();
     }
+    if let Ok(mut lifecycle) = state.bridge_lifecycle.lock() {
+        *lifecycle = BridgeLifecycleState::Failed("Bridge process was shut down".into());
+    }
     state.bridge_readiness.mark_failed_if_booting(BridgeConfig {
         port: 8765,
         token: String::new(),
@@ -303,8 +305,17 @@ pub(crate) fn store_bridge_child_or_terminate(
     true
 }
 
-pub(crate) fn format_tray_status_label(version: &str) -> String {
-    format!("HUGUR Studio v{} (Active)", version)
+pub(crate) fn format_tray_status_label(
+    version: &str,
+    lifecycle: &BridgeLifecycleState,
+    port: u16,
+) -> String {
+    let status = match lifecycle {
+        BridgeLifecycleState::Running if port > 0 => "Active",
+        BridgeLifecycleState::Failed(_) => "Bridge Unavailable",
+        BridgeLifecycleState::Starting | BridgeLifecycleState::Running => "Starting",
+    };
+    format!("HUGUR Studio v{version} ({status})")
 }
 
 pub(crate) fn emit_startup_progress<E: Emitter<tauri::Wry>>(target: &E, stage: &str, percent: u8) {
@@ -417,10 +428,10 @@ fn resolve_bridge_script_from(
     // 1. Prefer active immutable release slot listed in releases/current.json
     if let Some(install_dir) = install_dir {
         if let Some((script, from_slot)) =
-            release_slots::resolve_bridge_script_from_root(&install_dir)
+            release_slots::resolve_bridge_script_from_root(install_dir)
         {
             if from_slot {
-                let slot_dir = release_slots::resolve_active_release_dir(&install_dir);
+                let slot_dir = release_slots::resolve_active_release_dir(install_dir);
                 return Some(ResolvedBridgeTarget {
                     script_path: script,
                     active_release_dir: slot_dir,
@@ -486,9 +497,9 @@ fn resolve_bridge_script_from(
         }
     }
     for root in local_roots {
-        if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&root) {
+        if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(root) {
             let slot_dir = if from_slot {
-                release_slots::resolve_active_release_dir(&root)
+                release_slots::resolve_active_release_dir(root)
             } else {
                 None
             };
@@ -584,7 +595,6 @@ pub(crate) struct BridgeBootOutcome {
     pub(crate) port: u16,
     pub(crate) token: String,
     pub(crate) ready: bool,
-    pub(crate) install_dir: Option<PathBuf>,
     pub(crate) owning_install_root: Option<PathBuf>,
     pub(crate) lifecycle: BridgeLifecycleState,
     pub(crate) rolled_back: bool,
@@ -760,7 +770,6 @@ where
     P: Fn(&str, u8),
     S: Fn() -> bool,
 {
-    let install_dir = resolve_install_dir();
     let mut rolled_back = false;
 
     for attempt in 0..2 {
@@ -771,7 +780,6 @@ where
                 port: 8765,
                 token: generate_token_or_panic(),
                 ready: false,
-                install_dir,
                 owning_install_root: None,
                 lifecycle: BridgeLifecycleState::Failed("Application is shutting down".to_string()),
                 rolled_back,
@@ -791,7 +799,6 @@ where
                     port: 8765,
                     token: generate_token_or_panic(),
                     ready: false,
-                    install_dir,
                     owning_install_root: None,
                     lifecycle: BridgeLifecycleState::Failed(
                         "Unable to locate bridge_server.py".to_string(),
@@ -813,7 +820,6 @@ where
                 port,
                 token,
                 ready: true,
-                install_dir,
                 owning_install_root: target.owning_install_root,
                 lifecycle: BridgeLifecycleState::Running,
                 rolled_back,
@@ -827,7 +833,6 @@ where
                 port: 8765,
                 token,
                 ready: false,
-                install_dir,
                 owning_install_root: target.owning_install_root,
                 lifecycle: BridgeLifecycleState::Failed("Application is shutting down".to_string()),
                 rolled_back,
@@ -859,7 +864,6 @@ where
         port: 8765,
         token: generate_token_or_panic(),
         ready: false,
-        install_dir,
         owning_install_root: None,
         lifecycle: BridgeLifecycleState::Failed(
             "Bridge process failed readiness check".to_string(),
@@ -1100,7 +1104,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn spawn_immediate_exit_test_child() -> Child {
+    pub(crate) fn spawn_immediate_exit_test_child() -> Child {
         #[cfg(unix)]
         {
             Command::new("true")
@@ -1726,7 +1730,7 @@ pub(crate) mod tests {
     #[test]
     fn format_tray_status_label_formats_active_version() {
         assert_eq!(
-            format_tray_status_label("1.5.4-beta.9"),
+            format_tray_status_label("1.5.4-beta.9", &BridgeLifecycleState::Running, 48123),
             "HUGUR Studio v1.5.4-beta.9 (Active)"
         );
     }
