@@ -114,11 +114,9 @@
     color: var(--text-muted);
     line-height: 1.45;
   }
-  .model-storage-info { display: flex; flex-direction: column; gap: 3px; }
   .model-storage-label { font-size: var(--text-2xs); font-family: var(--font-mono); text-transform: uppercase; color: var(--text-dim); letter-spacing: 0.06em; font-weight: 700; }
   .model-storage-path { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-main); overflow-wrap: anywhere; word-break: break-word; }
   .model-storage-path.is-error { color: var(--status-danger-fg); }
-  .model-storage-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 10px; }
   .storage-free-badge {
     font-size: var(--text-xs);
     font-family: var(--font-mono);
@@ -174,8 +172,6 @@
   }
   .recommended-model-card,
   .model-card,
-  .model-item-card,
-  .model-install-card,
   .configured-model-card {
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
@@ -191,13 +187,11 @@
     position: relative;
   }
   .recommended-model-card:hover,
-  .model-card:hover,
-  .model-item-card:hover {
+  .model-card:hover {
     background: var(--bg-card-hover);
     border-color: var(--border-strong);
   }
   .model-card.active,
-  .model-item-card.active,
   .configured-model-card.active {
     border-color: var(--text-main);
     border-left: 3px solid var(--text-main);
@@ -207,7 +201,7 @@
   [data-theme="light"] .configured-model-card.active { background: var(--bg-active); }
 
   .rec-model-header, .model-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; min-width: 0; width: 100%; }
-  .rec-model-name, .model-name, .model-item-title {
+  .rec-model-name, .model-name {
     font-family: var(--font-mono);
     font-weight: 700;
     font-size: var(--text-sm);
@@ -219,7 +213,7 @@
     min-width: 0;
     max-width: 100%;
   }
-  .rec-model-size, .model-tag {
+  .rec-model-size {
     font-size: var(--text-xs);
     font-family: var(--font-mono);
     color: var(--text-main);
@@ -259,59 +253,6 @@
     color: var(--status-danger-fg);
   }
 
-  .rec-card-header-row {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 14px;
-  }
-  .rec-header-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-shrink: 0;
-  }
-  .rec-sync-status {
-    font-size: var(--text-xs);
-    color: var(--text-muted);
-  }
-  .rec-filter-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-    margin-bottom: 14px;
-  }
-  .rec-filter-search-wrap {
-    position: relative;
-    flex: 1 1 240px;
-    max-width: 380px;
-  }
-  .rec-filter-search-icon {
-    position: absolute;
-    left: 10px;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 14px;
-    height: 14px;
-    color: var(--text-muted);
-    pointer-events: none;
-  }
-  .rec-filter-search-wrap .rec-filter-input {
-    width: 100%;
-    padding-left: 32px;
-    height: 34px;
-    font-size: var(--text-xs);
-  }
-  .rec-category-pills {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
   .rec-category-pill {
     padding: 5px 12px;
     border-radius: var(--radius-full);
@@ -341,34 +282,6 @@
     flex-wrap: wrap;
     gap: 12px;
     margin-bottom: 14px;
-  }
-  .custom-model-tabs {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px;
-    border-radius: var(--radius-sm);
-    background: var(--bg-base);
-    border: 1px solid var(--border-subtle);
-    gap: 2px;
-  }
-  .custom-model-tab {
-    padding: 5px 12px;
-    border: none;
-    border-radius: calc(var(--radius-sm) - 2px);
-    background: transparent;
-    color: var(--text-muted);
-    font-size: var(--text-xs);
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color 0.14s ease, color 0.14s ease;
-  }
-  .custom-model-tab:hover {
-    color: var(--text-main);
-  }
-  .custom-model-tab.active {
-    background: var(--bg-elevated);
-    color: var(--text-main);
-    font-weight: 600;
   }
   .custom-model-tabpanel.hidden {
     display: none;
@@ -409,10 +322,6 @@
     color: var(--text-muted);
     opacity: 0.65;
   }
-  .gguf-preview-filename {
-    font-weight: 600;
-    color: var(--text-main);
-  }
   .gguf-inline-error {
     margin-top: 6px;
     margin-bottom: 10px;
@@ -427,37 +336,7 @@
   .gguf-inline-error.hidden {
     display: none;
   }
-  .gguf-runtime-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 16px;
-    margin-bottom: 14px;
-    font-size: var(--text-xs);
-  }
-  .gguf-runtime-label {
-    font-size: var(--text-xs);
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    color: var(--text-muted);
-  }
-  .gguf-runtime-option {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    cursor: pointer;
-    color: var(--text-main);
-  }
-  .gguf-runtime-option input[type="radio"] {
-    accent-color: var(--text-main);
-    cursor: pointer;
-  }
-  .gguf-actions-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .model-meta, .model-item-meta { font-size: var(--text-xs); color: var(--text-muted); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+  .model-meta { font-size: var(--text-xs); color: var(--text-muted); display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
   .model-actions {
     display: flex; align-items: center; gap: 8px; margin-top: auto; padding-top: 10px;
     border-top: 1px solid var(--border-subtle);
