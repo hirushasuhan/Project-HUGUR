@@ -50,6 +50,505 @@ export function resolveRagDropzoneTarget() {
   return activeFirst || null;
 }
 
+
+const RAG_IGNORED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "__pycache__",
+  ".venv",
+  "venv",
+  "dist",
+  "build",
+  ".next",
+  ".cache",
+  "target",
+]);
+
+const RAG_IMAGE_EXTENSIONS = new Set([
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+  "gif",
+  "bmp",
+  "svg",
+  "ico",
+]);
+
+const RAG_SUPPORTED_EXTENSIONS = new Set([
+  "txt",
+  "md",
+  "markdown",
+  "rst",
+  "pdf",
+  "doc",
+  "docx",
+  "xls",
+  "xlsx",
+  "csv",
+  "tsv",
+  "json",
+  "jsonl",
+  "py",
+  "js",
+  "mjs",
+  "cjs",
+  "ts",
+  "tsx",
+  "jsx",
+  "rs",
+  "go",
+  "java",
+  "c",
+  "h",
+  "cpp",
+  "hpp",
+  "cs",
+  "rb",
+  "php",
+  "sh",
+  "ps1",
+  "sql",
+  "html",
+  "htm",
+  "css",
+  "scss",
+  "xml",
+  "yaml",
+  "yml",
+  "toml",
+  "ini",
+  "cfg",
+  "conf",
+  "log",
+]);
+
+const RAG_MAX_FILE_BYTES = 50 * 1024 * 1024;
+const RAG_MAX_TRAVERSAL_DEPTH = 20;
+
+let ragSettingsOpen = false;
+let ragReindexing = false;
+let ragBatchProgress = null;
+
+function _getDefaultRagSettings() {
+  return {
+    chunk_size: 1200,
+    chunk_overlap: 200,
+    top_k: 6,
+    search_mode: "hybrid",
+  };
+}
+
+function _getCurrentRagSettings() {
+  if (typeof ragSettings !== "undefined" && ragSettings && typeof ragSettings === "object") {
+    return { ..._getDefaultRagSettings(), ...ragSettings };
+  }
+  return _getDefaultRagSettings();
+}
+
+export function validateRagSettingsClient(candidate) {
+  const chunkSize = Number(candidate && candidate.chunk_size);
+  const chunkOverlap = Number(candidate && candidate.chunk_overlap);
+  const topK = Number(candidate && candidate.top_k);
+  const searchMode = String((candidate && candidate.search_mode) || "hybrid").trim().toLowerCase();
+
+  if (!Number.isInteger(chunkSize) || chunkSize < 200 || chunkSize > 8000) {
+    return { valid: false, error: "Chunk Size must be a whole number between 200 and 8000." };
+  }
+  if (!Number.isInteger(chunkOverlap) || chunkOverlap < 0) {
+    return { valid: false, error: "Chunk Overlap must be 0 or greater." };
+  }
+  if (chunkOverlap >= chunkSize) {
+    return {
+      valid: false,
+      error: `Chunk Overlap (${chunkOverlap}) must be smaller than Chunk Size (${chunkSize}).`,
+    };
+  }
+  const maxOverlap = Math.floor(chunkSize / 2);
+  if (chunkOverlap > maxOverlap) {
+    return {
+      valid: false,
+      error: `Chunk Overlap (${chunkOverlap}) cannot exceed half of Chunk Size (${maxOverlap}).`,
+    };
+  }
+  if (!Number.isInteger(topK) || topK < 1 || topK > 12) {
+    return { valid: false, error: "Top K must be a whole number between 1 and 12." };
+  }
+  if (searchMode !== "hybrid" && searchMode !== "keyword") {
+    return { valid: false, error: "Search Mode must be Hybrid or Keyword." };
+  }
+  return {
+    valid: true,
+    error: "",
+    settings: {
+      chunk_size: chunkSize,
+      chunk_overlap: chunkOverlap,
+      top_k: topK,
+      search_mode: searchMode,
+    },
+  };
+}
+
+function _setRagSettingsError(message) {
+  const errEl = document.getElementById("rag-settings-error");
+  if (!errEl) return;
+  if (message) {
+    errEl.textContent = message;
+    errEl.classList.remove("hidden");
+  } else {
+    errEl.textContent = "";
+    errEl.classList.add("hidden");
+  }
+}
+
+export function renderRagSettingsPanel() {
+  const cfg = _getCurrentRagSettings();
+  const panel = document.getElementById("rag-settings-panel");
+  const toggleBtn = document.getElementById("btn-toggle-rag-settings");
+  const chunkSizeEl = document.getElementById("rag-setting-chunk-size");
+  const chunkOverlapEl = document.getElementById("rag-setting-chunk-overlap");
+  const topKEl = document.getElementById("rag-setting-top-k");
+  const hybridBtn = document.getElementById("btn-rag-mode-hybrid");
+  const keywordBtn = document.getElementById("btn-rag-mode-keyword");
+  const reindexBtn = document.getElementById("btn-rag-reindex-all");
+
+  if (panel) {
+    panel.classList.toggle("hidden", !ragSettingsOpen);
+  }
+  if (toggleBtn) {
+    toggleBtn.classList.toggle("is-active", ragSettingsOpen);
+    toggleBtn.setAttribute("aria-expanded", ragSettingsOpen ? "true" : "false");
+  }
+  if (chunkSizeEl && document.activeElement !== chunkSizeEl) {
+    chunkSizeEl.value = String(cfg.chunk_size);
+  }
+  if (chunkOverlapEl) {
+    chunkOverlapEl.max = String(Math.floor(cfg.chunk_size / 2));
+    if (document.activeElement !== chunkOverlapEl) {
+      chunkOverlapEl.value = String(cfg.chunk_overlap);
+    }
+  }
+  if (topKEl && document.activeElement !== topKEl) {
+    topKEl.value = String(cfg.top_k);
+  }
+  const isKeyword = cfg.search_mode === "keyword";
+  if (hybridBtn) {
+    hybridBtn.classList.toggle("is-active", !isKeyword);
+    hybridBtn.setAttribute("aria-pressed", isKeyword ? "false" : "true");
+  }
+  if (keywordBtn) {
+    keywordBtn.classList.toggle("is-active", isKeyword);
+    keywordBtn.setAttribute("aria-pressed", isKeyword ? "true" : "false");
+  }
+  if (reindexBtn) {
+    reindexBtn.disabled = ragReindexing;
+    reindexBtn.textContent = ragReindexing ? "Re-indexing..." : "Re-index All";
+  }
+}
+
+export async function fetchRagSettings() {
+  try {
+    const res = await fetch(`${API_BASE}/api/rag/settings`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data && data.success && data.settings && typeof data.settings === "object") {
+      ragSettings = { ..._getDefaultRagSettings(), ...data.settings };
+      _setRagSettingsError("");
+      renderRagSettingsPanel();
+    }
+  } catch (_) {
+    // Keep defaults silently if bridge is starting or mock server omits /api/rag/settings
+  }
+}
+
+export async function persistRagSettings(candidate, { silentToast = false } = {}) {
+  const check = validateRagSettingsClient(candidate);
+  if (!check.valid) {
+    _setRagSettingsError(check.error);
+    return false;
+  }
+  _setRagSettingsError("");
+  try {
+    const res = await fetch(`${API_BASE}/api/rag/settings`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(check.settings),
+    });
+    const data = await res.json();
+    if (!res.ok || !data || !data.success) {
+      const errMsg = (data && data.error) || `Could not save RAG settings (HTTP ${res.status}).`;
+      _setRagSettingsError(errMsg);
+      return false;
+    }
+    ragSettings = { ..._getDefaultRagSettings(), ...(data.settings || check.settings) };
+    renderRagSettingsPanel();
+    if (!silentToast && typeof showToast === "function") {
+      showToast("Saved RAG settings", "success");
+    }
+    return true;
+  } catch (err) {
+    _setRagSettingsError(`Could not save RAG settings: ${err.message}`);
+    return false;
+  }
+}
+
+export async function applyRag8kPreset() {
+  const current = _getCurrentRagSettings();
+  const preset = {
+    ...current,
+    chunk_size: 1000,
+    chunk_overlap: 100,
+    top_k: 4,
+  };
+  const chunkSizeEl = document.getElementById("rag-setting-chunk-size");
+  const chunkOverlapEl = document.getElementById("rag-setting-chunk-overlap");
+  const topKEl = document.getElementById("rag-setting-top-k");
+  if (chunkSizeEl) chunkSizeEl.value = "1000";
+  if (chunkOverlapEl) chunkOverlapEl.value = "100";
+  if (topKEl) topKEl.value = "4";
+  const ok = await persistRagSettings(preset, { silentToast: true });
+  if (ok && typeof showToast === "function") {
+    showToast("Applied 8K Local Preset (1000 / 100 / Top K 4)", "success");
+  }
+  return ok;
+}
+
+export async function reindexAllRagDocuments() {
+  if (ragReindexing) return false;
+  ragReindexing = true;
+  _setRagSettingsError("");
+  renderRagSettingsPanel();
+  try {
+    const res = await fetch(`${API_BASE}/api/rag/reindex`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json();
+    if (!res.ok || !data || !data.success) {
+      const errMsg = (data && data.error) || `Re-index failed (HTTP ${res.status}).`;
+      _setRagSettingsError(errMsg);
+      if (typeof showToast === "function") {
+        showToast(errMsg, "error");
+      }
+      return false;
+    }
+    if (data.embedding_status && typeof data.embedding_status === "object") {
+      ragEmbeddingStatus = data.embedding_status;
+      renderRagEmbeddingNotice();
+    }
+    await fetchRagCollections();
+    const docsCount = Number(data.documents_processed) || 0;
+    const chunksCount = Number(data.chunks_reembedded) || Number(data.total_chunks) || 0;
+    if (typeof showToast === "function") {
+      const modelSuffix = data.embedding_model ? ` with ${data.embedding_model}` : "";
+      showToast(
+        `Re-indexed ${docsCount} ${docsCount === 1 ? "document" : "documents"} (${chunksCount} chunks)${modelSuffix}`,
+        "success"
+      );
+    }
+    return true;
+  } catch (err) {
+    const errMsg = `Re-index error: ${err.message}`;
+    _setRagSettingsError(errMsg);
+    if (typeof showToast === "function") {
+      showToast(errMsg, "error");
+    }
+    return false;
+  } finally {
+    ragReindexing = false;
+    renderRagSettingsPanel();
+  }
+}
+
+function _isIgnoredRagPath(relPath) {
+  const normalized = String(relPath || "").replace(/\\/g, "/");
+  const segments = normalized.split("/").filter(Boolean);
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    if (RAG_IGNORED_DIRS.has(segments[i].toLowerCase()) || RAG_IGNORED_DIRS.has(segments[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function _classifyRagFile(file) {
+  if (!file || !file.name) return { allowed: false, reason: "unsupported" };
+  const relPath = file.webkitRelativePath || file.name;
+  if (_isIgnoredRagPath(relPath)) {
+    return { allowed: false, reason: "ignored_dir" };
+  }
+  const baseName = file.name || "";
+  const dotIdx = baseName.lastIndexOf(".");
+  const ext = dotIdx >= 0 ? baseName.slice(dotIdx + 1).toLowerCase() : "";
+  if (RAG_IMAGE_EXTENSIONS.has(ext)) {
+    return { allowed: false, reason: "image" };
+  }
+  if (!ext || !RAG_SUPPORTED_EXTENSIONS.has(ext)) {
+    return { allowed: false, reason: "unsupported" };
+  }
+  if (Number(file.size) > RAG_MAX_FILE_BYTES) {
+    return { allowed: false, reason: "too_large" };
+  }
+  return { allowed: true, reason: "" };
+}
+
+function _readAllDirectoryEntries(dirReader) {
+  return new Promise((resolve) => {
+    const collected = [];
+    const readNext = () => {
+      dirReader.readEntries(
+        (entries) => {
+          if (!entries || entries.length === 0) {
+            resolve(collected);
+            return;
+          }
+          collected.push(...entries);
+          readNext();
+        },
+        () => resolve(collected)
+      );
+    };
+    readNext();
+  });
+}
+
+async function _traverseFileSystemEntry(entry, depth, outFiles, stats) {
+  if (!entry || depth > RAG_MAX_TRAVERSAL_DEPTH) return;
+  if (entry.isDirectory) {
+    const dirName = String(entry.name || "");
+    if (RAG_IGNORED_DIRS.has(dirName) || RAG_IGNORED_DIRS.has(dirName.toLowerCase())) {
+      stats.skippedDirs += 1;
+      return;
+    }
+    const reader = entry.createReader();
+    const children = await _readAllDirectoryEntries(reader);
+    for (const child of children) {
+      await _traverseFileSystemEntry(child, depth + 1, outFiles, stats);
+    }
+    return;
+  }
+  if (entry.isFile) {
+    const file = await new Promise((resolve) => {
+      entry.file(
+        (f) => resolve(f),
+        () => resolve(null)
+      );
+    });
+    if (file) {
+      outFiles.push(file);
+    }
+  }
+}
+
+export async function collectDroppedRagFiles(dataTransfer) {
+  const stats = { fromFolder: false, skippedDirs: 0 };
+  const items = Array.from((dataTransfer && dataTransfer.items) || []);
+  const entries = items
+    .map((item) => (item && typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null))
+    .filter(Boolean);
+
+  if (entries.length > 0) {
+    const files = [];
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        stats.fromFolder = true;
+      }
+      await _traverseFileSystemEntry(entry, 0, files, stats);
+    }
+    return { files, ...stats };
+  }
+  return {
+    files: Array.from((dataTransfer && dataTransfer.files) || []),
+    ...stats,
+  };
+}
+
+export async function uploadBatchToRagCollection(files, collectionId, options = {}) {
+  const fileList = Array.from(files || []);
+  if (fileList.length === 0) return { uploaded: 0, skipped: 0, failed: 0 };
+
+  const isBatch = Boolean(options.isBatch || fileList.length > 1);
+  if (!isBatch) {
+    const ok = await uploadFileToRagCollection(fileList[0], collectionId);
+    return { uploaded: ok ? 1 : 0, skipped: 0, failed: ok ? 0 : 1 };
+  }
+
+  if (!collectionId) {
+    if (typeof showToast === "function") {
+      showToast("Select or create a collection before uploading a folder.", "warning");
+    }
+    return { uploaded: 0, skipped: fileList.length, failed: 0 };
+  }
+
+  const eligible = [];
+  let skipped = 0;
+  for (const f of fileList) {
+    const check = _classifyRagFile(f);
+    if (check.allowed) {
+      eligible.push(f);
+    } else {
+      skipped += 1;
+    }
+  }
+
+  if (eligible.length === 0) {
+    if (typeof showToast === "function") {
+      showToast(`No supported text or document files found (${skipped} skipped).`, "warning");
+    }
+    return { uploaded: 0, skipped, failed: 0 };
+  }
+
+  const col = ragCollections.find((c) => c.id === collectionId);
+  const colLabel = col ? col.name : "collection";
+  let uploaded = 0;
+  let failed = 0;
+
+  ragBatchProgress = {
+    collectionId,
+    completed: 0,
+    total: eligible.length,
+  };
+  renderRagCollectionsList();
+
+  try {
+    for (let i = 0; i < eligible.length; i += 1) {
+      const f = eligible[i];
+      ragBatchProgress = {
+        collectionId,
+        completed: i + 1,
+        total: eligible.length,
+      };
+      renderRagCollectionsList();
+      const ok = await uploadFileToRagCollection(f, collectionId, {
+        suppressToast: true,
+        deferRefresh: true,
+      });
+      if (ok) {
+        uploaded += 1;
+      } else {
+        failed += 1;
+      }
+    }
+  } finally {
+    ragBatchProgress = null;
+    await fetchRagCollections();
+  }
+
+  if (typeof showToast === "function") {
+    const details = [];
+    if (skipped > 0) details.push(`${skipped} skipped`);
+    if (failed > 0) details.push(`${failed} failed`);
+    const suffix = details.length > 0 ? ` (${details.join(", ")})` : "";
+    const level = uploaded > 0 ? (failed > 0 ? "warning" : "success") : "error";
+    showToast(
+      `Indexed ${uploaded} ${uploaded === 1 ? "file" : "files"} into ${colLabel}${suffix}`,
+      level
+    );
+  }
+  return { uploaded, skipped, failed };
+}
+
 export function setDocumentsDrawerOpen(isOpen, options = {}) {
   const drawer = document.getElementById("documents-drawer");
   const btn = document.getElementById("btn-toggle-documents-drawer");
@@ -86,6 +585,7 @@ export function setDocumentsDrawerOpen(isOpen, options = {}) {
       closePresetEditorDrawer({ restoreFocus: false });
     }
     fetchRagCollections();
+    fetchRagSettings();
   } else {
     const hadFocusInside = drawer.contains(document.activeElement);
     const shouldRestore = options.restoreFocus !== false && (Boolean(options.restoreFocus) || hadFocusInside);
@@ -204,7 +704,7 @@ export function renderRagCollectionsList() {
   const cols = Array.isArray(ragCollections) ? ragCollections : [];
   const hasCollections = cols.length > 0;
   const resolvedTarget = resolveRagDropzoneTarget();
-  const isUploading = ragPendingUploads.length > 0;
+  const isUploading = ragPendingUploads.length > 0 || Boolean(ragBatchProgress);
 
   if (dropzoneEl) {
     dropzoneEl.classList.toggle("is-busy", isUploading);
@@ -240,7 +740,9 @@ export function renderRagCollectionsList() {
   }
 
   if (targetHint) {
-    if (isUploading) {
+    if (ragBatchProgress && ragBatchProgress.total > 1) {
+      targetHint.textContent = `Indexing ${ragBatchProgress.completed}/${ragBatchProgress.total} files...`;
+    } else if (isUploading && ragPendingUploads.length > 0) {
       const latestPending = ragPendingUploads[ragPendingUploads.length - 1];
       const pendingCol = cols.find(c => c.id === latestPending.collectionId);
       if (ragPendingUploads.length === 1 && pendingCol) {
@@ -344,8 +846,11 @@ export function renderRagCollectionsList() {
         ${rowHeaderHtml}
         ${docsHtml}
         <div class="rag-collection-actions">
-          <button type="button" class="rag-col-action-btn" data-action="upload-to-rag-collection" data-col-id="${escapeHtml(col.id)}">+ Add File</button>
-          <button type="button" class="rag-col-action-btn" data-action="rename-rag-collection" data-col-id="${escapeHtml(col.id)}" data-col-name="${escapeHtml(col.name)}">Rename</button>
+          <div class="rag-collection-action-group">
+            <button type="button" class="rag-col-action-btn" data-action="upload-to-rag-collection" data-col-id="${escapeHtml(col.id)}">+ Add File</button>
+            <button type="button" class="rag-col-action-btn" data-action="upload-folder-to-rag-collection" data-col-id="${escapeHtml(col.id)}">+ Add Folder</button>
+            <button type="button" class="rag-col-action-btn" data-action="rename-rag-collection" data-col-id="${escapeHtml(col.id)}" data-col-name="${escapeHtml(col.name)}">Rename</button>
+          </div>
           <button type="button" class="rag-col-action-btn danger" data-action="delete-rag-collection" data-col-id="${escapeHtml(col.id)}" data-col-name="${escapeHtml(col.name)}">Delete</button>
         </div>
       </div>
@@ -353,7 +858,9 @@ export function renderRagCollectionsList() {
   }).join("");
 }
 
-export async function uploadFileToRagCollection(file, collectionId) {
+export async function uploadFileToRagCollection(file, collectionId, options = {}) {
+  const suppressToast = Boolean(options && options.suppressToast);
+  const deferRefresh = Boolean(options && options.deferRefresh);
   if (!file) return false;
   if (!collectionId) {
     const confirmedAttach = typeof showPaiConfirm === "function"
@@ -373,11 +880,15 @@ export async function uploadFileToRagCollection(file, collectionId) {
   }
   const ext = (file.name || "").split(".").pop().toLowerCase();
   if (["png", "jpg", "jpeg", "webp", "gif", "bmp"].includes(ext)) {
-    showToast("Images use multimodal chat attachments and are not indexed in document collections.", "warning");
+    if (!suppressToast) {
+      showToast("Images use multimodal chat attachments and are not indexed in document collections.", "warning");
+    }
     return false;
   }
-  if (file.size > 50 * 1024 * 1024) {
-    showToast(`File ${file.name} is too large (> 50MB)`, "warning");
+  if (file.size > RAG_MAX_FILE_BYTES) {
+    if (!suppressToast) {
+      showToast(`File ${file.name} is too large (> 50MB)`, "warning");
+    }
     return false;
   }
   const uploadId = `rag-upload-${++ragPendingUploadSeq}`;
@@ -398,6 +909,7 @@ export async function uploadFileToRagCollection(file, collectionId) {
         const resultStr = reader.result;
         const commaIdx = resultStr.indexOf(",");
         const base64Data = commaIdx >= 0 ? resultStr.substring(commaIdx + 1) : resultStr;
+        const cfg = _getCurrentRagSettings();
         const res = await fetch(`${API_BASE}/api/rag/collections/upload`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -405,26 +917,40 @@ export async function uploadFileToRagCollection(file, collectionId) {
             collection_id: collectionId,
             name: file.name,
             base64: base64Data,
+            chunk_size: cfg.chunk_size,
+            chunk_overlap: cfg.chunk_overlap,
           }),
         });
         const data = await res.json();
         if (res.ok && data && data.success) {
           const chunks = data.document ? data.document.chunk_count : 0;
-          showToast(`Indexed ${file.name} (${chunks} chunks)`, "success");
+          if (!suppressToast) {
+            showToast(`Indexed ${file.name} (${chunks} chunks)`, "success");
+          }
           ragPendingUploads = ragPendingUploads.filter(u => u.id !== uploadId);
-          await fetchRagCollections();
+          if (!deferRefresh) {
+            await fetchRagCollections();
+          } else {
+            renderRagCollectionsList();
+          }
           resolve(true);
           return;
         }
-        showToast(`Failed to index ${file.name}: ${(data && data.error) || `HTTP ${res.status}`}`, "error");
+        if (!suppressToast) {
+          showToast(`Failed to index ${file.name}: ${(data && data.error) || `HTTP ${res.status}`}`, "error");
+        }
       } catch (err) {
-        showToast(`Error indexing ${file.name}: ${err.message}`, "error");
+        if (!suppressToast) {
+          showToast(`Error indexing ${file.name}: ${err.message}`, "error");
+        }
       }
       clearPendingUpload();
       resolve(false);
     };
     reader.onerror = () => {
-      showToast(`Could not read ${file.name}`, "error");
+      if (!suppressToast) {
+        showToast(`Could not read ${file.name}`, "error");
+      }
       clearPendingUpload();
       resolve(false);
     };
@@ -438,6 +964,14 @@ export function initDocumentsDrawer() {
 
   const btnToggle = document.getElementById("btn-toggle-documents-drawer");
   const btnClose = document.getElementById("btn-close-documents-drawer");
+  const btnToggleRagSettings = document.getElementById("btn-toggle-rag-settings");
+  const btnRagPreset8k = document.getElementById("btn-rag-preset-8k");
+  const inputChunkSize = document.getElementById("rag-setting-chunk-size");
+  const inputChunkOverlap = document.getElementById("rag-setting-chunk-overlap");
+  const inputTopK = document.getElementById("rag-setting-top-k");
+  const btnModeHybrid = document.getElementById("btn-rag-mode-hybrid");
+  const btnModeKeyword = document.getElementById("btn-rag-mode-keyword");
+  const btnReindexAll = document.getElementById("btn-rag-reindex-all");
   const btnNew = document.getElementById("btn-new-rag-collection");
   const formNew = document.getElementById("rag-new-collection-form");
   const inputNew = document.getElementById("rag-new-collection-name");
@@ -448,6 +982,7 @@ export function initDocumentsDrawer() {
   const dropzone = document.getElementById("rag-dropzone");
   const targetSelect = document.getElementById("rag-dropzone-target-select");
   const fileInput = document.getElementById("rag-file-input");
+  const folderInput = document.getElementById("rag-folder-input");
 
   const setNewCollectionValidationError = (message) => {
     const msg = String(message || "").trim();
@@ -572,6 +1107,54 @@ export function initDocumentsDrawer() {
   }
   if (btnClose) {
     btnClose.addEventListener("click", () => setDocumentsDrawerOpen(false, { restoreFocus: true }));
+  }
+  if (btnToggleRagSettings) {
+    btnToggleRagSettings.addEventListener("click", () => {
+      ragSettingsOpen = !ragSettingsOpen;
+      renderRagSettingsPanel();
+      if (ragSettingsOpen) {
+        fetchRagSettings();
+      }
+    });
+  }
+  const handleRagNumericSettingChange = async () => {
+    const current = _getCurrentRagSettings();
+    const candidate = {
+      chunk_size: inputChunkSize ? Number(inputChunkSize.value) : current.chunk_size,
+      chunk_overlap: inputChunkOverlap ? Number(inputChunkOverlap.value) : current.chunk_overlap,
+      top_k: inputTopK ? Number(inputTopK.value) : current.top_k,
+      search_mode: current.search_mode,
+    };
+    await persistRagSettings(candidate);
+  };
+  if (inputChunkSize) {
+    inputChunkSize.addEventListener("change", handleRagNumericSettingChange);
+  }
+  if (inputChunkOverlap) {
+    inputChunkOverlap.addEventListener("change", handleRagNumericSettingChange);
+  }
+  if (inputTopK) {
+    inputTopK.addEventListener("change", handleRagNumericSettingChange);
+  }
+  if (btnModeHybrid) {
+    btnModeHybrid.addEventListener("click", async () => {
+      await persistRagSettings({ ..._getCurrentRagSettings(), search_mode: "hybrid" });
+    });
+  }
+  if (btnModeKeyword) {
+    btnModeKeyword.addEventListener("click", async () => {
+      await persistRagSettings({ ..._getCurrentRagSettings(), search_mode: "keyword" });
+    });
+  }
+  if (btnRagPreset8k) {
+    btnRagPreset8k.addEventListener("click", () => {
+      applyRag8kPreset();
+    });
+  }
+  if (btnReindexAll) {
+    btnReindexAll.addEventListener("click", () => {
+      reindexAllRagDocuments();
+    });
   }
   if (
     typeof DisclosureOverlayController === "undefined" &&
@@ -757,6 +1340,14 @@ export function initDocumentsDrawer() {
         return;
       }
 
+      const uploadFolderBtn = e.target.closest("[data-action='upload-folder-to-rag-collection']");
+      if (uploadFolderBtn && folderInput) {
+        ragTargetUploadCollectionId = uploadFolderBtn.dataset.colId || "";
+        folderInput.value = "";
+        folderInput.click();
+        return;
+      }
+
       const delColBtn = e.target.closest("[data-action='delete-rag-collection']");
       if (delColBtn) {
         const cid = delColBtn.dataset.colId || "";
@@ -863,7 +1454,7 @@ export function initDocumentsDrawer() {
       fileInput.click();
     };
     dropzone.addEventListener("click", (e) => {
-      if (e.target === fileInput) return;
+      if (e.target === fileInput || e.target === folderInput) return;
       if (e.target && typeof e.target.closest === "function" && e.target.closest("#rag-dropzone-target-row, select, label, button, input")) {
         return;
       }
@@ -886,10 +1477,14 @@ export function initDocumentsDrawer() {
     dropzone.addEventListener("drop", async (e) => {
       e.preventDefault();
       dropzone.classList.remove("is-dragover");
-      const files = Array.from(e.dataTransfer?.files || []);
       const target = resolveRagDropzoneTarget();
       const targetCol = target ? target.id : "";
-      for (const f of files) {
+      const collected = await collectDroppedRagFiles(e.dataTransfer);
+      if (collected.fromFolder || collected.files.length > 1) {
+        await uploadBatchToRagCollection(collected.files, targetCol, { isBatch: true });
+        return;
+      }
+      for (const f of collected.files) {
         const ok = await uploadFileToRagCollection(f, targetCol);
         if (!targetCol && !ok) break;
       }
@@ -899,20 +1494,55 @@ export function initDocumentsDrawer() {
       const resolved = resolveRagDropzoneTarget();
       const targetCol = ragTargetUploadCollectionId || (resolved ? resolved.id : "");
       ragTargetUploadCollectionId = "";
+      if (files.length > 1) {
+        await uploadBatchToRagCollection(files, targetCol, { isBatch: true });
+        return;
+      }
       for (const f of files) {
         const ok = await uploadFileToRagCollection(f, targetCol);
         if (!targetCol && !ok) break;
       }
     });
+    if (folderInput) {
+      folderInput.addEventListener("change", async () => {
+        const files = Array.from(folderInput.files || []);
+        const resolved = resolveRagDropzoneTarget();
+        const targetCol = ragTargetUploadCollectionId || (resolved ? resolved.id : "");
+        ragTargetUploadCollectionId = "";
+        await uploadBatchToRagCollection(files, targetCol, { isBatch: true });
+      });
+    }
   }
 
-  // Hydrate saved collections asynchronously on startup so active chips render immediately
+  // Hydrate saved collections and settings asynchronously on startup
+  renderRagSettingsPanel();
   fetchRagCollections();
+  fetchRagSettings();
   if (typeof initAssistantPresets === "function") {
     initAssistantPresets();
   }
 }
 
 
-registerCompatGlobals({ validateRagCollectionName, resolveRagDropzoneTarget, setDocumentsDrawerOpen, fetchRagCollections, renderRagEmbeddingNotice, renderRagCollectionsList, uploadFileToRagCollection, initDocumentsDrawer }, "rag/documents_drawer.js");
+registerCompatGlobals(
+  {
+    validateRagCollectionName,
+    resolveRagDropzoneTarget,
+    setDocumentsDrawerOpen,
+    fetchRagCollections,
+    fetchRagSettings,
+    renderRagSettingsPanel,
+    validateRagSettingsClient,
+    persistRagSettings,
+    applyRag8kPreset,
+    reindexAllRagDocuments,
+    collectDroppedRagFiles,
+    uploadBatchToRagCollection,
+    renderRagEmbeddingNotice,
+    renderRagCollectionsList,
+    uploadFileToRagCollection,
+    initDocumentsDrawer,
+  },
+  "rag/documents_drawer.js"
+);
 defineGlobalState("ragDropzoneTargetId", () => ragDropzoneTargetId, (__v) => { ragDropzoneTargetId = __v; });
