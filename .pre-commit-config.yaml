@@ -35,6 +35,13 @@ repos:
         files: ^((research|desktop)/.*\.py|tools/mypy_baseline\.json)$
         pass_filenames: false
 
+      - id: check-s110-ratchet
+        name: Ruff S110/S112 silent-exception ratchet (tools/check_s110_ratchet.py, ruff==0.17.6)
+        entry: python tools/check_s110_ratchet.py
+        language: system
+        files: ^research/.*\.py$
+        pass_filenames: false
+
       - id: cargo-fmt
         name: Rust format check (core/)
         entry: cargo fmt --manifest-path core/Cargo.toml --all --check
@@ -77,6 +84,13 @@ repos:
         files: ^desktop/(src-tauri/src/main\.rs|ui/(?!assets/(vendor|openui)/).+\.js|scripts/validate_tauri_ipc\.py)$
         pass_filenames: false
 
+      - id: validate-bridge-routes
+        name: Desktop bridge HTTP route parity validation (desktop/scripts/validate_bridge_routes.py)
+        entry: python -m desktop.scripts.validate_bridge_routes
+        language: system
+        files: ^desktop/(bridge/.*\.py|ui/.*\.js|scripts/validate_bridge_routes\.py)$
+        pass_filenames: false
+
       - id: check-unsafe-isolation
         name: Rust unsafe isolation check (tools/check_unsafe_isolation.py)
         entry: python tools/check_unsafe_isolation.py
@@ -94,7 +108,7 @@ repos:
         name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
         entry: python tools/check_trust_root.py
         language: system
-        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py|atomic_io\.py|hash_utils\.py|requirements-ci\.txt)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|\.pre-commit-config\.yaml|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|import_boundaries|mypy_ratchet|release_version)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata|finalize_signed_release|sign_exact_manifest|publish_release)\.py|tools/(mypy_baseline\.json|requirements-(ruff|mypy)\.txt|(stylelint|axe|eslint)/package(-lock)?\.json)|desktop/(asset_manifest\.py|requirements-playwright\.txt|scripts/(validate_tauri_(config|ipc)|validate_csharp_helpers)\.py)|pyproject\.toml|\.stylelintrc\.json|eslint\.config\.mjs)$
+        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py|atomic_io\.py|hash_utils\.py|requirements-ci\.txt)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|\.pre-commit-config\.yaml|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|import_boundaries|mypy_ratchet|release_version|s110_ratchet|dead_css)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|finalize_signed_release|sign_exact_manifest|publish_release|make_catalog_input|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|tools/(mypy_baseline\.json|requirements-(ruff|mypy)\.txt|(stylelint|axe|eslint)/package(-lock)?\.json)|desktop/((asset_manifest|scripts/validate_(tauri_(config|ipc)|bridge_routes|csharp_helpers))\.py|requirements-playwright\.txt)|pyproject\.toml|\.stylelintrc\.json|eslint\.config\.mjs)$
         pass_filenames: false
 
       - id: ui-stylelint

@@ -72,6 +72,16 @@ class TestLiveTrustRootParity(unittest.TestCase):
     def test_codeowners_covers_required_trust_root_and_ci_paths(self):
         codeowners_path = REPO_ROOT / ".github" / "CODEOWNERS"
         self.assertTrue(codeowners_path.is_file(), ".github/CODEOWNERS must exist")
+        for release_file in (
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
+            "desktop/asset_manifest.py",
+        ):
+            with self.subTest(release_file=release_file):
+                self.assertIn(release_file, check_trust_root.REQUIRED_CODEOWNERS_PATHS)
+                self.assertIn(release_file, check_trust_root.PROTECTED_TRUST_ROOT_FILES)
         passed, errors = check_trust_root.verify_codeowners_rules(codeowners_path)
         self.assertTrue(passed, "\n".join(errors))
         self.assertEqual(errors, [])
@@ -237,6 +247,56 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             pr_labels=["trust-root-approved"],
         )
         self.assertTrue(passed_approved, "\n".join(lines_approved))
+
+    def test_unapproved_pr_diff_on_protected_release_files_fails_closed(self):
+        release_files = (
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
+            "desktop/asset_manifest.py",
+        )
+        for release_file in release_files:
+            with self.subTest(release_file=release_file):
+                passed, lines = check_trust_root.check_pr_diff_guard(
+                    changed_files=["README.md", release_file],
+                    pr_labels=[],
+                )
+                report = "\n".join(lines)
+                self.assertFalse(
+                    passed, f"Unapproved diff touching {release_file} must fail"
+                )
+                self.assertIn("PR DIFF GUARD: FAIL", report)
+                self.assertIn("trust-root-approved", report)
+                self.assertIn(release_file, report)
+
+                approved_passed, approved_lines = check_trust_root.check_pr_diff_guard(
+                    changed_files=["README.md", release_file],
+                    pr_labels=["trust-root-approved"],
+                )
+                self.assertTrue(
+                    approved_passed,
+                    f"Approved diff touching {release_file} must pass:\n"
+                    + "\n".join(approved_lines),
+                )
+
+        passed_all, lines_all = check_trust_root.check_pr_diff_guard(
+            changed_files=list(release_files),
+            pr_labels=[],
+        )
+        report_all = "\n".join(lines_all)
+        self.assertFalse(
+            passed_all, "Unapproved diff touching all 5 release files must fail"
+        )
+        self.assertIn("PR DIFF GUARD: FAIL", report_all)
+        for release_file in release_files:
+            self.assertIn(release_file, report_all)
+
+        passed_all_approved, lines_all_approved = check_trust_root.check_pr_diff_guard(
+            changed_files=list(release_files),
+            pr_labels=["trust-root-approved"],
+        )
+        self.assertTrue(passed_all_approved, "\n".join(lines_all_approved))
 
     def test_protected_paths_parity_and_non_matching_prefixes(self):
         # Every required CODEOWNERS governance path must be protected by the PR diff guard.
@@ -867,6 +927,36 @@ class TestTrustRootNegativeControls(unittest.TestCase):
             any(".github/workflows/" in err for err in errors),
             errors,
         )
+
+    def test_verify_codeowners_rules_rejects_missing_release_files(self):
+        release_files = (
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
+            "desktop/asset_manifest.py",
+        )
+        base_lines = self._base_required_codeowners_lines()
+        for release_file in release_files:
+            with self.subTest(release_file=release_file):
+                lines = [
+                    line
+                    for line in base_lines
+                    if not line.startswith(f"/{release_file} ")
+                ]
+                self.assertEqual(len(lines), len(base_lines) - 1)
+                codeowners_path = self._write_codeowners(lines)
+                passed, errors = check_trust_root.verify_codeowners_rules(
+                    codeowners_path
+                )
+                self.assertFalse(
+                    passed,
+                    f"Omitting {release_file} from CODEOWNERS must fail closed",
+                )
+                self.assertTrue(
+                    any(release_file in err for err in errors),
+                    errors,
+                )
 
     def test_verify_codeowners_rules_missing_file_fails_closed(self):
         missing_path = self.tmp / "MISSING_CODEOWNERS"

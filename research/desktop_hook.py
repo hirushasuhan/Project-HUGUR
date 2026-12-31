@@ -7,6 +7,7 @@ entrypoint without importing any module from ``desktop/``.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -23,6 +24,8 @@ else:
     from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
 
 DesktopLauncherHook = Callable[[bool], tuple[bool, str]]
+
+_log = logging.getLogger(__name__)
 
 _DESKTOP_LAUNCHER_HOOK: DesktopLauncherHook | None = None
 _DETACHED_HELPERS: list[subprocess.Popen[Any]] = []
@@ -194,8 +197,8 @@ def launch_desktop_app_via_boundary(
         if wait_for_exit:
             try:
                 proc.wait()
-            except Exception:
-                pass
+            except OSError as wait_exc:
+                _log.debug("Error waiting on desktop launcher helper: %s", wait_exc)
         elif proc.poll() is None:
             _DETACHED_HELPERS.append(proc)
 

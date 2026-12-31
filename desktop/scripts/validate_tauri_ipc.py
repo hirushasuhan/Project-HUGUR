@@ -109,6 +109,13 @@ ALLOWED_UNUSED_COMMANDS: dict[str, str] = {
     ),
 }
 
+# Expected structured JSON return payload keys for Tauri commands that return
+# structured objects over IPC.
+EXPECTED_COMMAND_RETURN_KEYS: dict[str, frozenset[str]] = {
+    "get_bridge_config": frozenset({"port", "token"}),
+    "get_engine_status": frozenset({"status", "version", "framework", "loopback"}),
+}
+
 
 @dataclasses.dataclass(frozen=True)
 class RustCommandParam:
@@ -342,6 +349,148 @@ def extract_rust_commands(
     return commands, registered
 
 
+def _extract_rust_struct_fields(cleaned_source: str) -> dict[str, frozenset[str]]:
+    """Extract serialized field names for Rust `struct Name { ... }` declarations."""
+    structs: dict[str, frozenset[str]] = {}
+    struct_re = re.compile(
+        r"(?P<attrs>(?:#\[[^\]]*\]\s*)*)"
+        r"(?:pub(?:\([^)]*\))?\s+)?"
+        r"struct\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\{",
+        re.MULTILINE,
+    )
+    for m in struct_re.finditer(cleaned_source):
+        struct_name = m.group("name")
+        attrs = m.group("attrs") or ""
+        rename_camel = (
+            'rename_all = "camelCase"' in attrs or 'rename_all="camelCase"' in attrs
+        )
+        open_brace = m.end() - 1
+        close_brace = _find_matching_delimiter(cleaned_source, open_brace, "{", "}")
+        if close_brace == -1:
+            continue
+        body = cleaned_source[open_brace + 1 : close_brace]
+        fields: set[str] = set()
+        for raw_field in _split_top_level(body, ","):
+            field_text = raw_field.strip()
+            if not field_text or ":" not in field_text:
+                continue
+            rename_m = re.search(r'#\[serde\([^)]*rename\s*=\s*"([^"]+)"', field_text)
+            # Strip leading attributes on the field
+            cleaned_field = re.sub(r"#\[[^\]]*\]\s*", "", field_text).strip()
+            if ":" not in cleaned_field:
+                continue
+            left = cleaned_field.split(":", 1)[0].strip()
+            left = re.sub(r"^pub(?:\([^)]*\))?\s+", "", left).strip()
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", left):
+                continue
+            if rename_m:
+                fields.add(rename_m.group(1))
+            elif rename_camel:
+                fields.add(snake_to_camel(left))
+            else:
+                fields.add(left)
+        structs[struct_name] = frozenset(fields)
+    return structs
+
+
+def _extract_fn_body(cleaned_source: str, fn_name: str) -> str | None:
+    """Return the `{ ... }` body string for a named Rust function."""
+    fn_re = re.compile(
+        rf"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{re.escape(fn_name)}\b[^{{]*\{{",
+        re.MULTILINE,
+    )
+    m = fn_re.search(cleaned_source)
+    if not m:
+        return None
+    open_brace = m.end() - 1
+    close_brace = _find_matching_delimiter(cleaned_source, open_brace, "{", "}")
+    if close_brace == -1:
+        return None
+    return cleaned_source[open_brace + 1 : close_brace]
+
+
+def _extract_json_macro_keys(rust_body: str) -> frozenset[str] | None:
+    """Extract top-level keys from `serde_json::json!({ ... })` inside a Rust body."""
+    m = re.search(r"serde_json::json!\s*\(\s*\{", rust_body)
+    if not m:
+        return None
+    open_brace = m.end() - 1
+    close_brace = _find_matching_delimiter(rust_body, open_brace, "{", "}")
+    if close_brace == -1:
+        return None
+    inner = rust_body[open_brace + 1 : close_brace]
+    keys: set[str] = set()
+    for field in _split_top_level(inner, ","):
+        key_m = re.match(r'^"([^"]+)"\s*:', field.strip())
+        if key_m:
+            keys.add(key_m.group(1))
+    return frozenset(keys)
+
+
+def extract_rust_command_return_keys(
+    rust_source: str,
+) -> dict[str, frozenset[str]]:
+    """Extract structured JSON return keys for `#[tauri::command]` handlers.
+
+    Supports both:
+    - Commands returning a `#[derive(Serialize)]` struct (including `Result<T, E>`).
+    - Commands returning `serde_json::Value` via `serde_json::json!({ ... })`
+      directly or through a delegated `*_core(...)` helper function.
+    """
+    cleaned = _strip_rust_comments(rust_source)
+    structs = _extract_rust_struct_fields(cleaned)
+    result: dict[str, frozenset[str]] = {}
+
+    cmd_re = re.compile(
+        r"#\[tauri::command(?:\([^)]*\))?\]\s*"
+        r"(?:pub(?:\([^)]*\))?\s+)?"
+        r"(?:async\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(",
+        re.MULTILINE,
+    )
+    for m in cmd_re.finditer(cleaned):
+        name = m.group("name")
+        open_paren = m.end() - 1
+        close_paren = _find_matching_delimiter(cleaned, open_paren, "(", ")")
+        if close_paren == -1:
+            continue
+        open_brace = cleaned.find("{", close_paren)
+        if open_brace == -1:
+            continue
+        close_brace = _find_matching_delimiter(cleaned, open_brace, "{", "}")
+        if close_brace == -1:
+            continue
+
+        sig_tail = cleaned[close_paren + 1 : open_brace].strip()
+        body = cleaned[open_brace + 1 : close_brace]
+
+        ret_m = re.search(r"->\s*(.+)$", sig_tail, flags=re.DOTALL)
+        if not ret_m:
+            continue
+        ret_type = re.sub(r"\s+", "", ret_m.group(1))
+        # Unwrap Result<Inner, Err>
+        res_m = re.match(r"^(?:std::result::)?Result<(.+)>$", ret_type)
+        inner_type = _split_top_level(res_m.group(1), ",")[0] if res_m else ret_type
+        short_type = inner_type.split("::")[-1]
+
+        if short_type in structs:
+            result[name] = structs[short_type]
+            continue
+
+        if short_type == "Value":
+            keys = _extract_json_macro_keys(body)
+            if keys is None:
+                # Follow thin wrapper delegation to `<name>_core(...)` or another local helper
+                deleg_m = re.search(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\(", body)
+                if deleg_m:
+                    helper_body = _extract_fn_body(cleaned, deleg_m.group(1))
+                    if helper_body is not None:
+                        keys = _extract_json_macro_keys(helper_body)
+            if keys is not None:
+                result[name] = keys
+
+    return result
+
+
 def extract_rust_events(rust_source: str) -> dict[str, set[str]]:
     """Extract emitted Tauri event names and their JSON payload keys from Rust."""
     cleaned = _strip_rust_comments(rust_source)
@@ -514,6 +663,7 @@ def validate_tauri_ipc(
     main_rs_path: Path = DEFAULT_MAIN_RS,
     js_paths: tuple[Path, ...] | None = None,
     allowed_unused_commands: dict[str, str] | None = None,
+    expected_return_keys: dict[str, frozenset[str]] | None = None,
 ) -> tuple[list[str], dict[str, int]]:
     """Validate Rust <-> JS Tauri IPC command and event contracts.
 
@@ -527,6 +677,11 @@ def validate_tauri_ipc(
         if allowed_unused_commands is None
         else allowed_unused_commands
     )
+    return_key_contracts = (
+        EXPECTED_COMMAND_RETURN_KEYS
+        if expected_return_keys is None
+        else expected_return_keys
+    )
 
     if not main_rs_path.is_file():
         return [f"Missing Rust Tauri entrypoint: {main_rs_path}"], {}
@@ -534,6 +689,7 @@ def validate_tauri_ipc(
     rust_source = main_rs_path.read_text(encoding="utf-8")
     rust_commands, registered_handlers = extract_rust_commands(rust_source)
     rust_events = extract_rust_events(rust_source)
+    rust_return_keys = extract_rust_command_return_keys(rust_source)
 
     if not rust_commands:
         errors.append(f"No #[tauri::command] handlers extracted from {main_rs_path}")
@@ -623,6 +779,33 @@ def validate_tauri_ipc(
                 f"ALLOWED_UNUSED_COMMANDS entry '{allowlisted}' is not registered in tauri::generate_handler![]"
             )
 
+    # Structured Rust return payload contract validation
+    verified_return_contracts = 0
+    for cmd_name, expected_keys in sorted(return_key_contracts.items()):
+        if cmd_name not in rust_commands:
+            continue
+        actual_keys = rust_return_keys.get(cmd_name)
+        if actual_keys is None:
+            errors.append(
+                f"Could not extract structured return payload keys for "
+                f"#[tauri::command] '{cmd_name}' (expected: {', '.join(sorted(expected_keys))})"
+            )
+            continue
+        missing_ret = expected_keys - actual_keys
+        extra_ret = actual_keys - expected_keys
+        if missing_ret:
+            errors.append(
+                f"#[tauri::command] '{cmd_name}' return payload missing required key(s): "
+                f"{', '.join(sorted(missing_ret))}"
+            )
+        if extra_ret:
+            errors.append(
+                f"#[tauri::command] '{cmd_name}' return payload contains unexpected key(s): "
+                f"{', '.join(sorted(extra_ret))}"
+            )
+        if not missing_ret and not extra_ret:
+            verified_return_contracts += 1
+
     # Event parity validation
     listened_events: dict[str, list[JsEventListener]] = {}
     for listener in all_listeners:
@@ -665,6 +848,7 @@ def validate_tauri_ipc(
                 if c in registered_set and c not in called_commands
             ]
         ),
+        "verified_return_contracts": verified_return_contracts,
     }
     return errors, stats
 

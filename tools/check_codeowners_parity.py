@@ -145,6 +145,16 @@ TRUST_ROOT_IMPORT_EXEMPTIONS: Dict[str, str] = {
         "Domain 2 offline catalog signing helper imported by tools/sign_exact_manifest.py "
         "(owned in Domain 2 CODEOWNERS)."
     ),
+    "desktop/bridge/router.py": (
+        "Domain 6 runtime bridge route registry imported by desktop/scripts/validate_bridge_routes.py "
+        "(owned via /desktop/bridge/ in Domain 6 CODEOWNERS; excluded from trust-root-approved so "
+        "routine bridge route changes do not require trust-root-approved)."
+    ),
+    "desktop/bridge/routes/__init__.py": (
+        "Domain 6 runtime bridge routes package imported by desktop/scripts/validate_bridge_routes.py "
+        "(owned via /desktop/bridge/ in Domain 6 CODEOWNERS; excluded from trust-root-approved so "
+        "routine bridge route changes do not require trust-root-approved)."
+    ),
 }
 
 # Documented exemptions for non-boundary utility modules or test fixtures imported
@@ -212,6 +222,7 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "research/pai_setup.py",
             "research/trust.json",
             "desktop/apply_pending_update.py",
+            "desktop/asset_manifest.py",
             "core/src/ed25519.rs",
             "core/src/updater.rs",
             "core/src/bin/pai_launcher.rs",
@@ -222,6 +233,7 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "tools/publish_release.py",
             "tools/verify_release_archive.py",
             "tools/package_release.py",
+            "tools/make_catalog_input.py",
         ),
     ),
     (
@@ -291,7 +303,6 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "desktop/attachment_vault.py",
             "desktop/linux_portal.py",
             "desktop/platform_ops.py",
-            "desktop/asset_manifest.py",
             "desktop/desktop_launcher.py",
             "desktop/ui/index.html",
             "desktop/ui/csp_sanitizer.js",
