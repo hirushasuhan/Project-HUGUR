@@ -511,6 +511,134 @@ class TestWebSearchConfigAndCredentials(unittest.TestCase):
         self.assertIn("cleared", msg6.lower())
         self.assertEqual(search_providers.get_search_api_key("custom_http"), "")
 
+    def test_origin_change_fails_when_credential_save_fails_config_untouched(
+        self,
+    ) -> None:
+        """T243: Forcing save_search_api_key to fail leaves config.json at the old origin and keeps the old key bound to it."""
+        key_a = _make_dummy_secret("origin_a")
+        key_b = _make_dummy_secret("origin_b")
+
+        # 1. Save old endpoint + key_a
+        ok1, _msg1, pub1 = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://127.0.0.1:19951/old",
+                "allow_private_endpoint": True,
+                "result_count": 3,
+            },
+            api_key=key_a,
+        )
+        self.assertTrue(ok1)
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_a)
+        cfg_text_old = Path(self.cfg_dir, "config.json").read_text(encoding="utf-8")
+        self.assertIn("19951/old", cfg_text_old)
+
+        # 2. Change origin to new + new key, but force save_search_api_key to fail
+        with patch.object(
+            search_providers,
+            "save_search_api_key",
+            return_value=(False, "forced save failure"),
+        ) as mock_save:
+            ok_fail, msg_fail, _pub_fail = search_providers.save_web_search_config(
+                {
+                    "provider": "custom_http",
+                    "endpoint_url": "http://127.0.0.1:19952/new",
+                    "allow_private_endpoint": True,
+                    "result_count": 5,
+                },
+                api_key=key_b,
+            )
+        self.assertFalse(ok_fail)
+        self.assertIn("forced save failure", msg_fail)
+        mock_save.assert_called_once()
+
+        # 3. config.json MUST still point at the old origin (credentials-first ordering)
+        cfg_text_after = Path(self.cfg_dir, "config.json").read_text(encoding="utf-8")
+        self.assertIn("19951/old", cfg_text_after)
+        self.assertNotIn("19952/new", cfg_text_after)
+
+        # 4. The old key must NOT be paired with the new origin (still bound to old)
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_a)
+
+    def test_origin_change_fails_when_credential_clear_fails_config_untouched(
+        self,
+    ) -> None:
+        """T243: Forcing clear_search_api_key to fail on origin change leaves config at the old origin with the old key intact."""
+        key_a = _make_dummy_secret("origin_a")
+
+        # 1. Save old endpoint + key_a
+        ok1, _msg1, pub1 = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://127.0.0.1:19961/old",
+                "allow_private_endpoint": True,
+                "result_count": 3,
+            },
+            api_key=key_a,
+        )
+        self.assertTrue(ok1)
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_a)
+
+        # 2. Change origin to new WITHOUT api_key (triggers clear of stale key), but force clear to fail
+        with patch.object(
+            search_providers,
+            "clear_search_api_key",
+            return_value=(False, "forced clear failure"),
+        ) as mock_clear:
+            ok_fail, msg_fail, _pub_fail = search_providers.save_web_search_config(
+                {
+                    "provider": "custom_http",
+                    "endpoint_url": "http://127.0.0.1:19962/new",
+                    "allow_private_endpoint": True,
+                    "result_count": 5,
+                }
+            )
+        self.assertFalse(ok_fail)
+        self.assertIn("forced clear failure", msg_fail)
+        mock_clear.assert_called_once()
+
+        # 3. config.json MUST still point at the old origin
+        cfg_text_after = Path(self.cfg_dir, "config.json").read_text(encoding="utf-8")
+        self.assertIn("19961/old", cfg_text_after)
+        self.assertNotIn("19962/new", cfg_text_after)
+
+        # 4. Old key must NOT have been cleared (still present, bound to old origin)
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_a)
+
+    def test_get_search_api_key_withholds_on_origin_mismatch(self) -> None:
+        """T243: get_search_api_key withholds a stored key bound to a different origin."""
+        key_a = _make_dummy_secret("origin_a")
+
+        search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://127.0.0.1:19971/old",
+                "allow_private_endpoint": True,
+                "result_count": 3,
+            },
+            api_key=key_a,
+        )
+        # Key is returned when origin matches
+        self.assertEqual(
+            search_providers.get_search_api_key(
+                "custom_http",
+                endpoint_origin=search_providers.origin_of(
+                    "http://127.0.0.1:19971/old"
+                ),
+            ),
+            key_a,
+        )
+        # Key is withheld when origin differs (origin-mismatch send guard)
+        self.assertEqual(
+            search_providers.get_search_api_key(
+                "custom_http",
+                endpoint_origin=search_providers.origin_of(
+                    "http://127.0.0.1:19972/new"
+                ),
+            ),
+            "",
+        )
+
 
 class TestSearchProvidersDispatchAndFilters(unittest.TestCase):
     """Verify all 7 search providers, domain filters, air-gap, and fallback behavior."""
