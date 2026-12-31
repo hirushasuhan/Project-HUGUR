@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/renderer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // -----------------------------------------------------------------------------
 // Message Rendering, Editing & Regeneration
@@ -2978,8 +2978,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 
-registerCompatGlobals({ escapeHtml, renderScrollableCodeRegion, renderAccessibleTable, _renderColorProgressBar, _applyInlineMd, _isMdTableRow, _isMdTableSep, _splitTableCells, _buildCodeBlockHeaderInnerHtml, _buildCodeBlockHtml, _buildMdTableHeaderMeta, _renderMdTableRowCellsHtml, formatMarkdown, copyToClipboard, onCopySuccess, copyCodeBlock, renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, bindVersionSwitcherActions, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, formatFriendlyChatError, dismissAssistantErrorCard, updateAssistantError }, "chat/renderer.js");
-defineGlobalState("_interactiveDockSubmitFn", () => _interactiveDockSubmitFn, (__v) => { _interactiveDockSubmitFn = __v; });
+registerCompatGlobals({ escapeHtml, renderScrollableCodeRegion, renderAccessibleTable, _renderColorProgressBar, _applyInlineMd, _isMdTableRow, _isMdTableSep, _splitTableCells, _buildCodeBlockHeaderInnerHtml, _buildCodeBlockHtml, _buildMdTableHeaderMeta, _renderMdTableRowCellsHtml, formatMarkdown, copyToClipboard, onCopySuccess, copyCodeBlock, renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, updateAssistantError }, "chat/renderer.js");
 defineGlobalState("composerContextBarEventsBound", () => composerContextBarEventsBound, (__v) => { composerContextBarEventsBound = __v; });
 defineGlobalState("_composerOverflowBannerEventsBound", () => _composerOverflowBannerEventsBound, (__v) => { _composerOverflowBannerEventsBound = __v; });
 defineGlobalState("_dismissedOverflowBannerSig", () => _dismissedOverflowBannerSig, (__v) => { _dismissedOverflowBannerSig = __v; });

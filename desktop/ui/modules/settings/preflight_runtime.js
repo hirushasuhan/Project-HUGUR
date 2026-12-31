@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: settings/preflight_runtime.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 import { applyHealthStatusPayload, checkServerHealth } from "../client/bridge.js";
 export { applyHealthStatusPayload, checkServerHealth };
 
@@ -1199,11 +1199,6 @@ function setupSettingsCategoryNavigation() {
   resetEmptyBtn?.addEventListener("click", clearSettingsSearch);
 }
 
-registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setupSettings, _diagCreateCell, renderDiagnosticsTableError, renderSidecarsTable, renderRecentTracesTable, fetchRuntimeSidecars, fetchRuntimeTraces, retryRuntimeDiagnosticsPanel, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, setupSettingsHealthMenus, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, HUGUR_REPORT_ISSUE_URL, switchSettingsCategoryTab, applySettingsSearchFilter, setupSettingsCategoryNavigation, SETTINGS_ACTIVE_TAB_STORAGE_KEY, SETTINGS_VALID_TABS }, "settings/preflight_runtime.js");
-defineGlobalState("_diagConsoleInitialized", () => _diagConsoleInitialized, (__v) => { _diagConsoleInitialized = __v; });
+registerCompatGlobals({ checkStartupPreflight, showPreflightModal, setupSettings, refreshRuntimeDiagnostics, switchRuntimeDiagSubTab, initRuntimeDiagnosticsConsole, navigateToSettingsDiagnostics, HUGUR_REPORT_ISSUE_URL, switchSettingsCategoryTab }, "settings/preflight_runtime.js");
 defineGlobalState("_diagActiveSubTab", () => _diagActiveSubTab, (__v) => { _diagActiveSubTab = __v; });
 defineGlobalState("_diagTabsController", () => _diagTabsController, (__v) => { _diagTabsController = __v; });
-defineGlobalState("_diagRequestInFlight", () => _diagRequestInFlight, (__v) => { _diagRequestInFlight = __v; });
-defineGlobalState("_settingsHealthMenusInitialized", () => _settingsHealthMenusInitialized, (__v) => { _settingsHealthMenusInitialized = __v; });
-defineGlobalState("_settingsTabsController", () => _settingsTabsController, (__v) => { _settingsTabsController = __v; });
-defineGlobalState("_settingsActiveCategory", () => _settingsActiveCategory, (__v) => { _settingsActiveCategory = __v; });

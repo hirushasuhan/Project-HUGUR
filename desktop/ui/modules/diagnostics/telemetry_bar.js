@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: diagnostics/telemetry_bar.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // =========================================================================
 // SSE Runtime Telemetry Bar & Collapsible VRAM Inspector Drawer Controller
@@ -94,26 +94,6 @@ export function _rtModelNamesMatch(a, b) {
   if (!na.includes(":") && `${na}:latest` === nb) return true;
   if (!nb.includes(":") && `${nb}:latest` === na) return true;
   return false;
-}
-
-export function _isLocalRuntimeModelName(modelName) {
-  const clean = String(modelName || "").trim();
-  if (!clean) return false;
-  const low = clean.toLowerCase();
-  if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
-    return false;
-  }
-  const cloudProviders = window.__cloudProviders || [];
-  for (const prov of cloudProviders) {
-    if (Array.isArray(prov.models) && prov.models.some((m) => _rtModelNamesMatch(m, clean))) {
-      return false;
-    }
-  }
-  const configuredCloud = window.__configuredCloudModels || [];
-  if (configuredCloud.some((cm) => _rtModelNamesMatch(cm.model_name, clean))) {
-    return false;
-  }
-  return true;
 }
 
 export function _getResidentEngineForModel(modelName, snap) {
@@ -735,7 +715,7 @@ export function buildDiagnosticsPlainTextSummary(exportData) {
 }
 
 
-registerCompatGlobals({ buildDiagnosticsPlainTextSummary, _formatGbFromMb, updateRuntimeStreamBadge, setVramInspectorDrawerOpen, applyRuntimeLifecyclePatch, _rtModelNamesMatch, _isLocalRuntimeModelName, _getResidentEngineForModel, _getRuntimeResidencySignature, renderRuntimeTelemetry, ejectLocalEngine, _isRuntimeWindowHidden, clearRuntimeSseReconnectTimer, stopRuntimePollingFallback, disconnectRuntimeTelemetryStream, pauseRuntimeTelemetryStream, resumeRuntimeTelemetryStream, bindRuntimeTelemetryVisibility, startRuntimePollingFallback, scheduleRuntimeSseReconnect, connectRuntimeTelemetryStream }, "diagnostics/telemetry_bar.js");
+registerCompatGlobals({ buildDiagnosticsPlainTextSummary, updateRuntimeStreamBadge, setVramInspectorDrawerOpen, applyRuntimeLifecyclePatch, _getResidentEngineForModel, renderRuntimeTelemetry, ejectLocalEngine, _isRuntimeWindowHidden, clearRuntimeSseReconnectTimer, stopRuntimePollingFallback, disconnectRuntimeTelemetryStream, pauseRuntimeTelemetryStream, resumeRuntimeTelemetryStream, bindRuntimeTelemetryVisibility, startRuntimePollingFallback, scheduleRuntimeSseReconnect, connectRuntimeTelemetryStream }, "diagnostics/telemetry_bar.js");
 defineGlobalState("_memOptTimer", () => _memOptTimer, (__v) => { _memOptTimer = __v; });
 defineGlobalState("_runtimeSseController", () => _runtimeSseController, (__v) => { _runtimeSseController = __v; });
 defineGlobalState("_runtimeSseConnected", () => _runtimeSseConnected, (__v) => { _runtimeSseConnected = __v; });
@@ -744,4 +724,3 @@ defineGlobalState("_runtimeSseReconnectTimer", () => _runtimeSseReconnectTimer, 
 defineGlobalState("_runtimeSsePaused", () => _runtimeSsePaused, (__v) => { _runtimeSsePaused = __v; });
 defineGlobalState("_runtimeSseVisibilityBound", () => _runtimeSseVisibilityBound, (__v) => { _runtimeSseVisibilityBound = __v; });
 defineGlobalState("_lastRuntimeSnapshot", () => _lastRuntimeSnapshot, (__v) => { _lastRuntimeSnapshot = __v; });
-defineGlobalState("_lastResidencySig", () => _lastResidencySig, (__v) => { _lastResidencySig = __v; });

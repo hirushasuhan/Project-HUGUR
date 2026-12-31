@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: ui/drawers.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ==========================================================================
 // Unified Right-Side Drawer Coordinator & Modal-Aware Escape Helper

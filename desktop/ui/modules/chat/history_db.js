@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: chat/history_db.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ==========================================================================
 // Chat History & Saved Conversation Sessions Engine (IndexedDB: hugur_chat_db)
@@ -2050,7 +2050,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
 }
 
 
-registerCompatGlobals({ buildSessionSearchText, invalidateSessionSearchCache, getSessionSearchCache, primeSessionSearchCache, ensureChatHistoryReady, ensureSessionMessagesLoaded, cancelPendingChatHistorySearch, handleSidebarSearchBackfillUpdate, setChatHistoryCollapsed, initChatHistory, CHAT_DB_NAME, CHAT_DB_VERSION, CHAT_STORE_META, CHAT_STORE_MESSAGES, CHAT_STORE_FOLDERS, MAX_FOLDER_DEPTH, LEGACY_CHAT_SESSIONS_KEY, LEGACY_TOMBSTONES_KEY, ACTIVE_CHAT_SESSION_KEY, FALLBACK_ACTIVE_SESSION_KEY, CHAT_SAVE_DEBOUNCE_MS, CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_DIGEST_MAX_CHARS, CHAT_SEARCH_BACKFILL_BATCH_SIZE, CHAT_SEARCH_BACKFILL_NOTIFY_MS, chatHistoryStore }, "chat/history_db.js");
+registerCompatGlobals({ buildSessionSearchText, invalidateSessionSearchCache, getSessionSearchCache, ensureChatHistoryReady, ensureSessionMessagesLoaded, cancelPendingChatHistorySearch, handleSidebarSearchBackfillUpdate, setChatHistoryCollapsed, initChatHistory, CHAT_DB_NAME, CHAT_DB_VERSION, CHAT_STORE_META, CHAT_STORE_MESSAGES, MAX_FOLDER_DEPTH, LEGACY_CHAT_SESSIONS_KEY, ACTIVE_CHAT_SESSION_KEY, CHAT_SAVE_DEBOUNCE_MS, CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_DIGEST_MAX_CHARS, chatHistoryStore }, "chat/history_db.js");
 defineGlobalState("chatFolders", () => chatFolders, (__v) => { chatFolders = __v; });
 defineGlobalState("editingFolderId", () => editingFolderId, (__v) => { editingFolderId = __v; });
 defineGlobalState("activeFolderSettingsId", () => activeFolderSettingsId, (__v) => { activeFolderSettingsId = __v; });
@@ -2060,5 +2060,3 @@ defineGlobalState("activeFolderMenuRow", () => activeFolderMenuRow, (__v) => { a
 defineGlobalState("activeDragPayload", () => activeDragPayload, (__v) => { activeDragPayload = __v; });
 defineGlobalState("chatHistoryReadyPromise", () => chatHistoryReadyPromise, (__v) => { chatHistoryReadyPromise = __v; });
 defineGlobalState("chatHistoryLifecycleBound", () => chatHistoryLifecycleBound, (__v) => { chatHistoryLifecycleBound = __v; });
-defineGlobalState("chatHistorySearchDebounceTimer", () => chatHistorySearchDebounceTimer, (__v) => { chatHistorySearchDebounceTimer = __v; });
-defineGlobalState("_sidebarBackfillNotifiedSync", () => _sidebarBackfillNotifiedSync, (__v) => { _sidebarBackfillNotifiedSync = __v; });

@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: api/lifecycle.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ============================================================================
 // Tauri Window Lifecycle Coordinator & Multiplexed SSE Status Stream
@@ -1767,10 +1767,6 @@ export function isVisionModelName(modelName) {
   return VISION_MODEL_PATTERNS.some((tok) => m.includes(tok));
 }
 
-export function isModelNameVisionCapable(modelName) {
-  return isVisionModelName(modelName);
-}
-
 export function modelSupportsVision(modelEntry) {
   if (!modelEntry) return false;
   if (typeof modelEntry === "string") {
@@ -2126,27 +2122,15 @@ export function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) 
 }
 
 
-registerCompatGlobals({ isAppWindowHidden, hasPendingBackgroundTasks, registerVisibilityListener, createVisibilityDomTimer, createSingleFlightPoller, stopForegroundFallbackPollers, stopAllFallbackPollers, syncFallbackPollers, handleMultiplexedSseEvent, scheduleStatusStreamReconnect, connectStatusStream, onAppWindowHidden, onAppWindowShown, setupWindowLifecycleCoordinator, applyChatJobLifecycleEvent, applyCoworkTaskEvent, invokeTauri, setupDesktopTitlebar, _markSvgDecorativeHtml, _assertSafeA11yAttrName, renderAccessibleIconButtonHtml, createAccessibleIconButton, createLabeledField, evictToastEntry, showToast, toggleSidebarCollapse, setupNavigation, isInternetOnline, isCloudModelName, closeOnlineConsentModal, openOnlineConsentModal, handleOnlineConsentCancel, handleOnlineConsentConfirm, initOnlineConsentModal, applyFactcheckState, applyInternetState, updateComposerPrivacyBar, updateInternetUIState, isLabEnabled, switchTab, isCloudVisionModelName, isVisionModelName, isModelNameVisionCapable, modelSupportsVision, hasVisionModelInstalled, getActiveContextWindowTokens, updateAttachmentCapabilities, isImageModelName, switchToBestChatModel, updateChatPlaceholderForActiveModel, loadChatDrafts, saveChatDrafts, scheduleSaveChatDrafts, flushChatDrafts, getChatDraft, hasChatDraft, setChatDraft, clearChatDraft, clearAllChatDrafts, resizeChatInput, restoreChatDraftForSession, refreshSkillSlashCommands, _visibilityListeners, _trackedSoloCoworkTasks, _healthFallbackPoller, _memoryFallbackPoller, _officeFallbackPoller, _updateFallbackPoller, _coworkFallbackPoller, MAX_VISIBLE_TOASTS, activeToasts, attachmentThumbCache, VISION_MODEL_PATTERNS, CLOUD_VISION_MODEL_PATTERNS, SLASH_COMMANDS, KEYBOARD_SHORTCUTS, CHAT_DRAFTS_STORAGE_KEY, CHAT_DRAFTS_SAVE_DEBOUNCE_MS, _supervisorPoller }, "api/lifecycle.js");
+registerCompatGlobals({ isAppWindowHidden, hasPendingBackgroundTasks, registerVisibilityListener, createVisibilityDomTimer, createSingleFlightPoller, stopForegroundFallbackPollers, stopAllFallbackPollers, syncFallbackPollers, connectStatusStream, onAppWindowHidden, setupWindowLifecycleCoordinator, applyChatJobLifecycleEvent, invokeTauri, setupDesktopTitlebar, _markSvgDecorativeHtml, _assertSafeA11yAttrName, renderAccessibleIconButtonHtml, createAccessibleIconButton, createLabeledField, evictToastEntry, showToast, toggleSidebarCollapse, setupNavigation, isInternetOnline, isCloudModelName, openOnlineConsentModal, initOnlineConsentModal, applyFactcheckState, applyInternetState, updateComposerPrivacyBar, updateInternetUIState, isLabEnabled, switchTab, isCloudVisionModelName, isVisionModelName, modelSupportsVision, hasVisionModelInstalled, getActiveContextWindowTokens, updateAttachmentCapabilities, isImageModelName, switchToBestChatModel, updateChatPlaceholderForActiveModel, loadChatDrafts, saveChatDrafts, flushChatDrafts, getChatDraft, hasChatDraft, setChatDraft, clearChatDraft, clearAllChatDrafts, resizeChatInput, restoreChatDraftForSession, refreshSkillSlashCommands, _visibilityListeners, _trackedSoloCoworkTasks, _healthFallbackPoller, _memoryFallbackPoller, _officeFallbackPoller, _updateFallbackPoller, _coworkFallbackPoller, MAX_VISIBLE_TOASTS, activeToasts, attachmentThumbCache, VISION_MODEL_PATTERNS, CLOUD_VISION_MODEL_PATTERNS, SLASH_COMMANDS, KEYBOARD_SHORTCUTS, CHAT_DRAFTS_STORAGE_KEY, _supervisorPoller }, "api/lifecycle.js");
 defineGlobalState("_tauriWindowHidden", () => _tauriWindowHidden, (__v) => { _tauriWindowHidden = __v; });
 defineGlobalState("_sseConnected", () => _sseConnected, (__v) => { _sseConnected = __v; });
-defineGlobalState("_sseMode", () => _sseMode, (__v) => { _sseMode = __v; });
-defineGlobalState("_sseController", () => _sseController, (__v) => { _sseController = __v; });
-defineGlobalState("_sseConnectSeq", () => _sseConnectSeq, (__v) => { _sseConnectSeq = __v; });
-defineGlobalState("_sseReconnectTimer", () => _sseReconnectTimer, (__v) => { _sseReconnectTimer = __v; });
-defineGlobalState("_sseBackoffMs", () => _sseBackoffMs, (__v) => { _sseBackoffMs = __v; });
-defineGlobalState("_lastStatusSnapshotAt", () => _lastStatusSnapshotAt, (__v) => { _lastStatusSnapshotAt = __v; });
-defineGlobalState("_lifecycleInitialized", () => _lifecycleInitialized, (__v) => { _lifecycleInitialized = __v; });
 defineGlobalState("_activeOfficeSubscription", () => _activeOfficeSubscription, (__v) => { _activeOfficeSubscription = __v; });
 defineGlobalState("_isSoftwareUpdateActive", () => _isSoftwareUpdateActive, (__v) => { _isSoftwareUpdateActive = __v; });
-defineGlobalState("_hugurA11yIdSeq", () => _hugurA11yIdSeq, (__v) => { _hugurA11yIdSeq = __v; });
 defineGlobalState("pendingOnlineConsentMode", () => pendingOnlineConsentMode, (__v) => { pendingOnlineConsentMode = __v; });
-defineGlobalState("pendingOnlineConsentOptions", () => pendingOnlineConsentOptions, (__v) => { pendingOnlineConsentOptions = __v; });
-defineGlobalState("_onlineConsentModalBound", () => _onlineConsentModalBound, (__v) => { _onlineConsentModalBound = __v; });
 defineGlobalState("serverVisionReady", () => serverVisionReady, (__v) => { serverVisionReady = __v; });
 defineGlobalState("serverContextWindow", () => serverContextWindow, (__v) => { serverContextWindow = __v; });
 defineGlobalState("attachmentInspectorCollapsed", () => attachmentInspectorCollapsed, (__v) => { attachmentInspectorCollapsed = __v; });
 defineGlobalState("activeSlashIndex", () => activeSlashIndex, (__v) => { activeSlashIndex = __v; });
 defineGlobalState("_scanExternalWorkspaceSkills", () => _scanExternalWorkspaceSkills, (__v) => { _scanExternalWorkspaceSkills = __v; });
 defineGlobalState("chatDrafts", () => chatDrafts, (__v) => { chatDrafts = __v; });
-defineGlobalState("chatDraftsDirty", () => chatDraftsDirty, (__v) => { chatDraftsDirty = __v; });
-defineGlobalState("chatDraftsSaveTimer", () => chatDraftsSaveTimer, (__v) => { chatDraftsSaveTimer = __v; });

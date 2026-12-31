@@ -29,6 +29,9 @@ from ..models_service import (
     _compute_local_rag_embeddings,
     get_local_rag_embedding_status,
     get_rag_char_budget,
+    get_rag_settings,
+    save_rag_settings,
+    validate_rag_settings,
 )
 from ..router import RouteContext, RouteRegistry
 from ..system_service import parse_uploaded_file_content
@@ -346,7 +349,7 @@ def _post_route_229(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_230(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body if isinstance(ctx.body, dict) else {}
 
     col_id = str(body.get("collection_id") or "").strip()
     fname = str(body.get("name") or body.get("filename") or "document.txt").strip()
@@ -387,6 +390,23 @@ def _post_route_230(self: Any, ctx: RouteContext) -> None:
         return
     try:
         rag_sid = str(body.get("session_id") or "").strip()
+        rag_cfg = get_rag_settings()
+        chunk_override: dict[str, Any] = {}
+        if "chunk_size" in body and body.get("chunk_size") is not None:
+            chunk_override["chunk_size"] = body.get("chunk_size")
+        if "chunk_overlap" in body and body.get("chunk_overlap") is not None:
+            chunk_override["chunk_overlap"] = body.get("chunk_overlap")
+        if chunk_override:
+            rag_cfg_validated, cfg_err = validate_rag_settings(
+                chunk_override, current=rag_cfg
+            )
+            if cfg_err is not None or rag_cfg_validated is None:
+                self._send_json(
+                    {"success": False, "error": cfg_err or "Invalid chunk settings."},
+                    status=400,
+                )
+                return
+            rag_cfg = rag_cfg_validated
         doc_meta = _local_rag_store.index_document(
             filename=parsed.get("filename") or fname,
             text=parsed.get("content") or "",
@@ -394,6 +414,8 @@ def _post_route_230(self: Any, ctx: RouteContext) -> None:
             collection_id=col_id,
             session_id=rag_sid,
             embed_fn=_compute_local_rag_embeddings,
+            chunk_size=rag_cfg["chunk_size"],
+            chunk_overlap=rag_cfg["chunk_overlap"],
             ephemeral=_is_ephemeral_request(body),
         )
         self._send_json(
@@ -443,6 +465,64 @@ def _delete_route_238(self: Any, ctx: RouteContext) -> None:
         )
 
 
+def _get_rag_settings(self: Any, ctx: RouteContext) -> None:
+    self._send_json(
+        {
+            "success": True,
+            "settings": get_rag_settings(),
+            "embedding_status": get_local_rag_embedding_status(),
+        }
+    )
+
+
+def _post_rag_settings(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body if isinstance(ctx.body, dict) else {}
+    saved, err = save_rag_settings(body)
+    if err is not None or saved is None:
+        self._send_json(
+            {"success": False, "error": err or "Invalid RAG settings."}, status=400
+        )
+        return
+    self._send_json({"success": True, "settings": saved})
+
+
+def _post_rag_reindex(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body if isinstance(ctx.body, dict) else {}
+    rag_cfg = get_rag_settings()
+    col_id = str(body.get("collection_id") or "").strip() or None
+    chunk_override: dict[str, Any] = {}
+    if "chunk_size" in body and body.get("chunk_size") is not None:
+        chunk_override["chunk_size"] = body.get("chunk_size")
+    if "chunk_overlap" in body and body.get("chunk_overlap") is not None:
+        chunk_override["chunk_overlap"] = body.get("chunk_overlap")
+    if chunk_override:
+        validated, err = validate_rag_settings(chunk_override, current=rag_cfg)
+        if err is not None or validated is None:
+            self._send_json(
+                {"success": False, "error": err or "Invalid chunk settings."},
+                status=400,
+            )
+            return
+        rag_cfg = validated
+    try:
+        summary = _local_rag_store.reindex(
+            embed_fn=_compute_local_rag_embeddings,
+            chunk_size=rag_cfg["chunk_size"],
+            chunk_overlap=rag_cfg["chunk_overlap"],
+            collection_id=col_id,
+        )
+        self._send_json(
+            {
+                "success": True,
+                **summary,
+                "settings": rag_cfg,
+                "embedding_status": get_local_rag_embedding_status(),
+            }
+        )
+    except ValueError as exc:
+        self._send_json({"success": False, "error": str(exc)}, status=400)
+
+
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `rag` routes on the central RouteRegistry."""
     registry.register("GET", "/api/graph/overview", _get_route_14, namespace="rag")
@@ -455,6 +535,7 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register("POST", "/api/search/test", _post_search_test, namespace="rag")
     registry.register("GET", "/api/rag/collections", _get_route_86, namespace="rag")
     registry.register("GET", "/api/rag/status", _get_route_87, namespace="rag")
+    registry.register("GET", "/api/rag/settings", _get_rag_settings, namespace="rag")
     registry.register("POST", "/api/graph/query", _post_route_140, namespace="rag")
     registry.register("POST", "/api/graph/affected", _post_route_141, namespace="rag")
     registry.register("POST", "/api/graph/reflect", _post_route_142, namespace="rag")
@@ -475,6 +556,8 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register(
         "POST", "/api/rag/documents/delete", _post_route_231, namespace="rag"
     )
+    registry.register("POST", "/api/rag/settings", _post_rag_settings, namespace="rag")
+    registry.register("POST", "/api/rag/reindex", _post_rag_reindex, namespace="rag")
     registry.register(
         "DELETE", "/api/rag/collections", _delete_route_238, namespace="rag"
     )

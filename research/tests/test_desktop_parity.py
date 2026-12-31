@@ -141,6 +141,7 @@ class TestForwardingShims(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=20,
+            check=False,
         )
 
     def test_desktop_launcher_entrypoint_imports_cleanly_from_repo_root(self):
@@ -180,6 +181,7 @@ class TestForwardingShims(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
 
@@ -924,6 +926,7 @@ class TestAssetManifestParity(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 timeout=15,
+                check=False,
             )
             self.assertEqual(pos.returncode, 0, pos.stderr)
             self.assertIn("FLAT_IMPORT_OK", pos.stdout)

@@ -402,11 +402,16 @@ def is_shadow_compare_enabled() -> bool:
 
 MAX_REQUEST_BYTES = 16 * 1024 * 1024  # 16 MiB
 
+_pai_core_ext: Any = None
 try:
-    from research import pai_core_ext as _pai_core_ext
+    from research import pai_core_ext as _loaded_pai_core_ext
+
+    _pai_core_ext = _loaded_pai_core_ext
 except ImportError:
     try:
-        import pai_core_ext as _pai_core_ext
+        import pai_core_ext as _loaded_pai_core_ext_local
+
+        _pai_core_ext = _loaded_pai_core_ext_local
     except ImportError:
         _pai_core_ext = None
 
@@ -1206,10 +1211,10 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
                     "input": req_json.encode("utf-8"),
                     "stdout": subprocess.PIPE,
                     "stderr": subprocess.PIPE,
-                    "check": False,
                     "timeout": 5,
                 }
             ),
+            check=False,
         )
     except Exception as exc:
         raise CoreBridgeUnavailableError(

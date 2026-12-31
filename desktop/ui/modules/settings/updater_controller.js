@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: settings/updater_controller.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ==========================================================================
 // Software Update System Controller (ADR-005 & GitHub Releases)
@@ -2314,9 +2314,6 @@ export function setupDesktopContextMenu() {
 }
 
 
-registerCompatGlobals({ setupUpdateSystem, checkSoftwareUpdates, getUpdateVerificationMeta, applyUpdateVerificationUI, openSoftwareUpdateModal, simulateSoftwareUpdateFlow, minimizeSoftwareUpdateModal, toggleSoftwareUpdatePause, pauseSoftwareUpdateDownload, resumeSoftwareUpdateDownload, updatePauseUI, cancelSoftwareUpdateDownload, startSoftwareUpdateDownload, getUpdateProgressDom, applySoftwareUpdateState, pollSoftwareUpdateProgress, applySoftwareUpdateAndRestart, _visPctClass, renderRichVisualCard, regeneratePrompt, formatSelectionAsBlockquote, insertQuoteIntoChatInput, setupMessageSelectionPopover, setupDesktopContextMenu }, "settings/updater_controller.js");
+registerCompatGlobals({ setupUpdateSystem, getUpdateVerificationMeta, applyUpdateVerificationUI, openSoftwareUpdateModal, applySoftwareUpdateState, pollSoftwareUpdateProgress, _visPctClass, renderRichVisualCard, regeneratePrompt, insertQuoteIntoChatInput, setupMessageSelectionPopover, setupDesktopContextMenu }, "settings/updater_controller.js");
 defineGlobalState("currentCachedUpdate", () => currentCachedUpdate, (__v) => { currentCachedUpdate = __v; });
 defineGlobalState("updatePollingTimer", () => updatePollingTimer, (__v) => { updatePollingTimer = __v; });
-defineGlobalState("isSoftwareUpdatePaused", () => isSoftwareUpdatePaused, (__v) => { isSoftwareUpdatePaused = __v; });
-defineGlobalState("_updateProgressDomCache", () => _updateProgressDomCache, (__v) => { _updateProgressDomCache = __v; });
-defineGlobalState("executeWebSearch", () => executeWebSearch, (__v) => { executeWebSearch = __v; });

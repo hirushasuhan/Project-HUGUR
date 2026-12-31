@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: models/hardware_fit.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // =========================================================================
 // Shared Hardware Readiness & Model Fit Matrix Cache
@@ -3851,7 +3851,7 @@ export function updateVirtualModelsBarActive(modelName) {
 }
 
 
-registerCompatGlobals({ formatCtxTokens, formatHwProfileLabel, formatComputeTierLabel, normalizeFitModelKey, lookupModelFit, formatLiveMemorySummary, renderHardwareReadinessSummary, refreshHardwareFitCache, setupHardwareReadinessControls, loadInstalledModels, unlinkExternalGgufFolder, renderInstalledModels, openDeleteModelModal, closeDeleteModelModal, isSameModelTag, matchesRecommendedCategory, renderRecommendedModels, syncDownloadUI, hideDownloadWidgets, loadRecommendedModels, pauseActiveDownload, cancelActiveDownload, resumeActiveDownload, getNavigableCustomModelItems, focusCustomModelItem, focusInitialCustomModelItem, setProviderSubmenuExpanded, activateCustomModelOption, setupCustomModelDropdown, positionProviderSubmenu, positionUnifiedPopover, openCustomModelMenu, closeCustomModelMenu, classifyModelTier, getModelCategoryBadge, updateTriggerLabel, selectCustomModel, populateModelSelectors, syncActiveModelAcrossViews, switchModel, checkInstallPathStorage, openModelInstallModal, handleDownloadSuccess, formatDownloadError, handleDownloadFailure, startModelDownload, pullModel, setupCloudKeys, openApiKeyModal, closeApiKeyModal, openRemoveKeyModal, closeRemoveKeyModal, initApiKeyModals, classifyModelStrategy, positionHeaderFloatingPopover, syncChatToolsBadge, closeChatToolsMenu, syncChatHeaderCompactMode, setupChatToolsMenu, closeChatOptionsPopover, syncChatOptionsUI, setupChatOptionsPopover, updateVirtualModelsBarActive, hwFitCache, MODEL_TIER_KEYWORDS, MODEL_TIER_BADGES, MODEL_TIER_STRATEGY, PROVIDER_KEY_LINKS, CHAT_OPTION_MODE_CHIPS }, "models/hardware_fit.js");
+registerCompatGlobals({ formatCtxTokens, formatHwProfileLabel, formatComputeTierLabel, normalizeFitModelKey, lookupModelFit, formatLiveMemorySummary, renderHardwareReadinessSummary, refreshHardwareFitCache, setupHardwareReadinessControls, loadInstalledModels, unlinkExternalGgufFolder, renderInstalledModels, openDeleteModelModal, closeDeleteModelModal, isSameModelTag, renderRecommendedModels, syncDownloadUI, loadRecommendedModels, pauseActiveDownload, cancelActiveDownload, resumeActiveDownload, getNavigableCustomModelItems, setupCustomModelDropdown, openCustomModelMenu, closeCustomModelMenu, classifyModelTier, getModelCategoryBadge, updateTriggerLabel, populateModelSelectors, syncActiveModelAcrossViews, switchModel, checkInstallPathStorage, openModelInstallModal, handleDownloadSuccess, handleDownloadFailure, startModelDownload, pullModel, setupCloudKeys, openApiKeyModal, closeApiKeyModal, openRemoveKeyModal, closeRemoveKeyModal, classifyModelStrategy, positionHeaderFloatingPopover, syncChatToolsBadge, closeChatToolsMenu, syncChatHeaderCompactMode, setupChatToolsMenu, closeChatOptionsPopover, syncChatOptionsUI, setupChatOptionsPopover, updateVirtualModelsBarActive, hwFitCache, MODEL_TIER_KEYWORDS, MODEL_TIER_BADGES, MODEL_TIER_STRATEGY }, "models/hardware_fit.js");
 defineGlobalState("pendingDeleteModel", () => pendingDeleteModel, (__v) => { pendingDeleteModel = __v; });
 defineGlobalState("pendingDeleteBtn", () => pendingDeleteBtn, (__v) => { pendingDeleteBtn = __v; });
 defineGlobalState("latestRecommendedModels", () => latestRecommendedModels, (__v) => { latestRecommendedModels = __v; });
@@ -3867,6 +3867,5 @@ defineGlobalState("activeDownloadBytes", () => activeDownloadBytes, (__v) => { a
 defineGlobalState("activeDownloadSpeed", () => activeDownloadSpeed, (__v) => { activeDownloadSpeed = __v; });
 defineGlobalState("activeDownloadStatus", () => activeDownloadStatus, (__v) => { activeDownloadStatus = __v; });
 defineGlobalState("activeDownloadAbortController", () => activeDownloadAbortController, (__v) => { activeDownloadAbortController = __v; });
-defineGlobalState("customModelMenuController", () => customModelMenuController, (__v) => { customModelMenuController = __v; });
 defineGlobalState("pendingRemoveProviderId", () => pendingRemoveProviderId, (__v) => { pendingRemoveProviderId = __v; });
 defineGlobalState("pendingRemoveProviderName", () => pendingRemoveProviderName, (__v) => { pendingRemoveProviderName = __v; });
