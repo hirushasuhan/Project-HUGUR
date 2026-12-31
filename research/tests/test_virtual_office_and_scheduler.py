@@ -753,7 +753,9 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             handler._send_json = lambda payload, status=200: sent_payloads.append(
                 (status, payload)
             )
-            handler._handle_team_status({"run_id": ["nonexistent_run_id"]})
+            from desktop.bridge.controllers.team import handle_team_status
+
+            handle_team_status(handler, {"run_id": ["nonexistent_run_id"]})
 
         def acquire_lock_while_idle_building():
             self.assertTrue(entered.wait(timeout=3.0), "Idle builder was never entered")
@@ -859,7 +861,9 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             handler._send_json = lambda payload, status=200: idle_payloads.append(
                 (status, payload)
             )
-            handler._handle_team_status({})
+            from desktop.bridge.controllers.team import handle_team_status
+
+            handle_team_status(handler, {})
 
         self.assertEqual(mock_snap.call_count, 1)
         self.assertEqual(len(idle_payloads), 1)
@@ -902,7 +906,9 @@ class TestVirtualOfficeAndScheduler(unittest.TestCase):
             handler._send_json = lambda payload, status=200: active_payloads.append(
                 (status, payload)
             )
-            handler._handle_team_status({"run_id": ["team_active_1"]})
+            from desktop.bridge.controllers.team import handle_team_status
+
+            handle_team_status(handler, {"run_id": ["team_active_1"]})
 
         self.assertEqual(mock_active_snap.call_count, 1)
         self.assertEqual(mock_active_roster.call_count, 1)
