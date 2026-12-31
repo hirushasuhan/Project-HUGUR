@@ -51,7 +51,7 @@ from .lazy import (
     StuckDetectorWatchdog,
     SubconsciousBlackboard,
     ThoughtGraph,
-    VaultSecurityError,
+    _attachment_vault_mod,
     _connected_folders_mgr,
     _cowork_orchestrator,
     _is_valid_host,
@@ -2429,7 +2429,7 @@ def parse_uploaded_file_content(
                 }
             try:
                 _ext_v, verified_mime = _vault_verify_mime(filename, raw_bytes)
-            except VaultSecurityError as exc:
+            except _attachment_vault_mod.VaultSecurityError as exc:
                 return {
                     "success": False,
                     "filename": filename,
@@ -2482,7 +2482,7 @@ def parse_uploaded_file_content(
             truncation_reasons.append(
                 f"Parsed {parsed_sheets} of {total_sheets} sheets (limit: {_BRIDGE_MAX_XLSX_SHEETS})"
             )
-    except VaultSecurityError as e:
+    except _attachment_vault_mod.VaultSecurityError as e:
         return {"success": False, "error": str(e)}
     except Exception as e:
         return {"success": False, "error": f"Failed to parse {filename}: {e}"}
