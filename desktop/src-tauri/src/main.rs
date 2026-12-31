@@ -360,7 +360,13 @@ fn generate_token() -> Result<String, String> {
 
 fn generate_token_or_panic() -> String {
     generate_token().unwrap_or_else(|err| {
-        panic!("Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}");
+        // Fail closed at startup: bridge must never start without a CSPRNG token.
+        #[allow(clippy::panic)]
+        {
+            panic!(
+                "Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}"
+            );
+        }
     })
 }
 
@@ -1187,7 +1193,7 @@ fn fallback_app_icon_resource<'a>() -> Option<tauri::image::Image<'a>> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<AppState>();
             if !state.main_revealed.load(Ordering::SeqCst) {
@@ -1397,8 +1403,11 @@ fn main() {
                 _ => {}
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running HUGUR Studio Tauri application");
+        .run(tauri::generate_context!());
+    if let Err(err) = run_result {
+        eprintln!("error while running HUGUR Studio Tauri application: {err}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
