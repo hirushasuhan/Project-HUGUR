@@ -103,14 +103,18 @@ class TestTopbarVramA11yStatic(unittest.TestCase):
     """Static CSS and HTML contract checks."""
 
     def test_loading_badge_does_not_pulse_opacity_045(self) -> None:
-        css = COMPONENTS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_components_css_source
+
+        css = read_all_components_css_source()
         match = re.search(r"@keyframes\s+cmd-status-pulse\s*\{[^}]*\}", css, re.DOTALL)
         self.assertIsNotNone(match, "@keyframes cmd-status-pulse should exist")
         self.assertNotIn("0.45", match.group(0))
         self.assertIn(".cmd-status-badge.is-loading::before", css)
 
     def test_reduced_motion_disables_badge_and_rt_dot_animations(self) -> None:
-        css = COMPONENTS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_components_css_source
+
+        css = read_all_components_css_source()
         rm_idx = css.index("@media (prefers-reduced-motion: reduce)")
         rm_block = css[rm_idx:]
         self.assertIn(".cmd-status-badge.is-loading::before", rm_block)

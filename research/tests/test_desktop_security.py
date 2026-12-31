@@ -1826,8 +1826,9 @@ function closeServer(server) {
         ui_dir = REPO_ROOT / "desktop" / "ui"
         app_js = read_desktop_ui_js()
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        components_css = (ui_dir / "styles" / "components.css").read_text(
-            encoding="utf-8"
+        components_css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((ui_dir / "styles").glob("components*.css"))
         )
 
         native_dialog_re = re.compile(
@@ -1870,14 +1871,8 @@ function closeServer(server) {
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
         tokens_css = (ui_dir / "styles" / "tokens.css").read_text(encoding="utf-8")
         modular_css = "\n".join(
-            (ui_dir / "styles" / name).read_text(encoding="utf-8")
-            for name in (
-                "tokens.css",
-                "reset.css",
-                "layout.css",
-                "components.css",
-                "views.css",
-            )
+            p.read_text(encoding="utf-8")
+            for p in sorted((ui_dir / "styles").rglob("*.css"))
         )
 
         token_re = re.compile(r"(--z-[a-z-]+)\s*:\s*(\d+)\s*;")

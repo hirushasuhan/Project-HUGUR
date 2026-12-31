@@ -78,20 +78,35 @@
     --status-success: #22c55e;
     --status-success-fg: #4ade80;
     --status-success-bg: rgba(34, 197, 94, 0.12);
+    --status-success-bg-subtle: rgba(34, 197, 94, 0.08);
     --status-success-border: rgba(34, 197, 94, 0.4);
     --status-success-border-strong: rgba(34, 197, 94, 0.65);
+    --status-success-glow: 0 0 9px rgba(34, 197, 94, 0.8);
+    --status-success-pulse-start: 0 0 0 0 rgba(34, 197, 94, 0.25);
+    --status-success-pulse-mid: 0 0 0 4px rgba(34, 197, 94, 0.08);
 
     --status-warn: #f59e0b;
     --status-warn-fg: #fbbf24;
     --status-warn-bg: rgba(245, 158, 11, 0.12);
+    --status-warn-bg-subtle: rgba(245, 158, 11, 0.08);
+    --status-warn-bg-strong: rgba(245, 158, 11, 0.18);
     --status-warn-border: rgba(245, 158, 11, 0.4);
     --status-warn-border-strong: rgba(245, 158, 11, 0.65);
+    --status-warn-glow: 0 0 9px rgba(234, 179, 8, 0.75);
 
     --status-danger: #ef4444;
     --status-danger-fg: #f87171;
     --status-danger-bg: rgba(239, 68, 68, 0.12);
+    --status-danger-bg-subtle: rgba(239, 68, 68, 0.08);
+    --status-danger-bg-strong: rgba(239, 68, 68, 0.18);
     --status-danger-border: rgba(239, 68, 68, 0.4);
     --status-danger-border-strong: rgba(239, 68, 68, 0.65);
+    --status-danger-glow: 0 0 9px rgba(239, 68, 68, 0.8);
+
+    /* Monochrome Drag & File Highlight Tokens */
+    --drag-highlight-ring: 0 0 0 2px rgba(255, 255, 255, 0.28);
+    --drag-highlight-bg: rgba(255, 255, 255, 0.08);
+    --drag-highlight-border: rgba(255, 255, 255, 0.35);
 
     --status-info: #d4d4d4;
     --status-info-fg: #e5e5e5;
@@ -145,9 +160,13 @@
 
     /* Elevation & Backdrops */
     --backdrop-bg: rgba(0, 0, 0, 0.72);
+    --shadow-xs: 0 2px 8px rgba(0, 0, 0, 0.35);
     --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.24);
     --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.36);
+    --shadow-popover: 0 16px 36px rgba(0, 0, 0, 0.45);
     --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.55);
+    --shadow-drawer-left: -8px 0 28px rgba(0, 0, 0, 0.32);
+    --shadow-drawer-right: 8px 0 24px rgba(0, 0, 0, 0.45);
 
     /* Engineered Geometry */
     --radius-xs: 2px;
@@ -174,6 +193,21 @@
     --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', Consolas, Monaco, monospace;
     --trans-fast: 0.15s ease;
 
+    /* Local Stacking Scale (within views & layout containers) */
+    --z-base: 1;
+    --z-raised: 2;
+    --z-elevated: 3;
+    --z-sticky: 10;
+    --z-sidebar: 12;
+    --z-panel: 15;
+    --z-sheet: 20;
+    --z-overlay-panel: 25;
+    --z-header: 30;
+    --z-dropdown: 40;
+    --z-topbar: 50;
+    --z-menu: 60;
+    --z-autocomplete: 100;
+
     /* Overlay Layering Scale */
     --z-drawer: 9000;
     --z-floating: 9100;
@@ -185,6 +219,7 @@
     --z-toast: 10100;
     --z-titlebar: 10200;
     --z-context-menu: 10300;
+    --z-startup-overlay: 10400;
   }
 
   /* Pure Light Mode Polarity — Black Text on Pure White Background */
@@ -253,20 +288,35 @@
     --status-success: #166534;
     --status-success-fg: #166534;
     --status-success-bg: rgba(22, 163, 74, 0.1);
+    --status-success-bg-subtle: rgba(22, 163, 74, 0.08);
     --status-success-border: rgba(22, 163, 74, 0.35);
     --status-success-border-strong: rgba(22, 163, 74, 0.6);
+    --status-success-glow: 0 0 8px rgba(22, 163, 74, 0.45);
+    --status-success-pulse-start: 0 0 0 0 rgba(22, 163, 74, 0.22);
+    --status-success-pulse-mid: 0 0 0 4px rgba(22, 163, 74, 0.08);
 
     --status-warn: #854d0e;
     --status-warn-fg: #854d0e;
     --status-warn-bg: rgba(202, 138, 4, 0.12);
+    --status-warn-bg-subtle: rgba(202, 138, 4, 0.08);
+    --status-warn-bg-strong: rgba(202, 138, 4, 0.18);
     --status-warn-border: rgba(202, 138, 4, 0.35);
     --status-warn-border-strong: rgba(202, 138, 4, 0.6);
+    --status-warn-glow: 0 0 8px rgba(202, 138, 4, 0.45);
 
     --status-danger: #dc2626;
     --status-danger-fg: #b91c1c;
     --status-danger-bg: rgba(220, 38, 38, 0.1);
+    --status-danger-bg-subtle: rgba(220, 38, 38, 0.08);
+    --status-danger-bg-strong: rgba(220, 38, 38, 0.16);
     --status-danger-border: rgba(220, 38, 38, 0.35);
     --status-danger-border-strong: rgba(220, 38, 38, 0.6);
+    --status-danger-glow: 0 0 8px rgba(220, 38, 38, 0.45);
+
+    /* Monochrome Drag & File Highlight Tokens (Light Mode) */
+    --drag-highlight-ring: 0 0 0 2px rgba(0, 0, 0, 0.2);
+    --drag-highlight-bg: rgba(0, 0, 0, 0.05);
+    --drag-highlight-border: rgba(0, 0, 0, 0.28);
 
     --status-info: #262626;
     --status-info-fg: #262626;
@@ -317,8 +367,12 @@
     --syntax-deletion: #b91c1c;
 
     --backdrop-bg: rgba(0, 0, 0, 0.42);
+    --shadow-xs: 0 2px 8px rgba(0, 0, 0, 0.08);
     --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.04);
     --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.09);
+    --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.12);
     --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.18);
+    --shadow-drawer-left: -8px 0 28px rgba(0, 0, 0, 0.14);
+    --shadow-drawer-right: 8px 0 24px rgba(0, 0, 0, 0.14);
   }
 }

@@ -14,6 +14,8 @@ import re
 import unittest
 from pathlib import Path
 
+from _desktop_sources import read_desktop_components_css
+
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
@@ -232,7 +234,7 @@ class TestDarkLightThemeTokensAndComponents(unittest.TestCase):
         self.assertIn("--text-primary: #000000;", light_block)
 
     def test_components_css_monochrome_components_and_semantic_hitl_accents(self):
-        css = COMPONENTS_CSS.read_text(encoding="utf-8")
+        css = read_desktop_components_css()
 
         skill_pill = extract_css_rule_block(css, ".learned-skill-pill,")
         self.assertIn("background: var(--bg-surface);", skill_pill)
