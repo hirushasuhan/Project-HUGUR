@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: cowork/cowork_controller.js
-import { onDomReady, registerCompatGlobals } from "../compat/globals.js";
+import { registerCompatGlobals, onDomReady } from "../compat/globals.js";
 
 // ============================================================================
 // PAI Cowork Workstation UI Controller

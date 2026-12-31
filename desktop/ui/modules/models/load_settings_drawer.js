@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: models/load_settings_drawer.js
-import { onDomReady, registerCompatGlobals } from "../compat/globals.js";
+import { registerCompatGlobals, onDomReady } from "../compat/globals.js";
 
 // ============================================================================
 // Per-Model Load Settings Slide-Over Drawer (Live VRAM Fit & Runtime Wiring)

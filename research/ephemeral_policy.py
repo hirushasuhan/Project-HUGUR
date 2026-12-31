@@ -16,6 +16,13 @@ import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator
+from typing import Literal
+
+ExpireCallback = Callable[[str], None]
+WeakExpireCallbackRef = weakref.ref[ExpireCallback] | weakref.WeakMethod[ExpireCallback]
+ExpireCallbackEntry = (
+    tuple[Literal[True], WeakExpireCallbackRef] | tuple[Literal[False], ExpireCallback]
+)
 
 DEFAULT_EPHEMERAL_TTL_SECONDS: float = 7200.0  # 2 hours
 
@@ -43,9 +50,7 @@ class EphemeralSessionRegistry:
             if ttl_seconds is not None and ttl_seconds > 0
             else _resolve_default_ttl()
         )
-        self._expire_callbacks: list[
-            tuple[bool, AnyCallableRef]  # (is_weak, callback_or_ref)
-        ] = []
+        self._expire_callbacks: list[ExpireCallbackEntry] = []
 
     @property
     def ttl_seconds(self) -> float:
@@ -64,6 +69,7 @@ class EphemeralSessionRegistry:
         with self._lock:
             if weak:
                 try:
+                    ref: WeakExpireCallbackRef
                     if hasattr(callback, "__self__") and callback.__self__ is not None:
                         ref = weakref.WeakMethod(callback)
                     else:
@@ -78,18 +84,20 @@ class EphemeralSessionRegistry:
         if not expired_ids:
             return
         with self._lock:
-            live_callbacks: list[Callable[[str], None]] = []
-            retained: list[tuple[bool, AnyCallableRef]] = []
-            for is_weak, entry in self._expire_callbacks:
-                if is_weak:
-                    cb = entry()
+            live_callbacks: list[ExpireCallback] = []
+            retained: list[ExpireCallbackEntry] = []
+            for entry in self._expire_callbacks:
+                if entry[0]:
+                    weak_ref = entry[1]
+                    cb = weak_ref()
                     if cb is None:
                         continue
                     live_callbacks.append(cb)
-                    retained.append((True, entry))
+                    retained.append((True, weak_ref))
                 else:
-                    live_callbacks.append(entry)
-                    retained.append((False, entry))
+                    strong_cb = entry[1]
+                    live_callbacks.append(strong_cb)
+                    retained.append((False, strong_cb))
             self._expire_callbacks = retained
 
         for sid in expired_ids:

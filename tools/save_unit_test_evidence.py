@@ -65,6 +65,7 @@ def run_suite_and_save(
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
+        check=False,
     )
     full_log = f"{header}\n\nCommand: python {suite_script}\nExit Code: {res.returncode}\n\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
     output_path.parent.mkdir(parents=True, exist_ok=True)

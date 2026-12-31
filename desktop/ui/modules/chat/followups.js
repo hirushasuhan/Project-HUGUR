@@ -1790,6 +1790,12 @@ let ragCollectionsLoadedOnce = false;
 let ragCollectionsError = "";
 let ragPendingUploads = [];
 let ragPendingUploadSeq = 0;
+let ragSettings = {
+  chunk_size: 1200,
+  chunk_overlap: 200,
+  top_k: 6,
+  search_mode: "hybrid",
+};
 
 export const DEFAULT_RAG_EMBEDDING_MODEL_META = {
   name: "nomic-embed-text",
@@ -2775,6 +2781,7 @@ defineGlobalState("ragCollectionsLoadedOnce", () => ragCollectionsLoadedOnce, (_
 defineGlobalState("ragCollectionsError", () => ragCollectionsError, (__v) => { ragCollectionsError = __v; });
 defineGlobalState("ragPendingUploads", () => ragPendingUploads, (__v) => { ragPendingUploads = __v; });
 defineGlobalState("ragPendingUploadSeq", () => ragPendingUploadSeq, (__v) => { ragPendingUploadSeq = __v; });
+defineGlobalState("ragSettings", () => ragSettings, (__v) => { ragSettings = __v; });
 defineGlobalState("pendingAttachmentParses", () => pendingAttachmentParses, (__v) => { pendingAttachmentParses = __v; });
 defineGlobalState("pendingAttachmentSeq", () => pendingAttachmentSeq, (__v) => { pendingAttachmentSeq = __v; });
 defineGlobalState("isChatInputComposing", () => isChatInputComposing, (__v) => { isChatInputComposing = __v; });

@@ -2204,7 +2204,11 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
                 file_filter,
             ]
             proc = subprocess.run(
-                cmd, capture_output=True, timeout=300.0, **no_window_kwargs()
+                cmd,
+                capture_output=True,
+                timeout=300.0,
+                **no_window_kwargs(),
+                check=False,
             )
             try:
                 if os.path.isfile(ps1_file):
@@ -2250,7 +2254,7 @@ if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $f.FileName) {
         if shutil.which(tool_cmd[0]):
             try:
                 proc = subprocess.run(
-                    tool_cmd, capture_output=True, text=True, timeout=120.0
+                    tool_cmd, capture_output=True, text=True, timeout=120.0, check=False
                 )
                 if proc.returncode == 0:
                     selected = (proc.stdout or "").strip()
