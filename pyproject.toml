@@ -54,9 +54,8 @@ select = [
 ]
 ignore = [
     "E501",
-    # Stylistic debt deferred to a separate refactor wave:
-    # - PLW0603 (global-statement): 204 findings
-    # All other B/PLW rules, S314, and all PLE rules remain strictly enforced.
+    # Deferred high-volume legacy rule tracked for a separate refactor wave.
+    # B017, PLW0108, PLW1510, all other B/PLW rules, S314, and all PLE rules remain strictly enforced.
     "PLW0603",
 ]
 

@@ -342,6 +342,12 @@ class TestRuffTypingGate(unittest.TestCase):
                 ignored,
                 f"Rule {rule} must not remain in [tool.ruff.lint] ignore",
             )
+        for rule in ("B017", "PLW1510"):
+            self.assertNotIn(
+                rule,
+                ignored,
+                f"Rule {rule} must not remain in [tool.ruff.lint] ignore",
+            )
         for rule in DEFERRED_HIGH_VOLUME_B_PLW_RULES:
             self.assertIn(
                 rule,

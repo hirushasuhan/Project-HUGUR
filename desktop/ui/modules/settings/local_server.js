@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: settings/local_server.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals } from "../compat/globals.js";
 
 // ============================================================================
 // Developer Tab · Local OpenAI-Compatible Loopback Server Controller
@@ -1383,4 +1383,4 @@ export function setupDeveloperLocalServer() {
 }
 
 
-registerCompatGlobals({ _devDefaultModelName, _devBuildQuickConnectSnippet, _devRenderQuickConnectSnippet, _devRenderBridgeErrorBanner, _devSetRotateConfirmVisible, _devRenderPortConflict, _devApplyStatusToUI, _devFormatLatency, _devFormatTokens, _devScrubSecretsText, _devCreateEmptyLogRow, _devCreateOfflineLogRow, _devRenderOfflineLogsState, _devCreateLogRow, _devSyncSelectedLogRowHighlight, _devExtractToolsView, _devFormatPayloadText, _devBuildReplayCurl, _devRenderInspectorTabContent, _devRenderInspectorDetail, openDeveloperLogInspector, closeDeveloperLogInspector, _devRenderLogs, fetchDeveloperServerStatus, fetchDeveloperServerLogs, updateDeveloperServerConfig, onEnterDeveloperTab, onLeaveDeveloperTab, setupDeveloperLocalServer, _devServerState, _devServerLogsPoller }, "settings/local_server.js");
+registerCompatGlobals({ _devCreateLogRow, _devSyncSelectedLogRowHighlight, closeDeveloperLogInspector, onEnterDeveloperTab, onLeaveDeveloperTab, setupDeveloperLocalServer, _devServerState, _devBuildQuickConnectSnippet, _devBuildReplayCurl, _devExtractToolsView }, "settings/local_server.js");
