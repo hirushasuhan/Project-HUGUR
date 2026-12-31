@@ -370,6 +370,7 @@ fn generate_token_or_panic() -> String {
     })
 }
 
+#[cfg(test)]
 fn get_bridge_config_core(state: &AppState) -> Result<BridgeConfig, String> {
     let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
     let token = state
