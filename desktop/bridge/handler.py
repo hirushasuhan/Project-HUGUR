@@ -101,9 +101,9 @@ _DEFERRED_HANDLER_METHODS: tuple[str, ...] = (
     "_handle_team_hire",
     "_handle_team_budget",
     "_handle_team_routine",
+    "_handle_team_para_memory",
     "_para_write_entity",
     "_para_delete_entry",
-    "_handle_team_para_memory",
     "_handle_team_cancel",
     "_handle_team_run",
     "_dispatch_async_team_task",
@@ -127,12 +127,12 @@ _DEFERRED_HANDLER_METHODS: tuple[str, ...] = (
 
 _DEFERRED_HANDLER_STATICMETHODS: tuple[str, ...] = (
     "_get_ecc_skills_state_path",
+    "_parse_session_dag_path",
+    "_parse_protected_terms",
     "_para_is_automatic",
     "_para_safe_slug",
     "_para_sanitize_content",
     "_para_list_entries",
-    "_parse_session_dag_path",
-    "_parse_protected_terms",
     "_pick_humanizer_local_model",
 )
 
