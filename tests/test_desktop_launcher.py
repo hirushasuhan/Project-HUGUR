@@ -1236,6 +1236,7 @@ class TestDirectLaunchWithoutPythonpath(unittest.TestCase):
                     encoding="utf-8",
                     errors="replace",
                     timeout=30,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,

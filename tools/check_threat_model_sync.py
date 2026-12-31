@@ -466,6 +466,7 @@ def run_git(repo_root: Path, args: Sequence[str]) -> str:
         text=True,
         encoding="utf-8",
         errors="replace",
+        check=False,
     )
     if proc.returncode != 0:
         detail = (

@@ -996,7 +996,11 @@ function makeSlot(connected = true) {{
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
         proc = subprocess.run(
-            [node, "-e", harness], capture_output=True, text=True, timeout=15
+            [node, "-e", harness],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
