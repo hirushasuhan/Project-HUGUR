@@ -9,6 +9,7 @@ const requireFromToolchain = createRequire(
 );
 const js = requireFromToolchain("@eslint/js");
 const globals = requireFromToolchain("globals");
+const tseslint = requireFromToolchain("typescript-eslint");
 
 // Discover symbols registered on globalThis via registerCompatGlobals / defineGlobalState
 // across desktop/ui/modules/**/*.js so ESLint enforces no-undef on genuine ReferenceErrors
@@ -131,6 +132,65 @@ export default [
       globals: {
         ...globals.worker,
         module: "readonly",
+      },
+    },
+    rules: PHASED_UI_RULES,
+  },
+  {
+    files: ["desktop/openui_bundle/src/**/*.{ts,tsx}"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      parser: tseslint.parser,
+      parserOptions: {
+        ecmaFeatures: {
+          jsx: true,
+        },
+      },
+      globals: {
+        ...globals.browser,
+      },
+    },
+    plugins: {
+      "@typescript-eslint": tseslint.plugin,
+    },
+    rules: {
+      ...PHASED_UI_RULES,
+      // TypeScript's `tsc --noEmit` enforces undefined symbol and type checks for .ts/.tsx.
+      "no-undef": "off",
+      "no-redeclare": "off",
+      "@typescript-eslint/no-redeclare": "error",
+      "no-unused-vars": "off",
+      "@typescript-eslint/no-unused-vars": [
+        "warn",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
+      "no-shadow": "off",
+      "@typescript-eslint/no-shadow": "warn",
+    },
+  },
+  {
+    files: [
+      "desktop/openui_bundle/scripts/**/*.mjs",
+      "desktop/rich_bundle/scripts/**/*.mjs",
+    ],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: {
+        ...globals.node,
+      },
+    },
+    rules: PHASED_UI_RULES,
+  },
+  {
+    files: ["desktop/rich_bundle/src/**/*.js"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: {
+        ...globals.browser,
+        ...globals.worker,
       },
     },
     rules: PHASED_UI_RULES,
