@@ -187,6 +187,7 @@ def _dbus_name_has_owner_or_activatable(bus_name: str, timeout: float = 1.2) -> 
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         if proc.returncode == 0 and "(true,)" in proc.stdout.lower():
             return True
@@ -210,6 +211,7 @@ def _dbus_name_has_owner_or_activatable(bus_name: str, timeout: float = 1.2) -> 
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         if proc_act.returncode == 0 and f"'{bus_name}'" in proc_act.stdout:
             return True
@@ -243,6 +245,7 @@ def _dbus_name_has_owner_strict(bus_name: str, timeout: float = 1.2) -> bool:
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         return proc.returncode == 0 and "(true,)" in proc.stdout.lower()
     except Exception:
@@ -280,6 +283,7 @@ def _query_dbus_name_set(
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
+            check=False,
         )
         if proc.returncode == 0:
             return _parse_gdbus_name_list(proc.stdout)
@@ -613,6 +617,7 @@ def _open_folder_via_xdg_portal(
             capture_output=True,
             text=True,
             timeout=5.0,
+            check=False,
         )
         if call_proc.returncode != 0:
             return None, "unavailable"
@@ -683,6 +688,7 @@ def _open_folder_via_zenity(
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         if proc.returncode == 0:
             picked = proc.stdout.strip()
@@ -723,6 +729,7 @@ def _open_folder_via_kdialog(
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         if proc.returncode == 0:
             picked = proc.stdout.strip()
@@ -779,6 +786,7 @@ def _open_folder_via_tkinter(
             capture_output=True,
             text=True,
             timeout=timeout,
+            check=False,
         )
         selected = ""
         if tmp_path and os.path.isfile(tmp_path):
@@ -872,6 +880,7 @@ def send_desktop_notification(
                     capture_output=True,
                     text=True,
                     timeout=timeout,
+                    check=False,
                 )
                 if proc.returncode == 0:
                     return True
@@ -896,6 +905,7 @@ def send_desktop_notification(
                 capture_output=True,
                 text=True,
                 timeout=timeout,
+                check=False,
             )
             return proc.returncode == 0
         except Exception:

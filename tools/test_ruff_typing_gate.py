@@ -42,7 +42,7 @@ ENFORCED_B_PLW_RULES = (
     "PLW2901",
     "PLW3301",
 )
-DEFERRED_HIGH_VOLUME_B_PLW_RULES = ("B017", "PLW0603", "PLW1510")
+DEFERRED_HIGH_VOLUME_B_PLW_RULES = ("PLW0603",)
 
 
 class TestRuffTypingGate(unittest.TestCase):
@@ -134,6 +134,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertNotEqual(
                     proc.returncode,
@@ -176,6 +177,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,
@@ -202,6 +204,7 @@ class TestRuffTypingGate(unittest.TestCase):
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -237,6 +240,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertNotEqual(
                     proc.returncode,
@@ -279,6 +283,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,
@@ -332,6 +337,12 @@ class TestRuffTypingGate(unittest.TestCase):
         self.assertIn("B", selected)
         self.assertIn("PLW", selected)
         for rule in ENFORCED_B_PLW_RULES:
+            self.assertNotIn(
+                rule,
+                ignored,
+                f"Rule {rule} must not remain in [tool.ruff.lint] ignore",
+            )
+        for rule in ("B017", "PLW1510"):
             self.assertNotIn(
                 rule,
                 ignored,
@@ -394,6 +405,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertNotEqual(
                     proc.returncode,
@@ -456,6 +468,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,
@@ -478,6 +491,7 @@ class TestRuffTypingGate(unittest.TestCase):
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,

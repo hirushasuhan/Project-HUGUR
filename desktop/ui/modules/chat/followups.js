@@ -70,7 +70,6 @@ export let currentChatAttachments = [];
 export let pendingAttachmentParses = [];
 export let serverContextWindow = 16384;
 
-
 // -----------------------------------------------------------------------------
 // Async Follow-Up Suggestions & Composer Tab Ghost Text
 // -----------------------------------------------------------------------------
@@ -1831,7 +1830,6 @@ export function formatTokenCount(tokens) {
 
 export const PINNED_ATTACHMENTS_STORAGE_KEY = "hugur_pinned_chat_attachments";
 export const ACTIVE_RAG_COLLECTIONS_STORAGE_KEY = "hugur_active_rag_collections";
-
 
 export const DEFAULT_RAG_EMBEDDING_MODEL_META = {
   name: "nomic-embed-text",

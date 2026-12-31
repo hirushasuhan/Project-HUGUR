@@ -2,12 +2,21 @@
 members = [".", "pai_core_ext"]
 default-members = [".", "pai_core_ext"]
 
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+undocumented_unsafe_blocks = "deny"
+
 [package]
 name = "pai-core"
 version = "0.1.0"
 edition = "2021"
 default-run = "hugur-core"
 description = "HUGUR AI (PAI) - Stateless Core Engine (Phase 2 VS2)"
+
+[lints]
+workspace = true
 
 [[bin]]
 name = "hugur-core"

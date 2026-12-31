@@ -78,6 +78,7 @@ def update_pai_installation():
                         "capture_output": True,
                     }
                 ),
+                check=False,
             )
             subprocess.run(
                 ["taskkill", "/F", "/IM", "pai-desktop.exe"],
@@ -87,6 +88,7 @@ def update_pai_installation():
                         "capture_output": True,
                     }
                 ),
+                check=False,
             )
             out = subprocess.check_output(
                 [
@@ -119,6 +121,7 @@ def update_pai_installation():
                             "capture_output": True,
                         }
                     ),
+                    check=False,
                 )
             time.sleep(0.4)
         except Exception as e:

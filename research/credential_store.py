@@ -26,11 +26,15 @@ import os
 import sys
 from ctypes import wintypes
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-if __package__:
-    from .atomic_io import atomic_write_text
+if TYPE_CHECKING:
+    from research.atomic_io import atomic_write_text
 else:
-    from atomic_io import atomic_write_text
+    if __package__:
+        from .atomic_io import atomic_write_text
+    else:
+        from atomic_io import atomic_write_text
 
 DPAPI_PREFIX = "dpapi:"
 CRYPTPROTECT_UI_FORBIDDEN = 0x01
@@ -40,16 +44,20 @@ class CredentialStoreError(ValueError):
     """Raised when credential protection or unprotection fails closed."""
 
 
+class _DATA_BLOB(ctypes.Structure):
+    _fields_ = [
+        ("cbData", wintypes.DWORD),
+        ("pbData", wintypes.PBYTE),
+    ]
+
+
+_crypt32: Any = None
+_kernel32: Any = None
+
 if sys.platform == "win32":
     # SAFETY: Restrict WinDLL imports strictly to crypt32 DPAPI and kernel32 LocalFree.
     _crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
-    class _DATA_BLOB(ctypes.Structure):
-        _fields_ = [
-            ("cbData", wintypes.DWORD),
-            ("pbData", wintypes.PBYTE),
-        ]
 
     _crypt32.CryptProtectData.argtypes = [
         ctypes.POINTER(_DATA_BLOB),
@@ -84,6 +92,8 @@ def is_dpapi_protected(value: str) -> bool:
 
 def _dpapi_protect_bytes(raw_bytes: bytes) -> bytes:
     """Encrypt raw bytes with Windows DPAPI (current user scope, no UI)."""
+    if sys.platform != "win32":
+        raise CredentialStoreError("Windows DPAPI is only available on win32.")
     in_buf = (wintypes.BYTE * len(raw_bytes)).from_buffer_copy(raw_bytes)
     in_blob = _DATA_BLOB(
         wintypes.DWORD(len(raw_bytes)),
@@ -120,6 +130,8 @@ def _dpapi_protect_bytes(raw_bytes: bytes) -> bytes:
 
 def _dpapi_unprotect_bytes(cipher_bytes: bytes) -> bytes:
     """Decrypt DPAPI ciphertext bytes for the current Windows user."""
+    if sys.platform != "win32":
+        raise CredentialStoreError("Windows DPAPI is only available on win32.")
     in_buf = (wintypes.BYTE * len(cipher_bytes)).from_buffer_copy(cipher_bytes)
     in_blob = _DATA_BLOB(
         wintypes.DWORD(len(cipher_bytes)),

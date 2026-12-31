@@ -24,6 +24,7 @@ import { _scrollMessagesListToBottom, chatForm, chatInput, isMessagesListSticky,
 import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
 import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
 import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
+import { ragSettings } from "../rag/documents_drawer.js";
 import { loadProjectFiles, showPaiConfirm } from "../security/trust_drawer.js";
 import {
   _applyInlineMd,
@@ -39,7 +40,6 @@ import {
 import { API_BASE } from "../state/store.js";
 import { activeModel } from "../models/hardware_fit.js";
 import { chatSessions } from "./history_db.js";
-
 
 // -----------------------------------------------------------------------------
 // Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
@@ -222,6 +222,14 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             custom_system_prompt: activeInfParams.custom_system_prompt,
             response_format: activeInfParams.response_format,
             collection_ids: [...activeRagCollectionIds],
+            rag_top_k:
+              typeof ragSettings !== "undefined" && ragSettings && Number.isInteger(Number(ragSettings.top_k))
+                ? Math.max(1, Math.min(12, Number(ragSettings.top_k)))
+                : 6,
+            rag_search_mode:
+              typeof ragSettings !== "undefined" && ragSettings && ragSettings.search_mode === "keyword"
+                ? "keyword"
+                : "hybrid",
           };
     // Preserve advanced sampling parameters (#500), reasoning_effort (#508), regenerate (#428), ephemeral (#480), and continue_turn_id (#473)
     if (activeInfParams.repeat_penalty !== undefined) payload.repeat_penalty = activeInfParams.repeat_penalty;
