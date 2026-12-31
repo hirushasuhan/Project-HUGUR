@@ -15,19 +15,9 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from .chat_jobs import _chat_job_manager
-from .chat_pipeline import _start_parent_watchdog
-from .events import _shutdown_runtime_telemetry_resources
 from .handler import PAIBridgeHandler
 from .lazy import HOST, PAI_BRIDGE_TOKEN, append_log
 from .logging_store import _log
-from .models_service import (
-    ensure_hugur_cli_on_path,
-    init_desktop_privacy_state,
-    migrate_external_gguf_roots_to_indexer,
-)
-from .openai_local import _openai_local_server
-from .presets import _ensure_agency_presets_seeded_once
 from .state import runtime_state
 
 
@@ -128,6 +118,30 @@ def run_bridge_server():
     prints PAI_BRIDGE_READY JSON marker on stdout for Tauri/launcher discovery.
     """
     import argparse
+
+    _bridge_pkg = sys.modules.get(__package__ or "")
+    if _bridge_pkg is not None:
+        _ensure = getattr(_bridge_pkg, "ensure_domain_modules", None)
+        if callable(_ensure):
+            _ensure(
+                "models_service",
+                "presets",
+                "events",
+                "chat_jobs",
+                "chat_pipeline",
+                "openai_local",
+            )
+
+    from .chat_jobs import _chat_job_manager
+    from .chat_pipeline import _start_parent_watchdog
+    from .events import _shutdown_runtime_telemetry_resources
+    from .models_service import (
+        ensure_hugur_cli_on_path,
+        init_desktop_privacy_state,
+        migrate_external_gguf_roots_to_indexer,
+    )
+    from .openai_local import _openai_local_server
+    from .presets import _ensure_agency_presets_seeded_once
 
     parser = argparse.ArgumentParser(description="HUGUR Desktop Bridge Server")
     parser.add_argument(
