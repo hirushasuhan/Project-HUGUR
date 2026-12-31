@@ -33,7 +33,7 @@ const WORKSPACE_SRC = fs.readFileSync(WORKSPACE_JS_PATH, "utf8");
 
 function stripModuleSyntax(src) {
   return src
-    .replace(/^import\s+.*from\s+["']\.\.\/compat\/globals\.js["'];\s*$/gm, "")
+    .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];\s*$/gm, "")
     .replace(/^registerCompatGlobals\(.*\);\s*$/gm, "")
     .replace(/^defineGlobalState\(.*\);\s*$/gm, "")
     .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, "");
@@ -515,7 +515,7 @@ function loadActiveRunsEnv(options = {}) {
       }
       return { ok: true, status: 200, data: { success: true } };
     },
-    runBridgeAction: async (url, opts = {}) => {
+    runBridgeAction: async (url) => {
       bridgeCalls.push(url);
       return { ok: true, status: 200, data: { success: true } };
     },

@@ -1,5 +1,47 @@
 // HUGUR Studio ES Module: rag/documents_drawer.js
-import { defineGlobalState, registerCompatGlobals } from "../compat/globals.js";
+import { setPromptsDrawerOpen } from "../chat/compare.js";
+import { toggleBranchesDrawer } from "../chat/dag_branches.js";
+import {
+  DEFAULT_RAG_EMBEDDING_MODEL_META,
+  __set_activeRagCollectionIds,
+  activeRagCollectionIds,
+  loadPersistedRagState,
+  parseAndAddAttachment,
+  renderChatAttachmentsTray,
+  saveActiveRagCollections,
+} from "../chat/followups.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
+import {
+  closeChatToolsMenu,
+  isSameModelTag,
+  latestRecommendedModels,
+  openModelInstallModal,
+} from "../models/hardware_fit.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import { closePresetEditorDrawer, initAssistantPresets } from "../presets/presets_controller.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+export let ragCollections = [];
+export let ragCollectionsError = "";
+export let ragCollectionsLoadedOnce = false;
+export let ragCollectionsLoading = false;
+export let ragEmbeddingStatus = {
+  available: false,
+  model: "",
+  mode: "fts5_bm25",
+  recommended_model: "nomic-embed-text",
+};
+export let ragPendingUploadSeq = 0;
+export let ragPendingUploads = [];
+export let ragSettings = {
+  chunk_size: 1200,
+  chunk_overlap: 200,
+  top_k: 6,
+  search_mode: "hybrid",
+};
+export let ragTargetUploadCollectionId = "";
 
 // ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
@@ -256,7 +298,7 @@ export async function fetchRagSettings() {
       _setRagSettingsError("");
       renderRagSettingsPanel();
     }
-  } catch (_) {
+  } catch {
     // Keep defaults silently if bridge is starting or mock server omits /api/rag/settings
   }
 }
@@ -637,7 +679,7 @@ export async function fetchRagCollections() {
     const validIds = new Set(ragCollections.map(c => c.id));
     const pruned = activeRagCollectionIds.filter(id => validIds.has(id));
     if (pruned.length !== activeRagCollectionIds.length) {
-      activeRagCollectionIds = pruned;
+      (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(pruned) : (globalThis.activeRagCollectionIds = (pruned)));
       saveActiveRagCollections();
     }
     if (ragDropzoneTargetId && !validIds.has(ragDropzoneTargetId)) {
@@ -1263,7 +1305,7 @@ export function initDocumentsDrawer() {
           activeRagCollectionIds.push(cid);
         }
       } else {
-        activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== cid);
+        (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid)) : (globalThis.activeRagCollectionIds = (activeRagCollectionIds.filter(id => id !== cid))));
       }
       saveActiveRagCollections();
       renderRagCollectionsList();
@@ -1370,7 +1412,7 @@ export function initDocumentsDrawer() {
           });
           const data = await res.json();
           if (data.success) {
-            activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== cid);
+            (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid)) : (globalThis.activeRagCollectionIds = (activeRagCollectionIds.filter(id => id !== cid))));
             if (ragDropzoneTargetId === cid) {
               ragDropzoneTargetId = "";
             }
@@ -1523,8 +1565,40 @@ export function initDocumentsDrawer() {
   }
 }
 
-
-registerCompatGlobals({ validateRagCollectionName, resolveRagDropzoneTarget, setDocumentsDrawerOpen, fetchRagCollections, fetchRagSettings, renderRagSettingsPanel, validateRagSettingsClient, persistRagSettings, applyRag8kPreset, reindexAllRagDocuments, collectDroppedRagFiles, uploadBatchToRagCollection, renderRagCollectionsList, uploadFileToRagCollection, initDocumentsDrawer },
-  "rag/documents_drawer.js"
-);
-defineGlobalState("ragDropzoneTargetId", () => ragDropzoneTargetId, (__v) => { ragDropzoneTargetId = __v; });
+// Cross-module state setters
+export function __set_ragCollections(next) {
+  ragCollections = next;
+  return ragCollections;
+}
+export function __set_ragCollectionsError(next) {
+  ragCollectionsError = next;
+  return ragCollectionsError;
+}
+export function __set_ragCollectionsLoadedOnce(next) {
+  ragCollectionsLoadedOnce = next;
+  return ragCollectionsLoadedOnce;
+}
+export function __set_ragCollectionsLoading(next) {
+  ragCollectionsLoading = next;
+  return ragCollectionsLoading;
+}
+export function __set_ragEmbeddingStatus(next) {
+  ragEmbeddingStatus = next;
+  return ragEmbeddingStatus;
+}
+export function __set_ragPendingUploadSeq(next) {
+  ragPendingUploadSeq = next;
+  return ragPendingUploadSeq;
+}
+export function __set_ragPendingUploads(next) {
+  ragPendingUploads = next;
+  return ragPendingUploads;
+}
+export function __set_ragSettings(next) {
+  ragSettings = next;
+  return ragSettings;
+}
+export function __set_ragTargetUploadCollectionId(next) {
+  ragTargetUploadCollectionId = next;
+  return ragTargetUploadCollectionId;
+}

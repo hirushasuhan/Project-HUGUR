@@ -8,13 +8,9 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");
 
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const APP_JS_SRC = readAllUiModulesSource();
 
 function extractAudioSection(source) {
@@ -393,6 +389,7 @@ function createMockAudioEnv(options = {}) {
     fetch: (...args) => fetchImpl(...args),
   });
 
+  context.uiState = context;
   vm.runInContext(AUDIO_SECTION_SRC, context, { filename: "app.js#audio-section" });
   const initialAudioCaps =
     options.audioCapabilitiesCache !== undefined

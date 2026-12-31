@@ -7,7 +7,6 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");

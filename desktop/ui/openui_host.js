@@ -84,14 +84,14 @@
             document.activeElement instanceof HTMLElement
               ? document.activeElement
               : null;
-          let ok = false;
+          let ok;
           try {
             ok = await onConfirmMutation(toolName, args, data);
           } finally {
             if (prevActive && prevActive.isConnected && typeof prevActive.focus === "function") {
               try {
                 prevActive.focus();
-              } catch {}
+              } catch { /* ignore */ }
             }
           }
           if (ok) {
@@ -140,7 +140,7 @@
             } else {
               global.open(safe, "_blank", "noopener,noreferrer");
             }
-          } catch {}
+          } catch { /* ignore */ }
         } else if (typeof global.showToast === "function") {
           global.showToast("Blocked unsafe URL scheme in OpenUI action", "warning");
         }
@@ -256,7 +256,7 @@
         ev.initCustomEvent("hugur-openui-state-change", true, false, { state, slot: containerEl });
       }
       if (ev) containerEl.dispatchEvent(ev);
-    } catch {}
+    } catch { /* ignore */ }
   }
 
   function _setSlotState(containerEl, state) {
@@ -501,14 +501,14 @@
       if (settled) return;
       settled = true;
       cleanup();
-      try { linkEl.remove(); } catch {}
+      try { linkEl.remove(); } catch { /* ignore */ }
       reject(new Error(`Failed to load OpenUI stylesheet: ${_OPENUI_STYLE_HREF}`));
     };
     let timerId = _scheduleAssetTimeout(() => {
       if (settled) return;
       settled = true;
       cleanup();
-      try { linkEl.remove(); } catch {}
+      try { linkEl.remove(); } catch { /* ignore */ }
       reject(new Error(`OpenUI stylesheet load timeout after ${timeoutMs}ms: ${_OPENUI_STYLE_HREF}`));
     }, timeoutMs);
     linkEl.addEventListener("load", onLoad, { once: true });
@@ -559,7 +559,7 @@
     return new Promise((resolve, reject) => {
       const existing = document.querySelector('script[data-hugur-openui-bundle="1"]');
       if (existing) {
-        try { existing.remove(); } catch {}
+        try { existing.remove(); } catch { /* ignore */ }
       }
       const script = document.createElement("script");
       script.src = _OPENUI_BUNDLE_SRC;
@@ -585,7 +585,7 @@
         if (Host.isAvailable()) {
           resolve(true);
         } else {
-          try { script.remove(); } catch {}
+          try { script.remove(); } catch { /* ignore */ }
           reject(new Error("OpenUI bundle loaded without initializing window.__HugurOpenUI"));
         }
       };
@@ -593,14 +593,14 @@
         if (settled) return;
         settled = true;
         cleanup();
-        try { script.remove(); } catch {}
+        try { script.remove(); } catch { /* ignore */ }
         reject(new Error(`Failed to load OpenUI bundle: ${_OPENUI_BUNDLE_SRC}`));
       };
       let timerId = _scheduleAssetTimeout(() => {
         if (settled) return;
         settled = true;
         cleanup();
-        try { script.remove(); } catch {}
+        try { script.remove(); } catch { /* ignore */ }
         reject(new Error(`OpenUI bundle load timeout after ${timeoutMs}ms: ${_OPENUI_BUNDLE_SRC}`));
       }, timeoutMs);
 
@@ -799,7 +799,7 @@
         if (record && record.reactRoot) {
           try {
             record.reactRoot.unmount();
-          } catch {}
+          } catch { /* ignore */ }
           _mountedRoots.delete(node);
         }
         if (node && "_hugurFallbackResponse" in node) {
@@ -823,7 +823,7 @@
         }
         try {
           fallbackTarget.focus();
-        } catch {}
+        } catch { /* ignore */ }
       }
     },
 

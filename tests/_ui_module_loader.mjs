@@ -1,10 +1,10 @@
 /**
- * Helper for tests migrating from monolithic desktop/ui/app.js to native ES modules
- * under desktop/ui/modules/.
+ * Helper for Node.js unit tests loading HUGUR Studio native ES modules
+ * under `desktop/ui/modules/`.
  */
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = path.resolve(__dirname, "..");
@@ -36,8 +36,19 @@ export function listUiModuleFiles() {
 }
 
 /**
+ * Import a native ES module under desktop/ui/modules/ directly by relative path
+ * (e.g. "state/store.js" or "chat/inference_params.js").
+ * @param {string} relPath
+ * @returns {Promise<Record<string, unknown>>}
+ */
+export function importUiModule(relPath) {
+  const fullPath = path.join(MODULES_DIR, relPath);
+  return import(pathToFileURL(fullPath).href);
+}
+
+/**
  * Read concatenated source of all domain ES modules under desktop/ui/modules/
- * (normalizing top-level `export ` prefixes for vm-based legacy extraction helpers).
+ * (normalizing top-level `export ` prefixes for vm-based extraction tests).
  * @returns {string}
  */
 export function readAllUiModulesSource() {
