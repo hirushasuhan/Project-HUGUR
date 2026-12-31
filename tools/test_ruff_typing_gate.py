@@ -34,15 +34,17 @@ ENFORCED_B_PLW_RULES = (
     "B007",
     "B009",
     "B010",
+    "B017",
     "B904",
     "B905",
     "PLW0108",
     "PLW0602",
+    "PLW1510",
     "PLW1641",
     "PLW2901",
     "PLW3301",
 )
-DEFERRED_HIGH_VOLUME_B_PLW_RULES = ("B017", "PLW0603", "PLW1510")
+DEFERRED_HIGH_VOLUME_B_PLW_RULES = ("PLW0603",)
 
 
 class TestRuffTypingGate(unittest.TestCase):

@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: rag/documents_drawer.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import { defineGlobalState, registerCompatGlobals } from "../compat/globals.js";
 
 // ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
