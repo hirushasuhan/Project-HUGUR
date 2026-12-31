@@ -272,7 +272,9 @@ class TestDesktopAttachmentDock(unittest.TestCase):
         # Pressing Enter while parsing must NOT submit the chat form
         self.page.fill("#chat-input", "Summarize the key architecture risks")
         self.page.press("#chat-input", "Enter")
-        time.sleep(0.15)
+        self.page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
         self.assertEqual(_AttachmentMockBridgeHandler.state.chat_submit_count, 0)
         self.assertEqual(
             self.page.input_value("#chat-input"), "Summarize the key architecture risks"

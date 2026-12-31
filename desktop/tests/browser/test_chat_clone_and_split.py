@@ -687,7 +687,13 @@ class TestChatCloneAndSplitPlaywright(unittest.TestCase):
         try:
             row = page.locator('.chat-history-item[data-session-id="s_deadlock"]')
             row.hover()
-            page.wait_for_timeout(200)
+            page.evaluate(
+                """() => Promise.all(
+                    document.getAnimations()
+                        .filter((a) => a instanceof CSSTransition)
+                        .map((a) => a.finished.catch(() => {}))
+                ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+            )
 
             metrics = row.evaluate(
                 """(el) => {
