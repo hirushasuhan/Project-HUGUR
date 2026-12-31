@@ -261,14 +261,22 @@ def validate_resolved_ips(
     return out
 
 
-def validate_url(
+def _parse_and_validate_url_components(
     url: str,
     allow_private: bool = False,
     *,
     allow_loopback: bool = False,
     allowed_loopback_ports: Iterable[int] | None = None,
-) -> tuple[urllib.parse.SplitResult, list[str]]:
-    """Returns (parsed_url, validated_ips) or raises UrlRejected / OfflineModeRejected."""
+) -> tuple[
+    urllib.parse.SplitResult,
+    str,
+    int,
+    bool,
+    ipaddress.IPv4Address | ipaddress.IPv6Address | None,
+    bool,
+    bool,
+]:
+    """Validate URL syntax, scheme, authority, port, and loopback rules without I/O or DNS."""
     if not isinstance(url, str) or not url:
         raise UrlRejected("empty URL")
 
@@ -354,6 +362,96 @@ def validate_url(
     if port_str is not None:
         if not allow_private and not loopback_permitted and port not in ALLOWED_PORTS:
             raise UrlRejected(f"port {port} not allowed")
+
+    return (
+        parts,
+        host_str,
+        port,
+        is_ipv6,
+        literal_ip,
+        is_loopback_target,
+        loopback_permitted,
+    )
+
+
+def validate_url_syntax_and_literal_ip(
+    url: str,
+    allow_private: bool = False,
+    *,
+    allow_loopback: bool = False,
+    allowed_loopback_ports: Iterable[int] | None = None,
+) -> tuple[urllib.parse.SplitResult, list[str]]:
+    """Pure offline validator enforcing URL syntax, port, loopback, and literal-IP CIDR rules.
+
+    Does not read or bypass the offline air-gap gate (PAI_INTERNET_ENABLED) and
+    never calls socket.getaddrinfo. Domain names return an empty IP list and must
+    still be validated via full validate_url() before any outbound network request.
+    """
+    (
+        parts,
+        host_str,
+        _port,
+        is_ipv6,
+        literal_ip,
+        is_loopback_target,
+        loopback_permitted,
+    ) = _parse_and_validate_url_components(
+        url,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        allowed_loopback_ports=allowed_loopback_ports,
+    )
+
+    if literal_ip is not None:
+        if not allow_private and not loopback_permitted and is_ip_blocked(literal_ip):
+            raise UrlRejected(f"{host_str} resolves to non-public address {literal_ip}")
+        return parts, [str(literal_ip)]
+
+    host_trimmed = host_str.rstrip(".").lower()
+    is_localhost_name = not is_ipv6 and (
+        host_trimmed == "localhost" or host_trimmed.endswith(".localhost")
+    )
+    if (
+        (is_loopback_target or is_localhost_name)
+        and not allow_private
+        and not loopback_permitted
+    ):
+        raise UrlRejected(f"{host_str} resolves to non-public loopback address")
+
+    return parts, []
+
+
+def validate_url(
+    url: str,
+    allow_private: bool = False,
+    *,
+    allow_loopback: bool = False,
+    allowed_loopback_ports: Iterable[int] | None = None,
+    resolve_dns: bool = True,
+) -> tuple[urllib.parse.SplitResult, list[str]]:
+    """Returns (parsed_url, validated_ips) or raises UrlRejected / OfflineModeRejected."""
+    if not resolve_dns:
+        return validate_url_syntax_and_literal_ip(
+            url,
+            allow_private=allow_private,
+            allow_loopback=allow_loopback,
+            allowed_loopback_ports=allowed_loopback_ports,
+        )
+
+    (
+        parts,
+        host_str,
+        port,
+        _is_ipv6,
+        literal_ip,
+        _is_loopback_target,
+        loopback_permitted,
+    ) = _parse_and_validate_url_components(
+        url,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        allowed_loopback_ports=allowed_loopback_ports,
+    )
 
     # Offline air-gap gate: fail closed BEFORE any non-loopback connection or DNS resolution
     if not is_internet_enabled():
