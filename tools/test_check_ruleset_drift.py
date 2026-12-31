@@ -662,6 +662,7 @@ class TestCheckRulesetDrift(unittest.TestCase):
             content,
         )
         self.assertNotIn("secrets.RULESET_AUDIT_TOKEN", content)
+        self.assertIn("--allow-omitted-bypass-actors", content)
 
     def test_negative_control_missing_token_diagnostic_mentions_github_app_config(
         self,
@@ -778,6 +779,59 @@ class TestCheckRulesetDrift(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("bypass_actors non-list payload", proc.stdout)
             self.assertIn("dict", proc.stdout)
+
+    def test_allow_omitted_bypass_actors_warns_for_readonly_and_still_gates_other_drifts(
+        self,
+    ) -> None:
+        # Positive control: omitted or null bypass_actors passes with explicit warning.
+        for case_label, mutator in (
+            ("omitted_key", lambda live: live.pop("bypass_actors", None)),
+            ("null_value", lambda live: live.__setitem__("bypass_actors", None)),
+        ):
+            with self.subTest(case=case_label):
+                live = self._make_matching_live_ruleset()
+                mutator(live)
+                proc, summary = self._run_cli(
+                    [live], extra_args=["--allow-omitted-bypass-actors"]
+                )
+                self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
+                self.assertIn("**Status:** PASS", summary)
+                self.assertIn("### Warnings", summary)
+                self.assertIn("bypass_actors omitted from live ruleset payload", summary)
+                self.assertIn("::warning title=ruleset-drift-audit warning::", proc.stderr)
+
+        # Negative control 1: present but mismatched bypass_actors still fails.
+        with self.subTest(case="mismatched_bypass_still_fails"):
+            live = self._make_matching_live_ruleset()
+            live["bypass_actors"] = []
+            proc, summary = self._run_cli(
+                [live], extra_args=["--allow-omitted-bypass-actors"]
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("bypass_actors mismatch", proc.stdout)
+            self.assertIn("**Status:** FAIL", summary)
+
+        # Negative control 2: present non-list bypass_actors still fails.
+        with self.subTest(case="non_list_bypass_still_fails"):
+            live = self._make_matching_live_ruleset()
+            live["bypass_actors"] = {"unexpected": True}
+            proc, _ = self._run_cli(
+                [live], extra_args=["--allow-omitted-bypass-actors"]
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("bypass_actors non-list payload", proc.stdout)
+
+        # Negative control 3: omitted bypass_actors with enforcement drift still fails.
+        with self.subTest(case="other_rule_drift_still_fails"):
+            live = self._make_matching_live_ruleset()
+            live.pop("bypass_actors", None)
+            live["enforcement"] = "disabled"
+            proc, summary = self._run_cli(
+                [live], extra_args=["--allow-omitted-bypass-actors"]
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("enforcement mismatch", proc.stdout)
+            self.assertIn("### Warnings", summary)
 
 
 class TestApplyRuleset(unittest.TestCase):
