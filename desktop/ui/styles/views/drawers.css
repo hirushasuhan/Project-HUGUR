@@ -38,26 +38,6 @@
     color: var(--btn-primary-fg);
   }
 
-  .btn-toggle-branches-text {
-    display: inline-block;
-    max-width: 140px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .btn-toggle-branches-sep {
-    opacity: 0.65;
-    flex-shrink: 0;
-  }
-  .btn-toggle-branches-count {
-    flex-shrink: 0;
-  }
-  @media (max-width: 1180px) {
-    .btn-toggle-branches-text {
-      max-width: 96px;
-    }
-  }
-
   .btn-toggle-branches:focus-visible,
   .btn-close-branches-drawer:focus-visible,
   .branches-drawer-list:focus-visible,
@@ -1250,8 +1230,7 @@
     flex-shrink: 0;
   }
 
-  /* Auto-RAG & Collection Chips in Composer Tray */
-  .chat-attachment-chip.is-rag-chip,
+  /* Collection Chips in Composer Tray */
   .chat-attachment-chip.is-collection-chip {
     max-width: 340px;
     font-family: var(--font-mono);

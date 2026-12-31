@@ -73,13 +73,17 @@ DESKTOP_SCRIPTS_MIN_TESTS = 25
 # tools-suite fails closed if any tools/test_*.py file on disk is unassigned
 # or if any mapped file is missing.
 TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
-    "ui-stylelint": ("test_ui_stylelint_gate.py",),
+    "ui-stylelint": (
+        "test_check_dead_css.py",
+        "test_ui_stylelint_gate.py",
+    ),
     "ui-eslint": ("test_ui_eslint_gate.py",),
     "python-lint": (
         "test_check_import_boundaries.py",
         "test_check_subprocess_win32.py",
         "test_mypy_ratchet.py",
         "test_ruff_typing_gate.py",
+        "test_s110_ratchet.py",
     ),
     "trust-root-guard": (
         "test_check_ruleset_drift.py",
@@ -251,6 +255,7 @@ TOOLS_UNIT_EXCLUDED_FILES: dict[str, str] = {
     "tools/test_rust_verifier_e2e.py": "dedicated packaging-ci / linux-portability job",
     "tools/test_mypy_ratchet.py": "dedicated python-lint job (requires mypy and ruff CLIs)",
     "tools/test_ruff_typing_gate.py": "dedicated python-lint job (requires ruff CLI)",
+    "tools/test_s110_ratchet.py": "dedicated python-lint job (requires ruff CLI)",
     "tools/test_shadow_ba_gate.py": "dedicated Shadow BA & BB gate step",
     "tools/test_ui_eslint_gate.py": "dedicated desktop-ci ESLint job (requires tools/eslint/node_modules)",
     "tools/test_ui_stylelint_gate.py": "dedicated ui-stylelint job (requires tools/stylelint/node_modules)",
