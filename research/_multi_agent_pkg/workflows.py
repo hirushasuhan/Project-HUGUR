@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -23,6 +24,8 @@ from research._multi_agent_pkg.policy import (
     ingest,
     make_project_sync_broker,
 )
+
+logger = logging.getLogger("pai.multi_agent")
 
 
 class _MultiAgentWorkflowsMixin:
@@ -60,8 +63,10 @@ class _MultiAgentWorkflowsMixin:
                     and _is_safe_readable_workspace_file(cand, base_resolved)
                 ):
                     ordered_files.append(cand)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.warning(
+                "Failed to enumerate workspace directory %s: %s", base_resolved, exc
+            )
 
         skip_exts = {
             ".png",
@@ -112,8 +117,8 @@ class _MultiAgentWorkflowsMixin:
                     break
                 snippets.append(wrapped)
                 total_len += len(wrapped)
-            except Exception:
-                pass
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                logger.debug("Skipping unreadable workspace file %s: %s", f, exc)
         if not snippets:
             return ""
         return "\n--- Active Project Codebase ---\n" + "\n\n".join(snippets)
@@ -379,8 +384,8 @@ class _MultiAgentWorkflowsMixin:
                                 citations.append(citation)
                                 if len(citations) <= max_matches:
                                     relevant_code_snippets.append(citation)
-                    except Exception:
-                        pass
+                    except (OSError, UnicodeDecodeError, ValueError) as exc:
+                        logger.debug("Skipping unreadable file during scan: %s", exc)
 
         results["citations"] = citations[:max_matches]
         results["scanned_files"] = scanned_files

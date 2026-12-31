@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import os
 import re
 import sys
@@ -25,6 +26,8 @@ from research._multi_agent_pkg.policy import (
     assess_team_execution_policy,
     get_role_agent_card,
 )
+
+logger = logging.getLogger("pai.multi_agent")
 
 
 class _MultiAgentOfficeMixin:
@@ -171,8 +174,8 @@ class _MultiAgentOfficeMixin:
                 return bool(ev())
             if hasattr(ev, "is_set"):
                 return bool(ev.is_set())
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Cancellation check failed; treating run as active: %s", exc)
         return False
 
     def _init_office_state(self) -> None:
@@ -279,8 +282,8 @@ class _MultiAgentOfficeMixin:
         if self.control_plane is not None:
             try:
                 st["org_chart"] = self.control_plane.load_org_roster()
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Failed to load org roster for office state: %s", exc)
 
     def _update_deliverables_preview(self, **fields: Any) -> None:
         deliv = self._office_state.setdefault("deliverables", {})
@@ -436,8 +439,8 @@ class _MultiAgentOfficeMixin:
                 for m in self.conversation_log[-40:]
             ]
             cb(snap)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Office state callback raised error: %s", exc)
 
     def _add_role_thought(self, role: str, thought: str) -> None:
         clean = re.sub(r"\s+", " ", str(thought or "")).strip()
@@ -677,8 +680,8 @@ class _MultiAgentOfficeMixin:
                 para_ctx = self.control_plane.para.format_context_for_role()
                 if para_ctx:
                     blocks.append(para_ctx)
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Failed to format PARA role context: %s", exc)
         return "\n".join(blocks)
 
     def _record_budget_usage(
@@ -891,8 +894,12 @@ class _MultiAgentOfficeMixin:
                                 role,
                                 f"Freed RAM/VRAM from {', '.join(evicted)} before running local '{attempt_model}'.",
                             )
-                    except Exception:
-                        pass
+                    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                        logger.debug(
+                            "Skipping Ollama model eviction before '%s': %s",
+                            attempt_model,
+                            exc,
+                        )
 
                 if self.executor is None and (
                     "ternary-bonsai" in attempt_model.lower()

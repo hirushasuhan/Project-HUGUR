@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 import time
@@ -29,6 +30,8 @@ from research._multi_agent_pkg.policy import (
     ingest,
     resolve_agent_mentions,
 )
+
+logger = logging.getLogger("pai.multi_agent")
 
 
 class _MultiAgentCollaborativeMixin:
@@ -256,8 +259,8 @@ class _MultiAgentCollaborativeMixin:
                         self.output_fn(f"\n❌ [Team Aborted] {svc_msg}")
                         results["error"] = svc_msg
                         return results
-            except Exception:
-                pass
+            except (ImportError, OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Ollama service preflight check failed: %s", exc)
 
         self.output_fn(self.get_roster_summary())
 
@@ -1095,8 +1098,8 @@ class _MultiAgentCollaborativeMixin:
                         "name": learned.name,
                         "usage_count": learned.usage_count,
                     }
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.debug("Optional skill learning step failed: %s", exc)
 
         self._complete_stage_ticket(
             "project_manager",
@@ -1126,8 +1129,10 @@ class _MultiAgentCollaborativeMixin:
                 self.control_plane.para.save_entry(
                     "projects", proj_label, summary_line, author_role="project_manager"
                 )
-            except Exception:
-                pass
+            except (OSError, RuntimeError, ValueError) as exc:
+                logger.warning(
+                    "Failed to persist sprint summary to PARA memory: %s", exc
+                )
         if self._ticket_board is not None:
             results["tickets"] = self._ticket_board.snapshot()
         if self._budget_policy is not None:

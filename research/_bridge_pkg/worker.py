@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import hashlib
 import json
 import logging
@@ -108,8 +109,8 @@ def get_core_binary_hash() -> str | None:
         bin_path = find_core_binary()
         if bin_path and os.path.isfile(bin_path):
             return _get_or_compute_binary_hash(bin_path)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Failed to compute pai-core binary SHA-256 hash: %s", exc)
     return None
 
 
@@ -186,8 +187,12 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
     try:
         if os.path.isfile(binary_path):
             result["binary_hash"] = _get_or_compute_binary_hash(binary_path)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning(
+            "Failed to compute binary hash during handshake for %s: %s",
+            binary_path,
+            exc,
+        )
 
     return result
 
@@ -422,57 +427,39 @@ class _BridgeWorker:
             # Kill the child first so the OS closes the pipe read end and unblocks any
             # stalled stdin write in the daemon writer thread on both Linux and Windows.
             if proc.poll() is None:
-                try:
+                with contextlib.suppress(OSError):
                     proc.kill()
-                except Exception:
-                    pass
-                try:
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
                     proc.wait(timeout=1.0)
-                except Exception:
-                    pass
             if write_queue is not None:
-                try:
+                with contextlib.suppress(queue.Full):
                     write_queue.put_nowait(None)
-                except queue.Full:
-                    pass
         else:
             if write_queue is not None:
-                try:
+                with contextlib.suppress(queue.Full):
                     write_queue.put_nowait(None)
-                except queue.Full:
-                    pass
             if (
                 writer_thread is not None
                 and writer_thread is not threading.current_thread()
             ):
-                try:
+                with contextlib.suppress(RuntimeError):
                     writer_thread.join(timeout=0.5)
-                except Exception:
-                    pass
             if proc.stdin is not None:
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     proc.stdin.close()
-                except Exception:
-                    pass
             if proc.poll() is None:
                 try:
                     proc.wait(timeout=1.0)
-                except Exception:
-                    try:
+                except (OSError, subprocess.SubprocessError):
+                    with contextlib.suppress(OSError):
                         proc.terminate()
-                    except Exception:
-                        pass
                     try:
                         proc.wait(timeout=0.5)
-                    except Exception:
-                        try:
+                    except (OSError, subprocess.SubprocessError):
+                        with contextlib.suppress(OSError):
                             proc.kill()
-                        except Exception:
-                            pass
-                        try:
+                        with contextlib.suppress(OSError, subprocess.SubprocessError):
                             proc.wait(timeout=1.0)
-                        except Exception:
-                            pass
 
         err_msg = ""
         if proc.poll() is not None:
@@ -482,26 +469,20 @@ class _BridgeWorker:
             writer_thread is not None
             and writer_thread is not threading.current_thread()
         ):
-            try:
+            with contextlib.suppress(RuntimeError):
                 writer_thread.join(timeout=1.0)
-            except Exception:
-                pass
 
         if (
             reader_thread is not None
             and reader_thread is not threading.current_thread()
         ):
-            try:
+            with contextlib.suppress(RuntimeError):
                 reader_thread.join(timeout=1.0)
-            except Exception:
-                pass
 
         for pipe in (proc.stdin, proc.stdout, proc.stderr):
             if pipe is not None:
-                try:
+                with contextlib.suppress(OSError, ValueError):
                     pipe.close()
-                except Exception:
-                    pass
         return err_msg
 
     def close(self) -> None:

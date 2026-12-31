@@ -26,9 +26,11 @@ Enforces:
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -165,6 +167,7 @@ from .value_codec import (
 )
 
 _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
+logger = logging.getLogger("pai.verify_loop")
 
 
 def append_canonical_example_tests(
@@ -443,8 +446,10 @@ class VerifyLoop:
             shutil.copyfile(codec_src, codec_dst)
             try:
                 os.chmod(codec_dst, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to set read-only permissions on %s: %s", codec_dst, exc
+                )
 
             # 5. Generate Candidate Worker Process (_pai_worker.py)
             worker_code = """
@@ -562,8 +567,10 @@ while True:
 
             try:
                 os.chmod(worker_path, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to set read-only permissions on %s: %s", worker_path, exc
+                )
 
             # 6. Generate Trusted Test Driver Process (_pai_driver.py)
             driver_code = f'''
@@ -941,8 +948,10 @@ else:
 
             try:
                 os.chmod(driver_path, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to set read-only permissions on %s: %s", driver_path, exc
+                )
 
             # 6. Execute test driver inside sandbox with secrets passed via private environment channel (H1)
             res = sb.execute(
@@ -1235,14 +1244,10 @@ else:
                 wall_time_sec=res.wall_time_sec,
             )
         finally:
-            try:
+            with contextlib.suppress(OSError):
                 os.chmod(driver_path, stat.S_IWRITE)
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(OSError):
                 os.chmod(worker_path, stat.S_IWRITE)
-            except Exception:
-                pass
             sb.cleanup()
 
     def run_repair_loop(

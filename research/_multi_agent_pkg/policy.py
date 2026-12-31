@@ -12,6 +12,7 @@ Includes dynamic model assignment, inter-agent communication logging, and automa
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -115,6 +116,8 @@ except ModuleNotFoundError:
         TicketBoard = None  # type: ignore
 
 
+logger = logging.getLogger("pai.multi_agent")
+
 _DEFAULT_SKILL_DISTILLER_LOCK = threading.Lock()
 _DEFAULT_SKILL_DISTILLER: Any | None = None
 
@@ -186,8 +189,8 @@ def assess_team_execution_policy(prefer_parallel: bool = False) -> dict[str, Any
         loaded = get_host_ram_stats()
         if isinstance(loaded, dict):
             stats.update({k: float(loaded.get(k) or 0.0) for k in stats})
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        logger.debug("Unable to read host RAM stats for execution mode: %s", exc)
 
     avail_mb = float(stats.get("avail_ram_mb") or 0.0)
     total_mb = float(stats.get("total_ram_mb") or 0.0)
@@ -443,8 +446,8 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> list[
             for gm in sc.list_installed_gguf_models():
                 if gm.get("name"):
                     discovered.append(str(gm["name"]))
-    except Exception:
-        pass
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        logger.debug("GGUF sidecar model discovery unavailable: %s", exc)
     try:
         from research.service_manager import fetch_ollama_tags
 
@@ -600,8 +603,10 @@ class TeamRoleModelRegistry:
                         if canon and isinstance(m, str) and m.strip():
                             self.role_models[canon] = m.strip()
                             self.custom_roles.add(canon)
-            except Exception:
-                pass
+            except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+                logger.warning(
+                    "Failed to load team configuration from %s: %s", cfg_file, exc
+                )
 
     def save_config(self):
         """Persists custom team role-to-model assignments to ~/.pai/team_config.json."""
@@ -611,8 +616,8 @@ class TeamRoleModelRegistry:
             cfg_file.write_text(
                 json.dumps(self.role_models, indent=2), encoding="utf-8"
             )
-        except Exception:
-            pass
+        except (OSError, TypeError, ValueError) as exc:
+            logger.warning("Failed to save team configuration to %s: %s", cfg_file, exc)
 
     def set_role_model(
         self, role_str: str, model_name: str, persist: bool = True
@@ -704,8 +709,12 @@ class TeamRoleModelRegistry:
         if cfg_file.is_file():
             try:
                 cfg_file.unlink()
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to remove team configuration %s during reset: %s",
+                    cfg_file,
+                    exc,
+                )
         self._initialize_mappings()
         return "All team roles have been reset to automatic intelligent defaults."
 

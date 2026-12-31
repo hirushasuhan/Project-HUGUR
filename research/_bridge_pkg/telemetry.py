@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -133,14 +134,14 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
 
     try:
         candidates.append(resolved_log.parent / marker_name)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Skipping log-parent write-failure marker path: %s", exc)
 
     try:
         candidates.append(Path(tempfile.gettempdir()) / f"hugur_{marker_name}")
         candidates.append(Path(tempfile.gettempdir()) / f"pai_{marker_name}")
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Skipping tempdir write-failure marker paths: %s", exc)
 
     try:
         dir_env = _env_first("HUGUR_DIR", "PAI_DIR")
@@ -148,8 +149,8 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
         candidates.append(state_dir / marker_name)
         if not dir_env:
             candidates.append(Path.home() / ".pai" / marker_name)
-    except Exception:
-        pass
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.debug("Skipping state-dir write-failure marker paths: %s", exc)
 
     dedup: list[Path] = []
     seen = set()
@@ -176,11 +177,9 @@ def _record_durable_write_failure(
     _LOG_WRITE_FAILURES_COUNT += 1
 
     msg = f"CRITICAL: Failed to write shadow telemetry record ({exc}); durable write-failure marker recorded.\n"
-    try:
+    with contextlib.suppress(OSError, ValueError):
         sys.stderr.write(msg)
         sys.stderr.flush()
-    except Exception:
-        pass
 
     entry = {
         "timestamp": time.time(),
@@ -195,8 +194,12 @@ def _record_durable_write_failure(
             marker_path.parent.mkdir(parents=True, exist_ok=True)
             with open(marker_path, "a", encoding="utf-8") as f:
                 f.write(line)
-        except Exception:
-            pass
+        except OSError as marker_exc:
+            logger.warning(
+                "Failed to write durable shadow write-failure marker %s: %s",
+                marker_path,
+                marker_exc,
+            )
 
 
 def record_shadow_comparison(op: str, **extra: Any) -> None:
@@ -321,10 +324,18 @@ def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
                                 obj["discrepancy_type"] = "log_write_failure"
                                 if obj not in marker_discrepancies:
                                     marker_discrepancies.append(obj)
-                            except Exception:
-                                pass
-        except Exception:
-            pass
+                            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                                logger.warning(
+                                    "Failed to parse write-failure marker entry in %s: %s",
+                                    marker_path,
+                                    exc,
+                                )
+        except OSError as exc:
+            logger.warning(
+                "Failed to read durable write-failure marker %s: %s",
+                marker_path,
+                exc,
+            )
     if marker_discrepancies:
         discrepancies.extend(marker_discrepancies)
 
@@ -551,8 +562,12 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
                                     first_marker_entry = {"corrupt": line_s}
                                     first_marker_path = str(marker_path)
                     durable_failures = max(durable_failures, cnt if cnt > 0 else 1)
-        except Exception:
-            pass
+        except OSError as exc:
+            logger.warning(
+                "Failed to inspect durable write-failure marker %s: %s",
+                marker_path,
+                exc,
+            )
 
     total_write_failures = max(_LOG_WRITE_FAILURES_COUNT, durable_failures)
 
