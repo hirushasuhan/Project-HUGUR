@@ -13,32 +13,18 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-if __package__:
-    from .net_guard import (
-        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
-    )
-    from .net_guard import (
-        OfflineModeRejected,  # noqa: F401
-        UrlRejected,
-        guarded_urlopen,
-        validate_url,
-    )
-    from .net_guard import (
-        read_bounded as _read_bounded,
-    )
-else:
-    from net_guard import (  # type: ignore[no-redef]
-        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
-    )
-    from net_guard import (  # type: ignore[no-redef]
-        OfflineModeRejected,  # noqa: F401
-        UrlRejected,
-        guarded_urlopen,
-        validate_url,
-    )
-    from net_guard import (  # type: ignore[no-redef]
-        read_bounded as _read_bounded,
-    )
+from research.net_guard import (
+    SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+)
+from research.net_guard import (
+    OfflineModeRejected,  # noqa: F401
+    UrlRejected,
+    guarded_urlopen,
+    validate_url,
+)
+from research.net_guard import (
+    read_bounded as _read_bounded,
+)
 
 
 def _guarded_urlopen(

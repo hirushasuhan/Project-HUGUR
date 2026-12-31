@@ -22,9 +22,8 @@ try:
 except ImportError:
     from research.tests import _bootstrap  # noqa: F401
 
-import ed25519_ref
-import sign_release
-from updater import MANIFEST, SIGNATURE, Updater
+from research import ed25519_ref, sign_release
+from research.updater import MANIFEST, SIGNATURE, Updater
 
 
 def _make_stdlib_crypto_backend():

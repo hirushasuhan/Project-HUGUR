@@ -19,9 +19,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import ed25519_ref
-import pai_core_bridge
-from updater import (
+from research import ed25519_ref, pai_core_bridge
+from research.updater import (
     MANIFEST,
     MAX_SIGNATURE_BYTES,
     SIGNATURE,
@@ -911,10 +910,11 @@ class TestUpdaterDifferential(unittest.TestCase):
                 )
 
             with mock.patch(
-                "pai_core_bridge.find_core_binary", side_effect=_rust_called
+                "research.pai_core_bridge.find_core_binary", side_effect=_rust_called
             ):
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge", side_effect=_rust_called
+                    "research.pai_core_bridge.call_core_bridge",
+                    side_effect=_rust_called,
                 ):
                     rel = u.verify_release(r_valid, check_rollback=True)
                     self.assertEqual(rel.version, "0.3.0")
@@ -1030,10 +1030,9 @@ class TestUpdaterDifferential(unittest.TestCase):
     def test_semver_conformance_vectors_differential(self):
         """Validates SemVer 2.0.0 ordering chains and invalid syntax rejections across Python, Rust, and desktop applicator."""
 
-        from updater import parse_version
-
         from desktop import apply_pending_update as apu
         from desktop import bridge_server
+        from research.updater import parse_version
 
         ordered_chain = [
             "1.0.0-alpha",

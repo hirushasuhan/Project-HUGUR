@@ -23,6 +23,7 @@ Security Properties (Threats T22, T220):
 
 from __future__ import annotations
 
+import importlib
 import ipaddress
 import json
 import os
@@ -32,17 +33,23 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-if __package__ == "research":
-    from research import config as _config
-    from research import credential_store, net_guard
-else:
-    import config as _config  # type: ignore[no-redef]
-    import credential_store  # type: ignore[no-redef]
-    import net_guard  # type: ignore[no-redef]
+from research import config as _config
+from research import credential_store, net_guard
+
+_duckduckgo_search_fn: Callable[..., list[dict[str, str]]] | None = None
+
+
+def register_duckduckgo_search_fn(
+    fn: Callable[..., list[dict[str, str]]],
+) -> None:
+    """Register the built-in DuckDuckGo Lite search callable."""
+    global _duckduckgo_search_fn
+    _duckduckgo_search_fn = fn
+
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
 MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB bounded response read
@@ -836,13 +843,11 @@ class DuckDuckGoLiteProvider(SearchProvider):
             raise SearchProviderError(
                 "Internet access is disabled in HUGUR settings (offline air-gap mode)."
             )
-        if __package__ == "research":
-            from research.internet_service import search_duckduckgo_lite
-        else:
-            from internet_service import (  # type: ignore[no-redef]
-                search_duckduckgo_lite,
-            )
-        return search_duckduckgo_lite(query, max_results=max_results, timeout=timeout)
+        fn = _duckduckgo_search_fn
+        if fn is None:
+            mod = importlib.import_module("research.internet_service")
+            fn = mod.search_duckduckgo_lite
+        return fn(query, max_results=max_results, timeout=timeout)
 
 
 class SearXNGProvider(SearchProvider):

@@ -13,8 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import safe_code_runner
-from safe_code_runner import (
+from research import safe_code_runner
+from research.safe_code_runner import (
     WORKER_SCRIPT,
     invoke_isolated_worker,
     reset_sandbox_probe_cache,

@@ -8,10 +8,10 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from net_guard import UrlRejected, validate_url
-from network_pipeline import NetworkPipeline, _GuardedRedirect
-from outbound_policy import OutboundPolicy
-from raw_http import RawHttpClient
+from research.net_guard import UrlRejected, validate_url
+from research.network_pipeline import NetworkPipeline, _GuardedRedirect
+from research.outbound_policy import OutboundPolicy
+from research.raw_http import RawHttpClient
 
 PROSE = (
     "A pure reasoning engine is a stateless cognitive architecture that avoids storing gigabytes of "
@@ -173,7 +173,7 @@ class Transports(unittest.TestCase):
     def test_cross_origin_redirect_strips_sensitive_headers(self):
         import urllib.request
 
-        from network_pipeline import _GuardedRedirect
+        from research.network_pipeline import _GuardedRedirect
 
         handler = _GuardedRedirect(allow_private=True, policy=None)
         req = urllib.request.Request(

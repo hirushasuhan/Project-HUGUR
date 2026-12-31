@@ -158,32 +158,14 @@ class TestImportBoundariesVerifier(unittest.TestCase):
         finally:
             desktop_hook.register_desktop_launcher_hook(prev)
 
-    def test_negative_control_rejects_unguarded_bare_sibling_imports(self) -> None:
+    def test_negative_control_rejects_bare_sibling_imports(self) -> None:
         with self._make_repo(
             {
-                "research/config.py": "VALUE = 1\n",
-                "research/helper.py": "HELPER = 2\n",
-                "research/bad_top.py": "import config\nfrom helper import HELPER\n",
-                "research/bad_lazy.py": (
-                    "def fn():\n    from config import VALUE\n    return VALUE\n"
-                ),
-                "research/bad_backwards_try.py": (
-                    "try:\n"
-                    "    from config import VALUE\n"
-                    "except ImportError:\n"
-                    "    from research.config import VALUE\n"
-                ),
-                "research/bad_swallow_try.py": (
-                    "try:\n    import config\nexcept ImportError:\n    pass\n"
-                ),
-                "research/bad_truthy_pkg.py": (
-                    "if __package__:\n    import config\nelse:\n    import config\n"
-                ),
-                "research/bad_mismatched_except.py": (
-                    "try:\n"
-                    "    from .config import VALUE\n"
-                    "except ImportError:\n"
-                    "    import helper\n"
+                "research/alpha.py": "VALUE = 1\n",
+                "research/beta.py": (
+                    "import alpha\n"
+                    "from alpha import VALUE\n"
+                    "assert VALUE == 1 and alpha is not None\n"
                 ),
             }
         ) as tmp:
@@ -191,84 +173,106 @@ class TestImportBoundariesVerifier(unittest.TestCase):
                 check_import_boundaries.check_repo_import_boundaries(Path(tmp))
             )
             self.assertFalse(passed)
+            rules = [v.rule for v in violations]
+            self.assertEqual(
+                rules,
+                ["NO_BARE_SIBLING_IMPORT", "NO_BARE_SIBLING_IMPORT"],
+            )
+            self.assertEqual([v.lineno for v in violations], [1, 2])
             self.assertEqual(check_import_boundaries.main(["--repo-root", tmp]), 1)
-            by_file: dict[str, list[check_import_boundaries.BoundaryViolation]] = {}
-            for v in violations:
-                self.assertEqual(v.rule, "NO_UNGUARDED_SIBLING_IMPORT")
-                by_file.setdefault(v.rel_path, []).append(v)
 
-            self.assertEqual(
-                sorted(by_file.keys()),
-                [
-                    "research/bad_backwards_try.py",
-                    "research/bad_lazy.py",
-                    "research/bad_mismatched_except.py",
-                    "research/bad_swallow_try.py",
-                    "research/bad_top.py",
-                    "research/bad_truthy_pkg.py",
-                ],
-            )
-            self.assertEqual([v.lineno for v in by_file["research/bad_top.py"]], [1, 2])
-            self.assertEqual([v.lineno for v in by_file["research/bad_lazy.py"]], [2])
-            self.assertEqual(
-                [v.lineno for v in by_file["research/bad_backwards_try.py"]], [2]
-            )
-            self.assertEqual(
-                [v.lineno for v in by_file["research/bad_swallow_try.py"]], [2]
-            )
-            self.assertEqual(
-                [v.lineno for v in by_file["research/bad_truthy_pkg.py"]], [2]
-            )
-            self.assertEqual(
-                [v.lineno for v in by_file["research/bad_mismatched_except.py"]], [4]
-            )
-
-    def test_allows_guarded_sibling_imports_and_exempt_subdirs(self) -> None:
+    def test_allows_canonical_and_relative_research_imports(self) -> None:
         with self._make_repo(
             {
-                "research/config.py": "VALUE = 1\n",
-                "research/ok_if_pkg.py": (
-                    "if __package__:\n"
-                    "    from .config import VALUE\n"
-                    "else:\n"
-                    "    from config import VALUE\n"
-                ),
-                "research/ok_if_pkg_eq.py": (
-                    'if __package__ == "research":\n'
-                    "    from research import config\n"
-                    "else:\n"
-                    "    import config\n"
-                ),
-                "research/ok_if_not_pkg.py": (
-                    "if not __package__:\n"
-                    "    import config\n"
-                    "else:\n"
-                    "    from . import config\n"
-                ),
-                "research/ok_try_pkg_first.py": (
-                    "try:\n"
-                    "    from research.config import VALUE\n"
-                    "except ModuleNotFoundError:\n"
-                    "    from config import VALUE\n"
-                ),
-                "research/ok_try_rel_first.py": (
-                    "try:\n"
-                    "    from . import config\n"
-                    "except ImportError:\n"
-                    "    import config\n"
-                ),
-                "research/tests/test_exempt.py": "import config\n",
-                "research/eval_sets/frozen_exempt.py": "import config\n",
+                "research/leaf.py": "X = 42\n",
+                "research/consumer_abs.py": "from research.leaf import X\nassert X == 42\n",
+                "research/consumer_rel.py": "from .leaf import X\nassert X == 42\n",
             }
         ) as tmp:
             passed, violations, _ = (
                 check_import_boundaries.check_repo_import_boundaries(Path(tmp))
             )
-            self.assertTrue(
-                passed,
-                "Unexpected violations:\n" + "\n".join(v.format() for v in violations),
-            )
+            self.assertTrue(passed, violations)
             self.assertEqual(violations, [])
+
+    def test_negative_control_rejects_top_level_and_lazy_intra_research_cycles(
+        self,
+    ) -> None:
+        with self._make_repo(
+            {
+                "research/mod_a.py": (
+                    "from research import mod_b\ndef use_b():\n    return mod_b\n"
+                ),
+                "research/mod_b.py": (
+                    "def lazy_back_edge():\n"
+                    "    from research import mod_a\n"
+                    "    return mod_a\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            self.assertEqual(len(violations), 1)
+            self.assertEqual(violations[0].rule, "NO_INTRA_RESEARCH_CYCLE")
+            self.assertIn("research.mod_a", violations[0].message)
+            self.assertIn("research.mod_b", violations[0].message)
+            self.assertEqual(check_import_boundaries.main(["--repo-root", tmp]), 1)
+
+    def test_allows_acyclic_multi_module_research_dag(self) -> None:
+        with self._make_repo(
+            {
+                "research/leaf.py": "TOKEN = 'ok'\n",
+                "research/mid.py": "from research.leaf import TOKEN\n",
+                "research/top.py": (
+                    "from research.leaf import TOKEN\n"
+                    "from research.mid import TOKEN as MID_TOKEN\n"
+                    "assert TOKEN == MID_TOKEN\n"
+                ),
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertTrue(passed, violations)
+            self.assertEqual(violations, [])
+
+    def test_negative_control_rejects_module_size_ratchet_violation(self) -> None:
+        oversized = "\n".join(f"x_{i} = {i}" for i in range(1505)) + "\n"
+        with self._make_repo({"research/too_big.py": oversized}) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            self.assertEqual(len(violations), 1)
+            self.assertEqual(violations[0].rule, "MODULE_SIZE_RATCHET")
+            self.assertEqual(violations[0].rel_path, "research/too_big.py")
+
+    def test_negative_control_rejects_legacy_ratchet_growth(self) -> None:
+        big_legacy = "\n".join(f"y_{i} = {i}" for i in range(60)) + "\n"
+        with self._make_repo({"research/legacy_mod.py": big_legacy}) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(
+                    Path(tmp),
+                    size_ratchet={"research/legacy_mod.py": 50},
+                    max_research_loc=20,
+                )
+            )
+            self.assertFalse(passed)
+            self.assertEqual(len(violations), 1)
+            self.assertEqual(violations[0].rule, "MODULE_SIZE_RATCHET")
+
+            # Within ratchet ceiling passes
+            passed_ok, violations_ok, _ = (
+                check_import_boundaries.check_repo_import_boundaries(
+                    Path(tmp),
+                    size_ratchet={"research/legacy_mod.py": 65},
+                    max_research_loc=20,
+                )
+            )
+            self.assertTrue(passed_ok, violations_ok)
+            self.assertEqual(violations_ok, [])
 
     def _run_clean_subprocess(
         self, args: list[str], extra_env: dict[str, str] | None = None

@@ -24,58 +24,31 @@ import urllib.request
 from collections.abc import Callable, Sequence
 from typing import Any
 
-if __package__:
-    from . import search_providers as _search_providers
-    from .data_verifier import DataVerifier
-    from .ingest import (
-        generate_envelope_nonce,
-        sanitize_header,
-        sanitize_text_content,
-        wrap_untrusted_envelope,
-    )
-    from .net_guard import (
-        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
-    )
-    from .net_guard import (
-        GuardedRedirect,
-        OfflineModeRejected,  # noqa: F401
-        PinnedHTTPHandler,
-        PinnedHTTPSHandler,
-        UrlRejected,
-        build_safe_opener,  # noqa: F401
-        guarded_urlopen,
-        is_internet_enabled,
-        validate_url,
-    )
-    from .net_guard import (
-        read_bounded as _read_bounded,
-    )
-else:
-    import search_providers as _search_providers  # type: ignore[no-redef]
-    from data_verifier import DataVerifier  # type: ignore[no-redef]
-    from ingest import (  # type: ignore[no-redef]
-        generate_envelope_nonce,
-        sanitize_header,
-        sanitize_text_content,
-        wrap_untrusted_envelope,
-    )
-    from net_guard import (  # type: ignore[no-redef]
-        SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
-    )
-    from net_guard import (  # type: ignore[no-redef]
-        GuardedRedirect,
-        OfflineModeRejected,  # noqa: F401
-        PinnedHTTPHandler,
-        PinnedHTTPSHandler,
-        UrlRejected,
-        build_safe_opener,  # noqa: F401
-        guarded_urlopen,
-        is_internet_enabled,
-        validate_url,
-    )
-    from net_guard import (  # type: ignore[no-redef]
-        read_bounded as _read_bounded,
-    )
+from research import search_providers as _search_providers
+from research.data_verifier import DataVerifier
+from research.ingest import (
+    generate_envelope_nonce,
+    sanitize_header,
+    sanitize_text_content,
+    wrap_untrusted_envelope,
+)
+from research.net_guard import (
+    SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+)
+from research.net_guard import (
+    GuardedRedirect,
+    OfflineModeRejected,  # noqa: F401
+    PinnedHTTPHandler,
+    PinnedHTTPSHandler,
+    UrlRejected,
+    build_safe_opener,  # noqa: F401
+    guarded_urlopen,
+    is_internet_enabled,
+    validate_url,
+)
+from research.net_guard import (
+    read_bounded as _read_bounded,
+)
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
 _logger = logging.getLogger(__name__)
@@ -1465,3 +1438,15 @@ def fetch_url_text(
     if len(cleaned) > max_chars:
         truncated += f"\n\n[Content truncated to {max_chars} characters]"
     return True, truncated
+
+
+def _dispatch_duckduckgo_lite(
+    query: str,
+    *,
+    max_results: int = 5,
+    timeout: float = 6.0,
+) -> list[dict[str, str]]:
+    return search_duckduckgo_lite(query, max_results=max_results, timeout=timeout)
+
+
+_search_providers.register_duckduckgo_search_fn(_dispatch_duckduckgo_lite)

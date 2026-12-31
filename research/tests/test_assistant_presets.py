@@ -13,9 +13,9 @@ RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
 
 import _bootstrap  # noqa: E402, F401
-from context_engine import AgentToolLoop  # noqa: E402
 
 import desktop.bridge_server as bridge_server  # noqa: E402
+from research.context_engine import AgentToolLoop  # noqa: E402
 
 
 class TestAssistantPresetStore(unittest.TestCase):

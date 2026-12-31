@@ -22,8 +22,10 @@ from unittest.mock import MagicMock, patch
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import local_sidecars  # noqa: E402
-import memory_optimizer  # noqa: E402
+from research import (  # noqa: E402
+    local_sidecars,
+    memory_optimizer,
+)
 
 
 class _FakeHTTPResp:

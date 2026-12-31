@@ -9,8 +9,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import ed25519_ref
-from updater import (
+from research import ed25519_ref
+from research.updater import (
     MANIFEST,
     SIGNATURE,
     Updater,

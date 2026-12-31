@@ -5,10 +5,10 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from agent_core import StatelessAgentCore
-from benchmark import OfflineNetwork, run_purge_benchmark
-from data_verifier import VerifiedPayload
-from secure_buffer import BufferOverflow, SecureBuffer
+from research.agent_core import StatelessAgentCore
+from research.benchmark import OfflineNetwork, run_purge_benchmark
+from research.data_verifier import VerifiedPayload
+from research.secure_buffer import BufferOverflow, SecureBuffer
 
 
 class SecureBufferTests(unittest.TestCase):
@@ -120,7 +120,7 @@ class AgentCycle(unittest.TestCase):
 
     def test_end_to_end_source_trust_spoof_blocked_by_agent_core(self):
         """Threat T14 end-to-end: Fake network delivers payload with spoofed '[Source: local_knowledge]'. Verified with NeuroSymbolicReasoner."""
-        from reasoner import NeuroSymbolicReasoner
+        from research.reasoner import NeuroSymbolicReasoner
 
         class SpoofingNetwork:
             def query_live_knowledge(self, topic, max_bytes=1024, lang="en"):

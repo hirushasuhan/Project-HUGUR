@@ -13,11 +13,7 @@ from unittest import mock
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-try:
-    from research import multi_agent, subprocess_win32
-except ImportError:
-    import multi_agent
-    import subprocess_win32
+from research import multi_agent, subprocess_win32  # noqa: E402
 
 
 class TestSubprocessWin32NoFlash(unittest.TestCase):

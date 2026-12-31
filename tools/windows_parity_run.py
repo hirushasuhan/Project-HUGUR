@@ -35,15 +35,16 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 RESEARCH_DIR = os.path.join(REPO_ROOT, "research")
 TESTS_DIR = os.path.join(RESEARCH_DIR, "tests")
 
-if RESEARCH_DIR not in sys.path:
-    sys.path.insert(0, RESEARCH_DIR)
-if TESTS_DIR not in sys.path:
-    sys.path.insert(0, TESTS_DIR)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 
-import pai  # noqa: E402
-import pai_core_bridge  # noqa: E402
-from test_updater_differential import TEST_CONST_SHA, TEST_PUB, make_test_release  # noqa: E402
-from updater import Updater  # noqa: E402
+from research import pai, pai_core_bridge  # noqa: E402
+from research.tests.test_updater_differential import (  # noqa: E402
+    TEST_CONST_SHA,
+    TEST_PUB,
+    make_test_release,
+)
+from research.updater import Updater  # noqa: E402
 
 
 class StubOllamaHandler(http.server.BaseHTTPRequestHandler):

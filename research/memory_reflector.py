@@ -26,9 +26,9 @@ if __package__ == "research":
     from research.atomic_io import atomic_write_text
     from research.office_control_plane import ParaMemoryStore
 else:
-    import ingest
-    from atomic_io import atomic_write_text
-    from office_control_plane import ParaMemoryStore
+    from research import ingest
+    from research.atomic_io import atomic_write_text
+    from research.office_control_plane import ParaMemoryStore
 
 
 HALF_LIFE_DAYS = 30.0

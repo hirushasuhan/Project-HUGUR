@@ -10,11 +10,14 @@ from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 
-import automation as auto_mod  # noqa: E402
-import desktop_control as dc_mod  # noqa: E402
-import windows_mcp_server as wmcp  # noqa: E402
-from capabilities import Risk, ToolRequest  # noqa: E402
-from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop  # noqa: E402
+from research import automation as auto_mod  # noqa: E402
+from research import desktop_control as dc_mod  # noqa: E402
+from research import windows_mcp_server as wmcp  # noqa: E402
+from research.capabilities import Risk, ToolRequest  # noqa: E402
+from research.mcp_stdio_server import (  # noqa: E402
+    DEFAULT_MCP_PROTOCOL_VERSION,
+    run_jsonrpc_stdio_loop,
+)
 
 
 class TestWindowsMCPServer(unittest.TestCase):

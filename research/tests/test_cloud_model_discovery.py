@@ -18,8 +18,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import cloud_ai
-from net_guard import UrlRejected
+from research import cloud_ai
+from research.net_guard import UrlRejected
 
 
 class _FakeHTTPResponse:
