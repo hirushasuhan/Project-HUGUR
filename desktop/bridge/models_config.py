@@ -38,6 +38,7 @@ from .singletons import (
     _gguf_indexer,
     _plugin_mgr,
     register_model_storage_root_provider,
+    register_sidecar_roots_sync_provider,
 )
 from .state import runtime_state
 
@@ -1026,4 +1027,12 @@ def _normalize_fit_badge(fit_mode: str) -> str:
     return "HYBRID"
 
 
+def _sync_sidecar_roots(mgr: Any) -> None:
+    """Keep global sidecar manager synchronized with current configured storage roots."""
+    mgr.storage_root = Path(get_model_storage_path())
+    mgr.extra_roots = [Path(r) for r in get_known_storage_roots()]
+    mgr.external_gguf_roots = [Path(r) for r in get_external_gguf_roots()]
+
+
 register_model_storage_root_provider(lambda: Path(get_model_storage_path()))
+register_sidecar_roots_sync_provider(_sync_sidecar_roots)

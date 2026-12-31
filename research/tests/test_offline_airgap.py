@@ -1117,6 +1117,8 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
 
     def test_humanizer_llm_rechecks_internet_live_on_mid_request_toggle(self):
         set_internet_enabled(True)
+        from desktop.bridge.controllers import tools as tools_ctrl
+
         handler = object.__new__(PAIBridgeHandler)
 
         def _local_fails_and_toggles_offline(*args, **kwargs):
@@ -1134,7 +1136,7 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
                 bridge_server, "query_cloud_ai", return_value=(False, "temporary error")
             ),
             patch.object(
-                handler,
+                tools_ctrl,
                 "_pick_humanizer_local_model",
                 return_value=("llama3.2:3b", True),
             ),
@@ -1148,7 +1150,9 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
                 bridge_server, "_call_cloud_chat_with_fallback", create=True
             ) as mock_fallback,
         ):
-            ok, reply = handler._run_humanizer_llm("sys", "rewrite this text")
+            ok, reply = tools_ctrl._run_humanizer_llm(
+                handler, "sys", "rewrite this text"
+            )
 
         self.assertFalse(ok)
         self.assertEqual(reply, "")

@@ -2875,11 +2875,13 @@ class TestBridgeRAGHttpAndPipeline(unittest.TestCase):
         self.assertGreaterEqual(len(res_plan.get("document_citations") or []), 1)
 
         # 2. /image short-circuits before RAG retrieval
+        from desktop.bridge import chat_pipeline_prep
+
         with (
             mock.patch.object(self.rag_store, "retrieve") as mock_ret_img,
             mock.patch.object(
-                handler,
-                "_check_image_generation_availability",
+                chat_pipeline_prep,
+                "check_image_generation_availability",
                 return_value=(True, "pollinations-flux", ""),
             ),
             mock.patch.object(

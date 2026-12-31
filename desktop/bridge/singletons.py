@@ -28,12 +28,19 @@ from .lazy import (  # noqa: E402
 )
 
 _MODEL_STORAGE_ROOT_PROVIDER: Callable[[], Path] | None = None
+_SIDECAR_ROOTS_SYNC_PROVIDER: Callable[[Any], None] | None = None
 
 
 def register_model_storage_root_provider(provider: Callable[[], Path]) -> None:
     """Register the model storage path resolver to avoid upward imports."""
     global _MODEL_STORAGE_ROOT_PROVIDER
     _MODEL_STORAGE_ROOT_PROVIDER = provider
+
+
+def register_sidecar_roots_sync_provider(provider: Callable[[Any], None]) -> None:
+    """Register sidecar storage/external roots synchronization callback."""
+    global _SIDECAR_ROOTS_SYNC_PROVIDER
+    _SIDECAR_ROOTS_SYNC_PROVIDER = provider
 
 
 def _resolve_model_storage_root() -> Path:
@@ -43,7 +50,9 @@ def _resolve_model_storage_root() -> Path:
 
 
 def _get_active_sidecar_manager() -> Any:
-    """Return the active LlamaSidecarManager singleton."""
+    """Return the active LlamaSidecarManager singleton synchronized with configured storage roots."""
+    if _SIDECAR_ROOTS_SYNC_PROVIDER is not None:
+        _SIDECAR_ROOTS_SYNC_PROVIDER(_sidecar_mgr)
     return _sidecar_mgr
 
 

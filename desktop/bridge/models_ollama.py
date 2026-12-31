@@ -1156,9 +1156,9 @@ def _scan_installed_local_models() -> tuple[list[dict[str, Any]], bool]:
                 ),
             }
             if gm.get("arch"):
-                entry["arch"] = gm["arch"]
+                gguf_entry["arch"] = gm["arch"]
             if gm.get("native_ctx"):
-                entry["native_ctx"] = gm["native_ctx"]
+                gguf_entry["native_ctx"] = gm["native_ctx"]
             models_dict[gname.lower()] = gguf_entry
 
     model_list = sorted(list(models_dict.values()), key=lambda x: x["name"])

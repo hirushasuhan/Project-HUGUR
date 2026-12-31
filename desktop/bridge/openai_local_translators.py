@@ -6,7 +6,6 @@ from __future__ import annotations
 import copy
 import json
 import os
-import socket
 import sys
 import urllib.parse
 import uuid
@@ -206,21 +205,6 @@ def _is_valid_openai_origin(
             if cand_parsed is not None and cand_parsed == parsed:
                 return True
     return False
-
-
-def _find_free_loopback_port(preferred: int) -> int:
-    """Find an available loopback port near preferred, falling back to OS ephemeral."""
-    start = max(1024, min(65500, preferred + 1))
-    for cand in range(start, min(65535, start + 25)):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("127.0.0.1", cand))
-                return cand
-            except OSError:
-                continue
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
 
 
 class _LoopbackOpenAIHTTPServer(ThreadingHTTPServer):

@@ -40,9 +40,21 @@ from ..system_service import (
 )
 
 
+def _run_chat_pipeline_sync(
+    handler: Any, body: dict[str, Any], task_id: str | None = None
+) -> dict[str, Any]:
+    """Invoke handler._execute_chat_pipeline_sync when available to preserve test monkeypatching."""
+    fn = getattr(handler, "_execute_chat_pipeline_sync", None)
+    if callable(fn):
+        if task_id is None:
+            return fn(body)  # type: ignore[no-any-return]
+        return fn(body, task_id=task_id)  # type: ignore[no-any-return]
+    return execute_chat_pipeline_sync(body, task_id=task_id)
+
+
 def handle_chat(handler: Any, body: dict[str, Any]) -> None:
     """Execute chat completion synchronously."""
-    res = execute_chat_pipeline_sync(body)
+    res = _run_chat_pipeline_sync(handler, body)
     session_id = str(body.get("session_id") or "").strip()
     is_ephemeral = _is_ephemeral_request(body)
     if res.get("success") and session_id and not is_ephemeral:
@@ -327,7 +339,7 @@ def handle_chat_submit(handler: Any, body: dict[str, Any]) -> None:
                     else "Gathering sources & reasoning in background..."
                 ),
             )
-            res = execute_chat_pipeline_sync(pipeline_body, task_id=task_id)
+            res = _run_chat_pipeline_sync(handler, pipeline_body, task_id=task_id)
             cur_job = _chat_job_manager.get_job(task_id)
             if cur_job and cur_job.get("status") == "aborted":
                 return
@@ -413,6 +425,7 @@ def handle_chat_submit(handler: Any, body: dict[str, Any]) -> None:
 
 def _run_compare_model_worker(
     *,
+    handler: Any,
     tid_w: str,
     model_w: str,
     body_w: dict[str, Any],
@@ -448,10 +461,10 @@ def _run_compare_model_worker(
                 _chat_job_manager.emit_event(
                     tid_w, "phase", {"phase": f"Generating with {model_w}..."}
                 )
-                res = execute_chat_pipeline_sync(body_w, task_id=tid_w)
+                res = _run_chat_pipeline_sync(handler, body_w, task_id=tid_w)
         else:
             _chat_job_manager.update_job(tid_w, phase=f"Generating with {model_w}...")
-            res = execute_chat_pipeline_sync(body_w, task_id=tid_w)
+            res = _run_chat_pipeline_sync(handler, body_w, task_id=tid_w)
 
         if _chat_job_manager.is_job_aborted(tid_w):
             return
@@ -665,6 +678,7 @@ def handle_chat_compare_submit(
         ) -> None:
             with ephemeral_policy.ephemeral_context(is_ephemeral, session_id):
                 _run_compare_model_worker(
+                    handler=handler,
                     tid_w=tid_w,
                     model_w=model_w,
                     body_w=body_w,

@@ -188,13 +188,14 @@ def make_active_llm_invoker(
             )
             return ok_d, rep_d
         if asm["can_use_cloud"] and (is_cloud_model(asm["model"]) or asm["is_virtual"]):
+            images_for_ollama = req["images_for_ollama"]
             ok_c, rep_c = query_cloud_ai(
                 prompt=combined_p,
                 model=asm["model"],
                 temperature=inf["temperature"],
                 top_p=inf["top_p"],
                 max_tokens=asm["cloud_max_tokens"],
-                images=req["images_for_ollama"] or None,
+                images=images_for_ollama or None,
                 on_token=cb,
                 on_reset=rcb,
                 abort_fn=abort_cb,
@@ -365,6 +366,7 @@ def _exec_virtual_route(
     actual_model_used = asm["actual_model_used"]
     prompt = asm["prompt"]
     inf = asm["inf_params"]
+    images_for_ollama = req["images_for_ollama"]
     reply_text = ""
     error_msg = ""
     used_cloud = False
@@ -376,7 +378,7 @@ def _exec_virtual_route(
             temperature=inf["temperature"],
             top_p=inf["top_p"],
             max_tokens=asm["cloud_max_tokens"],
-            images=req["images_for_ollama"] or None,
+            images=images_for_ollama or None,
             on_token=stream_cb,
             on_reset=reset_cb,
             abort_fn=abort_cb,
@@ -467,7 +469,7 @@ def _exec_virtual_route(
                 temperature=inf["temperature"],
                 top_p=inf["top_p"],
                 max_tokens=asm["cloud_max_tokens"],
-                images=req["images_for_ollama"] or None,
+                images=images_for_ollama or None,
                 on_token=stream_cb,
                 on_reset=reset_cb,
                 abort_fn=abort_cb,
@@ -547,13 +549,14 @@ def _exec_explicit_cloud(
             False,
         )
 
+    images_for_ollama = req["images_for_ollama"]
     ok_cloud, res_cloud = query_cloud_ai(
         prompt=prompt,
         model=model,
         temperature=inf["temperature"],
         top_p=inf["top_p"],
         max_tokens=asm["cloud_max_tokens"],
-        images=req["images_for_ollama"] or None,
+        images=images_for_ollama or None,
         on_token=stream_cb,
         on_reset=reset_cb,
         abort_fn=abort_cb,

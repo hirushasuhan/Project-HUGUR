@@ -18,7 +18,7 @@ import reasoning_engine
 import skill_learner
 import thinking_engine
 
-from desktop.bridge_server import ChatJobManager, PAIBridgeHandler
+from desktop.bridge_server import ChatJobManager
 
 
 def _synth_secret_token() -> str:
@@ -57,8 +57,11 @@ class TestConversationalCoreferenceAndMemory(unittest.TestCase):
                 "content": "Bitcoin is trading near 95000 USD today.",
             },
         ]
-        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        aligned_q, _ctx = handler._compact_and_align_conversation_history(
+        from desktop.bridge.chat_pipeline_prep import (
+            compact_and_align_conversation_history,
+        )
+
+        aligned_q, _ctx = compact_and_align_conversation_history(
             history, "eeka ada wadi welada?"
         )
         self.assertIn("Bitcoin", aligned_q)
@@ -951,12 +954,15 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertNotIn("Donald", c_mod.resolved_search_query)
 
         # Bridge helper must likewise keep standalone questions isolated
-        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        q_pres, _ = handler._compact_and_align_conversation_history(
+        from desktop.bridge.chat_pipeline_prep import (
+            compact_and_align_conversation_history,
+        )
+
+        q_pres, _ = compact_and_align_conversation_history(
             hist, "who is the president of the us?"
         )
         self.assertNotIn("WPA2", q_pres)
-        q_mod, _ = handler._compact_and_align_conversation_history(
+        q_mod, _ = compact_and_align_conversation_history(
             hist_trump, "what model aye you?"
         )
         self.assertNotIn("Donald", q_mod)

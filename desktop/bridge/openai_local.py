@@ -42,7 +42,6 @@ from .openai_local_translators import (
     _build_responses_output_items,  # noqa: F401
     _extract_anthropic_base64_image,  # noqa: F401
     _extract_responses_image_url,  # noqa: F401
-    _find_free_loopback_port,
     _format_openai_messages_to_prompt,  # noqa: F401
     _is_anthropic_messages_path,
     _is_loopback_origin,  # noqa: F401
@@ -65,6 +64,21 @@ from .openai_local_translators import (
 _OPENAI_RESPONSES_STORE_MAX = 200
 _OPENAI_RESPONSES_STORE_MAX_BYTES = 16 * 1024 * 1024
 _OPENAI_RESPONSES_STORE_TTL_SECONDS = 3600.0
+
+
+def _find_free_loopback_port(preferred: int) -> int:
+    """Find an available loopback port near preferred, falling back to OS ephemeral."""
+    start = max(1024, min(65500, preferred + 1))
+    for cand in range(start, min(65535, start + 25)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            try:
+                s.bind(("127.0.0.1", cand))
+                return cand
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
 
 
 class OpenAILocalHandler(

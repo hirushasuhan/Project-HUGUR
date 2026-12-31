@@ -73,11 +73,6 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
 
         return execute_chat_pipeline_sync(body, task_id=task_id)
 
-    def _handle_chat_followups(self, body: dict[str, Any]) -> None:
-        from .controllers.chat import handle_chat_followups
-
-        handle_chat_followups(self, body)
-
     def log_message(self, format: str, *args: Any) -> None:
         """Suppress or safely route HTTP access logs."""
         if sys.stderr is not None:
