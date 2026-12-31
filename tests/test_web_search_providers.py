@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import socket
 import tempfile
 import threading
 import unittest
@@ -18,7 +19,7 @@ from unittest.mock import patch
 
 from desktop import bridge_server
 from research import config as hugur_config
-from research import internet_service, search_providers
+from research import internet_service, net_guard, search_providers
 
 
 class _FakeHTTPResponse:
@@ -171,6 +172,123 @@ class TestWebSearchConfigAndCredentials(unittest.TestCase):
         )
         self.assertFalse(ok_bridge)
         self.assertIn("8765", err_bridge)
+
+    def test_offline_url_syntax_validator_blocks_private_literals_without_dns(
+        self,
+    ) -> None:
+        os.environ["PAI_INTERNET_ENABLED"] = "0"
+        with patch(
+            "socket.getaddrinfo",
+            side_effect=AssertionError("DNS must not be called in no-DNS mode"),
+        ) as mock_dns:
+            parts, ips = net_guard.validate_url_syntax_and_literal_ip(
+                "https://offline-probe.example.invalid/search",
+                allow_private=False,
+            )
+            self.assertEqual(parts.hostname, "offline-probe.example.invalid")
+            self.assertEqual(ips, [])
+
+            parts2, ips2 = net_guard.validate_url(
+                "https://offline-probe.example.invalid/search",
+                allow_private=False,
+                resolve_dns=False,
+            )
+            self.assertEqual(parts2.hostname, "offline-probe.example.invalid")
+            self.assertEqual(ips2, [])
+
+            for blocked_url in (
+                "http://127.0.0.1:8080/search",
+                "http://127.0.0.1/search",
+                "http://169.254.169.254/",
+                "http://10.0.0.1/search",
+                "http://[::1]/search",
+                "http://localhost/search",
+                "http://sub.localhost/search",
+                "ftp://example.com/search",
+                "https://user:pass@example.com/search",
+            ):
+                with (
+                    self.subTest(blocked_url=blocked_url),
+                    self.assertRaises(net_guard.UrlRejected),
+                ):
+                    net_guard.validate_url_syntax_and_literal_ip(
+                        blocked_url, allow_private=False
+                    )
+
+            _p, priv_ips = net_guard.validate_url_syntax_and_literal_ip(
+                "http://127.0.0.1:8080/search", allow_private=True
+            )
+            self.assertEqual(priv_ips, ["127.0.0.1"])
+
+            # Default validate_url still enforces OfflineModeRejected when offline
+            with self.assertRaises(net_guard.OfflineModeRejected):
+                net_guard.validate_url("https://offline-probe.example.invalid/search")
+
+            mock_dns.assert_not_called()
+            self.assertEqual(os.environ.get("PAI_INTERNET_ENABLED"), "0")
+
+    def test_save_web_search_config_offline_never_resolves_dns_or_mutates_env(
+        self,
+    ) -> None:
+        os.environ["PAI_INTERNET_ENABLED"] = "0"
+        with patch(
+            "socket.getaddrinfo",
+            side_effect=AssertionError("DNS must not be called while offline"),
+        ) as mock_dns:
+            ok, _msg, pub = search_providers.save_web_search_config(
+                {
+                    "provider": "custom_http",
+                    "endpoint_url": "https://offline-probe.example.invalid/search",
+                    "allow_private_endpoint": False,
+                }
+            )
+            self.assertTrue(ok)
+            self.assertEqual(
+                pub["endpoint_url"], "https://offline-probe.example.invalid/search"
+            )
+            self.assertEqual(os.environ.get("PAI_INTERNET_ENABLED"), "0")
+
+            for private_ep in (
+                "http://127.0.0.1:8080/search",
+                "http://169.254.169.254/",
+                "http://localhost/search",
+            ):
+                ok_priv, err_priv, _ = search_providers.save_web_search_config(
+                    {
+                        "provider": "custom_http",
+                        "endpoint_url": private_ep,
+                        "allow_private_endpoint": False,
+                    }
+                )
+                self.assertFalse(ok_priv, f"Expected {private_ep} to fail closed")
+                self.assertIn("Allow local or private network endpoint", err_priv)
+
+            # Bridge port stays blocked even when allow_private_endpoint is True
+            ok_bridge, err_bridge, _ = search_providers.save_web_search_config(
+                {
+                    "provider": "searxng",
+                    "endpoint_url": "http://127.0.0.1:8765/api/status",
+                    "allow_private_endpoint": True,
+                }
+            )
+            self.assertFalse(ok_bridge)
+            self.assertIn("8765", err_bridge)
+
+            # Valid private literal succeeds when explicitly opted in
+            ok_opt_in, _msg_opt_in, pub_opt_in = (
+                search_providers.save_web_search_config(
+                    {
+                        "provider": "searxng",
+                        "endpoint_url": "http://127.0.0.1:8080/search",
+                        "allow_private_endpoint": True,
+                    }
+                )
+            )
+            self.assertTrue(ok_opt_in)
+            self.assertTrue(pub_opt_in["allow_private_endpoint"])
+
+            mock_dns.assert_not_called()
+            self.assertEqual(os.environ.get("PAI_INTERNET_ENABLED"), "0")
 
 
 class TestSearchProvidersDispatchAndFilters(unittest.TestCase):
@@ -592,6 +710,110 @@ class TestSearchBridgeRoutes(unittest.TestCase):
             self.assertTrue(s_data["success"])
             self.assertEqual(len(s_data["results"]), 2)
             self.assertEqual(s_data["provider"], "brave")
+
+    def test_offline_overlapping_search_config_posts_keep_airgap_and_skip_dns(
+        self,
+    ) -> None:
+        os.environ["PAI_INTERNET_ENABLED"] = "0"
+        orig_getaddrinfo = socket.getaddrinfo
+        non_loopback_dns_calls: list[Any] = []
+        dns_lock = threading.Lock()
+
+        def instrumented_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+            host_str = str(host or "").strip().lower()
+            if host_str not in ("127.0.0.1", "localhost", "::1", ""):
+                with dns_lock:
+                    non_loopback_dns_calls.append(host_str)
+                raise socket.gaierror(f"Blocked non-loopback DNS lookup for {host_str}")
+            return orig_getaddrinfo(host, *args, **kwargs)
+
+        # Baseline GET /api/search/config must report internet_enabled == False
+        st_base, base_data = self._request("GET", "/api/search/config")
+        self.assertEqual(st_base, 200)
+        self.assertFalse(base_data["internet_enabled"])
+
+        orig_offline_validate = net_guard.validate_url_syntax_and_literal_ip
+        req1_in_flight = threading.Event()
+        release_req1 = threading.Event()
+
+        def synchronized_offline_validate(
+            url: str, *args: Any, **kwargs: Any
+        ) -> tuple[Any, list[str]]:
+            if "offline-probe-1.example.invalid" in url:
+                req1_in_flight.set()
+                release_req1.wait(timeout=5.0)
+            return orig_offline_validate(url, *args, **kwargs)
+
+        results: dict[str, tuple[int, dict[str, Any]]] = {}
+
+        def run_post(key: str, endpoint: str) -> None:
+            results[key] = self._request(
+                "POST",
+                "/api/search/config",
+                {
+                    "provider": "custom_http",
+                    "endpoint_url": endpoint,
+                    "allow_private_endpoint": False,
+                },
+            )
+
+        with (
+            patch("socket.getaddrinfo", side_effect=instrumented_getaddrinfo),
+            patch.object(
+                net_guard,
+                "validate_url_syntax_and_literal_ip",
+                side_effect=synchronized_offline_validate,
+            ),
+        ):
+            t1 = threading.Thread(
+                target=run_post,
+                args=("req1", "https://offline-probe-1.example.invalid/search"),
+            )
+            t2 = threading.Thread(
+                target=run_post,
+                args=("req2", "https://offline-probe-2.example.invalid/search"),
+            )
+            t1.start()
+            self.assertTrue(
+                req1_in_flight.wait(timeout=5.0),
+                "First POST /api/search/config did not enter offline validation",
+            )
+
+            # While request #1 is in flight, start request #2 and probe GET /api/search/config
+            t2.start()
+            st_mid, mid_data = self._request("GET", "/api/search/config")
+            self.assertEqual(st_mid, 200)
+            self.assertFalse(mid_data["internet_enabled"])
+            self.assertEqual(os.environ.get("PAI_INTERNET_ENABLED"), "0")
+
+            release_req1.set()
+            t1.join(timeout=5.0)
+            t2.join(timeout=5.0)
+
+            self.assertEqual(results["req1"][0], 200)
+            self.assertTrue(results["req1"][1]["success"])
+            self.assertEqual(results["req2"][0], 200)
+            self.assertTrue(results["req2"][1]["success"])
+
+            # Private IP literal must still be rejected offline when allow_private_endpoint=False
+            st_priv, priv_data = self._request(
+                "POST",
+                "/api/search/config",
+                {
+                    "provider": "custom_http",
+                    "endpoint_url": "http://169.254.169.254/",
+                    "allow_private_endpoint": False,
+                },
+            )
+            self.assertEqual(st_priv, 400)
+            self.assertFalse(priv_data["success"])
+
+            st_after, after_data = self._request("GET", "/api/search/config")
+            self.assertEqual(st_after, 200)
+            self.assertFalse(after_data["internet_enabled"])
+
+        self.assertEqual(non_loopback_dns_calls, [])
+        self.assertEqual(os.environ.get("PAI_INTERNET_ENABLED"), "0")
 
 
 if __name__ == "__main__":
