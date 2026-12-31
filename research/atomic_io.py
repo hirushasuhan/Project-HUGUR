@@ -7,17 +7,28 @@ Provides durable atomic writes with:
 - Full file-descriptor and temporary-file cleanup on every exception path
 - Optional POSIX `mode` enforcement (e.g. `0o600` for secrets/memory)
 - `O_CREAT | O_EXCL | O_NOFOLLOW` temp creation and optional symlink/reparse rejection
+
+Also provides `interprocess_lock()` for read-modify-write updates of a shared file.
 """
 
 from __future__ import annotations
 
+import errno
 import importlib
 import json
 import os
 import secrets
+import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 
 def _load_path_security() -> Any:
@@ -280,3 +291,45 @@ def atomic_write_json(
         max_attempts=max_attempts,
         retry_delay=retry_delay,
     )
+
+
+def _try_lock(fd: int) -> bool:
+    try:
+        if sys.platform == "win32":
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+            return False
+        raise
+
+
+@contextmanager
+def interprocess_lock(path: PathLike, *, timeout: float) -> Iterator[None]:
+    """Hold an exclusive lock on `path` across processes and threads.
+
+    The lock file is only locked, never read, so its content cannot matter. The OS
+    drops the lock when its holder exits. Raises `TimeoutError` after `timeout`
+    seconds, and `OSError` if the lock file cannot be opened or is a link.
+    """
+    if _is_symlink_or_reparse(path):
+        raise OSError(errno.ELOOP, "Refusing to lock a link", str(path))
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    try:
+        deadline = time.monotonic() + timeout
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Lock is held by another process: {path}")
+            time.sleep(0.01)
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    finally:
+        os.close(fd)  # releases flock
