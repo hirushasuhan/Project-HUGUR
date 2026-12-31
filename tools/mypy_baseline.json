@@ -5,7 +5,7 @@
   "production_file_count": 195,
   "clean_file_count": 147,
   "legacy_file_count": 48,
-  "total_legacy_errors": 667,
+  "total_legacy_errors": 666,
   "baseline_errors": {
     "desktop/apply_pending_update.py": 18,
     "desktop/bridge/chat_jobs.py": 13,
@@ -48,7 +48,7 @@
     "research/memory_optimizer.py": 4,
     "research/model_hub.py": 2,
     "research/multi_agent.py": 2,
-    "research/pai_setup.py": 4,
+    "research/pai_setup.py": 3,
     "research/pc_diagnostics.py": 2,
     "research/reasoner.py": 1,
     "research/sidecar_installer.py": 3,
