@@ -2099,7 +2099,7 @@ class TestPaiSetupP3(unittest.TestCase):
                 "import os, sys\n"
                 "from pathlib import Path\n"
                 "sys.path.insert(0, sys.argv[1])\n"
-                "import pai_setup\n"
+                "from research import pai_setup\n"
                 "expected = (Path(pai_setup.__file__).resolve().parent / 'catalog.json')\n"
                 "actual = pai_setup.DEFAULT_CATALOG_PATH.resolve()\n"
                 "assert actual == expected, f'Mismatch: {actual} != {expected}'\n"
@@ -2109,7 +2109,7 @@ class TestPaiSetupP3(unittest.TestCase):
             env_hostile["PAI_DIR"] = str(external_dir)
             env_hostile["LOCALAPPDATA"] = str(external_dir)
             p = subprocess.run(
-                [sys.executable, "-c", code, str(RESEARCH_DIR)],
+                [sys.executable, "-c", code, str(REPO_ROOT)],
                 capture_output=True,
                 text=True,
                 env=env_hostile,

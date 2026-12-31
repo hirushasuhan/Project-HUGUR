@@ -1284,7 +1284,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
                     k32, adv, events = self._make_tracking_harness()
                     sb = self._build_sandbox(scratch_dir, k32, adv)
                     with mock.patch(
-                        "sandbox_win32.ensure_sandbox_runtime",
+                        "research.sandbox_win32.ensure_sandbox_runtime",
                         return_value="python.exe",
                     ):
                         res = sb.execute(candidate)
@@ -1317,16 +1317,16 @@ class TestWin32SandboxHardening(unittest.TestCase):
                 sb = self._build_sandbox(scratch_dir, k32, adv)
                 realpath_ctx = (
                     mock.patch(
-                        "sandbox_win32.os.path.realpath", side_effect=_fake_realpath
+                        "research.sandbox_win32.os.path.realpath", side_effect=_fake_realpath
                     )
                     if mocked_realpath
                     else mock.patch(
-                        "sandbox_win32.os.path.realpath", wraps=real_realpath
+                        "research.sandbox_win32.os.path.realpath", wraps=real_realpath
                     )
                 )
                 with (
                     mock.patch(
-                        "sandbox_win32.ensure_sandbox_runtime",
+                        "research.sandbox_win32.ensure_sandbox_runtime",
                         return_value="python.exe",
                     ),
                     realpath_ctx,
@@ -1345,11 +1345,11 @@ class TestWin32SandboxHardening(unittest.TestCase):
                 sb = self._build_sandbox(scratch_dir, k32, adv)
                 with (
                     mock.patch(
-                        "sandbox_win32.ensure_sandbox_runtime",
+                        "research.sandbox_win32.ensure_sandbox_runtime",
                         return_value="python.exe",
                     ),
                     mock.patch(
-                        "sandbox_win32.os.path.commonpath",
+                        "research.sandbox_win32.os.path.commonpath",
                         side_effect=ValueError("Paths don't have the same drive"),
                     ),
                 ):
@@ -1370,7 +1370,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
                     k32, adv, events = self._make_tracking_harness()
                     sb = self._build_sandbox(scratch_dir, k32, adv)
                     with mock.patch(
-                        "sandbox_win32.ensure_sandbox_runtime",
+                        "research.sandbox_win32.ensure_sandbox_runtime",
                         return_value="python.exe",
                     ):
                         res = sb.execute(valid_script)
@@ -1403,7 +1403,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
             k32, adv, events = self._make_tracking_harness()
             sb = self._build_sandbox(td, k32, adv)
             with mock.patch(
-                "sandbox_win32.ensure_sandbox_runtime", return_value=runtime_py
+                "research.sandbox_win32.ensure_sandbox_runtime", return_value=runtime_py
             ):
                 res = sb.execute(script, args=tricky_args)
 
@@ -1431,7 +1431,7 @@ class TestWin32SandboxHardening(unittest.TestCase):
                     k32, adv, events = self._make_tracking_harness()
                     sb = self._build_sandbox(td, k32, adv)
                     with mock.patch(
-                        "sandbox_win32.ensure_sandbox_runtime",
+                        "research.sandbox_win32.ensure_sandbox_runtime",
                         return_value=runtime_py,
                     ):
                         with self.assertRaises(ValueError):
