@@ -3050,9 +3050,7 @@ class _ChatPipelineHandlerMixin:
         with ephemeral_policy.ephemeral_context(is_eph, req_sid):
             from . import handler as _handler_mod
 
-            impl_fn = getattr(
-                _handler_mod.PAIBridgeHandler, "_execute_chat_pipeline_sync_impl"
-            )
+            impl_fn = _handler_mod.PAIBridgeHandler._execute_chat_pipeline_sync_impl
             return impl_fn(self, body, task_id=task_id)
 
     def _execute_chat_pipeline_sync_impl(
