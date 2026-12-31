@@ -11,7 +11,6 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
-import webbrowser
 from pathlib import Path
 from typing import Any
 
@@ -84,16 +83,6 @@ def append_log(msg: str, level: str | None = None, source: str | None = None) ->
             sys.stderr.flush()
     except (OSError, ValueError):
         pass
-
-
-platform_ops: Any
-try:
-    from desktop import platform_ops
-except ImportError:
-    try:
-        import platform_ops  # type: ignore[import-not-found,no-redef]
-    except ImportError:
-        platform_ops = None
 
 
 def _ensure_package_in_sys_modules(pkg_name: str, pkg_dir: Path) -> bool:
@@ -371,6 +360,29 @@ class _LazySymbolProxy:
     def __radd__(self, other: Any) -> Any:
         return other + self._lazy_resolve()
 
+    def __int__(self) -> int:
+        return int(self._lazy_resolve())
+
+    def __lt__(self, other: Any) -> bool:
+        if isinstance(other, _LazySymbolProxy):
+            other = other._lazy_resolve()
+        return self._lazy_resolve() < other
+
+    def __le__(self, other: Any) -> bool:
+        if isinstance(other, _LazySymbolProxy):
+            other = other._lazy_resolve()
+        return self._lazy_resolve() <= other
+
+    def __gt__(self, other: Any) -> bool:
+        if isinstance(other, _LazySymbolProxy):
+            other = other._lazy_resolve()
+        return self._lazy_resolve() > other
+
+    def __ge__(self, other: Any) -> bool:
+        if isinstance(other, _LazySymbolProxy):
+            other = other._lazy_resolve()
+        return self._lazy_resolve() >= other
+
     def __repr__(self) -> str:
         val = object.__getattribute__(self, "_resolved")
         if val is not _UNRESOLVED:
@@ -606,58 +618,30 @@ score_query_complexity = _LazySymbolProxy(
     _thinking_engine_mod, "score_query_complexity"
 )
 
-try:
-    from desktop.attachment_vault import (
-        IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
-    )
-    from desktop.attachment_vault import (
-        SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
-    )
-    from desktop.attachment_vault import (
-        VaultSecurityError,
-        get_attachment_vault,
-        sanitize_session_id,
-    )
-    from desktop.attachment_vault import (
-        estimate_tokens as _vault_estimate_tokens,
-    )
-    from desktop.attachment_vault import (
-        parse_document_full as _vault_parse_document_full,
-    )
-    from desktop.attachment_vault import (
-        verify_mime_and_magic as _vault_verify_mime,
-    )
-except ImportError:
-    try:
-        from attachment_vault import (  # type: ignore[import-not-found,no-redef]
-            IMAGE_EXTENSIONS as _VAULT_IMAGE_EXTENSIONS,
-        )
-        from attachment_vault import (  # type: ignore[import-not-found,no-redef]
-            SAFE_THUMBNAIL_MIME_TYPES as _VAULT_SAFE_THUMBNAIL_MIMES,
-        )
-        from attachment_vault import (  # type: ignore[import-not-found,no-redef]
-            VaultSecurityError,
-            get_attachment_vault,
-            sanitize_session_id,
-        )
-        from attachment_vault import (  # type: ignore[import-not-found,no-redef]
-            estimate_tokens as _vault_estimate_tokens,
-        )
-        from attachment_vault import (  # type: ignore[import-not-found,no-redef]
-            parse_document_full as _vault_parse_document_full,
-        )
-        from attachment_vault import (  # type: ignore[import-not-found,no-redef]
-            verify_mime_and_magic as _vault_verify_mime,
-        )
-    except ImportError:
-        _VAULT_IMAGE_EXTENSIONS = frozenset()  # type: ignore[assignment]
-        _VAULT_SAFE_THUMBNAIL_MIMES = frozenset()  # type: ignore[assignment]
-        VaultSecurityError = RuntimeError  # type: ignore[assignment,misc]
-        get_attachment_vault = None  # type: ignore[assignment]
-        sanitize_session_id = None  # type: ignore[assignment]
-        _vault_estimate_tokens = None  # type: ignore[assignment]
-        _vault_parse_document_full = None  # type: ignore[assignment]
-        _vault_verify_mime = None  # type: ignore[assignment]
+platform_ops: Any = _LazyModuleProxy("platform_ops", loader=_import_desktop_module)
+
+_attachment_vault_mod = _LazyModuleProxy(
+    "attachment_vault", loader=_import_desktop_module
+)
+_VAULT_IMAGE_EXTENSIONS: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "IMAGE_EXTENSIONS"
+)
+_VAULT_SAFE_THUMBNAIL_MIMES: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "SAFE_THUMBNAIL_MIME_TYPES"
+)
+get_attachment_vault: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "get_attachment_vault"
+)
+sanitize_session_id: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "sanitize_session_id"
+)
+_vault_estimate_tokens: Any = _LazySymbolProxy(_attachment_vault_mod, "estimate_tokens")
+_vault_parse_document_full: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "parse_document_full"
+)
+_vault_verify_mime: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "verify_mime_and_magic"
+)
 
 ephemeral_policy = _LazyModuleProxy("ephemeral_policy")
 
@@ -1083,3 +1067,9 @@ def _parse_preset_id_from_path(path: str) -> str | None:
     ):
         return None
     return decoded
+
+
+def __getattr__(name: str) -> Any:
+    if name == "VaultSecurityError":
+        return _attachment_vault_mod.VaultSecurityError
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
