@@ -13,8 +13,8 @@ import queue
 import re
 import secrets
 import select
-import socket
 import shutil
+import socket
 import sys
 import threading
 import time
