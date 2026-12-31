@@ -383,6 +383,45 @@ def _validate_search_request_url(
     return parts, validated_ips
 
 
+def _normalize_endpoint_origin(url: str) -> tuple[str, str, int] | None:
+    """Normalize an HTTP(S) endpoint URL to (scheme, hostname, effective_port)."""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    scheme = (parts.scheme or "").strip().lower()
+    if scheme not in ("http", "https"):
+        return None
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, effective_port)
+
+
+def _endpoint_matches_saved_origin(
+    prov_id: str,
+    target_endpoint_url: str,
+    saved_cfg: dict[str, Any],
+) -> bool:
+    """Return True iff saved_cfg is for prov_id and target_endpoint_url shares its origin."""
+    saved_prov = str(saved_cfg.get("provider") or "").strip().lower()
+    if saved_prov != (prov_id or "").strip().lower():
+        return False
+    saved_origin = _normalize_endpoint_origin(str(saved_cfg.get("endpoint_url") or ""))
+    target_origin = _normalize_endpoint_origin(target_endpoint_url)
+    if saved_origin is None or target_origin is None:
+        return False
+    return saved_origin == target_origin
+
+
 def _validate_endpoint_for_provider(
     provider_id: str,
     endpoint_url: str,
@@ -528,6 +567,7 @@ def save_web_search_config(
             "preferred_models": {},
             "privacy_mode": "local-only",
         }
+    prev_web_search = _normalize_web_search_dict(user_cfg.get("web_search"))
     user_cfg["web_search"] = non_secret_cfg
     try:
         _config.save_user_config(user_cfg, config_path=resolved_cfg_path)
@@ -535,6 +575,7 @@ def save_web_search_config(
         return False, str(exc), {}
 
     # Persist or clear encrypted API key separately in search_credentials.json
+    cleared_for_origin_change = False
     if clear_api_key:
         ok_k, msg_k = clear_search_api_key(prov, config_dir=config_dir)
         if not ok_k:
@@ -543,10 +584,25 @@ def save_web_search_config(
         ok_k, msg_k = save_search_api_key(prov, str(api_key), config_dir=config_dir)
         if not ok_k:
             return False, msg_k, {}
+    elif (
+        prov_cls.supports_endpoint_url
+        and not _endpoint_matches_saved_origin(prov, endpoint_url, prev_web_search)
+        and bool(get_search_credentials_status(config_dir=config_dir).get(prov, False))
+    ):
+        ok_k, msg_k = clear_search_api_key(prov, config_dir=config_dir)
+        if not ok_k:
+            return False, msg_k, {}
+        cleared_for_origin_change = True
+
+    msg = f"Web search settings saved ({prov_cls.label})."
+    if cleared_for_origin_change:
+        msg += (
+            " Previous stored API key was cleared because the endpoint origin changed."
+        )
 
     return (
         True,
-        f"Web search settings saved ({prov_cls.label}).",
+        msg,
         get_public_search_config(config_path=resolved_cfg_path, config_dir=config_dir),
     )
 
@@ -1096,6 +1152,7 @@ def execute_provider_search(
     timeout: float = 6.0,
     config: dict[str, Any] | None = None,
     api_key: str | None = None,
+    allow_stored_key: bool = True,
     config_path: str | None = None,
     config_dir: str | None = None,
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:
@@ -1112,11 +1169,13 @@ def execute_provider_search(
         if max_results is not None
         else cfg["result_count"]
     )
-    resolved_key = (
-        api_key.strip()
-        if isinstance(api_key, str) and api_key.strip()
-        else get_search_api_key(prov_id, config_dir=config_dir)
-    )
+    explicit_key = api_key.strip() if isinstance(api_key, str) else ""
+    if explicit_key:
+        resolved_key = explicit_key
+    elif allow_stored_key:
+        resolved_key = get_search_api_key(prov_id, config_dir=config_dir)
+    else:
+        resolved_key = ""
 
     # Fetch slightly more if domain filtering is active so we can still fill effective_max
     fetch_count = (
@@ -1160,7 +1219,10 @@ def test_search_provider(
             "error": "Internet access is disabled in HUGUR settings (offline air-gap mode).",
         }
 
-    base_cfg = get_web_search_config(config_path=config_path)
+    resolved_cfg_path = config_path or (
+        os.path.join(config_dir, "config.json") if config_dir else None
+    )
+    base_cfg = get_web_search_config(config_path=resolved_cfg_path)
     merged = dict(base_cfg)
     if isinstance(settings, dict):
         if "provider" in settings:
@@ -1211,6 +1273,13 @@ def test_search_provider(
         }
 
     prov_cls = SEARCH_PROVIDER_REGISTRY[prov_id]
+    explicit_key = api_key.strip() if isinstance(api_key, str) else ""
+    allow_stored_key = True
+    if prov_cls.supports_endpoint_url and not explicit_key:
+        allow_stored_key = _endpoint_matches_saved_origin(
+            prov_id, str(merged.get("endpoint_url") or ""), base_cfg
+        )
+
     test_query = (query or "").strip() or "python documentation"
     test_count = min(merged["result_count"], 5)
     t0 = time.monotonic()
@@ -1221,7 +1290,8 @@ def test_search_provider(
             timeout=timeout,
             config=merged,
             api_key=api_key,
-            config_path=config_path,
+            allow_stored_key=allow_stored_key,
+            config_path=resolved_cfg_path,
             config_dir=config_dir,
         )
         latency_ms = max(1, int(round((time.monotonic() - t0) * 1000)))
