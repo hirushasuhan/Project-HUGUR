@@ -71,6 +71,7 @@ def _append_windows_cim_lines(lines: list[str]) -> None:
                 capture_output=True,
                 text=True,
                 timeout=10,
+                check=False,
             )
             return proc.stdout.strip()
         except Exception as exc:

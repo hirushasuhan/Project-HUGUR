@@ -453,7 +453,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -472,7 +472,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -491,7 +491,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -528,7 +528,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -546,7 +546,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -564,7 +564,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -582,7 +582,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -600,7 +600,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -620,7 +620,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -644,7 +644,7 @@ class TestUpdaterDifferential(unittest.TestCase):
 
         # Rust verify_release call raises hard error
         rel_dir = make_test_release(self.src_dir, version="0.3.0")
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -666,7 +666,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -687,7 +687,7 @@ class TestUpdaterDifferential(unittest.TestCase):
         u = Updater(self.trust_dir, self.install_dir)
         with self.assertRaises(UpdateRejected):
             u.verify_release(rel_dir)
-        with self.assertRaises(Exception):
+        with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
             pai_core_bridge.call_core_bridge(
                 "verify_release",
                 release_dir=rel_dir,
@@ -1087,7 +1087,7 @@ class TestUpdaterDifferential(unittest.TestCase):
             rel_low = make_test_release(self.src_dir, version=low)
             with self.assertRaises(UpdateRejected):
                 u._verify_release_py(rel_low, check_rollback=True)
-            with self.assertRaises(Exception):
+            with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
                 pai_core_bridge.call_core_bridge(
                     "verify_release",
                     release_dir=rel_low,
@@ -1143,7 +1143,7 @@ class TestUpdaterDifferential(unittest.TestCase):
             )
             with self.assertRaises(UpdateRejected):
                 u._verify_release_py(rel_bad, check_rollback=False)
-            with self.assertRaises(Exception):
+            with self.assertRaises((RuntimeError, ValueError, UpdateRejected)):
                 pai_core_bridge.call_core_bridge(
                     "verify_release",
                     release_dir=rel_bad,

@@ -139,8 +139,8 @@ class FrozenTestSuite:
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name.startswith("test")
         }
-        main_calls = []
-        new_body = []
+        main_calls: list[ast.stmt] = []
+        new_body: list[ast.stmt] = []
         for stmt in tree.body:
             if (
                 isinstance(stmt, ast.Expr)
@@ -190,26 +190,26 @@ class FrozenTestSuite:
             elif isinstance(node, ast.Assert):
                 has_module_assert = True
 
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assert):
+        for walked in ast.walk(tree):
+            if isinstance(walked, ast.Assert):
                 assertions += 1
-            elif isinstance(node, ast.Call):
+            elif isinstance(walked, ast.Call):
                 # Check for unittest assertions (self.assertEqual, etc.)
-                if isinstance(node.func, ast.Attribute) and node.func.attr.startswith(
-                    "assert"
-                ):
+                if isinstance(
+                    walked.func, ast.Attribute
+                ) and walked.func.attr.startswith("assert"):
                     assertions += 1
-                elif isinstance(node.func, ast.Name):
-                    symbols.add(node.func.id)
-                elif isinstance(node.func, ast.Attribute) and isinstance(
-                    node.func.value, ast.Name
+                elif isinstance(walked.func, ast.Name):
+                    symbols.add(walked.func.id)
+                elif isinstance(walked.func, ast.Attribute) and isinstance(
+                    walked.func.value, ast.Name
                 ):
-                    if node.func.value.id in ("solution", "sol"):
-                        symbols.add(node.func.attr)
+                    if walked.func.value.id in ("solution", "sol"):
+                        symbols.add(walked.func.attr)
 
-            elif isinstance(node, ast.ImportFrom):
-                if node.module in ("solution", "sol"):
-                    for alias in node.names:
+            elif isinstance(walked, ast.ImportFrom):
+                if walked.module in ("solution", "sol"):
+                    for alias in walked.names:
                         symbols.add(alias.name)
 
         if has_module_assert and not expected_ids:

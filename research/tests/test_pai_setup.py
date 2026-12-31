@@ -773,6 +773,7 @@ class TestPaiSetupP3(unittest.TestCase):
             [sys.executable, str(setup_script), "--survey-only"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc.returncode, 0, f"pai_setup.py --survey-only failed:\n{proc.stderr}"
@@ -1664,6 +1665,7 @@ class TestPaiSetupP3(unittest.TestCase):
             [sys.executable, str(setup_script), "--pull-model", "bad_id_no_colon"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc_bad_id.returncode, 1)
         self.assertIn("invalid", proc_bad_id.stderr.lower())
@@ -1673,6 +1675,7 @@ class TestPaiSetupP3(unittest.TestCase):
             [sys.executable, str(setup_script), "--pull-model", "unverified-vendor:3b"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc_unverified.returncode, 1)
         self.assertIn("unverified", proc_unverified.stderr.lower())
@@ -1729,6 +1732,7 @@ class TestPaiSetupP3(unittest.TestCase):
             capture_output=True,
             text=True,
             env=env,
+            check=False,
         )
         self.assertEqual(
             proc_help.returncode, 0, f"pai setup --help failed: {proc_help.stderr}"
@@ -1759,6 +1763,7 @@ class TestPaiSetupP3(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=env,
+                check=False,
             )
             self.assertEqual(
                 p.returncode, 0, f"Subcommand '{sub} --help' failed: {p.stderr}"
@@ -1784,6 +1789,7 @@ class TestPaiSetupP3(unittest.TestCase):
             capture_output=True,
             text=True,
             env=env,
+            check=False,
         )
         self.assertEqual(proc_main_help.returncode, 0)
         golden_main = (golden_dir / "help_pai.txt").read_text(encoding="utf-8")
@@ -1853,6 +1859,7 @@ class TestPaiSetupP3(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=env_shadow,
+                check=False,
             )
             self.assertEqual(
                 p_survey.returncode,
@@ -1867,6 +1874,7 @@ class TestPaiSetupP3(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=env_shadow,
+                check=False,
             )
             self.assertEqual(
                 p_survey.returncode, 0, f"pai setup --help failed: {p_survey.stderr}"
@@ -2098,6 +2106,7 @@ class TestPaiSetupP3(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 env=env_hostile,
+                check=False,
             )
             self.assertEqual(
                 p.returncode, 0, f"Hostile env altered DEFAULT_CATALOG_PATH: {p.stderr}"

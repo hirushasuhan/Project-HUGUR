@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: models/header_memory.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // =========================================================================
 // Unified Header Model, Live VRAM Meter, Preload Status, 1-Click Eject & Memory Popover
@@ -1548,14 +1548,11 @@ export function setupMemoryOptimizer() {
 }
 
 
-registerCompatGlobals({ _formatMemGb, modelNamesMatch, isLocalModelName, getNormalizedLoadedModels, getResidentModelEntry, hasAnyResidentLocalModel, getResidencySignature, updateModelTriggerDescription, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, scheduleNextMemoryPoll, triggerActiveMemoryPolling, renderUnifiedMemoryUnavailable, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, ejectResidentModel, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, openMemoryOptimizerModal, closeMemoryOptimizerModal, setupMemoryOptimizer, MEM_POLL_ACTIVE_MS, applyPreloadRecoveryAction, _ALLOWED_LOAD_CONFIG_OVERRIDE_KEYS }, "models/header_memory.js");
+registerCompatGlobals({ _formatMemGb, isLocalModelName, getResidentModelEntry, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, triggerActiveMemoryPolling, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, openMemoryOptimizerModal, closeMemoryOptimizerModal, setupMemoryOptimizer, applyPreloadRecoveryAction }, "models/header_memory.js");
 defineGlobalState("_latestMemoryStatus", () => _latestMemoryStatus, (__v) => { _latestMemoryStatus = __v; });
 defineGlobalState("_latestFitMatrixList", () => _latestFitMatrixList, (__v) => { _latestFitMatrixList = __v; });
 defineGlobalState("_latestFitMatrixByModel", () => _latestFitMatrixByModel, (__v) => { _latestFitMatrixByModel = __v; });
 defineGlobalState("_activeHwProfile", () => _activeHwProfile, (__v) => { _activeHwProfile = __v; });
 defineGlobalState("_hwProfileInitialized", () => _hwProfileInitialized, (__v) => { _hwProfileInitialized = __v; });
 defineGlobalState("_activeTriggerLabel", () => _activeTriggerLabel, (__v) => { _activeTriggerLabel = __v; });
-defineGlobalState("_memEjectInFlight", () => _memEjectInFlight, (__v) => { _memEjectInFlight = __v; });
 defineGlobalState("_pendingPreloadModel", () => _pendingPreloadModel, (__v) => { _pendingPreloadModel = __v; });
-defineGlobalState("_lastShownPreloadErrorTs", () => _lastShownPreloadErrorTs, (__v) => { _lastShownPreloadErrorTs = __v; });
-defineGlobalState("_memFastPollsRemaining", () => _memFastPollsRemaining, (__v) => { _memFastPollsRemaining = __v; });

@@ -1494,6 +1494,7 @@ class TestChatHistoryIndexedDB(unittest.TestCase):
                 text=True,
                 encoding="utf-8",
                 timeout=30,
+                check=False,
             )
         self.assertEqual(
             proc.returncode,

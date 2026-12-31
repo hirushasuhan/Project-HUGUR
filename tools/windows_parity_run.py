@@ -290,6 +290,7 @@ def run_windows_parity() -> int:
                 ["cmd.exe", "/c", "mklink", "/J", junction_target, junction_source],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             if res.returncode == 0:
                 has_junction = True

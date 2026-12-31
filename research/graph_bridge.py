@@ -36,17 +36,22 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-if __package__ == "research":
+if TYPE_CHECKING:
     from research import ingest, path_security
     from research.atomic_io import atomic_write_bytes
     from research.memory_reflector import ReflectionStore
 else:
-    import ingest
-    import path_security  # type: ignore[no-redef]
-    from atomic_io import atomic_write_bytes
-    from memory_reflector import ReflectionStore
+    if __package__ == "research":
+        from research import ingest, path_security
+        from research.atomic_io import atomic_write_bytes
+        from research.memory_reflector import ReflectionStore
+    else:
+        import ingest
+        import path_security
+        from atomic_io import atomic_write_bytes
+        from memory_reflector import ReflectionStore
 
 
 try:
@@ -1553,6 +1558,7 @@ class WorkspaceGraphBridge:
                 )
                 stem = mname.split(".")[-1]
                 m_hits = stem_files.get(mname)
+                hit_file: str | None
                 if m_hits:
                     hit_file = m_hits[-1]
                 else:
@@ -1814,9 +1820,9 @@ class WorkspaceGraphBridge:
             pos_map = {f: i for i, f in enumerate(self._ordered_files)}
             earliest_idx = len(self._ordered_files)
             for rel, new_edges in reversed(span_changes):
-                idx = pos_map.get(rel)
-                if idx is not None and idx < earliest_idx:
-                    earliest_idx = idx
+                file_idx = pos_map.get(rel)
+                if file_idx is not None and file_idx < earliest_idx:
+                    earliest_idx = file_idx
                 span = self._file_edge_spans.get(rel)
                 if span is not None:
                     start, end = span
@@ -1825,8 +1831,8 @@ class WorkspaceGraphBridge:
                 else:
                     # Newly added file: locate start of next existing file in walk order
                     ins_pos = len(self.edges)
-                    if idx is not None:
-                        for nxt_idx in range(idx + 1, len(self._ordered_files)):
+                    if file_idx is not None:
+                        for nxt_idx in range(file_idx + 1, len(self._ordered_files)):
                             nxt_span = self._file_edge_spans.get(
                                 self._ordered_files[nxt_idx]
                             )
@@ -1839,12 +1845,12 @@ class WorkspaceGraphBridge:
             if deletes:
                 for rel in sorted(deletes, key=_walk_order_key, reverse=True):
                     self._file_edge_spans.pop(rel, None)
-                    idx = pos_map.get(rel)
-                    if idx is not None:
-                        if idx < earliest_idx:
-                            earliest_idx = idx
-                        del self._ordered_files[idx]
-                        del self._ordered_file_keys[idx]
+                    del_idx = pos_map.get(rel)
+                    if del_idx is not None:
+                        if del_idx < earliest_idx:
+                            earliest_idx = del_idx
+                        del self._ordered_files[del_idx]
+                        del self._ordered_file_keys[del_idx]
 
             # Recompute edge spans from earliest_idx forward
             if earliest_idx < len(self._ordered_files):
@@ -2326,7 +2332,7 @@ class WorkspaceGraphBridge:
                             graph_path=str(self.graph_path),
                         )
 
-            stat_refreshed: dict[str, Any] = {}
+            stat_refreshed = {}
             if incremental and use_delta_path:
                 deletes = set(file_cache.keys()) - seen_rels
                 for rel, entry in new_cache.items():

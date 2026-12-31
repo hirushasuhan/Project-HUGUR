@@ -40,6 +40,7 @@ from ..models_service import (
     _compute_local_rag_embeddings,
     get_current_model,
     get_rag_char_budget,
+    get_rag_settings,
     is_vision_model_installed,
 )
 from ..presets import _sync_chat_abort_event
@@ -374,6 +375,7 @@ def _post_route_102(self: Any, ctx: RouteContext) -> None:
                     or ""
                 )
                 if doc_text.strip():
+                    rag_cfg = get_rag_settings()
                     idx_meta = _local_rag_store.index_document(
                         filename=meta.get("filename") or fname,
                         text=doc_text,
@@ -381,6 +383,8 @@ def _post_route_102(self: Any, ctx: RouteContext) -> None:
                         collection_id=(body.get("collection_id") or "").strip() or None,
                         session_id=str(meta.get("session_id") or "").strip(),
                         embed_fn=_compute_local_rag_embeddings,
+                        chunk_size=rag_cfg["chunk_size"],
+                        chunk_overlap=rag_cfg["chunk_overlap"],
                     )
                     resp_payload["rag_doc_id"] = idx_meta["id"]
                     resp_payload["chunk_count"] = max(
@@ -583,6 +587,7 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
                     or ""
                 )
                 if doc_text.strip():
+                    rag_cfg = get_rag_settings()
                     idx_meta = _local_rag_store.index_document(
                         filename=display_name,
                         text=doc_text,
@@ -590,6 +595,8 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
                         collection_id=None,
                         session_id=str(meta.get("session_id") or "").strip(),
                         embed_fn=_compute_local_rag_embeddings,
+                        chunk_size=rag_cfg["chunk_size"],
+                        chunk_overlap=rag_cfg["chunk_overlap"],
                     )
                     resp_payload["rag_doc_id"] = idx_meta["id"]
                     resp_payload["chunk_count"] = max(

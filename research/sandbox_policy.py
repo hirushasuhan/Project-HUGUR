@@ -196,7 +196,7 @@ def validate_wsb(xml_text: str) -> list[str]:
     return v
 
 
-_RESULT_SCHEMA = {
+_RESULT_SCHEMA: dict[str, type | tuple[type, ...]] = {
     "tests_passed": int,
     "tests_failed": int,
     "benchmark_ms": (int, float),
