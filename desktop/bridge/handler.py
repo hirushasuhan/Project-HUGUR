@@ -66,6 +66,18 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:
         BRIDGE_ROUTER.dispatch(self, "DELETE")
 
+    def _execute_chat_pipeline_sync(
+        self, body: dict[str, Any], task_id: str | None = None
+    ) -> dict[str, Any]:
+        from .chat_pipeline import execute_chat_pipeline_sync
+
+        return execute_chat_pipeline_sync(body, task_id=task_id)
+
+    def _handle_chat_followups(self, body: dict[str, Any]) -> None:
+        from .controllers.chat import handle_chat_followups
+
+        handle_chat_followups(self, body)
+
     def log_message(self, format: str, *args: Any) -> None:
         """Suppress or safely route HTTP access logs."""
         if sys.stderr is not None:
