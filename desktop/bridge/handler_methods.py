@@ -3359,6 +3359,7 @@ class _BridgeDomainHandlerMixin:
             {"success": False, "error": f"Unknown Team Memory action: {action}"},
             status=400,
         )
+
     def _handle_team_cancel(self, body: dict[str, Any]) -> None:
         run_id = str(body.get("run_id") or "").strip()
         snap: dict[str, Any] = {}
