@@ -1524,5 +1524,5 @@ export function initDocumentsDrawer() {
 }
 
 
-registerCompatGlobals({ setDocumentsDrawerOpen, fetchRagCollections, renderRagCollectionsList, uploadFileToRagCollection, initDocumentsDrawer }, "rag/documents_drawer.js");
+registerCompatGlobals({ setDocumentsDrawerOpen, fetchRagCollections, uploadBatchToRagCollection, renderRagCollectionsList, uploadFileToRagCollection, initDocumentsDrawer }, "rag/documents_drawer.js");
 defineGlobalState("ragDropzoneTargetId", () => ragDropzoneTargetId, (__v) => { ragDropzoneTargetId = __v; });
