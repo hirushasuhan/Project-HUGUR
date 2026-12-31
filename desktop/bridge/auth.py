@@ -11,11 +11,6 @@ from typing import Any, NamedTuple
 
 sys.dont_write_bytecode = True
 
-from .events import (
-    _GRAPH_BRIDGE_CACHE,
-    _GRAPH_BRIDGE_LOCK,
-    _get_shared_deep_hardware_snapshot,
-)
 from .lazy import (
     _MAX_PARSE_FILE_BODY,
     _MAX_REQUEST_BODY,
@@ -32,15 +27,24 @@ from .lazy import (
     workspace_guard,
 )
 from .logging_store import _log
-from .models_service import (
-    _get_active_sidecar_manager,
-    _invalidate_deep_hardware_snapshot_cache,
-    get_all_installed_local_models,
-    load_projects_data,
-)
+
+
+def _ensure_auth_domain_modules(*names: str) -> None:
+    bridge_pkg = sys.modules.get(__package__ or "")
+    if bridge_pkg is not None:
+        ensure_fn = getattr(bridge_pkg, "ensure_domain_modules", None)
+        if callable(ensure_fn):
+            ensure_fn(*names)
 
 
 def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
+    _ensure_auth_domain_modules("events", "models_service")
+    from .events import _get_shared_deep_hardware_snapshot
+    from .models_service import (
+        _get_active_sidecar_manager,
+        get_all_installed_local_models,
+    )
+
     fresh = bool((_args or {}).get("fresh"))
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=15, fresh=fresh)
     mgr = _get_active_sidecar_manager()
@@ -57,6 +61,12 @@ def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mcp_tool_reclaim_mem(_args: dict[str, Any]) -> dict[str, Any]:
+    _ensure_auth_domain_modules("models_service")
+    from .models_service import (
+        _get_active_sidecar_manager,
+        _invalidate_deep_hardware_snapshot_cache,
+    )
+
     try:
         return memory_optimizer.prepare_memory_for_engine(
             "manual", sidecar_mgr=_get_active_sidecar_manager()
@@ -97,6 +107,9 @@ def _resolve_registered_workspace(
     require_existing_dir: bool = True,
 ) -> tuple[Path | None, int, str | None]:
     """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
+    _ensure_auth_domain_modules("models_service")
+    from .models_service import load_projects_data
+
     return workspace_guard.resolve_registered_workspace(
         candidate_path,
         load_projects_fn=load_projects_data,
@@ -827,6 +840,9 @@ def _get_workspace_graph_bridge(project_path: str) -> WorkspaceGraphBridge | Non
             or "Access denied: path is outside registered project workspaces and connected folders.",
         )
     key = workspace_guard._norm_key(resolved)
+    _ensure_auth_domain_modules("events")
+    from .events import _GRAPH_BRIDGE_CACHE, _GRAPH_BRIDGE_LOCK
+
     with _GRAPH_BRIDGE_LOCK:
         bridge = _GRAPH_BRIDGE_CACHE.get(key)
         if bridge is None:
