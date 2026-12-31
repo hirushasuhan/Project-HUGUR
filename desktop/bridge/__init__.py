@@ -645,25 +645,28 @@ def _sync_side_effect_imports() -> None:
     """Register any lazy modules imported transitively via explicit imports."""
     prefix = f"{__name__}."
     for lazy_name in _LAZY_MODULE_NAMES:
-        if lazy_name in _LOADED_MODULES:
-            continue
         side_mod = sys.modules.get(prefix + lazy_name)
-        if side_mod is not None:
+        if side_mod is None:
+            _LOADED_MODULES.pop(lazy_name, None)
+            continue
+        if _LOADED_MODULES.get(lazy_name) is not side_mod:
             _register_loaded_domain_module(lazy_name, side_mod)
     route_prefix = f"{__name__}.routes."
     for route_name in getattr(routes, "_ROUTE_MODULE_NAMES", ()):
-        if route_name in _LOADED_ROUTE_MODULES:
-            continue
         side_route = sys.modules.get(route_prefix + route_name)
-        if side_route is not None:
+        if side_route is None:
+            _LOADED_ROUTE_MODULES.pop(route_name, None)
+            continue
+        if _LOADED_ROUTE_MODULES.get(route_name) is not side_route:
             _register_loaded_route_module(route_name, side_route)
     ctrl_prefix = f"{__name__}.controllers."
     for ctrl_name in _CONTROLLER_MODULE_NAMES:
         ctrl_key = f"controllers.{ctrl_name}"
-        if ctrl_key in _LOADED_ROUTE_MODULES:
-            continue
         side_ctrl = sys.modules.get(ctrl_prefix + ctrl_name)
-        if side_ctrl is not None:
+        if side_ctrl is None:
+            _LOADED_ROUTE_MODULES.pop(ctrl_key, None)
+            continue
+        if _LOADED_ROUTE_MODULES.get(ctrl_key) is not side_ctrl:
             _register_loaded_route_module(ctrl_key, side_ctrl)
 
 
@@ -725,9 +728,13 @@ def _register_loaded_route_module(namespace: str, mod: ModuleType) -> None:
 def load_domain_module(mod_name: str) -> ModuleType:
     """Load a bridge domain module on demand (thread-safe)."""
     loaded = _LOADED_MODULES.get(mod_name)
-    if loaded is not None:
+    if loaded is not None and (
+        mod_name not in _LAZY_MODULE_NAMES
+        or sys.modules.get(f"{__name__}.{mod_name}") is loaded
+    ):
         return loaded
     with _LOAD_LOCK:
+        _sync_side_effect_imports()
         loaded = _LOADED_MODULES.get(mod_name)
         if loaded is not None:
             return loaded

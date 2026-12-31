@@ -265,6 +265,33 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
         self.assertIs(chat_pipeline.runtime_state.desktop_control_enabled, orig_flag)
         self.assertIs(bridge_server._desktop_control_enabled, orig_flag)
 
+    def test_controller_reimport_after_sys_modules_eviction_tracks_patches(
+        self,
+    ) -> None:
+        import importlib
+
+        mod_name = "desktop.bridge.controllers.mcp_probe"
+        first_mod = importlib.import_module(mod_name)
+        bridge_pkg._sync_side_effect_imports()
+        orig_hub = bridge_server._mcp_hub
+        sentinel_a = object()
+        sentinel_b = object()
+
+        try:
+            sys.modules.pop(mod_name, None)
+            with patch.object(bridge_server, "_mcp_hub", sentinel_a):
+                reimported = importlib.import_module(mod_name)
+                self.assertIsNot(reimported, first_mod)
+                self.assertIs(reimported._mcp_hub, sentinel_a)
+            # Exiting patch.object must restore reimported controller, not only stale first_mod.
+            self.assertIs(reimported._mcp_hub, orig_hub)
+            # Subsequent direct setattr patch must also propagate to reimported controller.
+            bridge_server._mcp_hub = sentinel_b
+            self.assertIs(reimported._mcp_hub, sentinel_b)
+        finally:
+            bridge_server._mcp_hub = orig_hub
+        self.assertIs(importlib.import_module(mod_name)._mcp_hub, orig_hub)
+
 
 def _iter_production_desktop_files() -> list[pathlib.Path]:
     files: list[pathlib.Path] = []
