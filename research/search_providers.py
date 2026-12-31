@@ -334,47 +334,38 @@ def _validate_endpoint_for_provider(
     host = (parts.hostname or "").strip().lower()
     if not host:
         return False, "Endpoint URL must include a valid host."
-    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    try:
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        return False, "Invalid endpoint URL: invalid port."
     blocked_bridge_port = net_guard._get_blocked_bridge_port()
-    if host in ("127.0.0.1", "localhost", "::1") and port == blocked_bridge_port:
+    if (
+        host in ("127.0.0.1", "localhost", "::1") or net_guard.is_loopback_url(ep)
+    ) and port == blocked_bridge_port:
         return (
             False,
             f"Endpoint URL cannot target HUGUR's own local bridge port ({blocked_bridge_port}).",
         )
 
-    # Validate against net_guard SSRF rules (fail closed if private/local and unchecked)
-    if not allow_private_endpoint:
-        # Check private/loopback without failing solely due to offline mode during config save
-        prev_env = os.environ.get("PAI_INTERNET_ENABLED")
-        try:
-            # Temporarily check SSRF rules against URL syntax & IP ranges if offline
-            if not net_guard.is_internet_enabled():
-                os.environ["PAI_INTERNET_ENABLED"] = "1"
-            net_guard.validate_url(ep, allow_private=False)
-        except net_guard.UrlRejected as exc:
+    # Validate against net_guard SSRF rules (fail closed if private/local and unchecked).
+    # When offline air-gap mode is active, validate URL syntax, ports, loopback, and literal
+    # IP CIDR rules without mutating PAI_INTERNET_ENABLED or performing DNS resolution;
+    # live requests always enforce full net_guard.validate_url() with DNS and IP pinning.
+    try:
+        if net_guard.is_internet_enabled():
+            net_guard.validate_url(ep, allow_private=allow_private_endpoint)
+        else:
+            net_guard.validate_url_syntax_and_literal_ip(
+                ep, allow_private=allow_private_endpoint
+            )
+    except net_guard.UrlRejected as exc:
+        if not allow_private_endpoint:
             return (
                 False,
                 f"Endpoint URL '{ep}' points to a local or private network address ({exc}). "
                 "Enable 'Allow local or private network endpoint' to opt in.",
             )
-        finally:
-            if prev_env is None:
-                os.environ.pop("PAI_INTERNET_ENABLED", None)
-            else:
-                os.environ["PAI_INTERNET_ENABLED"] = prev_env
-    else:
-        prev_env = os.environ.get("PAI_INTERNET_ENABLED")
-        try:
-            if not net_guard.is_internet_enabled():
-                os.environ["PAI_INTERNET_ENABLED"] = "1"
-            net_guard.validate_url(ep, allow_private=True)
-        except net_guard.UrlRejected as exc:
-            return False, f"Invalid endpoint URL: {exc}"
-        finally:
-            if prev_env is None:
-                os.environ.pop("PAI_INTERNET_ENABLED", None)
-            else:
-                os.environ["PAI_INTERNET_ENABLED"] = prev_env
+        return False, f"Invalid endpoint URL: {exc}"
 
     return True, ""
 
