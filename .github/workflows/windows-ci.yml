@@ -578,7 +578,7 @@ jobs:
       - name: Rust Clippy
         working-directory: core
         run: |
-          cargo clippy --all-targets -- -D warnings -A clippy::needless_bool -D clippy::undocumented_unsafe_blocks
+          cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Rust Test Suite
         working-directory: core
@@ -627,6 +627,16 @@ jobs:
       - name: Differential Integration Test Suites (Rust Core vs Python Reference)
         run: |
           python tools/ci_gate_runner.py differential
+
+      - name: Build & Test Desktop Win32 C# Helpers
+        shell: pwsh
+        run: |
+          dotnet build desktop/bin/pai_folder_picker.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build desktop/bin/pai_ui_agent.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test desktop/bin/tests/PaiWin32Helpers.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Windows Real-Tree Parity Regression Gate (Adversarial Hazards & Shadow Verification)
         run: |
