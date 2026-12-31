@@ -416,7 +416,9 @@ class TestBuildPayloadP1(unittest.TestCase):
             if cli_env.get("PYTHONPATH")
             else str(self.repo_root)
         )
-        proc = subprocess.run(cmd_clean, capture_output=True, text=True, env=cli_env)
+        proc = subprocess.run(
+            cmd_clean, capture_output=True, text=True, env=cli_env, check=False
+        )
         self.assertEqual(proc.returncode, 0, f"CLI build failed: {proc.stderr}")
         self.assertIn("Payload successfully built", proc.stdout)
         self.assertTrue((out_clean / "manifest.json").is_file())
@@ -434,7 +436,7 @@ class TestBuildPayloadP1(unittest.TestCase):
             "0000000000000000000000000000000000000000",
         ]
         proc_fail = subprocess.run(
-            cmd_fail, capture_output=True, text=True, env=cli_env
+            cmd_fail, capture_output=True, text=True, env=cli_env, check=False
         )
         self.assertNotEqual(
             proc_fail.returncode, 0, "CLI must fail closed on tree mismatch"

@@ -496,6 +496,9 @@ class Updater:
                 raise rust_err
             raise UpdateRejected(str(rust_err)) from rust_err
 
+        if rust_res is None:
+            raise UpdateRejected("Rust core verification returned no result")
+
         return VerifiedRelease(
             rust_res["version"],
             rust_res["key_id"],

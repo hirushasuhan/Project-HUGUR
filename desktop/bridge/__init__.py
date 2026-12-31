@@ -2,15 +2,12 @@
 
 Decomposes the HUGUR Studio loopback backend into domain-focused Python modules
 with a centralized declarative ``RouteRegistry``, a shared ``BridgeRuntimeState``
-container, and explicit static imports across all domain and route modules.
+container, explicit static imports, and lazy non-boot module loading.
 
-Every package entrypoint enforces ``sys.dont_write_bytecode = True`` so Python
-never writes unlisted ``__pycache__`` artifacts into Ed25519-signed release slots.
-
-Only boot-critical modules (``logging_store``, ``lazy``, ``auth``, ``router``,
-``routes``, ``handler``, ``server``) load eagerly at import time. Non-boot
-domain modules and non-boot route namespaces load lazily on first access, with
-deferred monkeypatch replay for test compatibility.
+Only boot-critical modules load during package import. Non-boot domain modules
+and route namespaces load lazily on first attribute access or matching HTTP
+request, keeping cold startup fast while preserving ``sys.dont_write_bytecode = True``
+so Ed25519-signed release slots remain free of unlisted ``__pycache__`` files.
 """
 
 from __future__ import annotations
@@ -40,7 +37,7 @@ from .state import (  # noqa: E402
     runtime_state,
 )
 
-# Boot-critical modules loaded synchronously at import time.
+# Boot-critical domain modules loaded eagerly at startup.
 BOOT_MODULES: tuple[ModuleType, ...] = (
     state,
     logging_store,
@@ -52,8 +49,19 @@ BOOT_MODULES: tuple[ModuleType, ...] = (
     server,
 )
 
-# Ordered non-boot domain modules loaded lazily on first symbol or route access.
-LAZY_DOMAIN_MODULE_NAMES: tuple[str, ...] = (
+_BOOT_MODULE_NAMES: tuple[str, ...] = (
+    "state",
+    "logging_store",
+    "lazy",
+    "auth",
+    "router",
+    "routes",
+    "handler",
+    "server",
+)
+
+# Non-boot domain modules loaded lazily on first symbol access or route dispatch.
+_LAZY_MODULE_NAMES: tuple[str, ...] = (
     "models_service",
     "presets",
     "prompts",
@@ -65,154 +73,9 @@ LAZY_DOMAIN_MODULE_NAMES: tuple[str, ...] = (
     "openai_local",
     "handler_methods",
 )
-_LAZY_DOMAIN_MODULE_SET = frozenset(LAZY_DOMAIN_MODULE_NAMES)
 
-_MISSING = object()
-
-# Static symbol-to-module ownership map for lazy domain modules.
+# Static map from lazy domain module -> exported symbol names (PEP 562 dispatch).
 _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
-    "chat_jobs": (
-        "ChatJobManager",
-        "_CachedSessionEntry",
-        "_agent_executor",
-        "_chat_job_manager",
-        "_extract_cowork_str",
-        "_extract_cowork_str_list",
-        "_publish_cowork_event",
-    ),
-    "chat_pipeline": (
-        "GITHUB_REPO_NAME",
-        "GITHUB_REPO_OWNER",
-        "PAI_CURRENT_VERSION",
-        "VALID_CONTEXT_OVERFLOW_POLICIES",
-        "VALID_REASONING_EFFORT_LEVELS",
-        "_ChatPipelineHandlerMixin",
-        "_DATA_IMAGE_BASE64_RE",
-        "_FOLLOWUP_DEFAULT_TIMEOUT_SEC",
-        "_FOLLOWUP_MAX_ASSISTANT_CHARS",
-        "_FOLLOWUP_MAX_ITEM_CHARS",
-        "_FOLLOWUP_MAX_SUGGESTIONS",
-        "_FOLLOWUP_MAX_TIMEOUT_SEC",
-        "_FOLLOWUP_MAX_USER_CHARS",
-        "_FOLLOWUP_MIN_ITEM_CHARS",
-        "_FOLLOWUP_MIN_SUGGESTIONS",
-        "_FOLLOWUP_MIN_TIMEOUT_SEC",
-        "_FOLLOWUP_RESPONSE_FORMAT",
-        "_FOLLOWUP_SYSTEM_PROMPT",
-        "_MAX_UPDATE_ZIP_BYTES",
-        "_OPENAI_BEARER_SECRET_RE",
-        "_OPENAI_DATA_URI_BASE64_RE",
-        "_OPENAI_DEFAULT_PORT",
-        "_OPENAI_HTTP_STATUS_TEXT",
-        "_OPENAI_HUGUR_KEY_RE",
-        "_OPENAI_LARGE_BASE64_RE",
-        "_OPENAI_LOG_BUFFER_MAX",
-        "_OPENAI_PAYLOAD_CACHE_MAX",
-        "_OPENAI_PAYLOAD_MAX_BYTES",
-        "_OPENAI_SENSITIVE_FIELD_KEYS",
-        "_ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY",
-        "_STRICT_SEMVER_RE",
-        "_TRUSTED_UPDATE_RELEASE_HOSTS",
-        "_apu",
-        "_apu_find_trust_root",
-        "_apu_get_pai_install_dir",
-        "_apu_is_valid_semver",
-        "_apu_read_legacy_version",
-        "_apu_resolve_active_release_dir",
-        "_apu_validate_zip_safety",
-        "_build_provider_reasoning_params",
-        "_curr_dir",
-        "_defang_release_text",
-        "_estimate_local_model_vram_gb",
-        "_execute_local_ollama_chat",
-        "_execute_local_ollama_embeddings",
-        "_execute_local_ollama_query",
-        "_execute_local_with_failover",
-        "_extract_and_validate_base64_image",
-        "_extract_compare_telemetry",
-        "_extract_update_zip_bounded",
-        "_generate_chat_followups",
-        "_generate_local_openai_api_key",
-        "_installed_root",
-        "_is_ephemeral_request",
-        "_is_gguf_sidecar_model",
-        "_is_headroom_or_sidecar_failure",
-        "_is_ollama_bool_only_think_error",
-        "_is_posix_parent_alive",
-        "_is_unsupported_reasoning_param_error",
-        "_is_version_newer",
-        "_load_apply_pending_update_from_file",
-        "_local_app",
-        "_map_openai_response_format_to_ollama",
-        "_mask_local_openai_api_key",
-        "_normalize_inference_telemetry",
-        "_normalize_openai_tool_calls",
-        "_parse_followup_suggestions",
-        "_parse_inference_params",
-        "_parse_semver_tuple",
-        "_persist_chat_turn_and_enrich",
-        "_preflight_local_ollama_embeddings",
-        "_prepare_openai_chat_messages",
-        "_rank_local_fallback_candidates",
-        "_reasoning_effort_mod",
-        "_redact_openai_request_headers",
-        "_resolve_active_release_dir_from_pointer",
-        "_resolve_followup_model",
-        "_resolve_install_root_for_releases",
-        "_safe_nonneg_int",
-        "_safe_pos_float",
-        "_sanitize_context_overflow_policy",
-        "_sanitize_min_p",
-        "_sanitize_reasoning_effort",
-        "_sanitize_repeat_penalty",
-        "_sanitize_seed",
-        "_sanitize_stop_sequences",
-        "_sanitize_temperature",
-        "_sanitize_top_k",
-        "_sanitize_top_p",
-        "_scrub_openai_secrets_in_text",
-        "_semver_sort_key",
-        "_should_queue_local_compare_models",
-        "_start_parent_watchdog",
-        "_strip_followup_item",
-        "_strip_v_prefix",
-        "_v_candidates",
-        "_validate_strict_semver",
-        "get_pai_version",
-        "run_local_model_fusion",
-    ),
-    "events": (
-        "BridgeEventBus",
-        "RuntimeTelemetryBroadcaster",
-        "_CHAT_SSE_LOCK",
-        "_DEEP_HW_SNAPSHOT_COORDINATOR",
-        "_DeepHardwareSnapshotCoordinator",
-        "_GRAPH_BRIDGE_CACHE",
-        "_GRAPH_BRIDGE_LOCK",
-        "_HUB_QUEUE_SSE_LOCK",
-        "_MAX_CHAT_SSE_CLIENTS",
-        "_MAX_HUB_QUEUE_SSE_CLIENTS",
-        "_MAX_RUNTIME_SSE_CLIENTS",
-        "_MAX_STATUS_SSE_CLIENTS",
-        "_MODEL_SWITCH_SEQ",
-        "_MODEL_SWITCH_SEQ_LOCK",
-        "_RUNTIME_SSE_LOCK",
-        "_RUNTIME_SSE_WAIT_SLICE_SEC",
-        "_bridge_event_bus",
-        "_flush_graph_bridge_cache_on_shutdown",
-        "_get_shared_deep_hardware_snapshot",
-        "_is_cloud_or_auto_model_name",
-        "_is_socket_closed",
-        "_runtime_lifecycle_mgr",
-        "_runtime_telemetry_broadcaster",
-        "_shutdown_runtime_telemetry_resources",
-        "_trigger_local_model_load_lifecycle",
-        "_validate_model_name_param",
-        "_wake_runtime_lifecycle_waiters",
-        "atexit",
-        "deque",
-        "errno",
-    ),
     "models_service": (
         "DEFAULT_RECOMMENDED_MODELS",
         "DEFAULT_REMOTE_CATALOG_URL",
@@ -227,8 +90,6 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_CLOUD_VISION_MODEL_PATTERNS",
         "_CURRENT_ACTIVE_MODEL",
         "_CURRENT_ACTIVE_OLLAMA_PATH",
-        "_DEFAULT_DRAFT_MAX_TOKENS",
-        "_DEFAULT_DRAFT_P_MIN",
         "_DESKTOP_CONFIG_LOCK",
         "_EMBEDDING_MODEL_TOKENS",
         "_HARDWARE_CACHE_TTL",
@@ -248,11 +109,9 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_LOCAL_MODELS_INFLIGHT",
         "_LOCAL_MODELS_NEGATIVE_TTL",
         "_LOCAL_VISION_MODEL_PATTERNS",
-        "_MAX_DRAFT_MAX_TOKENS",
         "_MAX_LOAD_CONFIG_IDLE_TTL_MINUTES",
         "_MEMORY_ENABLED",
         "_MEMORY_ENABLED_LOCK",
-        "_MIN_DRAFT_MAX_TOKENS",
         "_MODEL_PRELOAD_LOCK",
         "_OLLAMA_BOOT_LOCK",
         "_OLLAMA_BOOT_THREAD",
@@ -315,7 +174,6 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_is_safe_relative_entry",
         "_is_truthy_query_flag",
         "_is_valid_storage_dir",
-        "_list_compatible_draft_candidates",
         "_load_desktop_config",
         "_lookup_saved_model_load_override",
         "_materialize_local_models",
@@ -334,7 +192,6 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_publish_memory_status_event",
         "_record_preload_error",
         "_reset_ollama_probe_cache",
-        "_resolve_and_validate_draft_model",
         "_resolve_gguf_model_metadata",
         "_resolve_hw_resource_profile",
         "_resolve_local_model_runtime",
@@ -349,7 +206,6 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_trigger_ollama_background_boot",
         "_validate_and_normalize_catalog_item",
         "_validate_delete_model_name",
-        "_validate_draft_model_name",
         "_validate_external_gguf_path",
         "_validate_gguf_path_safety",
         "_validate_safe_cli_dir",
@@ -406,39 +262,9 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "tempfile",
         "unlink_external_gguf_root",
     ),
-    "openai_local": (
-        "OpenAILocalHandler",
-        "OpenAILocalServer",
-        "_LoopbackOpenAIHTTPServer",
-        "_OPENAI_LOOPBACK_HOSTS",
-        "_OPENAI_RESPONSES_STORE_MAX",
-        "_OPENAI_RESPONSES_STORE_MAX_BYTES",
-        "_OPENAI_RESPONSES_STORE_TTL_SECONDS",
-        "_append_assistant_turn_to_history",
-        "_build_responses_output_items",
-        "_extract_anthropic_base64_image",
-        "_extract_responses_image_url",
-        "_find_free_loopback_port",
-        "_format_openai_messages_to_prompt",
-        "_is_anthropic_messages_path",
-        "_is_loopback_origin",
-        "_is_valid_openai_host",
-        "_is_valid_openai_origin",
-        "_map_finish_reason_to_anthropic",
-        "_openai_local_server",
-        "_parse_http_origin",
-        "_prepare_anthropic_messages",
-        "_prepare_responses_input",
-        "_sanitize_and_bound_openai_payload",
-        "_sanitize_openai_payload_value",
-        "_translate_anthropic_tool_choice",
-        "_translate_anthropic_tools",
-        "_translate_responses_text_format",
-        "_translate_responses_tool_choice",
-        "_translate_responses_tools",
-    ),
     "presets": (
         "AssistantPresetStore",
+        "TYPE_CHECKING",
         "_DynamicGGUFIndexerProxy",
         "_PRESET_SEED_DONE",
         "_PRESET_SEED_LOCK",
@@ -467,6 +293,7 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_plugin_mgr",
         "_prune_supervisor_runs_locked",
         "_remove_office_agent",
+        "_resolve_model_storage_root",
         "_sidecar_mgr",
         "_skill_learner",
         "_snapshot_supervisor_run",
@@ -585,6 +412,143 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "select_recommended_first_model",
         "subprocess",
     ),
+    "events": (
+        "BridgeEventBus",
+        "RuntimeTelemetryBroadcaster",
+        "_CHAT_SSE_LOCK",
+        "_DEEP_HW_SNAPSHOT_COORDINATOR",
+        "_DeepHardwareSnapshotCoordinator",
+        "_GRAPH_BRIDGE_CACHE",
+        "_GRAPH_BRIDGE_LOCK",
+        "_HUB_QUEUE_SSE_LOCK",
+        "_MAX_CHAT_SSE_CLIENTS",
+        "_MAX_HUB_QUEUE_SSE_CLIENTS",
+        "_MAX_RUNTIME_SSE_CLIENTS",
+        "_MAX_STATUS_SSE_CLIENTS",
+        "_MODEL_SWITCH_SEQ",
+        "_MODEL_SWITCH_SEQ_LOCK",
+        "_RUNTIME_SSE_LOCK",
+        "_RUNTIME_SSE_WAIT_SLICE_SEC",
+        "_bridge_event_bus",
+        "_flush_graph_bridge_cache_on_shutdown",
+        "_get_shared_deep_hardware_snapshot",
+        "_is_cloud_or_auto_model_name",
+        "_is_socket_closed",
+        "_runtime_lifecycle_mgr",
+        "_runtime_telemetry_broadcaster",
+        "_shutdown_runtime_telemetry_resources",
+        "_trigger_local_model_load_lifecycle",
+        "_validate_model_name_param",
+        "_wake_runtime_lifecycle_waiters",
+        "atexit",
+        "deque",
+        "errno",
+    ),
+    "chat_jobs": (
+        "ChatJobManager",
+        "_CachedSessionEntry",
+        "_agent_executor",
+        "_chat_job_manager",
+        "_extract_cowork_str",
+        "_extract_cowork_str_list",
+        "_publish_cowork_event",
+    ),
+    "chat_pipeline": (
+        "GITHUB_REPO_NAME",
+        "GITHUB_REPO_OWNER",
+        "PAI_CURRENT_VERSION",
+        "VALID_CONTEXT_OVERFLOW_POLICIES",
+        "VALID_REASONING_EFFORT_LEVELS",
+        "_ChatPipelineHandlerMixin",
+        "_DATA_IMAGE_BASE64_RE",
+        "_FOLLOWUP_DEFAULT_TIMEOUT_SEC",
+        "_FOLLOWUP_MAX_ASSISTANT_CHARS",
+        "_FOLLOWUP_MAX_ITEM_CHARS",
+        "_FOLLOWUP_MAX_SUGGESTIONS",
+        "_FOLLOWUP_MAX_TIMEOUT_SEC",
+        "_FOLLOWUP_MAX_USER_CHARS",
+        "_FOLLOWUP_MIN_ITEM_CHARS",
+        "_FOLLOWUP_MIN_SUGGESTIONS",
+        "_FOLLOWUP_MIN_TIMEOUT_SEC",
+        "_FOLLOWUP_RESPONSE_FORMAT",
+        "_FOLLOWUP_SYSTEM_PROMPT",
+        "_MAX_UPDATE_ZIP_BYTES",
+        "_OPENAI_BEARER_SECRET_RE",
+        "_OPENAI_DATA_URI_BASE64_RE",
+        "_OPENAI_DEFAULT_PORT",
+        "_OPENAI_HTTP_STATUS_TEXT",
+        "_OPENAI_HUGUR_KEY_RE",
+        "_OPENAI_LARGE_BASE64_RE",
+        "_OPENAI_LOG_BUFFER_MAX",
+        "_OPENAI_PAYLOAD_CACHE_MAX",
+        "_OPENAI_PAYLOAD_MAX_BYTES",
+        "_OPENAI_SENSITIVE_FIELD_KEYS",
+        "_ORIGINAL_EXECUTE_LOCAL_OLLAMA_QUERY",
+        "_STRICT_SEMVER_RE",
+        "_TRUSTED_UPDATE_RELEASE_HOSTS",
+        "_apu",
+        "_apu_find_trust_root",
+        "_apu_get_pai_install_dir",
+        "_apu_is_valid_semver",
+        "_apu_read_legacy_version",
+        "_apu_resolve_active_release_dir",
+        "_apu_validate_zip_safety",
+        "_build_provider_reasoning_params",
+        "_defang_release_text",
+        "_estimate_local_model_vram_gb",
+        "_execute_local_ollama_chat",
+        "_execute_local_ollama_embeddings",
+        "_execute_local_ollama_query",
+        "_execute_local_with_failover",
+        "_extract_and_validate_base64_image",
+        "_extract_compare_telemetry",
+        "_extract_update_zip_bounded",
+        "_generate_chat_followups",
+        "_generate_local_openai_api_key",
+        "_is_ephemeral_request",
+        "_is_gguf_sidecar_model",
+        "_is_headroom_or_sidecar_failure",
+        "_is_ollama_bool_only_think_error",
+        "_is_posix_parent_alive",
+        "_is_unsupported_reasoning_param_error",
+        "_is_version_newer",
+        "_load_apply_pending_update",
+        "_map_openai_response_format_to_ollama",
+        "_mask_local_openai_api_key",
+        "_normalize_inference_telemetry",
+        "_normalize_openai_tool_calls",
+        "_parse_followup_suggestions",
+        "_parse_inference_params",
+        "_parse_semver_tuple",
+        "_persist_chat_turn_and_enrich",
+        "_preflight_local_ollama_embeddings",
+        "_prepare_openai_chat_messages",
+        "_rank_local_fallback_candidates",
+        "_redact_openai_request_headers",
+        "_resolve_active_release_dir_from_pointer",
+        "_resolve_followup_model",
+        "_resolve_install_root_for_releases",
+        "_safe_nonneg_int",
+        "_safe_pos_float",
+        "_sanitize_context_overflow_policy",
+        "_sanitize_min_p",
+        "_sanitize_reasoning_effort",
+        "_sanitize_repeat_penalty",
+        "_sanitize_seed",
+        "_sanitize_stop_sequences",
+        "_sanitize_temperature",
+        "_sanitize_top_k",
+        "_sanitize_top_p",
+        "_scrub_openai_secrets_in_text",
+        "_semver_sort_key",
+        "_should_queue_local_compare_models",
+        "_start_parent_watchdog",
+        "_strip_followup_item",
+        "_strip_v_prefix",
+        "_validate_strict_semver",
+        "get_pai_version",
+        "run_local_model_fusion",
+    ),
     "updater": (
         "PAIUpdateManager",
         "_PinnedReleaseRedirectHandler",
@@ -592,95 +556,162 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_resolve_ui_dir",
         "_update_manager",
     ),
+    "openai_local": (
+        "OpenAILocalHandler",
+        "OpenAILocalServer",
+        "_LoopbackOpenAIHTTPServer",
+        "_OPENAI_LOOPBACK_HOSTS",
+        "_extract_anthropic_base64_image",
+        "_find_free_loopback_port",
+        "_format_openai_messages_to_prompt",
+        "_is_anthropic_messages_path",
+        "_is_loopback_origin",
+        "_is_valid_openai_host",
+        "_is_valid_openai_origin",
+        "_map_finish_reason_to_anthropic",
+        "_openai_local_server",
+        "_parse_http_origin",
+        "_prepare_anthropic_messages",
+        "_sanitize_and_bound_openai_payload",
+        "_sanitize_openai_payload_value",
+        "_translate_anthropic_tool_choice",
+        "_translate_anthropic_tools",
+    ),
+    "handler_methods": ("_BridgeDomainHandlerMixin",),
 }
 
-_LAZY_SYMBOL_TO_MODULE: dict[str, str] = {}
-for _mod_name, _sym_names in _LAZY_MODULE_EXPORTS.items():
-    for _sym in _sym_names:
-        _LAZY_SYMBOL_TO_MODULE[_sym] = _mod_name
-
-_LOAD_LOCK = threading.RLock()
-_LOADED_DOMAIN_MODULES: dict[str, ModuleType] = {
-    mod.__name__.rsplit(".", 1)[-1]: mod for mod in BOOT_MODULES
-}
-_LOADED_ALL_MODULES: list[ModuleType] = list(BOOT_MODULES)
-_LOADED_ALL_MODULE_IDS: set[int] = {id(m) for m in BOOT_MODULES}
-
-_PENDING_PATCHES: dict[str, Any] = {}
-_PATCH_ORIGINALS: dict[str, dict[ModuleType, Any]] = {}
-
-
-def _track_loaded_module(mod: ModuleType) -> None:
-    mid = id(mod)
-    if mid not in _LOADED_ALL_MODULE_IDS:
-        _LOADED_ALL_MODULE_IDS.add(mid)
-        _LOADED_ALL_MODULES.append(mod)
-
-
-def _replay_pending_patches(mod: ModuleType) -> None:
-    """Replay active monkeypatches onto a newly loaded module without namespace flooding."""
-    mod_dict = mod.__dict__
-    for patch_name, patch_val in _PENDING_PATCHES.items():
-        if patch_name in mod_dict:
-            orig_map = _PATCH_ORIGINALS.setdefault(patch_name, {})
-            if mod not in orig_map:
-                orig_map[mod] = mod_dict[patch_name]
-            mod_dict[patch_name] = patch_val
-
-
-def _register_newly_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
-    """Track a newly loaded lazy domain module and replay any pending test patches."""
-    _track_loaded_module(mod)
-    _replay_pending_patches(mod)
-    # Publish to unlocked fast-path lookup only after tracking and patch replay finish.
-    _LOADED_DOMAIN_MODULES[mod_name] = mod
-
-
-def _sync_loaded_modules_locked() -> None:
-    """Track any lazy domain or route modules imported directly via Python import."""
-    for sibling in LAZY_DOMAIN_MODULE_NAMES:
-        if sibling in _LOADED_DOMAIN_MODULES:
+_SYMBOL_TO_MODULE: dict[str, str] = {}
+for _mod_key, _sym_list in _LAZY_MODULE_EXPORTS.items():
+    for _sym_item in _sym_list:
+        if _sym_item in RUNTIME_STATE_ATTR_MAP:
             continue
-        sib_mod = sys.modules.get(f"{__name__}.{sibling}")
-        if sib_mod is not None:
-            _register_newly_loaded_domain_module(sibling, sib_mod)
-    routes_prefix = f"{__name__}.routes."
-    for mod_name, mod in list(sys.modules.items()):
-        if mod is not None and mod_name.startswith(routes_prefix):
-            if id(mod) not in _LOADED_ALL_MODULE_IDS:
-                _track_loaded_module(mod)
-                _replay_pending_patches(mod)
+        if _sym_item not in _SYMBOL_TO_MODULE:
+            _SYMBOL_TO_MODULE[_sym_item] = _mod_key
+
+_MISSING = object()
+_LOAD_LOCK = threading.RLock()
+_LOADED_MODULES: dict[str, ModuleType] = {
+    "state": state,
+    "logging_store": logging_store,
+    "lazy": lazy,
+    "auth": auth,
+    "router": router,
+    "routes": routes,
+    "handler": handler,
+    "server": server,
+}
+_LOADED_ROUTE_MODULES: dict[str, ModuleType] = {}
+_PATCHED_ATTRS: dict[str, Any] = {}
+_DELETED_ATTRS: set[str] = set()
+_LAZY_PATCH_ORIGINALS: dict[str, list[tuple[ModuleType, Any]]] = {}
 
 
-def ensure_module_loaded(mod_name: str) -> ModuleType:
-    """Thread-safely import a lazy bridge domain module on first access."""
-    existing = _LOADED_DOMAIN_MODULES.get(mod_name)
-    if existing is not None:
-        return existing
-    if mod_name not in _LAZY_DOMAIN_MODULE_SET:
-        raise ImportError(f"Unknown bridge domain module: {mod_name!r}")
+def _sync_side_effect_imports() -> None:
+    """Register any lazy modules imported transitively via explicit imports."""
+    prefix = f"{__name__}."
+    for lazy_name in _LAZY_MODULE_NAMES:
+        if lazy_name in _LOADED_MODULES:
+            continue
+        side_mod = sys.modules.get(prefix + lazy_name)
+        if side_mod is not None:
+            _register_loaded_domain_module(lazy_name, side_mod)
+    route_prefix = f"{__name__}.routes."
+    for route_name in getattr(routes, "_ROUTE_MODULE_NAMES", ()):
+        if route_name in _LOADED_ROUTE_MODULES:
+            continue
+        side_route = sys.modules.get(route_prefix + route_name)
+        if side_route is not None:
+            _register_loaded_route_module(route_name, side_route)
 
+
+def _iter_loaded_modules() -> list[ModuleType]:
+    _sync_side_effect_imports()
+    return [*_LOADED_MODULES.values(), *_LOADED_ROUTE_MODULES.values()]
+
+
+def _resolve_unpatched_original(
+    name: str,
+    patched_val: Any,
+    originals: list[tuple[ModuleType, Any]],
+) -> Any:
+    """Recover the true unpatched binding when ``mod`` imported an already-patched symbol."""
+    owner_name = _SYMBOL_TO_MODULE.get(name)
+    owner_mod = _LOADED_MODULES.get(owner_name) if owner_name else None
+    if owner_mod is not None:
+        for other_mod, orig_val in originals:
+            if other_mod is owner_mod and orig_val is not patched_val:
+                return orig_val
+    for _, orig_val in originals:
+        if orig_val is not patched_val:
+            return orig_val
+    return _MISSING
+
+
+def _replay_patches_onto_module(mod: ModuleType) -> None:
+    """Replay active patches onto ``mod`` only for symbols already bound in ``mod``."""
+    mod_dict = mod.__dict__
+    for name, val in _PATCHED_ATTRS.items():
+        if name in mod_dict:
+            originals = _LAZY_PATCH_ORIGINALS.setdefault(name, [])
+            if not any(m is mod for m, _ in originals):
+                current_val = mod_dict[name]
+                if current_val is val:
+                    true_orig = _resolve_unpatched_original(name, val, originals)
+                    if true_orig is not _MISSING:
+                        originals.append((mod, true_orig))
+                else:
+                    originals.append((mod, current_val))
+            mod_dict[name] = val
+    for name in _DELETED_ATTRS:
+        mod_dict.pop(name, None)
+
+
+def _register_loaded_domain_module(mod_name: str, mod: ModuleType) -> None:
+    """Record a loaded domain module and replay active test patches without flooding."""
+    _LOADED_MODULES[mod_name] = mod
+    globals()[mod_name] = mod
+    _replay_patches_onto_module(mod)
+
+
+def _register_loaded_route_module(namespace: str, mod: ModuleType) -> None:
+    """Record a loaded route module and replay active test patches without flooding."""
+    _LOADED_ROUTE_MODULES[namespace] = mod
+    _replay_patches_onto_module(mod)
+
+
+def load_domain_module(mod_name: str) -> ModuleType:
+    """Load a bridge domain module on demand (thread-safe)."""
+    loaded = _LOADED_MODULES.get(mod_name)
+    if loaded is not None:
+        return loaded
     with _LOAD_LOCK:
-        existing = _LOADED_DOMAIN_MODULES.get(mod_name)
-        if existing is not None:
-            return existing
+        loaded = _LOADED_MODULES.get(mod_name)
+        if loaded is not None:
+            return loaded
         mod = importlib.import_module(f".{mod_name}", __name__)
-        _register_newly_loaded_domain_module(mod_name, mod)
-        _sync_loaded_modules_locked()
+        _register_loaded_domain_module(mod_name, mod)
+        _sync_side_effect_imports()
         return mod
 
 
+def ensure_domain_modules(*names: str) -> None:
+    """Ensure each named domain module is loaded."""
+    for name in names:
+        if name not in _LOADED_MODULES and name in _LAZY_MODULE_NAMES:
+            load_domain_module(name)
+
+
 def get_loaded_module(mod_name: str) -> ModuleType | None:
-    """Return a bridge domain module if already loaded, without triggering import."""
-    return _LOADED_DOMAIN_MODULES.get(mod_name)
+    """Return a bridge domain module if already loaded, else None without importing."""
+    _sync_side_effect_imports()
+    return _LOADED_MODULES.get(mod_name)
 
 
-def register_loaded_route_module(mod: ModuleType) -> None:
-    """Track a newly loaded route module and replay active test patches."""
+def bind_route_module(namespace: str, mod: ModuleType) -> None:
+    """Register a lazily loaded route module and replay active patches."""
     with _LOAD_LOCK:
-        _track_loaded_module(mod)
-        _replay_pending_patches(mod)
-        _sync_loaded_modules_locked()
+        _register_loaded_route_module(namespace, mod)
+        _sync_side_effect_imports()
 
 
 def resolve_attr(name: str) -> Any:
@@ -688,50 +719,50 @@ def resolve_attr(name: str) -> Any:
     state_attr = RUNTIME_STATE_ATTR_MAP.get(name)
     if state_attr is not None:
         return getattr(runtime_state, state_attr)
-    if name in _LAZY_DOMAIN_MODULE_SET:
-        return ensure_module_loaded(name)
+    if name in _PATCHED_ATTRS:
+        return _PATCHED_ATTRS[name]
+    if name in _DELETED_ATTRS:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     if name == "VaultSecurityError":
-        return lazy.VaultSecurityError
+        return lazy._attachment_vault_mod.VaultSecurityError
     if name == "webbrowser":
         import webbrowser as _webbrowser
 
         return _webbrowser
-    if name == "DOMAIN_MODULES":
-        return (
-            *BOOT_MODULES,
-            *(ensure_module_loaded(m) for m in LAZY_DOMAIN_MODULE_NAMES),
-        )
-    if name == "ALL_BRIDGE_MODULES":
-        return (
-            *resolve_attr("DOMAIN_MODULES"),
-            *routes.ROUTE_MODULES,
-        )
-    if name in _PENDING_PATCHES:
-        return _PENDING_PATCHES[name]
+    if name in _LAZY_MODULE_NAMES:
+        return load_domain_module(name)
     for mod in BOOT_MODULES:
         val = mod.__dict__.get(name, _MISSING)
         if val is not _MISSING:
             return val
-    owner = _LAZY_SYMBOL_TO_MODULE.get(name)
+    owner = _SYMBOL_TO_MODULE.get(name)
     if owner is not None:
-        mod = ensure_module_loaded(owner)
-        val = mod.__dict__.get(name, _MISSING)
-        if val is not _MISSING:
-            return val
+        mod = load_domain_module(owner)
+        if name in _PATCHED_ATTRS:
+            return _PATCHED_ATTRS[name]
         return getattr(mod, name)
-    for mod in list(_LOADED_DOMAIN_MODULES.values()):
+    _sync_side_effect_imports()
+    for mod in _LOADED_MODULES.values():
         val = mod.__dict__.get(name, _MISSING)
         if val is not _MISSING:
             return val
+    if name == "DOMAIN_MODULES":
+        for lazy_name in _LAZY_MODULE_NAMES:
+            load_domain_module(lazy_name)
+        return tuple(
+            _LOADED_MODULES[n] for n in (*_BOOT_MODULE_NAMES, *_LAZY_MODULE_NAMES)
+        )
+    if name == "ALL_BRIDGE_MODULES":
+        domain_mods = resolve_attr("DOMAIN_MODULES")
+        return (*domain_mods, *routes.ROUTE_MODULES)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def snapshot_attr_bindings(name: str) -> list[tuple[ModuleType, Any]]:
     """Capture current per-module bindings of ``name`` across loaded bridge modules."""
     with _LOAD_LOCK:
-        _sync_loaded_modules_locked()
         bindings: list[tuple[ModuleType, Any]] = []
-        for mod in _LOADED_ALL_MODULES:
+        for mod in _iter_loaded_modules():
             if name in mod.__dict__:
                 bindings.append((mod, mod.__dict__[name]))
         return bindings
@@ -740,110 +771,87 @@ def snapshot_attr_bindings(name: str) -> list[tuple[ModuleType, Any]]:
 def restore_attr_bindings(name: str, bindings: list[tuple[ModuleType, Any]]) -> None:
     """Restore previously snapshotted bindings of ``name`` across bridge modules."""
     with _LOAD_LOCK:
-        _sync_loaded_modules_locked()
-        patch_val = _PENDING_PATCHES.pop(name, _MISSING)
-        orig_map = _PATCH_ORIGINALS.pop(name, {})
-        restored_mods = {mod for mod, _ in bindings}
+        _sync_side_effect_imports()
+        _PATCHED_ATTRS.pop(name, None)
+        _DELETED_ATTRS.discard(name)
+        lazy_originals = _LAZY_PATCH_ORIGINALS.pop(name, [])
+        restored_mods: set[ModuleType] = set()
         for mod, orig_val in bindings:
             mod.__dict__[name] = orig_val
-        fallback_orig = bindings[0][1] if bindings else _MISSING
-        for mod in _LOADED_ALL_MODULES:
-            if mod in restored_mods:
-                continue
-            if mod in orig_map and orig_map[mod] is not patch_val:
-                mod.__dict__[name] = orig_map[mod]
-            elif (
-                name in mod.__dict__
-                and patch_val is not _MISSING
-                and mod.__dict__[name] is patch_val
-            ):
-                if fallback_orig is not _MISSING:
-                    mod.__dict__[name] = fallback_orig
-                else:
-                    mod.__dict__.pop(name, None)
-            elif name in mod.__dict__ and not bindings:
+            restored_mods.add(mod)
+        for mod, orig_val in lazy_originals:
+            if mod not in restored_mods:
+                mod.__dict__[name] = orig_val
+                restored_mods.add(mod)
+        for mod in _iter_loaded_modules():
+            if mod not in restored_mods:
                 mod.__dict__.pop(name, None)
         if name in globals():
             if bindings:
                 globals()[name] = bindings[0][1]
+            elif lazy_originals:
+                globals()[name] = lazy_originals[0][1]
             else:
                 globals().pop(name, None)
 
 
 def propagate_attr(name: str, value: Any) -> None:
-    """Propagate a patched attribute across loaded bridge modules and queue replay for unloaded modules."""
+    """Propagate a patched attribute (e.g. from unit tests) across loaded and future lazy modules."""
     state_attr = RUNTIME_STATE_ATTR_MAP.get(name)
     if state_attr is not None:
         setattr(runtime_state, state_attr, value)
         return
     with _LOAD_LOCK:
-        _sync_loaded_modules_locked()
-        _PENDING_PATCHES[name] = value
+        _sync_side_effect_imports()
+        _DELETED_ATTRS.discard(name)
+        _PATCHED_ATTRS[name] = value
         if name in globals():
             globals()[name] = value
-        orig_map = _PATCH_ORIGINALS.setdefault(name, {})
-        for mod in _LOADED_ALL_MODULES:
+        for mod in _iter_loaded_modules():
             if name in mod.__dict__:
-                if mod not in orig_map:
-                    orig_map[mod] = mod.__dict__[name]
+                originals = _LAZY_PATCH_ORIGINALS.setdefault(name, [])
+                if not any(m is mod for m, _ in originals):
+                    originals.append((mod, mod.__dict__[name]))
                 mod.__dict__[name] = value
 
 
 def delete_propagated_attr(name: str) -> None:
-    """Remove a dynamically added attribute or restore original bindings when a patch is undone."""
+    """Remove a dynamically added attribute (or restore lazy originals) across bridge modules."""
     if name in RUNTIME_STATE_ATTR_MAP:
         return
     with _LOAD_LOCK:
-        _sync_loaded_modules_locked()
-        patch_val = _PENDING_PATCHES.pop(name, _MISSING)
-        orig_map = _PATCH_ORIGINALS.pop(name, {})
-        fallback_orig = next(
-            (v for v in orig_map.values() if v is not patch_val), _MISSING
-        )
-        if orig_map:
-            for mod, orig_val in orig_map.items():
-                if orig_val is not patch_val:
-                    mod.__dict__[name] = orig_val
-                elif fallback_orig is not _MISSING:
-                    mod.__dict__[name] = fallback_orig
-                else:
-                    mod.__dict__.pop(name, None)
+        _sync_side_effect_imports()
+        _PATCHED_ATTRS.pop(name, None)
+        lazy_originals = _LAZY_PATCH_ORIGINALS.pop(name, [])
+        if lazy_originals:
+            _DELETED_ATTRS.discard(name)
+            for mod, orig_val in lazy_originals:
+                mod.__dict__[name] = orig_val
             if name in globals():
-                if fallback_orig is not _MISSING:
-                    globals()[name] = fallback_orig
-                else:
-                    globals().pop(name, None)
-        else:
-            globals().pop(name, None)
-        for mod in _LOADED_ALL_MODULES:
-            if mod not in orig_map:
-                if (
-                    name in mod.__dict__
-                    and patch_val is not _MISSING
-                    and mod.__dict__[name] is patch_val
-                    and fallback_orig is not _MISSING
-                ):
-                    mod.__dict__[name] = fallback_orig
-                else:
-                    mod.__dict__.pop(name, None)
+                globals()[name] = lazy_originals[0][1]
+            return
+        _DELETED_ATTRS.add(name)
+        globals().pop(name, None)
+        for mod in _iter_loaded_modules():
+            mod.__dict__.pop(name, None)
 
 
 def __getattr__(name: str) -> Any:
-    """Support backward-compatible lazy attribute lookups on ``desktop.bridge``."""
+    """Support lazy domain resolution and backward-compatible lookups on ``desktop.bridge``."""
     return resolve_attr(name)
 
 
 def __dir__() -> list[str]:
     return sorted(
         set(globals().keys())
-        | _LAZY_DOMAIN_MODULE_SET
-        | set(_LAZY_SYMBOL_TO_MODULE.keys())
+        | set(_LAZY_MODULE_NAMES)
+        | set(_SYMBOL_TO_MODULE.keys())
         | set(RUNTIME_STATE_ATTR_MAP.keys())
         | {"VaultSecurityError", "webbrowser", "DOMAIN_MODULES", "ALL_BRIDGE_MODULES"}
     )
 
 
-# Explicit boot-critical public surface re-exports (no lazy domain imports).
+# Explicit boot-critical public surface re-exports (non-boot classes resolve via __getattr__).
 HOST = lazy.HOST
 PAI_BRIDGE_TOKEN = lazy.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = handler.PAIBridgeHandler
@@ -855,6 +863,7 @@ run_bridge_server = server.run_bridge_server
 
 __all__ = [
     "ALL_BRIDGE_MODULES",
+    "BOOT_MODULES",
     "BRIDGE_ROUTER",
     "DOMAIN_MODULES",
     "HOST",
@@ -872,7 +881,11 @@ __all__ = [
     "RouteRegistry",
     "RouteSpec",
     "RuntimeTelemetryBroadcaster",
+    "bind_route_module",
     "delete_propagated_attr",
+    "ensure_domain_modules",
+    "get_loaded_module",
+    "load_domain_module",
     "propagate_attr",
     "resolve_attr",
     "restore_attr_bindings",

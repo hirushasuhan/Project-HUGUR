@@ -119,6 +119,19 @@ def run_bridge_server():
     """
     import argparse
 
+    _bridge_pkg = sys.modules.get(__package__ or "")
+    if _bridge_pkg is not None:
+        _ensure = getattr(_bridge_pkg, "ensure_domain_modules", None)
+        if callable(_ensure):
+            _ensure(
+                "models_service",
+                "presets",
+                "events",
+                "chat_jobs",
+                "chat_pipeline",
+                "openai_local",
+            )
+
     from .chat_jobs import _chat_job_manager
     from .chat_pipeline import _start_parent_watchdog
     from .events import _shutdown_runtime_telemetry_resources

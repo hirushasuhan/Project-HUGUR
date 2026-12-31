@@ -1482,6 +1482,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             [sys.executable, pai_py, "chat", "what is the date", "--json"],
             capture_output=True,
             cwd=repo_root,
+            check=False,
         )
         self.assertEqual(res_json.returncode, 0)
         self.assertNotIn(b"\x1b", res_json.stdout, "ESC byte found in JSON stdout")
@@ -1494,6 +1495,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             [sys.executable, pai_py, "chat", "what is the date"],
             capture_output=True,
             cwd=repo_root,
+            check=False,
         )
         self.assertEqual(res_text.returncode, 0)
         self.assertNotIn(
@@ -1507,6 +1509,7 @@ class TestInteractiveShellADR014(unittest.TestCase):
             [sys.executable, "-c", cmd_import],
             capture_output=True,
             cwd=repo_root,
+            check=False,
         )
         self.assertEqual(res_import.returncode, 0)
         self.assertEqual(

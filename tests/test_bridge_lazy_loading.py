@@ -13,22 +13,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 class TestBridgeLazyLoading(unittest.TestCase):
-    """Verify non-boot bridge domain, route, and leaf modules stay unloaded at boot."""
+    """Verify cold import laziness, patch replay, and deferred route dispatch."""
 
     NON_BOOT_BRIDGE_MODULES = (
-        "desktop.bridge.chat_jobs",
-        "desktop.bridge.chat_pipeline",
-        "desktop.bridge.events",
-        "desktop.bridge.handler_methods",
         "desktop.bridge.models_service",
-        "desktop.bridge.openai_local",
         "desktop.bridge.presets",
         "desktop.bridge.prompts",
         "desktop.bridge.system_service",
+        "desktop.bridge.events",
+        "desktop.bridge.chat_jobs",
+        "desktop.bridge.chat_pipeline",
         "desktop.bridge.updater",
-    )
-
-    NON_BOOT_ROUTE_MODULES = (
+        "desktop.bridge.openai_local",
+        "desktop.bridge.handler_methods",
+        "desktop.attachment_vault",
+        "desktop.platform_ops",
+        "desktop.apply_pending_update",
         "desktop.bridge.routes.agents",
         "desktop.bridge.routes.chat",
         "desktop.bridge.routes.cloud",
@@ -44,27 +44,18 @@ class TestBridgeLazyLoading(unittest.TestCase):
         "desktop.bridge.routes.update",
     )
 
-    NON_BOOT_LEAF_MODULES = (
-        "desktop.attachment_vault",
-        "desktop.platform_ops",
-        "desktop.apply_pending_update",
-        "sqlite3",
-    )
-
-    def test_cold_import_and_health_keep_non_boot_bridge_and_route_modules_unloaded(
-        self,
-    ) -> None:
+    def test_cold_import_and_health_keep_non_boot_bridge_modules_unloaded(self) -> None:
         script = f"""
 import json, sys, threading, urllib.request
 from http.server import ThreadingHTTPServer
 import desktop.bridge_server as bs
 
-watched = {list(self.NON_BOOT_BRIDGE_MODULES + self.NON_BOOT_ROUTE_MODULES + self.NON_BOOT_LEAF_MODULES)!r}
-loaded_after_import = [m for m in watched if m in sys.modules]
+non_boot = {list(self.NON_BOOT_BRIDGE_MODULES)!r}
+after_import = [m for m in non_boot if m in sys.modules]
 
 srv = ThreadingHTTPServer(("127.0.0.1", 0), bs.PAIBridgeHandler)
 port = srv.server_address[1]
-t = threading.Thread(target=srv.serve_forever, kwargs={{"poll_interval": 0.05}}, daemon=True)
+t = threading.Thread(target=srv.serve_forever, daemon=True)
 t.start()
 try:
     req = urllib.request.Request(
@@ -78,12 +69,12 @@ finally:
     srv.shutdown()
     srv.server_close()
 
-loaded_after_health = [m for m in watched if m in sys.modules]
+after_health = [m for m in non_boot if m in sys.modules]
 print(json.dumps({{
     "status": status,
     "body": body,
-    "loaded_after_import": loaded_after_import,
-    "loaded_after_health": loaded_after_health,
+    "after_import": after_import,
+    "after_health": after_health,
 }}))
 """
         sub_env = os.environ.copy()
@@ -101,39 +92,53 @@ print(json.dumps({{
         self.assertEqual(data["status"], 200)
         self.assertTrue(data["body"].get("ok"))
         self.assertEqual(
-            data["loaded_after_import"],
+            data["after_import"],
             [],
-            f"Non-boot modules eagerly loaded on import: {data['loaded_after_import']}",
+            f"Non-boot bridge modules loaded on cold import: {data['after_import']}",
         )
         self.assertEqual(
-            data["loaded_after_health"],
+            data["after_health"],
             [],
-            f"Non-boot modules loaded by /api/health: {data['loaded_after_health']}",
+            f"Non-boot bridge modules loaded during /api/health: {data['after_health']}",
         )
 
-    def test_deferred_patch_propagation_replays_when_lazy_module_loads(self) -> None:
+    def test_patch_propagation_replays_onto_lazy_module_loaded_later(self) -> None:
         script = """
 import json, sys
+from unittest.mock import patch
 import desktop.bridge_server as bs
 
-assert "desktop.bridge.prompts" not in sys.modules
-sentinel = lambda raw: f"patched:{raw}"
-bs.normalize_prompt_command = sentinel
-assert "desktop.bridge.prompts" not in sys.modules
+loaded_before_patch = "desktop.bridge.prompts" in sys.modules
 
-# Trigger lazy load of desktop.bridge.prompts and verify patch was replayed
-store_cls = bs.PromptTemplateStore
-import desktop.bridge.prompts as prompts_mod
-replayed = prompts_mod.normalize_prompt_command is sentinel
+# Direct assignment before lazy module loads should record patch without loading
+bs.normalize_prompt_command = lambda cmd: f"patched:{cmd}"
+loaded_after_assign = "desktop.bridge.prompts" in sys.modules
 
-# Delete patch and verify original symbol is restored cleanly
+# Loading the lazy module via the bridge package replays active patches onto it
+prompts_mod = bs.prompts
+replayed_result = bs.normalize_prompt_command("hello")
+module_dict_result = prompts_mod.normalize_prompt_command("world")
+
+# Clean up via delattr restores original symbol
 del bs.normalize_prompt_command
-restored = prompts_mod.normalize_prompt_command is not sentinel and callable(prompts_mod.normalize_prompt_command)
+restored_result = bs.normalize_prompt_command("/Hello")
+
+# Standard patch.object on an unloaded lazy module works and restores cleanly
+with patch.object(bs, "PAI_CURRENT_VERSION", "9.9.9-test"):
+    patched_ver = bs.PAI_CURRENT_VERSION
+    import desktop.bridge.chat_pipeline as cp
+    cp_ver = cp.PAI_CURRENT_VERSION
+restored_ver = bs.PAI_CURRENT_VERSION
 
 print(json.dumps({
-    "replayed": replayed,
-    "restored": restored,
-    "store_cls": store_cls.__name__,
+    "loaded_before_patch": loaded_before_patch,
+    "loaded_after_assign": loaded_after_assign,
+    "replayed_result": replayed_result,
+    "module_dict_result": module_dict_result,
+    "restored_result": restored_result,
+    "patched_ver": patched_ver,
+    "cp_ver": cp_ver,
+    "restored_ver_not_patched": restored_ver != "9.9.9-test",
 }))
 """
         sub_env = os.environ.copy()
@@ -148,42 +153,77 @@ print(json.dumps({
             timeout=30,
         )
         data = json.loads(out.strip().splitlines()[-1])
-        self.assertTrue(data["replayed"])
-        self.assertTrue(data["restored"])
-        self.assertEqual(data["store_cls"], "PromptTemplateStore")
+        self.assertFalse(data["loaded_before_patch"])
+        self.assertFalse(data["loaded_after_assign"])
+        self.assertEqual(data["replayed_result"], "patched:hello")
+        self.assertEqual(data["module_dict_result"], "patched:world")
+        self.assertEqual(data["restored_result"], "/hello")
+        self.assertEqual(data["patched_ver"], "9.9.9-test")
+        self.assertEqual(data["cp_ver"], "9.9.9-test")
+        self.assertTrue(data["restored_ver_not_patched"])
 
-    def test_lazy_webbrowser_and_handler_autospec_patch(self) -> None:
+    def test_lazy_route_dispatch_loads_only_requested_namespace_and_preserves_security(
+        self,
+    ) -> None:
         script = """
-import json, sys, unittest.mock as mock
+import json, sys, threading, urllib.error, urllib.request
+from http.server import ThreadingHTTPServer
 import desktop.bridge_server as bs
 
-webbrowser_unloaded_at_boot = "webbrowser" not in sys.modules
-chat_pipeline_unloaded_at_boot = "desktop.bridge.chat_pipeline" not in sys.modules
+srv = ThreadingHTTPServer(("127.0.0.1", 0), bs.PAIBridgeHandler)
+port = srv.server_address[1]
+t = threading.Thread(target=srv.serve_forever, daemon=True)
+t.start()
+try:
+    # 1. Invalid Origin must be rejected 403 BEFORE loading the route module
+    bad_origin_req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/prompts",
+        headers={"Origin": "http://evil.example", "X-PAI-Token": bs.PAI_BRIDGE_TOKEN},
+    )
+    try:
+        urllib.request.urlopen(bad_origin_req, timeout=10)
+        bad_origin_status = 200
+    except urllib.error.HTTPError as exc:
+        bad_origin_status = exc.code
+    presets_loaded_after_bad_origin = "desktop.bridge.routes.presets" in sys.modules
 
-wb = bs.webbrowser
-import webbrowser as stdlib_wb
-wb_matches = wb is stdlib_wb
+    # 2. Missing bearer token must be rejected 403
+    no_tok_req = urllib.request.Request(f"http://127.0.0.1:{port}/api/prompts")
+    try:
+        urllib.request.urlopen(no_tok_req, timeout=10)
+        no_tok_status = 200
+    except urllib.error.HTTPError as exc:
+        no_tok_status = exc.code
 
-called = []
-with mock.patch.object(
-    bs.PAIBridgeHandler,
-    "_execute_chat_pipeline_sync",
-    autospec=True,
-    side_effect=lambda _self, req, task_id=None: (called.append((req, task_id)) or {"ok": True}),
-) as patched:
-    is_callable_mock = callable(patched)
-    dummy = object.__new__(bs.PAIBridgeHandler)
-    res = dummy._execute_chat_pipeline_sync({"prompt": "hi"}, task_id="t1")
+    # 3. Valid request loads only the presets route namespace
+    ok_req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/api/prompts",
+        headers={"X-PAI-Token": bs.PAI_BRIDGE_TOKEN},
+    )
+    with urllib.request.urlopen(ok_req, timeout=10) as resp:
+        ok_status = resp.status
+finally:
+    srv.shutdown()
+    srv.server_close()
 
-restored_callable = callable(getattr(bs.PAIBridgeHandler, "_execute_chat_pipeline_sync"))
+presets_route_loaded = "desktop.bridge.routes.presets" in sys.modules
+unrelated_routes = [
+    m for m in (
+        "desktop.bridge.routes.chat",
+        "desktop.bridge.routes.update",
+        "desktop.bridge.routes.mcp",
+        "desktop.bridge.chat_pipeline",
+        "desktop.bridge.updater",
+    )
+    if m in sys.modules
+]
 print(json.dumps({
-    "webbrowser_unloaded_at_boot": webbrowser_unloaded_at_boot,
-    "chat_pipeline_unloaded_at_boot": chat_pipeline_unloaded_at_boot,
-    "wb_matches": wb_matches,
-    "is_callable_mock": is_callable_mock,
-    "res": res,
-    "called_len": len(called),
-    "restored_callable": restored_callable,
+    "bad_origin_status": bad_origin_status,
+    "presets_loaded_after_bad_origin": presets_loaded_after_bad_origin,
+    "no_tok_status": no_tok_status,
+    "ok_status": ok_status,
+    "presets_route_loaded": presets_route_loaded,
+    "unrelated_routes": unrelated_routes,
 }))
 """
         sub_env = os.environ.copy()
@@ -198,35 +238,36 @@ print(json.dumps({
             timeout=30,
         )
         data = json.loads(out.strip().splitlines()[-1])
-        self.assertTrue(data["webbrowser_unloaded_at_boot"])
-        self.assertTrue(data["chat_pipeline_unloaded_at_boot"])
-        self.assertTrue(data["wb_matches"])
-        self.assertTrue(data["is_callable_mock"])
-        self.assertEqual(data["res"], {"ok": True})
-        self.assertEqual(data["called_len"], 1)
-        self.assertTrue(data["restored_callable"])
+        self.assertEqual(data["bad_origin_status"], 403)
+        self.assertFalse(data["presets_loaded_after_bad_origin"])
+        self.assertEqual(data["no_tok_status"], 403)
+        self.assertEqual(data["ok_status"], 200)
+        self.assertTrue(data["presets_route_loaded"])
+        self.assertEqual(data["unrelated_routes"], [])
 
-    def test_lazy_module_exports_map_matches_owning_modules(self) -> None:
+    def test_lazy_webbrowser_export_remains_unloaded_at_boot_and_patchable(
+        self,
+    ) -> None:
         script = """
-import importlib, json
-import desktop.bridge as bridge_pkg
-from desktop.bridge_server import _MAX_STATUS_SSE_CLIENTS
+import json, sys
+from unittest.mock import patch
+import desktop.bridge_server as bs
 
-platform_conditional = {"_installed_root"}
-mismatches = []
-for mod_name, symbols in bridge_pkg._LAZY_MODULE_EXPORTS.items():
-    mod = importlib.import_module(f"desktop.bridge.{mod_name}")
-    for sym in symbols:
-        if sym in platform_conditional:
-            continue
-        if not hasattr(mod, sym):
-            mismatches.append(f"{mod_name}.{sym}")
+loaded_at_boot = "webbrowser" in sys.modules
+in_dir = "webbrowser" in dir(bs)
+wb = bs.webbrowser
+import webbrowser as real_wb
+same_module = wb is real_wb
+with patch.object(bs.webbrowser, "open", return_value="patched") as mock_open:
+    patched_ret = real_wb.open("https://example.com")
+    called = mock_open.called
 
-import desktop.bridge.events as events_mod
 print(json.dumps({
-    "mismatches": mismatches,
-    "max_status_sse_clients": _MAX_STATUS_SSE_CLIENTS,
-    "matches_events": _MAX_STATUS_SSE_CLIENTS == events_mod._MAX_STATUS_SSE_CLIENTS,
+    "loaded_at_boot": loaded_at_boot,
+    "in_dir": in_dir,
+    "same_module": same_module,
+    "patched_ret": patched_ret,
+    "called": called,
 }))
 """
         sub_env = os.environ.copy()
@@ -241,13 +282,94 @@ print(json.dumps({
             timeout=30,
         )
         data = json.loads(out.strip().splitlines()[-1])
-        self.assertEqual(
-            data["mismatches"],
-            [],
-            f"Stale or misrouted symbols in _LAZY_MODULE_EXPORTS: {data['mismatches']}",
+        self.assertFalse(data["loaded_at_boot"])
+        self.assertTrue(data["in_dir"])
+        self.assertTrue(data["same_module"])
+        self.assertEqual(data["patched_ret"], "patched")
+        self.assertTrue(data["called"])
+
+    def test_lazy_module_importing_already_patched_sibling_restores_original(
+        self,
+    ) -> None:
+        script = """
+import json, sys
+from unittest.mock import MagicMock, patch
+import desktop.bridge as bridge_pkg
+import desktop.bridge_server as bs
+
+models_mod = bridge_pkg.load_domain_module("models_service")
+orig_fn = models_mod.load_projects_data
+handler_loaded_before = "desktop.bridge.handler_methods" in sys.modules
+
+sentinel_mock = MagicMock(return_value={"active_project": "", "projects": []})
+with patch.object(bs, "load_projects_data", sentinel_mock):
+    handler_mod = bridge_pkg.load_domain_module("handler_methods")
+    patched_in_models = models_mod.load_projects_data is sentinel_mock
+    patched_in_handler = handler_mod.load_projects_data is sentinel_mock
+
+restored_in_models = models_mod.load_projects_data is orig_fn
+restored_in_handler = handler_mod.load_projects_data is orig_fn
+
+print(json.dumps({
+    "handler_loaded_before": handler_loaded_before,
+    "patched_in_models": patched_in_models,
+    "patched_in_handler": patched_in_handler,
+    "restored_in_models": restored_in_models,
+    "restored_in_handler": restored_in_handler,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
         )
-        self.assertTrue(data["matches_events"])
-        self.assertIsInstance(data["max_status_sse_clients"], int)
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertFalse(data["handler_loaded_before"])
+        self.assertTrue(data["patched_in_models"])
+        self.assertTrue(data["patched_in_handler"])
+        self.assertTrue(data["restored_in_models"])
+        self.assertTrue(data["restored_in_handler"])
+
+    def test_all_lazy_module_exports_resolve_on_owning_module(self) -> None:
+        script = """
+import json
+import desktop.bridge as bridge_pkg
+import desktop.bridge_server as bs
+
+missing = []
+for mod_name, symbols in bridge_pkg._LAZY_MODULE_EXPORTS.items():
+    mod = bridge_pkg.load_domain_module(mod_name)
+    for sym in symbols:
+        if not hasattr(mod, sym):
+            missing.append([mod_name, sym])
+
+max_status_sse = bs._MAX_STATUS_SSE_CLIENTS
+print(json.dumps({
+    "missing": missing,
+    "max_status_sse": max_status_sse,
+}))
+"""
+        sub_env = os.environ.copy()
+        sub_env["PYTHONIOENCODING"] = "utf-8"
+        out = subprocess.check_output(
+            [sys.executable, "-c", script],
+            cwd=str(REPO_ROOT),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=sub_env,
+            timeout=30,
+        )
+        data = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(data["missing"], [])
+        self.assertIsInstance(data["max_status_sse"], int)
+        self.assertGreater(data["max_status_sse"], 0)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: diagnostics/health_logs.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ==========================================================================
 // Engine Health Popover, Developer Log Drawer (SSE) & Diagnostics Exporter
@@ -662,13 +662,10 @@ export function updateActiveVersionDisplay(version) {
 }
 
 
-registerCompatGlobals({ openReportIssuePage, updateEngineHealthPopoverState, formatSidecarSummary, refreshRuntimeDiagnosticsSummary, exportDiagnosticsBundle, buildDiagnosticsPlainTextSummary, copyTextToClipboardSafe, copyDiagnosticsSummary, _entryMatchesDevLogFilters, _createDevLogRowElement, renderDevLogDrawerBody, appendDevLogEntry, _setDevLogLiveIndicator, stopDeveloperLogStream, startDeveloperLogStream, openDeveloperLogDrawer, closeDeveloperLogDrawer, toggleDeveloperLogDrawer, setupDeveloperLogsAndHealth, updateActiveVersionDisplay, DEV_LOG_MAX_BUFFER }, "diagnostics/health_logs.js");
+registerCompatGlobals({ openReportIssuePage, updateEngineHealthPopoverState, formatSidecarSummary, refreshRuntimeDiagnosticsSummary, exportDiagnosticsBundle, buildDiagnosticsPlainTextSummary, copyTextToClipboardSafe, copyDiagnosticsSummary, _createDevLogRowElement, renderDevLogDrawerBody, appendDevLogEntry, _setDevLogLiveIndicator, stopDeveloperLogStream, startDeveloperLogStream, openDeveloperLogDrawer, setupDeveloperLogsAndHealth, updateActiveVersionDisplay, DEV_LOG_MAX_BUFFER }, "diagnostics/health_logs.js");
 defineGlobalState("devLogBuffer", () => devLogBuffer, (__v) => { devLogBuffer = __v; });
-defineGlobalState("devLogActiveLevel", () => devLogActiveLevel, (__v) => { devLogActiveLevel = __v; });
-defineGlobalState("devLogSearchQuery", () => devLogSearchQuery, (__v) => { devLogSearchQuery = __v; });
 defineGlobalState("devLogPaused", () => devLogPaused, (__v) => { devLogPaused = __v; });
 defineGlobalState("devLogDrawerOpen", () => devLogDrawerOpen, (__v) => { devLogDrawerOpen = __v; });
 defineGlobalState("devLogLastId", () => devLogLastId, (__v) => { devLogLastId = __v; });
 defineGlobalState("devLogStreamAbort", () => devLogStreamAbort, (__v) => { devLogStreamAbort = __v; });
 defineGlobalState("devLogReconnectTimer", () => devLogReconnectTimer, (__v) => { devLogReconnectTimer = __v; });
-defineGlobalState("devLogPreviousFocus", () => devLogPreviousFocus, (__v) => { devLogPreviousFocus = __v; });

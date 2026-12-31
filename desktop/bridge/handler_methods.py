@@ -1,5 +1,5 @@
 # ruff: noqa: E402
-"""Deferred PAIBridgeHandler domain methods loaded lazily on first non-boot access."""
+"""Deferred PAIBridgeHandler domain methods loaded lazily on first non-boot request."""
 
 from __future__ import annotations
 
@@ -175,8 +175,8 @@ from .system_service import (
 from .updater import _update_manager
 
 
-class _BridgeHandlerMethodsMixin:
-    """Non-boot PAIBridgeHandler methods bound lazily via descriptor dispatch."""
+class _BridgeDomainHandlerMixin:
+    """Deferred domain handler methods forwarded lazily by PAIBridgeHandler."""
 
     if TYPE_CHECKING:
 
@@ -1065,6 +1065,11 @@ class _BridgeHandlerMethodsMixin:
     def _build_status_payload(
         self, *, allow_blocking_ollama_probe: bool = True
     ) -> dict[str, Any]:
+        _bridge_pkg = sys.modules.get(__package__ or "")
+        if _bridge_pkg is not None:
+            _ensure = getattr(_bridge_pkg, "ensure_domain_modules", None)
+            if callable(_ensure):
+                _ensure("models_service", "events", "presets", "system_service")
         p_data = load_projects_data()
         ollama_online, ollama_probe_state = _get_ollama_health_state(
             allow_blocking=allow_blocking_ollama_probe
@@ -3422,7 +3427,10 @@ class _BridgeHandlerMethodsMixin:
         try:
             from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
         except ImportError:
-            from multi_agent import MultiAgentTeam, TeamRoleModelRegistry  # type: ignore[no-redef]
+            from multi_agent import (  # type: ignore[no-redef]
+                MultiAgentTeam,
+                TeamRoleModelRegistry,
+            )
 
         team_registry = TeamRoleModelRegistry(model_override=requested_model)
 

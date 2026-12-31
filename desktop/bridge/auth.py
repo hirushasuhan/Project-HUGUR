@@ -29,7 +29,16 @@ from .lazy import (
 from .logging_store import _log
 
 
+def _ensure_auth_domain_modules(*names: str) -> None:
+    bridge_pkg = sys.modules.get(__package__ or "")
+    if bridge_pkg is not None:
+        ensure_fn = getattr(bridge_pkg, "ensure_domain_modules", None)
+        if callable(ensure_fn):
+            ensure_fn(*names)
+
+
 def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
+    _ensure_auth_domain_modules("events", "models_service")
     from .events import _get_shared_deep_hardware_snapshot
     from .models_service import (
         _get_active_sidecar_manager,
@@ -52,6 +61,7 @@ def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mcp_tool_reclaim_mem(_args: dict[str, Any]) -> dict[str, Any]:
+    _ensure_auth_domain_modules("models_service")
     from .models_service import (
         _get_active_sidecar_manager,
         _invalidate_deep_hardware_snapshot_cache,
@@ -97,6 +107,7 @@ def _resolve_registered_workspace(
     require_existing_dir: bool = True,
 ) -> tuple[Path | None, int, str | None]:
     """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
+    _ensure_auth_domain_modules("models_service")
     from .models_service import load_projects_data
 
     return workspace_guard.resolve_registered_workspace(
@@ -250,6 +261,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("GET", "/api/local-server/logs"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/collections"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/rag/status"): _WORKSPACE_FREE_POLICY,
+    ("GET", "/api/rag/settings"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/presets"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/presets/export"): _WORKSPACE_FREE_POLICY,
     ("GET", "/api/hub/search"): _WORKSPACE_FREE_POLICY,
@@ -457,6 +469,8 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/rag/collections/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/collections/upload"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/rag/documents/delete"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/rag/settings"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/rag/reindex"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/reindex"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/hub/queue"): WorkspaceRoutePolicy(
         mode="model_root", param_names=("target_dir",), require_existing_dir=False
@@ -825,9 +839,10 @@ def _get_workspace_graph_bridge(project_path: str) -> WorkspaceGraphBridge | Non
             ws_err
             or "Access denied: path is outside registered project workspaces and connected folders.",
         )
+    key = workspace_guard._norm_key(resolved)
+    _ensure_auth_domain_modules("events")
     from .events import _GRAPH_BRIDGE_CACHE, _GRAPH_BRIDGE_LOCK
 
-    key = workspace_guard._norm_key(resolved)
     with _GRAPH_BRIDGE_LOCK:
         bridge = _GRAPH_BRIDGE_CACHE.get(key)
         if bridge is None:

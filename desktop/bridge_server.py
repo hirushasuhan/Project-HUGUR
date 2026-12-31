@@ -9,11 +9,9 @@ This module is a thin backward-compatible facade over the modularized
   - All public and test-imported symbols (``HOST``, ``PORT``, ``PAI_BRIDGE_TOKEN``,
     ``PAIBridgeHandler``, ``ChatJobManager``, ``PAIUpdateManager``,
     ``AssistantPresetStore``, ``PromptTemplateStore``, ``OpenAILocalHandler``,
-    ``OpenAILocalServer``, ``run_bridge_server``, etc.), resolving non-boot
-    symbols lazily via PEP 562 ``__getattr__``.
+    ``OpenAILocalServer``, ``run_bridge_server``, etc.).
   - Live runtime state forwarding to ``BridgeRuntimeState`` and transparent
-    attribute patch propagation (including deferred replay onto unloaded lazy
-    modules) so existing unit tests that monkeypatch
+    attribute patch propagation so existing unit tests that monkeypatch
     ``desktop.bridge_server.<symbol>`` continue to work seamlessly.
 """
 
@@ -80,8 +78,16 @@ from http.server import ThreadingHTTPServer  # noqa: E402, F401
 
 if TYPE_CHECKING:
     PORT: int
+    ChatJobManager: Any
+    PAIUpdateManager: Any
+    AssistantPresetStore: Any
+    PromptTemplateStore: Any
+    OpenAILocalHandler: Any
+    OpenAILocalServer: Any
+    RuntimeTelemetryBroadcaster: Any
+    BridgeEventBus: Any
 
-# Explicit boot-critical re-exports for static analyzers and launcher callers.
+# Explicit boot-critical re-exports (non-boot classes resolve lazily via __getattr__).
 HOST = _bridge_pkg.HOST
 PAI_BRIDGE_TOKEN = _bridge_pkg.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = _bridge_pkg.PAIBridgeHandler
@@ -96,14 +102,6 @@ _STATE_PATCH_HISTORY: dict[str, deque[Any]] = {}
 _ATTR_PATCH_HISTORY: dict[str, deque[list[tuple[types.ModuleType, Any]]]] = {}
 
 
-def __getattr__(name: str) -> Any:
-    return _bridge_pkg.resolve_attr(name)
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals().keys()) | set(dir(_bridge_pkg)))
-
-
 class _BridgeFacadeModule(types.ModuleType):
     """Module subclass forwarding live state to ``BridgeRuntimeState`` and test patches to owning modules."""
 
@@ -115,6 +113,9 @@ class _BridgeFacadeModule(types.ModuleType):
 
     def __getattr__(self, name: str) -> Any:
         return _bridge_pkg.resolve_attr(name)
+
+    def __dir__(self) -> list[str]:
+        return sorted(set(super().__dir__()) | set(dir(_bridge_pkg)))
 
     def __setattr__(self, name: str, value: Any) -> None:
         state_attr = _RUNTIME_STATE_ATTR_MAP.get(name)

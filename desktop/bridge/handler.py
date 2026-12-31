@@ -1,5 +1,5 @@
 # ruff: noqa: E402
-"""PAIBridgeHandler lightweight boot shell wired to the declarative RouteRegistry."""
+"""Lightweight PAIBridgeHandler HTTP boot shell wired to the declarative RouteRegistry."""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import json
 import os
 import sys
 import types
+from collections import deque
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -49,8 +51,7 @@ _CHAT_PIPELINE_METHODS: tuple[str, ...] = (
     "_handle_chat_title",
 )
 
-_HANDLER_MIXIN_METHODS: tuple[str, ...] = (
-    "_parse_session_dag_path",
+_DEFERRED_HANDLER_METHODS: tuple[str, ...] = (
     "_handle_session_import",
     "_handle_session_archive",
     "_handle_sessions_archive_all",
@@ -64,8 +65,6 @@ _HANDLER_MIXIN_METHODS: tuple[str, ...] = (
     "_handle_session_branch_delete",
     "_handle_session_turn_patch",
     "_handle_session_turn_delete",
-    "_parse_protected_terms",
-    "_pick_humanizer_local_model",
     "_run_humanizer_llm",
     "_handle_tools_status",
     "_handle_tools_detect",
@@ -102,22 +101,15 @@ _HANDLER_MIXIN_METHODS: tuple[str, ...] = (
     "_handle_team_hire",
     "_handle_team_budget",
     "_handle_team_routine",
-    "_para_is_automatic",
-    "_para_safe_slug",
-    "_para_sanitize_content",
-    "_para_list_entries",
+    "_handle_team_para_memory",
     "_para_write_entity",
     "_para_delete_entry",
-    "_handle_team_para_memory",
     "_handle_team_cancel",
     "_handle_team_run",
     "_dispatch_async_team_task",
     "_handle_team_explore",
     "_handle_team_plan",
     "_handle_team_debug",
-    "_get_ecc_skills_state_path",
-    "_load_ecc_skills_state",
-    "_save_ecc_skills_state",
     "_handle_skills_list",
     "_run_pc_diagnostic_action",
     "_handle_skill_toggle",
@@ -133,71 +125,75 @@ _HANDLER_MIXIN_METHODS: tuple[str, ...] = (
     "_handle_antigravity_stop",
 )
 
+_DEFERRED_HANDLER_STATICMETHODS: tuple[str, ...] = (
+    "_get_ecc_skills_state_path",
+    "_parse_session_dag_path",
+    "_parse_protected_terms",
+    "_para_is_automatic",
+    "_para_safe_slug",
+    "_para_sanitize_content",
+    "_para_list_entries",
+    "_pick_humanizer_local_model",
+)
 
-_LAZY_METHOD_OWNERS: dict[str, tuple[str, str]] = {
-    **{
-        name: ("chat_pipeline", "_ChatPipelineHandlerMixin")
-        for name in _CHAT_PIPELINE_METHODS
-    },
-    **{
-        name: ("handler_methods", "_BridgeHandlerMethodsMixin")
-        for name in _HANDLER_MIXIN_METHODS
-    },
-}
+_DEFERRED_HANDLER_CLASSMETHODS: tuple[str, ...] = (
+    "_load_ecc_skills_state",
+    "_save_ecc_skills_state",
+)
 
 
-def _resolve_lazy_handler_attr(name: str) -> Any:
-    """Load the owning lazy mixin module and bind the real attribute on PAIBridgeHandler."""
-    owner_info = _LAZY_METHOD_OWNERS.get(name)
-    if owner_info is None:
-        raise AttributeError(name)
-    mod_name, mixin_cls_name = owner_info
-    parent_pkg = sys.modules.get(__package__) if __package__ else None
-    if parent_pkg is not None and hasattr(parent_pkg, "ensure_module_loaded"):
-        target_mod = parent_pkg.ensure_module_loaded(mod_name)
+def _load_mixin(mod_name: str, cls_name: str) -> Any:
+    bridge_pkg = sys.modules.get(__package__ or "")
+    if bridge_pkg is not None:
+        load_fn = getattr(bridge_pkg, "load_domain_module", None)
+        mod = load_fn(mod_name) if callable(load_fn) else getattr(bridge_pkg, mod_name)
     else:
         import importlib
 
-        target_mod = importlib.import_module(f".{mod_name}", __package__)
-    mixin_cls = getattr(target_mod, mixin_cls_name)
-    raw_attr = mixin_cls.__dict__[name]
-    setattr(PAIBridgeHandler, name, raw_attr)
-    return raw_attr
+        mod = importlib.import_module(f".{mod_name}", __package__)
+    return getattr(mod, cls_name)
 
 
-class _LazyHandlerMeta(type):
-    """Metaclass resolving deferred PAIBridgeHandler mixin methods on first class access.
+def _make_lazy_mixin_method(
+    mod_name: str, cls_name: str, method_name: str
+) -> Callable[..., Any]:
+    def _forward(self: Any, *args: Any, **kwargs: Any) -> Any:
+        mixin = _load_mixin(mod_name, cls_name)
+        return getattr(mixin, method_name)(self, *args, **kwargs)
 
-    Keeping deferred methods out of PAIBridgeHandler.__dict__ at boot ensures
-    unittest.mock.patch.object(..., autospec=True) triggers __getattr__ and inspects
-    the real function signature instead of a non-callable descriptor placeholder.
-    """
-
-    def __getattr__(cls, name: str) -> Any:
-        if name in _LAZY_METHOD_OWNERS:
-            raw_attr = _resolve_lazy_handler_attr(name)
-            return raw_attr.__get__(None, cls)
-        raise AttributeError(f"type object {cls.__name__!r} has no attribute {name!r}")
-
-    def __dir__(cls) -> list[str]:
-        base = set(super().__dir__())
-        return sorted(base | set(_LAZY_METHOD_OWNERS.keys()))
+    _forward.__name__ = method_name
+    _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
+    return _forward
 
 
-class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
+def _make_lazy_mixin_staticmethod(
+    mod_name: str, cls_name: str, method_name: str
+) -> staticmethod[Any, Any]:
+    def _forward(*args: Any, **kwargs: Any) -> Any:
+        mixin = _load_mixin(mod_name, cls_name)
+        return getattr(mixin, method_name)(*args, **kwargs)
+
+    _forward.__name__ = method_name
+    _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
+    return staticmethod(_forward)
+
+
+def _make_lazy_mixin_classmethod(
+    mod_name: str, cls_name: str, method_name: str
+) -> classmethod[Any, Any, Any]:
+    def _forward(cls: type[Any], *args: Any, **kwargs: Any) -> Any:
+        mixin = _load_mixin(mod_name, cls_name)
+        raw = mixin.__dict__[method_name]
+        fn = raw.__func__ if isinstance(raw, classmethod) else raw
+        return fn(cls, *args, **kwargs)
+
+    _forward.__name__ = method_name
+    _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
+    return classmethod(_forward)
+
+
+class PAIBridgeHandler(BaseHTTPRequestHandler):
     """Threaded HTTP handler serving desktop frontend requests on 127.0.0.1."""
-
-    def __getattr__(self, name: str) -> Any:
-        if name in _LAZY_METHOD_OWNERS:
-            raw_attr = _resolve_lazy_handler_attr(name)
-            return raw_attr.__get__(self, type(self))
-        raise AttributeError(
-            f"{type(self).__name__!r} object has no attribute {name!r}"
-        )
-
-    def __dir__(self) -> list[str]:
-        base = set(super().__dir__())
-        return sorted(base | set(_LAZY_METHOD_OWNERS.keys()))
 
     # Aligned with desktop/src-tauri/tauri.conf.json for browser-mode parity.
     BROWSER_UI_CSP = (
@@ -544,6 +540,11 @@ class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
                 )
             )
         elif policy.mode == "model_root":
+            _bridge_pkg = sys.modules.get(__package__ or "")
+            if _bridge_pkg is not None:
+                _ensure = getattr(_bridge_pkg, "ensure_domain_modules", None)
+                if callable(_ensure):
+                    _ensure("presets", "models_service")
             from .presets import _gguf_indexer, _hub_download_mgr
 
             ok_dir, dir_err, resolved_dir = _hub_download_mgr.validate_target_dir(
@@ -691,56 +692,102 @@ class PAIBridgeHandler(BaseHTTPRequestHandler, metaclass=_LazyHandlerMeta):
         return True
 
 
-_HANDLER_METHODS_ORIG: dict[str, Any] = {}
+for _chat_method_name in _CHAT_PIPELINE_METHODS:
+    setattr(
+        PAIBridgeHandler,
+        _chat_method_name,
+        _make_lazy_mixin_method(
+            "chat_pipeline", "_ChatPipelineHandlerMixin", _chat_method_name
+        ),
+    )
+
+for _handler_method_name in _DEFERRED_HANDLER_METHODS:
+    setattr(
+        PAIBridgeHandler,
+        _handler_method_name,
+        _make_lazy_mixin_method(
+            "handler_methods", "_BridgeDomainHandlerMixin", _handler_method_name
+        ),
+    )
+
+for _handler_static_name in _DEFERRED_HANDLER_STATICMETHODS:
+    setattr(
+        PAIBridgeHandler,
+        _handler_static_name,
+        _make_lazy_mixin_staticmethod(
+            "handler_methods", "_BridgeDomainHandlerMixin", _handler_static_name
+        ),
+    )
+
+for _handler_class_name in _DEFERRED_HANDLER_CLASSMETHODS:
+    setattr(
+        PAIBridgeHandler,
+        _handler_class_name,
+        _make_lazy_mixin_classmethod(
+            "handler_methods", "_BridgeDomainHandlerMixin", _handler_class_name
+        ),
+    )
+
+
+_HANDLER_PATCH_HISTORY: dict[str, deque[Any]] = {}
 
 
 def _get_loaded_handler_methods_module() -> types.ModuleType | None:
-    if not __package__:
-        return None
+    bridge_pkg = sys.modules.get(__package__ or "")
+    if bridge_pkg is not None:
+        get_loaded = getattr(bridge_pkg, "get_loaded_module", None)
+        if callable(get_loaded):
+            mod = get_loaded("handler_methods")
+            if isinstance(mod, types.ModuleType):
+                return mod
     mod = sys.modules.get(f"{__package__}.handler_methods")
     return mod if isinstance(mod, types.ModuleType) else None
 
 
 def _load_handler_methods_module() -> types.ModuleType:
-    existing = _get_loaded_handler_methods_module()
-    if existing is not None:
-        return existing
-    parent_pkg = sys.modules.get(__package__) if __package__ else None
-    if parent_pkg is not None and hasattr(parent_pkg, "ensure_module_loaded"):
-        loaded: types.ModuleType = parent_pkg.ensure_module_loaded("handler_methods")
-        return loaded
+    bridge_pkg = sys.modules.get(__package__ or "")
+    if bridge_pkg is not None:
+        load_fn = getattr(bridge_pkg, "load_domain_module", None)
+        if callable(load_fn):
+            mod = load_fn("handler_methods")
+            if isinstance(mod, types.ModuleType):
+                return mod
     import importlib
 
     return importlib.import_module(".handler_methods", __package__)
 
 
 class _HandlerModule(types.ModuleType):
-    """Module subclass forwarding deferred handler_methods globals and test patches."""
+    """Module subclass forwarding deferred handler_methods lookups and test patches."""
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__") and name.endswith("__"):
-            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-        hm = _load_handler_methods_module()
-        if name in hm.__dict__:
-            return hm.__dict__[name]
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+            raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+        mod = _load_handler_methods_module()
+        if hasattr(mod, name):
+            return getattr(mod, name)
+        raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
 
     def __setattr__(self, name: str, value: Any) -> None:
-        if not (name.startswith("__") and name.endswith("__")):
-            hm = _get_loaded_handler_methods_module()
-            if hm is not None and name in hm.__dict__:
-                if name not in self.__dict__ and name not in _HANDLER_METHODS_ORIG:
-                    _HANDLER_METHODS_ORIG[name] = hm.__dict__[name]
-                setattr(hm, name, value)
         super().__setattr__(name, value)
+        if name.startswith("__") and name.endswith("__"):
+            return
+        mod = _get_loaded_handler_methods_module()
+        if mod is not None and name in mod.__dict__:
+            stack = _HANDLER_PATCH_HISTORY.setdefault(name, deque())
+            stack.append(mod.__dict__[name])
+            mod.__dict__[name] = value
 
     def __delattr__(self, name: str) -> None:
         super().__delattr__(name)
-        if name in _HANDLER_METHODS_ORIG:
-            orig = _HANDLER_METHODS_ORIG.pop(name)
-            hm = _get_loaded_handler_methods_module()
-            if hm is not None:
-                setattr(hm, name, orig)
+        mod = _get_loaded_handler_methods_module()
+        stack = _HANDLER_PATCH_HISTORY.get(name)
+        if stack:
+            orig = stack.pop()
+            if not stack:
+                _HANDLER_PATCH_HISTORY.pop(name, None)
+            if mod is not None:
+                mod.__dict__[name] = orig
 
 
 _self_mod = sys.modules.get(__name__)

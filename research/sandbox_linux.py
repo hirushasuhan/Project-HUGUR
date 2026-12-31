@@ -24,7 +24,9 @@ Provides an OS-level security boundary on Linux using bubblewrap (bwrap) and POS
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import shutil
 import stat
@@ -44,10 +46,11 @@ class SandboxResult:
     stdout: str
     stderr: str
     wall_time_sec: float
-    output_files: dict[str, str] = None
+    output_files: dict[str, str] | None = None
 
 
 _NPROC_HEADROOM_MARGIN = 4
+logger = logging.getLogger("pai.sandbox_linux")
 
 
 def is_bwrap_available() -> bool:
@@ -254,8 +257,12 @@ def is_bwrap_functional() -> bool:
             if os.path.islink(lib_path):
                 try:
                     cmd_explicit.extend(["--symlink", os.readlink(lib_path), lib_path])
-                except Exception:
-                    pass
+                except OSError as exc:
+                    logger.warning(
+                        "Failed to resolve symlink %s for bwrap probe: %s",
+                        lib_path,
+                        exc,
+                    )
             else:
                 cmd_explicit.extend(["--ro-bind", lib_path, lib_path])
     cmd_explicit.append(true_bin)
@@ -266,10 +273,12 @@ def is_bwrap_functional() -> bool:
                 probe_cmd,
                 capture_output=True,
                 timeout=2.0,
+                check=False,
             )
             if res.returncode == 0:
                 return True
-        except Exception:
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.debug("bwrap probe command %s failed: %s", probe_cmd[0], exc)
             continue
 
     return False
@@ -308,8 +317,12 @@ class LinuxSandbox:
         if self._owned_scratch and os.path.exists(self.scratch_dir):
             try:
                 shutil.rmtree(self.scratch_dir)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.debug(
+                    "Failed to remove sandbox scratch directory %s: %s",
+                    self.scratch_dir,
+                    exc,
+                )
 
     def _prepare_launcher(self, script_path: str) -> str:
         """
@@ -852,6 +865,7 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
             cwd=pos_control_dir,
             capture_output=True,
             timeout=5.0,
+            check=False,
         )
         pos_report = os.path.join(pos_control_dir, "probe_report.txt")
         if not os.path.exists(pos_report):
@@ -971,17 +985,11 @@ with open('probe_report.txt', 'w', encoding='utf-8') as f:
         listener.close()
         sandbox.cleanup()
         if os.path.exists(host_ro_canary_dir):
-            try:
+            with contextlib.suppress(OSError):
                 shutil.rmtree(host_ro_canary_dir)
-            except Exception:
-                pass
         if os.path.exists(home_secret_file):
-            try:
+            with contextlib.suppress(OSError):
                 os.remove(home_secret_file)
-            except Exception:
-                pass
         if os.path.exists(pos_control_dir):
-            try:
+            with contextlib.suppress(OSError):
                 shutil.rmtree(pos_control_dir)
-            except Exception:
-                pass

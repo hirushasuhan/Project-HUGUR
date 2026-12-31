@@ -167,6 +167,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             env=env,
             capture_output=True,
             text=True,
+            check=False,
         )
         if proc.returncode != 0:
             raise RuntimeError(
@@ -273,6 +274,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc_txt.returncode,
@@ -285,6 +287,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir), "--json"],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,
@@ -302,6 +305,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(proc_missing.returncode, 0)
 
@@ -314,6 +318,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(proc_forged.returncode, 0)
         self.assertIn("signature", proc_forged.stderr.lower())
@@ -325,6 +330,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(proc_wrong.returncode, 0)
 
@@ -338,6 +344,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(proc_pyc.returncode, 0)
         self.assertIn("unlisted file in release", proc_pyc.stderr.lower())
@@ -353,6 +360,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(proc_tamper.returncode, 0)
         self.assertIn("sha-256", proc_tamper.stderr.lower())
@@ -367,6 +375,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
                 [str(self.core_bin), "--verify-release", str(rel_dir)],
                 capture_output=True,
                 text=True,
+                check=False,
             )
             self.assertNotEqual(proc_sym.returncode, 0)
             self.assertIn("symlink", proc_sym.stderr.lower())
@@ -384,6 +393,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(self.core_bin), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(proc_trav.returncode, 0)
         self.assertIn("unsafe path", proc_trav.stderr.lower())
@@ -395,12 +405,14 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
 
         # --version for pai and hugur
         p_ver = subprocess.run(
-            [str(pai_bin), "--version"], capture_output=True, text=True
+            [str(pai_bin), "--version"], capture_output=True, text=True, check=False
         )
         self.assertEqual(p_ver.returncode, 0, p_ver.stderr)
         self.assertEqual(p_ver.stdout.strip(), "pai v1.0.0-rc1")
 
-        h_ver = subprocess.run([str(hugur_bin), "-v"], capture_output=True, text=True)
+        h_ver = subprocess.run(
+            [str(hugur_bin), "-v"], capture_output=True, text=True, check=False
+        )
         self.assertEqual(h_ver.returncode, 0, h_ver.stderr)
         self.assertEqual(h_ver.stdout.strip(), "hugur v1.0.0-rc1")
 
@@ -421,6 +433,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             env=poison_env,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc.returncode, 0, f"Launcher exec failed:\n{proc.stdout}\n{proc.stderr}"
@@ -447,6 +460,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             cwd=str(caller_cwd),
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(proc_h.returncode, 0, proc_h.stderr)
         res_h = json.loads(proc_h.stdout)
@@ -458,7 +472,9 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         rel_dir, _ = self._create_signed_release(sign=False)
         pai_bin = rel_dir / "bin" / f"pai{EXE_SUFFIX}"
         for args in (["--version"], ["status"]):
-            proc = subprocess.run([str(pai_bin), *args], capture_output=True, text=True)
+            proc = subprocess.run(
+                [str(pai_bin), *args], capture_output=True, text=True, check=False
+            )
             self.assertEqual(proc.returncode, 1)
 
         # 2. Forged manifest.sig
@@ -467,7 +483,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         raw[0] ^= 0xFF
         sig_p.write_text(bytes(raw).hex() + "\n", encoding="utf-8")
         proc_forged = subprocess.run(
-            [str(pai_bin), "--version"], capture_output=True, text=True
+            [str(pai_bin), "--version"], capture_output=True, text=True, check=False
         )
         self.assertEqual(proc_forged.returncode, 1)
 
@@ -481,7 +497,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         tampered_core[-1] ^= 0x01
         core_p.write_bytes(bytes(tampered_core))
         proc_core = subprocess.run(
-            [str(pai_bin), "status"], capture_output=True, text=True
+            [str(pai_bin), "status"], capture_output=True, text=True, check=False
         )
         self.assertEqual(proc_core.returncode, 1)
         self.assertIn("sha-256", proc_core.stderr.lower())
@@ -492,7 +508,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         orig_entry = entry_p.read_bytes()
         entry_p.write_bytes(orig_entry + b"\n# evil\n")
         proc_entry = subprocess.run(
-            [str(pai_bin), "status"], capture_output=True, text=True
+            [str(pai_bin), "status"], capture_output=True, text=True, check=False
         )
         self.assertEqual(proc_entry.returncode, 1)
         entry_p.write_bytes(orig_entry)
@@ -504,7 +520,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         tampered_py[-1] ^= 0x01
         py_p.write_bytes(bytes(tampered_py))
         proc_py = subprocess.run(
-            [str(pai_bin), "status"], capture_output=True, text=True
+            [str(pai_bin), "status"], capture_output=True, text=True, check=False
         )
         self.assertEqual(proc_py.returncode, 1)
         self.assertIn("sha-256", proc_py.stderr.lower())
@@ -516,7 +532,11 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         env_closed = os.environ.copy()
         env_closed.pop("PAI_ALLOW_SYSTEM_PYTHON", None)
         proc_closed = subprocess.run(
-            [str(pai_bin), "status"], env=env_closed, capture_output=True, text=True
+            [str(pai_bin), "status"],
+            env=env_closed,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         self.assertEqual(proc_closed.returncode, 1)
         self.assertIn("Embedded Python runtime not found", proc_closed.stderr)
@@ -524,7 +544,11 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
         env_optin = os.environ.copy()
         env_optin["PAI_ALLOW_SYSTEM_PYTHON"] = "1"
         proc_optin = subprocess.run(
-            [str(pai_bin), "status"], env=env_optin, capture_output=True, text=True
+            [str(pai_bin), "status"],
+            env=env_optin,
+            capture_output=True,
+            text=True,
+            check=False,
         )
         self.assertEqual(proc_optin.returncode, 0, proc_optin.stderr)
         res = json.loads(proc_optin.stdout)
@@ -539,6 +563,7 @@ class TestRustVerifierAndLauncherE2E(unittest.TestCase):
             [str(prod_core), "--verify-release", str(rel_dir)],
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertNotEqual(
             proc.returncode,

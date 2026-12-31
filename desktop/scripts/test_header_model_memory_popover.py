@@ -44,6 +44,7 @@ class TestHeaderModelMemoryPopover(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=30,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,

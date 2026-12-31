@@ -26,9 +26,11 @@ Enforces:
 from __future__ import annotations
 
 import ast
+import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
@@ -41,6 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
+logger = logging.getLogger("pai.verify_loop")
 
 if __package__:
     from .atomic_io import atomic_write_text
@@ -136,8 +139,8 @@ class FrozenTestSuite:
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name.startswith("test")
         }
-        main_calls = []
-        new_body = []
+        main_calls: list[ast.stmt] = []
+        new_body: list[ast.stmt] = []
         for stmt in tree.body:
             if (
                 isinstance(stmt, ast.Expr)
@@ -187,26 +190,26 @@ class FrozenTestSuite:
             elif isinstance(node, ast.Assert):
                 has_module_assert = True
 
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Assert):
+        for walked in ast.walk(tree):
+            if isinstance(walked, ast.Assert):
                 assertions += 1
-            elif isinstance(node, ast.Call):
+            elif isinstance(walked, ast.Call):
                 # Check for unittest assertions (self.assertEqual, etc.)
-                if isinstance(node.func, ast.Attribute) and node.func.attr.startswith(
-                    "assert"
-                ):
+                if isinstance(
+                    walked.func, ast.Attribute
+                ) and walked.func.attr.startswith("assert"):
                     assertions += 1
-                elif isinstance(node.func, ast.Name):
-                    symbols.add(node.func.id)
-                elif isinstance(node.func, ast.Attribute) and isinstance(
-                    node.func.value, ast.Name
+                elif isinstance(walked.func, ast.Name):
+                    symbols.add(walked.func.id)
+                elif isinstance(walked.func, ast.Attribute) and isinstance(
+                    walked.func.value, ast.Name
                 ):
-                    if node.func.value.id in ("solution", "sol"):
-                        symbols.add(node.func.attr)
+                    if walked.func.value.id in ("solution", "sol"):
+                        symbols.add(walked.func.attr)
 
-            elif isinstance(node, ast.ImportFrom):
-                if node.module in ("solution", "sol"):
-                    for alias in node.names:
+            elif isinstance(walked, ast.ImportFrom):
+                if walked.module in ("solution", "sol"):
+                    for alias in walked.names:
                         symbols.add(alias.name)
 
         if has_module_assert and not expected_ids:
@@ -1484,8 +1487,10 @@ class VerifyLoop:
             shutil.copyfile(codec_src, codec_dst)
             try:
                 os.chmod(codec_dst, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to set read-only permissions on %s: %s", codec_dst, exc
+                )
 
             # 5. Generate Candidate Worker Process (_pai_worker.py)
             worker_code = """
@@ -1603,8 +1608,10 @@ while True:
 
             try:
                 os.chmod(worker_path, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to set read-only permissions on %s: %s", worker_path, exc
+                )
 
             # 6. Generate Trusted Test Driver Process (_pai_driver.py)
             driver_code = f'''
@@ -1982,8 +1989,10 @@ else:
 
             try:
                 os.chmod(driver_path, stat.S_IREAD | stat.S_IRGRP | stat.S_IROTH)
-            except Exception:
-                pass
+            except OSError as exc:
+                logger.warning(
+                    "Failed to set read-only permissions on %s: %s", driver_path, exc
+                )
 
             # 6. Execute test driver inside sandbox with secrets passed via private environment channel (H1)
             res = sb.execute(
@@ -2279,14 +2288,10 @@ else:
                 wall_time_sec=res.wall_time_sec,
             )
         finally:
-            try:
+            with contextlib.suppress(OSError):
                 os.chmod(driver_path, stat.S_IWRITE)
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(OSError):
                 os.chmod(worker_path, stat.S_IWRITE)
-            except Exception:
-                pass
             sb.cleanup()
 
     def run_repair_loop(

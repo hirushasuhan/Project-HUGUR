@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import importlib
 import sys
-import threading
 from types import ModuleType
 from typing import Any
 
@@ -13,133 +12,195 @@ sys.dont_write_bytecode = True
 
 from ..router import RouteContext, RouteRegistry
 
-_ROUTE_MODULE_SPECS: tuple[tuple[str, tuple[str, ...], tuple[str, ...], bool], ...] = (
-    # (module_name, exact_paths, prefixes, non_api_fallback)
-    ("static", (), (), True),
-    (
-        "agents",
-        ("/api/cowork/supervisor/status", "/api/cowork/supervisor/stop"),
-        (
-            "/api/team",
+_ROUTE_MODULE_NAMES: tuple[str, ...] = (
+    "static",
+    "agents",
+    "chat",
+    "cloud",
+    "cowork",
+    "diagnostics",
+    "mcp",
+    "models",
+    "presets",
+    "projects",
+    "rag",
+    "system",
+    "update",
+)
+
+# Domain modules required by each route namespace when loaded on demand.
+_ROUTE_DOMAIN_DEPS: dict[str, tuple[str, ...]] = {
+    "static": ("system_service", "updater"),
+    "agents": (
+        "chat_jobs",
+        "chat_pipeline",
+        "models_service",
+        "presets",
+        "prompts",
+        "system_service",
+    ),
+    "chat": ("chat_jobs", "chat_pipeline", "models_service", "presets"),
+    "cloud": ("models_service", "system_service"),
+    "cowork": ("chat_jobs", "models_service", "presets", "system_service"),
+    "diagnostics": ("chat_pipeline", "system_service", "updater"),
+    "mcp": ("models_service", "presets", "prompts", "system_service"),
+    "models": ("events", "models_service", "openai_local", "presets"),
+    "presets": ("presets", "prompts"),
+    "projects": ("models_service",),
+    "rag": ("chat_pipeline", "models_service", "system_service"),
+    "system": ("events", "models_service", "openai_local", "system_service"),
+    "update": ("updater",),
+}
+
+_ROUTE_NAMESPACE_RULES: tuple[dict[str, Any], ...] = (
+    {
+        "namespace": "agents",
+        "exact_paths": ("/api/antigravity/run",),
+        "prefixes": (
+            "/api/team/",
             "/api/skills",
-            "/api/plugins",
-            "/api/agents",
-            "/api/antigravity",
+            "/api/plugins/",
+            "/api/agents/",
+            "/api/cowork/supervisor/",
         ),
-        False,
-    ),
-    ("chat", (), ("/api/chat", "/api/sessions"), False),
-    (
-        "cloud",
-        (),
-        (
-            "/api/audio",
-            "/api/cloud",
-            "/api/image",
-            "/api/finetune",
-            "/api/eval",
-            "/api/github",
+    },
+    {
+        "namespace": "chat",
+        "prefixes": ("/api/chat", "/api/sessions"),
+    },
+    {
+        "namespace": "cloud",
+        "prefixes": (
+            "/api/audio/",
+            "/api/cloud/",
+            "/api/finetune/",
+            "/api/github/",
+            "/api/image/",
+            "/api/eval/",
         ),
-        False,
-    ),
-    ("cowork", (), ("/api/cowork",), False),
-    (
-        "diagnostics",
-        ("/api/system/hardware",),
-        (
-            "/api/events",
+    },
+    {
+        "namespace": "cowork",
+        "prefixes": ("/api/cowork/",),
+    },
+    {
+        "namespace": "diagnostics",
+        "exact_paths": ("/api/system/hardware",),
+        "prefixes": (
+            "/api/events/",
             "/api/doctor",
-            "/api/traces",
+            "/api/traces/",
             "/api/logs",
-            "/api/diagnostics",
-            "/api/security",
+            "/api/diagnostics/",
+            "/api/security/",
         ),
-        False,
-    ),
-    ("mcp", (), ("/api/mcp", "/api/mcp_apps", "/api/openui"), False),
-    (
-        "models",
-        (),
-        ("/api/models", "/api/installed-models", "/api/hub", "/api/local-server"),
-        False,
-    ),
-    ("presets", (), ("/api/presets", "/api/prompts"), False),
-    ("projects", (), ("/api/projects", "/api/context"), False),
-    (
-        "rag",
-        (),
-        ("/api/graph", "/api/weather", "/api/search", "/api/rag", "/api/factcheck"),
-        False,
-    ),
-    (
-        "system",
-        (),
-        (
-            "/api/desktop",
-            "/api/tools",
-            "/api/system",
-            "/api/hardware",
-            "/api/utils",
-            "/api/settings",
+    },
+    {
+        "namespace": "mcp",
+        "prefixes": ("/api/mcp_apps/", "/api/mcp/", "/api/openui/"),
+    },
+    {
+        "namespace": "models",
+        "prefixes": (
+            "/api/models",
+            "/api/installed-models",
+            "/api/hub/",
+            "/api/local-server/",
         ),
-        False,
-    ),
-    ("update", (), ("/api/update",), False),
+    },
+    {
+        "namespace": "presets",
+        "prefixes": ("/api/prompts", "/api/presets"),
+    },
+    {
+        "namespace": "projects",
+        "prefixes": ("/api/projects", "/api/context/"),
+    },
+    {
+        "namespace": "rag",
+        "prefixes": (
+            "/api/graph/",
+            "/api/weather",
+            "/api/search",
+            "/api/rag/",
+            "/api/factcheck",
+        ),
+    },
+    {
+        "namespace": "system",
+        "prefixes": (
+            "/api/desktop/",
+            "/api/tools/",
+            "/api/system/",
+            "/api/hardware/",
+            "/api/utils/",
+            "/api/settings/",
+        ),
+    },
+    {
+        "namespace": "update",
+        "prefixes": ("/api/update/",),
+    },
+    {
+        "namespace": "static",
+        "methods": ("GET",),
+        "match_all_non_api": True,
+    },
 )
 
 _LOADED_ROUTE_MODULES: dict[str, ModuleType] = {}
-_ROUTE_LOAD_LOCK = threading.RLock()
 
 
-def _boot_health_route(self: Any, ctx: RouteContext) -> None:
+def _boot_health(self: Any, ctx: RouteContext) -> None:
     self._send_json({"ok": True, "status": "ready"})
 
 
-def _boot_status_route(self: Any, ctx: RouteContext) -> None:
+def _boot_status(self: Any, ctx: RouteContext) -> None:
     self._handle_status()
 
 
-def _load_route_module(mod_name: str) -> ModuleType:
-    mod = _LOADED_ROUTE_MODULES.get(mod_name)
-    if mod is not None:
-        return mod
-    with _ROUTE_LOAD_LOCK:
-        mod = _LOADED_ROUTE_MODULES.get(mod_name)
-        if mod is not None:
-            return mod
-        mod = importlib.import_module(f".{mod_name}", __name__)
-        _LOADED_ROUTE_MODULES[mod_name] = mod
-        parent_pkg = (
-            sys.modules.get(__package__.rsplit(".", 1)[0]) if __package__ else None
-        )
-        if parent_pkg is not None:
-            register_fn = getattr(parent_pkg, "register_loaded_route_module", None)
-            if callable(register_fn):
-                register_fn(mod)
-        return mod
-
-
-def _make_namespace_loader(mod_name: str):
-    def _loader(registry: RouteRegistry) -> None:
-        mod = _load_route_module(mod_name)
+def _load_route_module(namespace: str, registry: RouteRegistry) -> ModuleType:
+    mod = _LOADED_ROUTE_MODULES.get(namespace)
+    if mod is None:
+        bridge_pkg_name = __package__.rsplit(".", 1)[0] if __package__ else ""
+        bridge_pkg = sys.modules.get(bridge_pkg_name) if bridge_pkg_name else None
+        if bridge_pkg is not None:
+            ensure_fn = getattr(bridge_pkg, "ensure_domain_modules", None)
+            if callable(ensure_fn):
+                deps = _ROUTE_DOMAIN_DEPS.get(namespace, ())
+                if deps:
+                    ensure_fn(*deps)
+        mod = importlib.import_module(f".{namespace}", __name__)
+        _LOADED_ROUTE_MODULES[namespace] = mod
+        if bridge_pkg is not None:
+            bind_fn = getattr(bridge_pkg, "bind_route_module", None)
+            if callable(bind_fn):
+                bind_fn(namespace, mod)
         mod.register_routes(registry)
+    return mod
+
+
+def _make_namespace_loader(namespace: str) -> Any:
+    def _loader(reg: RouteRegistry) -> Any:
+        return _load_route_module(namespace, reg)
 
     return _loader
 
 
 def build_router() -> RouteRegistry:
     registry = RouteRegistry()
-    # Register boot-critical liveness/readiness routes directly so cold startup
-    # and /api/health never parse non-boot route modules.
-    registry.register("GET", "/api/health", _boot_health_route, namespace="system")
-    registry.register("GET", "/api/status", _boot_status_route, namespace="system")
-    for mod_name, exact_paths, prefixes, is_fallback in _ROUTE_MODULE_SPECS:
+    # Register boot-critical liveness/readiness routes eagerly without importing routes/system.py.
+    registry.register("GET", "/api/health", _boot_health, namespace="system")
+    registry.register("GET", "/api/status", _boot_status, namespace="system")
+    for rule in _ROUTE_NAMESPACE_RULES:
+        ns = str(rule["namespace"])
         registry.register_lazy_namespace(
-            mod_name,
-            _make_namespace_loader(mod_name),
-            prefixes=prefixes,
-            exact_paths=exact_paths,
-            fallback=is_fallback,
+            ns,
+            _make_namespace_loader(ns),
+            prefixes=rule.get("prefixes", ()),
+            exact_paths=rule.get("exact_paths", ()),
+            methods=rule.get("methods"),
+            match_all_non_api=bool(rule.get("match_all_non_api", False)),
         )
     return registry
 
@@ -149,5 +210,8 @@ BRIDGE_ROUTER: RouteRegistry = build_router()
 
 def __getattr__(name: str) -> Any:
     if name == "ROUTE_MODULES":
-        return tuple(_load_route_module(spec[0]) for spec in _ROUTE_MODULE_SPECS)
+        BRIDGE_ROUTER.ensure_all_loaded()
+        return tuple(_LOADED_ROUTE_MODULES[n] for n in _ROUTE_MODULE_NAMES)
+    if name in _ROUTE_MODULE_NAMES:
+        return _load_route_module(name, BRIDGE_ROUTER)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

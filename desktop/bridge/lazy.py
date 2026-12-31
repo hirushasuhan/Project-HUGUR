@@ -8,12 +8,11 @@ import re
 import secrets
 import sys
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    import urllib.request
+from typing import Any
 
 sys.dont_write_bytecode = True
 
@@ -84,9 +83,6 @@ def append_log(msg: str, level: str | None = None, source: str | None = None) ->
             sys.stderr.flush()
     except (OSError, ValueError):
         pass
-
-
-# Lazily loaded desktop platform helper (avoids importing platform_ops at boot)
 
 
 def _ensure_package_in_sys_modules(pkg_name: str, pkg_dir: Path) -> bool:
@@ -364,23 +360,8 @@ class _LazySymbolProxy:
     def __radd__(self, other: Any) -> Any:
         return other + self._lazy_resolve()
 
-    def __sub__(self, other: Any) -> Any:
-        return self._lazy_resolve() - other
-
-    def __rsub__(self, other: Any) -> Any:
-        return other - self._lazy_resolve()
-
-    def __mul__(self, other: Any) -> Any:
-        return self._lazy_resolve() * other
-
-    def __rmul__(self, other: Any) -> Any:
-        return other * self._lazy_resolve()
-
     def __int__(self) -> int:
         return int(self._lazy_resolve())
-
-    def __float__(self) -> float:
-        return float(self._lazy_resolve())
 
     def __lt__(self, other: Any) -> bool:
         if isinstance(other, _LazySymbolProxy):
@@ -401,12 +382,6 @@ class _LazySymbolProxy:
         if isinstance(other, _LazySymbolProxy):
             other = other._lazy_resolve()
         return self._lazy_resolve() >= other
-
-    def __enter__(self) -> Any:
-        return self._lazy_resolve().__enter__()
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> Any:
-        return self._lazy_resolve().__exit__(exc_type, exc_val, exc_tb)
 
     def __repr__(self) -> str:
         val = object.__getattribute__(self, "_resolved")
@@ -648,17 +623,25 @@ platform_ops: Any = _LazyModuleProxy("platform_ops", loader=_import_desktop_modu
 _attachment_vault_mod = _LazyModuleProxy(
     "attachment_vault", loader=_import_desktop_module
 )
-_VAULT_IMAGE_EXTENSIONS = _LazySymbolProxy(_attachment_vault_mod, "IMAGE_EXTENSIONS")
-_VAULT_SAFE_THUMBNAIL_MIMES = _LazySymbolProxy(
+_VAULT_IMAGE_EXTENSIONS: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "IMAGE_EXTENSIONS"
+)
+_VAULT_SAFE_THUMBNAIL_MIMES: Any = _LazySymbolProxy(
     _attachment_vault_mod, "SAFE_THUMBNAIL_MIME_TYPES"
 )
-get_attachment_vault = _LazySymbolProxy(_attachment_vault_mod, "get_attachment_vault")
-sanitize_session_id = _LazySymbolProxy(_attachment_vault_mod, "sanitize_session_id")
-_vault_estimate_tokens = _LazySymbolProxy(_attachment_vault_mod, "estimate_tokens")
-_vault_parse_document_full = _LazySymbolProxy(
+get_attachment_vault: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "get_attachment_vault"
+)
+sanitize_session_id: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "sanitize_session_id"
+)
+_vault_estimate_tokens: Any = _LazySymbolProxy(_attachment_vault_mod, "estimate_tokens")
+_vault_parse_document_full: Any = _LazySymbolProxy(
     _attachment_vault_mod, "parse_document_full"
 )
-_vault_verify_mime = _LazySymbolProxy(_attachment_vault_mod, "verify_mime_and_magic")
+_vault_verify_mime: Any = _LazySymbolProxy(
+    _attachment_vault_mod, "verify_mime_and_magic"
+)
 
 ephemeral_policy = _LazyModuleProxy("ephemeral_policy")
 
@@ -1088,7 +1071,5 @@ def _parse_preset_id_from_path(path: str) -> str | None:
 
 def __getattr__(name: str) -> Any:
     if name == "VaultSecurityError":
-        cls = _attachment_vault_mod.VaultSecurityError
-        globals()[name] = cls
-        return cls
+        return _attachment_vault_mod.VaultSecurityError
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
