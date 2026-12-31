@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: models/model_hub.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
 
 // ============================================================================
 // Unified Multi-Registry Model Hub Controller
@@ -208,30 +208,6 @@ export function initModelHub() {
   loadHubSearch();
   loadHubWatchFolders();
   loadHubQueue();
-}
-
-export async function promptAndAddWatchFolder() {
-  let pickedPath = "";
-  try {
-    if (typeof openNativeFolderDialog === "function") {
-      const picked = await openNativeFolderDialog("Select GGUF Model Watch Folder", "");
-      if (picked && picked.path) pickedPath = picked.path;
-    }
-  } catch {
-    // Fallback to prompt when running in browser preview
-  }
-  if (!pickedPath) {
-    const manual = await showPaiPrompt({
-      title: "Add GGUF Watch Folder",
-      badge: "Local Library",
-      message: "Enter the full path to a local folder containing GGUF model files (e.g. ~/.lmstudio/models):",
-      placeholder: "~/.lmstudio/models",
-      confirmText: "Add Folder",
-    });
-    if (!manual || !String(manual).trim()) return;
-    pickedPath = String(manual).trim();
-  }
-  await addHubWatchFolder(pickedPath, "");
 }
 
 export async function addHubWatchFolder(folderPath, label = "") {
@@ -2892,6 +2868,6 @@ export function shouldBlockGlobalShortcutForModal(e) {
 }
 
 
-registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, promptAndAddWatchFolder, addHubWatchFolder, _sanitizeHubErrorMessage, _parseJsonResponseSafe, renderHubDiscoverOfflineState, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, hasActiveQueueJobForSelection, syncHubInspectorQueueButton, _resolveCompletedQueueModelName, _useCompletedQueueJobInChat, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, renderHubWatchFolders, renderHubIndexedModels, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController, renderHubInlineErrorState, renderHubWatchFoldersError, renderHubQueueError }, "models/model_hub.js");
+registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, addHubWatchFolder, _sanitizeHubErrorMessage, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, hasActiveQueueJobForSelection, syncHubInspectorQueueButton, _resolveCompletedQueueModelName, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController }, "models/model_hub.js");
 defineGlobalState("_modalA11yInitialized", () => _modalA11yInitialized, (__v) => { _modalA11yInitialized = __v; });
 defineGlobalState("_modalA11yController", () => _modalA11yController, (__v) => { _modalA11yController = __v; });

@@ -1,9 +1,56 @@
 // HUGUR Studio ES Module: rag/documents_drawer.js
-import { registerCompatGlobals, defineGlobalState, onDomReady } from "../compat/globals.js";
+import { defineGlobalState, registerCompatGlobals } from "../compat/globals.js";
 
 // ==========================================================================
 // Local SQLite RAG: Documents & Collections Drawer Controller
 // ==========================================================================
+let ragDropzoneTargetId = "";
+let ragEditingCollectionId = "";
+let ragRenameDraft = "";
+let ragRenameError = "";
+let ragRenameSubmitting = false;
+
+export function validateRagCollectionName(rawName, options = {}) {
+  const excludeId = options && options.excludeId ? String(options.excludeId) : "";
+  const normalized = String(rawName || "").trim().replace(/\s+/g, " ");
+  if (!normalized) {
+    return { ok: false, name: "", error: "Collection name cannot be empty." };
+  }
+  if (normalized.length > 80) {
+    return { ok: false, name: normalized, error: "Collection name must be 80 characters or fewer." };
+  }
+  const cols = Array.isArray(ragCollections) ? ragCollections : [];
+  const lower = normalized.toLowerCase();
+  const duplicate = cols.find(
+    (c) => c && c.id !== excludeId && String(c.name || "").trim().toLowerCase() === lower
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      name: normalized,
+      error: `A collection named "${duplicate.name}" already exists.`,
+    };
+  }
+  return { ok: true, name: normalized, error: "" };
+}
+
+export function resolveRagDropzoneTarget() {
+  const cols = Array.isArray(ragCollections) ? ragCollections : [];
+  if (cols.length === 0) {
+    ragDropzoneTargetId = "";
+    return null;
+  }
+  if (ragDropzoneTargetId) {
+    const explicit = cols.find((c) => c && c.id === ragDropzoneTargetId);
+    if (explicit) return explicit;
+    ragDropzoneTargetId = "";
+  }
+  const activeIds = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [];
+  const activeFirst = cols.find((c) => c && activeIds.includes(c.id));
+  return activeFirst || null;
+}
+
+
 const RAG_IGNORED_DIRS = new Set([
   ".git",
   "node_modules",
@@ -502,51 +549,6 @@ export async function uploadBatchToRagCollection(files, collectionId, options = 
   return { uploaded, skipped, failed };
 }
 
-let ragDropzoneTargetId = "";
-let ragEditingCollectionId = "";
-let ragRenameDraft = "";
-let ragRenameError = "";
-let ragRenameSubmitting = false;
-
-export function validateRagCollectionName(rawName, options = {}) {
-  const excludeId = options && options.excludeId ? String(options.excludeId) : "";
-  const normalized = String(rawName || "").trim().replace(/\s+/g, " ");
-  if (!normalized) {
-    return { ok: false, name: "", error: "Collection name cannot be empty." };
-  }
-  if (normalized.length > 80) {
-    return { ok: false, name: normalized, error: "Collection name must be 80 characters or fewer." };
-  }
-  const cols = Array.isArray(ragCollections) ? ragCollections : [];
-  const lower = normalized.toLowerCase();
-  const duplicate = cols.find(
-    (c) => c && c.id !== excludeId && String(c.name || "").trim().toLowerCase() === lower
-  );
-  if (duplicate) {
-    return {
-      ok: false,
-      name: normalized,
-      error: `A collection named "${duplicate.name}" already exists.`,
-    };
-  }
-  return { ok: true, name: normalized, error: "" };
-}
-
-export function resolveRagDropzoneTarget() {
-  const cols = Array.isArray(ragCollections) ? ragCollections : [];
-  if (cols.length === 0) {
-    ragDropzoneTargetId = "";
-    return null;
-  }
-  if (ragDropzoneTargetId) {
-    const explicit = cols.find((c) => c && c.id === ragDropzoneTargetId);
-    if (explicit) return explicit;
-    ragDropzoneTargetId = "";
-  }
-  const activeIds = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [];
-  const activeFirst = cols.find((c) => c && activeIds.includes(c.id));
-  return activeFirst || null;
-}
 export function setDocumentsDrawerOpen(isOpen, options = {}) {
   const drawer = document.getElementById("documents-drawer");
   const btn = document.getElementById("btn-toggle-documents-drawer");
@@ -703,6 +705,7 @@ export function renderRagCollectionsList() {
   const hasCollections = cols.length > 0;
   const resolvedTarget = resolveRagDropzoneTarget();
   const isUploading = ragPendingUploads.length > 0 || Boolean(ragBatchProgress);
+
   if (dropzoneEl) {
     dropzoneEl.classList.toggle("is-busy", isUploading);
     dropzoneEl.classList.toggle("is-muted", !hasCollections);
@@ -1521,25 +1524,7 @@ export function initDocumentsDrawer() {
 }
 
 
-registerCompatGlobals(
-  {
-    validateRagCollectionName,
-    resolveRagDropzoneTarget,
-    setDocumentsDrawerOpen,
-    fetchRagCollections,
-    fetchRagSettings,
-    renderRagSettingsPanel,
-    validateRagSettingsClient,
-    persistRagSettings,
-    applyRag8kPreset,
-    reindexAllRagDocuments,
-    collectDroppedRagFiles,
-    uploadBatchToRagCollection,
-    renderRagEmbeddingNotice,
-    renderRagCollectionsList,
-    uploadFileToRagCollection,
-    initDocumentsDrawer,
-  },
+registerCompatGlobals({ validateRagCollectionName, resolveRagDropzoneTarget, setDocumentsDrawerOpen, fetchRagCollections, fetchRagSettings, renderRagSettingsPanel, validateRagSettingsClient, persistRagSettings, applyRag8kPreset, reindexAllRagDocuments, collectDroppedRagFiles, uploadBatchToRagCollection, renderRagCollectionsList, uploadFileToRagCollection, initDocumentsDrawer },
   "rag/documents_drawer.js"
 );
 defineGlobalState("ragDropzoneTargetId", () => ragDropzoneTargetId, (__v) => { ragDropzoneTargetId = __v; });

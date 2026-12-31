@@ -66,6 +66,7 @@ def get_platform_metadata() -> dict[str, Any]:
                     capture_output=True,
                     text=True,
                     timeout=2.0,
+                    check=False,
                 )
                 if res.returncode == 0:
                     bwrap_version = res.stdout.strip()

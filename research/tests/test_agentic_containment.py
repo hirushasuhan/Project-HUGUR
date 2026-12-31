@@ -178,6 +178,7 @@ class TestMultiAgentContainment(unittest.TestCase):
                     ["cmd", "/c", "mklink", "/J", str(junc_dir), str(outside_dir)],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 if r.returncode != 0:
                     self.skipTest(
