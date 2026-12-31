@@ -50,13 +50,23 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from typing import Any
 
 if __name__ == "__main__" and not __package__:
     # The Windows installer invokes this file directly.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    __package__ = "research"
+    package_dir = Path(__file__).resolve().parent
+    package_spec = spec_from_file_location(
+        "research",
+        package_dir / "__init__.py",
+        submodule_search_locations=[str(package_dir)],
+    )
+    if package_spec is None or package_spec.loader is None:
+        raise ImportError(f"Cannot load the research package from {package_dir}")
+    package = module_from_spec(package_spec)
+    sys.modules["research"] = package
+    package_spec.loader.exec_module(package)
 
 from research import net_guard  # noqa: E402
 from research.authenticode_verifier import (  # noqa: E402
@@ -74,7 +84,7 @@ from research.authenticode_verifier import (  # noqa: E402
 from research.authenticode_verifier import (  # noqa: E402
     verify_authenticode_publisher as verify_authenticode_publisher,
 )
-from research.subprocess_win32 import no_window_kwargs
+from research.subprocess_win32 import no_window_kwargs  # noqa: E402
 
 logger = logging.getLogger("pai_setup")
 
