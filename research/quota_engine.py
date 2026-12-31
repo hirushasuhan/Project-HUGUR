@@ -3,25 +3,34 @@
 Tracks RPM (Requests Per Minute), RPD (Requests Per Day), TPM (Tokens Per Minute),
 and TPD (Tokens Per Day) to strictly keep PAI inside free-tier caps across all providers.
 Also manages in-flight concurrency leases and escalating cooldown ladders upon 429/5xx errors.
+
+The CLI, the desktop bridge and background agents share one ledger file. Every change
+is a load-merge-prune-save transaction under a cross-process lock, so no process
+overwrites what another one recorded.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from research.atomic_io import interprocess_lock
 from research.credential_store import harden_secret_file, write_secret_file
 
 COOLDOWN_LADDER_SECONDS = [30.0, 60.0, 300.0, 900.0, 1800.0]
 MAX_LEASE_AGE_SECONDS = 120.0
+RATE_WINDOW_SECONDS = 60.0
+LOCK_TIMEOUT_SECONDS = 5.0
 _HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
@@ -32,8 +41,26 @@ def _get_quota_store_path() -> Path:
     return base / "quota_ledger.json"
 
 
+def _today_utc() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+def _is_owner_alive(pid: Any) -> bool:
+    """Return False only if the process that took a lease is known to be gone."""
+    # os.kill() would end the process on Windows, so a lease only expires by age there.
+    if os.name == "nt" or not isinstance(pid, int) or pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        return True
+    return True
+
+
 class QuotaLedger:
-    """Thread-safe 4D Quota Accounting and Cooldown Manager."""
+    """Thread- and process-safe 4D Quota Accounting and Cooldown Manager."""
 
     _instance: QuotaLedger | None = None
     _singleton_lock = threading.Lock()
@@ -53,8 +80,15 @@ class QuotaLedger:
         self._cooldowns: dict[
             str, dict[str, Any]
         ] = {}  # bucket -> {cooldown_until, ladder_idx}
+        # Leases taken here, kept apart so that a request that outlives its lease is still counted
+        self._own_leases: dict[str, dict[str, Any]] = {}
+        # Changes not on disk yet, applied again on top of every load until a save succeeds
+        self._pending: list[Callable[[], None]] = []
+        self._recovered_at = 0.0  # when an unreadable ledger file was last replaced
+        self._last_good = b"{}"  # the ledger as last read or saved here
         if self._persistent:
-            self._load_state()
+            with self._lock:
+                self._commit()
 
     def _hash_key(self, key: str) -> str:
         if not key:
@@ -71,65 +105,155 @@ class QuotaLedger:
         _, suffix = bucket.split("::", 1)
         return suffix == "anonymous" or bool(_HEX16_RE.match(suffix))
 
-    def _load_state(self) -> None:
+    def _load_state(self) -> bool:
+        """Replace the state in memory with the file's. Returns True if the file needs a rewrite."""
         p = _get_quota_store_path()
-        if not p.is_file():
-            return
         harden_secret_file(p)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                raw_usage = data.get("usage", {})
-                raw_cool = data.get("cooldowns", {})
-                pruned = False
-                if isinstance(raw_usage, dict):
-                    self._usage = {
-                        k: v
-                        for k, v in raw_usage.items()
-                        if self._is_valid_bucket(k) and isinstance(v, dict)
-                    }
-                    if len(self._usage) != len(raw_usage):
-                        pruned = True
-                now = time.time()
-                # Restore only non-expired cooldowns with hashed buckets
-                if isinstance(raw_cool, dict):
-                    for k, v in raw_cool.items():
-                        if not self._is_valid_bucket(k):
-                            pruned = True
-                            continue
-                        if isinstance(v, dict) and v.get("cooldown_until", 0) > now:
-                            self._cooldowns[k] = v
-                if pruned:
-                    self._save_state()
-        except Exception:
-            pass
-
-    def _save_state(self) -> None:
-        if not self._persistent:
-            return
-        p = _get_quota_store_path()
+            text = p.read_bytes()
+        except FileNotFoundError:
+            text = b"{}"
         try:
-            payload = {
-                "usage": self._usage,
-                "cooldowns": self._cooldowns,
-                "last_saved": time.time(),
-            }
-            write_secret_file(p, json.dumps(payload, indent=2))
-        except Exception:
-            pass
+            pruned = self._parse_state(text)
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
+            # Unknown usage must not read as no usage: go on from what this process
+            # last saw, and let nothing through until a full rate window has passed.
+            self._parse_state(self._last_good)
+            self._recovered_at = time.time()
+            return True
+        self._last_good = text
+        return pruned
+
+    def _parse_state(self, text: bytes) -> bool:
+        """Read a ledger. Returns True if it held entries that are not allowed on disk."""
+        data = json.loads(text)
+        usage, cooldowns, leases = (
+            {k: dict(v) for k, v in data.get(section, {}).items()}
+            for section in ("usage", "cooldowns", "leases")
+        )
+        recovered_at = float(data.get("recovered_at", 0.0))
+        self._check_numbers(usage, cooldowns, leases)
+
+        self._usage = {k: v for k, v in usage.items() if self._is_valid_bucket(k)}
+        self._cooldowns = {
+            k: v for k, v in cooldowns.items() if self._is_valid_bucket(k)
+        }
+        self._leases = {
+            k: v for k, v in leases.items() if self._is_valid_bucket(v["bucket"])
+        }
+        self._recovered_at = recovered_at
+        kept = len(self._usage) + len(self._cooldowns) + len(self._leases)
+        return kept != len(usage) + len(cooldowns) + len(leases)
+
+    @staticmethod
+    def _check_numbers(
+        usage: dict[str, dict[str, Any]],
+        cooldowns: dict[str, dict[str, Any]],
+        leases: dict[str, dict[str, Any]],
+    ) -> None:
+        """Raise if a value that the accounting computes with is not a finite number."""
+        numbers: list[Any] = []
+        for u in usage.values():
+            numbers += [u.get("daily_requests", 0), u.get("daily_tokens", 0)]
+            numbers += u.get("req_minute", [])
+            for t, cnt in u.get("tokens_minute", []):
+                numbers += [t, cnt]
+        for c in cooldowns.values():
+            numbers += [c.get("cooldown_until", 0), c.get("ladder_idx", 0)]
+        for lease in leases.values():
+            numbers += [lease["created_at"], lease["estimated_tokens"]]
+        if not all(math.isfinite(n) for n in numbers):
+            raise ValueError("not a finite number")
+
+    def _prune(self) -> None:
+        """Drop what no longer counts: old window entries, past days, ended cooldowns, stale leases."""
+        now = time.time()
+        today_utc = _today_utc()
+        for u in self._usage.values():
+            if u.get("daily_date") != today_utc:
+                u["daily_date"] = today_utc
+                u["daily_requests"] = 0
+                u["daily_tokens"] = 0
+            u["req_minute"] = [
+                t for t in u.get("req_minute", []) if now - t < RATE_WINDOW_SECONDS
+            ]
+            u["tokens_minute"] = [
+                (t, cnt)
+                for (t, cnt) in u.get("tokens_minute", [])
+                if now - t < RATE_WINDOW_SECONDS
+            ]
+        self._cooldowns = {
+            k: c for k, c in self._cooldowns.items() if c.get("cooldown_until", 0) > now
+        }
+        self._leases = {
+            lid: lease
+            for lid, lease in self._leases.items()
+            if now - lease["created_at"] <= MAX_LEASE_AGE_SECONDS
+            and _is_owner_alive(lease.get("pid"))
+        }
+
+    def _refresh(self) -> bool:
+        """Bring the state in memory up to date with the file, plus what is still pending."""
+        needs_rewrite = self._load_state() if self._persistent else False
+        self._prune()
+        for change in self._pending:
+            change()
+        return needs_rewrite
+
+    def _read(self) -> bool:
+        """Refresh without the lock, since the file is only ever replaced whole.
+
+        Returns True if the file still has to be written.
+        """
+        try:
+            return self._refresh() or bool(self._pending)
+        except OSError:
+            self._prune()
+            return True
+
+    def _commit(self, change: Callable[[], None] | None = None) -> bool:
+        """Apply `change` as one transaction. If it cannot be saved it stays pending."""
+        if change is not None:
+            self._pending.append(change)
+        if not self._persistent:
+            self._refresh()
+            self._pending.clear()
+            return True
+        try:
+            p = _get_quota_store_path()
+            lock_path = p.parent / f".{p.name}.lock"
+            with interprocess_lock(lock_path, timeout=LOCK_TIMEOUT_SECONDS):
+                needs_rewrite = self._refresh()
+                if self._pending or needs_rewrite:
+                    self._save_state(p)
+        except OSError:
+            if change is not None:
+                self._read()
+            return False
+        self._pending.clear()
+        return True
+
+    def _save_state(self, path: Path) -> None:
+        payload = {
+            "usage": self._usage,
+            "cooldowns": self._cooldowns,
+            "leases": self._leases,
+            "recovered_at": self._recovered_at,
+            "last_saved": time.time(),
+        }
+        text = json.dumps(payload, indent=2)
+        write_secret_file(path, text)
+        self._last_good = text.encode("utf-8")
 
     def get_cooldown_remaining(self, provider: str, key: str) -> float:
         """Returns seconds remaining in cooldown, or 0.0 if healthy."""
         bucket = self._get_bucket(provider, key)
         with self._lock:
+            self._read()
             entry = self._cooldowns.get(bucket)
             if not entry:
                 return 0.0
-            rem = entry.get("cooldown_until", 0.0) - time.time()
-            if rem <= 0.0:
-                self._cooldowns.pop(bucket, None)
-                return 0.0
-            return round(rem, 1)
+            return round(max(entry.get("cooldown_until", 0.0) - time.time(), 0.0), 1)
 
     def is_available(
         self,
@@ -142,68 +266,34 @@ class QuotaLedger:
     ) -> tuple[bool, str]:
         """Check if provider+key is currently eligible to receive requests."""
         bucket = self._get_bucket(provider, key)
-        now = time.time()
-        today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
-
         with self._lock:
-            # 1. Cooldown Check
+            # 1. Ledger Check: usage that cannot be recorded or is unknown lets nothing through
+            if self._read() and not self._commit():
+                return False, "Quota ledger file cannot be updated"
+            now = time.time()
+            rem = self._recovered_at + RATE_WINDOW_SECONDS - now
+            if rem > 0:
+                return (
+                    False,
+                    f"Quota ledger was unreadable and restarted ({math.ceil(rem)}s until its rate window is known)",
+                )
+
+            # 2. Cooldown Check
             cool = self._cooldowns.get(bucket)
             if cool:
                 rem = cool.get("cooldown_until", 0.0) - now
-                if rem > 0:
-                    return (
-                        False,
-                        f"Provider '{provider}' key is in cooldown ({int(rem)}s remaining after 429/5xx error)",
-                    )
-                else:
-                    self._cooldowns.pop(bucket, None)
+                return (
+                    False,
+                    f"Provider '{provider}' key is in cooldown ({int(rem)}s remaining after 429/5xx error)",
+                )
 
-            # 2. In-flight lease cleanup & count
-            expired_leases = [
-                lid
-                for lid, l in self._leases.items()  # noqa: E741
-                if now - l.get("created_at", 0) > MAX_LEASE_AGE_SECONDS
-            ]
-            for lid in expired_leases:
-                self._leases.pop(lid, None)
+            # 3. In-flight leases, of every process
+            leases = [v for v in self._leases.values() if v["bucket"] == bucket]
+            active_lease_count = len(leases)
+            active_lease_tokens = sum(v["estimated_tokens"] for v in leases)
 
-            active_lease_count = sum(
-                1 for lease in self._leases.values() if lease.get("bucket") == bucket
-            )
-            active_lease_tokens = sum(
-                l.get("estimated_tokens", 500)
-                for l in self._leases.values()  # noqa: E741
-                if l.get("bucket") == bucket
-            )
-
-            # 3. Usage Accounting
-            b_usage = self._usage.setdefault(
-                bucket,
-                {
-                    "req_minute": [],
-                    "tokens_minute": [],
-                    "daily_date": today_utc,
-                    "daily_requests": 0,
-                    "daily_tokens": 0,
-                },
-            )
-
-            # Reset daily counters if day rolled over
-            if b_usage.get("daily_date") != today_utc:
-                b_usage["daily_date"] = today_utc
-                b_usage["daily_requests"] = 0
-                b_usage["daily_tokens"] = 0
-
-            # Prune 60-second sliding windows
-            b_usage["req_minute"] = [
-                t for t in b_usage.get("req_minute", []) if now - t < 60.0
-            ]
-            b_usage["tokens_minute"] = [
-                (t, cnt)
-                for (t, cnt) in b_usage.get("tokens_minute", [])
-                if now - t < 60.0
-            ]
-
+            # 4. Usage Accounting
+            b_usage = self._bucket_usage(bucket)
             curr_rpm = len(b_usage["req_minute"]) + active_lease_count
             curr_tpm = (
                 sum(cnt for (_, cnt) in b_usage["tokens_minute"]) + active_lease_tokens
@@ -222,19 +312,35 @@ class QuotaLedger:
 
             return True, "READY"
 
+    def _bucket_usage(self, bucket: str) -> dict[str, Any]:
+        usage = self._usage.setdefault(bucket, {})
+        usage.setdefault("req_minute", [])
+        usage.setdefault("tokens_minute", [])
+        usage.setdefault("daily_date", _today_utc())
+        usage.setdefault("daily_requests", 0)
+        usage.setdefault("daily_tokens", 0)
+        return usage
+
     def acquire_lease(
         self, provider: str, key: str, estimated_tokens: int = 500
     ) -> str:
         """Acquire in-flight lease to prevent concurrency collisions."""
         bucket = self._get_bucket(provider, key)
         lease_id = str(uuid.uuid4())
+        lease = {
+            "bucket": bucket,
+            "provider": provider,
+            "pid": os.getpid(),
+            "created_at": time.time(),
+            "estimated_tokens": estimated_tokens,
+        }
+
+        def add() -> None:
+            self._leases[lease_id] = lease
+
         with self._lock:
-            self._leases[lease_id] = {
-                "bucket": bucket,
-                "provider": provider,
-                "created_at": time.time(),
-                "estimated_tokens": estimated_tokens,
-            }
+            self._own_leases[lease_id] = lease
+            self._commit(add)
         return lease_id
 
     def release_lease(
@@ -247,43 +353,32 @@ class QuotaLedger:
     ) -> None:
         """Release an in-flight lease and record actual usage or trigger cooldown."""
         now = time.time()
-        today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
 
         with self._lock:
-            lease = self._leases.pop(lease_id, None)
+            lease = self._own_leases.pop(lease_id, None)
             if not lease:
                 return
             bucket = lease["bucket"]
-            lease["provider"]
 
-            b_usage = self._usage.setdefault(
-                bucket,
-                {
-                    "req_minute": [],
-                    "tokens_minute": [],
-                    "daily_date": today_utc,
-                    "daily_requests": 0,
-                    "daily_tokens": 0,
-                },
-            )
+            def settle() -> None:
+                self._leases.pop(lease_id, None)
+                if success:
+                    # Reset cooldown ladder on success
+                    self._cooldowns.pop(bucket, None)
 
-            if success:
-                # Reset cooldown ladder on success
-                self._cooldowns.pop(bucket, None)
+                    # Record real usage
+                    toks = max(actual_tokens, lease["estimated_tokens"])
+                    b_usage = self._bucket_usage(bucket)
+                    b_usage["req_minute"].append(now)
+                    b_usage["tokens_minute"].append((now, toks))
+                    b_usage["daily_requests"] += 1
+                    b_usage["daily_tokens"] += toks
+                elif status_code == 429:
+                    # Failure handling: Only true 429 (rate limits) trigger key cooldown.
+                    # 503 (model capacity spikes/preview busy) must not bench the entire API key.
+                    self._apply_cooldown_ladder(bucket, now, retry_after)
 
-                # Record real usage
-                toks = max(actual_tokens, lease.get("estimated_tokens", 100))
-                b_usage["req_minute"].append(now)
-                b_usage["tokens_minute"].append((now, toks))
-                b_usage["daily_requests"] = b_usage.get("daily_requests", 0) + 1
-                b_usage["daily_tokens"] = b_usage.get("daily_tokens", 0) + toks
-            else:
-                # Failure handling: Only true 429 (rate limits) trigger key cooldown.
-                # 503 (model capacity spikes/preview busy) must not bench the entire API key.
-                if status_code == 429:
-                    self._apply_cooldown_ladder(bucket, retry_after)
-
-            self._save_state()
+            self._commit(settle)
 
     def record_failure(
         self,
@@ -294,15 +389,20 @@ class QuotaLedger:
     ) -> float:
         """Explicitly record rate limit / failure and bench the key."""
         bucket = self._get_bucket(provider, key)
+        now = time.time()
+        duration = 0.0
+
+        def bench() -> None:
+            nonlocal duration
+            duration = self._apply_cooldown_ladder(bucket, now, retry_after)
+
         with self._lock:
-            duration = self._apply_cooldown_ladder(bucket, retry_after)
-            self._save_state()
+            self._commit(bench)
             return duration
 
     def _apply_cooldown_ladder(
-        self, bucket: str, retry_after: float | None = None
+        self, bucket: str, now: float, retry_after: float | None = None
     ) -> float:
-        now = time.time()
         if retry_after and retry_after > 0:
             duration = min(retry_after, 3600.0)
             ladder_idx = 0
@@ -324,13 +424,13 @@ class QuotaLedger:
     def get_provider_status(self, provider: str, keys: list[str]) -> dict[str, Any]:
         """Return combined quota and health status for a provider across its keys."""
         now = time.time()
-        today_utc = datetime.now(UTC).strftime("%Y-%m-%d")
         total_daily_reqs = 0
         total_daily_toks = 0
         healthy_keys = 0
         cooled_keys = 0
 
         with self._lock:
+            self._read()
             for k in keys or [""]:
                 bucket = self._get_bucket(provider, k)
                 cool = self._cooldowns.get(bucket)
@@ -340,9 +440,8 @@ class QuotaLedger:
                     healthy_keys += 1
 
                 u = self._usage.get(bucket, {})
-                if u.get("daily_date") == today_utc:
-                    total_daily_reqs += u.get("daily_requests", 0)
-                    total_daily_toks += u.get("daily_tokens", 0)
+                total_daily_reqs += u.get("daily_requests", 0)
+                total_daily_toks += u.get("daily_tokens", 0)
 
         status_str = "READY"
         if healthy_keys == 0 and cooled_keys > 0:
