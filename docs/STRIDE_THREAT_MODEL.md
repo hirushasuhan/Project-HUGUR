@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-30)**
+> **Living Security Analysis (synced 2026-12-31)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1534,3 +1534,12 @@ Residual: First request to an unloaded route namespace incurs a one-time in-proc
 - **Denial of service:** Eliminates permanent false-red `Ruleset Drift Audit` failures on `master`/`build-stage` pushes under least-privilege App credentials.
 - **Elevation of privilege:** Preserves least-privilege `Administration: Read-only` on the CI GitHub App; avoids giving CI write access to repository rulesets.
 Residual: Read-only CI tokens cannot verify `bypass_actors` changes; periodic local owner-token audits (without `--allow-omitted-bypass-actors`) remain required to detect unauthorized bypass-actor drift. Verified by `tools/test_check_ruleset_drift.py`.
+
+### T241 — Stored web search API key exfiltration to unsaved endpoint origins (`research/search_providers.py`, `desktop/bridge/routes/rag.py`, B1/B3/B7, 2026-12-31)
+- **Spoofing:** `_normalize_endpoint_origin` and `_endpoint_matches_saved_origin` verify exact normalized `(scheme, hostname, effective_port)` and active saved provider parity (handling default ports `80`/`443` and case-insensitive host/scheme) so an unsaved or spoofed endpoint URL cannot masquerade as the saved search endpoint to receive stored Bearer credentials.
+- **Tampering:** `save_web_search_config` compares the newly saved `endpoint_url` against the previously persisted `web_search` config and clears any previously stored provider credential when the origin changes without an explicit new `api_key`, preventing silent re-binding of an old secret to a modified host.
+- **Repudiation:** When `save_web_search_config` clears a stored key due to an origin change, the returned status message explicitly states that the previous stored API key was cleared because the endpoint origin changed.
+- **Information disclosure:** `execute_provider_search` adds `allow_stored_key: bool = True`, and `test_search_provider` sets `allow_stored_key = False` for `searxng` and `custom_http` whenever `api_key` is omitted/blank and the target endpoint origin does not match the saved endpoint origin (or when the saved provider differs, e.g. `duckduckgo` with a leftover key in `search_credentials.json`), preventing `Authorization: Bearer` leakage to capture servers or untrusted hosts (CWE-200).
+- **Denial of service:** Unauthenticated test queries against unsaved `searxng`/`custom_http` endpoints continue to run without attaching stored credentials, and tests against the unchanged saved origin or with an explicit `api_key` continue to work normally without breaking Settings test flows.
+- **Elevation of privilege:** Restricts stored search credential reuse strictly to the persisted origin for that provider, limiting credential exposure if a local caller invokes `POST /api/search/test` against an arbitrary URL.
+Residual: An authenticated local caller holding `X-HUGUR-Token`/`X-PAI-Token` on `B1` can still test an unsaved endpoint with an explicitly supplied `api_key` or save a new origin with a new key; DNS rebinding on the saved hostname remains mitigated separately by `net_guard` outbound URL validation. Verified by `tests/test_web_search_providers.py`.

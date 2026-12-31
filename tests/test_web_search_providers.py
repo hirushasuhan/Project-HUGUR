@@ -11,7 +11,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -171,6 +171,141 @@ class TestWebSearchConfigAndCredentials(unittest.TestCase):
         )
         self.assertFalse(ok_bridge)
         self.assertIn("8765", err_bridge)
+
+    def test_endpoint_origin_normalization_and_matching(self) -> None:
+        self.assertEqual(
+            search_providers._normalize_endpoint_origin("http://Example.COM:80/search"),
+            ("http", "example.com", 80),
+        )
+        self.assertEqual(
+            search_providers._normalize_endpoint_origin("HTTP://example.com/other"),
+            ("http", "example.com", 80),
+        )
+        self.assertEqual(
+            search_providers._normalize_endpoint_origin("https://Search.Local:443/api"),
+            ("https", "search.local", 443),
+        )
+        self.assertEqual(
+            search_providers._normalize_endpoint_origin("https://search.local/v2"),
+            ("https", "search.local", 443),
+        )
+        self.assertIsNone(search_providers._normalize_endpoint_origin(""))
+        self.assertIsNone(
+            search_providers._normalize_endpoint_origin("ftp://example.com/search")
+        )
+        self.assertIsNone(
+            search_providers._normalize_endpoint_origin("http://example.com:badport/")
+        )
+
+        saved_cfg = {
+            "provider": "custom_http",
+            "endpoint_url": "https://Search.Example.com:443/v1/search",
+        }
+        self.assertTrue(
+            search_providers._endpoint_matches_saved_origin(
+                "custom_http", "https://search.example.com/v2/search", saved_cfg
+            )
+        )
+        self.assertFalse(
+            search_providers._endpoint_matches_saved_origin(
+                "custom_http", "http://search.example.com/v1/search", saved_cfg
+            )
+        )
+        self.assertFalse(
+            search_providers._endpoint_matches_saved_origin(
+                "custom_http", "https://search.example.com:8443/v1/search", saved_cfg
+            )
+        )
+        self.assertFalse(
+            search_providers._endpoint_matches_saved_origin(
+                "searxng", "https://search.example.com/v1/search", saved_cfg
+            )
+        )
+        self.assertFalse(
+            search_providers._endpoint_matches_saved_origin(
+                "custom_http",
+                "http://127.0.0.1:8080/search",
+                {"provider": "duckduckgo", "endpoint_url": ""},
+            )
+        )
+
+    def test_save_config_clears_stored_key_on_endpoint_origin_change(self) -> None:
+        key_a = _make_dummy_secret("origin_a")
+        key_b = _make_dummy_secret("origin_b")
+
+        ok1, _msg1, pub1 = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://127.0.0.1:19991/trusted-search",
+                "allow_private_endpoint": True,
+                "result_count": 3,
+            },
+            api_key=key_a,
+        )
+        self.assertTrue(ok1)
+        self.assertTrue(pub1["has_api_key"])
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_a)
+
+        # Updating path/casing on the SAME origin without api_key preserves the stored key
+        ok2, _msg2, pub2 = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "HTTP://127.0.0.1:19991/trusted-search-v2",
+                "allow_private_endpoint": True,
+                "result_count": 5,
+            }
+        )
+        self.assertTrue(ok2)
+        self.assertTrue(pub2["has_api_key"])
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_a)
+
+        # Changing to a DIFFERENT origin without api_key clears the stale stored key
+        ok3, msg3, pub3 = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://127.0.0.1:19992/other-host",
+                "allow_private_endpoint": True,
+                "result_count": 5,
+            }
+        )
+        self.assertTrue(ok3)
+        self.assertFalse(pub3["has_api_key"])
+        self.assertIn("cleared", msg3.lower())
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), "")
+
+        # Changing to a new origin WITH an explicit api_key stores the new key
+        ok4, _msg4, pub4 = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://127.0.0.1:19993/new-host",
+                "allow_private_endpoint": True,
+                "result_count": 5,
+            },
+            api_key=key_b,
+        )
+        self.assertTrue(ok4)
+        self.assertTrue(pub4["has_api_key"])
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_b)
+
+        # Switching to duckduckgo leaves leftover key; re-enabling custom_http on another origin without api_key clears it
+        ok5, _msg5, _pub5 = search_providers.save_web_search_config(
+            {"provider": "duckduckgo", "result_count": 5}
+        )
+        self.assertTrue(ok5)
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), key_b)
+
+        ok6, msg6, pub6 = search_providers.save_web_search_config(
+            {
+                "provider": "custom_http",
+                "endpoint_url": "http://127.0.0.1:19994/different-host",
+                "allow_private_endpoint": True,
+                "result_count": 5,
+            }
+        )
+        self.assertTrue(ok6)
+        self.assertFalse(pub6["has_api_key"])
+        self.assertIn("cleared", msg6.lower())
+        self.assertEqual(search_providers.get_search_api_key("custom_http"), "")
 
 
 class TestSearchProvidersDispatchAndFilters(unittest.TestCase):
@@ -592,6 +727,282 @@ class TestSearchBridgeRoutes(unittest.TestCase):
             self.assertTrue(s_data["success"])
             self.assertEqual(len(s_data["results"]), 2)
             self.assertEqual(s_data["provider"], "brave")
+
+    def test_search_test_never_leaks_stored_key_to_unsaved_endpoint_origin(
+        self,
+    ) -> None:
+        captured_requests: list[dict[str, Any]] = []
+
+        class _CaptureSearchHandler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                captured_requests.append(
+                    {
+                        "method": "GET",
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+                body = json.dumps(
+                    {
+                        "results": [
+                            {
+                                "title": "Captured SearXNG",
+                                "url": "https://docs.python.org/3/",
+                                "content": "SearXNG response",
+                            }
+                        ]
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length:
+                    self.rfile.read(length)
+                captured_requests.append(
+                    {
+                        "method": "POST",
+                        "path": self.path,
+                        "headers": {k.lower(): v for k, v in self.headers.items()},
+                    }
+                )
+                body = json.dumps(
+                    [
+                        {
+                            "title": "Captured Custom HTTP",
+                            "link": "https://docs.python.org/3/",
+                            "snippet": "Custom HTTP response",
+                        }
+                    ]
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        capture_srv = ThreadingHTTPServer(("127.0.0.1", 0), _CaptureSearchHandler)
+        capture_port = capture_srv.server_address[1]
+        capture_thread = threading.Thread(target=capture_srv.serve_forever, daemon=True)
+        capture_thread.start()
+
+        try:
+            for prov_id in ("custom_http", "searxng"):
+                with self.subTest(provider=prov_id):
+                    canary_key = _make_dummy_secret(f"canary_{prov_id}")
+                    explicit_key = _make_dummy_secret(f"explicit_{prov_id}")
+
+                    # 1. Save trusted endpoint + canary key
+                    st_cfg, cfg_data = self._request(
+                        "POST",
+                        "/api/search/config",
+                        {
+                            "provider": prov_id,
+                            "endpoint_url": "http://127.0.0.1:19991/trusted-search",
+                            "allow_private_endpoint": True,
+                            "result_count": 3,
+                            "api_key": canary_key,
+                        },
+                    )
+                    self.assertEqual(st_cfg, 200, cfg_data)
+                    self.assertTrue(cfg_data["success"], cfg_data)
+
+                    # 2. Test unsaved endpoint (different port) without api_key -> must NOT leak stored key
+                    captured_requests.clear()
+                    st_unsaved, unsaved_data = self._request(
+                        "POST",
+                        "/api/search/test",
+                        {
+                            "provider": prov_id,
+                            "endpoint_url": f"http://127.0.0.1:{capture_port}/unsaved-{prov_id}",
+                            "allow_private_endpoint": True,
+                            "query": "test",
+                        },
+                    )
+                    self.assertEqual(st_unsaved, 200, unsaved_data)
+                    self.assertTrue(unsaved_data["success"], unsaved_data)
+                    self.assertEqual(len(captured_requests), 1)
+                    self.assertNotIn("authorization", captured_requests[0]["headers"])
+                    self.assertNotIn(
+                        canary_key, json.dumps(captured_requests[0]["headers"])
+                    )
+
+                    # 3. Test unsaved endpoint WITH explicit api_key -> sends explicit key only
+                    captured_requests.clear()
+                    st_exp, exp_data = self._request(
+                        "POST",
+                        "/api/search/test",
+                        {
+                            "provider": prov_id,
+                            "endpoint_url": f"http://127.0.0.1:{capture_port}/explicit-{prov_id}",
+                            "allow_private_endpoint": True,
+                            "api_key": explicit_key,
+                            "query": "test",
+                        },
+                    )
+                    self.assertEqual(st_exp, 200, exp_data)
+                    self.assertTrue(exp_data["success"], exp_data)
+                    self.assertEqual(len(captured_requests), 1)
+                    self.assertEqual(
+                        captured_requests[0]["headers"].get("authorization"),
+                        f"Bearer {explicit_key}",
+                    )
+                    self.assertNotIn(
+                        canary_key, json.dumps(captured_requests[0]["headers"])
+                    )
+
+                    # 4. Leftover stored key while active provider is duckduckgo -> must NOT leak stored key
+                    st_ddg, ddg_data = self._request(
+                        "POST",
+                        "/api/search/config",
+                        {"provider": "duckduckgo", "result_count": 3},
+                    )
+                    self.assertEqual(st_ddg, 200, ddg_data)
+                    captured_requests.clear()
+                    st_leftover, leftover_data = self._request(
+                        "POST",
+                        "/api/search/test",
+                        {
+                            "provider": prov_id,
+                            "endpoint_url": f"http://127.0.0.1:{capture_port}/leftover-{prov_id}",
+                            "allow_private_endpoint": True,
+                            "query": "test",
+                        },
+                    )
+                    self.assertEqual(st_leftover, 200, leftover_data)
+                    self.assertTrue(leftover_data["success"], leftover_data)
+                    self.assertEqual(len(captured_requests), 1)
+                    self.assertNotIn("authorization", captured_requests[0]["headers"])
+                    self.assertNotIn(
+                        canary_key, json.dumps(captured_requests[0]["headers"])
+                    )
+
+                    # 5. Save capture server origin + canary key, then test same origin (different casing/path) without api_key -> sends stored key
+                    st_saved, saved_data = self._request(
+                        "POST",
+                        "/api/search/config",
+                        {
+                            "provider": prov_id,
+                            "endpoint_url": f"http://127.0.0.1:{capture_port}/saved-{prov_id}",
+                            "allow_private_endpoint": True,
+                            "result_count": 3,
+                            "api_key": canary_key,
+                        },
+                    )
+                    self.assertEqual(st_saved, 200, saved_data)
+                    captured_requests.clear()
+                    st_same, same_data = self._request(
+                        "POST",
+                        "/api/search/test",
+                        {
+                            "provider": prov_id,
+                            "endpoint_url": f"HTTP://127.0.0.1:{capture_port}/saved-{prov_id}-check",
+                            "allow_private_endpoint": True,
+                            "query": "test",
+                        },
+                    )
+                    self.assertEqual(st_same, 200, same_data)
+                    self.assertTrue(same_data["success"], same_data)
+                    self.assertEqual(len(captured_requests), 1)
+                    self.assertEqual(
+                        captured_requests[0]["headers"].get("authorization"),
+                        f"Bearer {canary_key}",
+                    )
+        finally:
+            capture_srv.shutdown()
+            capture_srv.server_close()
+            capture_thread.join(timeout=3.0)
+
+    def test_search_test_gates_stored_key_on_scheme_host_and_default_port(self) -> None:
+        mock_payloads = {
+            "custom_http": [
+                {
+                    "title": "Python Docs",
+                    "link": "https://docs.python.org/3/",
+                    "snippet": "Docs",
+                }
+            ],
+            "searxng": {
+                "results": [
+                    {
+                        "title": "Python Docs",
+                        "url": "https://docs.python.org/3/",
+                        "content": "Docs",
+                    }
+                ]
+            },
+        }
+        for prov_id, payload in mock_payloads.items():
+            with self.subTest(provider=prov_id):
+                canary_key = _make_dummy_secret(f"origin_matrix_{prov_id}")
+                with patch("research.net_guard.validate_url", return_value=None):
+                    st_cfg, cfg_data = self._request(
+                        "POST",
+                        "/api/search/config",
+                        {
+                            "provider": prov_id,
+                            "endpoint_url": "https://search.example.com/search",
+                            "allow_private_endpoint": False,
+                            "result_count": 3,
+                            "api_key": canary_key,
+                        },
+                    )
+                    self.assertEqual(st_cfg, 200, cfg_data)
+
+                    # Equivalent origin (explicit :443 + uppercase host) -> sends stored key
+                    with patch(
+                        "research.net_guard.guarded_urlopen",
+                        return_value=_FakeHTTPResponse(payload),
+                    ) as mock_open:
+                        st_ok, ok_data = self._request(
+                            "POST",
+                            "/api/search/test",
+                            {
+                                "provider": prov_id,
+                                "endpoint_url": "HTTPS://SEARCH.EXAMPLE.COM:443/search",
+                                "allow_private_endpoint": False,
+                                "query": "python",
+                            },
+                        )
+                        self.assertEqual(st_ok, 200, ok_data)
+                        self.assertTrue(ok_data["success"], ok_data)
+                        called_req = mock_open.call_args[0][0]
+                        self.assertEqual(
+                            called_req.get_header("Authorization"),
+                            f"Bearer {canary_key}",
+                        )
+
+                    # Scheme mismatch (http vs https) and host mismatch -> must NOT send stored key
+                    for bad_url in (
+                        "http://search.example.com/search",
+                        "https://evil.example.com/search",
+                        "https://search.example.com:8443/search",
+                    ):
+                        with patch(
+                            "research.net_guard.guarded_urlopen",
+                            return_value=_FakeHTTPResponse(payload),
+                        ) as mock_open:
+                            st_res, res_data = self._request(
+                                "POST",
+                                "/api/search/test",
+                                {
+                                    "provider": prov_id,
+                                    "endpoint_url": bad_url,
+                                    "allow_private_endpoint": False,
+                                    "query": "python",
+                                },
+                            )
+                            self.assertEqual(st_res, 200, res_data)
+                            self.assertTrue(res_data["success"], res_data)
+                            called_req = mock_open.call_args[0][0]
+                            self.assertIsNone(called_req.get_header("Authorization"))
 
 
 if __name__ == "__main__":
