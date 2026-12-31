@@ -212,8 +212,8 @@ fn is_valid_sha256_hex(s: &str) -> bool {
 
 /// Parses raw signature bytes or 128-hex-character string with optional trailing whitespace.
 pub fn parse_signature_bytes(raw_sig: &[u8]) -> Result<[u8; 64], UpdaterError> {
-    if raw_sig.len() == 64 {
-        Ok(raw_sig.try_into().unwrap())
+    if let Ok(arr) = <[u8; 64]>::try_from(raw_sig) {
+        Ok(arr)
     } else {
         match std::str::from_utf8(raw_sig) {
             Ok(s) => {

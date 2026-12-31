@@ -129,8 +129,9 @@ fn gamma1(x: u64) -> u64 {
 
 fn sha512_compress(state: &mut [u64; 8], block: &[u8; 128]) {
     let mut w = [0u64; 80];
-    for i in 0..16 {
-        w[i] = u64::from_be_bytes(block[i * 8..(i + 1) * 8].try_into().unwrap());
+    let (chunks, _) = block.as_chunks::<8>();
+    for (slot, chunk) in w[..16].iter_mut().zip(chunks.iter()) {
+        *slot = u64::from_be_bytes(*chunk);
     }
     for i in 16..80 {
         w[i] = gamma1(w[i - 2])
@@ -316,8 +317,9 @@ impl FieldElement {
 
     pub fn from_bytes(bytes: &[u8; 32]) -> Self {
         let mut limbs = [0u64; 4];
-        for i in 0..4 {
-            limbs[i] = u64::from_le_bytes(bytes[i * 8..(i + 1) * 8].try_into().unwrap());
+        let (chunks, _) = bytes.as_chunks::<8>();
+        for (slot, chunk) in limbs.iter_mut().zip(chunks.iter()) {
+            *slot = u64::from_le_bytes(*chunk);
         }
         // clear bit 255
         limbs[3] &= 0x7fffffffffffffff;
@@ -493,8 +495,9 @@ fn scalar_sub(a: &[u64; 4], b: &[u64; 4]) -> [u64; 4] {
 pub fn sha512_modq(data: &[u8]) -> [u64; 4] {
     let digest = sha512(data);
     let mut h = [0u64; 8];
-    for i in 0..8 {
-        h[i] = u64::from_le_bytes(digest[i * 8..(i + 1) * 8].try_into().unwrap());
+    let (chunks, _) = digest.as_chunks::<8>();
+    for (slot, chunk) in h.iter_mut().zip(chunks.iter()) {
+        *slot = u64::from_le_bytes(*chunk);
     }
 
     let mut rem = [0u64; 4];
@@ -627,8 +630,9 @@ fn recover_x(y: &FieldElement, sign: bool) -> Option<FieldElement> {
 
 pub fn decompress_point(s: &[u8; 32]) -> Option<Point> {
     let mut limbs = [0u64; 4];
-    for i in 0..4 {
-        limbs[i] = u64::from_le_bytes(s[i * 8..(i + 1) * 8].try_into().unwrap());
+    let (chunks, _) = s.as_chunks::<8>();
+    for (slot, chunk) in limbs.iter_mut().zip(chunks.iter()) {
+        *slot = u64::from_le_bytes(*chunk);
     }
     let sign = (limbs[3] >> 63) != 0;
     limbs[3] &= 0x7fffffffffffffff;
@@ -692,9 +696,9 @@ pub fn verify(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bo
     };
 
     let mut s_limbs = [0u64; 4];
-    for i in 0..4 {
-        s_limbs[i] =
-            u64::from_le_bytes(signature[32 + i * 8..32 + (i + 1) * 8].try_into().unwrap());
+    let (s_chunks, _) = signature[32..64].as_chunks::<8>();
+    for (slot, chunk) in s_limbs.iter_mut().zip(s_chunks.iter()) {
+        *slot = u64::from_le_bytes(*chunk);
     }
 
     // Reject s >= Q (RFC 8032 Section 5.1.7 requirement 1)
