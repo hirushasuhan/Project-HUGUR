@@ -115,13 +115,11 @@ impl Sha256Hasher {
             pos += needed;
             idx = 0;
         }
-        while pos + 64 <= data.len() {
-            let chunk: &[u8; 64] = data[pos..pos + 64].try_into().unwrap();
+        let (chunks, rem) = data[pos..].as_chunks::<64>();
+        for chunk in chunks {
             sha256_compress(&mut self.state, chunk);
-            pos += 64;
         }
-        if pos < data.len() {
-            let rem = &data[pos..];
+        if !rem.is_empty() {
             self.buffer[idx..idx + rem.len()].copy_from_slice(rem);
         }
     }

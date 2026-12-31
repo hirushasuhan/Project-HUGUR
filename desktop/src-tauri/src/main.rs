@@ -360,8 +360,25 @@ fn generate_token() -> Result<String, String> {
 
 fn generate_token_or_panic() -> String {
     generate_token().unwrap_or_else(|err| {
-        panic!("Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}");
+        // Fail closed at startup: bridge must never start without a CSPRNG token.
+        #[allow(clippy::panic)]
+        {
+            panic!(
+                "Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}"
+            );
+        }
     })
+}
+
+#[cfg(test)]
+fn get_bridge_config_core(state: &AppState) -> Result<BridgeConfig, String> {
+    let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
+    let token = state
+        .bridge_token
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone();
+    Ok(BridgeConfig { port, token })
 }
 
 async fn wait_for_bridge_config(gate: Arc<BridgeReadinessGate>) -> Result<BridgeConfig, String> {
@@ -370,15 +387,10 @@ async fn wait_for_bridge_config(gate: Arc<BridgeReadinessGate>) -> Result<Bridge
         .map_err(|err| format!("Failed waiting for bridge startup: {err}"))?
 }
 
-async fn get_bridge_config_core(state: &AppState) -> Result<BridgeConfig, String> {
-    let gate = Arc::clone(&state.bridge_readiness);
-    wait_for_bridge_config(gate).await
-}
-
 #[tauri::command]
 async fn get_bridge_config(app: tauri::AppHandle) -> Result<BridgeConfig, String> {
-    let state = app.state::<AppState>();
-    get_bridge_config_core(&state).await
+    let gate = Arc::clone(&app.state::<AppState>().bridge_readiness);
+    wait_for_bridge_config(gate).await
 }
 
 fn set_close_behavior_core(to_tray: bool, state: &AppState) {
@@ -1182,7 +1194,7 @@ fn fallback_app_icon_resource<'a>() -> Option<tauri::image::Image<'a>> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<AppState>();
             if !state.main_revealed.load(Ordering::SeqCst) {
@@ -1392,8 +1404,11 @@ fn main() {
                 _ => {}
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running HUGUR Studio Tauri application");
+        .run(tauri::generate_context!());
+    if let Err(err) = run_result {
+        eprintln!("error while running HUGUR Studio Tauri application: {err}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
@@ -2287,21 +2302,25 @@ mod tests {
     #[test]
     fn get_bridge_config_core_returns_port_and_token_and_surfaces_lock_errors() {
         let state = make_test_app_state(None);
-        state.bridge_readiness.mark_ready(BridgeConfig {
-            port: 9123,
-            token: "secret-token".to_string(),
-        });
+        *state.bridge_port.lock().expect("lock port") = 9123;
+        *state.bridge_token.lock().expect("lock token") = "secret-token".to_string();
 
-        let cfg = tauri::async_runtime::block_on(get_bridge_config_core(&state))
-            .expect("bridge config should succeed");
+        let cfg = get_bridge_config_core(&state).expect("bridge config should succeed");
         assert_eq!(cfg.port, 9123);
         assert_eq!(cfg.token, "secret-token");
 
-        let poisoned_state = make_test_app_state(None);
-        poison_mutex(&poisoned_state.bridge_readiness.state);
+        let poisoned_port_state = make_test_app_state(None);
+        poison_mutex(&poisoned_port_state.bridge_port);
         assert!(
-            tauri::async_runtime::block_on(get_bridge_config_core(&poisoned_state)).is_err(),
-            "poisoned bridge_readiness mutex must return Err"
+            get_bridge_config_core(&poisoned_port_state).is_err(),
+            "poisoned bridge_port mutex must return Err"
+        );
+
+        let poisoned_token_state = make_test_app_state(None);
+        poison_mutex(&poisoned_token_state.bridge_token);
+        assert!(
+            get_bridge_config_core(&poisoned_token_state).is_err(),
+            "poisoned bridge_token mutex must return Err"
         );
     }
 
@@ -2627,60 +2646,6 @@ mod tests {
     }
 
     #[test]
-    fn wait_for_bridge_config_async_resolves_after_background_boot_without_blocking_setup() {
-        let gate = Arc::new(BridgeReadinessGate::new());
-        let boot_gate = Arc::clone(&gate);
-        let token = generate_token().expect("generate token");
-        let expected_token = token.clone();
-
-        // Simulate .setup() spawning background boot work (120ms) and returning immediately (< 50ms)
-        let setup_start = std::time::Instant::now();
-        let boot_thread = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(120));
-            boot_gate.mark_ready(BridgeConfig { port: 51234, token });
-        });
-        assert!(
-            setup_start.elapsed() < Duration::from_millis(50),
-            "spawning background boot thread must return in under 50ms"
-        );
-
-        let resolved = tauri::async_runtime::block_on(wait_for_bridge_config(Arc::clone(&gate)))
-            .expect("async wait_for_bridge_config should resolve once ready");
-        boot_thread.join().expect("join boot thread");
-
-        assert_eq!(resolved.port, 51234);
-        assert_eq!(resolved.token, expected_token);
-        assert_eq!(resolved.token.len(), 64);
-    }
-
-    #[test]
-    fn spawn_bridge_daemon_with_hooks_aborts_immediately_when_shutting_down() {
-        let events = Mutex::new(Vec::<(String, u8)>::new());
-        let start = std::time::Instant::now();
-        let outcome = spawn_bridge_daemon_with_hooks(
-            |stage, pct| {
-                if let Ok(mut guard) = events.lock() {
-                    guard.push((stage.to_string(), pct));
-                }
-            },
-            || true,
-        );
-
-        assert!(
-            start.elapsed() < Duration::from_millis(100),
-            "boot worker must abort immediately when shutting_down is already set"
-        );
-        assert!(!outcome.ready);
-        assert!(outcome.child.is_none());
-        assert_eq!(outcome.port, 8765);
-        assert_eq!(outcome.token.len(), 64);
-        assert!(
-            events.lock().expect("lock events").is_empty(),
-            "no startup progress events should be emitted when already shutting down"
-        );
-    }
-
-    #[test]
     fn app_window_toggle_maximize_core_handles_unmaximized_maximized_and_error_states() {
         let not_max = MockControllableWindow::new(Ok(false), false);
         app_window_toggle_maximize_core(&not_max);
@@ -2842,6 +2807,60 @@ mod tests {
                 "reveal_main:reveal_main_and_close_splash".to_string(),
                 "close_splash".to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn wait_for_bridge_config_async_resolves_after_background_boot_without_blocking_setup() {
+        let gate = Arc::new(BridgeReadinessGate::new());
+        let boot_gate = Arc::clone(&gate);
+        let token = generate_token().expect("generate token");
+        let expected_token = token.clone();
+
+        // Simulate .setup() spawning background boot work (120ms) and returning immediately (< 50ms)
+        let setup_start = std::time::Instant::now();
+        let boot_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            boot_gate.mark_ready(BridgeConfig { port: 51234, token });
+        });
+        assert!(
+            setup_start.elapsed() < Duration::from_millis(50),
+            "spawning background boot thread must return in under 50ms"
+        );
+
+        let resolved = tauri::async_runtime::block_on(wait_for_bridge_config(Arc::clone(&gate)))
+            .expect("async wait_for_bridge_config should resolve once ready");
+        boot_thread.join().expect("join boot thread");
+
+        assert_eq!(resolved.port, 51234);
+        assert_eq!(resolved.token, expected_token);
+        assert_eq!(resolved.token.len(), 64);
+    }
+
+    #[test]
+    fn spawn_bridge_daemon_with_hooks_aborts_immediately_when_shutting_down() {
+        let events = Mutex::new(Vec::<(String, u8)>::new());
+        let start = std::time::Instant::now();
+        let outcome = spawn_bridge_daemon_with_hooks(
+            |stage, pct| {
+                if let Ok(mut guard) = events.lock() {
+                    guard.push((stage.to_string(), pct));
+                }
+            },
+            || true,
+        );
+
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "boot worker must abort immediately when shutting_down is already set"
+        );
+        assert!(!outcome.ready);
+        assert!(outcome.child.is_none());
+        assert_eq!(outcome.port, 8765);
+        assert_eq!(outcome.token.len(), 64);
+        assert!(
+            events.lock().expect("lock events").is_empty(),
+            "no startup progress events should be emitted when already shutting down"
         );
     }
 
