@@ -91,7 +91,10 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
       "utf8"
     );
     const staticImports = new Set(
-      Array.from(mainSrc.matchAll(/import\s+["']\.\/([^"']+\.js)["'];/g), (m) => m[1])
+      Array.from(
+        mainSrc.matchAll(/import\s+(?:[\s\S]*?\s+from\s+)?["']\.\/([^"']+\.js)["'];/g),
+        (m) => m[1]
+      )
     );
     assert.ok(Array.isArray(mainMod.LAZY_UI_MODULES));
     assert.equal(mainMod.LAZY_UI_MODULES.length, 17);
@@ -102,14 +105,20 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
         `Non-initial module ${lazyMod} must not be statically imported in main.js`
       );
     }
-    assert.ok(staticImports.size <= 19);
+    assert.ok(staticImports.size <= 20);
   });
 
-  it("exports full module manifest and lazily registers all domain modules via feature_loader.js", async () => {
+  it("exports full 35-module manifest, exposes only allowlisted legacy-script globals, and deduplicates lazy module loading", async () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.ok(mainMod.LOADED_UI_MODULES.length >= 32);
+    assert.equal(mainMod.LOADED_UI_MODULES.length, 35);
     assert.ok(Array.isArray(mainMod.ALL_UI_MODULES));
-    assert.equal(mainMod.ALL_UI_MODULES.length, mainMod.LOADED_UI_MODULES.length);
+    assert.ok(mainMod.ALL_UI_MODULES.length >= 35);
+    assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
+    assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
+    assert.equal(typeof globalThis.showToast, "function");
+    assert.equal(typeof globalThis.sanitizeUrl, "function");
+    assert.equal(typeof globalThis.normalizeReasoningEffort, "undefined");
+    assert.equal(typeof globalThis.detectAndParseChatImportData, "undefined");
 
     // Verify deduplication of concurrent ensureModule calls
     const [m1, m2] = await Promise.all([
@@ -121,9 +130,7 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
     await Promise.all(
       mainMod.LAZY_UI_MODULES.map((relPath) => featureLoaderMod.ensureModule(relPath))
     );
-    assert.ok(compatMod.moduleRegistry.size >= 28);
-    assert.equal(typeof globalThis.normalizeReasoningEffort, "function");
-    assert.equal(typeof globalThis.detectAndParseChatImportData, "function");
+    assert.equal(typeof featureLoaderMod.getLoadedModule("cowork/cowork_controller.js"), "object");
   });
 });
 
@@ -267,9 +274,9 @@ describe("9. Per-model load settings helpers (modules/models/load_settings_drawe
 
 describe("10. Command palette & keyboard target detection (modules/ui/command_palette.js)", () => {
   it("identifies editable vs non-editable keyboard event targets", () => {
-    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new Element("INPUT")), true);
-    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new Element("TEXTAREA")), true);
-    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new Element("DIV", false)), false);
+    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new globalThis.Element("INPUT")), true);
+    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new globalThis.Element("TEXTAREA")), true);
+    assert.equal(cmdPaletteMod.isEditableKeyboardTarget(new globalThis.Element("DIV", false)), false);
   });
 });
 
@@ -346,7 +353,6 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
   });
 
   it("bridge.js onDomReady starts ensureChatHistoryReady before initBridgeConfig and scopes initial a11y scan", async () => {
-    const fs = await import("node:fs");
     const bridgeSrc = fs.readFileSync(new URL("../desktop/ui/modules/client/bridge.js", import.meta.url), "utf8");
     const domReadyIdx = bridgeSrc.indexOf("onDomReady(");
     assert.ok(domReadyIdx > 0);

@@ -13,6 +13,7 @@ before invoking any domain route handler.
 from __future__ import annotations
 
 import sys
+import threading
 import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ sys.dont_write_bytecode = True
 
 RouteHandler = Callable[[Any, "RouteContext"], None]
 RouteMatcher = Callable[[str], bool]
+LazyNamespaceLoader = Callable[["RouteRegistry"], Any]
 
 
 @dataclass
@@ -51,6 +53,18 @@ class RouteSpec:
     max_body_bytes: int | Callable[[], int] | None = None
 
 
+@dataclass(frozen=True)
+class _LazyNamespaceSpec:
+    """Declarative prefix/exact-path rule for lazily loading a route namespace."""
+
+    namespace: str
+    loader: LazyNamespaceLoader
+    exact_paths: frozenset[str] = frozenset()
+    prefixes: tuple[str, ...] = ()
+    methods: frozenset[str] | None = None
+    match_all_non_api: bool = False
+
+
 class RouteRegistry:
     """Declarative route registry with centralized security pre-dispatch."""
 
@@ -58,6 +72,50 @@ class RouteRegistry:
         self._exact_routes: dict[tuple[str, str], RouteSpec] = {}
         self._dynamic_routes: dict[str, list[RouteSpec]] = {}
         self._all_routes: list[RouteSpec] = []
+        self._lazy_namespaces: list[_LazyNamespaceSpec] = []
+        self._loaded_namespaces: set[str] = set()
+        self._lazy_lock = threading.RLock()
+
+    def register_lazy_namespace(
+        self,
+        namespace: str,
+        loader: LazyNamespaceLoader,
+        *,
+        prefixes: tuple[str, ...] = (),
+        exact_paths: tuple[str, ...] = (),
+        methods: tuple[str, ...] | None = None,
+        match_all_non_api: bool = False,
+    ) -> None:
+        """Register a deferred route namespace loaded on first matching request or enumeration."""
+        norm_methods = (
+            frozenset(m.upper() for m in methods) if methods is not None else None
+        )
+        self._lazy_namespaces.append(
+            _LazyNamespaceSpec(
+                namespace=namespace,
+                loader=loader,
+                exact_paths=frozenset(exact_paths),
+                prefixes=tuple(prefixes),
+                methods=norm_methods,
+                match_all_non_api=match_all_non_api,
+            )
+        )
+
+    def _load_namespace(self, entry: _LazyNamespaceSpec) -> None:
+        if entry.namespace in self._loaded_namespaces:
+            return
+        with self._lazy_lock:
+            if entry.namespace in self._loaded_namespaces:
+                return
+            entry.loader(self)
+            self._loaded_namespaces.add(entry.namespace)
+
+    def ensure_all_loaded(self) -> None:
+        """Materialize all deferred route namespaces (e.g. for route enumeration)."""
+        if len(self._loaded_namespaces) >= len(self._lazy_namespaces):
+            return
+        for entry in list(self._lazy_namespaces):
+            self._load_namespace(entry)
 
     def register(
         self,
@@ -94,7 +152,14 @@ class RouteRegistry:
             max_body_bytes=max_body_bytes,
         )
         if is_exact:
-            self._exact_routes[(norm_method, pattern)] = spec
+            key = (norm_method, pattern)
+            prev = self._exact_routes.get(key)
+            self._exact_routes[key] = spec
+            if prev is not None:
+                for idx, existing in enumerate(self._all_routes):
+                    if existing is prev:
+                        self._all_routes[idx] = spec
+                        return spec
         else:
             self._dynamic_routes.setdefault(norm_method, []).append(spec)
         self._all_routes.append(spec)
@@ -125,9 +190,7 @@ class RouteRegistry:
                 max_body_bytes=max_body_bytes,
             )
 
-    def match(self, method: str, path: str) -> RouteSpec | None:
-        """Resolve a registered RouteSpec for ``(method, path)``."""
-        norm_method = method.upper()
+    def _match_loaded(self, norm_method: str, path: str) -> RouteSpec | None:
         exact = self._exact_routes.get((norm_method, path))
         if exact is not None:
             return exact
@@ -136,8 +199,44 @@ class RouteRegistry:
                 return spec
         return None
 
+    def match(self, method: str, path: str) -> RouteSpec | None:
+        """Resolve a registered RouteSpec for ``(method, path)``, loading matching lazy namespaces on demand."""
+        norm_method = method.upper()
+        found = self._match_loaded(norm_method, path)
+        if found is not None:
+            return found
+
+        if len(self._loaded_namespaces) < len(self._lazy_namespaces):
+            candidates: list[tuple[int, int, _LazyNamespaceSpec]] = []
+            for entry in self._lazy_namespaces:
+                if entry.namespace in self._loaded_namespaces:
+                    continue
+                if entry.methods is not None and norm_method not in entry.methods:
+                    continue
+                if path in entry.exact_paths:
+                    candidates.append((0, -len(path), entry))
+                    continue
+                best_prefix = 0
+                for prefix in entry.prefixes:
+                    if path.startswith(prefix) and len(prefix) > best_prefix:
+                        best_prefix = len(prefix)
+                if best_prefix > 0:
+                    candidates.append((1, -best_prefix, entry))
+                    continue
+                if entry.match_all_non_api and not path.startswith("/api/"):
+                    candidates.append((2, 0, entry))
+            if candidates:
+                candidates.sort(key=lambda item: (item[0], item[1]))
+                for _, _, entry in candidates:
+                    self._load_namespace(entry)
+                    found = self._match_loaded(norm_method, path)
+                    if found is not None:
+                        return found
+        return None
+
     def list_routes(self, method: str | None = None) -> list[RouteSpec]:
         """Return registered routes, optionally filtered by HTTP method."""
+        self.ensure_all_loaded()
         if method is None:
             return list(self._all_routes)
         norm = method.upper()
@@ -145,6 +244,7 @@ class RouteRegistry:
 
     def namespaces(self) -> list[str]:
         """Return sorted unique domain namespaces registered in this router."""
+        self.ensure_all_loaded()
         return sorted({r.namespace for r in self._all_routes})
 
     def dispatch(self, req_handler: Any, method: str) -> None:

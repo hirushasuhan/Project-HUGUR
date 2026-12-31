@@ -353,7 +353,10 @@ class TestModelLoadSettingsDrawerMarkup(unittest.TestCase):
 
         drawers_js = UI_DRAWERS_JS.read_text(encoding="utf-8")
         self.assertIn('case "model-load-settings-drawer":', drawers_js)
-        self.assertIn("closeModelLoadSettingsDrawer();", drawers_js)
+        self.assertIn(
+            'callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer")',
+            drawers_js,
+        )
 
     def test_switch_contrast_tokens_meet_wcag_aa_in_dark_and_light_themes(
         self,
@@ -1361,6 +1364,20 @@ const sandbox = {
   refreshMemoryOptimizerPill: async () => {},
   closeCustomModelMenu: () => { menuClosedCount += 1; },
   openModelLoadSettingsDrawer: (m) => { drawerOpens.push(m); },
+  getLoadedFeatureModule: (name) => {
+    if (name === 'hardware_fit') return { hwFitCache: {}, refreshHardwareFitCache: sandbox.refreshHardwareFitCache, closeCustomModelMenu: sandbox.closeCustomModelMenu };
+    if (name === 'load_settings_drawer') return { openModelLoadSettingsDrawer: sandbox.openModelLoadSettingsDrawer };
+    return null;
+  },
+  callIfLoaded: (name, fn, ...args) => {
+    if (typeof sandbox[fn] === 'function') return sandbox[fn](...args);
+    return undefined;
+  },
+  invokeLazyFeature: (name, fn, ...args) => {
+    if (typeof sandbox[fn] === 'function') return sandbox[fn](...args);
+    return undefined;
+  },
+  ensureFeature: async (name) => sandbox.getLoadedFeatureModule(name),
   showToast: (msg, type, title) => { toasts.push({ msg, type, title }); },
   fetchBridgeJson: async (path, opts) => {
     fetchCalls.push({ path, opts });
@@ -1373,6 +1390,7 @@ const sandbox = {
   __getCounters: () => ({ menuClosedCount, pollingTriggered, fitCacheRefreshed }),
   __setFetchMock: (fn) => { fetchMock = fn; },
 };
+sandbox.uiState = sandbox;
 
 vm.createContext(sandbox);
 vm.runInContext(

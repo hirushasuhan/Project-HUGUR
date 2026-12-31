@@ -190,8 +190,8 @@
     const raw = String(text);
     if (!raw.includes("$") && !raw.includes("\\[") && !raw.includes("\\(")) return false;
     // Strip fenced code blocks before checking for math delimiters
-    let stripped = raw.replace(/```[a-zA-Z0-9_\-]*\r?\n[\s\S]*?```/g, "");
-    stripped = stripped.replace(/```[a-zA-Z0-9_\-]*\r?\n[\s\S]*$/, "");
+    let stripped = raw.replace(/```[a-zA-Z0-9_-]*\r?\n[\s\S]*?```/g, "");
+    stripped = stripped.replace(/```[a-zA-Z0-9_-]*\r?\n[\s\S]*$/, "");
     if (!stripped.includes("$") && !stripped.includes("\\[") && !stripped.includes("\\(")) return false;
 
     const blockDollar = /(^|\r?\n)[ \t]*\$\$([\s\S]+?)\$\$[ \t]*(?=\r?\n|$)/g;
@@ -291,7 +291,7 @@
 
   function _renderColorProgressBar(pct, inverse = false, note = "") {
     const cleanPct = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
-    let cls = "meter-good";
+    let cls;
     if (inverse) {
       cls = cleanPct >= 88 ? "meter-crit" : (cleanPct >= 68 ? "meter-warn" : "meter-good");
     } else {
@@ -543,13 +543,13 @@
     if (!text) return [];
     // Extract fenced code blocks before escaping/block parsing
     const codeBlocks = [];
-    let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
+    let withPlaceholders = String(text).replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g, (_, lang, code) => {
       const idx = codeBlocks.length;
       codeBlocks.push(_buildCodeBlockHtml(lang, code, true));
       return `\n__CODE_BLOCK_${idx}__\n`;
     });
     // Extract any unclosed trailing fenced code block so fallback parses never run _applyInlineMd on code lines
-    withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
+    withPlaceholders = withPlaceholders.replace(/```([a-zA-Z0-9_-]*)\r?\n([\s\S]*)$/, (_, lang, code) => {
       const idx = codeBlocks.length;
       codeBlocks.push(_buildCodeBlockHtml(lang, code, false));
       return `\n__CODE_BLOCK_${idx}__\n`;
@@ -997,7 +997,7 @@
       if (worker) {
         try {
           worker.terminate();
-        } catch {}
+        } catch { /* ignore */ }
         worker = null;
       }
       _fallbackSyncAll();
@@ -1226,7 +1226,7 @@
         if (worker) {
           try {
             worker.terminate();
-          } catch {}
+          } catch { /* ignore */ }
           worker = null;
         }
       },

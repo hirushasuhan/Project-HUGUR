@@ -1,5 +1,53 @@
 // HUGUR Studio ES Module: chat/archiving.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import {
+  __set_editingSessionReturnSelector,
+  editingSessionReturnSelector,
+  exportChatSession,
+  formatAllSessionsAsJson,
+  getChatSearchSnippet,
+  invalidateSavedChatTagsCache,
+  isSessionGenerating,
+  matchesChatSearch,
+  sanitizeExportFilename,
+  saveChatSessions,
+  triggerBlobDownload,
+} from "./bulk_select.js";
+import {
+  __set_activeSessionId,
+  activateFallbackChatSession,
+  activeSessionId,
+  createNewChatSession,
+  deleteChatSession,
+  switchChatSession,
+  syncArchivedChatUi,
+} from "./dag_branches.js";
+import {
+  __set_editingSessionId,
+  closeAllChatExportMenus,
+  editingSessionId,
+  renderChatHistorySidebar,
+} from "./folders.js";
+import { stopChatGenerationForSession } from "./generation.js";
+import {
+  chatFolders,
+  chatHistoryStore,
+  chatSessions,
+  ensureChatHistoryReady,
+  ensureSessionMessagesLoaded,
+} from "./history_db.js";
+import {
+  BridgeConnectionStore,
+  chatInput,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  renderPanelErrorState,
+} from "../client/bridge.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
+import { callIfLoaded, invokeLazyFeature } from "../core/feature_loader.js";
+import { API_BASE } from "../state/store.js";
+import { closeCommandPalette } from "../ui/command_palette.js";
+import { DisclosureOverlayController, _modalA11yController } from "../ui/drawers.js";
+
 
 // =========================================================================
 // Non-Destructive Chat Archiving & Archived Chats Modal
@@ -66,9 +114,9 @@ export async function archiveChatSession(id, e) {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
-    editingSessionId = null;
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
     if (typeof editingSessionReturnSelector !== "undefined") {
-      editingSessionReturnSelector = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
     }
   }
   if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(id)) {
@@ -151,9 +199,9 @@ export async function archiveAllChatSessions() {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined") {
-    editingSessionId = null;
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
     if (typeof editingSessionReturnSelector !== "undefined") {
-      editingSessionReturnSelector = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
     }
   }
   const nowIso = new Date().toISOString();
@@ -178,7 +226,7 @@ export async function archiveAllChatSessions() {
     body: JSON.stringify({}),
   }).catch(() => {});
 
-  activeSessionId = null;
+  (typeof __set_activeSessionId === "function" ? __set_activeSessionId(null) : (globalThis.activeSessionId = (null)));
   createNewChatSession(false);
   renderChatHistorySidebar();
   const archModal = document.getElementById("archived-chats-modal");
@@ -522,7 +570,7 @@ export function renderArchivedChatsModal() {
     deleteBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
     deleteBtn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      const confirmed = await showPaiConfirm({
+      const confirmed = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
         title: "Delete Archived Conversation",
         badge: "Destructive",
         badgeTone: "danger",
@@ -622,8 +670,6 @@ export function initArchivedChatsModal() {
 }
 
 
-
-
 // =========================================================================
 // Personalization Memory Manager Modal, Cowork Context Hub & Global Toggle
 // =========================================================================
@@ -687,12 +733,12 @@ function syncActiveEntriesPointer() {
   memoryManagerState.entries = getEntriesForScope(memoryManagerState.scope);
 }
 
-function formatMemoryEntryCount(count) {
+export function formatMemoryEntryCount(count) {
   const n = Number(count) || 0;
   return `${n} ${n === 1 ? "entry" : "entries"}`;
 }
 
-function syncMemoryCountBadges(count) {
+export function syncMemoryCountBadges(count) {
   const personalCount = memoryManagerState.personalEntries.length;
   const activeCount = count !== undefined ? count : getEntriesForScope(memoryManagerState.scope).length;
   const settingsEl = document.getElementById("settings-memory-count");
@@ -708,7 +754,7 @@ function syncMemoryCountBadges(count) {
   });
 }
 
-function syncMemoryToggleUI(enabled) {
+export function syncMemoryToggleUI(enabled) {
   const isOn = Boolean(enabled);
   memoryEnabledState = isOn;
   [
@@ -921,7 +967,7 @@ function syncMemoryScopeControlsUI() {
   });
 }
 
-function setMemoryManagerScope(nextScope) {
+export function setMemoryManagerScope(nextScope) {
   const normalized = nextScope === "team" ? "team" : "personal";
   if (memoryManagerState.scope !== normalized) {
     memoryManagerState.scope = normalized;
@@ -959,7 +1005,7 @@ async function fetchTeamMemoryEntries() {
   return { ok: true, res };
 }
 
-async function refreshMemorySummaryCount() {
+export async function refreshMemorySummaryCount() {
   const res = await fetchBridgeJson("/api/cowork/memory");
   if (!res.ok || !res.data || res.data.success === false || !res.data.memory) {
     return;
@@ -1089,7 +1135,7 @@ function announceMemoryManagerStatus(message) {
   }
 }
 
-async function fetchMemoryManagerEntries(options = {}) {
+export async function fetchMemoryManagerEntries(options = {}) {
   const surface = options.surface || "modal";
   const listEl = document.getElementById(
     surface === "cowork" ? "cowork-memory-list" : "memory-manager-list"
@@ -1527,9 +1573,7 @@ async function submitMemoryManagerForm({
       }
       savedKey = String(saveRes.data.slug || trimmedKey);
       memoryManagerState.teamEntries = flattenTeamParaResponse(saveRes.data);
-      if (typeof fetchOfficeControlPlane === "function") {
-        fetchOfficeControlPlane().catch(() => {});
-      }
+      Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch(() => {});
     } else {
       const saveRes = await fetchBridgeJson("/api/cowork/memory/save", {
         method: "POST",
@@ -1615,7 +1659,7 @@ async function deleteMemoryManagerEntry(cat, key, options = {}) {
       String(row.dataset.cat || "").toLowerCase() === targetCat &&
       String(row.dataset.key || "") === targetKey
   );
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Delete Memory Entry",
     badge: scope === "team" ? "Team Memory" : "Memory",
     message: `Delete memory entry '${key}' from ${String(cat).toUpperCase()}? This action cannot be undone.`,
@@ -1661,8 +1705,8 @@ async function deleteMemoryManagerEntry(cat, key, options = {}) {
   }
   showToast(`Deleted memory entry '${key}'.`, "success", "Memory Deleted");
   await fetchMemoryManagerEntries();
-  if (scope === "team" && typeof fetchOfficeControlPlane === "function") {
-    fetchOfficeControlPlane().catch(() => {});
+  if (scope === "team") {
+    Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch(() => {});
   }
   focusAdjacentMemoryManagerControl(deletedIdx >= 0 ? deletedIdx : 0, ".btn-memory-delete");
 }
@@ -1678,7 +1722,7 @@ async function clearAllMemoryManagerEntries() {
   }
   const total = memoryManagerState.personalEntries.length;
   if (total === 0) return;
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Clear All Memories",
     badge: "Destructive",
     badgeTone: "danger",
@@ -1892,7 +1936,7 @@ function renderAllMemorySurfaces() {
   renderCoworkContextHubMemory();
 }
 
-async function openMemoryManagerModal(options = {}) {
+export async function openMemoryManagerModal(options = {}) {
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return;
   if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-options-popover")) {
@@ -1935,7 +1979,7 @@ function closeMemoryManagerModal(options = {}) {
   return { closed: true, previousFocus: null };
 }
 
-function initCoworkMemoryHub() {
+export function initCoworkMemoryHub() {
   if (coworkMemoryHubBound) return;
   coworkMemoryHubBound = true;
 
@@ -1981,7 +2025,7 @@ function initCoworkMemoryHub() {
   syncMemoryScopeControlsUI();
 }
 
-function initMemoryManagerModal() {
+export function initMemoryManagerModal() {
   if (memoryManagerModalBound) return;
   memoryManagerModalBound = true;
 
@@ -2068,8 +2112,3 @@ function initMemoryManagerModal() {
 
   initCoworkMemoryHub();
 }
-
-
-
-
-registerCompatGlobals({ updateArchivedChatsCountBadge, formatRelativeArchiveTime, archiveChatSession, unarchiveChatSession, archiveAllChatSessions, renderArchivedChatsModal, openArchivedChatsModal, initArchivedChatsModal, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, flattenTeamParaResponse, refreshMemorySummaryCount, fetchMemoryManagerEntries, fetchTeamMemoryEntries, setMemoryManagerScope, syncMemoryScopeControlsUI, findDuplicateMemoryEntry, renderCoworkContextHubMemory, renderAllMemorySurfaces, openMemoryManagerModal, initCoworkMemoryHub, initMemoryManagerModal, TEAM_MEMORY_CATEGORIES }, "chat/archiving.js");

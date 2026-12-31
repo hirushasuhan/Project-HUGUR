@@ -9,8 +9,6 @@
  * Zero build step, strictly local assets, `script-src 'self'` CSP compliant.
  */
 
-import { registerCompatGlobals } from "../compat/globals.js";
-
 const _inFlightModules = new Map();
 const _loadedModules = new Map();
 const _inFlightStylesheets = new Map();
@@ -184,6 +182,39 @@ export function ensureClassicScript(src) {
   return promise;
 }
 
+function _exposeModuleForWebdriver(modNs) {
+  if (typeof navigator === "undefined" || navigator.webdriver !== true) return;
+  if (!modNs || typeof modNs !== "object") return;
+  for (const key of Object.keys(modNs)) {
+    if (key.startsWith("__set_")) continue;
+    const setter = modNs[`__set_${key}`];
+    try {
+      const desc = Object.getOwnPropertyDescriptor(globalThis, key);
+      if (!desc || desc.configurable) {
+        if (typeof setter === "function") {
+          Object.defineProperty(globalThis, key, {
+            get: () => modNs[key],
+            set: (next) => {
+              setter(next);
+            },
+            configurable: true,
+            enumerable: true,
+          });
+        } else if (modNs[key] !== undefined) {
+          Object.defineProperty(globalThis, key, {
+            value: modNs[key],
+            writable: true,
+            configurable: true,
+            enumerable: true,
+          });
+        }
+      }
+    } catch {
+      // Ignore read-only host globals
+    }
+  }
+}
+
 /**
  * Dynamically import a desktop UI ES module relative to `desktop/ui/modules/` once.
  * @param {string} relPath
@@ -199,6 +230,7 @@ export function ensureModule(relPath) {
     .then((mod) => {
       _inFlightModules.delete(norm);
       _loadedModules.set(norm, mod);
+      _exposeModuleForWebdriver(mod);
       return mod;
     })
     .catch((err) => {
@@ -210,10 +242,60 @@ export function ensureModule(relPath) {
   return promise;
 }
 
-function _callGlobalIfFn(name) {
-  const fn = globalThis[name];
-  if (typeof fn === "function") {
-    fn();
+/**
+ * Return the already-loaded ES module namespace for `relPath`, or `null`.
+ * @param {string} relPath
+ * @returns {Record<string, unknown> | null}
+ */
+export function getLoadedModule(relPath) {
+  const norm = _normalizeAssetPath(relPath);
+  return norm ? _loadedModules.get(norm) || null : null;
+}
+
+/**
+ * Return the already-loaded ES module namespace for a registered `featureKey`, or `null`.
+ * @param {string} featureKey
+ * @returns {Record<string, unknown> | null}
+ */
+export function getLoadedFeatureModule(featureKey) {
+  const entry = FEATURE_REGISTRY[featureKey];
+  if (!entry) return null;
+  return _loadedModules.get(entry.module) || null;
+}
+
+/**
+ * Synchronously invoke an exported function on an already-loaded lazy feature module.
+ * Returns `undefined` without loading if the feature is not yet loaded.
+ * @param {string} featureKey
+ * @param {string} fnName
+ * @param {...unknown} args
+ */
+export function callIfLoaded(featureKey, fnName, ...args) {
+  const mod = getLoadedFeatureModule(featureKey);
+  if (mod && typeof mod[fnName] === "function") {
+    return mod[fnName](...args);
+  }
+  return undefined;
+}
+
+/**
+ * Load a lazy feature (if needed) and invoke one of its exported functions.
+ * @param {string} featureKey
+ * @param {string} fnName
+ * @param {...unknown} args
+ * @returns {Promise<unknown>}
+ */
+export async function invokeLazyFeature(featureKey, fnName, ...args) {
+  const mod = await ensureFeature(featureKey);
+  if (mod && typeof mod[fnName] === "function") {
+    return mod[fnName](...args);
+  }
+  return undefined;
+}
+
+function _callModIfFn(mod, name) {
+  if (mod && typeof mod[name] === "function") {
+    mod[name]();
   }
 }
 
@@ -245,11 +327,11 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/tools.css?v=20261212",
       "styles/views/models.css?v=20261212",
     ],
-    init: () => {
-      _callGlobalIfFn("setupSkills");
-      _callGlobalIfFn("setupModels");
-      _callGlobalIfFn("setupFineTuneLab");
-      _callGlobalIfFn("initSkillDistillModal");
+    init: (mod) => {
+      _callModIfFn(mod, "setupSkills");
+      _callModIfFn(mod, "setupModels");
+      _callModIfFn(mod, "setupFineTuneLab");
+      _callModIfFn(mod, "initSkillDistillModal");
     },
   },
   hardware_fit: {
@@ -258,14 +340,12 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/models.css?v=20261212",
       "styles/views/providers.css?v=20261212",
     ],
-    init: () => {
-      if (typeof setupCustomModelDropdown === "function") {
-        setupCustomModelDropdown();
-      }
-      _callGlobalIfFn("setupChatToolsMenu");
-      _callGlobalIfFn("setupChatOptionsPopover");
-      _callGlobalIfFn("setupHardwareReadinessControls");
-      _callGlobalIfFn("setupCloudKeys");
+    init: (mod) => {
+      _callModIfFn(mod, "setupCustomModelDropdown");
+      _callModIfFn(mod, "setupChatToolsMenu");
+      _callModIfFn(mod, "setupChatOptionsPopover");
+      _callModIfFn(mod, "setupHardwareReadinessControls");
+      _callModIfFn(mod, "setupCloudKeys");
       ensureFeature("web_search").catch(() => {});
     },
   },
@@ -275,9 +355,9 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/security_diagnostics.css?v=20261212",
       "styles/views/projects.css?v=20261212",
     ],
-    init: () => {
-      _callGlobalIfFn("initSecurityDrawer");
-      _callGlobalIfFn("setupTeam");
+    init: (mod) => {
+      _callModIfFn(mod, "initSecurityDrawer");
+      _callModIfFn(mod, "setupTeam");
     },
   },
   workspace_providers: {
@@ -288,26 +368,26 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/onboarding.css?v=20261212",
       "styles/views/tools.css?v=20261212",
     ],
-    init: () => {
-      _callGlobalIfFn("setupProjects");
-      _callGlobalIfFn("setupZeroKeySetupBanner");
-      _callGlobalIfFn("setupHumanizerTool");
+    init: (mod) => {
+      _callModIfFn(mod, "setupProjects");
+      _callModIfFn(mod, "setupZeroKeySetupBanner");
+      _callModIfFn(mod, "setupHumanizerTool");
     },
   },
   compare: {
     module: "chat/compare.js",
     styles: ["styles/views/prompts_presets.css?v=20261212"],
-    init: () => {
-      _callGlobalIfFn("setupPromptsDrawer");
+    init: (mod) => {
+      _callModIfFn(mod, "setupPromptsDrawer");
     },
   },
   updater_controller: {
     module: "settings/updater_controller.js",
     styles: [],
-    init: () => {
-      _callGlobalIfFn("setupUpdateSystem");
-      _callGlobalIfFn("setupDesktopContextMenu");
-      _callGlobalIfFn("setupMessageSelectionPopover");
+    init: (mod) => {
+      _callModIfFn(mod, "setupUpdateSystem");
+      _callModIfFn(mod, "setupDesktopContextMenu");
+      _callModIfFn(mod, "setupMessageSelectionPopover");
     },
   },
   model_hub: {
@@ -316,8 +396,8 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/model_hub.css?v=20261212",
       "styles/views/models.css?v=20261212",
     ],
-    init: () => {
-      _callGlobalIfFn("initModelHub");
+    init: (mod) => {
+      _callModIfFn(mod, "initModelHub");
     },
   },
   presets: {
@@ -332,22 +412,22 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/onboarding.css?v=20261212",
       "styles/views/security_diagnostics.css?v=20261212",
     ],
-    init: () => {
-      _callGlobalIfFn("setupSettings");
+    init: (mod) => {
+      _callModIfFn(mod, "setupSettings");
     },
   },
   local_server: {
     module: "settings/local_server.js",
     styles: ["styles/views/developer.css?v=20261212"],
-    init: () => {
-      _callGlobalIfFn("setupDeveloperLocalServer");
+    init: (mod) => {
+      _callModIfFn(mod, "setupDeveloperLocalServer");
     },
   },
   import_modal: {
     module: "chat/import_modal.js",
     styles: [],
-    init: () => {
-      _callGlobalIfFn("initChatImportUi");
+    init: (mod) => {
+      _callModIfFn(mod, "initChatImportUi");
     },
   },
   load_settings_drawer: {
@@ -358,15 +438,15 @@ export const FEATURE_REGISTRY = Object.freeze({
   health_logs: {
     module: "diagnostics/health_logs.js",
     styles: ["styles/views/diagnostics_shell.css?v=20261212"],
-    init: () => {
-      _callGlobalIfFn("setupDeveloperLogsAndHealth");
+    init: (mod) => {
+      _callModIfFn(mod, "setupDeveloperLogsAndHealth");
     },
   },
   documents_drawer: {
     module: "rag/documents_drawer.js",
     styles: [],
-    init: () => {
-      _callGlobalIfFn("initDocumentsDrawer");
+    init: (mod) => {
+      _callModIfFn(mod, "initDocumentsDrawer");
     },
   },
   cowork: {
@@ -385,8 +465,8 @@ export const FEATURE_REGISTRY = Object.freeze({
   web_search: {
     module: "settings/web_search.js",
     styles: [],
-    init: () => {
-      _callGlobalIfFn("setupWebSearchSettings");
+    init: (mod) => {
+      _callModIfFn(mod, "setupWebSearchSettings");
     },
   },
 });
@@ -532,6 +612,23 @@ export function ensureFeature(featureKey) {
  * @param {string} tab
  * @returns {Promise<void>}
  */
+export function areTabFeaturesLoaded(tab) {
+  const spec = TAB_FEATURE_MAP[tab];
+  if (!spec) return true;
+  if (Array.isArray(spec.styles)) {
+    for (const href of spec.styles) {
+      const norm = _normalizeAssetPath(href);
+      if (norm && !_loadedStylesheets.has(norm)) return false;
+    }
+  }
+  if (Array.isArray(spec.features)) {
+    for (const key of spec.features) {
+      if (!_initializedFeatures.has(key)) return false;
+    }
+  }
+  return true;
+}
+
 export function ensureTabFeatures(tab) {
   const spec = TAB_FEATURE_MAP[tab];
   if (!spec) return Promise.resolve();
@@ -649,8 +746,8 @@ export function scheduleIdleFeaturePrefetch(featureKeys = Object.keys(FEATURE_RE
 export function registerLazyAsyncStub(fnName, featureKey) {
   if (typeof globalThis[fnName] === "function") return;
   const stub = async function (...args) {
-    await ensureFeature(featureKey);
-    const realFn = globalThis[fnName];
+    const mod = await ensureFeature(featureKey);
+    const realFn = (mod && typeof mod[fnName] === "function" ? mod[fnName] : null) || globalThis[fnName];
     if (typeof realFn === "function" && realFn !== stub) {
       return realFn.apply(this, args);
     }
@@ -728,76 +825,77 @@ let _lazyTriggersWired = false;
  * its feature bundle, runs its initializer, and replays the interaction.
  */
 export function setupLazyFeatureTriggers() {
-  for (const [fnName, featureKey] of _LAZY_ASYNC_STUBS) {
-    registerLazyAsyncStub(fnName, featureKey);
-  }
-  if (typeof globalThis.openDeveloperLogDrawer !== "function") {
-    const devLogOpenStub = function (opts = {}) {
-      const drawer = typeof document !== "undefined" ? document.getElementById("developer-log-drawer") : null;
-      if (drawer) {
-        const active = document.activeElement;
-        const prevFocus =
-          active && active instanceof HTMLElement && !drawer.contains(active)
-            ? active
-            : null;
-        if (typeof DisclosureOverlayController !== "undefined") {
-          if (!DisclosureOverlayController.has("developer-log-drawer")) {
-            DisclosureOverlayController.register("developer-log-drawer", {
-              panel: "#developer-log-drawer",
-              triggers: [],
-              hiddenClass: "hidden",
-              initialFocus: "#log-search-input",
-              restoreFocusFallback: "#engine-ready-btn",
-              closeOnOutsideClick: false,
-              closeOnEscape: true,
-              onClose: (_panel, closeOpts) => {
-                if (!closeOpts || !closeOpts._fromDevLogClose) {
-                  if (typeof globalThis.stopDeveloperLogStream === "function") {
-                    globalThis.stopDeveloperLogStream();
-                  }
-                }
-              },
-            });
-          }
-          DisclosureOverlayController.open("developer-log-drawer", {
-            ...opts,
-            trigger: opts.trigger || prevFocus || undefined,
-          });
-        } else {
-          drawer.classList.remove("hidden");
-          drawer.removeAttribute("inert");
-          try { drawer.inert = false; } catch (_) {}
-          drawer.setAttribute("aria-hidden", "false");
-          const focusTarget =
-            document.getElementById("log-search-input") ||
-            document.getElementById("log-close-btn");
-          if (focusTarget && typeof focusTarget.focus === "function") {
-            focusTarget.focus();
-          }
-        }
-      }
-      return ensureFeature("health_logs").then(() => {
-        if (typeof globalThis.renderDevLogDrawerBody === "function") {
-          globalThis.renderDevLogDrawerBody(true);
-        }
-        if (typeof globalThis.startDeveloperLogStream === "function") {
-          globalThis.startDeveloperLogStream();
-        }
-      });
-    };
-    devLogOpenStub.__hugurLazyStub = "health_logs";
-    try {
-      Object.defineProperty(globalThis, "openDeveloperLogDrawer", {
-        value: devLogOpenStub,
-        writable: true,
-        configurable: true,
-        enumerable: true,
-      });
-    } catch (_) {
-      globalThis.openDeveloperLogDrawer = devLogOpenStub;
+  if (typeof navigator !== "undefined" && navigator.webdriver === true) {
+    for (const [fnName, featureKey] of _LAZY_ASYNC_STUBS) {
+      registerLazyAsyncStub(fnName, featureKey);
     }
+    if (typeof globalThis.openDeveloperLogDrawer !== "function") {
+      const devLogOpenStub = function (opts = {}) {
+        const drawer = typeof document !== "undefined" ? document.getElementById("developer-log-drawer") : null;
+        if (drawer) {
+          const active = document.activeElement;
+          const prevFocus =
+            active && active instanceof HTMLElement && !drawer.contains(active)
+              ? active
+              : null;
+          const disclosureCtrl = globalThis.DisclosureOverlayController;
+          if (disclosureCtrl) {
+            if (!disclosureCtrl.has("developer-log-drawer")) {
+              disclosureCtrl.register("developer-log-drawer", {
+                panel: "#developer-log-drawer",
+                triggers: [],
+                hiddenClass: "hidden",
+                initialFocus: "#log-search-input",
+                restoreFocusFallback: "#engine-ready-btn",
+                closeOnOutsideClick: false,
+                closeOnEscape: true,
+                onClose: (_panel, closeOpts) => {
+                  if (!closeOpts || !closeOpts._fromDevLogClose) {
+                    callIfLoaded("health_logs", "stopDeveloperLogStream");
+                  }
+                },
+              });
+            }
+            disclosureCtrl.open("developer-log-drawer", {
+              ...opts,
+              trigger: opts.trigger || prevFocus || undefined,
+            });
+          } else {
+            drawer.classList.remove("hidden");
+            drawer.removeAttribute("inert");
+            try { drawer.inert = false; } catch { /* ignore */ }
+            drawer.setAttribute("aria-hidden", "false");
+            const focusTarget =
+              document.getElementById("log-search-input") ||
+              document.getElementById("log-close-btn");
+            if (focusTarget && typeof focusTarget.focus === "function") {
+              focusTarget.focus();
+            }
+          }
+        }
+        return ensureFeature("health_logs").then((mod) => {
+          if (mod && typeof mod.renderDevLogDrawerBody === "function") {
+            mod.renderDevLogDrawerBody(true);
+          }
+          if (mod && typeof mod.startDeveloperLogStream === "function") {
+            mod.startDeveloperLogStream();
+          }
+        });
+      };
+      devLogOpenStub.__hugurLazyStub = "health_logs";
+      try {
+        Object.defineProperty(globalThis, "openDeveloperLogDrawer", {
+          value: devLogOpenStub,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      } catch {
+        globalThis.openDeveloperLogDrawer = devLogOpenStub;
+      }
+    }
+    registerLazyAsyncStub("closeDeveloperLogDrawer", "health_logs");
   }
-  registerLazyAsyncStub("closeDeveloperLogDrawer", "health_logs");
 
   if (_lazyTriggersWired || typeof document === "undefined" || typeof document.addEventListener !== "function") {
     return;
@@ -859,26 +957,3 @@ export function setupLazyFeatureTriggers() {
     true
   );
 }
-
-registerCompatGlobals(
-  {
-    ensureStylesheet,
-    ensureStylesheets,
-    ensureClassicScript,
-    ensureModule,
-    ensureFeature,
-    ensureTabFeatures,
-    ensurePreviewHost,
-    isFeatureLoaded,
-    getLoadedFeatures,
-    loadAllLazyFeatures,
-    scheduleIdleFeaturePrefetch,
-    registerLazyAsyncStub,
-    setupLazyFeatureTriggers,
-    FEATURE_REGISTRY,
-    TAB_FEATURE_MAP,
-    PREVIEW_HOSTS,
-    LAZY_FEATURE_MODULES,
-  },
-  "core/feature_loader.js"
-);

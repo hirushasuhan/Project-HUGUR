@@ -1,14 +1,7 @@
 import { readAllUiModulesSource } from "./_ui_module_loader.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 import vm from "node:vm";
-import { fileURLToPath } from "node:url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 
 /**
  * Extract a top-level function declaration by name from desktop/ui/app.js
@@ -213,6 +206,12 @@ function createRegenerateHarness({
     showToast(msg, level) {
       toasts.push({ msg, level });
     },
+    getLoadedFeatureModule(name) {
+      if (name === "hardware_fit") return { activeModel: sandbox.activeModel };
+      if (name === "presets_controller") return { activePresetId: sandbox.activePresetId };
+      return null;
+    },
+    callIfLoaded() {},
     ensureMessageId(record) {
       if (!record.id) record.id = `msg-rec-${msgIdCounter++}`;
       return record.id;
@@ -266,6 +265,7 @@ function createRegenerateHarness({
   sandbox.globalThis = sandbox;
 
   const combinedCode = `${fnHasDag}\n\n${fnDispatch}\n\n${fnRegen}\n`;
+  sandbox.uiState = sandbox;
   vm.runInNewContext(combinedCode, sandbox, { filename: "desktop/ui/app.js#regenerate-harness" });
 
   async function flushMicrotasks(rounds = 8) {

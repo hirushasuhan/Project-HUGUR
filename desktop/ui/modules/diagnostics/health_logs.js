@@ -1,7 +1,12 @@
 // HUGUR Studio ES Module: diagnostics/health_logs.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { AriaTabController, updateActiveVersionDisplay } from "../client/bridge.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
+import { shouldBlockGlobalShortcutForModal } from "../ui/command_palette.js";
+import { DisclosureOverlayController } from "../ui/drawers.js";
+import { HUGUR_REPORT_ISSUE_URL, navigateToSettingsDiagnostics } from "../settings/preflight_runtime.js";
+import { API_BASE, hugurOpenExternalUrl } from "../state/store.js";
 import { buildDiagnosticsPlainTextSummary } from "./telemetry_bar.js";
-import { updateActiveVersionDisplay } from "../client/bridge.js";
+
 export { buildDiagnosticsPlainTextSummary, updateActiveVersionDisplay };
 
 // ==========================================================================
@@ -294,7 +299,7 @@ export function stopDeveloperLogStream() {
   if (devLogStreamAbort) {
     try {
       devLogStreamAbort.abort();
-    } catch {}
+    } catch { /* ignore */ }
     devLogStreamAbort = null;
   }
 }
@@ -314,7 +319,7 @@ export async function startDeveloperLogStream() {
         renderDevLogDrawerBody(true);
       }
     }
-  } catch {}
+  } catch { /* ignore */ }
 
   if (!devLogDrawerOpen) return;
 
@@ -341,7 +346,7 @@ export async function startDeveloperLogStream() {
         try {
           const entry = JSON.parse(rawJson);
           appendDevLogEntry(entry);
-        } catch {}
+        } catch { /* ignore */ }
       },
     });
   } catch (err) {
@@ -379,7 +384,7 @@ export function openDeveloperLogDrawer(opts = {}) {
   } else {
     drawer.classList.remove("hidden");
     drawer.removeAttribute("inert");
-    try { drawer.inert = false; } catch {}
+    try { drawer.inert = false; } catch { /* ignore */ }
     drawer.setAttribute("aria-hidden", "false");
     const focusTarget =
       document.getElementById("log-search-input") ||
@@ -408,7 +413,7 @@ export function closeDeveloperLogDrawer(options = {}) {
   if (drawer) {
     drawer.classList.add("hidden");
     drawer.setAttribute("inert", "");
-    try { drawer.inert = true; } catch {}
+    try { drawer.inert = true; } catch { /* ignore */ }
     drawer.setAttribute("aria-hidden", "true");
   }
   const restoreTarget =
@@ -618,10 +623,4 @@ export function setupDeveloperLogsAndHealth() {
   });
 }
 
-registerCompatGlobals({ openReportIssuePage, updateEngineHealthPopoverState, formatSidecarSummary, refreshRuntimeDiagnosticsSummary, exportDiagnosticsBundle, buildDiagnosticsPlainTextSummary, copyTextToClipboardSafe, copyDiagnosticsSummary, _createDevLogRowElement, renderDevLogDrawerBody, appendDevLogEntry, _setDevLogLiveIndicator, stopDeveloperLogStream, startDeveloperLogStream, openDeveloperLogDrawer, closeDeveloperLogDrawer, setupDeveloperLogsAndHealth, updateActiveVersionDisplay, DEV_LOG_MAX_BUFFER }, "diagnostics/health_logs.js");
-defineGlobalState("devLogBuffer", () => devLogBuffer, (__v) => { devLogBuffer = __v; });
-defineGlobalState("devLogPaused", () => devLogPaused, (__v) => { devLogPaused = __v; });
-defineGlobalState("devLogDrawerOpen", () => devLogDrawerOpen, (__v) => { devLogDrawerOpen = __v; });
-defineGlobalState("devLogLastId", () => devLogLastId, (__v) => { devLogLastId = __v; });
-defineGlobalState("devLogStreamAbort", () => devLogStreamAbort, (__v) => { devLogStreamAbort = __v; });
-defineGlobalState("devLogReconnectTimer", () => devLogReconnectTimer, (__v) => { devLogReconnectTimer = __v; });
+

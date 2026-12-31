@@ -307,9 +307,14 @@ function createHarness(options = {}) {
     resizeChatInput: () => {},
     setChatDraft: () => {},
     showToast: () => {},
+    getLoadedFeatureModule: () => sandbox,
+    callIfLoaded: (_mod, fn, ...args) => (typeof sandbox[fn] === "function" ? sandbox[fn](...args) : undefined),
+    invokeLazyFeature: (_mod, fn, ...args) => (typeof sandbox[fn] === "function" ? sandbox[fn](...args) : undefined),
+    ensureFeature: async () => sandbox,
     fetch: async () => ({ ok: true, status: 200, json: async () => ({ success: true }) }),
   };
 
+  sandbox.uiState = sandbox;
   vm.createContext(sandbox);
   sandbox.window = sandbox;
   vm.runInContext(

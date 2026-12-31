@@ -1,5 +1,170 @@
 // HUGUR Studio ES Module: chat/folders.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { archiveChatSession, unarchiveChatSession, updateArchivedChatsCountBadge } from "./archiving.js";
+import {
+  __set_activeTagPopoverAnchor,
+  __set_activeTagPopoverRow,
+  __set_chatSelectionMode,
+  __set_editingSessionReturnSelector,
+  __set_selectionAnchorId,
+  _titleRegeneratingSessions,
+  activeTagPopover,
+  activeTagPopoverAnchor,
+  activeTagPopoverRow,
+  activeTagPopoverSessionId,
+  announceSelectionCount,
+  buildHeuristicChatTitle,
+  chatSelectionMode,
+  closeChatTagPopover,
+  editingSessionReturnSelector,
+  enterChatSelectionMode,
+  exitChatSelectionMode,
+  exportChatSession,
+  getChatSearchSnippet,
+  getVisibleSidebarSessionIds,
+  isSessionGenerating,
+  matchChatSearchWithSnippet,
+  matchesChatSearch,
+  moveChatSessionsBatchToFolder,
+  normalizeChatTags,
+  openChatTagPopover,
+  parseChatSearchQuery,
+  positionChatTagPopover,
+  renameChatSession,
+  renderChatTagFilterBar,
+  renderSearchSnippetHtml,
+  requestSessionTitleGeneration,
+  restoreSidebarRenameFocus,
+  saveChatSessions,
+  selectSessionRange,
+  selectedSessionIds,
+  selectionAnchorId,
+  sortSessionsByUpdatedDesc,
+  startSidebarRename,
+  syncBulkSelectionUi,
+  togglePinChatSession,
+  toggleSessionSelected,
+} from "./bulk_select.js";
+import {
+  __set_lastSentPrompt,
+  activeSessionId,
+  cloneOrSplitChatSession,
+  confirmLeaveTemporaryChatIfNeeded,
+  createNewChatSession,
+  createNewTemporaryChatSession,
+  deleteChatSession,
+  ensureMessageId,
+  discardTemporarySession,
+  isTemporarySession,
+  switchChatSession,
+} from "./dag_branches.js";
+import { dispatchChatRequest } from "./dispatcher.js";
+import {
+  __set_activeRagCollectionIds,
+  __set_currentChatAttachments,
+  abortPendingFollowupRequest,
+  activeFollowupGhostText,
+  activeRagCollectionIds,
+  chatAutocompleteController,
+  clearFollowupGhostText,
+  clearRenderedFollowupChips,
+  currentChatAttachments,
+  getFollowUpPrefs,
+  getPendingAttachmentWaitLabel,
+  hasPendingAttachmentParses,
+  parseAndAddAttachment,
+  renderChatAttachmentsTray,
+  saveActiveRagCollections,
+  savePinnedChatAttachments,
+  setupContextAutocomplete,
+  setupMentionAutocomplete,
+  setupPcControlBar,
+  setupSlashCommands,
+  syncAttachmentSendGuardState,
+  syncComposerFollowupGhost,
+} from "./followups.js";
+import { stopCurrentChatGeneration } from "./generation.js";
+import {
+  MAX_FOLDER_DEPTH,
+  __set_chatFolders,
+  cancelPendingChatHistorySearch,
+  chatFolders,
+  chatHistorySearchQuery,
+  chatHistoryStore,
+  chatSessions,
+  ensureChatHistoryReady,
+  handleSidebarSearchBackfillUpdate,
+  initChatHistory,
+} from "./history_db.js";
+import {
+  DEFAULT_CHAT_INFERENCE_PARAMS,
+  hasActiveInferenceOverrides,
+  initChatParamsInspector,
+  normalizeChatInferenceParams,
+  normalizeReasoningEffort,
+  setParamsInspectorOpen,
+  syncParamsInspectorFromSession,
+} from "./inference_params.js";
+import {
+  __set_chatHistory,
+  activeProjectPath,
+  appendAssistantPlaceholder,
+  appendUserMessage,
+  chatHistory,
+  enterUserMessageEditMode,
+  escapeHtml,
+  updateAssistantMessage,
+} from "./renderer.js";
+import {
+  activeChatTagFilters,
+  btnAttachFile,
+  btnClearChatProj,
+  btnExportCurrentChat,
+  btnSend,
+  chatDropOverlay,
+  chatFileInput,
+  chatForm,
+  chatHeaderExportMenu,
+  chatHistoryList,
+  chatInput,
+  contextMentionsPopup,
+  currentChatTitle,
+  mentionAgentsPopup,
+  messagesList,
+  slashCommandsPopup,
+  teamTaskInput,
+  toggleFactcheck,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  KEYBOARD_SHORTCUTS,
+  clearChatDraft,
+  isVisionModelName,
+  renderAccessibleIconButtonHtml,
+  resizeChatInput,
+  setChatDraft,
+  showToast,
+  switchTab,
+  updateAttachmentCapabilities,
+  updateChatPlaceholderForActiveModel,
+} from "../client/lifecycle.js";
+import { callIfLoaded, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { API_BASE } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+
+export let activeDragPayload = null;
+export let activeFolderMenu = null;
+export let activeFolderMenuAnchor = null;
+export let activeFolderMenuRow = null;
+export let activeFolderSettingsId = null;
+export let activeRowExportMenu = null;
+export let activeRowExportRow = null;
+export let editingFolderId = null;
+export let editingSessionId = null;
+export let isChatInputComposing = false;
+export let lastRenderedVisibleSessionIds = [];
+export let lastSidebarClickAt = 0;
+export let lastSidebarClickId = null;
+
 
 // ==========================================================================
 // Nested Chat Folders Engine (Tree Helpers, CRUD, Inheritance, Menus & Drawer)
@@ -293,7 +458,7 @@ export function startFolderInlineRename(folderId) {
 export async function toggleFolderExpanded(folderId, forceState) {
   const folder = getFolderById(folderId);
   if (!folder) return;
-  folder.isExpanded = typeof forceState === "boolean" ? forceState : !Boolean(folder.isExpanded);
+  folder.isExpanded = typeof forceState === "boolean" ? forceState : !folder.isExpanded;
   folder.updatedAt = new Date().toISOString();
   await chatHistoryStore.saveFolder(folder);
   renderChatHistorySidebar();
@@ -311,7 +476,7 @@ export async function moveFolderToParent(folderId, targetParentId, options = {})
       document.querySelector(`.chat-folder-select-btn[data-tree-id="${safeSelectorId}"]`) ||
       document.getElementById("btn-new-folder");
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   };
   const check = canMoveFolderToParent(folderId, targetParentId);
@@ -394,7 +559,7 @@ export async function deleteChatFolder(folderId, options = {}) {
   const targetParentId = folder.parentId && getFolderById(folder.parentId) ? folder.parentId : null;
   const destLabel = targetParentId ? `parent folder "${getFolderById(targetParentId)?.name}"` : "Saved Chats";
 
-  if (!options.skipConfirm && typeof showPaiConfirm === "function") {
+  if (!options.skipConfirm) {
     const parts = [];
     if (directSessions.length > 0) {
       parts.push(`${directSessions.length} chat${directSessions.length === 1 ? "" : "s"}`);
@@ -406,7 +571,7 @@ export async function deleteChatFolder(folderId, options = {}) {
       parts.length > 0
         ? `This folder contains ${parts.join(" and ")}. They will be safely moved to ${destLabel}.`
         : "This empty folder will be removed.";
-    const ok = await showPaiConfirm({
+    const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
       title: `Delete Folder "${folder.name}"`,
       badge: "Folder",
       badgeTone: "neutral",
@@ -433,7 +598,7 @@ export async function deleteChatFolder(folderId, options = {}) {
   if (reparentedFolders.length > 0) {
     await chatHistoryStore.saveFolders(reparentedFolders);
   }
-  chatFolders = chatFolders.filter((f) => f && f.id !== folderId);
+  (typeof __set_chatFolders === "function" ? __set_chatFolders(chatFolders.filter((f) => f && f.id !== folderId)) : (globalThis.chatFolders = (chatFolders.filter((f) => f && f.id !== folderId))));
   await chatHistoryStore.deleteFolder(folderId);
   if (editingFolderId === folderId) {
     editingFolderId = null;
@@ -465,9 +630,9 @@ export function createNewChatSessionInFolder(folderId, render = true) {
     }
     if (defaults && Array.isArray(defaults.defaultRagCollectionIds) && defaults.defaultRagCollectionIds.length > 0) {
       if (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)) {
-        activeRagCollectionIds = [...defaults.defaultRagCollectionIds];
+        (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds([...defaults.defaultRagCollectionIds]) : (globalThis.activeRagCollectionIds = ([...defaults.defaultRagCollectionIds])));
         if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
-        if (typeof renderRagCollectionsList === "function") renderRagCollectionsList();
+        callIfLoaded("documents_drawer", "renderRagCollectionsList");
         if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
       }
     }
@@ -810,7 +975,7 @@ export function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
     } else if (act === "move") {
       openMoveFolderToParentMenu(folderId, triggerBtn, rowEl);
     } else if (act === "export") {
-      await exportChatFolder(folderId);
+      await invokeLazyFeature("import_modal", "exportChatFolder", folderId);
     } else if (act === "delete") {
       await deleteChatFolder(folderId);
     }
@@ -829,7 +994,8 @@ export function renderFolderSettingsRagList(selectedIds) {
   const listEl = document.getElementById("folder-settings-rag-list");
   if (!listEl) return;
   const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
+  const _ragCols = getLoadedFeatureModule("documents_drawer")?.ragCollections;
+  const cols = Array.isArray(_ragCols) ? _ragCols : [];
   listEl.innerHTML = "";
   if (cols.length === 0) {
     const empty = document.createElement("div");
@@ -921,8 +1087,9 @@ export function openFolderSettingsDrawer(folderId) {
   syncFolderSettingsFormFromParams(folder.defaultInferenceParams || null);
   renderFolderSettingsRagList(folder.defaultRagCollectionIds || []);
 
-  if (typeof fetchRagCollections === "function" && (!Array.isArray(ragCollections) || ragCollections.length === 0)) {
-    fetchRagCollections().then(() => {
+  const _ragMod = getLoadedFeatureModule("documents_drawer");
+  if (_ragMod && typeof _ragMod.fetchRagCollections === "function" && (!Array.isArray(_ragMod.ragCollections) || _ragMod.ragCollections.length === 0)) {
+    _ragMod.fetchRagCollections().then(() => {
       if (activeFolderSettingsId === folder.id) {
         const current = getFolderById(folder.id);
         renderFolderSettingsRagList(current ? current.defaultRagCollectionIds : []);
@@ -962,7 +1129,7 @@ export function closeFolderSettingsDrawer(options = {}) {
       target = document.getElementById("btn-new-folder") || document.getElementById("btn-new-chat");
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   }
 }
@@ -1104,7 +1271,7 @@ export function readDragPayloadFromEvent(e) {
         return parsed;
       }
     }
-  } catch {}
+  } catch { /* ignore */ }
   return null;
 }
 
@@ -1171,10 +1338,10 @@ export function bindChatHistoryTreeKeyboardNav() {
       const next = allFocusable[Math.min(allFocusable.length - 1, idx + 1)];
       if (e.shiftKey && next) {
         if (!chatSelectionMode) {
-          chatSelectionMode = true;
+          (typeof __set_chatSelectionMode === "function" ? __set_chatSelectionMode(true) : (globalThis.chatSelectionMode = (true)));
         }
         if (nodeType === "chat" && !selectionAnchorId) {
-          selectionAnchorId = nodeId;
+          (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(nodeId) : (globalThis.selectionAnchorId = (nodeId)));
           selectedSessionIds.add(nodeId);
         }
         const nextType = next.dataset.treeType || "";
@@ -1199,10 +1366,10 @@ export function bindChatHistoryTreeKeyboardNav() {
       const prev = allFocusable[Math.max(0, idx - 1)];
       if (e.shiftKey && prev) {
         if (!chatSelectionMode) {
-          chatSelectionMode = true;
+          (typeof __set_chatSelectionMode === "function" ? __set_chatSelectionMode(true) : (globalThis.chatSelectionMode = (true)));
         }
         if (nodeType === "chat" && !selectionAnchorId) {
-          selectionAnchorId = nodeId;
+          (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(nodeId) : (globalThis.selectionAnchorId = (nodeId)));
           selectedSessionIds.add(nodeId);
         }
         const prevType = prev.dataset.treeType || "";
@@ -1234,7 +1401,7 @@ export function bindChatHistoryTreeKeyboardNav() {
         selectedSessionIds.add(sid);
       }
       if (!selectionAnchorId && visibleIds.length > 0) {
-        selectionAnchorId = visibleIds[0];
+        (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(visibleIds[0]) : (globalThis.selectionAnchorId = (visibleIds[0])));
       }
       renderChatHistorySidebar();
       announceSelectionCount();
@@ -1448,7 +1615,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
       const prev = session.title || "New Conversation";
       const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
-      editingSessionReturnSelector = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
       if (next && next !== prev) {
         renameChatSession(session.id, next);
         showToast("Conversation renamed", "info");
@@ -1468,7 +1635,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
       finished = true;
       const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
-      editingSessionReturnSelector = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
       renderChatHistorySidebar();
       if (restoreFocus) {
         restoreSidebarRenameFocus(session.id, returnSelector);
@@ -1505,7 +1672,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("application/x-hugur-tree-item", JSON.stringify(payload));
       e.dataTransfer.setData("text/plain", JSON.stringify(payload));
-    } catch {}
+    } catch { /* ignore */ }
   });
   item.addEventListener("dragend", () => {
     activeDragPayload = null;
@@ -1765,7 +1932,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
         chatHistoryList.querySelector(`.chat-folder-row[data-folder-id="${safeSelectorId}"] .chat-folder-select-btn`) ||
         document.getElementById("btn-new-folder");
       if (target && typeof target.focus === "function") {
-        try { target.focus(); } catch {}
+        try { target.focus(); } catch { /* ignore */ }
       }
     };
     const commit = (restoreFocus = false) => {
@@ -1817,7 +1984,7 @@ export function createChatFolderNodeElement(folder, depth, ctx) {
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("application/x-hugur-tree-item", JSON.stringify(payload));
       e.dataTransfer.setData("text/plain", JSON.stringify(payload));
-    } catch {}
+    } catch { /* ignore */ }
   });
   row.addEventListener("dragend", () => {
     activeDragPayload = null;
@@ -1938,7 +2105,7 @@ function findSidebarRowBySessionId(sessionId) {
   );
 }
 
-function patchSidebarActiveSession(prevId, nextId) {
+export function patchSidebarActiveSession(prevId, nextId) {
   if (!chatHistoryList || typeof chatHistoryList.querySelector !== "function") {
     renderChatHistorySidebar();
     return false;
@@ -1983,7 +2150,7 @@ function patchSidebarActiveSession(prevId, nextId) {
   return true;
 }
 
-function patchSidebarSelectionState(changedIds) {
+export function patchSidebarSelectionState(changedIds) {
   if (!chatHistoryList || !chatSelectionMode || typeof chatHistoryList.querySelector !== "function") {
     renderChatHistorySidebar();
     return false;
@@ -2029,7 +2196,7 @@ function patchSidebarSelectionState(changedIds) {
   return true;
 }
 
-function patchSidebarGeneratingState(sessionId, isRunning) {
+export function patchSidebarGeneratingState(sessionId, isRunning) {
   if (sessionId && typeof isTemporarySession === "function" && isTemporarySession(sessionId)) {
     return true;
   }
@@ -2062,6 +2229,9 @@ function patchSidebarGeneratingState(sessionId, isRunning) {
 }
 
 export function renderChatHistorySidebar(options = {}) {
+  if (typeof uiState === "undefined") {
+    globalThis.uiState = globalThis;
+  }
   if (!chatHistoryList) return;
   if (typeof cancelPendingChatHistorySearch === "function") {
     cancelPendingChatHistorySearch();
@@ -2098,8 +2268,8 @@ export function renderChatHistorySidebar(options = {}) {
         ? newRow.querySelector(".btn-tag-session")
         : null;
     if (newRow && newAnchor) {
-      activeTagPopoverRow = newRow;
-      activeTagPopoverAnchor = newAnchor;
+      (typeof __set_activeTagPopoverRow === "function" ? __set_activeTagPopoverRow(newRow) : (globalThis.activeTagPopoverRow = (newRow)));
+      (typeof __set_activeTagPopoverAnchor === "function" ? __set_activeTagPopoverAnchor(newAnchor) : (globalThis.activeTagPopoverAnchor = (newAnchor)));
       newRow.classList.add("menu-open");
       newAnchor.classList.add("is-open");
       newAnchor.setAttribute("aria-expanded", "true");
@@ -2107,8 +2277,8 @@ export function renderChatHistorySidebar(options = {}) {
         positionChatTagPopover(activeTagPopover, newAnchor);
       }
     } else {
-      if (typeof activeTagPopoverRow !== "undefined") activeTagPopoverRow = null;
-      if (typeof activeTagPopoverAnchor !== "undefined") activeTagPopoverAnchor = null;
+      if (typeof activeTagPopoverRow !== "undefined") (typeof __set_activeTagPopoverRow === "function" ? __set_activeTagPopoverRow(null) : (globalThis.activeTagPopoverRow = (null)));
+      if (typeof activeTagPopoverAnchor !== "undefined") (typeof __set_activeTagPopoverAnchor === "function" ? __set_activeTagPopoverAnchor(null) : (globalThis.activeTagPopoverAnchor = (null)));
     }
   };
   if (typeof closeAllChatExportMenus === "function") {
@@ -2313,7 +2483,7 @@ export function renderChatHistorySidebar(options = {}) {
 
   // 1. PINNED section (always visible at top regardless of assigned folderId)
   const pinnedSessions = filtered.filter((s) => Boolean(s.pinned)).sort(sortFn);
-  const unpinnedSessions = filtered.filter((s) => !Boolean(s.pinned)).sort(sortFn);
+  const unpinnedSessions = filtered.filter((s) => !s.pinned).sort(sortFn);
 
   if (pinnedSessions.length > 0) {
     const pinnedHeader = document.createElement("div");
@@ -2492,9 +2662,11 @@ function _normalizeReadAloudSpeed(rawSpeed) {
 }
 
 let _audioCapabilitiesCache = null;
-let _activeReadAloud = null; // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
+ // { msgEl, btnEl, speedSelectEl, audio, objectUrl, abortController, text }
+export let _activeReadAloud = null;
+export let _pendingDictationRecovery = null;
 let _dictationState = null;  // { stream, recorder, chunks, audioCtx, analyser, rafId, timerId, startMs, cancelled }
-let _pendingDictationRecovery = null; // { blob, mimeType, durationSec, objectUrls, retrying }
+ // { blob, mimeType, durationSec, objectUrls, retrying }
 
 export function getAudioSettings() {
   try {
@@ -2518,7 +2690,7 @@ export function saveAudioSettings(nextPartial) {
   const merged = { ...getAudioSettings(), ...(nextPartial || {}) };
   try {
     localStorage.setItem(AUDIO_SETTINGS_STORAGE_KEY, JSON.stringify(merged));
-  } catch {}
+  } catch { /* ignore */ }
   syncAudioSettingsControls(merged);
   return merged;
 }
@@ -2577,7 +2749,7 @@ export function clearPendingDictationRecovery() {
   urls.forEach((url) => {
     try {
       URL.revokeObjectURL(url);
-    } catch {}
+    } catch { /* ignore */ }
   });
   _pendingDictationRecovery = null;
 }
@@ -2588,9 +2760,7 @@ export function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
   }
-  if (typeof switchSettingsCategoryTab === "function") {
-    switchSettingsCategoryTab("voice");
-  }
+  invokeLazyFeature("preflight_runtime", "switchSettingsCategoryTab", "voice");
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");
   if (card && typeof card.scrollIntoView === "function") {
@@ -2644,7 +2814,7 @@ export function downloadPendingDictationAudio() {
   setTimeout(() => {
     try {
       URL.revokeObjectURL(url);
-    } catch {}
+    } catch { /* ignore */ }
     if (recovery.objectUrls) {
       recovery.objectUrls = recovery.objectUrls.filter((item) => item !== url);
     }
@@ -2848,16 +3018,16 @@ export function stopActiveReadAloud(options = {}) {
   _activeReadAloud = null;
   try {
     if (cur.abortController) cur.abortController.abort();
-  } catch {}
+  } catch { /* ignore */ }
   try {
     if (cur.audio) {
       cur.audio.pause();
       cur.audio.src = "";
     }
-  } catch {}
+  } catch { /* ignore */ }
   try {
     if (cur.objectUrl) URL.revokeObjectURL(cur.objectUrl);
-  } catch {}
+  } catch { /* ignore */ }
   _setReadAloudButtonIdle(cur.btnEl, cur.speedSelectEl);
 
   const reason = options && typeof options === "object" ? options.reason : undefined;
@@ -2922,7 +3092,7 @@ export async function toggleReadAloudForMessage(msgEl, rawText, btnEl, speedSele
       try {
         const errData = await res.json();
         errMsg = errData.error || errMsg;
-      } catch {}
+      } catch { /* ignore */ }
       stopActiveReadAloud({ reason: "error" });
       showComposerAudioNotice(errMsg, "warn", {
         actions: [
@@ -3053,12 +3223,12 @@ export function _cleanupDictationResources(state) {
     if (state.stream) {
       state.stream.getTracks().forEach((track) => track.stop());
     }
-  } catch {}
+  } catch { /* ignore */ }
   try {
     if (state.audioCtx && state.audioCtx.state !== "closed") {
       state.audioCtx.close();
     }
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export function cancelLocalDictation() {
@@ -3071,7 +3241,7 @@ export function cancelLocalDictation() {
       if (state.recorder && state.recorder.state !== "inactive") {
         state.recorder.stop();
       }
-    } catch {}
+    } catch { /* ignore */ }
     _cleanupDictationResources(state);
   }
   _resetDictationUi();
@@ -3645,11 +3815,11 @@ export function setupChat() {
   initLocalVoiceDictation();
   initAudioSettings();
   setupSlashCommands();
-  if (typeof setupPromptsDrawer === "function") setupPromptsDrawer();
+  callIfLoaded("compare", "setupPromptsDrawer");
   setupMentionAutocomplete();
   setupContextAutocomplete();
   setupPcControlBar();
-  if (typeof initSkillDistillModal === "function") initSkillDistillModal();
+  callIfLoaded("virtual_office", "initSkillDistillModal");
   updateChatPlaceholderForActiveModel();
   updateAttachmentCapabilities();
 
@@ -3660,7 +3830,7 @@ export function setupChat() {
         showToast("Have at least one completed workflow turn in this chat before distilling a session skill.", "info", "Nothing to Distill");
         return;
       }
-      openSkillDistillModal({
+      invokeLazyFeature("virtual_office", "openSkillDistillModal", {
         history: chatHistory,
         session_id: activeSessionId || "",
         project_path: activeProjectPath || "",
@@ -3808,7 +3978,7 @@ export function setupChat() {
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
     if (lowerPrompt === "/clear") {
-      chatHistory = [];
+      (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
       const actSession = chatSessions.find(s => s.id === activeSessionId);
       if (actSession) {
         actSession.messages = [];
@@ -3830,7 +4000,7 @@ export function setupChat() {
             <p>Conversation cleared. Ready for your next instruction!</p>
           </div>
         </div>
-        ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
+        ${callIfLoaded("workspace_providers", "buildStarterCardsHtml") || ""}
       `;
       chatInput.value = "";
       showToast("Conversation cleared", "info");
@@ -3946,10 +4116,11 @@ export function setupChat() {
       appendUserMessage(prompt);
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
-      const isVision = isVisionModelName(activeModel);
+      const _activeModel = getLoadedFeatureModule("hardware_fit")?.activeModel || "";
+      const isVision = isVisionModelName(_activeModel);
       const modelNote = isVision
-        ? `Currently active model **\`${activeModel}\`** is a **Vision Understanding model** (it inspects and analyzes uploaded images, but cannot synthesize new images).\n\n`
-        : `Currently active model **\`${activeModel}\`** is a **Local Language model**.\n\n`;
+        ? `Currently active model **\`${_activeModel}\`** is a **Vision Understanding model** (it inspects and analyzes uploaded images, but cannot synthesize new images).\n\n`
+        : `Currently active model **\`${_activeModel}\`** is a **Local Language model**.\n\n`;
       const imgHelpText = `### How to Generate AI Images with \`/image\`\n\n` +
         modelNote +
         `To generate photorealistic images:\n` +
@@ -3960,7 +4131,7 @@ export function setupChat() {
         `2. Enable an Image Generator:\n` +
         `   - **Local Models:** Install **\`sd-turbo\`** or **\`stable-diffusion-v1-5\`** from the Local AI Models tab.\n` +
         `   - **Cloud AI:** Connect **Google Imagen 3** (via Gemini key) or **OpenAI DALL-E 3** in Settings & 3rd-Party Cloud AI.\n\n` +
-        `*Tip:* To inspect or ask questions about an existing image using **${activeModel}**, attach the image file using the attach button and type your question!`;
+        `*Tip:* To inspect or ask questions about an existing image using **${_activeModel}**, attach the image file using the attach button and type your question!`;
       updateAssistantMessage(botId, imgHelpText, null, []);
       return;
     }
@@ -4001,9 +4172,10 @@ export function setupChat() {
       return;
     }
 
+    const _compareMod = getLoadedFeatureModule("compare");
     const preSendCheck =
-      typeof validateBeforeChatSubmit === "function"
-        ? validateBeforeChatSubmit({ isTeam })
+      typeof _compareMod?.validateBeforeChatSubmit === "function"
+        ? _compareMod.validateBeforeChatSubmit({ isTeam })
         : { ok: true };
     if (!preSendCheck.ok) {
       return;
@@ -4012,7 +4184,7 @@ export function setupChat() {
     const promptToSend = prompt || "Please analyze and summarize the attached document(s).";
     const sentAttachments = [...currentChatAttachments];
     // Keep pinned document attachments active across turns; clear one-shot images only
-    currentChatAttachments = currentChatAttachments.filter(att => att && !att.image_base64);
+    (typeof __set_currentChatAttachments === "function" ? __set_currentChatAttachments(currentChatAttachments.filter(att => att && !att.image_base64)) : (globalThis.currentChatAttachments = (currentChatAttachments.filter(att => att && !att.image_base64))));
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
 
@@ -4020,7 +4192,7 @@ export function setupChat() {
     clearFollowupGhostText();
     clearRenderedFollowupChips();
 
-    lastSentPrompt = promptToSend;
+    (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(promptToSend) : (globalThis.lastSentPrompt = (promptToSend)));
     chatInput.value = "";
     resizeChatInput();
     clearChatDraft(activeSessionId);
@@ -4078,15 +4250,21 @@ export function setupChat() {
     saveChatSessions(currentSession.id);
     renderChatHistorySidebar();
 
-    if (compareMode && !isTeam) {
-      await dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
+    if (_compareMod?.compareMode && !isTeam) {
+      await _compareMod.dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
       return;
     }
 
     const botMsgId = "msg-" + Date.now();
     appendAssistantPlaceholder(botMsgId, isTeam);
 
-    await dispatchChatRequest(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam);
+    const _dispatchChatReq =
+      typeof navigator !== "undefined" &&
+      navigator.webdriver === true &&
+      typeof globalThis.dispatchChatRequest === "function"
+        ? globalThis.dispatchChatRequest
+        : dispatchChatRequest;
+    await _dispatchChatReq(promptToSend, botMsgId, sentAttachments, userMsgRecord, isTeam);
   });
 
   chatInput.addEventListener("compositionstart", () => {
@@ -4155,14 +4333,69 @@ export function setupChat() {
 
   if (btnClearChatProj) {
     btnClearChatProj.addEventListener("click", () => {
-      activateProject("");
+      invokeLazyFeature("workspace_providers", "activateProject", "");
     });
   }
 }
 
-
-registerCompatGlobals({ getFolderById, getFolderDepth, collectDescendantFolderIds, canMoveFolderToParent, getEffectiveFolderDefaults, resolveSessionInferenceParams, createChatFolder, renameChatFolder, toggleFolderExpanded, moveFolderToParent, moveChatSessionToFolder, deleteChatFolder, createNewChatSessionInFolder, closeAllFolderMenus, positionFloatingFolderMenu, bindFloatingFolderMenuKeys, buildFlattenedFolderOptions, openMoveToFolderMenu, openMoveFolderToParentMenu, openFolderActionsMenu, closeFolderSettingsDrawer, initFolderSettingsDrawer, bindChatHistoryTreeKeyboardNav, hasOpenChatExportMenu, closeAllChatExportMenus, handleExportMenuKeydown, openRowExportMenu, createChatHistoryItemElement, announceChatHistorySearchStatus, renderChatHistorySidebar, getAudioSettings, saveAudioSettings, syncAudioSettingsControls, formatAudioSpeedLabel, stripMarkdownForSpeech, clearPendingDictationRecovery, openAudioSettings, downloadPendingDictationAudio, showComposerAudioNotice, hideComposerAudioNotice, _announceComposerAudioStatus, _isFocusInDictationOrLost, _restoreDictationFocus, stopActiveReadAloud, toggleReadAloudForMessage, maybeAutoReadAssistantMessage, cancelLocalDictation, _showDictationRecoveryNotice, _showDictationPreflightNotice, retryPendingDictation, confirmLocalDictation, startLocalDictation, initLocalVoiceDictation, setupChat, AUDIO_SETTINGS_STORAGE_KEY, DEFAULT_AUDIO_SETTINGS, patchSidebarActiveSession, patchSidebarSelectionState, patchSidebarGeneratingState, _normalizeReadAloudSpeed }, "chat/folders.js");
-defineGlobalState("_audioCapabilitiesCache", () => _audioCapabilitiesCache, (__v) => { _audioCapabilitiesCache = __v; });
-defineGlobalState("_activeReadAloud", () => _activeReadAloud, (__v) => { _activeReadAloud = __v; });
-defineGlobalState("_dictationState", () => _dictationState, (__v) => { _dictationState = __v; });
-defineGlobalState("_pendingDictationRecovery", () => _pendingDictationRecovery, (__v) => { _pendingDictationRecovery = __v; });
+// Cross-module state setters
+export function __set__activeReadAloud(next) {
+  _activeReadAloud = next;
+  return _activeReadAloud;
+}
+export function __set__pendingDictationRecovery(next) {
+  _pendingDictationRecovery = next;
+  return _pendingDictationRecovery;
+}
+export function __set_activeDragPayload(next) {
+  activeDragPayload = next;
+  return activeDragPayload;
+}
+export function __set_activeFolderMenu(next) {
+  activeFolderMenu = next;
+  return activeFolderMenu;
+}
+export function __set_activeFolderMenuAnchor(next) {
+  activeFolderMenuAnchor = next;
+  return activeFolderMenuAnchor;
+}
+export function __set_activeFolderMenuRow(next) {
+  activeFolderMenuRow = next;
+  return activeFolderMenuRow;
+}
+export function __set_activeFolderSettingsId(next) {
+  activeFolderSettingsId = next;
+  return activeFolderSettingsId;
+}
+export function __set_activeRowExportMenu(next) {
+  activeRowExportMenu = next;
+  return activeRowExportMenu;
+}
+export function __set_activeRowExportRow(next) {
+  activeRowExportRow = next;
+  return activeRowExportRow;
+}
+export function __set_editingFolderId(next) {
+  editingFolderId = next;
+  return editingFolderId;
+}
+export function __set_editingSessionId(next) {
+  editingSessionId = next;
+  return editingSessionId;
+}
+export function __set_isChatInputComposing(next) {
+  isChatInputComposing = next;
+  return isChatInputComposing;
+}
+export function __set_lastRenderedVisibleSessionIds(next) {
+  lastRenderedVisibleSessionIds = next;
+  return lastRenderedVisibleSessionIds;
+}
+export function __set_lastSidebarClickAt(next) {
+  lastSidebarClickAt = next;
+  return lastSidebarClickAt;
+}
+export function __set_lastSidebarClickId(next) {
+  lastSidebarClickId = next;
+  return lastSidebarClickId;
+}

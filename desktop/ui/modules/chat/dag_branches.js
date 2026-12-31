@@ -1,16 +1,101 @@
 // HUGUR Studio ES Module: chat/dag_branches.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
-
-// ==========================================================================
-// ConversationDAG: Branch Drawer, Version Switcher & Non-Destructive Actions
-// ==========================================================================
-
-let activeDagState = {
+import { renderArchivedChatsModal } from "./archiving.js";
+import {
+  __set_editingSessionReturnSelector,
+  __set_selectionAnchorId,
+  buildHeuristicChatTitle,
+  clearFailedBulkVaultBanner,
+  editingSessionReturnSelector,
+  exitChatSelectionMode,
+  invalidateSavedChatTagsCache,
+  isAutoTitleEnabled,
+  isSessionGenerating,
+  requestSessionTitleGeneration,
+  saveChatSessions,
+  selectedSessionIds,
+  selectionAnchorId,
+  syncChatHeaderTagsUi,
+  syncSendButtonForActiveSession,
+} from "./bulk_select.js";
+import { _invalidateStreamingMarkdownAll, activeChatJobs, dispatchChatRequest, renderStreamingJobPreview } from "./dispatcher.js";
+import {
+  __set_editingSessionId,
+  closeAllChatExportMenus,
+  editingSessionId,
+  patchSidebarActiveSession,
+  renderChatHistorySidebar,
+  stopActiveReadAloud,
+} from "./folders.js";
+import { abortPendingFollowupRequest, clearFollowupGhostText, getFollowUpPrefs, setComposerFollowupGhostText } from "./followups.js";
+import { renderGenerationStopped, setSendButtonState, stopCurrentChatGeneration } from "./generation.js";
+import {
+  ACTIVE_CHAT_SESSION_KEY,
+  __set_chatHistorySearchQuery,
+  __set_chatSessions,
+  cancelPendingChatHistorySearch,
+  chatHistorySearchQuery,
+  chatHistoryStore,
+  chatSessions,
+  ensureChatHistoryReady,
+  ensureSessionMessagesLoaded,
+  handleSidebarSearchBackfillUpdate,
+} from "./history_db.js";
+import { DEFAULT_CHAT_INFERENCE_PARAMS, normalizeChatInferenceParams, syncParamsInspectorFromSession } from "./inference_params.js";
+import {
+  __set_chatHistory,
+  appendAssistantPlaceholder,
+  appendUserMessage,
+  chatHistory,
+  resetAssistantBubbleToLoading,
+  syncComposerContextBarFromMessages,
+  updateAssistantError,
+  updateAssistantMessage,
+  updateAssistantMessageImage,
+  updateAssistantTeamMessage,
+  updateComposerContextBar,
+  escapeHtml,
+  formatMarkdown,
+} from "./renderer.js";
+import {
+  __set__ignoreProgrammaticMessagesScroll,
+  __set__programmaticMessagesScrollToken,
+  __set_isMessagesListSticky,
+  _programmaticMessagesScrollToken,
+  _scrollMessagesListToBottom,
+  btnClearChatSearch,
+  chatHistorySearchInput,
+  chatInput,
+  currentChatTitle,
+  isMessagesListSticky,
+  messagesList,
+} from "../client/bridge.js";
+import {
+  clearAllChatDrafts,
+  clearChatDraft,
+  flushChatDrafts,
+  restoreChatDraftForSession,
+  setChatDraft,
+  showToast,
+} from "../client/lifecycle.js";
+import { callIfLoaded, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { API_BASE } from "../state/store.js";
+import { clearChatFindHighlights } from "../ui/command_palette.js";
+import { DisclosureOverlayController, RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+export let _historyRenderGen = 0;
+export let activeDagState = {
   sessionId: null,
   activeTopicId: null,
   branches: [],
   activePath: [],
 };
+export let activeSessionId = null;
+export let lastSentPrompt = "";
+
+
+// ==========================================================================
+// ConversationDAG: Branch Drawer, Version Switcher & Non-Destructive Actions
+// ==========================================================================
+
 
 export function resetActiveDagState(sessionId = null) {
   activeDagState = {
@@ -37,15 +122,13 @@ export function toggleBranchesDrawer(forceOpen, options = {}) {
   if (shouldOpen) {
     if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
       RightDrawerCoordinator.beforeOpen("branches");
-    } else if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false, { restoreFocus: false });
+    } else {
+      callIfLoaded("documents_drawer", "setDocumentsDrawerOpen", false, { restoreFocus: false });
     }
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
-    if (typeof setPromptsDrawerOpen === "function") {
-      setPromptsDrawerOpen(false, { restoreFocus: false });
-    }
+    callIfLoaded("compare", "setPromptsDrawerOpen", false, { restoreFocus: false });
   }
 
   if (managedByDisclosure) {
@@ -86,18 +169,12 @@ export function toggleBranchesDrawer(forceOpen, options = {}) {
   }
 
   if (shouldOpen) {
-    if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false, { restoreFocus: false });
-    }
-    if (typeof closePresetEditorDrawer === "function") {
-      closePresetEditorDrawer({ restoreFocus: false });
-    }
+    callIfLoaded("documents_drawer", "setDocumentsDrawerOpen", false, { restoreFocus: false });
+    callIfLoaded("presets_controller", "closePresetEditorDrawer", { restoreFocus: false });
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
-    if (typeof setPromptsDrawerOpen === "function") {
-      setPromptsDrawerOpen(false, { restoreFocus: false });
-    }
+    callIfLoaded("compare", "setPromptsDrawerOpen", false, { restoreFocus: false });
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -138,9 +215,7 @@ export function initBranchesDrawer() {
   if (btnToggle && !btnToggle.dataset.bound) {
     btnToggle.dataset.bound = "1";
     btnToggle.addEventListener("click", () => {
-      if (typeof closeChatToolsMenu === "function") {
-        closeChatToolsMenu({ restoreFocus: false });
-      }
+      callIfLoaded("hardware_fit", "closeChatToolsMenu", { restoreFocus: false });
       toggleBranchesDrawer(undefined, { trigger: btnToggle });
       if (activeSessionId && !document.getElementById("branches-drawer")?.classList.contains("collapsed")) {
         fetchAndHydrateSessionDag(activeSessionId, { updateBranchesOnly: true });
@@ -205,9 +280,7 @@ export function renderBranchesDrawer(options = {}) {
       toggleBtn.setAttribute("aria-label", "Branches 0");
     }
   }
-  if (typeof syncChatToolsBadge === "function") {
-    syncChatToolsBadge();
-  }
+  callIfLoaded("hardware_fit", "syncChatToolsBadge");
   if (subtitle) {
     subtitle.textContent = `Conversation branches · ${count} ${countWord}`;
   }
@@ -583,7 +656,13 @@ export function syncLocalSessionFromDagPath(sessionId, activePath, options = {})
   session.messages = nextMessages;
   session._messagesLoaded = true;
   if (changed || options.forceSave) {
-    saveChatSessions(sessionId);
+    const _saveSessions =
+      typeof navigator !== "undefined" &&
+      navigator.webdriver === true &&
+      typeof globalThis.saveChatSessions === "function"
+        ? globalThis.saveChatSessions
+        : saveChatSessions;
+    _saveSessions(sessionId);
     return true;
   }
   return false;
@@ -645,7 +724,7 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
         </div>
       `;
     }
-    chatHistory = [];
+    (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
     setSendButtonState("idle");
     updateComposerContextBar(null);
     return;
@@ -708,14 +787,15 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
     const elTurnId = el.getAttribute("data-turn-id") || "";
     if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
 
-    const compareSibsForCheck = typeof getCompareSiblingsForDagNode === "function"
-      ? getCompareSiblingsForDagNode(node, dagData.turns)
+    const _compareMod = getLoadedFeatureModule("compare");
+    const compareSibsForCheck = typeof _compareMod?.getCompareSiblingsForDagNode === "function"
+      ? _compareMod.getCompareSiblingsForDagNode(node, dagData.turns)
       : [];
     const isCompareNode = compareSibsForCheck.length >= 2;
     const isCompareEl = el.classList.contains("compare-turn-message");
     if (isCompareNode !== isCompareEl) break;
     if (isCompareNode) {
-      const mergedCheck = getMergedCouncilSiblingForDagNode(node, dagData.turns);
+      const mergedCheck = _compareMod.getMergedCouncilSiblingForDagNode(node, dagData.turns);
       const expectedCompareSig = `${node.compare_group_id || ""}|${node.turn_id || ""}|${compareSibsForCheck.map((s) => s.turn_id).join(",")}|${mergedCheck ? mergedCheck.turn_id : ""}`;
       if ((el.getAttribute("data-compare-sig") || "") !== expectedCompareSig) break;
       prefixLen++;
@@ -780,12 +860,13 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
           skipScroll: true,
         });
       } else if (node.role === "assistant") {
-        const compareSibs = typeof getCompareSiblingsForDagNode === "function"
-          ? getCompareSiblingsForDagNode(node, dagData.turns)
+        const _compareMod = getLoadedFeatureModule("compare");
+        const compareSibs = typeof _compareMod?.getCompareSiblingsForDagNode === "function"
+          ? _compareMod.getCompareSiblingsForDagNode(node, dagData.turns)
           : [];
         if (compareSibs.length >= 2) {
-          const mergedCouncilNode = getMergedCouncilSiblingForDagNode(node, dagData.turns);
-          const compareEl = renderHydratedCompareTurnCard({
+          const mergedCouncilNode = _compareMod.getMergedCouncilSiblingForDagNode(node, dagData.turns);
+          const compareEl = _compareMod.renderHydratedCompareTurnCard({
             activeNode: node,
             siblings: compareSibs,
             mergedCouncilNode,
@@ -853,7 +934,7 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
     messagesList.appendChild(frag);
   }
 
-  chatHistory = [];
+  (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
   for (let i = 0; i < activePath.length; i++) {
     const node = activePath[i];
     if (node.role === "user" || node.role === "assistant") {
@@ -925,7 +1006,7 @@ export async function forkFromTurnId(turnId, previewText = "") {
   }
   const cleanPreview = String(previewText || "").replace(/\s+/g, " ").trim().slice(0, 36);
   const defaultLabel = cleanPreview ? `Fork: ${cleanPreview}` : "Forked Branch";
-  const label = await showPaiPrompt({
+  const label = await invokeLazyFeature("trust_drawer", "showPaiPrompt", {
     title: "Fork Conversation Branch",
     badge: "Conversation Branch",
     message: "Create a new branch rooted at this turn without modifying the original thread.",
@@ -955,7 +1036,7 @@ export async function forkFromTurnId(turnId, previewText = "") {
   }
 }
 
-async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
+export async function cloneOrSplitChatSession(sourceSessionId, options = {}) {
   if (typeof ensureChatHistoryReady === "function") {
     await ensureChatHistoryReady();
   }
@@ -1189,7 +1270,7 @@ export async function renameDagBranch(topicId, currentLabel = "", options = {}) 
     showToast("Please wait or stop current generation before renaming a branch", "info");
     return;
   }
-  const newLabel = await showPaiPrompt({
+  const newLabel = await invokeLazyFeature("trust_drawer", "showPaiPrompt", {
     title: "Rename Branch",
     badge: "Conversation Branch",
     message: "Enter a new label for this conversation branch.",
@@ -1243,7 +1324,7 @@ export async function deleteDagBranch(topicId, branchLabel = "", options = {}) {
     return;
   }
   const displayLabel = branchLabel || "Untitled Branch";
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Delete Branch",
     badge: "Conversation Branch",
     badgeTone: "danger",
@@ -1282,7 +1363,7 @@ export async function deleteTurnId(turnId, msgEl = null) {
     showToast("Please wait or stop current generation before deleting", "info");
     return;
   }
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Delete Message",
     badge: "Single Turn",
     badgeTone: "danger",
@@ -1448,7 +1529,7 @@ export function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
   }
   const parentUserTurnId = msgEl?.getAttribute("data-parent-turn-id") || "";
   if (!parentUserTurnId) {
-    regeneratePrompt(promptForRetry, {
+    invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
       botMsgId: msgEl?.id || "",
       sessionMsgRef: opts?.sessionMsgRef || null,
       sessionMsgId: msgEl?.dataset?.sessionMsgId || "",
@@ -1498,7 +1579,7 @@ export function clearChatHistorySearch(rerender = true) {
     chatHistoryStore.unsubscribeSearchBackfill(handleSidebarSearchBackfillUpdate);
   }
   const hadActiveQuery = Boolean((chatHistorySearchQuery || "").trim());
-  chatHistorySearchQuery = "";
+  (typeof __set_chatHistorySearchQuery === "function" ? __set_chatHistorySearchQuery("") : (globalThis.chatHistorySearchQuery = ("")));
   if (chatHistorySearchInput) {
     chatHistorySearchInput.value = "";
   }
@@ -1557,12 +1638,10 @@ export function syncTemporaryChatUi(sessionOverride = null) {
   if (currentChatTitle && ses) {
     currentChatTitle.textContent = isTemp ? (ses.title || "Temporary Chat") : (ses.title || "New Conversation");
   }
-  if (typeof syncChatOptionsUI === "function") {
-    syncChatOptionsUI();
-  }
+  callIfLoaded("hardware_fit", "syncChatOptionsUI");
 }
 
-function syncArchivedChatUi(sessionOverride = null) {
+export function syncArchivedChatUi(sessionOverride = null) {
   const ses = sessionOverride || (Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null);
   const isArchived = Boolean(ses && !ses.ephemeral && ses.archived);
   const banner = document.getElementById("archived-chat-banner");
@@ -1698,18 +1777,15 @@ export async function confirmLeaveTemporaryChatIfNeeded() {
   if (!activeSes || !activeSes.ephemeral) return true;
   const hasMessages = Array.isArray(activeSes.messages) && activeSes.messages.length > 0;
   if (!hasMessages) return true;
-  if (typeof showPaiConfirm === "function") {
-    return await showPaiConfirm({
-      title: "Leave Temporary Chat?",
-      badge: "Unsaved",
-      badgeTone: "warning",
-      message: "This temporary chat is not saved to history or memory. Leaving now will discard its messages unless you click Save Chat first.",
-      confirmText: "Discard & Leave",
-      cancelText: "Stay",
-      danger: true,
-    });
-  }
-  return true;
+  return await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
+    title: "Leave Temporary Chat?",
+    badge: "Unsaved",
+    badgeTone: "warning",
+    message: "This temporary chat is not saved to history or memory. Leaving now will discard its messages unless you click Save Chat first.",
+    confirmText: "Discard & Leave",
+    cancelText: "Stay",
+    danger: true,
+  });
 }
 
 export function createNewTemporaryChatSession(render = true) {
@@ -1847,9 +1923,7 @@ export function createNewChatSession(render = true) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(newSession);
   }
-  if (typeof syncPresetFromSession === "function") {
-    syncPresetFromSession(newSession);
-  }
+  callIfLoaded("presets_controller", "syncPresetFromSession", newSession);
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(newSession);
   }
@@ -1861,7 +1935,7 @@ export function createNewChatSession(render = true) {
     }
   }
 
-  chatHistory = [];
+  (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
@@ -1878,7 +1952,7 @@ export function createNewChatSession(render = true) {
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
-    ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
+    ${callIfLoaded("workspace_providers", "buildStarterCardsHtml") || ""}
   `;
 
   if (currentChatTitle) {
@@ -2051,10 +2125,10 @@ export function buildCleanHistoryFromMessages(messages, stopBeforeIndex = null) 
 
 export function rebuildChatHistoryFromSession(session) {
   if (!session || !Array.isArray(session.messages)) {
-    chatHistory = [];
+    (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
     return chatHistory;
   }
-  chatHistory = buildCleanHistoryFromMessages(session.messages);
+  (typeof __set_chatHistory === "function" ? __set_chatHistory(buildCleanHistoryFromMessages(session.messages)) : (globalThis.chatHistory = (buildCleanHistoryFromMessages(session.messages))));
   return chatHistory;
 }
 
@@ -2195,7 +2269,7 @@ export function loadSessionMessages(session) {
   if (typeof _invalidateStreamingMarkdownAll === "function") {
     _invalidateStreamingMarkdownAll();
   }
-  isMessagesListSticky = true;
+  (typeof __set_isMessagesListSticky === "function" ? __set_isMessagesListSticky(true) : (globalThis.isMessagesListSticky = (true)));
   if (currentChatTitle) {
     currentChatTitle.textContent = session.title || "New Conversation";
   }
@@ -2219,9 +2293,9 @@ export function loadSessionMessages(session) {
     syncSplitOriginUi(session);
   }
   messagesList.setAttribute("data-session-id", session.id || "");
-  _ignoreProgrammaticMessagesScroll = true;
+  (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(true) : (globalThis._ignoreProgrammaticMessagesScroll = (true)));
   messagesList.innerHTML = "";
-  chatHistory = [];
+  (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
 
   if (activeDagState.sessionId !== session.id) {
     resetActiveDagState(session.id);
@@ -2245,7 +2319,7 @@ export function loadSessionMessages(session) {
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
-      ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
+      ${callIfLoaded("workspace_providers", "buildStarterCardsHtml") || ""}
     `;
     setSendButtonState("idle");
     updateComposerContextBar(null);
@@ -2360,7 +2434,7 @@ export function loadSessionMessages(session) {
 const HISTORY_TAIL_WINDOW_SIZE = 16;
 const HISTORY_PREPEND_CHUNK_SIZE = 16;
 const HISTORY_LAZY_HYDRATION_ROOT_MARGIN = "400px 0px 400px 0px";
-let _historyRenderGen = 0;
+
 let _historyRenderState = null;
 let _historyHydrationObserver = null;
 
@@ -2378,7 +2452,7 @@ function _clearHistoryChunkTimer(state) {
     } else if (typeof clearTimeout === "function") {
       clearTimeout(id);
     }
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 function _stopPendingHistoryChunkPrepend() {
@@ -2394,7 +2468,7 @@ function _cancelPendingHistoryRender() {
   if (_historyHydrationObserver && typeof _historyHydrationObserver.disconnect === "function") {
     try {
       _historyHydrationObserver.disconnect();
-    } catch {}
+    } catch { /* ignore */ }
   }
   _historyHydrationObserver = null;
   if (typeof _invalidateStreamingMarkdownAll === "function") {
@@ -2417,7 +2491,7 @@ function _ensureHistoryHydrationObserver() {
   return _historyHydrationObserver;
 }
 
-function _observeHistoryBodyForHydration(body) {
+export function _observeHistoryBodyForHydration(body) {
   if (!body) return;
   const obs = _ensureHistoryHydrationObserver();
   if (obs && typeof obs.observe === "function") {
@@ -2446,22 +2520,22 @@ function _anchorMessagesScrollAfterHeightChange(prevScrollHeight, prevScrollTop,
   const nextScrollHeight = messagesList.scrollHeight || 0;
   const heightDelta = nextScrollHeight - prevScrollHeight;
   if (heightDelta !== 0) {
-    _ignoreProgrammaticMessagesScroll = true;
+    (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(true) : (globalThis._ignoreProgrammaticMessagesScroll = (true)));
     messagesList.scrollTop = Math.max(0, prevScrollTop + heightDelta);
     if (typeof requestAnimationFrame === "function") {
-      const token = ++_programmaticMessagesScrollToken;
+      const token = (typeof __set__programmaticMessagesScrollToken === "function" ? __set__programmaticMessagesScrollToken(_programmaticMessagesScrollToken + 1) : (globalThis._programmaticMessagesScrollToken = _programmaticMessagesScrollToken + 1));
       requestAnimationFrame(() => {
         if (_programmaticMessagesScrollToken === token) {
-          _ignoreProgrammaticMessagesScroll = false;
+          (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(false) : (globalThis._ignoreProgrammaticMessagesScroll = (false)));
         }
       });
     } else {
-      _ignoreProgrammaticMessagesScroll = false;
+      (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(false) : (globalThis._ignoreProgrammaticMessagesScroll = (false)));
     }
   }
 }
 
-function _applyAsyncHistoryMarkdownHtml(body, slot, parsedHtml, msgEl) {
+export function _applyAsyncHistoryMarkdownHtml(body, slot, parsedHtml, msgEl) {
   if (!body || !slot) return;
   const wasSticky = !!isMessagesListSticky;
   const prevScrollTop = !wasSticky && messagesList ? (messagesList.scrollTop || 0) : 0;
@@ -2623,7 +2697,7 @@ function _scheduleNextHistoryChunk(state) {
   }
 }
 
-function _maybePrependHistoryOnScroll() {
+export function _maybePrependHistoryOnScroll() {
   const state = _historyRenderState;
   if (!state || state.gen !== _historyRenderGen || state.nextEndIdx <= 0) return;
   const hasMore = _prependNextHistoryChunk(state);
@@ -2632,7 +2706,7 @@ function _maybePrependHistoryOnScroll() {
   }
 }
 
-function flushPendingHistoryRender() {
+export function flushPendingHistoryRender() {
   const state = _historyRenderState;
   if (state && state.gen === _historyRenderGen && state.nextEndIdx > 0) {
     _clearHistoryChunkTimer(state);
@@ -2710,20 +2784,18 @@ export async function switchChatSession(id) {
   loadSessionMessages(session);
 }
 
-function activateChatSession(session) {
+export function activateChatSession(session) {
   if (!session || !session.id) return false;
   activeSessionId = session.id;
   if (!session.ephemeral) {
     try {
       localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, session.id);
-    } catch {}
+    } catch { /* ignore */ }
   }
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
-  if (typeof syncPresetFromSession === "function") {
-    syncPresetFromSession(session);
-  }
+  callIfLoaded("presets_controller", "syncPresetFromSession", session);
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(session.id);
   }
@@ -2745,7 +2817,7 @@ function activateChatSession(session) {
   return true;
 }
 
-async function activateFallbackChatSession() {
+export async function activateFallbackChatSession() {
   const remainingActive = Array.isArray(chatSessions)
     ? chatSessions.filter((s) => s && !s.ephemeral && !s.archived)
     : [];
@@ -2772,15 +2844,15 @@ export async function deleteChatSession(id, e) {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
-    editingSessionId = null;
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
     if (typeof editingSessionReturnSelector !== "undefined") {
-      editingSessionReturnSelector = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
     }
   }
   if (typeof clearChatDraft === "function") {
     clearChatDraft(id);
   }
-  chatSessions = chatSessions.filter(s => s.id !== id);
+  (typeof __set_chatSessions === "function" ? __set_chatSessions(chatSessions.filter(s => s.id !== id)) : (globalThis.chatSessions = (chatSessions.filter(s => s.id !== id))));
   if (typeof invalidateSavedChatTagsCache === "function") {
     invalidateSavedChatTagsCache();
   }
@@ -2788,7 +2860,7 @@ export async function deleteChatSession(id, e) {
     selectedSessionIds.delete(id);
   }
   if (typeof selectionAnchorId !== "undefined" && selectionAnchorId === id) {
-    selectionAnchorId = null;
+    (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(null) : (globalThis.selectionAnchorId = (null)));
   }
   await chatHistoryStore.deleteSession(id);
   if (id) {
@@ -2817,9 +2889,9 @@ export async function clearAllChatSessions() {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined") {
-    editingSessionId = null;
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
     if (typeof editingSessionReturnSelector !== "undefined") {
-      editingSessionReturnSelector = null;
+      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
     }
   }
   if (typeof clearChatHistorySearch === "function") {
@@ -2828,7 +2900,7 @@ export async function clearAllChatSessions() {
   if (typeof clearAllChatDrafts === "function") {
     clearAllChatDrafts();
   }
-  chatSessions = [];
+  (typeof __set_chatSessions === "function" ? __set_chatSessions([]) : (globalThis.chatSessions = ([])));
   if (typeof invalidateSavedChatTagsCache === "function") {
     invalidateSavedChatTagsCache();
   }
@@ -2855,7 +2927,20 @@ export async function clearAllChatSessions() {
   showToast("All chat history cleared", "info");
 }
 
-
-registerCompatGlobals({ resetActiveDagState, toggleBranchesDrawer, initBranchesDrawer, renderBranchesDrawer, renderDagVersionSwitcherHtml, bindVersionSwitcher, applyTurnMetaAttributes, patchMessageNodeTurnMeta, extractTurnMetaFromDagPath, syncLocalSessionFromDagPath, applyDagTreeToUi, fetchAndHydrateSessionDag, switchDagBranch, forkFromTurnId, deleteTurnId, enterAssistantMessageEditMode, regenerateAssistantMessage, clearChatHistorySearch, isTemporaryChatDefaultEnabled, isTemporaryChatUrlParamEnabled, isTemporarySession, syncTemporaryChatUi, discardTemporarySession, confirmLeaveTemporaryChatIfNeeded, createNewTemporaryChatSession, toggleTemporaryChatMode, promoteTemporaryChatSession, createNewChatSession, generateChatMessageId, ensureMessageId, isErrorAssistantRecord, buildAssistantVersionSnapshot, syncRecordTopLevelFromVersion, normalizeAssistantVersions, getActiveAssistantVersion, buildCleanHistoryFromMessages, rebuildChatHistoryFromSession, createErrorAssistantRecord, renderAssistantSessionRecord, loadSessionMessages, switchChatSession, deleteChatSession, clearAllChatSessions, TEMP_CHAT_DEFAULT_KEY, cloneOrSplitChatSession, syncArchivedChatUi, syncSplitOriginUi, _stopPendingHistoryChunkPrepend, _cancelPendingHistoryRender, _observeHistoryBodyForHydration, _applyAsyncHistoryMarkdownHtml, _maybePrependHistoryOnScroll, flushPendingHistoryRender, activateChatSession, activateFallbackChatSession, HISTORY_TAIL_WINDOW_SIZE }, "chat/dag_branches.js");
-defineGlobalState("activeDagState", () => activeDagState, (__v) => { activeDagState = __v; });
-defineGlobalState("_historyRenderGen", () => _historyRenderGen, (__v) => { _historyRenderGen = __v; });
+// Cross-module state setters
+export function __set__historyRenderGen(next) {
+  _historyRenderGen = next;
+  return _historyRenderGen;
+}
+export function __set_activeDagState(next) {
+  activeDagState = next;
+  return activeDagState;
+}
+export function __set_activeSessionId(next) {
+  activeSessionId = next;
+  return activeSessionId;
+}
+export function __set_lastSentPrompt(next) {
+  lastSentPrompt = next;
+  return lastSentPrompt;
+}

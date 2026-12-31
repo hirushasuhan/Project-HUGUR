@@ -22,6 +22,14 @@ ESLINT_CONFIG = REPO_ROOT / "eslint.config.mjs"
 DESKTOP_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 EXPECTED_FIRST_PARTY_UI_JS_COUNT = 52
+EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 82
+ESLINT_ALL_TARGETS = (
+    "desktop/ui",
+    "tests",
+    "tools",
+    "desktop/openui_bundle",
+    "desktop/rich_bundle",
+)
 
 
 def _resolve_eslint_bin() -> Path:
@@ -144,6 +152,11 @@ class TestUIEslintGate(unittest.TestCase):
             job_block,
             "desktop-frontend-and-config must run the locked ESLint binary on desktop/ui",
         )
+        self.assertIn(
+            "python tools/ci_gate_runner.py tools-suite --profile ui-eslint",
+            job_block,
+            "desktop-frontend-and-config must run ui-eslint gate tests enforcing --max-warnings 0 across all first-party JS targets",
+        )
 
     def test_pre_commit_ui_eslint_hook_contract_and_fail_closed_negative_control(
         self,
@@ -163,8 +176,9 @@ class TestUIEslintGate(unittest.TestCase):
             hook_block,
         )
         self.assertIn("npm ci --prefix tools/eslint", hook_block)
+        self.assertIn("'--max-warnings', '0'", hook_block)
         self.assertIn(
-            r"files: ^(desktop/ui/.*\.js|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$",
+            r"files: ^(desktop/ui/.*\.js|tests/.*\.mjs|tools/.*\.(js|cjs)|desktop/(openui|rich)_bundle/.*\.(js|mjs)|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$",
             hook_block,
         )
 
@@ -214,12 +228,76 @@ class TestUIEslintGate(unittest.TestCase):
                 f"Modifying {path!r} must trigger Desktop CI (reason={result.reason!r})",
             )
 
+    def test_zero_compat_global_scraping_and_minimal_legacy_bridge(self) -> None:
+        config_text = ESLINT_CONFIG.read_text(encoding="utf-8")
+        self.assertNotIn(
+            "collectCompatModuleGlobals",
+            config_text,
+            "eslint.config.mjs must not scrape compat globals",
+        )
+        self.assertIn("js.configs.recommended.rules", config_text)
+        self.assertIn('"no-unused-vars": "error"', config_text)
+        self.assertIn('"no-shadow": "error"', config_text)
+
+        modules_dir = REPO_ROOT / "desktop" / "ui" / "modules"
+        for mod_path in sorted(modules_dir.rglob("*.js")):
+            rel = mod_path.relative_to(modules_dir).as_posix()
+            if rel in ("main.js", "compat/globals.js"):
+                continue
+            src = mod_path.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "defineGlobalState(",
+                src,
+                f"Feature module {rel} must not call defineGlobalState()",
+            )
+            self.assertNotIn(
+                "registerCompatGlobals(",
+                src,
+                f"Feature module {rel} must not call registerCompatGlobals()",
+            )
+
+        compat_src = (modules_dir / "compat" / "globals.js").read_text(encoding="utf-8")
+        self.assertNotIn("defineGlobalState", compat_src)
+        allowlist_match = re.search(
+            r"LEGACY_SCRIPT_GLOBALS\s*=\s*Object\.freeze\(\s*\[([\s\S]*?)\]\s*\)",
+            compat_src,
+        )
+        self.assertIsNotNone(
+            allowlist_match, "compat/globals.js must export LEGACY_SCRIPT_GLOBALS"
+        )
+        assert allowlist_match is not None
+        symbols = re.findall(r'"([A-Za-z_$][A-Za-z0-9_$]*)"', allowlist_match.group(1))
+        self.assertGreater(len(symbols), 0)
+        self.assertLessEqual(
+            len(symbols),
+            23,
+            f"compat/globals.js must register at most 23 legacy-script symbols, got {len(symbols)}",
+        )
+
     def test_positive_control_lints_all_14_first_party_ui_files_cleanly(self) -> None:
-        proc = self._run_eslint(REPO_ROOT / "desktop" / "ui")
+        eslint_bin = _resolve_eslint_bin()
+        self.assertTrue(eslint_bin.is_file())
+        proc = subprocess.run(
+            [
+                str(eslint_bin),
+                "--config",
+                str(ESLINT_CONFIG),
+                "--max-warnings",
+                "0",
+                "--format",
+                "json",
+                *ESLINT_ALL_TARGETS,
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
         self.assertEqual(
             proc.returncode,
             0,
-            f"ESLint on desktop/ui/ must exit 0, got {proc.returncode}: "
+            f"ESLint with --max-warnings 0 on all first-party targets must exit 0, got {proc.returncode}: "
             f"stdout={proc.stdout[:1000]!r} stderr={proc.stderr!r}",
         )
         payload = json.loads(proc.stdout)
@@ -227,14 +305,25 @@ class TestUIEslintGate(unittest.TestCase):
             Path(entry["filePath"]).resolve().relative_to(REPO_ROOT).as_posix()
             for entry in payload
         )
+        ui_rel_paths = [p for p in linted_rel_paths if p.startswith("desktop/ui/")]
         self.assertEqual(
-            len(linted_rel_paths),
+            len(ui_rel_paths),
             EXPECTED_FIRST_PARTY_UI_JS_COUNT,
             f"Expected {EXPECTED_FIRST_PARTY_UI_JS_COUNT} first-party JS files in desktop/ui/, "
+            f"got {len(ui_rel_paths)}: {ui_rel_paths}",
+        )
+        self.assertEqual(
+            len(linted_rel_paths),
+            EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT,
+            f"Expected {EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT} total first-party JS/MJS/CJS files, "
             f"got {len(linted_rel_paths)}: {linted_rel_paths}",
         )
         self.assertIn("desktop/ui/assets/artifact_preview_host.js", linted_rel_paths)
         self.assertIn("desktop/ui/markdown_worker.js", linted_rel_paths)
+        self.assertIn("tests/_ui_module_loader.mjs", linted_rel_paths)
+        self.assertIn("tools/_ui_module_loader.cjs", linted_rel_paths)
+        self.assertIn("desktop/openui_bundle/scripts/build.mjs", linted_rel_paths)
+        self.assertIn("desktop/rich_bundle/scripts/build.mjs", linted_rel_paths)
         for rel in linted_rel_paths:
             self.assertFalse(
                 rel.startswith("desktop/ui/assets/vendor/"),
@@ -245,7 +334,15 @@ class TestUIEslintGate(unittest.TestCase):
                 f"Generated openui file must be excluded from ESLint: {rel}",
             )
         error_count = sum(entry.get("errorCount", 0) for entry in payload)
-        self.assertEqual(error_count, 0, "Expected 0 ESLint errors across desktop/ui/")
+        warning_count = sum(entry.get("warningCount", 0) for entry in payload)
+        self.assertEqual(
+            error_count, 0, "Expected 0 ESLint errors across all first-party targets"
+        )
+        self.assertEqual(
+            warning_count,
+            0,
+            "Expected 0 ESLint warnings across all first-party targets",
+        )
 
         # Clean temporary fixture under desktop/ui/ must also pass.
         with tempfile.TemporaryDirectory(
@@ -498,6 +595,13 @@ async function run() {
       renderUnifiedMemoryPane: () => calls.push("pane"),
       refreshMemoryOptimizerPill: async () => calls.push("pill"),
       refreshHardwareFitCache: async () => calls.push("hwfit"),
+      getLoadedFeatureModule: (name) => (name === "hardware_fit" ? { hwFitCache: ctx.hwFitCache } : null),
+      callIfLoaded: async (name, fn, ...args) => {
+        if (name === "hardware_fit" && fn === "refreshHardwareFitCache") {
+          return ctx.refreshHardwareFitCache(...args);
+        }
+        return undefined;
+      },
       showToast: (msg) => calls.push(`toast:${msg}`),
       runSharedMemoryOptimization: async (opts) => {
         calls.push(`shared:${opts.idleLabel}`);
@@ -510,6 +614,7 @@ async function run() {
         },
       },
     };
+    ctx.uiState = ctx;
     vm.runInNewContext(
       `${execSrc}\n${openSrc}\n${closeSrc}\nthis.__out = { executeMemoryOptimization, openMemoryOptimizerModal, closeMemoryOptimizerModal };`,
       ctx

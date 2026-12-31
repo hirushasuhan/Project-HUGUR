@@ -1,17 +1,25 @@
 // HUGUR Studio ES Module: diagnostics/telemetry_bar.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { isAppWindowHidden, registerVisibilityListener, showToast } from "../client/lifecycle.js";
+import { getLoadedFeatureModule } from "../core/feature_loader.js";
+import { applyMemoryStatusPayload, refreshMemoryOptimizerPill, updateModelTriggerStatusBadge } from "../models/header_memory.js";
+import { API_BASE } from "../state/store.js";
+import { DisclosureOverlayController, RightDrawerCoordinator } from "../ui/drawers.js";
+export let _lastRuntimeSnapshot = null;
+export let _memOptTimer = null;
+export let _runtimeSseConnected = false;
+export let _runtimeSseController = null;
+
 
 // =========================================================================
 // SSE Runtime Telemetry Bar & Collapsible VRAM Inspector Drawer Controller
 // =========================================================================
-let _memOptTimer = null;
-let _runtimeSseController = null;
-let _runtimeSseConnected = false;
+
+
 let _runtimeSseReconnectAttempt = 0;
 let _runtimeSseReconnectTimer = null;
 let _runtimeSsePaused = false;
 let _runtimeSseVisibilityBound = false;
-let _lastRuntimeSnapshot = null;
+
 let _lastResidencySig = "";
 
 export function _formatGbFromMb(mb) {
@@ -59,7 +67,7 @@ export function setVramInspectorDrawerOpen(isOpen, options = {}) {
   } else {
     drawer.classList.toggle("hidden", !open);
     drawer.setAttribute("aria-hidden", open ? "false" : "true");
-    try { drawer.inert = !open; } catch {}
+    try { drawer.inert = !open; } catch { /* ignore */ }
     if (open) {
       drawer.removeAttribute("inert");
     } else {
@@ -77,7 +85,7 @@ export function setVramInspectorDrawerOpen(isOpen, options = {}) {
   }
   try {
     localStorage.setItem("hugur_vram_drawer_open", open ? "1" : "0");
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export function applyRuntimeLifecyclePatch(lifecycle) {
@@ -94,6 +102,26 @@ export function _rtModelNamesMatch(a, b) {
   if (!na.includes(":") && `${na}:latest` === nb) return true;
   if (!nb.includes(":") && `${nb}:latest` === na) return true;
   return false;
+}
+
+export function _isLocalRuntimeModelName(modelName) {
+  const clean = String(modelName || "").trim();
+  if (!clean) return false;
+  const low = clean.toLowerCase();
+  if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
+    return false;
+  }
+  const cloudProviders = window.__cloudProviders || [];
+  for (const prov of cloudProviders) {
+    if (Array.isArray(prov.models) && prov.models.some((m) => _rtModelNamesMatch(m, clean))) {
+      return false;
+    }
+  }
+  const configuredCloud = window.__configuredCloudModels || [];
+  if (configuredCloud.some((cm) => _rtModelNamesMatch(cm.model_name, clean))) {
+    return false;
+  }
+  return true;
 }
 
 export function _getResidentEngineForModel(modelName, snap) {
@@ -186,7 +214,7 @@ export function renderRuntimeTelemetry(data) {
     bar.classList.remove("state-idle", "state-loading", "state-resident", "state-evicting", "state-error");
     bar.classList.add(isActiveTelemetryState ? `state-${state.toLowerCase()}` : "state-idle");
     bar.removeAttribute("aria-hidden");
-    try { bar.inert = false; } catch (_) {}
+    try { bar.inert = false; } catch { /* ignore */ }
     bar.removeAttribute("inert");
   }
   if (badge && statusText) {
@@ -453,8 +481,9 @@ export function renderRuntimeTelemetry(data) {
   const nextSig = _getRuntimeResidencySignature(data);
   if (nextSig !== _lastResidencySig) {
     _lastResidencySig = nextSig;
-    if (typeof availableModels !== "undefined" && Array.isArray(availableModels) && availableModels.length > 0) {
-      renderInstalledModels(availableModels);
+    const hwMod = getLoadedFeatureModule("hardware_fit");
+    if (hwMod && Array.isArray(hwMod.availableModels) && hwMod.availableModels.length > 0 && typeof hwMod.renderInstalledModels === "function") {
+      hwMod.renderInstalledModels(hwMod.availableModels);
     }
   }
 }
@@ -549,7 +578,7 @@ export function disconnectRuntimeTelemetryStream({ paused = false } = {}) {
   if (_runtimeSseController) {
     const prevController = _runtimeSseController;
     _runtimeSseController = null;
-    try { prevController.abort(); } catch {}
+    try { prevController.abort(); } catch { /* ignore */ }
   }
 }
 
@@ -630,7 +659,7 @@ export async function connectRuntimeTelemetryStream() {
   if (_runtimeSseController) {
     const prevController = _runtimeSseController;
     _runtimeSseController = null;
-    try { prevController.abort(); } catch {}
+    try { prevController.abort(); } catch { /* ignore */ }
   }
   const controller = new AbortController();
   _runtimeSseController = controller;
@@ -664,7 +693,7 @@ export async function connectRuntimeTelemetryStream() {
             } else {
               renderRuntimeTelemetry(payload);
             }
-          } catch {}
+          } catch { /* ignore */ }
         }
       },
     });
@@ -680,7 +709,6 @@ export async function connectRuntimeTelemetryStream() {
     scheduleRuntimeSseReconnect();
   }
 }
-
 
 export function buildDiagnosticsPlainTextSummary(exportData) {
   const doc = (exportData && exportData.doctor) || {};
@@ -714,13 +742,20 @@ export function buildDiagnosticsPlainTextSummary(exportData) {
   return lines.join("\n");
 }
 
-
-registerCompatGlobals({ buildDiagnosticsPlainTextSummary, updateRuntimeStreamBadge, setVramInspectorDrawerOpen, applyRuntimeLifecyclePatch, _getResidentEngineForModel, renderRuntimeTelemetry, ejectLocalEngine, _isRuntimeWindowHidden, clearRuntimeSseReconnectTimer, stopRuntimePollingFallback, disconnectRuntimeTelemetryStream, pauseRuntimeTelemetryStream, resumeRuntimeTelemetryStream, bindRuntimeTelemetryVisibility, startRuntimePollingFallback, scheduleRuntimeSseReconnect, connectRuntimeTelemetryStream }, "diagnostics/telemetry_bar.js");
-defineGlobalState("_memOptTimer", () => _memOptTimer, (__v) => { _memOptTimer = __v; });
-defineGlobalState("_runtimeSseController", () => _runtimeSseController, (__v) => { _runtimeSseController = __v; });
-defineGlobalState("_runtimeSseConnected", () => _runtimeSseConnected, (__v) => { _runtimeSseConnected = __v; });
-defineGlobalState("_runtimeSseReconnectAttempt", () => _runtimeSseReconnectAttempt, (__v) => { _runtimeSseReconnectAttempt = __v; });
-defineGlobalState("_runtimeSseReconnectTimer", () => _runtimeSseReconnectTimer, (__v) => { _runtimeSseReconnectTimer = __v; });
-defineGlobalState("_runtimeSsePaused", () => _runtimeSsePaused, (__v) => { _runtimeSsePaused = __v; });
-defineGlobalState("_runtimeSseVisibilityBound", () => _runtimeSseVisibilityBound, (__v) => { _runtimeSseVisibilityBound = __v; });
-defineGlobalState("_lastRuntimeSnapshot", () => _lastRuntimeSnapshot, (__v) => { _lastRuntimeSnapshot = __v; });
+// Cross-module state setters
+export function __set__lastRuntimeSnapshot(next) {
+  _lastRuntimeSnapshot = next;
+  return _lastRuntimeSnapshot;
+}
+export function __set__memOptTimer(next) {
+  _memOptTimer = next;
+  return _memOptTimer;
+}
+export function __set__runtimeSseConnected(next) {
+  _runtimeSseConnected = next;
+  return _runtimeSseConnected;
+}
+export function __set__runtimeSseController(next) {
+  _runtimeSseController = next;
+  return _runtimeSseController;
+}

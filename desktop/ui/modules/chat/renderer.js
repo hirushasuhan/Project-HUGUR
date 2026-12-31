@@ -1,5 +1,93 @@
 // HUGUR Studio ES Module: chat/renderer.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { isSessionGenerating, saveChatSessions } from "./bulk_select.js";
+import {
+  __set_lastSentPrompt,
+  _applyAsyncHistoryMarkdownHtml,
+  _historyRenderGen,
+  _observeHistoryBodyForHydration,
+  activeDagState,
+  activeSessionId,
+  applyTurnMetaAttributes,
+  bindVersionSwitcher,
+  cloneOrSplitChatSession,
+  deleteTurnId,
+  ensureMessageId,
+  enterAssistantMessageEditMode,
+  forkFromTurnId,
+  getActiveAssistantVersion,
+  lastSentPrompt,
+  loadSessionMessages,
+  normalizeAssistantVersions,
+  rebuildChatHistoryFromSession,
+  regenerateAssistantMessage,
+  renderAssistantSessionRecord,
+  renderDagVersionSwitcherHtml,
+  syncRecordTopLevelFromVersion,
+} from "./dag_branches.js";
+import { _getStreamingMarkdownClient, dispatchChatRequest, renderHybridContentIntoContainer, resetStreamingContainerState } from "./dispatcher.js";
+import {
+  _activeReadAloud,
+  formatAudioSpeedLabel,
+  getAudioSettings,
+  saveAudioSettings,
+  toggleReadAloudForMessage,
+} from "./folders.js";
+import {
+  attachFollowupChipHandlers,
+  buildFollowupChipsHtml,
+  cancelPendingAttachment,
+  currentChatAttachments,
+  deactivateRagCollection,
+  formatBytes,
+  formatTokenCount,
+  getAttachmentThumbnailUrl,
+  getAttachmentTokenEstimate,
+  getAttachmentTypeIconSvg,
+  getFollowUpPrefs,
+  getTruncationShortLabel,
+  hydrateAttachmentThumbnailsInContainer,
+  openAttachmentPreviewModal,
+  registerRenderedAttachmentForPreview,
+  removeChatAttachment,
+  renderedAttachmentPreviewRegistry,
+  setChatAttachmentFitMode,
+  toggleAttachmentInspectorDock,
+} from "./followups.js";
+import { continueAssistantMessageInPlace, stopCurrentChatGeneration } from "./generation.js";
+import {
+  extractStructuredJsonFromReply,
+  getActiveSessionObj,
+  normalizeContextOverflowPolicy,
+  persistActiveSessionInferenceParams,
+  setParamsInspectorOpen,
+  syncParamsInspectorFromSession,
+} from "./inference_params.js";
+import {
+  SVG_ICONS,
+  _scrollMessagesListToBottom,
+  btnNewFile,
+  chatForm,
+  chatInput,
+  messagesList,
+  projectEditorState,
+} from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import {
+  callIfLoaded,
+  ensureFeature,
+  ensurePreviewHost,
+  getLoadedFeatureModule,
+  invokeLazyFeature,
+} from "../core/feature_loader.js";
+import { API_BASE, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import { DisclosureOverlayController } from "../ui/drawers.js";
+import { chatSessions } from "./history_db.js";
+
+export let activeProjectName = "";
+export let activeProjectPath = "";
+export let chatHistory = [];
+export let projectsData = { active_project: "", projects: [] };
+
 
 // -----------------------------------------------------------------------------
 // Message Rendering, Editing & Regeneration
@@ -325,7 +413,7 @@ export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = [])
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
-  lastSentPrompt = newPrompt;
+  (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(newPrompt) : (globalThis.lastSentPrompt = (newPrompt)));
   dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam, {
     parentTurnId,
     hasExplicitParent: true,
@@ -728,7 +816,7 @@ export function setComposerContextPopoverOpen(open, opts) {
   }
   popover.classList.toggle("hidden", !shouldOpen);
   popover.setAttribute("aria-hidden", String(!shouldOpen));
-  try { popover.inert = !shouldOpen; } catch {}
+  try { popover.inert = !shouldOpen; } catch { /* ignore */ }
   if (shouldOpen) {
     if (typeof popover.removeAttribute === "function") popover.removeAttribute("inert");
   } else {
@@ -1145,7 +1233,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   }
   body.classList.remove("loading-indicator");
 
-  let html = "";
+  let html;
   let wasAsyncWorkerMarkdown = false;
   const visualData = extra && extra.visual_data;
   const isStructuredOutput = Boolean(extra && (extra.structured_output || extra.response_format));
@@ -1158,7 +1246,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
       (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.hasOpenUISegments === "function" && window.HugurOpenUIHost.hasOpenUISegments(text))
     );
   if (visualData && typeof visualData === "object") {
-    html = renderRichVisualCard(visualData);
+    html = callIfLoaded("updater_controller", "renderRichVisualCard", visualData) || formatMarkdown(text);
     // Keep concise Markdown details collapsible below graphical dashboard so answers stay clean
     if (visualData.kind && text) {
       html += `
@@ -1589,7 +1677,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     } else if (factcheck.report) {
       const cleanReport = factcheck.report
         .replace(/^─+/gm, "")
-        .replace(/(?:[\uD83D\uDEE1\uFE0F]\s*)?FACT-CHECK & WEB GROUNDING ENGINE \(Live Verification\):?/i, "")
+        .replace(/(?:(?:\u{1F6E1}\uFE0F?)\s*)?FACT-CHECK & WEB GROUNDING ENGINE \(Live Verification\):?/iu, "")
         .trim();
       detailsContent = `
         ${meterHtml}
@@ -1617,9 +1705,10 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   const promptForRetry = userPrompt || lastSentPrompt;
   const pending = extra && extra.pending_confirmation;
   if (pending && pending.action_id) {
-    const isResolved = TrustStateStore.getResolved(pending.action_id);
+    const _trustStore = getLoadedFeatureModule("trust_drawer")?.TrustStateStore;
+    const isResolved = _trustStore?.getResolved(pending.action_id) || null;
     const isActivePending = !isResolved && !pending.resolved && (
-      !extra.fromHistoryReload || TrustStateStore.isPending(pending.action_id)
+      !extra.fromHistoryReload || Boolean(_trustStore?.isPending(pending.action_id))
     );
     const stripStateClass = isResolved
       ? (isResolved.status === "cancelled" ? "cancelled" : (isResolved.status === "failed" ? "failed" : "resolved"))
@@ -2159,14 +2248,18 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
     const inspectBtn = statusStrip.querySelector(".btn-inspect-security-action");
     if (inspectBtn) {
       inspectBtn.addEventListener("click", () => {
-        TrustStateStore.openDrawer({ highlightActionId: actionId });
+        ensureFeature("trust_drawer").then((mod) => {
+          mod?.TrustStateStore?.openDrawer({ highlightActionId: actionId });
+        }).catch(() => {});
       });
     }
     if (extra && extra.fromHistoryReload) {
       // Reconcile reloaded history against server truth instead of resurrecting stale approval buttons
-      TrustStateStore.syncFromServer();
+      getLoadedFeatureModule("trust_drawer")?.TrustStateStore?.syncFromServer();
     } else if (!pending.resolved) {
-      TrustStateStore.upsertPendingAction(pending, { autoOpen: true });
+      ensureFeature("trust_drawer").then((mod) => {
+        mod?.TrustStateStore?.upsertPendingAction(pending, { autoOpen: true });
+      }).catch(() => {});
     }
   }
 
@@ -2191,8 +2284,8 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
           const btnAbort = document.getElementById("btn-pc-abort");
           if (chkPc) chkPc.checked = true;
           if (btnAbort) btnAbort.classList.remove("hidden");
-          syncChatOptionsUI();
-          regeneratePrompt(promptForRetry, {
+          callIfLoaded("hardware_fit", "syncChatOptionsUI");
+          invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
             botMsgId: id,
             sessionMsgRef: (extra && extra.sessionMsgRef) || null,
             sessionMsgId: msg.dataset.sessionMsgId || "",
@@ -2284,7 +2377,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
     btnSaveSkill.addEventListener("click", () => {
-      openSkillDistillModal({
+      invokeLazyFeature("virtual_office", "openSkillDistillModal", {
         prompt: promptForRetry,
         response: text,
         session_id: activeSessionId || "",
@@ -2400,7 +2493,7 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
       e.stopPropagation();
       const projPath = pillBtn.getAttribute("data-project-path") || activeProjectPath;
       const filePath = pillBtn.getAttribute("data-file-path");
-      await openDeliverableProjectFile(projPath, filePath);
+      await invokeLazyFeature("trust_drawer", "openDeliverableProjectFile", projPath, filePath);
     });
   });
 
@@ -2410,7 +2503,7 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry, {
+    btnRegen.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
       botMsgId: id,
       sessionMsgRef: (options && options.sessionMsgRef) || null,
       sessionMsgId: msg.dataset.sessionMsgId || "",
@@ -2422,7 +2515,7 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
     btnSaveSkill.addEventListener("click", () => {
-      openSkillDistillModal({
+      invokeLazyFeature("virtual_office", "openSkillDistillModal", {
         prompt: promptForRetry,
         response: data.response || "",
         session_id: activeSessionId || "",
@@ -2575,7 +2668,7 @@ export function updateAssistantMessageImage(id, dataUrl, prompt, model, filename
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(`/image ${prompt}`, {
+    btnRegen.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", `/image ${prompt}`, {
       botMsgId: id,
       sessionMsgRef: (options && options.sessionMsgRef) || null,
       sessionMsgId: msg.dataset.sessionMsgId || "",
@@ -2695,7 +2788,7 @@ export function updateAssistantError(id, errText, promptForRetry = "", opts = {}
   `;
   const btnRetry = body.querySelector(".btn-error-retry");
   if (btnRetry && p) {
-    btnRetry.addEventListener("click", () => regeneratePrompt(p, {
+    btnRetry.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", p, {
       botMsgId: id,
       sessionMsgRef: (opts && opts.sessionMsgRef) || null,
       sessionMsgId: msg.dataset.sessionMsgId || "",
@@ -2714,7 +2807,7 @@ export function updateAssistantError(id, errText, promptForRetry = "", opts = {}
   }
 }
 
-// 3. Project Workspace System with Native Windows Folder Picker
+// Markdown Formatting & Copy Utilities (core chat renderer helpers)
 export function escapeHtml(text) {
   return window.HugurMarkdownCore.escapeHtml(text);
 }
@@ -2937,7 +3030,7 @@ document.addEventListener("click", (e) => {
   if (teamFilePill) {
     const projectPath = teamFilePill.dataset.projectPath || "";
     const filePath = teamFilePill.dataset.filePath || "";
-    openDeliverableProjectFile(projectPath, filePath);
+    invokeLazyFeature("trust_drawer", "openDeliverableProjectFile", projectPath, filePath);
     return;
   }
 
@@ -2977,9 +3070,35 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+export function normalizePath(p) {
+  if (!p || typeof p !== "string") return "";
+  let norm = p.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (/^[a-zA-Z]:/.test(norm)) {
+    norm = norm[0].toUpperCase() + norm.slice(1);
+  }
+  return norm;
+}
 
-registerCompatGlobals({ escapeHtml, renderScrollableCodeRegion, renderAccessibleTable, _renderColorProgressBar, _applyInlineMd, _isMdTableRow, _isMdTableSep, _splitTableCells, _buildCodeBlockHeaderInnerHtml, _buildCodeBlockHtml, _buildMdTableHeaderMeta, _renderMdTableRowCellsHtml, formatMarkdown, copyToClipboard, onCopySuccess, copyCodeBlock, renderAttachmentsHtml, bindUserMessageActions, appendUserMessage, enterUserMessageEditMode, executeEditAndRegenerate, resetAssistantBubbleToLoading, appendAssistantPlaceholder, hideChatInteractiveDock, initChatInteractiveDock, showChatQuestionDock, wireDevServerStopButtons, isResponseWorkflowWorthy, renderVersionSwitcherHtml, formatInferenceTelemetry, formatContextSectionLabel, setComposerContextPopoverOpen, initComposerContextBarEvents, initComposerOverflowBannerEvents, updateComposerOverflowBanner, updateComposerContextBar, syncComposerContextBarFromMessages, updateAssistantMessage, updateAssistantTeamMessage, saveGeneratedImageAs, updateAssistantMessageImage, updateAssistantError }, "chat/renderer.js");
-defineGlobalState("composerContextBarEventsBound", () => composerContextBarEventsBound, (__v) => { composerContextBarEventsBound = __v; });
-defineGlobalState("_composerOverflowBannerEventsBound", () => _composerOverflowBannerEventsBound, (__v) => { _composerOverflowBannerEventsBound = __v; });
-defineGlobalState("_dismissedOverflowBannerSig", () => _dismissedOverflowBannerSig, (__v) => { _dismissedOverflowBannerSig = __v; });
-defineGlobalState("_activeOverflowBannerNextPolicy", () => _activeOverflowBannerNextPolicy, (__v) => { _activeOverflowBannerNextPolicy = __v; });
+export function pathsMatch(p1, p2) {
+  if (!p1 && !p2) return true;
+  if (!p1 || !p2) return false;
+  return normalizePath(p1).toLowerCase() === normalizePath(p2).toLowerCase();
+}
+
+// Cross-module state setters
+export function __set_activeProjectName(next) {
+  activeProjectName = next;
+  return activeProjectName;
+}
+export function __set_activeProjectPath(next) {
+  activeProjectPath = next;
+  return activeProjectPath;
+}
+export function __set_chatHistory(next) {
+  chatHistory = next;
+  return chatHistory;
+}
+export function __set_projectsData(next) {
+  projectsData = next;
+  return projectsData;
+}

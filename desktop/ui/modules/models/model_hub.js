@@ -1,5 +1,35 @@
 // HUGUR Studio ES Module: models/model_hub.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { openNativeFolderDialog } from "../projects/workspace_providers.js";
+import { createSingleFlightPoller, showToast, switchTab } from "../client/lifecycle.js";
+import {
+  loadInstalledModels,
+  openModelInstallModal,
+  switchModel,
+} from "./hardware_fit.js";
+import { openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
+import { showPaiPrompt } from "../security/trust_drawer.js";
+import { escapeHtml } from "../chat/renderer.js";
+import { API_BASE } from "../state/store.js";
+import { shouldBlockGlobalShortcutForModal } from "../ui/command_palette.js";
+import {
+  DisclosureOverlayController,
+  __set__modalA11yController,
+  __set__modalA11yInitialized,
+  _modalA11yController,
+  _modalA11yInitialized,
+  setupModalAccessibilityController,
+} from "../ui/drawers.js";
+
+export {
+  DisclosureOverlayController,
+  __set__modalA11yController,
+  __set__modalA11yInitialized,
+  _modalA11yController,
+  _modalA11yInitialized,
+  setupModalAccessibilityController,
+  shouldBlockGlobalShortcutForModal,
+};
+
 
 // ============================================================================
 // Unified Multi-Registry Model Hub Controller
@@ -208,6 +238,30 @@ export function initModelHub() {
   loadHubSearch();
   loadHubWatchFolders();
   loadHubQueue();
+}
+
+export async function promptAndAddWatchFolder() {
+  let pickedPath = "";
+  try {
+    if (typeof openNativeFolderDialog === "function") {
+      const picked = await openNativeFolderDialog("Select GGUF Model Watch Folder", "");
+      if (picked && picked.path) pickedPath = picked.path;
+    }
+  } catch {
+    // Fallback to prompt when running in browser preview
+  }
+  if (!pickedPath) {
+    const manual = await showPaiPrompt({
+      title: "Add GGUF Watch Folder",
+      badge: "Local Library",
+      message: "Enter the full path to a local folder containing GGUF model files (e.g. ~/.lmstudio/models):",
+      placeholder: "~/.lmstudio/models",
+      confirmText: "Add Folder",
+    });
+    if (!manual || !String(manual).trim()) return;
+    pickedPath = String(manual).trim();
+  }
+  await addHubWatchFolder(pickedPath, "");
 }
 
 export async function addHubWatchFolder(folderPath, label = "") {
@@ -565,7 +619,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
   if (_hubState.searchAbortController) {
     try {
       _hubState.searchAbortController.abort();
-    } catch {}
+    } catch { /* ignore */ }
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.searchAbortController = controller;
@@ -621,7 +675,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
       if (_hubState.detailAbortController) {
         try {
           _hubState.detailAbortController.abort();
-        } catch {}
+        } catch { /* ignore */ }
         _hubState.detailAbortController = null;
       }
       const insp = document.getElementById("hub-model-inspector");
@@ -688,7 +742,7 @@ export async function selectHubModel(modelSummary) {
   if (_hubState.detailAbortController) {
     try {
       _hubState.detailAbortController.abort();
-    } catch {}
+    } catch { /* ignore */ }
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.detailAbortController = controller;
@@ -900,7 +954,7 @@ export function renderHubInspector(detail) {
   const archLine = `${detail.arch || "llama"} · ${detail.num_layers || fit.total_layers || 32} layers · ${ctxK}`;
   const fitSummary = `${fit.fit_badge || "CPU OFFLOAD"} · ${fit.gpu_layers || 0}/${fit.total_layers || 32} GPU layers · ${fit.estimated_vram_gb || 0} GB VRAM`;
 
-  let quantHtml = "";
+  let quantHtml;
   if (quants.length > 0) {
     quantHtml = quants.map((q, idx) => {
       const checked = idx === _hubState.selectedQuantIdx;
@@ -1642,6 +1696,3 @@ export function renderHubQueue(jobs) {
     matchedFocusEl.focus();
   }
 }
-
-
-registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, addHubWatchFolder, _sanitizeHubErrorMessage, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, hasActiveQueueJobForSelection, syncHubInspectorQueueButton, _resolveCompletedQueueModelName, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, loadHubQueue, renderHubQueue, _hubState }, "models/model_hub.js");

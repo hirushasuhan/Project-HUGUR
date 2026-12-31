@@ -1,5 +1,21 @@
 // HUGUR Studio ES Module: chat/generation.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import { isSessionGenerating, saveTurnToSessionById, syncSendButtonForActiveSession } from "./bulk_select.js";
+import {
+  activeSessionId,
+  applyTurnMetaAttributes,
+  lastSentPrompt,
+  rebuildChatHistoryFromSession,
+} from "./dag_branches.js";
+import { _cancelStreamingMarkdownJob, activeChatJobs, dispatchChatRequest, renderHybridContentIntoContainer } from "./dispatcher.js";
+import { patchSidebarGeneratingState, renderChatHistorySidebar } from "./folders.js";
+import { getPendingAttachmentWaitLabel, hasPendingAttachmentParses } from "./followups.js";
+import { btnSend, chatForm, chatInput, messagesList } from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { callIfLoaded, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { API_BASE } from "../state/store.js";
+import { chatSessions } from "./history_db.js";
+import { chatHistory, escapeHtml } from "./renderer.js";
+
 
 // -----------------------------------------------------------------------------
 // Chat Generation State & Controller Management (Per-Session Stop / Abort)
@@ -57,7 +73,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
   const payloadText = typeof payload.partial_text === "string" ? payload.partial_text : "";
   const payloadThink = typeof payload.partial_thinking === "string" ? payload.partial_thinking : "";
 
-  let partialText = "";
+  let partialText;
   let hasContinuationDelta = false;
   if (isContinue) {
     const rawStream = String(jobInfo.streamText || "");
@@ -66,7 +82,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
       : (continuePrefix && rawStream.startsWith(continuePrefix)
           ? rawStream.slice(continuePrefix.length)
           : rawStream);
-    let serverDelta = "";
+    let serverDelta;
     if (typeof payload.continuation_delta === "string") {
       serverDelta = payload.continuation_delta;
     } else if (continuePrefix && payloadText.startsWith(continuePrefix)) {
@@ -94,7 +110,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
         turn_id: jobInfo.continueTurnId || undefined,
         task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
         userPrompt: jobInfo.promptToSend || "",
-        model: activeModel,
+        model: getLoadedFeatureModule("hardware_fit")?.activeModel || "",
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, null, partialRecord, {
@@ -116,7 +132,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
       aborted: true,
       task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
       userPrompt: jobInfo.promptToSend || "",
-      model: activeModel,
+      model: getLoadedFeatureModule("hardware_fit")?.activeModel || "",
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
     storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
@@ -165,12 +181,12 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
   sessionJobs.forEach((activeJob) => {
     if (activeJob.isCompareChild) {
       stoppedCompare = true;
-      stopCompareColumnJob(activeJob.taskId, { silentToast: true });
+      callIfLoaded("compare", "stopCompareColumnJob", activeJob.taskId, { silentToast: true });
       return;
     }
     try {
       activeJob.abortController?.abort();
-    } catch {}
+    } catch { /* ignore */ }
 
     if (!activeJob.isPendingSubmit) {
       try {
@@ -183,7 +199,7 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
             body: JSON.stringify({ task_id: activeJob.taskId }),
           }).catch(() => {});
         }
-      } catch {}
+      } catch { /* ignore */ }
     }
 
     finalizeAbortedChatJob(activeJob);
@@ -370,13 +386,10 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 
   const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
   if (btnRegen && promptForRetry) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry, {
+    btnRegen.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
       botMsgId: id,
       sessionMsgRef: opts?.sessionMsgRef || null,
       sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",
     }));
   }
 }
-
-
-registerCompatGlobals({ setSendButtonState, finalizeAbortedChatJob, stopChatGenerationForSession, stopCurrentChatGeneration, continueAssistantMessageInPlace, renderGenerationStopped }, "chat/generation.js");

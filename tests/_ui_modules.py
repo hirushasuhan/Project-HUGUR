@@ -12,8 +12,12 @@ _EXPORT_PREFIX_RE = re.compile(
     r"^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)",
     re.MULTILINE,
 )
-_IMPORT_COMPAT_RE = re.compile(
-    r'^(?:import\s+.*from\s+["\']\.[^"\']+["\']|export\s+\{[^}]+\});\s*$',
+_IMPORT_STMT_RE = re.compile(
+    r'^import\s+(?:[\s\S]*?\s+from\s+)?["\'][^"\']+["\'];\s*$',
+    re.MULTILINE,
+)
+_EXPORT_BLOCK_RE = re.compile(
+    r"^export\s*\{[\s\S]*?\}(?:\s*from\s*[\"'][^\"']+[\"'])?;\s*$",
     re.MULTILINE,
 )
 _COMPAT_CALL_RE = re.compile(
@@ -28,14 +32,17 @@ def _ordered_module_paths() -> list[Path]:
     seen: set[str] = set()
 
     def _add(rel: str) -> None:
-        if rel in seen:
+        if rel == "compat/globals.js" or rel in seen:
             return
         cand = UI_MODULES_DIR / rel
         if cand.is_file():
             seen.add(rel)
             ordered.append(cand)
 
-    for match in re.finditer(r'import\s+"\.\/([^"]+\.js)";', main_js):
+    for match in re.finditer(
+        r'import\s+(?:[\s\S]*?\s+from\s+)?["\']\.\/([^"\']+\.js)["\'];',
+        main_js,
+    ):
         _add(match.group(1))
     for match in re.finditer(r'"([a-z0-9_]+/[a-z0-9_]+\.js)"', main_js):
         _add(match.group(1))
@@ -48,7 +55,8 @@ def read_all_ui_modules_source(*, strip_esm_syntax: bool = True) -> str:
     for path in _ordered_module_paths():
         text = path.read_text(encoding="utf-8")
         if strip_esm_syntax:
-            text = _IMPORT_COMPAT_RE.sub("", text)
+            text = _IMPORT_STMT_RE.sub("", text)
+            text = _EXPORT_BLOCK_RE.sub("", text)
             text = _COMPAT_CALL_RE.sub("", text)
             text = _EXPORT_PREFIX_RE.sub("", text)
         parts.append(text)

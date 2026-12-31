@@ -1,5 +1,14 @@
 // HUGUR Studio ES Module: ui/drawers.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { toggleBranchesDrawer } from "../chat/dag_branches.js";
+import { closeFolderSettingsDrawer } from "../chat/folders.js";
+import { closeAttachmentPreviewModal } from "../chat/followups.js";
+import { setParamsInspectorOpen } from "../chat/inference_params.js";
+import { hideChatInteractiveDock } from "../chat/renderer.js";
+import { ensureContainerAccessibilityEnhanced } from "../client/bridge.js";
+import { callIfLoaded, getLoadedFeatureModule } from "../core/feature_loader.js";
+import { setVramInspectorDrawerOpen } from "../diagnostics/telemetry_bar.js";
+import { closeMemoryOptimizerModal } from "../models/header_memory.js";
+import { closeCommandPalette, closeShortcutsHelpModal } from "./command_palette.js";
 
 // ==========================================================================
 // Unified Right-Side Drawer Coordinator & Modal-Aware Escape Helper
@@ -44,7 +53,7 @@ export const RightDrawerCoordinator = {
       if (id === excluded || !entry.autoCollapseHistory) continue;
       try {
         if (entry.isOpen()) return true;
-      } catch {}
+      } catch { /* ignore */ }
     }
     return false;
   },
@@ -81,7 +90,7 @@ export const RightDrawerCoordinator = {
           if (entry.isOpen()) {
             entry.close({ restoreFocus: false });
           }
-        } catch {}
+        } catch { /* ignore */ }
       });
     } finally {
       this._switchingToId = null;
@@ -101,9 +110,7 @@ export const RightDrawerCoordinator = {
       this.afterClose(target);
     }
 
-    if (typeof syncChatHeaderCompactMode === "function") {
-      syncChatHeaderCompactMode();
-    }
+    callIfLoaded("hardware_fit", "syncChatHeaderCompactMode");
   },
 
   afterClose(closingId) {
@@ -116,9 +123,7 @@ export const RightDrawerCoordinator = {
       this._activeDrawerId = null;
     }
     if (!this._autoCollapsedHistory) {
-      if (typeof syncChatHeaderCompactMode === "function") {
-        syncChatHeaderCompactMode();
-      }
+      callIfLoaded("hardware_fit", "syncChatHeaderCompactMode");
       return;
     }
     if (this._hasOpenSplitDrawer(closing)) return;
@@ -133,9 +138,7 @@ export const RightDrawerCoordinator = {
     ) {
       this._setHistoryCollapsed(false);
     }
-    if (typeof syncChatHeaderCompactMode === "function") {
-      syncChatHeaderCompactMode();
-    }
+    callIfLoaded("hardware_fit", "syncChatHeaderCompactMode");
   },
 };
 
@@ -162,8 +165,9 @@ RightDrawerCoordinator.register("security", {
     return Boolean(el && !el.classList.contains("collapsed"));
   },
   close: (opts = {}) => {
-    if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
-      TrustStateStore.setDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+    const trustStore = getLoadedFeatureModule("trust_drawer")?.TrustStateStore;
+    if (trustStore && typeof trustStore.setDrawerOpen === "function") {
+      trustStore.setDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
     }
   },
 });
@@ -188,9 +192,7 @@ RightDrawerCoordinator.register("documents", {
     return Boolean(el && !el.classList.contains("collapsed"));
   },
   close: (opts = {}) => {
-    if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
+    callIfLoaded("documents_drawer", "setDocumentsDrawerOpen", false, { restoreFocus: opts.restoreFocus !== false });
   },
 });
 
@@ -241,7 +243,7 @@ RightDrawerCoordinator.register("prompts", {
     const el = document.getElementById("prompts-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
   },
-  close: (opts = {}) => setPromptsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false }),
+  close: (opts = {}) => callIfLoaded("compare", "setPromptsDrawerOpen", false, { restoreFocus: opts.restoreFocus !== false }),
 });
 
 RightDrawerCoordinator.register("folder-settings", {
@@ -261,7 +263,7 @@ RightDrawerCoordinator.register("model-load-settings", {
     const el = document.getElementById("model-load-settings-drawer");
     return Boolean(el && !el.classList.contains("hidden"));
   },
-  close: (opts = {}) => closeModelLoadSettingsDrawer({ restoreFocus: opts.restoreFocus !== false }),
+  close: (opts = {}) => callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer", { restoreFocus: opts.restoreFocus !== false }),
 });
 
 RightDrawerCoordinator.register("preset-editor", {
@@ -271,9 +273,7 @@ RightDrawerCoordinator.register("preset-editor", {
     return Boolean(el && !el.classList.contains("collapsed"));
   },
   close: (opts = {}) => {
-    if (typeof closePresetEditorDrawer === "function") {
-      closePresetEditorDrawer({ restoreFocus: opts.restoreFocus !== false });
-    }
+    callIfLoaded("presets", "closePresetEditorDrawer", { restoreFocus: opts.restoreFocus !== false });
   },
 });
 
@@ -283,9 +283,7 @@ RightDrawerCoordinator.register("dev-request-inspector", {
     return Boolean(el && !el.classList.contains("hidden"));
   },
   close: (opts = {}) => {
-    if (typeof closeDeveloperLogInspector === "function") {
-      closeDeveloperLogInspector({ restoreFocus: opts.restoreFocus !== false });
-    }
+    callIfLoaded("local_server", "closeDeveloperLogInspector", { restoreFocus: opts.restoreFocus !== false });
   },
 });
 
@@ -295,9 +293,7 @@ RightDrawerCoordinator.register("projects-workspaces", {
     return Boolean(el && !el.classList.contains("collapsed"));
   },
   close: (opts = {}) => {
-    if (typeof setProjectsWorkspacesDrawerOpen === "function") {
-      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
+    callIfLoaded("workspace_providers", "setProjectsWorkspacesDrawerOpen", false, { restoreFocus: opts.restoreFocus !== false });
   },
 });
 
@@ -333,7 +329,7 @@ export const DisclosureOverlayController = (() => {
     }
     if (typeof ref === "string") {
       if (typeof document === "undefined") return null;
-      if (ref.startsWith("#") && !/[\s.\[\]:>+~]/.test(ref.slice(1))) {
+      if (ref.startsWith("#") && !/[\s.[\]:>+~]/.test(ref.slice(1))) {
         return document.getElementById(ref.slice(1));
       }
       return document.querySelector(ref);
@@ -386,9 +382,9 @@ export const DisclosureOverlayController = (() => {
     return out;
   }
 
-  function applyInertTargets(entry, panel, open) {
+  function applyInertTargets(entry, panel, shouldInert) {
     if (!entry || !entry._inertedState) return;
-    if (open) {
+    if (shouldInert) {
       const targets = resolveInertTargets(entry, panel);
       for (const el of targets) {
         if (entry._inertedState.has(el)) continue;
@@ -396,7 +392,7 @@ export const DisclosureOverlayController = (() => {
         if (alreadyInert) continue;
         const prevAriaHidden = typeof el.getAttribute === "function" ? el.getAttribute("aria-hidden") : null;
         entry._inertedState.set(el, { prevAriaHidden });
-        try { el.inert = true; } catch (_) {}
+        try { el.inert = true; } catch { /* ignore */ }
         if (typeof el.setAttribute === "function") {
           el.setAttribute("inert", "");
           el.setAttribute("aria-hidden", "true");
@@ -407,7 +403,7 @@ export const DisclosureOverlayController = (() => {
 
     for (const [el, prev] of entry._inertedState.entries()) {
       if (!el) continue;
-      try { el.inert = false; } catch (_) {}
+      try { el.inert = false; } catch { /* ignore */ }
       if (typeof el.removeAttribute === "function") {
         el.removeAttribute("inert");
         if (prev && prev.prevAriaHidden !== null) {
@@ -461,7 +457,7 @@ export const DisclosureOverlayController = (() => {
       }
     }
     panel.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
-    try { panel.inert = !shouldOpen; } catch {}
+    try { panel.inert = !shouldOpen; } catch { /* ignore */ }
     if (shouldOpen) {
       panel.removeAttribute("inert");
     } else {
@@ -512,7 +508,7 @@ export const DisclosureOverlayController = (() => {
       target = panel;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -527,7 +523,7 @@ export const DisclosureOverlayController = (() => {
         try {
           cand.focus();
           return cand;
-        } catch {}
+        } catch { /* ignore */ }
       }
     }
     return null;
@@ -594,7 +590,7 @@ export const DisclosureOverlayController = (() => {
               panel.setAttribute("tabindex", "-1");
             }
             if (typeof panel.focus === "function") {
-              try { panel.focus(); } catch (_) {}
+              try { panel.focus(); } catch { /* ignore */ }
             }
             return;
           }
@@ -604,7 +600,7 @@ export const DisclosureOverlayController = (() => {
             e.preventDefault();
             const target = e.shiftKey ? last : first;
             if (target && typeof target.focus === "function") {
-              try { target.focus(); } catch (_) {}
+              try { target.focus(); } catch { /* ignore */ }
             }
             return;
           }
@@ -612,13 +608,13 @@ export const DisclosureOverlayController = (() => {
             if (active === first || active === panel) {
               e.preventDefault();
               if (typeof last.focus === "function") {
-                try { last.focus(); } catch (_) {}
+                try { last.focus(); } catch { /* ignore */ }
               }
             }
           } else if (active === last) {
             e.preventDefault();
             if (typeof first.focus === "function") {
-              try { first.focus(); } catch (_) {}
+              try { first.focus(); } catch { /* ignore */ }
             }
           }
           return;
@@ -706,7 +702,7 @@ export const DisclosureOverlayController = (() => {
     applyPanelState(entry, true, opts);
     pushToStack(id);
     if (entry.onOpen) {
-      try { entry.onOpen(panel, opts); } catch {}
+      try { entry.onOpen(panel, opts); } catch { /* ignore */ }
     }
     if (opts.focus !== false) {
       focusPanel(entry, panel, opts);
@@ -721,7 +717,7 @@ export const DisclosureOverlayController = (() => {
     const panel = applyPanelState(entry, false);
     removeFromStack(id);
     if (entry.onClose) {
-      try { entry.onClose(panel, opts); } catch {}
+      try { entry.onClose(panel, opts); } catch { /* ignore */ }
     }
     const shouldRestore = opts.restoreFocus !== false;
     if (wasOpen && shouldRestore) {
@@ -780,7 +776,7 @@ export const DisclosureOverlayController = (() => {
       try {
         preferred.focus();
         return preferred;
-      } catch {}
+      } catch { /* ignore */ }
     }
 
     const container = resolveEl(opts.container);
@@ -793,7 +789,7 @@ export const DisclosureOverlayController = (() => {
           try {
             target.focus();
             return target;
-          } catch {}
+          } catch { /* ignore */ }
         }
       }
     }
@@ -805,7 +801,7 @@ export const DisclosureOverlayController = (() => {
         try {
           el.focus();
           return el;
-        } catch {}
+        } catch { /* ignore */ }
       }
     }
     return null;
@@ -830,8 +826,8 @@ export const DisclosureOverlayController = (() => {
   return api;
 })();
 
-let _modalA11yInitialized = false;
-let _modalA11yController = null;
+export let _modalA11yInitialized = false;
+export let _modalA11yController = null;
 
 export function setupModalAccessibilityController() {
   if (_modalA11yInitialized) return _modalA11yController;
@@ -894,13 +890,13 @@ export function setupModalAccessibilityController() {
 
   function clearInert(el) {
     if (!el) return;
-    try { el.inert = false; } catch {}
+    try { el.inert = false; } catch { /* ignore */ }
     el.removeAttribute("inert");
   }
 
   function applyInert(el) {
     if (!el) return;
-    try { el.inert = true; } catch {}
+    try { el.inert = true; } catch { /* ignore */ }
     el.setAttribute("inert", "");
   }
 
@@ -1041,7 +1037,7 @@ export function setupModalAccessibilityController() {
       modal.setAttribute("tabindex", "-1");
     }
     const focusables = getFocusableElements(modal);
-    let target = null;
+    let target;
     if (isDestructiveModal(modal)) {
       target =
         focusables.find(
@@ -1055,7 +1051,7 @@ export function setupModalAccessibilityController() {
       target = focusables.length > 0 ? focusables[0] : modal;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -1073,7 +1069,7 @@ export function setupModalAccessibilityController() {
           try {
             previousFocus.focus();
             if (document.activeElement === previousFocus) return;
-          } catch {}
+          } catch { /* ignore */ }
         }
         if (!top.contains(document.activeElement)) {
           focusIntoModal(top);
@@ -1085,10 +1081,10 @@ export function setupModalAccessibilityController() {
       try {
         previousFocus.focus();
         return;
-      } catch {}
+      } catch { /* ignore */ }
     }
     if (document.body && typeof document.body.focus === "function") {
-      try { document.body.focus(); } catch {}
+      try { document.body.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -1181,15 +1177,13 @@ export function setupModalAccessibilityController() {
     if (!modal) return;
     switch (modal.id) {
       case "preflight-modal":
-        if (typeof dismissPreflightModal === "function") {
-          dismissPreflightModal();
+        if (getLoadedFeatureModule("workspace_providers")?.dismissPreflightModal) {
+          callIfLoaded("workspace_providers", "dismissPreflightModal");
           return;
         }
         break;
       case "model-delete-confirm-modal":
-        if (typeof closeDeleteModelModal === "function") {
-          closeDeleteModelModal();
-        }
+        callIfLoaded("hardware_fit", "closeDeleteModelModal");
         return;
       case "settings-reset-confirm-modal":
         if (typeof window._closeSettingsResetModal === "function") {
@@ -1219,15 +1213,13 @@ export function setupModalAccessibilityController() {
         }
         break;
       case "api-key-modal":
-        if (typeof closeApiKeyModal === "function") {
-          closeApiKeyModal();
+        if (getLoadedFeatureModule("hardware_fit")?.closeApiKeyModal) {
+          callIfLoaded("hardware_fit", "closeApiKeyModal");
           return;
         }
         break;
       case "api-key-remove-modal":
-        if (typeof closeRemoveKeyModal === "function") {
-          closeRemoveKeyModal();
-        }
+        callIfLoaded("hardware_fit", "closeRemoveKeyModal");
         return;
       case "online-consent-modal": {
         const btn = document.getElementById("btn-close-online-consent-modal");
@@ -1276,8 +1268,8 @@ export function setupModalAccessibilityController() {
         }
         break;
       case "mcp-secret-modal":
-        if (typeof closeMcpSecretModal === "function") {
-          closeMcpSecretModal();
+        if (getLoadedFeatureModule("virtual_office")?.closeMcpSecretModal) {
+          callIfLoaded("virtual_office", "closeMcpSecretModal");
           return;
         }
         break;
@@ -1308,8 +1300,8 @@ export function setupModalAccessibilityController() {
         }
         break;
       case "chat-import-modal":
-        if (typeof closeChatImportModal === "function") {
-          closeChatImportModal();
+        if (getLoadedFeatureModule("import_modal")?.closeChatImportModal) {
+          callIfLoaded("import_modal", "closeChatImportModal");
           return;
         }
         break;
@@ -1320,14 +1312,14 @@ export function setupModalAccessibilityController() {
         }
         break;
       case "model-load-settings-drawer":
-        if (typeof closeModelLoadSettingsDrawer === "function") {
-          closeModelLoadSettingsDrawer();
+        if (getLoadedFeatureModule("load_settings_drawer")?.closeModelLoadSettingsDrawer) {
+          callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer");
           return;
         }
         break;
       case "prompt-variables-modal":
-        if (typeof closePromptVariablesModal === "function") {
-          closePromptVariablesModal({ cancelled: true });
+        if (getLoadedFeatureModule("compare")?.closePromptVariablesModal) {
+          callIfLoaded("compare", "closePromptVariablesModal", { cancelled: true });
           return;
         }
         break;
@@ -1491,7 +1483,12 @@ export function setupModalAccessibilityController() {
   return _modalA11yController;
 }
 
-
-registerCompatGlobals({ setupModalAccessibilityController, hasOpenModalForDrawerEscape, RightDrawerCoordinator, DisclosureOverlayController }, "ui/drawers.js");
-defineGlobalState("_modalA11yInitialized", () => _modalA11yInitialized, (__v) => { _modalA11yInitialized = __v; });
-defineGlobalState("_modalA11yController", () => _modalA11yController, (__v) => { _modalA11yController = __v; });
+// Cross-module state setters
+export function __set__modalA11yController(next) {
+  _modalA11yController = next;
+  return _modalA11yController;
+}
+export function __set__modalA11yInitialized(next) {
+  _modalA11yInitialized = next;
+  return _modalA11yInitialized;
+}

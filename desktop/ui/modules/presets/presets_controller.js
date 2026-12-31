@@ -1,12 +1,34 @@
 // HUGUR Studio ES Module: presets/presets_controller.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { saveChatSessions } from "../chat/bulk_select.js";
+import { setPromptsDrawerOpen, syncCompareModeOptionsAndStatusBar } from "../chat/compare.js";
+import { toggleBranchesDrawer } from "../chat/dag_branches.js";
+import { agencyCatalog, getFilteredAgencyAgents } from "../chat/followups.js";
+import { getActiveSessionObj, normalizeReasoningEffort } from "../chat/inference_params.js";
+import { headerModelSelect, toggleInternet } from "../client/bridge.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
+import {
+  __set_activeModel,
+  activeModel,
+  availableModels,
+  closeChatToolsMenu,
+  closeCustomModelMenu,
+  populateModelSelectors,
+} from "../models/hardware_fit.js";
+import { fetchRagCollections, ragCollections, setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+export let activePresetId = "";
+export let assistantPresets = [];
+
 
 // ==========================================================================
 // Custom Assistant Presets Store, Editor Drawer & Agency Clone Controller
 // ==========================================================================
 export const ACTIVE_PRESET_STORAGE_KEY = "hugur_active_preset_id";
-let assistantPresets = [];
-let activePresetId = localStorage.getItem(ACTIVE_PRESET_STORAGE_KEY) || "";
+
+activePresetId = localStorage.getItem(ACTIVE_PRESET_STORAGE_KEY) || "";
 let presetMcpServersCache = [];
 let _presetDrawerReturnFocusEl = null;
 let _presetWarningDismissedForKey = "";
@@ -206,7 +228,7 @@ export function validateActivePresetResources() {
   if (modelsLoaded && !isModelAvailableForPreset(boundModel)) {
     warnings.push(`Bound model "${boundModel}" is not installed or available — falling back to Auto routing.`);
     if (activeModel !== "auto") {
-      activeModel = "auto";
+      (typeof __set_activeModel === "function" ? __set_activeModel("auto") : (globalThis.activeModel = ("auto")));
       if (headerModelSelect) headerModelSelect.value = "auto";
     }
   }
@@ -260,10 +282,10 @@ export function syncPresetFromSession(session, options = {}) {
     } else {
       localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
     }
-  } catch {}
+  } catch { /* ignore */ }
   if (validPreset) {
     const resolvedModel = getResolvedModelForPreset(validPreset);
-    activeModel = resolvedModel;
+    (typeof __set_activeModel === "function" ? __set_activeModel(resolvedModel) : (globalThis.activeModel = (resolvedModel)));
     if (headerModelSelect) {
       const hasOpt = Array.from(headerModelSelect.options).some((o) => o.value === resolvedModel);
       if (hasOpt) {
@@ -294,7 +316,7 @@ export function clearActivePreset(options = {}) {
   }
   try {
     localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
-  } catch {}
+  } catch { /* ignore */ }
   updateActivePresetBadge();
   validateActivePresetResources();
   if (typeof syncCompareModeOptionsAndStatusBar === "function") {
@@ -319,10 +341,10 @@ export function selectAssistantPreset(presetId, options = {}) {
   }
   try {
     localStorage.setItem(ACTIVE_PRESET_STORAGE_KEY, activePresetId);
-  } catch {}
+  } catch { /* ignore */ }
 
   const resolvedModel = getResolvedModelForPreset(preset);
-  activeModel = resolvedModel;
+  (typeof __set_activeModel === "function" ? __set_activeModel(resolvedModel) : (globalThis.activeModel = (resolvedModel)));
   if (headerModelSelect) {
     const hasOpt = Array.from(headerModelSelect.options).some((o) => o.value === resolvedModel);
     if (hasOpt) {
@@ -361,11 +383,11 @@ export async function fetchAssistantPresets() {
       activePresetId = "";
       try {
         localStorage.removeItem(ACTIVE_PRESET_STORAGE_KEY);
-      } catch {}
+      } catch { /* ignore */ }
     } else if (activePresetId) {
       const activePreset = getActivePresetObject();
       if (activePreset) {
-        activeModel = getResolvedModelForPreset(activePreset);
+        (typeof __set_activeModel === "function" ? __set_activeModel(getResolvedModelForPreset(activePreset)) : (globalThis.activeModel = (getResolvedModelForPreset(activePreset))));
       }
     }
     updateActivePresetBadge();
@@ -373,7 +395,7 @@ export async function fetchAssistantPresets() {
     if (typeof populateModelSelectors === "function" && (hadPresets || assistantPresets.length > 0 || activePresetId)) {
       populateModelSelectors(availableModels || []);
     }
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export async function fetchPresetMcpServers() {
@@ -383,7 +405,7 @@ export async function fetchPresetMcpServers() {
     const data = await res.json();
     const list = Array.isArray(data.servers) ? data.servers : (Array.isArray(data) ? data : []);
     presetMcpServersCache = list;
-  } catch {}
+  } catch { /* ignore */ }
   return presetMcpServersCache;
 }
 
@@ -913,7 +935,7 @@ export async function renderPresetAgencyPickerList(query = "") {
       if (data.success && Array.isArray(data.agents)) {
         items = data.agents;
       }
-    } catch {}
+    } catch { /* ignore */ }
   }
   if (!items.length) {
     listEl.innerHTML = `<div class="preset-checklist-empty">No matching Agency roles found.</div>`;
@@ -1662,7 +1684,12 @@ export function initAssistantPresets() {
   fetchAssistantPresets();
 }
 
-
-registerCompatGlobals({ getActivePresetObject, getResolvedModelForPreset, validateActivePresetResources, updateActivePresetBadge, syncPresetFromSession, clearActivePreset, selectAssistantPreset, fetchAssistantPresets, openPresetEditorDrawer, closePresetEditorDrawer, cloneAgencyRoleIntoPresetDrawer, renderPresetAgencyPickerList, initAssistantPresets }, "presets/presets_controller.js");
-defineGlobalState("assistantPresets", () => assistantPresets, (__v) => { assistantPresets = __v; });
-defineGlobalState("activePresetId", () => activePresetId, (__v) => { activePresetId = __v; });
+// Cross-module state setters
+export function __set_activePresetId(next) {
+  activePresetId = next;
+  return activePresetId;
+}
+export function __set_assistantPresets(next) {
+  assistantPresets = next;
+  return assistantPresets;
+}

@@ -1,5 +1,122 @@
 // HUGUR Studio ES Module: models/hardware_fit.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { populateTitleGenerationModelSelectors } from "../chat/bulk_select.js";
+import {
+  compareMode,
+  setupCompareModeToggle,
+  syncCompareModeOptionsAndStatusBar,
+  syncCompareModeUi,
+  toggleCompareModelSelection,
+} from "../chat/compare.js";
+import { activeSessionId, isTemporarySession, toggleTemporaryChatMode } from "../chat/dag_branches.js";
+import { __set_serverContextWindow, populateFollowUpModelSelector, serverContextWindow } from "../chat/followups.js";
+import { ensureChatHistoryReady } from "../chat/history_db.js";
+import { ensurePreviewHost } from "../core/feature_loader.js";
+import {
+  BridgeConnectionStore,
+  COMPARE_MAX_MODELS,
+  SVG_ICONS,
+  btnPullModel,
+  btnToggleKeyVis,
+  cfgApiKey,
+  cfgModelName,
+  cfgProviderUrl,
+  cloudForm,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  headerModelSelect,
+  installedModelsList,
+  pullPercentText,
+  pullProgressBar,
+  pullProgressContainer,
+  pullStatusText,
+  recommendedModelsGrid,
+  renderPanelErrorState,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  isCloudModelName,
+  isInternetOnline,
+  openOnlineConsentModal,
+  showToast,
+  switchTab,
+  updateAttachmentCapabilities,
+  updateChatPlaceholderForActiveModel,
+} from "../client/lifecycle.js";
+import {
+  _getResidentEngineForModel,
+  _lastRuntimeSnapshot,
+  applyRuntimeLifecyclePatch,
+  ejectLocalEngine,
+} from "../diagnostics/telemetry_bar.js";
+import {
+  _activeHwProfile,
+  _latestFitMatrixByModel,
+  _latestMemoryStatus,
+  executeMemoryOptimization,
+  formatFitModeInfo,
+  formatPopoverCtxTokens,
+  getResidentModelEntry,
+  isLocalModelName,
+  openMemoryOptimizerModal,
+  refreshMemoryOptimizerPill,
+  refreshModelFitMatrix,
+  triggerActiveMemoryPolling,
+  updateModelTriggerStatusBadge,
+  updateUnifiedHeaderTrigger,
+} from "./header_memory.js";
+import { _findActiveLocalGgufModel, openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
+import { DisclosureOverlayController, _sanitizeHubErrorMessage, switchHubTab } from "./model_hub.js";
+import { loadModelStoragePath, recommendedCategoryFilter, recommendedSearchQuery } from "../office/virtual_office.js";
+import {
+  assistantPresets,
+  clearActivePreset,
+  getActivePresetObject,
+  getResolvedModelForPreset,
+  openPresetEditorDrawer,
+  selectAssistantPreset,
+  updateActivePresetBadge,
+  validateActivePresetResources,
+} from "../presets/presets_controller.js";
+import {
+  _detectedPlatformOs,
+  dismissInlineSetupCard,
+  loadCloudModels,
+  resetInlineSetupDownloadUI,
+  syncInlineSetupDownloadUI,
+  updateZeroKeySetupBanner,
+} from "../projects/workspace_providers.js";
+import { fetchRagCollections } from "../rag/documents_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+export let _activeTriggerLabel = "Auto (Balanced Routing)";
+export let _pendingPreloadModel = null;
+export let activeDownloadBytes = "0 MB / 0 MB";
+export let activeDownloadPct = 0;
+export let activeDownloadSpeed = "";
+export let activeDownloadStatus = "";
+export let activeDownloadingModelTag = null;
+export let activeModel = "llama3.2:3b";
+export let availableModels = [];
+export let compareModels = (() => {
+  try {
+    const raw = localStorage.getItem("hugur_compare_models");
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((m) => typeof m === "string" && m.trim()).slice(0, 4) : [];
+  } catch {
+    return [];
+  }
+})();
+export let currentInstallTargetModel = null;
+export let currentInstallTargetPath = "";
+export let isDownloadPaused = false;
+export let isModelDownloading = false;
+export let latestRecommendedModels = [];
+export let pendingDeleteBtn = null;
+export let pendingDeleteModel = null;
+export let pendingRemoveProviderId = null;
+export let pendingRemoveProviderName = null;
+export let serverVisionReady = false;
+
 
 // =========================================================================
 // Shared Hardware Readiness & Model Fit Matrix Cache
@@ -285,9 +402,9 @@ export async function loadInstalledModels(options = {}) {
     availableModels = data.models.installed || [];
     serverVisionReady = Boolean(data.models.vision_ready);
     if (typeof data.models.active_context_window === "number" && data.models.active_context_window >= 2048) {
-      serverContextWindow = data.models.active_context_window;
+      (typeof __set_serverContextWindow === "function" ? __set_serverContextWindow(data.models.active_context_window) : (globalThis.serverContextWindow = (data.models.active_context_window)));
     } else if (data.models.active_context_window) {
-      serverContextWindow = Number(data.models.active_context_window) || serverContextWindow;
+      (typeof __set_serverContextWindow === "function" ? __set_serverContextWindow(Number(data.models.active_context_window) || serverContextWindow) : (globalThis.serverContextWindow = (Number(data.models.active_context_window) || serverContextWindow)));
     }
     const ollamaOffline = Boolean(data.ollama && data.ollama.running === false);
 
@@ -589,8 +706,6 @@ export function renderInstalledModels(models) {
   }
 }
 
-let pendingDeleteModel = null;
-let pendingDeleteBtn = null;
 
 export function openDeleteModelModal(modelObj, btnElement) {
   pendingDeleteModel = modelObj;
@@ -623,18 +738,7 @@ export function closeDeleteModelModal() {
   pendingDeleteBtn = null;
 }
 
-let latestRecommendedModels = [];
-let recommendedSearchQuery = "";
-let recommendedCategoryFilter = "all";
-let currentInstallTargetModel = null;
-let currentInstallTargetPath = "";
-let isModelDownloading = false;
-let isDownloadPaused = false;
-let activeDownloadingModelTag = null;
-let activeDownloadPct = 0;
-let activeDownloadBytes = "0 MB / 0 MB";
-let activeDownloadSpeed = "";
-let activeDownloadStatus = "";
+
 let activeDownloadAbortController = null;
 
 export function isSameModelTag(tagA, tagB) {
@@ -694,7 +798,7 @@ export function renderRecommendedModels(recs) {
       isSameModelTag(normActive, normName)
     );
 
-    let footerBtnHtml = "";
+    let footerBtnHtml;
     if (rec.is_installed) {
       footerBtnHtml = `<span class="active-badge">${SVG_ICONS.check} Installed</span>`;
     } else if (isDownloadingThis) {
@@ -1321,7 +1425,7 @@ export function openCustomModelMenu(options = {}) {
     menu.classList.remove("hidden");
     menu.removeAttribute("hidden");
     menu.setAttribute("aria-hidden", "false");
-    try { menu.inert = false; } catch {}
+    try { menu.inert = false; } catch { /* ignore */ }
     menu.removeAttribute("inert");
     trigger.classList.add("is-open");
     trigger.setAttribute("aria-expanded", "true");
@@ -1363,7 +1467,7 @@ export function closeCustomModelMenu(options = {}) {
   menu.classList.add("hidden");
   menu.setAttribute("hidden", "");
   menu.setAttribute("aria-hidden", "true");
-  try { menu.inert = true; } catch {}
+  try { menu.inert = true; } catch { /* ignore */ }
   menu.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -1523,6 +1627,9 @@ export function selectCustomModel(modelValue, options = {}) {
 }
 
 export function populateModelSelectors(models) {
+  if (typeof uiState === "undefined") {
+    globalThis.uiState = globalThis;
+  }
   window.__modelsHydratedOnce = true;
   if (typeof populateFollowUpModelSelector === "function") {
     populateFollowUpModelSelector(models);
@@ -1919,7 +2026,7 @@ export function populateModelSelectors(models) {
         if (typeof compareModels !== "undefined") {
           compareModels = [];
         }
-        try { localStorage.setItem("hugur_compare_models", "[]"); } catch {}
+        try { localStorage.setItem("hugur_compare_models", "[]"); } catch { /* ignore */ }
         if (typeof syncCompareModeUi === "function") {
           syncCompareModeUi();
         }
@@ -2418,7 +2525,7 @@ export function formatDownloadError(rawError) {
       if (parsed.detail) return parsed.detail;
       if (parsed.title) return parsed.title;
       if (parsed.message) return parsed.message;
-    } catch {}
+    } catch { /* ignore */ }
   }
   // Clean up prefix
   return rawError.replace(/^pull model manifest:\s*/i, "").replace(/^error:\s*/i, "").trim();
@@ -2496,7 +2603,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
 
   if (progressSec) progressSec.classList.remove("hidden");
-  if (targetEl) targetEl.textContent = targetPath ? `Target: ${targetPath.split(/[\/\\]/).filter(Boolean).pop() || targetPath}` : "Target: Default models folder";
+  if (targetEl) targetEl.textContent = targetPath ? `Target: ${targetPath.split(/[/\\]/).filter(Boolean).pop() || targetPath}` : "Target: Default models folder";
   if (confirmLabel) confirmLabel.textContent = "Run in Background & Close";
   if (cancelBtn) cancelBtn.style.display = "";
 
@@ -2529,7 +2636,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
       try {
         const errJson = await response.json();
         if (errJson.error) errDetail = errJson.error;
-      } catch {}
+      } catch { /* ignore */ }
       throw new Error(errDetail);
     }
 
@@ -2614,7 +2721,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
             handleDownloadSuccess(modelName);
             return false;
           }
-        } catch {}
+        } catch { /* ignore */ }
       },
     });
 
@@ -2657,7 +2764,7 @@ export function setupCloudKeys() {
       if (ghBadge && d && d.success) {
         ghBadge.textContent = d.configured ? `Configured (${d.source}: ${d.masked})` : "Using Git Credential Manager / None";
       }
-    } catch {}
+    } catch { /* ignore */ }
   };
   refreshGhStatus();
   if (ghSaveBtn && ghInput) {
@@ -3162,8 +3269,6 @@ export const PROVIDER_KEY_LINKS = {
   together: { name: "Together AI Settings", url: "https://api.together.xyz/settings/api-keys" },
 };
 
-let pendingRemoveProviderId = null;
-let pendingRemoveProviderName = null;
 let pendingRemoveKeyIndex = -1;
 let pendingRemoveKeyMasked = null;
 let pendingKeyActivationModel = null;
@@ -3369,7 +3474,7 @@ export function initApiKeyModals() {
       let resData = null;
       try {
         resData = await res.json();
-      } catch (_parseErr) {
+      } catch {
         resData = null;
       }
       if (res.ok && resData && resData.success) {
@@ -3417,7 +3522,7 @@ export function initApiKeyModals() {
       let resData = null;
       try {
         resData = await res.json();
-      } catch (_parseErr) {
+      } catch {
         resData = null;
       }
       if (res.ok && resData && resData.success) {
@@ -3527,7 +3632,7 @@ export function closeChatToolsMenu({ restoreFocus = false } = {}) {
   const wasOpen = !menu.classList.contains("hidden");
   menu.classList.add("hidden");
   menu.setAttribute("aria-hidden", "true");
-  try { menu.inert = true; } catch {}
+  try { menu.inert = true; } catch { /* ignore */ }
   menu.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -3599,7 +3704,7 @@ export function setupChatToolsMenu() {
       const willOpen = menu.classList.contains("hidden");
       menu.classList.toggle("hidden", !willOpen);
       menu.setAttribute("aria-hidden", String(!willOpen));
-      try { menu.inert = !willOpen; } catch {}
+      try { menu.inert = !willOpen; } catch { /* ignore */ }
       if (willOpen) {
         menu.removeAttribute("inert");
         positionHeaderFloatingPopover(trigger, menu);
@@ -3683,7 +3788,7 @@ export function closeChatOptionsPopover({ restoreFocus = false } = {}) {
   const wasOpen = !popover.classList.contains("hidden");
   popover.classList.add("hidden");
   popover.setAttribute("aria-hidden", "true");
-  try { popover.inert = true; } catch {}
+  try { popover.inert = true; } catch { /* ignore */ }
   popover.setAttribute("inert", "");
   trigger.classList.remove("is-open");
   trigger.setAttribute("aria-expanded", "false");
@@ -3850,22 +3955,84 @@ export function updateVirtualModelsBarActive(modelName) {
   }
 }
 
-
-registerCompatGlobals({ formatCtxTokens, formatHwProfileLabel, formatComputeTierLabel, normalizeFitModelKey, lookupModelFit, formatLiveMemorySummary, renderHardwareReadinessSummary, refreshHardwareFitCache, setupHardwareReadinessControls, loadInstalledModels, unlinkExternalGgufFolder, renderInstalledModels, openDeleteModelModal, closeDeleteModelModal, isSameModelTag, renderRecommendedModels, syncDownloadUI, loadRecommendedModels, pauseActiveDownload, cancelActiveDownload, resumeActiveDownload, getNavigableCustomModelItems, setupCustomModelDropdown, openCustomModelMenu, closeCustomModelMenu, classifyModelTier, getModelCategoryBadge, updateTriggerLabel, populateModelSelectors, syncActiveModelAcrossViews, switchModel, checkInstallPathStorage, openModelInstallModal, handleDownloadSuccess, handleDownloadFailure, startModelDownload, pullModel, setupCloudKeys, openApiKeyModal, closeApiKeyModal, openRemoveKeyModal, closeRemoveKeyModal, classifyModelStrategy, positionHeaderFloatingPopover, syncChatToolsBadge, closeChatToolsMenu, syncChatHeaderCompactMode, setupChatToolsMenu, closeChatOptionsPopover, syncChatOptionsUI, setupChatOptionsPopover, updateVirtualModelsBarActive, hwFitCache, MODEL_TIER_KEYWORDS, MODEL_TIER_BADGES, MODEL_TIER_STRATEGY }, "models/hardware_fit.js");
-defineGlobalState("pendingDeleteModel", () => pendingDeleteModel, (__v) => { pendingDeleteModel = __v; });
-defineGlobalState("pendingDeleteBtn", () => pendingDeleteBtn, (__v) => { pendingDeleteBtn = __v; });
-defineGlobalState("latestRecommendedModels", () => latestRecommendedModels, (__v) => { latestRecommendedModels = __v; });
-defineGlobalState("recommendedSearchQuery", () => recommendedSearchQuery, (__v) => { recommendedSearchQuery = __v; });
-defineGlobalState("recommendedCategoryFilter", () => recommendedCategoryFilter, (__v) => { recommendedCategoryFilter = __v; });
-defineGlobalState("currentInstallTargetModel", () => currentInstallTargetModel, (__v) => { currentInstallTargetModel = __v; });
-defineGlobalState("currentInstallTargetPath", () => currentInstallTargetPath, (__v) => { currentInstallTargetPath = __v; });
-defineGlobalState("isModelDownloading", () => isModelDownloading, (__v) => { isModelDownloading = __v; });
-defineGlobalState("isDownloadPaused", () => isDownloadPaused, (__v) => { isDownloadPaused = __v; });
-defineGlobalState("activeDownloadingModelTag", () => activeDownloadingModelTag, (__v) => { activeDownloadingModelTag = __v; });
-defineGlobalState("activeDownloadPct", () => activeDownloadPct, (__v) => { activeDownloadPct = __v; });
-defineGlobalState("activeDownloadBytes", () => activeDownloadBytes, (__v) => { activeDownloadBytes = __v; });
-defineGlobalState("activeDownloadSpeed", () => activeDownloadSpeed, (__v) => { activeDownloadSpeed = __v; });
-defineGlobalState("activeDownloadStatus", () => activeDownloadStatus, (__v) => { activeDownloadStatus = __v; });
-defineGlobalState("activeDownloadAbortController", () => activeDownloadAbortController, (__v) => { activeDownloadAbortController = __v; });
-defineGlobalState("pendingRemoveProviderId", () => pendingRemoveProviderId, (__v) => { pendingRemoveProviderId = __v; });
-defineGlobalState("pendingRemoveProviderName", () => pendingRemoveProviderName, (__v) => { pendingRemoveProviderName = __v; });
+// Cross-module state setters
+export function __set__activeTriggerLabel(next) {
+  _activeTriggerLabel = next;
+  return _activeTriggerLabel;
+}
+export function __set__pendingPreloadModel(next) {
+  _pendingPreloadModel = next;
+  return _pendingPreloadModel;
+}
+export function __set_activeDownloadBytes(next) {
+  activeDownloadBytes = next;
+  return activeDownloadBytes;
+}
+export function __set_activeDownloadPct(next) {
+  activeDownloadPct = next;
+  return activeDownloadPct;
+}
+export function __set_activeDownloadSpeed(next) {
+  activeDownloadSpeed = next;
+  return activeDownloadSpeed;
+}
+export function __set_activeDownloadStatus(next) {
+  activeDownloadStatus = next;
+  return activeDownloadStatus;
+}
+export function __set_activeDownloadingModelTag(next) {
+  activeDownloadingModelTag = next;
+  return activeDownloadingModelTag;
+}
+export function __set_activeModel(next) {
+  activeModel = next;
+  return activeModel;
+}
+export function __set_availableModels(next) {
+  availableModels = next;
+  return availableModels;
+}
+export function __set_compareModels(next) {
+  compareModels = next;
+  return compareModels;
+}
+export function __set_currentInstallTargetModel(next) {
+  currentInstallTargetModel = next;
+  return currentInstallTargetModel;
+}
+export function __set_currentInstallTargetPath(next) {
+  currentInstallTargetPath = next;
+  return currentInstallTargetPath;
+}
+export function __set_isDownloadPaused(next) {
+  isDownloadPaused = next;
+  return isDownloadPaused;
+}
+export function __set_isModelDownloading(next) {
+  isModelDownloading = next;
+  return isModelDownloading;
+}
+export function __set_latestRecommendedModels(next) {
+  latestRecommendedModels = next;
+  return latestRecommendedModels;
+}
+export function __set_pendingDeleteBtn(next) {
+  pendingDeleteBtn = next;
+  return pendingDeleteBtn;
+}
+export function __set_pendingDeleteModel(next) {
+  pendingDeleteModel = next;
+  return pendingDeleteModel;
+}
+export function __set_pendingRemoveProviderId(next) {
+  pendingRemoveProviderId = next;
+  return pendingRemoveProviderId;
+}
+export function __set_pendingRemoveProviderName(next) {
+  pendingRemoveProviderName = next;
+  return pendingRemoveProviderName;
+}
+export function __set_serverVisionReady(next) {
+  serverVisionReady = next;
+  return serverVisionReady;
+}

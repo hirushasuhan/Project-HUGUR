@@ -1,18 +1,163 @@
 // HUGUR Studio ES Module: office/virtual_office.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { showSystemNotification } from "../chat/bulk_select.js";
+import {
+  agencyCatalog,
+  agencyDivisions,
+  getFilteredAgencyAgents,
+  getFilteredAgencyAgentsWithTotal,
+  isSkillsViewActive,
+} from "../chat/followups.js";
+import { activeProjectPath } from "../chat/renderer.js";
+import { openNativeFileDialog, openNativeFolderDialog } from "../projects/workspace_providers.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  SVG_ICONS,
+  btnMcpDismissProbe,
+  btnMcpFormatJson,
+  btnMcpImportFile,
+  btnMcpInspectorConnect,
+  btnMcpKeepDraft,
+  btnMcpMoveToVault,
+  btnMcpProbeChanges,
+  btnMcpReloadLatest,
+  btnMcpValidateApply,
+  btnMcpVaultSecret,
+  btnPullModel,
+  btnRefreshModels,
+  btnRunTeam,
+  chatInput,
+  delivTabBtns,
+  fetchBridgeJson,
+  formAddPlugin,
+  formatPanelErrorMessage,
+  formatPerformativeLabel,
+  mcpInspectorServerBadges,
+  mcpInspectorServerBar,
+  mcpInspectorServerStrip,
+  mcpInspectorSummary,
+  mcpInspectorToolsList,
+  mcpJsonEditor,
+  mcpJsonErrorBar,
+  mcpJsonFileInput,
+  mcpJsonStatusBadge,
+  mcpProbeStatusBanner,
+  mcpProbeStatusContent,
+  mcpSecretWarningBanner,
+  mcpSecretWarningText,
+  mcpServersCount,
+  mcpStudioSplit,
+  mcpSyncBanner,
+  mcpSyncBannerText,
+  mcpToolFilterInput,
+  pluginCatInput,
+  pluginDescInput,
+  pluginNameInput,
+  pullModelNameInput,
+  renderPanelErrorState,
+  skillsCatalogGrid,
+  teamActivityFeed,
+  teamDeliverableView,
+  teamRosterCards,
+  toggleFactcheck,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  _officeFallbackPoller,
+  _sseConnected,
+  applyFactcheckState,
+  applyInternetState,
+  currentTab,
+  isAppWindowHidden,
+  isInternetOnline,
+  isLabEnabled,
+  openOnlineConsentModal,
+  refreshSkillSlashCommands,
+  renderAccessibleIconButtonHtml,
+  showToast,
+  switchTab,
+  updateComposerPrivacyBar,
+  updateInternetUIState,
+} from "../client/lifecycle.js";
+import { loadCoworkData } from "../cowork/cowork_controller.js";
+import {
+  __set_currentInstallTargetPath,
+  activeDownloadingModelTag,
+  activeModel,
+  availableModels,
+  cancelActiveDownload,
+  checkInstallPathStorage,
+  closeDeleteModelModal,
+  currentInstallTargetModel,
+  currentInstallTargetPath,
+  isDownloadPaused,
+  isModelDownloading,
+  isSameModelTag,
+  latestRecommendedModels,
+  loadInstalledModels,
+  loadRecommendedModels,
+  openModelInstallModal,
+  pauseActiveDownload,
+  pendingDeleteBtn,
+  pendingDeleteModel,
+  renderRecommendedModels,
+  resumeActiveDownload,
+  startModelDownload,
+  syncChatOptionsUI,
+} from "../models/hardware_fit.js";
+import {
+  DisclosureOverlayController,
+  _modalA11yController,
+  addHubWatchFolder,
+  initModelHub,
+  loadHubWatchFolders,
+} from "../models/model_hub.js";
+import { cloneAgencyRoleIntoPresetDrawer } from "../presets/presets_controller.js";
+import {
+  TrustStateStore,
+  __set__pendingRemoveOfficeRole,
+  _focusAdjacentOfficeControl,
+  _pendingRemoveOfficeRole,
+  buildCatalogHirePayload,
+  deliverablesTabController,
+  fetchOfficeControlPlane,
+  isCatalogAgentStaffed,
+  loadProjectFiles,
+  renderOfficeControlPanes,
+  showPaiAlert,
+  showPaiConfirm,
+  syncOfficeRosterSelectors,
+  updateTeamRosterHeadingCount,
+} from "../security/trust_drawer.js";
+import { escapeHtml, renderAccessibleTable, renderScrollableCodeRegion } from "../settings/updater_controller.js";
+import { API_BASE, sanitizeUrl } from "../state/store.js";
+export let _activeOfficeRunId = "";
+export let _activeOfficeSubscription = null;
+export let _lastOfficeControlSnapshot = null;
+export let _lastOfficeState = null;
+export let _mcpExpandedToolKeys = new Set();
+export let _mcpSelectedServerName = "";
+export let _mcpStudioLiveTools = [];
+export let _mcpStudioProbeCache = {};
+export let _mcpStudioServers = [];
+export let _officeAutoFollow = true;
+export let _officeRenderDirty = false;
+export let _scanExternalWorkspaceSkills = false;
+export let _selectedOfficeRole = "project_manager";
+export let currentDeliverables = { plan: "", specialist: "", code: {}, qa: "" };
+export let recommendedCategoryFilter = "all";
+export let recommendedSearchQuery = "";
+export let teamRosterData = [];
+
 
 // ============================================================================
 // Virtual Software Development Office Controller (Live Desks, Batons & Thoughts)
 // ============================================================================
-let _activeOfficeRunId = "";
-let _lastOfficeState = null;
-let _selectedOfficeRole = "project_manager";
-let _pendingRemoveOfficeRole = null;
-let _officeAutoFollow = true;
-let _lastOfficeRunId = "";
+
+
 let _lastOfficeSeq = 0;
 let _lastOfficeRevisions = { tickets: 0, budget: 0, office_control: 0, deliverables: 0 };
-let _officeRenderDirty = false;
+
 let _officePendingMessages = false;
 let _officeRafId = null;
 let _officeResyncInFlight = false;
@@ -326,7 +471,7 @@ export function renderOfficeRoleInspector(state) {
   const pendingRemove = typeof _pendingRemoveOfficeRole !== "undefined" ? _pendingRemoveOfficeRole : null;
   if (!isCustomRole || pendingRemove !== roleId) {
     if (typeof _pendingRemoveOfficeRole !== "undefined" && _pendingRemoveOfficeRole !== null && _pendingRemoveOfficeRole !== roleId) {
-      _pendingRemoveOfficeRole = null;
+      (typeof __set__pendingRemoveOfficeRole === "function" ? __set__pendingRemoveOfficeRole(null) : (globalThis._pendingRemoveOfficeRole = (null)));
     }
     if (removeConfirmBar) {
       removeConfirmBar.classList.add("hidden");
@@ -625,7 +770,7 @@ export function renderVirtualOfficeStage(state, opts = {}) {
         const lifecycle = String(orgMeta.lifecycle_state || "ready");
         roles[rid] = {
           role: rid,
-          title: String(orgMeta.title || rid.replace(/[_\-]+/g, " ")),
+          title: String(orgMeta.title || rid.replace(/[_-]+/g, " ")),
           badge: String(orgMeta.badge || rid.slice(0, 2).toUpperCase()),
           status: lifecycle === "paused" ? "PAUSED" : "WAITING",
           progress_pct: 0,
@@ -895,7 +1040,7 @@ export function mergeOfficeDeltaIntoState(delta) {
     merged.revisions = { ..._lastOfficeRevisions };
   }
 
-  if (runId) _lastOfficeRunId = runId;
+  if (runId) { /* runId tracked via uiState._activeOfficeRunId */ }
   if (incomingSeq > 0) _lastOfficeSeq = incomingSeq;
   return { ignored: false, state: merged, hasNewMessages };
 }
@@ -919,7 +1064,7 @@ export function updateCurrentDeliverablesFromSnap(snap) {
 export function applyOfficeStatusSnapshot(snap, opts = {}) {
   if (!snap || typeof snap !== "object") return;
   let merged = snap;
-  let hasNewMessages = false;
+  let hasNewMessages;
 
   if (snap.delta === true) {
     const res = mergeOfficeDeltaIntoState(snap);
@@ -928,7 +1073,7 @@ export function applyOfficeStatusSnapshot(snap, opts = {}) {
     hasNewMessages = res.hasNewMessages;
   } else {
     merged = snap;
-    if (snap.run_id) _lastOfficeRunId = snap.run_id;
+    if (snap.run_id) { /* run_id tracked via uiState._activeOfficeRunId */ }
     if (typeof snap.seq === "number") _lastOfficeSeq = snap.seq;
     if (snap.revisions && typeof snap.revisions === "object") {
       _lastOfficeRevisions = { ..._lastOfficeRevisions, ...snap.revisions };
@@ -1149,8 +1294,8 @@ export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstat
   return html;
 }
 
-export function renderTeamRoster(roster, availableModels) {
-  window.__lastTeamRosterState = { roster, availableModels };
+export function renderTeamRoster(roster, rosterAvailableModels) {
+  window.__lastTeamRosterState = { roster, availableModels: rosterAvailableModels };
   if (Array.isArray(roster)) {
     updateTeamRosterHeadingCount(roster.length);
   }
@@ -1167,7 +1312,7 @@ export function renderTeamRoster(roster, availableModels) {
                     member.role === "debugger" ? `<svg class="role-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="8" height="14" x="8" y="5" rx="4"></rect><path d="m19 7-3 2"></path><path d="m5 7 3 2"></path><path d="m19 19-3-2"></path><path d="m5 19 3-2"></path><path d="M20 13h-4"></path><path d="M4 13h4"></path><path d="m10 4 1 2"></path><path d="m14 4-1 2"></path></svg>` :
                     SVG_ICONS.qa;
 
-    const modelOptions = buildGroupedModelOptionsHtml(member.current_model, false, availableModels);
+    const modelOptions = buildGroupedModelOptionsHtml(member.current_model, false, rosterAvailableModels);
 
     card.innerHTML = `
       <div class="role-card-header">
@@ -2662,14 +2807,11 @@ export async function loadMcpVerifiedRegistry(refreshLive = false) {
   }
 }
 
-let _mcpStudioServers = [];
-let _mcpStudioLiveTools = [];
-let _mcpStudioProbeCache = {};
+
 let _mcpServerErrors = {};
 let _mcpLastValidJsonSnapshot = "";
-let _mcpSelectedServerName = "";
-let _mcpExpandedToolKeys = new Set();
-let _mcpDetectedSecrets = [];
+
+
 let _mcpVaultRefsSet = new Set();
 let _mcpVaultStorageMeta = {
   storage_mode: "local_file_permissions",
@@ -2685,6 +2827,13 @@ let _mcpSecretModalState = {
   canInsert: true,
   previousFocus: null,
 };
+
+export function getMcpVaultStoragePhrase() {
+  if (_mcpVaultStorageMeta.storage_mode === "windows_dpapi") {
+    return "protected with Windows Credential Protection";
+  }
+  return "stored locally with owner-only file permissions";
+}
 
 export function updateMcpVaultStorageCopy(meta) {
   if (meta && typeof meta === "object") {
@@ -2882,7 +3031,7 @@ function _resetMcpSecretModalToVaultDefaults() {
   if (placementField) placementField.classList.remove("hidden");
 }
 
-function closeMcpSecretModal(options = {}) {
+export function closeMcpSecretModal(options = {}) {
   const restoreFocus = options.restoreFocus !== false;
   const modal = document.getElementById("mcp-secret-modal");
   const refInput = document.getElementById("mcp-secret-ref-input");
@@ -2952,7 +3101,7 @@ function closeMcpSecretModal(options = {}) {
     const applyFocus = () => {
       if (!targetFocus || !targetFocus.isConnected || targetFocus.disabled) return;
       if (typeof targetFocus.focus === "function") {
-        try { targetFocus.focus(); } catch {}
+        try { targetFocus.focus(); } catch { /* ignore */ }
       }
     };
     applyFocus();
@@ -3170,7 +3319,7 @@ export function parseMcpEditorConfigForMerge(actionLabel = "modifying mcp.json")
   if (!raw.trim()) {
     return { ok: true, doc: { mcpServers: {} } };
   }
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
@@ -3231,11 +3380,10 @@ export function hideMcpSyncBanner() {
 export function lintMcpJsonEditor() {
   if (!mcpJsonEditor) return { valid: false, parsed: null, secrets: [] };
   const raw = mcpJsonEditor.value || "";
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    _mcpDetectedSecrets = [];
     if (mcpJsonStatusBadge) {
       mcpJsonStatusBadge.textContent = "INVALID JSON";
       mcpJsonStatusBadge.className = "mcp-status-badge invalid";
@@ -3246,7 +3394,6 @@ export function lintMcpJsonEditor() {
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !parsed.mcpServers || typeof parsed.mcpServers !== "object" || Array.isArray(parsed.mcpServers)) {
-    _mcpDetectedSecrets = [];
     if (mcpJsonStatusBadge) {
       mcpJsonStatusBadge.textContent = "INVALID SCHEMA";
       mcpJsonStatusBadge.className = "mcp-status-badge invalid";
@@ -3257,7 +3404,6 @@ export function lintMcpJsonEditor() {
   }
 
   const secrets = detectPlaintextSecretsInMcpJson(parsed);
-  _mcpDetectedSecrets = secrets;
   renderMcpJsonErrorBar("");
 
   if (secrets.length > 0) {
@@ -5284,7 +5430,7 @@ export function setupFineTuneLab() {
         }
         statusBox.textContent = d.note || "Ready to export dataset or script.";
       }
-    } catch {}
+    } catch { /* ignore */ }
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
@@ -5531,7 +5677,7 @@ export function setupModels() {
       typeof triggerEl.focus === "function" &&
       document.contains(triggerEl)
     ) {
-      try { triggerEl.focus(); } catch {}
+      try { triggerEl.focus(); } catch { /* ignore */ }
     }
     switchHubImportMode(mode);
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.remove("hidden");
@@ -6039,7 +6185,7 @@ export function setupModels() {
         const initPath = currentInstallTargetPath || "";
         const picked = await openNativeFolderDialog("Select Global Model Storage Directory", initPath);
         if (picked && picked.path) {
-          currentInstallTargetPath = picked.path;
+          (typeof __set_currentInstallTargetPath === "function" ? __set_currentInstallTargetPath(picked.path) : (globalThis.currentInstallTargetPath = (picked.path)));
           try {
             const res = await fetch(`${API_BASE}/api/models/storage`, {
               method: "POST",
@@ -6088,7 +6234,7 @@ export function setupModels() {
             installModalPathInput.value = picked.path;
             checkInstallPathStorage(picked.path);
           }
-          currentInstallTargetPath = picked.path;
+          (typeof __set_currentInstallTargetPath === "function" ? __set_currentInstallTargetPath(picked.path) : (globalThis.currentInstallTargetPath = (picked.path)));
         }
       } catch (err) {
         console.error("Browse error:", err);
@@ -6259,29 +6405,72 @@ export async function loadModelStoragePath() {
   }
 }
 
-
-registerCompatGlobals({ isVirtualOfficeVisible, flushVirtualOfficeRender, scheduleVirtualOfficeRender, getOfficeRoleIconSvg, _syncOfficeProgressBar, renderOfficeWires, renderVirtualOfficeStage, stopOfficePolling, triggerOfficeResync, handleOfficePollingError, fetchOfficeStatusOnce, mergeOfficeDeltaIntoState, updateCurrentDeliverablesFromSnap, applyOfficeStatusSnapshot, ensureOfficePolling, startAsyncOfficeAction, startAsyncTeamSprint, loadTeamRoster, buildGroupedModelOptionsHtml, renderTeamRoster, renderTeamMessages, renderDeliverableTab, syncDynamicMcpPromptsToSlashCommands, setupSkills, renderEccSkillsLibrary, _getSkillsCacheKey, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, renderAgencyDirectory, _formatStarCount, renderMcpVerifiedRegistry, sanitizeMcpVaultRef, insertMcpVaultPlaceholder, closeMcpSecretModal, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList, setupFineTuneLab, setupModels, loadModelStoragePath, OFFICE_DESK_ORDER, OFFICE_ROLE_UI, openMcpRegistrySecretModal, hideMcpSyncBanner, isMcpEditorDirty, showMcpSyncBanner, loadMcpVerifiedRegistry }, "office/virtual_office.js");
-defineGlobalState("_activeOfficeRunId", () => _activeOfficeRunId, (__v) => { _activeOfficeRunId = __v; });
-defineGlobalState("_lastOfficeState", () => _lastOfficeState, (__v) => { _lastOfficeState = __v; });
-defineGlobalState("_selectedOfficeRole", () => _selectedOfficeRole, (__v) => { _selectedOfficeRole = __v; });
-defineGlobalState("_pendingRemoveOfficeRole", () => _pendingRemoveOfficeRole, (__v) => { _pendingRemoveOfficeRole = __v; });
-defineGlobalState("_officeAutoFollow", () => _officeAutoFollow, (__v) => { _officeAutoFollow = __v; });
-defineGlobalState("_lastOfficeRunId", () => _lastOfficeRunId, (__v) => { _lastOfficeRunId = __v; });
-defineGlobalState("_lastOfficeSeq", () => _lastOfficeSeq, (__v) => { _lastOfficeSeq = __v; });
-defineGlobalState("_lastOfficeRevisions", () => _lastOfficeRevisions, (__v) => { _lastOfficeRevisions = __v; });
-defineGlobalState("_officeRenderDirty", () => _officeRenderDirty, (__v) => { _officeRenderDirty = __v; });
-defineGlobalState("_lastOfficeWireHandoffKey", () => _lastOfficeWireHandoffKey, (__v) => { _lastOfficeWireHandoffKey = __v; });
-defineGlobalState("_lastOfficeWireLayoutKey", () => _lastOfficeWireLayoutKey, (__v) => { _lastOfficeWireLayoutKey = __v; });
-defineGlobalState("_officeDeskListenersBound", () => _officeDeskListenersBound, (__v) => { _officeDeskListenersBound = __v; });
-defineGlobalState("_mcpPromptsSyncInFlight", () => _mcpPromptsSyncInFlight, (__v) => { _mcpPromptsSyncInFlight = __v; });
-defineGlobalState("eccSkillsCatalog", () => eccSkillsCatalog, (__v) => { eccSkillsCatalog = __v; });
-defineGlobalState("_skillsCacheData", () => _skillsCacheData, (__v) => { _skillsCacheData = __v; });
-defineGlobalState("_skillsCacheDirty", () => _skillsCacheDirty, (__v) => { _skillsCacheDirty = __v; });
-defineGlobalState("skillsInFlight", () => skillsInFlight, (__v) => { skillsInFlight = __v; });
-defineGlobalState("mcpVerifiedCatalog", () => mcpVerifiedCatalog, (__v) => { mcpVerifiedCatalog = __v; });
-defineGlobalState("mcpInstalledNamesSet", () => mcpInstalledNamesSet, (__v) => { mcpInstalledNamesSet = __v; });
-defineGlobalState("_mcpStudioServers", () => _mcpStudioServers, (__v) => { _mcpStudioServers = __v; });
-defineGlobalState("_mcpStudioLiveTools", () => _mcpStudioLiveTools, (__v) => { _mcpStudioLiveTools = __v; });
-defineGlobalState("_mcpStudioProbeCache", () => _mcpStudioProbeCache, (__v) => { _mcpStudioProbeCache = __v; });
-defineGlobalState("_mcpSelectedServerName", () => _mcpSelectedServerName, (__v) => { _mcpSelectedServerName = __v; });
-defineGlobalState("_mcpExpandedToolKeys", () => _mcpExpandedToolKeys, (__v) => { _mcpExpandedToolKeys = __v; });
+// Cross-module state setters
+export function __set__activeOfficeRunId(next) {
+  _activeOfficeRunId = next;
+  return _activeOfficeRunId;
+}
+export function __set__activeOfficeSubscription(next) {
+  _activeOfficeSubscription = next;
+  return _activeOfficeSubscription;
+}
+export function __set__lastOfficeControlSnapshot(next) {
+  _lastOfficeControlSnapshot = next;
+  return _lastOfficeControlSnapshot;
+}
+export function __set__lastOfficeState(next) {
+  _lastOfficeState = next;
+  return _lastOfficeState;
+}
+export function __set__mcpExpandedToolKeys(next) {
+  _mcpExpandedToolKeys = next;
+  return _mcpExpandedToolKeys;
+}
+export function __set__mcpSelectedServerName(next) {
+  _mcpSelectedServerName = next;
+  return _mcpSelectedServerName;
+}
+export function __set__mcpStudioLiveTools(next) {
+  _mcpStudioLiveTools = next;
+  return _mcpStudioLiveTools;
+}
+export function __set__mcpStudioProbeCache(next) {
+  _mcpStudioProbeCache = next;
+  return _mcpStudioProbeCache;
+}
+export function __set__mcpStudioServers(next) {
+  _mcpStudioServers = next;
+  return _mcpStudioServers;
+}
+export function __set__officeAutoFollow(next) {
+  _officeAutoFollow = next;
+  return _officeAutoFollow;
+}
+export function __set__officeRenderDirty(next) {
+  _officeRenderDirty = next;
+  return _officeRenderDirty;
+}
+export function __set__scanExternalWorkspaceSkills(next) {
+  _scanExternalWorkspaceSkills = next;
+  return _scanExternalWorkspaceSkills;
+}
+export function __set__selectedOfficeRole(next) {
+  _selectedOfficeRole = next;
+  return _selectedOfficeRole;
+}
+export function __set_currentDeliverables(next) {
+  currentDeliverables = next;
+  return currentDeliverables;
+}
+export function __set_recommendedCategoryFilter(next) {
+  recommendedCategoryFilter = next;
+  return recommendedCategoryFilter;
+}
+export function __set_recommendedSearchQuery(next) {
+  recommendedSearchQuery = next;
+  return recommendedSearchQuery;
+}
+export function __set_teamRosterData(next) {
+  teamRosterData = next;
+  return teamRosterData;
+}

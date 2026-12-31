@@ -1,5 +1,43 @@
 // HUGUR Studio ES Module: chat/dispatcher.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { isSessionGenerating, saveTurnToSessionById, showSystemNotification, syncSendButtonForActiveSession } from "./bulk_select.js";
+import {
+  activeDagState,
+  activeSessionId,
+  applyDagTreeToUi,
+  buildCleanHistoryFromMessages,
+  createErrorAssistantRecord,
+  extractTurnMetaFromDagPath,
+  generateChatMessageId,
+  loadSessionMessages,
+  patchMessageNodeTurnMeta,
+  rebuildChatHistoryFromSession,
+  renderAssistantSessionRecord,
+  renderBranchesDrawer,
+} from "./dag_branches.js";
+import { maybeAutoReadAssistantMessage, patchSidebarGeneratingState, renderChatHistorySidebar } from "./folders.js";
+import { activeRagCollectionIds, requestAndRenderFollowups } from "./followups.js";
+import { finalizeAbortedChatJob, setSendButtonState } from "./generation.js";
+import { DEFAULT_CHAT_INFERENCE_PARAMS, ensureStructuredOutputValidBeforeSend, getActiveSessionInferenceParams, normalizeReasoningEffort } from "./inference_params.js";
+import {
+  _applyInlineMd,
+  _buildCodeBlockHeaderInnerHtml,
+  _buildMdTableHeaderMeta,
+  _isMdTableRow,
+  _isMdTableSep,
+  _renderMdTableRowCellsHtml,
+  _splitTableCells,
+  activeProjectPath,
+  chatHistory,
+  escapeHtml,
+  formatMarkdown,
+  updateAssistantError,
+} from "./renderer.js";
+import { _scrollMessagesListToBottom, chatForm, chatInput, isMessagesListSticky, messagesList } from "../client/bridge.js";
+import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
+import { callIfLoaded, ensurePreviewHost, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
+import { API_BASE } from "../state/store.js";
+import { chatSessions } from "./history_db.js";
 
 // -----------------------------------------------------------------------------
 // Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
@@ -136,11 +174,18 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     pendingJobInfo.responseFormat = activeInfParams.response_format || null;
     const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
     const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
+    const _compareMod = getLoadedFeatureModule("compare");
+    const _hwMod = getLoadedFeatureModule("hardware_fit");
+    const _presetsMod = getLoadedFeatureModule("presets_controller");
+    const _ragMod = getLoadedFeatureModule("documents_drawer");
+    const _activeModel = _hwMod?.activeModel || "";
+    const _activePresetId = _presetsMod?.activePresetId ?? null;
+    const _ragSettings = _ragMod?.ragSettings;
     const payload =
-      typeof buildChatSubmitPayload === "function"
-        ? buildChatSubmitPayload({
+      typeof _compareMod?.buildChatSubmitPayload === "function"
+        ? _compareMod.buildChatSubmitPayload({
             prompt: promptToSend,
-            model: activeModel,
+            model: _activeModel,
             sessionId: targetSessionId,
             projectPath: activeProjectPath,
             isTeam,
@@ -152,8 +197,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             attachments: sentAttachments,
             inferenceParams: activeInfParams,
             collectionIds: [...activeRagCollectionIds],
-            presetId: typeof activePresetId !== "undefined" ? activePresetId : null,
-            presetObj: typeof getActivePresetObject === "function" ? getActivePresetObject() : null,
+            presetId: _activePresetId,
+            presetObj: typeof _presetsMod?.getActivePresetObject === "function" ? _presetsMod.getActivePresetObject() : null,
             includeHistory: !omitClientHistory,
             history: effectiveHistory,
             isEphemeral: isEphemeralSession,
@@ -164,7 +209,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
           })
         : {
             prompt: promptToSend,
-            model: activeModel,
+            model: _activeModel,
             session_id: targetSessionId,
             project_path: activeProjectPath,
             is_team_mode: isTeam || trimmedLower.startsWith("/swarm"),
@@ -183,11 +228,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             response_format: activeInfParams.response_format,
             collection_ids: [...activeRagCollectionIds],
             rag_top_k:
-              typeof ragSettings !== "undefined" && ragSettings && Number.isInteger(Number(ragSettings.top_k))
-                ? Math.max(1, Math.min(12, Number(ragSettings.top_k)))
+              _ragSettings && Number.isInteger(Number(_ragSettings.top_k))
+                ? Math.max(1, Math.min(12, Number(_ragSettings.top_k)))
                 : 6,
             rag_search_mode:
-              typeof ragSettings !== "undefined" && ragSettings && ragSettings.search_mode === "keyword"
+              _ragSettings && _ragSettings.search_mode === "keyword"
                 ? "keyword"
                 : "hybrid",
           };
@@ -199,8 +244,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (activeInfParams.stop !== undefined) payload.stop = activeInfParams.stop;
     if (payload.reasoning_effort === undefined && activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
-      if (typeof activePresetId !== "undefined" && activePresetId) {
-        const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+      if (_activePresetId) {
+        const presetObj = typeof _presetsMod?.getActivePresetObject === "function" ? _presetsMod.getActivePresetObject() : null;
         if (
           presetObj &&
           payload.reasoning_effort === DEFAULT_CHAT_INFERENCE_PARAMS.reasoning_effort &&
@@ -364,7 +409,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
         rag_meta: data.rag_meta || null,
         is_image: !!data.is_image,
         image_url: data.image_url,
-        model: data.model || activeModel,
+        model: data.model || (getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
         filename: data.filename,
         is_team: !!data.is_team,
         teamData: data.is_team ? data : null,
@@ -415,7 +460,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
           maybeAutoReadAssistantMessage(botMsgId, storedRecord?.content || data.response || "");
         }
         if (data.is_team && activeProjectPath) {
-          loadProjectFiles(activeProjectPath);
+          callIfLoaded("trust_drawer", "loadProjectFiles", activeProjectPath);
         }
         if (messagesList && typeof messagesList.setAttribute === "function") {
           messagesList.setAttribute("aria-busy", "false");
@@ -576,13 +621,13 @@ export function _advanceMarkdownStreamBoundary(text, state) {
       if (closeIdx !== -1) {
         state.inFence = false;
         const afterClose = line.slice(closeIdx + 3);
-        if (/```[a-zA-Z0-9_\-]*$/.test(afterClose)) {
+        if (/```[a-zA-Z0-9_-]*$/.test(afterClose)) {
           state.inFence = true;
         } else if (!afterClose.trim()) {
           state.committedEnd = lineEnd;
         }
       }
-    } else if (/```[a-zA-Z0-9_\-]*$/.test(line)) {
+    } else if (/```[a-zA-Z0-9_-]*$/.test(line)) {
       state.inFence = true;
     } else if (!line.trim()) {
       state.committedEnd = lineEnd;
@@ -687,7 +732,7 @@ export function _createActiveMarkdownBlock(tailText) {
   const firstTrim = firstLine.trim();
 
   // 1. Fenced code block: opening ```lang\n
-  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_\-]*)$/);
+  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_-]*)$/);
   if (fenceMatch) {
     const rawLang = (fenceMatch[1] || "").trim();
     const language = escapeHtml(rawLang || "code");
@@ -1198,7 +1243,7 @@ export function _getOpenUIActionCallbacks() {
       }
     },
     onConfirmMutation: async (toolName, args, hitlInfo) => {
-      return showPaiConfirm({
+      return invokeLazyFeature("trust_drawer", "showPaiConfirm", {
         title: "Approve OpenUI Action",
         badge: "ToolBroker",
         badgeTone: "warn",
@@ -1328,7 +1373,7 @@ export function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
             }
           },
           onConfirmMutation: async (toolName, args, hitlInfo) => {
-            return showPaiConfirm({
+            return invokeLazyFeature("trust_drawer", "showPaiConfirm", {
               title: "Approve OpenUI Action",
               badge: "ToolBroker",
               badgeTone: "warn",
@@ -1490,7 +1535,7 @@ export function getAdaptiveStreamRenderIntervalMs(textLength) {
   return 50;
 }
 
-function createAdaptiveStreamRenderScheduler(options) {
+export function createAdaptiveStreamRenderScheduler(options) {
   const impl =
     typeof HugurSseStream !== "undefined" &&
     HugurSseStream &&
@@ -1657,7 +1702,7 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
     grounding: res.grounding,
     is_image: !!res.is_image,
     image_url: res.image_url,
-    model: res.model || activeModel,
+    model: res.model || (getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
     filename: res.filename,
     is_team: !!res.is_team,
     teamData: res.is_team ? res : null,
@@ -1737,7 +1782,7 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
         turnMeta: assistantTurnMeta,
       });
       if (res.is_team && activeProjectPath) {
-        loadProjectFiles(activeProjectPath);
+        callIfLoaded("trust_drawer", "loadProjectFiles", activeProjectPath);
       }
     }
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.registerAssistantMessage === "function") {
@@ -1861,7 +1906,7 @@ export async function streamChatJobUntilComplete(taskId) {
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
-      let payload = {};
+      let payload;
       try {
         payload = JSON.parse(rawData);
       } catch {
@@ -2064,7 +2109,7 @@ export function pollChatJobUntilComplete(taskId) {
           return;
         }
 
-        let failedThisTick = false;
+        let failedThisTick;
         try {
           const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`, {
             signal: abortSig,
@@ -2231,7 +2276,3 @@ export function pollChatJobUntilComplete(taskId) {
     }
   });
 }
-
-
-registerCompatGlobals({ hasPersistedBackendDagContext, dispatchChatRequest, _getStreamingMarkdownClient, _invalidateStreamingMarkdownJob, _cancelStreamingMarkdownJob, _invalidateStreamingMarkdownAll, resetStreamingContainerState, _advanceMarkdownStreamBoundary, _appendHtmlBefore, _trimCodeElementWhitespace, _appendInlineHtmlNodes, _createActiveMarkdownBlock, _updateActiveMarkdownBlock, _renderIncrementalMarkdown, renderHybridContentIntoContainer, _updateStreamThinkPre, _scrollMessagesListIfSticky, getAdaptiveStreamRenderIntervalMs, renderStreamingJobPreview, finalizeCompletedChatJob, finalizeFailedChatJob, streamChatJobUntilComplete, pollChatJobUntilComplete, activeChatJobs, MAX_FALLBACK_CHAT_HISTORY_MESSAGES, _streamContainerStates, _hybridSlotStates, _streamThinkStates, createAdaptiveStreamRenderScheduler }, "chat/dispatcher.js");
-defineGlobalState("_streamingMarkdownClient", () => _streamingMarkdownClient, (__v) => { _streamingMarkdownClient = __v; });

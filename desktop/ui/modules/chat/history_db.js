@@ -1,5 +1,83 @@
 // HUGUR Studio ES Module: chat/history_db.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { archiveAllChatSessions, initArchivedChatsModal, initMemoryManagerModal, unarchiveChatSession } from "./archiving.js";
+import {
+  chatSelectionMode,
+  clearFailedBulkVaultBanner,
+  deleteSelectedChatSessions,
+  exitChatSelectionMode,
+  exportAllChatSessions,
+  exportChatSession,
+  exportSelectedChatSessions,
+  invalidateSavedChatTagsCache,
+  normalizeChatTags,
+  openChatTagPopover,
+  reconcileBackendChatJobs,
+  requestSessionTitleGeneration,
+  retryFailedBulkVaultCleanup,
+  saveChatSessions,
+  selectedSessionIds,
+  startHeaderTitleRename,
+  toggleChatSelectionMode,
+  togglePinSelectedChatSessions,
+  toggleSelectAllVisibleSessions,
+} from "./bulk_select.js";
+import {
+  __set_activeSessionId,
+  activeSessionId,
+  clearAllChatSessions,
+  clearChatHistorySearch,
+  confirmLeaveTemporaryChatIfNeeded,
+  createNewChatSession,
+  createNewTemporaryChatSession,
+  discardTemporarySession,
+  initBranchesDrawer,
+  isTemporaryChatDefaultEnabled,
+  isTemporaryChatUrlParamEnabled,
+  isTemporarySession,
+  loadSessionMessages,
+  promoteTemporaryChatSession,
+  switchChatSession,
+  syncSplitOriginUi,
+  toggleTemporaryChatMode,
+} from "./dag_branches.js";
+import {
+  activeFolderMenu,
+  activeRowExportMenu,
+  bindChatHistoryTreeKeyboardNav,
+  closeAllChatExportMenus,
+  createChatFolder,
+  editingFolderId,
+  editingSessionId,
+  handleExportMenuKeydown,
+  hasOpenChatExportMenu,
+  initFolderSettingsDrawer,
+  openMoveToFolderMenu,
+  renderChatHistorySidebar,
+} from "./folders.js";
+import { stripAttachmentForStorage } from "./followups.js";
+import { normalizeChatInferenceParams } from "./inference_params.js";
+import {
+  btnChatHeaderTags,
+  btnClearAllHistory,
+  btnClearChatSearch,
+  btnExportAllHistory,
+  btnExportCurrentChat,
+  btnNewChat,
+  btnToggleChatHistory,
+  chatHeaderExportMenu,
+  chatHistorySearchInput,
+  chatHistorySidebar,
+  currentChatTitle,
+  projectEditorState,
+} from "../client/bridge.js";
+import { flushChatDrafts, loadChatDrafts, restoreChatDraftForSession, showToast } from "../client/lifecycle.js";
+import { callIfLoaded, invokeLazyFeature } from "../core/feature_loader.js";
+
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+export let chatFolders = [];
+export let chatHistorySearchQuery = "";
+export let chatSessions = [];
+
 
 // ==========================================================================
 // Chat History & Saved Conversation Sessions Engine (IndexedDB: hugur_chat_db)
@@ -44,7 +122,6 @@ export function buildSessionSearchText(messages, maxChars = CHAT_SEARCH_DIGEST_M
       totalLen += sepLen + cleaned.length;
     } else {
       parts.push(cleaned.slice(0, remaining).trimEnd());
-      totalLen = limit;
       break;
     }
   }
@@ -157,16 +234,10 @@ export function primeSessionSearchCache(session, bodyText) {
   }
 }
 
-let chatFolders = [];
-let editingFolderId = null;
-let activeFolderSettingsId = null;
-let activeFolderMenu = null;
-let activeFolderMenuAnchor = null;
-let activeFolderMenuRow = null;
-let activeDragPayload = null;
-let chatHistoryReadyPromise = null;
+
 let chatHistoryLifecycleBound = false;
 
+export let chatHistoryReadyPromise = null;
 export const chatHistoryStore = (() => {
   let dbPromise = null;
   let cachedDb = null;
@@ -218,7 +289,7 @@ export const chatHistoryStore = (() => {
     searchBackfillListeners.forEach((fn) => {
       try {
         fn(snapshot);
-      } catch {}
+      } catch { /* ignore */ }
     });
   }
 
@@ -309,7 +380,7 @@ export const chatHistoryStore = (() => {
   function clearLegacyTombstones() {
     try {
       localStorage.removeItem(LEGACY_TOMBSTONES_KEY);
-    } catch {}
+    } catch { /* ignore */ }
   }
 
   function cleanupLegacyLocalStorageKeys() {
@@ -345,7 +416,7 @@ export const chatHistoryStore = (() => {
       }
       memoryMeta.set(parsed.id, toMetaRecord(parsed));
       memoryMessages.set(parsed.id, Array.isArray(parsed.messages) ? parsed.messages : []);
-    } catch {}
+    } catch { /* ignore */ }
   }
 
   function isWriteStillValid(sessionId, writeSeq) {
@@ -535,7 +606,7 @@ export const chatHistoryStore = (() => {
           const db = event.target.result;
           cachedDb = db;
           db.onversionchange = () => {
-            try { db.close(); } catch {}
+            try { db.close(); } catch { /* ignore */ }
             cachedDb = null;
             dbPromise = null;
           };
@@ -568,7 +639,7 @@ export const chatHistoryStore = (() => {
   }
 
   async function migrateLegacyLocalStorage(db) {
-    let raw = null;
+    let raw;
     try {
       raw = localStorage.getItem(LEGACY_CHAT_SESSIONS_KEY);
     } catch {
@@ -576,7 +647,7 @@ export const chatHistoryStore = (() => {
     }
     if (!raw) return { migrated: false };
 
-    let parsed = null;
+    let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
@@ -656,7 +727,7 @@ export const chatHistoryStore = (() => {
             });
           }
         }
-      } catch {}
+      } catch { /* ignore */ }
       hydrateFallbackActiveSession(tombstones);
       return sortSessionMetas(Array.from(memoryMeta.values())).map((m) => ({
         ...m,
@@ -861,7 +932,7 @@ export const chatHistoryStore = (() => {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
           }
         }
-      } catch {}
+      } catch { /* ignore */ }
     };
     removeFallbackIfMatching();
 
@@ -925,7 +996,7 @@ export const chatHistoryStore = (() => {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
           }
         }
-      } catch {}
+      } catch { /* ignore */ }
     };
     removeFallbackIfMatching();
 
@@ -1011,7 +1082,7 @@ export const chatHistoryStore = (() => {
     recordLegacyClearedAll();
     try {
       localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
-    } catch {}
+    } catch { /* ignore */ }
 
     inFlightDestructiveOps += 1;
     const prevOp = pendingFlushPromise.catch(() => {});
@@ -1022,7 +1093,7 @@ export const chatHistoryStore = (() => {
           memoryMessages.clear();
           try {
             localStorage.removeItem(FALLBACK_ACTIVE_SESSION_KEY);
-          } catch {}
+          } catch { /* ignore */ }
         }
 
         const db = await openDb();
@@ -1518,6 +1589,9 @@ export function setChatHistoryCollapsed(collapsed, options = {}) {
 }
 
 export function initChatHistory({ deferBackendReconcile = false } = {}) {
+  if (typeof uiState === "undefined") {
+    globalThis.uiState = globalThis;
+  }
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
   if (typeof loadChatDrafts === "function") {
@@ -1610,9 +1684,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
   }
 
   // Guided Chat Import button, file input, and sidebar .json drag-and-drop
-  if (typeof initChatImportUi === "function") {
-    initChatImportUi();
-  }
+  callIfLoaded("import_modal", "initChatImportUi");
 
   // Chat header tags button
   const headerTagsBtn = typeof btnChatHeaderTags !== "undefined" ? btnChatHeaderTags : document.getElementById("btn-chat-header-tags");
@@ -1737,9 +1809,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
       e.stopPropagation();
       const fmt = itemBtn.getAttribute("data-export-format") || "md";
       closeAllChatExportMenus();
-      if (typeof closeChatToolsMenu === "function") {
-        closeChatToolsMenu({ restoreFocus: false });
-      }
+      callIfLoaded("hardware_fit", "closeChatToolsMenu", { restoreFocus: false });
       exportChatSession(activeSessionId, fmt);
     });
   }
@@ -1941,7 +2011,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
 
   btnClearAllHistory?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
-    const choice = await showPaiConfirm({
+    const choice = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
       title: "Clear Conversation History",
       badge: "Destructive",
       badgeTone: "danger",
@@ -1972,9 +2042,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
   });
 
   initBranchesDrawer();
-  if (typeof initDocumentsDrawer === "function") {
-    initDocumentsDrawer();
-  }
+  callIfLoaded("documents_drawer", "initDocumentsDrawer");
   if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.init === "function") {
     window.HugurArtifactPreviewHost.init();
   }
@@ -2020,10 +2088,10 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
       if (!targetSession) {
         createNewChatSession(false, { ephemeral: false });
       } else {
-        activeSessionId = targetSession.id;
+        (typeof __set_activeSessionId === "function" ? __set_activeSessionId(targetSession.id) : (globalThis.activeSessionId = (targetSession.id)));
         try {
           localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
-        } catch {}
+        } catch { /* ignore */ }
         renderChatHistorySidebar();
         await ensureSessionMessagesLoaded(targetSession);
         if (activeSessionId === targetSession.id) {
@@ -2049,14 +2117,20 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
   return chatHistoryReadyPromise;
 }
 
-
-registerCompatGlobals({ buildSessionSearchText, invalidateSessionSearchCache, getSessionSearchCache, ensureChatHistoryReady, ensureSessionMessagesLoaded, cancelPendingChatHistorySearch, handleSidebarSearchBackfillUpdate, setChatHistoryCollapsed, initChatHistory, CHAT_DB_NAME, CHAT_DB_VERSION, CHAT_STORE_META, CHAT_STORE_MESSAGES, MAX_FOLDER_DEPTH, LEGACY_CHAT_SESSIONS_KEY, ACTIVE_CHAT_SESSION_KEY, CHAT_SAVE_DEBOUNCE_MS, CHAT_SEARCH_DEBOUNCE_MS, CHAT_SEARCH_DIGEST_MAX_CHARS, chatHistoryStore }, "chat/history_db.js");
-defineGlobalState("chatFolders", () => chatFolders, (__v) => { chatFolders = __v; });
-defineGlobalState("editingFolderId", () => editingFolderId, (__v) => { editingFolderId = __v; });
-defineGlobalState("activeFolderSettingsId", () => activeFolderSettingsId, (__v) => { activeFolderSettingsId = __v; });
-defineGlobalState("activeFolderMenu", () => activeFolderMenu, (__v) => { activeFolderMenu = __v; });
-defineGlobalState("activeFolderMenuAnchor", () => activeFolderMenuAnchor, (__v) => { activeFolderMenuAnchor = __v; });
-defineGlobalState("activeFolderMenuRow", () => activeFolderMenuRow, (__v) => { activeFolderMenuRow = __v; });
-defineGlobalState("activeDragPayload", () => activeDragPayload, (__v) => { activeDragPayload = __v; });
-defineGlobalState("chatHistoryReadyPromise", () => chatHistoryReadyPromise, (__v) => { chatHistoryReadyPromise = __v; });
-defineGlobalState("chatHistoryLifecycleBound", () => chatHistoryLifecycleBound, (__v) => { chatHistoryLifecycleBound = __v; });
+// Cross-module state setters
+export function __set_chatFolders(next) {
+  chatFolders = next;
+  return chatFolders;
+}
+export function __set_chatHistoryReadyPromise(next) {
+  chatHistoryReadyPromise = next;
+  return chatHistoryReadyPromise;
+}
+export function __set_chatHistorySearchQuery(next) {
+  chatHistorySearchQuery = next;
+  return chatHistorySearchQuery;
+}
+export function __set_chatSessions(next) {
+  chatSessions = next;
+  return chatSessions;
+}

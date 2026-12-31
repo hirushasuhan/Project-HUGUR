@@ -12,7 +12,6 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const path = require("node:path");
 const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");
@@ -284,6 +283,11 @@ function buildCoreSandbox({ fetchImpl, hiddenInitial = false, checkServerHealthI
     fetch: fetchImpl || (async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })),
     isAppWindowHidden: () => hidden,
     updateEngineHealthPopoverState: (st) => popoverStates.push(st),
+    callIfLoaded: (_mod, fn, ...args) => {
+      if (typeof sandbox[fn] === "function") return sandbox[fn](...args);
+      return undefined;
+    },
+    getLoadedFeatureModule: () => sandbox,
     checkServerHealth: checkServerHealthImpl || (async () => true),
     document: {
       getElementById: (id) => elements[id] || null,
@@ -291,6 +295,7 @@ function buildCoreSandbox({ fetchImpl, hiddenInitial = false, checkServerHealthI
     window: {},
   };
   sandbox.window = sandbox;
+  sandbox.uiState = sandbox;
 
   vm.createContext(sandbox);
   vm.runInContext(
@@ -393,8 +398,14 @@ function buildOfficeFallbackSandbox({ fetchImpl, hiddenInitial = false, sseConne
     isVirtualOfficeVisible: () => true,
     renderDeliverableTab: (tab) => deliverableTabCalls.push(tab),
     loadCoworkData: () => {},
+    callIfLoaded: (_mod, fn, ...args) => {
+      if (typeof sandbox[fn] === "function") return sandbox[fn](...args);
+      return undefined;
+    },
+    getLoadedFeatureModule: () => sandbox,
   };
   sandbox.window = sandbox;
+  sandbox.uiState = sandbox;
 
   vm.createContext(sandbox);
   vm.runInContext(
