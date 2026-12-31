@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: state/workspace_context_store.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import { fetchBridgeJson, runBridgeAction } from "../client/bridge.js";
 
 /**
  * Shared reactive store for Cowork mounted workspace folders and active run target.
@@ -171,5 +171,3 @@ export const WorkspaceContextStore = (() => {
     disconnectFolder,
   });
 })();
-
-registerCompatGlobals({ WorkspaceContextStore }, "state/workspace_context_store.js");

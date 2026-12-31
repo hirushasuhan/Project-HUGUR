@@ -62,7 +62,7 @@
       if (result && typeof result.catch === "function") {
         result.catch(function () {});
       }
-    } catch {}
+    } catch { /* ignore */ }
   }
 
   /**

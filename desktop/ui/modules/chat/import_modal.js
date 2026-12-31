@@ -1,5 +1,30 @@
 // HUGUR Studio ES Module: chat/import_modal.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import {
+  extractImportTags,
+  formatFolderAsJson,
+  invalidateSavedChatTagsCache,
+  normalizeChatTags,
+  sanitizeExportFilename,
+  triggerBlobDownload,
+} from "./bulk_select.js";
+import {
+  activeSessionId,
+  fetchAndHydrateSessionDag,
+  loadSessionMessages,
+  switchChatSession,
+} from "./dag_branches.js";
+import { closeAllChatExportMenus, collectDescendantFolderIds, renderChatHistorySidebar } from "./folders.js";
+import {
+  chatFolders,
+  chatHistoryStore,
+  chatSessions,
+  ensureChatHistoryReady,
+  ensureSessionMessagesLoaded,
+} from "./history_db.js";
+import { chatHistorySidebar } from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { API_BASE } from "../state/store.js";
+
 
 // =========================================================================
 // Guided Chat Import Modal (HUGUR, ChatGPT conversations.json, Open WebUI)
@@ -30,7 +55,7 @@ export function isUnsafeImportSessionId(rawId) {
 export function sanitizeImportSessionId(rawId) {
   const s = String(rawId || "").trim();
   if (!s) return `import_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  return s.replace(/[^a-zA-Z0-9_\-]/g, "_") || `import_${Date.now()}`;
+  return s.replace(/[^a-zA-Z0-9_-]/g, "_") || `import_${Date.now()}`;
 }
 
 export function normalizeImportIsoTimestamp(val, fallbackIso) {
@@ -94,8 +119,8 @@ export function parseTreeMapConversation(rawNodes, currentNodeId, mode) {
   for (const [nid, node] of Object.entries(rawNodes || {})) {
     if (!node || typeof node !== "object") continue;
     const key = String(nid);
-    let parentId = null;
-    let children = [];
+    let parentId;
+    let children;
     let extracted = null;
     if (mode === "chatgpt") {
       parentId = node.parent != null ? String(node.parent) : null;
@@ -297,15 +322,15 @@ export function detectAndParseChatImportData(parsed, existingIdSet) {
       ? sanitizeImportSessionId(rawId)
       : `import_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
 
-    let title = "Imported Conversation";
+    let title;
     let createdAt = nowIso;
-    let updatedAt = nowIso;
+    let updatedAt;
     let pinned = false;
     let titleEdited = true;
-    let activeMessages = [];
-    let messageCount = 0;
-    let branchCount = 1;
-    let rawPayload = null;
+    let activeMessages;
+    let messageCount;
+    let branchCount;
+    let rawPayload;
 
     if (formatKey === "chatgpt") {
       if (!isObj(entry.mapping)) {
@@ -513,7 +538,7 @@ export async function parseLoadedChatImportFile(file) {
   chatImportState.formatKey = "";
   chatImportState.formatLabel = "";
 
-  let rawText = "";
+  let rawText;
   try {
     rawText = await file.text();
   } catch (err) {
@@ -522,7 +547,7 @@ export async function parseLoadedChatImportFile(file) {
     return;
   }
 
-  let parsed = null;
+  let parsed;
   try {
     parsed = JSON.parse(rawText);
   } catch (err) {
@@ -1086,6 +1111,3 @@ export async function exportChatFolder(folderId) {
     "success"
   );
 }
-
-
-registerCompatGlobals({ isUnsafeImportSessionId, sanitizeImportSessionId, normalizeImportIsoTimestamp, parseTreeMapConversation, detectAndParseChatImportData, closeChatImportModal, renderChatImportModal, allocateClientUniqueSessionId, commitChatImport, initChatImportUi, exportChatFolder, chatImportState }, "chat/import_modal.js");

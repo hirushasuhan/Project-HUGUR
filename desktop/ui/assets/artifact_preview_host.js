@@ -48,12 +48,17 @@
         global.crypto.getRandomValues(buf);
         return `rt-${_renderTokenSeq}-${buf[0].toString(16)}${buf[1].toString(16)}`;
       }
-    } catch {}
+    } catch { /* ignore */ }
     return `rt-${_renderTokenSeq}-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`;
   }
 
   function _truncateDiagnosticText(val, maxLen) {
-    const str = String(val == null ? "" : val).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ").trim();
+    const str = Array.from(String(val == null ? "" : val), (ch) => {
+      const code = ch.charCodeAt(0);
+      return code <= 0x08 || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f) || code === 0x7f
+        ? " "
+        : ch;
+    }).join("").trim();
     if (!maxLen || str.length <= maxLen) return str;
     return str.slice(0, Math.max(0, maxLen - 1)) + "\u2026";
   }
@@ -468,7 +473,7 @@ html, body {
     if (!artifact) return "";
     const options = opts || {};
     const renderToken = typeof options.renderToken === "string" ? options.renderToken : "";
-    let withCsp = "";
+    let withCsp;
     if (artifact.kind === "svg") {
       const wrapped = buildSvgPreviewDocument(artifact.sourceCode || "");
       withCsp = _injectCspMeta(wrapped, STRICT_PREVIEW_CSP);
@@ -493,7 +498,7 @@ html, body {
 
     const options = opts || {};
     const blocks = [];
-    const fenceRe = /```([a-zA-Z0-9_\-]*)\r?\n([\s\S]*?)```/g;
+    const fenceRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
     let m;
     while ((m = fenceRe.exec(text)) !== null) {
       const lang = String(m[1] || "").trim().toLowerCase();
@@ -593,7 +598,7 @@ html, body {
         if (global.localStorage) {
           global.localStorage.setItem(AUTO_OPEN_STORAGE_KEY, val ? "1" : "0");
         }
-      } catch {}
+      } catch { /* ignore */ }
       const chk = document.getElementById("chk-auto-open-preview");
       if (chk && chk.checked !== val) {
         chk.checked = val;
@@ -922,7 +927,7 @@ html, body {
           { type: "hugur-preview-theme", theme, token: this._renderToken },
           "*"
         );
-      } catch {}
+      } catch { /* ignore */ }
     },
 
     _resetDiagnostics() {
@@ -1078,7 +1083,7 @@ html, body {
       if (!frame || !frame.contentWindow) return;
       try {
         frame.contentWindow.postMessage({ type: "hugur-svg-zoom", action, scale }, "*");
-      } catch {}
+      } catch { /* ignore */ }
     },
 
     _sendSvgPan(dx, dy) {
@@ -1086,7 +1091,7 @@ html, body {
       if (!frame || !frame.contentWindow) return;
       try {
         frame.contentWindow.postMessage({ type: "hugur-svg-zoom", action: "pan", dx, dy }, "*");
-      } catch {}
+      } catch { /* ignore */ }
     },
 
     _hasOtherOpenModal(drawer) {
@@ -1163,7 +1168,7 @@ html, body {
         if (!desiredInert.has(el)) {
           try {
             el.inert = false;
-          } catch {}
+          } catch { /* ignore */ }
           el.removeAttribute("inert");
           this._fullscreenInertedElements.delete(el);
         }
@@ -1173,7 +1178,7 @@ html, body {
         if (!this._fullscreenInertedElements.has(el) && !el.inert && !el.hasAttribute("inert")) {
           try {
             el.inert = true;
-          } catch {}
+          } catch { /* ignore */ }
           el.setAttribute("inert", "");
           this._fullscreenInertedElements.add(el);
         }
@@ -1549,7 +1554,7 @@ html, body {
       ta.style.left = "-9999px";
       ta.style.opacity = "0";
       document.body.appendChild(ta);
-      let ok = false;
+      let ok;
       try {
         ta.focus();
         ta.select();
@@ -1559,7 +1564,7 @@ html, body {
       } finally {
         try {
           document.body.removeChild(ta);
-        } catch {}
+        } catch { /* ignore */ }
       }
       return ok;
     },
@@ -1643,7 +1648,7 @@ html, body {
         setTimeout(() => {
           try {
             URL.revokeObjectURL(url);
-          } catch {}
+          } catch { /* ignore */ }
         }, 1000);
         if (typeof global.showToast === "function") {
           global.showToast(`Downloaded ${filename}`, "success");

@@ -1,5 +1,45 @@
 // HUGUR Studio ES Module: chat/dispatcher.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { isSessionGenerating, saveTurnToSessionById, showSystemNotification, syncSendButtonForActiveSession } from "./bulk_select.js";
+import { buildChatSubmitPayload } from "./compare.js";
+import {
+  activeDagState,
+  activeSessionId,
+  applyDagTreeToUi,
+  buildCleanHistoryFromMessages,
+  createErrorAssistantRecord,
+  extractTurnMetaFromDagPath,
+  generateChatMessageId,
+  loadSessionMessages,
+  patchMessageNodeTurnMeta,
+  rebuildChatHistoryFromSession,
+  renderAssistantSessionRecord,
+  renderBranchesDrawer,
+} from "./dag_branches.js";
+import { maybeAutoReadAssistantMessage, patchSidebarGeneratingState, renderChatHistorySidebar } from "./folders.js";
+import { activeRagCollectionIds, requestAndRenderFollowups } from "./followups.js";
+import { finalizeAbortedChatJob, setSendButtonState } from "./generation.js";
+import { DEFAULT_CHAT_INFERENCE_PARAMS, ensureStructuredOutputValidBeforeSend, getActiveSessionInferenceParams, normalizeReasoningEffort } from "./inference_params.js";
+import { activeProjectPath, chatHistory, updateAssistantError } from "./renderer.js";
+import { _scrollMessagesListToBottom, chatForm, chatInput, isMessagesListSticky, messagesList } from "../client/bridge.js";
+import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
+import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
+import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
+import { ragSettings } from "../rag/documents_drawer.js";
+import { loadProjectFiles, showPaiConfirm } from "../security/trust_drawer.js";
+import {
+  _applyInlineMd,
+  _buildCodeBlockHeaderInnerHtml,
+  _buildMdTableHeaderMeta,
+  _isMdTableRow,
+  _isMdTableSep,
+  _renderMdTableRowCellsHtml,
+  _splitTableCells,
+  escapeHtml,
+  formatMarkdown,
+} from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+import { activeModel } from "../models/hardware_fit.js";
+import { chatSessions } from "./history_db.js";
 
 // -----------------------------------------------------------------------------
 // Unified Chat Request Dispatcher (With Background Daemon & Bounded Poller)
@@ -576,13 +616,13 @@ export function _advanceMarkdownStreamBoundary(text, state) {
       if (closeIdx !== -1) {
         state.inFence = false;
         const afterClose = line.slice(closeIdx + 3);
-        if (/```[a-zA-Z0-9_\-]*$/.test(afterClose)) {
+        if (/```[a-zA-Z0-9_-]*$/.test(afterClose)) {
           state.inFence = true;
         } else if (!afterClose.trim()) {
           state.committedEnd = lineEnd;
         }
       }
-    } else if (/```[a-zA-Z0-9_\-]*$/.test(line)) {
+    } else if (/```[a-zA-Z0-9_-]*$/.test(line)) {
       state.inFence = true;
     } else if (!line.trim()) {
       state.committedEnd = lineEnd;
@@ -687,7 +727,7 @@ export function _createActiveMarkdownBlock(tailText) {
   const firstTrim = firstLine.trim();
 
   // 1. Fenced code block: opening ```lang\n
-  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_\-]*)$/);
+  const fenceMatch = firstLine.match(/^```([a-zA-Z0-9_-]*)$/);
   if (fenceMatch) {
     const rawLang = (fenceMatch[1] || "").trim();
     const language = escapeHtml(rawLang || "code");
@@ -1477,7 +1517,7 @@ export function getAdaptiveStreamRenderIntervalMs(textLength) {
   return 50;
 }
 
-function createAdaptiveStreamRenderScheduler(options) {
+export function createAdaptiveStreamRenderScheduler(options) {
   const impl =
     typeof HugurSseStream !== "undefined" &&
     HugurSseStream &&
@@ -1848,7 +1888,7 @@ export async function streamChatJobUntilComplete(taskId) {
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
-      let payload = {};
+      let payload;
       try {
         payload = JSON.parse(rawData);
       } catch {
@@ -2051,7 +2091,7 @@ export function pollChatJobUntilComplete(taskId) {
           return;
         }
 
-        let failedThisTick = false;
+        let failedThisTick;
         try {
           const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`, {
             signal: abortSig,
@@ -2218,7 +2258,3 @@ export function pollChatJobUntilComplete(taskId) {
     }
   });
 }
-
-
-registerCompatGlobals({ hasPersistedBackendDagContext, dispatchChatRequest, _getStreamingMarkdownClient, _invalidateStreamingMarkdownJob, _cancelStreamingMarkdownJob, _invalidateStreamingMarkdownAll, resetStreamingContainerState, _advanceMarkdownStreamBoundary, _appendHtmlBefore, _trimCodeElementWhitespace, _appendInlineHtmlNodes, _createActiveMarkdownBlock, _updateActiveMarkdownBlock, _renderIncrementalMarkdown, renderHybridContentIntoContainer, _updateStreamThinkPre, _scrollMessagesListIfSticky, getAdaptiveStreamRenderIntervalMs, renderStreamingJobPreview, finalizeCompletedChatJob, finalizeFailedChatJob, streamChatJobUntilComplete, pollChatJobUntilComplete, activeChatJobs, MAX_FALLBACK_CHAT_HISTORY_MESSAGES, _streamContainerStates, _hybridSlotStates, _streamThinkStates, createAdaptiveStreamRenderScheduler }, "chat/dispatcher.js");
-defineGlobalState("_streamingMarkdownClient", () => _streamingMarkdownClient, (__v) => { _streamingMarkdownClient = __v; });

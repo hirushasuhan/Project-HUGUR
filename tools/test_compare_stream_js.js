@@ -340,6 +340,7 @@ function createHarness(options = {}) {
 
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  sandbox.uiState = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(SSE_STREAM_JS_SRC, sandbox, { filename: SSE_STREAM_JS_PATH });
   vm.runInContext(

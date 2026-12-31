@@ -1,11 +1,136 @@
 // HUGUR Studio ES Module: api/lifecycle.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { refreshMemorySummaryCount } from "../chat/archiving.js";
+import { isSessionGenerating, saveTurnToSessionById, showSystemNotification, syncSendButtonForActiveSession } from "../chat/bulk_select.js";
+import { mergeUserPromptTemplatesIntoSlashCommands } from "../chat/compare.js";
+import { activeSessionId, isTemporarySession, loadSessionMessages } from "../chat/dag_branches.js";
+import { activeChatJobs, finalizeCompletedChatJob, finalizeFailedChatJob } from "../chat/dispatcher.js";
+import { patchSidebarGeneratingState, renderChatHistorySidebar } from "../chat/folders.js";
+import {
+  __set__agencyDirectoryRendered,
+  _agencyDirectoryRendered,
+  agencyCatalogLoaded,
+  currentChatAttachments,
+  getActiveModelContextWindow,
+  isSkillsViewActive,
+  loadAgencyCatalog,
+  renderChatAttachmentsTray,
+  serverContextWindow,
+} from "../chat/followups.js";
+import { finalizeAbortedChatJob, renderGenerationStopped, setSendButtonState } from "../chat/generation.js";
+import {
+  activateProject,
+  activeProjectPath,
+  browseAndActivateProjectFolder,
+  loadProjects,
+  pathsMatch,
+  projectsData,
+  setProjectsWorkspacesDrawerOpen,
+  updateAssistantError,
+} from "../chat/renderer.js";
+import {
+  AriaTabController,
+  SVG_ICONS,
+  btnAttachFile,
+  btnHeaderBrowseFolder,
+  chatFileInput,
+  chatInput,
+  contextMentionsPopup,
+  createBoundedPoller,
+  ensureContainerAccessibilityEnhanced,
+  headerModelSelect,
+  headerProjectSelect,
+  mentionAgentsPopup,
+  navItems,
+  slashCommandsPopup,
+  tabViews,
+  toastContainer,
+  toggleFactcheck,
+  toggleInternet,
+} from "./bridge.js";
+import { loadCoworkData } from "../cowork/cowork_controller.js";
+import { applyRuntimeLifecyclePatch } from "../diagnostics/telemetry_bar.js";
+import {
+  __set__pendingPreloadModel,
+  __set_activeModel,
+  activeModel,
+  availableModels,
+  closeChatOptionsPopover,
+  loadInstalledModels,
+  populateModelSelectors,
+  serverVisionReady,
+  syncActiveModelAcrossViews,
+  syncChatOptionsUI,
+  updateTriggerLabel,
+  updateVirtualModelsBarActive,
+} from "../models/hardware_fit.js";
+import {
+  applyMemoryStatusPayload,
+  isLocalModelName,
+  pollHeaderMemoryStatus,
+  triggerActiveMemoryPolling,
+  updateModelTriggerStatusBadge,
+} from "../models/header_memory.js";
+import { _hubState, loadHubQueue, loadHubSearch, loadHubWatchFolders } from "../models/model_hub.js";
+import {
+  _activeOfficeSubscription,
+  _lastOfficeState,
+  _officeRenderDirty,
+  applyOfficeStatusSnapshot,
+  flushVirtualOfficeRender,
+  handleOfficePollingError,
+  invalidateSkillsCache,
+  isVirtualOfficeVisible,
+  loadMcpServers,
+  loadSkills,
+  loadTeamRoster,
+  renderAgencyDirectory,
+  renderAgencyDivisionOptions,
+  renderTeamRoster,
+} from "../office/virtual_office.js";
+import { clearActivePreset } from "../presets/presets_controller.js";
+import {
+  ZERO_KEY_CLOUD_PRESETS,
+  __set_openOnlineConsentModalFn,
+  __set_pendingZeroKeyPreset,
+  activateZeroKeyPreset,
+  latestPreflightData,
+  loadCloudModels,
+  loadDoctorTelemetry,
+  loadSupervisorRuns,
+  loadSystemCapabilities,
+  pendingZeroKeyPreset,
+  renderCloudProvidersHub,
+  updateZeroKeySetupBanner,
+} from "../projects/workspace_providers.js";
+import { onEnterDeveloperTab, onLeaveDeveloperTab } from "../settings/local_server.js";
+import {
+  applyHealthStatusPayload,
+  checkServerHealth,
+  initRuntimeDiagnosticsConsole,
+  refreshRuntimeDiagnostics,
+  switchSettingsCategoryTab,
+} from "../settings/preflight_runtime.js";
+import {
+  _isSoftwareUpdateActive,
+  applySoftwareUpdateState,
+  escapeHtml,
+  pollSoftwareUpdateProgress,
+} from "../settings/updater_controller.js";
+import { API_BASE, _visibilityListeners, invokeTauri } from "../state/store.js";
+import { chatSessions } from "../chat/history_db.js";
+
+export let _sseConnected = false;
+export let chatDrafts = {};
+export let currentTab = "chat";
+
+export { invokeTauri };
+
 
 // ============================================================================
 // Tauri Window Lifecycle Coordinator & Multiplexed SSE Status Stream
 // ============================================================================
 let _tauriWindowHidden = false;
-let _sseConnected = false;
+
 let _sseMode = "disconnected"; // "foreground" | "background" | "disconnected"
 let _sseController = null;
 let _sseConnectSeq = 0;
@@ -13,10 +138,8 @@ let _sseReconnectTimer = null;
 let _sseBackoffMs = 1000;
 let _lastStatusSnapshotAt = 0;
 let _lifecycleInitialized = false;
-export const _visibilityListeners = new Set();
 export const _trackedSoloCoworkTasks = new Map();
-let _activeOfficeSubscription = null;
-let _isSoftwareUpdateActive = false;
+
 
 export function isAppWindowHidden() {
   return Boolean(_tauriWindowHidden || document.hidden);
@@ -165,9 +288,9 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
         }
       }
     }
-  } catch {}
+  } catch { /* ignore */ }
 }, 2000, { allowWhileHidden: true });
-const _supervisorPoller = createSingleFlightPoller(async () => {
+export const _supervisorPoller = createSingleFlightPoller(async () => {
   await loadSupervisorRuns({ fromPoller: true });
 }, 1500);
 
@@ -219,7 +342,7 @@ export function syncFallbackPollers() {
 
 export function handleMultiplexedSseEvent(evName, rawData) {
   if (!rawData) return;
-  let payload = null;
+  let payload;
   try {
     payload = JSON.parse(rawData);
   } catch {
@@ -298,7 +421,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
   if (targetMode === "disconnected") {
     _sseConnectSeq += 1;
     if (_sseController) {
-      try { _sseController.abort(); } catch {}
+      try { _sseController.abort(); } catch { /* ignore */ }
       _sseController = null;
     }
     _sseConnected = false;
@@ -317,7 +440,7 @@ export async function connectStatusStream(targetMode = "foreground", opts = {}) 
 
   const seq = ++_sseConnectSeq;
   if (_sseController) {
-    try { _sseController.abort(); } catch {}
+    try { _sseController.abort(); } catch { /* ignore */ }
     _sseController = null;
   }
 
@@ -383,7 +506,7 @@ export function onAppWindowHidden(source = "unknown") {
     window.HugurPoller.notifyVisibilityChange(true);
   }
   for (const fn of _visibilityListeners) {
-    try { fn(true, source); } catch {}
+    try { fn(true, source); } catch { /* ignore */ }
   }
   stopForegroundFallbackPollers();
 
@@ -404,7 +527,7 @@ export function onAppWindowShown(source = "unknown") {
     window.HugurPoller.notifyVisibilityChange(false);
   }
   for (const fn of _visibilityListeners) {
-    try { fn(false, source); } catch {}
+    try { fn(false, source); } catch { /* ignore */ }
   }
   _sseBackoffMs = 1000;
   if (_officeRenderDirty && _lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
@@ -426,7 +549,7 @@ export function setupWindowLifecycleCoordinator() {
       const pShow = listenFn("hugur://window-shown", () => onAppWindowShown("tauri"));
       if (pShow && typeof pShow.catch === "function") pShow.catch(() => {});
     }
-  } catch {}
+  } catch { /* ignore */ }
 
   // Browser-mode / fallback visibilitychange coordination
   document.addEventListener("visibilitychange", () => {
@@ -497,8 +620,7 @@ export async function applyChatJobLifecycleEvent(payload) {
           finalizeCompletedChatJob(taskId, jobInfo, data.task.result || {});
         }
       }
-    } catch {
-    } finally {
+    } catch { /* ignore */ } finally {
       jobInfo._finalizing = false;
     }
   } else if (status === "error") {
@@ -602,23 +724,6 @@ export function applyCoworkTaskEvent(payload) {
 }
 
 // Tauri Window Management & Titlebar Control
-export function invokeTauri(cmd, args = {}) {
-  try {
-    if (window.__TAURI__?.core?.invoke) {
-      return window.__TAURI__.core.invoke(cmd, args);
-    }
-    if (window.__TAURI__?.invoke) {
-      return window.__TAURI__.invoke(cmd, args);
-    }
-    if (window.__TAURI_INTERNALS__?.invoke) {
-      return window.__TAURI_INTERNALS__.invoke(cmd, args);
-    }
-  } catch (err) {
-    console.warn("Tauri invoke error:", cmd, err);
-  }
-  return Promise.resolve(null);
-}
-
 export function setupDesktopTitlebar() {
   const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
   const titlebar = document.getElementById("desktop-titlebar");
@@ -831,7 +936,7 @@ export function showToast(message, type = "info", title = "", duration = null, o
   const DEFAULT_TOAST_DURATION_MS = 4000;
   const MIN_RESUME_MS = 1000;
 
-  let autoDismissDisabled = false;
+  let autoDismissDisabled;
   try {
     autoDismissDisabled =
       typeof localStorage !== "undefined" &&
@@ -1086,10 +1191,10 @@ export function setupNavigation() {
     const shouldPreload = typeof isLocalModelName === "function" ? isLocalModelName(selected) : false;
     try {
       if (shouldPreload) {
-        _pendingPreloadModel = selected;
+        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(selected) : (globalThis._pendingPreloadModel = (selected)));
         if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       } else {
-        _pendingPreloadModel = null;
+        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
       }
       const res = await fetch(`${API_BASE}/api/models/switch`, {
         method: "POST",
@@ -1104,7 +1209,7 @@ export function setupNavigation() {
         if (typeof syncActiveModelAcrossViews === "function") {
           syncActiveModelAcrossViews(selected);
         } else {
-          activeModel = selected;
+          (typeof __set_activeModel === "function" ? __set_activeModel(selected) : (globalThis.activeModel = (selected)));
           document.querySelectorAll(".phub-model-pill").forEach((pill) => {
             const isMatch = pill.getAttribute("data-model") === selected;
             pill.classList.toggle("active", isMatch);
@@ -1118,21 +1223,21 @@ export function setupNavigation() {
           applyRuntimeLifecyclePatch(data.lifecycle);
         }
         if (data.preloading) {
-          _pendingPreloadModel = data.loading_model || selected;
+          (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(data.loading_model || selected) : (globalThis._pendingPreloadModel = (data.loading_model || selected)));
           if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           if (typeof triggerActiveMemoryPolling === "function") triggerActiveMemoryPolling(true);
           showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
         } else {
-          _pendingPreloadModel = null;
+          (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
           if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           showToast(`Switched active model to ${selected}`, "success", "Model Changed");
         }
       } else {
-        _pendingPreloadModel = null;
+        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
         if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       }
     } catch (err) {
-      _pendingPreloadModel = null;
+      (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
       if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
@@ -1234,7 +1339,8 @@ export function setupNavigation() {
   updateInternetUIState(false, null, false);
 }
 
-let pendingOnlineConsentMode = null; // "internet" | "factcheck" | "factcheck_and_internet"
+ // "internet" | "factcheck" | "factcheck_and_internet"
+export let pendingOnlineConsentMode = null;
 let pendingOnlineConsentOptions = null; // { onConfirm?: () => void|Promise<void>, onCancel?: () => void }
 let _onlineConsentModalBound = false;
 
@@ -1260,7 +1366,7 @@ export function closeOnlineConsentModal() {
   if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
   pendingOnlineConsentMode = null;
   pendingOnlineConsentOptions = null;
-  pendingZeroKeyPreset = null;
+  (typeof __set_pendingZeroKeyPreset === "function" ? __set_pendingZeroKeyPreset(null) : (globalThis.pendingZeroKeyPreset = (null)));
 }
 
 export function openOnlineConsentModal(mode, options) {
@@ -1272,12 +1378,15 @@ export function openOnlineConsentModal(mode, options) {
 
   pendingOnlineConsentMode = mode || "internet";
   pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
-  pendingZeroKeyPreset =
-    pendingOnlineConsentMode === "zero_key_cloud"
+  (typeof __set_pendingZeroKeyPreset === "function" ? __set_pendingZeroKeyPreset(pendingOnlineConsentMode === "zero_key_cloud"
       ? ((options && options.preset) ||
           (options && options.model_name ? options : null) ||
           ZERO_KEY_CLOUD_PRESETS[0])
-      : null;
+      : null) : (globalThis.pendingZeroKeyPreset = (pendingOnlineConsentMode === "zero_key_cloud"
+      ? ((options && options.preset) ||
+          (options && options.model_name ? options : null) ||
+          ZERO_KEY_CLOUD_PRESETS[0])
+      : null)));
 
   if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
     if (pendingOnlineConsentMode === "factcheck") {
@@ -1364,7 +1473,7 @@ export async function handleOnlineConsentConfirm() {
 export function initOnlineConsentModal() {
   if (_onlineConsentModalBound) return;
   _onlineConsentModalBound = true;
-  openOnlineConsentModalFn = openOnlineConsentModal;
+  (typeof __set_openOnlineConsentModalFn === "function" ? __set_openOnlineConsentModalFn(openOnlineConsentModal) : (globalThis.openOnlineConsentModalFn = (openOnlineConsentModal)));
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
   const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
@@ -1519,7 +1628,7 @@ export function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
 
   // 2. Update Model dropdown and switch away from cloud models if offline
   if (switchedModel) {
-    activeModel = switchedModel;
+    (typeof __set_activeModel === "function" ? __set_activeModel(switchedModel) : (globalThis.activeModel = (switchedModel)));
   } else if (!isOnline) {
     const cloudProviders = window.__cloudProviders || [];
     const allCloudModels = [];
@@ -1529,9 +1638,9 @@ export function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
     if (allCloudModels.includes(activeModel)) {
       const local = (availableModels || []).find(m => m.name && !allCloudModels.includes(m.name));
       if (local) {
-        activeModel = local.name;
+        (typeof __set_activeModel === "function" ? __set_activeModel(local.name) : (globalThis.activeModel = (local.name)));
       } else {
-        activeModel = "auto";
+        (typeof __set_activeModel === "function" ? __set_activeModel("auto") : (globalThis.activeModel = ("auto")));
       }
     }
   }
@@ -1664,7 +1773,7 @@ export function switchTab(tab) {
       if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
         renderAgencyDivisionOptions();
         renderAgencyDirectory();
-        _agencyDirectoryRendered = true;
+        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(true) : (globalThis._agencyDirectoryRendered = (true)));
       }
     });
     loadMcpServers();
@@ -1694,9 +1803,8 @@ export function switchTab(tab) {
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration
-let serverVisionReady = false;
-let serverContextWindow = 16384;
-let attachmentInspectorCollapsed = false;
+
+
 export const attachmentThumbCache = new Map();
 
 export const VISION_MODEL_PATTERNS = [
@@ -1728,6 +1836,10 @@ export function isVisionModelName(modelName) {
   if (!m || isImageModelName(m)) return false;
   if (m.startsWith("gemma3:1b") || m.startsWith("gemma-3:1b")) return false;
   return VISION_MODEL_PATTERNS.some((tok) => m.includes(tok));
+}
+
+export function isModelNameVisionCapable(modelName) {
+  return isVisionModelName(modelName);
 }
 
 export function modelSupportsVision(modelEntry) {
@@ -1904,8 +2016,7 @@ export const SLASH_COMMANDS = [
   { cmd: "/time", desc: "Show local computer date, time, and timezone", cat: "PC Diagnostics" },
   { cmd: "/help", desc: "Display all available commands and keyboard shortcuts", cat: "Help" },
 ];
-let activeSlashIndex = 0;
-let _scanExternalWorkspaceSkills = false;
+
 
 export const KEYBOARD_SHORTCUTS = [
   { keys: "Ctrl+K", desc: "Open or close Command Palette (search chats, models, tabs, commands)", category: "Navigation & Workspace" },
@@ -1928,7 +2039,7 @@ export const KEYBOARD_SHORTCUTS = [
 
 export const CHAT_DRAFTS_STORAGE_KEY = "pai_chat_drafts";
 export const CHAT_DRAFTS_SAVE_DEBOUNCE_MS = 350;
-let chatDrafts = {};
+
 let chatDraftsDirty = false;
 let chatDraftsSaveTimer = null;
 
@@ -2084,16 +2195,20 @@ export function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) 
   }
 }
 
-
-registerCompatGlobals({ isAppWindowHidden, hasPendingBackgroundTasks, registerVisibilityListener, createVisibilityDomTimer, createSingleFlightPoller, stopForegroundFallbackPollers, stopAllFallbackPollers, syncFallbackPollers, connectStatusStream, onAppWindowHidden, setupWindowLifecycleCoordinator, applyChatJobLifecycleEvent, invokeTauri, setupDesktopTitlebar, _markSvgDecorativeHtml, _assertSafeA11yAttrName, renderAccessibleIconButtonHtml, createAccessibleIconButton, createLabeledField, evictToastEntry, showToast, toggleSidebarCollapse, setupNavigation, isInternetOnline, isCloudModelName, openOnlineConsentModal, initOnlineConsentModal, applyFactcheckState, applyInternetState, updateComposerPrivacyBar, updateInternetUIState, isLabEnabled, switchTab, isCloudVisionModelName, isVisionModelName, modelSupportsVision, hasVisionModelInstalled, getActiveContextWindowTokens, updateAttachmentCapabilities, isImageModelName, switchToBestChatModel, updateChatPlaceholderForActiveModel, loadChatDrafts, saveChatDrafts, flushChatDrafts, getChatDraft, hasChatDraft, setChatDraft, clearChatDraft, clearAllChatDrafts, resizeChatInput, restoreChatDraftForSession, refreshSkillSlashCommands, _visibilityListeners, _trackedSoloCoworkTasks, _healthFallbackPoller, _memoryFallbackPoller, _officeFallbackPoller, _updateFallbackPoller, _coworkFallbackPoller, MAX_VISIBLE_TOASTS, activeToasts, attachmentThumbCache, VISION_MODEL_PATTERNS, CLOUD_VISION_MODEL_PATTERNS, SLASH_COMMANDS, KEYBOARD_SHORTCUTS, CHAT_DRAFTS_STORAGE_KEY, _supervisorPoller }, "api/lifecycle.js");
-defineGlobalState("_tauriWindowHidden", () => _tauriWindowHidden, (__v) => { _tauriWindowHidden = __v; });
-defineGlobalState("_sseConnected", () => _sseConnected, (__v) => { _sseConnected = __v; });
-defineGlobalState("_activeOfficeSubscription", () => _activeOfficeSubscription, (__v) => { _activeOfficeSubscription = __v; });
-defineGlobalState("_isSoftwareUpdateActive", () => _isSoftwareUpdateActive, (__v) => { _isSoftwareUpdateActive = __v; });
-defineGlobalState("pendingOnlineConsentMode", () => pendingOnlineConsentMode, (__v) => { pendingOnlineConsentMode = __v; });
-defineGlobalState("serverVisionReady", () => serverVisionReady, (__v) => { serverVisionReady = __v; });
-defineGlobalState("serverContextWindow", () => serverContextWindow, (__v) => { serverContextWindow = __v; });
-defineGlobalState("attachmentInspectorCollapsed", () => attachmentInspectorCollapsed, (__v) => { attachmentInspectorCollapsed = __v; });
-defineGlobalState("activeSlashIndex", () => activeSlashIndex, (__v) => { activeSlashIndex = __v; });
-defineGlobalState("_scanExternalWorkspaceSkills", () => _scanExternalWorkspaceSkills, (__v) => { _scanExternalWorkspaceSkills = __v; });
-defineGlobalState("chatDrafts", () => chatDrafts, (__v) => { chatDrafts = __v; });
+// Cross-module state setters
+export function __set__sseConnected(next) {
+  _sseConnected = next;
+  return _sseConnected;
+}
+export function __set_chatDrafts(next) {
+  chatDrafts = next;
+  return chatDrafts;
+}
+export function __set_currentTab(next) {
+  currentTab = next;
+  return currentTab;
+}
+export function __set_pendingOnlineConsentMode(next) {
+  pendingOnlineConsentMode = next;
+  return pendingOnlineConsentMode;
+}

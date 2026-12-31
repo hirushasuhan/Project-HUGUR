@@ -455,6 +455,7 @@ const sandbox = {
     };
   },
 };
+sandbox.uiState = sandbox;
 vm.createContext(sandbox);
 vm.runInContext(slice, sandbox);
 
