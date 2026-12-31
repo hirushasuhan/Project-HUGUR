@@ -14,7 +14,7 @@ let _workerKatexLoaded = false;
 
 function _hasFencedCodeDelimiter(text) {
   if (!text || text.indexOf("```") === -1) return false;
-  const matches = text.match(/```([a-zA-Z0-9_\-]+)/g);
+  const matches = text.match(/```([a-zA-Z0-9_-]+)/g);
   if (!matches) return false;
   for (let i = 0; i < matches.length; i++) {
     const lang = matches[i].slice(3).toLowerCase();
@@ -33,7 +33,7 @@ function _ensureWorkerVendors(text, core) {
       if (self.hljs && typeof self.hljs.highlight === "function") {
         _workerHljsLoaded = true;
       }
-    } catch {}
+    } catch { /* ignore */ }
   }
   if (
     !_workerKatexLoaded &&
@@ -46,7 +46,7 @@ function _ensureWorkerVendors(text, core) {
       if (self.katex && typeof self.katex.renderToString === "function") {
         _workerKatexLoaded = true;
       }
-    } catch {}
+    } catch { /* ignore */ }
   }
 }
 

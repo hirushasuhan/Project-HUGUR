@@ -98,18 +98,61 @@ class FakeElement {
 }
 
 const domRegistry = new Map();
+const toastContainerEl = new FakeElement("div", "toast-container");
+domRegistry.set("toast-container", toastContainerEl);
 
+globalThis.Element ??= class Element {
+  constructor(tagName = "DIV") {
+    this.tagName = tagName;
+  }
+  closest() {
+    return null;
+  }
+};
 globalThis.window = globalThis;
+globalThis.localStorage ??= {
+  _data: new Map([["pai_toast_auto_dismiss", "false"]]),
+  getItem(k) {
+    return this._data.has(k) ? this._data.get(k) : null;
+  },
+  setItem(k, v) {
+    this._data.set(String(k), String(v));
+  },
+  removeItem(k) {
+    this._data.delete(String(k));
+  },
+};
+globalThis.sessionStorage ??= {
+  getItem: () => null,
+  setItem: () => {},
+  removeItem: () => {},
+};
+globalThis.matchMedia ??= () => ({ matches: false, addEventListener: () => {} });
+globalThis.location ??= {
+  origin: "http://127.0.0.1:8765",
+  protocol: "http:",
+  hostname: "127.0.0.1",
+  port: "8765",
+  href: "http://127.0.0.1:8765/",
+};
+globalThis.addEventListener ??= () => {};
+globalThis.createManagedPoller ??= () => ({
+  start: () => {},
+  stop: () => {},
+  triggerNow: () => Promise.resolve(),
+  isRunning: () => false,
+});
 globalThis.API_BASE = "http://127.0.0.1:8765";
-globalThis.escapeHtml = (v) =>
+const escapeHtmlShim = (v) =>
   String(v ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+globalThis.HugurMarkdownCore = { escapeHtml: escapeHtmlShim };
 
 globalThis.document = {
-  readyState: "complete",
+  readyState: "loading",
   addEventListener: () => {},
   getElementById: (id) => domRegistry.get(id) || null,
   querySelector: () => null,
@@ -128,6 +171,7 @@ const {
   syncHubInspectorQueueButton,
   _resolveCompletedQueueModelName,
 } = await import("../desktop/ui/modules/models/model_hub.js");
+const lifecycleMod = await import("../desktop/ui/modules/client/lifecycle.js");
 
 function makeJsonResponse(payload, status = 200) {
   return {
@@ -140,6 +184,9 @@ function makeJsonResponse(payload, status = 200) {
 
 function resetHarness() {
   domRegistry.clear();
+  toastContainerEl.children = [];
+  toastContainerEl.innerHTML = "";
+  domRegistry.set("toast-container", toastContainerEl);
   domRegistry.set("hub-queue-list", new FakeElement("div", "hub-queue-list"));
   domRegistry.set("hub-queue-count-badge", new FakeElement("span", "hub-queue-count-badge"));
   domRegistry.set("btn-hub-queue-download", new FakeElement("button", "btn-hub-queue-download"));
@@ -170,26 +217,22 @@ describe("Model Hub Queue completion refresh, active-only badge, and enqueue loc
     let pollerStops = 0;
     let watchFolderFetches = 0;
     let installedModelLoads = 0;
-    const toasts = [];
 
-    globalThis.createSingleFlightPoller = () => ({
+    let pollerRunning = false;
+    globalThis.createManagedPoller = () => ({
       start: () => {
+        pollerRunning = true;
         pollerStarts += 1;
         events.push("poller:start");
       },
       stop: () => {
+        pollerRunning = false;
         pollerStops += 1;
         events.push("poller:stop");
       },
+      triggerNow: () => Promise.resolve(),
+      isRunning: () => pollerRunning,
     });
-    globalThis.loadInstalledModels = async () => {
-      installedModelLoads += 1;
-      events.push("loadInstalledModels");
-    };
-    globalThis.showToast = (message, type, title, duration, options) => {
-      toasts.push({ message, type, title, duration, options });
-      events.push(`toast:${title}`);
-    };
 
     let currentJobs = [
       {
@@ -230,6 +273,14 @@ describe("Model Hub Queue completion refresh, active-only badge, and enqueue loc
               size_gb: 2.02,
             },
           ],
+        });
+      }
+      if (String(url).includes("/api/system/preflight")) {
+        installedModelLoads += 1;
+        events.push("loadInstalledModels");
+        return makeJsonResponse({
+          ollama: { running: true },
+          models: { installed: [], recommended: [] },
         });
       }
       return makeJsonResponse({ success: true });
@@ -285,27 +336,28 @@ describe("Model Hub Queue completion refresh, active-only badge, and enqueue loc
     assert.ok(events.indexOf("loadInstalledModels") < events.indexOf("poller:stop"));
 
     // Model Ready toast with Open Chat action fired once
-    assert.equal(toasts.length, 1);
-    assert.equal(toasts[0].title, "Model Ready");
-    assert.equal(toasts[0].type, "success");
-    assert.equal(toasts[0].options?.actionLabel, "Open Chat");
+    assert.equal(toastContainerEl.children.length, 1);
+    assert.match(toastContainerEl.children[0].className, /toast-success/);
+    assert.match(toastContainerEl.children[0].innerHTML, /Model Ready/);
+    assert.match(toastContainerEl.children[0].innerHTML, /Open Chat/);
 
     // Poll 3: same completed job remains -> no redundant disk scans or duplicate toasts
     await loadHubQueue();
     assert.equal(watchFolderFetches, 1);
     assert.equal(installedModelLoads, 1);
-    assert.equal(toasts.length, 1);
+    assert.equal(toastContainerEl.children.length, 1);
   });
 
   it("renders completed queue card with confirmation copy, Use in Chat, and Dismiss, and switches model to Chat on click", async () => {
     const switchedModels = [];
-    const switchedTabs = [];
-    globalThis.switchModel = async (name) => {
-      switchedModels.push(name);
-      return { ok: true };
-    };
-    globalThis.switchTab = (tab) => {
-      switchedTabs.push(tab);
+    lifecycleMod.switchTab("models");
+    globalThis.fetch = async (url, opts = {}) => {
+      if (String(url).includes("/api/models/switch") && opts.method === "POST") {
+        const body = JSON.parse(opts.body || "{}");
+        switchedModels.push(body.model);
+        return makeJsonResponse({ success: true, active_model: body.model });
+      }
+      return makeJsonResponse({ success: true, models: { installed: [], recommended: [] } });
     };
 
     _hubState.indexedModels = [
@@ -351,7 +403,7 @@ describe("Model Hub Queue completion refresh, active-only badge, and enqueue loc
     assert.ok(useChatBtn);
     await useChatBtn.click();
     assert.deepEqual(switchedModels, ["Llama-3.2-3B-Instruct-Q4_K_M"]);
-    assert.deepEqual(switchedTabs, ["chat"]);
+    assert.equal(lifecycleMod.currentTab, "chat");
     assert.equal(useChatBtn.disabled, false);
   });
 
@@ -378,11 +430,6 @@ describe("Model Hub Queue completion refresh, active-only badge, and enqueue loc
     _hubState.selectedDetail = detail;
     _hubState.selectedQuantIdx = 0;
     _hubState.targetRuntime = "llama.cpp";
-
-    const toasts = [];
-    globalThis.showToast = (message, type, title) => {
-      toasts.push({ message, type, title });
-    };
 
     let postCount = 0;
     let resolvePost;
@@ -419,8 +466,8 @@ describe("Model Hub Queue completion refresh, active-only badge, and enqueue loc
     assert.equal(btn.disabled, false);
     assert.equal(btn.getAttribute("aria-busy"), null);
     assert.equal(btn.textContent, "Queue Download (llama.cpp)");
-    assert.equal(toasts.length, 1);
-    assert.equal(toasts[0].type, "error");
+    assert.equal(toastContainerEl.children.length, 1);
+    assert.match(toastContainerEl.children[0].className, /toast-error/);
   });
 
   it("disables #btn-hub-queue-download with Already in Queue for active matching model, quantization, and runtime", () => {

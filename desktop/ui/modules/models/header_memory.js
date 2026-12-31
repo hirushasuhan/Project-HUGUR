@@ -1,15 +1,54 @@
 // HUGUR Studio ES Module: models/header_memory.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { fetchBridgeJson, headerModelSelect } from "../client/bridge.js";
+import { isAppWindowHidden, showToast } from "../client/lifecycle.js";
+import {
+  __set__memOptTimer,
+  _isRuntimeWindowHidden,
+  _lastRuntimeSnapshot,
+  _memOptTimer,
+  _runtimeSseConnected,
+  _runtimeSseController,
+  bindRuntimeTelemetryVisibility,
+  connectRuntimeTelemetryStream,
+  disconnectRuntimeTelemetryStream,
+  ejectLocalEngine,
+  renderRuntimeTelemetry,
+  setVramInspectorDrawerOpen,
+  stopRuntimePollingFallback,
+} from "../diagnostics/telemetry_bar.js";
+import {
+  __set__pendingPreloadModel,
+  _activeTriggerLabel,
+  _pendingPreloadModel,
+  activeModel,
+  availableModels,
+  closeCustomModelMenu,
+  compareModels,
+  formatLiveMemorySummary,
+  hwFitCache,
+  populateModelSelectors,
+  refreshHardwareFitCache,
+  renderInstalledModels,
+} from "./hardware_fit.js";
+import { openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
+import { DisclosureOverlayController } from "./model_hub.js";
+import { loadDoctorTelemetry } from "../projects/workspace_providers.js";
+import { API_BASE } from "../state/store.js";
+import { compareMode } from "../chat/compare.js";
+
+export let _activeHwProfile = "auto_balanced";
+export let _hwProfileInitialized = false;
+export let _latestFitMatrixByModel = {};
+export let _latestMemoryStatus = null;
+
 
 // =========================================================================
 // Unified Header Model, Live VRAM Meter, Preload Status, 1-Click Eject & Memory Popover
 // =========================================================================
-let _latestMemoryStatus = null;
+
 let _latestFitMatrixList = [];
-let _latestFitMatrixByModel = {};
-let _activeHwProfile = "auto_balanced";
-let _hwProfileInitialized = false;
-let _activeTriggerLabel = "Auto (Balanced Routing)";
+
+
 let _memEjectInFlight = false;
 
 export function _formatMemGb(mb, decimals = 1) {
@@ -17,7 +56,7 @@ export function _formatMemGb(mb, decimals = 1) {
 }
 
 export const MEM_POLL_ACTIVE_MS = 5000;
-let _pendingPreloadModel = null;
+
 let _lastShownPreloadErrorTs = null;
 let _memFastPollsRemaining = 0;
 
@@ -239,7 +278,7 @@ export async function retryPreloadModel(modelName, triggerBtn = null) {
     triggerBtn.disabled = true;
     triggerBtn.textContent = "Retrying...";
   }
-  _pendingPreloadModel = target;
+  (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(target) : (globalThis._pendingPreloadModel = (target)));
   if (_latestMemoryStatus && typeof _latestMemoryStatus === "object") {
     _latestMemoryStatus = { ..._latestMemoryStatus, preload_error: null, loading_model: target };
   }
@@ -258,16 +297,16 @@ export async function retryPreloadModel(modelName, triggerBtn = null) {
       throw new Error((data && data.error) || `HTTP ${res.status}`);
     }
     if (data.preloading) {
-      _pendingPreloadModel = data.loading_model || target;
+      (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(data.loading_model || target) : (globalThis._pendingPreloadModel = (data.loading_model || target)));
       updateModelTriggerStatusBadge();
       triggerActiveMemoryPolling(true);
       showToast(`Retrying load for ${target}...`, "info", "Preloading Model");
     } else {
-      _pendingPreloadModel = null;
+      (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
       updateModelTriggerStatusBadge();
     }
   } catch (err) {
-    _pendingPreloadModel = null;
+    (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
     updateModelTriggerStatusBadge();
     showToast(`Failed to retry loading ${target}: ${err.message}`, "error", "Retry Failed");
     await refreshMemoryOptimizerPill(false);
@@ -342,7 +381,7 @@ async function applyPreloadRecoveryAction(modelName, action, triggerBtn = null) 
   }
   Object.assign(mergedConfig, overridePatch);
 
-  _pendingPreloadModel = target;
+  (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(target) : (globalThis._pendingPreloadModel = (target)));
   if (_latestMemoryStatus && typeof _latestMemoryStatus === "object") {
     _latestMemoryStatus = { ..._latestMemoryStatus, preload_error: null, loading_model: target };
   }
@@ -377,7 +416,7 @@ async function applyPreloadRecoveryAction(modelName, action, triggerBtn = null) 
       refreshHardwareFitCache({ force: true });
     }
     if (data.reloading === true) {
-      _pendingPreloadModel = target;
+      (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(target) : (globalThis._pendingPreloadModel = (target)));
       updateModelTriggerStatusBadge();
       triggerActiveMemoryPolling(true);
       const detail = actionId === "lower_context"
@@ -385,13 +424,13 @@ async function applyPreloadRecoveryAction(modelName, action, triggerBtn = null) 
         : `${overridePatch.n_gpu_layers} GPU layers`;
       showToast(`Retrying ${target} with ${detail}...`, "info", "Preloading Model");
     } else {
-      _pendingPreloadModel = null;
+      (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
       updateModelTriggerStatusBadge();
       const reason = String(data.reload_reason || "Model reload did not start.").trim();
       showToast(`Settings saved, but reload did not start: ${reason}`, "warning", "Reload Not Started");
     }
   } catch (err) {
-    _pendingPreloadModel = null;
+    (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
     updateModelTriggerStatusBadge();
     showToast(`Failed to apply recovery settings for ${target}: ${err.message}`, "error", "Recovery Failed");
     await refreshMemoryOptimizerPill(false);
@@ -804,9 +843,9 @@ export function applyMemoryStatusPayload(data) {
   }
 
   if (data.loading_model) {
-    _pendingPreloadModel = data.loading_model;
+    (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(data.loading_model) : (globalThis._pendingPreloadModel = (data.loading_model)));
   } else if (Object.prototype.hasOwnProperty.call(data, "loading_model") && _pendingPreloadModel) {
-    _pendingPreloadModel = null;
+    (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
   }
 
   const preloadErr = data.preload_error && typeof data.preload_error === "object" ? data.preload_error : null;
@@ -867,7 +906,7 @@ export function applyMemoryStatusPayload(data) {
   if (typeof window.__hugurOnMemoryStatus === "function") {
     try {
       window.__hugurOnMemoryStatus(data);
-    } catch {}
+    } catch { /* ignore */ }
   }
   const footerStatus = document.querySelector("#cmd-hw-footer .cmd-hw-footer-status span:last-child");
   if (footerStatus && typeof formatLiveMemorySummary === "function") {
@@ -879,7 +918,7 @@ export function applyMemoryStatusPayload(data) {
 export function scheduleNextMemoryPoll() {
   if (_memOptTimer) {
     clearTimeout(_memOptTimer);
-    _memOptTimer = null;
+    (typeof __set__memOptTimer === "function" ? __set__memOptTimer(null) : (globalThis._memOptTimer = (null)));
   }
   const isActiveTransition = Boolean(
     _memEjectInFlight ||
@@ -888,7 +927,7 @@ export function scheduleNextMemoryPoll() {
     _memFastPollsRemaining > 0
   );
   if (!isActiveTransition) return;
-  _memOptTimer = setTimeout(async () => {
+  (typeof __set__memOptTimer === "function" ? __set__memOptTimer(setTimeout(async () => {
     if (_memFastPollsRemaining > 0) _memFastPollsRemaining -= 1;
     if (typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
       scheduleNextMemoryPoll();
@@ -896,7 +935,15 @@ export function scheduleNextMemoryPoll() {
     }
     await refreshMemoryOptimizerPill(false);
     scheduleNextMemoryPoll();
-  }, MEM_POLL_ACTIVE_MS);
+  }, MEM_POLL_ACTIVE_MS)) : (globalThis._memOptTimer = (setTimeout(async () => {
+    if (_memFastPollsRemaining > 0) _memFastPollsRemaining -= 1;
+    if (typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
+      scheduleNextMemoryPoll();
+      return;
+    }
+    await refreshMemoryOptimizerPill(false);
+    scheduleNextMemoryPoll();
+  }, MEM_POLL_ACTIVE_MS))));
 }
 
 export function triggerActiveMemoryPolling(immediate = false) {
@@ -948,7 +995,7 @@ export async function refreshModelFitMatrix(profileOverride = null) {
           prof = dJson.profile;
           _activeHwProfile = prof;
         }
-      } catch {}
+      } catch { /* ignore */ }
       _hwProfileInitialized = true;
       syncHardwareProfileSelects(prof);
     }
@@ -1446,7 +1493,7 @@ export function setupMemoryOptimizer() {
       onClose: () => {
         try {
           localStorage.setItem("hugur_vram_drawer_open", "0");
-        } catch {}
+        } catch { /* ignore */ }
       },
     });
   }
@@ -1495,7 +1542,7 @@ export function setupMemoryOptimizer() {
     ) {
       setVramInspectorDrawerOpen(true, { focus: false });
     }
-  } catch {}
+  } catch { /* ignore */ }
 
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("beforeunload", () => {
@@ -1503,7 +1550,7 @@ export function setupMemoryOptimizer() {
         disconnectRuntimeTelemetryStream({ paused: true });
       } else {
         if (typeof _runtimeSseController !== "undefined" && _runtimeSseController) {
-          try { _runtimeSseController.abort(); } catch {}
+          try { _runtimeSseController.abort(); } catch { /* ignore */ }
         }
         if (typeof stopRuntimePollingFallback === "function") {
           stopRuntimePollingFallback();
@@ -1547,12 +1594,20 @@ export function setupMemoryOptimizer() {
   refreshModelFitMatrix();
 }
 
-
-registerCompatGlobals({ _formatMemGb, isLocalModelName, getResidentModelEntry, updateModelTriggerStatusBadge, retryPreloadModel, formatFitModeInfo, formatLoadSettingsFitMode, formatPopoverCtxTokens, syncHardwareProfileSelects, applyFitMatrixRows, updateUnifiedHeaderTrigger, renderUnifiedMemoryPane, applyMemoryStatusPayload, triggerActiveMemoryPolling, pollHeaderMemoryStatus, refreshModelFitMatrix, refreshMemoryOptimizerPill, renderResidentModelsList, applyHardwareResourceProfile, runSharedMemoryOptimization, executeMemoryOptimization, openMemoryOptimizerModal, closeMemoryOptimizerModal, setupMemoryOptimizer, applyPreloadRecoveryAction }, "models/header_memory.js");
-defineGlobalState("_latestMemoryStatus", () => _latestMemoryStatus, (__v) => { _latestMemoryStatus = __v; });
-defineGlobalState("_latestFitMatrixList", () => _latestFitMatrixList, (__v) => { _latestFitMatrixList = __v; });
-defineGlobalState("_latestFitMatrixByModel", () => _latestFitMatrixByModel, (__v) => { _latestFitMatrixByModel = __v; });
-defineGlobalState("_activeHwProfile", () => _activeHwProfile, (__v) => { _activeHwProfile = __v; });
-defineGlobalState("_hwProfileInitialized", () => _hwProfileInitialized, (__v) => { _hwProfileInitialized = __v; });
-defineGlobalState("_activeTriggerLabel", () => _activeTriggerLabel, (__v) => { _activeTriggerLabel = __v; });
-defineGlobalState("_pendingPreloadModel", () => _pendingPreloadModel, (__v) => { _pendingPreloadModel = __v; });
+// Cross-module state setters
+export function __set__activeHwProfile(next) {
+  _activeHwProfile = next;
+  return _activeHwProfile;
+}
+export function __set__hwProfileInitialized(next) {
+  _hwProfileInitialized = next;
+  return _hwProfileInitialized;
+}
+export function __set__latestFitMatrixByModel(next) {
+  _latestFitMatrixByModel = next;
+  return _latestFitMatrixByModel;
+}
+export function __set__latestMemoryStatus(next) {
+  _latestMemoryStatus = next;
+  return _latestMemoryStatus;
+}

@@ -1,5 +1,22 @@
 // HUGUR Studio ES Module: cowork/cowork_controller.js
-import { registerCompatGlobals, onDomReady } from "../compat/globals.js";
+import { onDomReady } from "../compat/globals.js";
+import { fetchMemoryManagerEntries, initCoworkMemoryHub } from "../chat/archiving.js";
+import {
+  BridgeConnectionStore,
+  _escapeCssIdent,
+  fetchBridgeJson,
+  formatPanelErrorMessage,
+  renderPanelErrorState,
+  runBridgeAction,
+} from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { _activeOfficeRunId, fetchOfficeStatusOnce, openSkillDistillModal } from "../office/virtual_office.js";
+import { _soloTaskDispatchErrors, loadSupervisorRuns, triggerSoloTaskAutoRun, updateActiveRunsSummary } from "../projects/workspace_providers.js";
+import { showPaiAlert, showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { activeProjectPath, pathsMatch } from "../chat/renderer.js";
+import { WorkspaceContextStore } from "../state/workspace_context_store.js";
+
 
 // ============================================================================
 // PAI Cowork Workstation UI Controller
@@ -319,7 +336,7 @@ function _focusActiveRunsElementNoScroll(el) {
   if (!el || typeof el.focus !== "function") return false;
   try {
     el.focus({ preventScroll: true });
-  } catch (_) {
+  } catch {
     el.focus();
   }
   return true;
@@ -915,6 +932,3 @@ export async function loadCoworkData() {
   // 5. Refresh live Virtual Software Office floor state
   fetchOfficeStatusOnce(_activeOfficeRunId, "");
 }
-
-
-registerCompatGlobals({ renderCoworkFoldersFromStore, loadCoworkFolders, loadCoworkMemory, loadCoworkVoiceProfile, loadCoworkTasks, loadCoworkData, _coworkTasksById, sanitizeActiveRunsDomId, _escapeActiveRunsSelector, captureActiveRunsFocusState, restoreActiveRunsFocusState }, "cowork/cowork_controller.js");

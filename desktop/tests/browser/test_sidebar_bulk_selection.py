@@ -910,6 +910,7 @@ const ctx = vm.createContext({
     },
   },
 });
+ctx.uiState = ctx;
 vm.runInContext(bundle, ctx);
 
 ctx.enterChatSelectionMode({

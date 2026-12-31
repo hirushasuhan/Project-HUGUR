@@ -1,5 +1,70 @@
 // HUGUR Studio ES Module: chat/compare.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { syncSendButtonForActiveSession } from "./bulk_select.js";
+import {
+  __set_activeDagState,
+  activeDagState,
+  activeSessionId,
+  buildCleanHistoryFromMessages,
+  isTemporarySession,
+  renderBranchesDrawer,
+  switchDagBranch,
+  syncLocalSessionFromDagPath,
+} from "./dag_branches.js";
+import {
+  _cancelStreamingMarkdownJob,
+  _getStreamingMarkdownClient,
+  _invalidateStreamingMarkdownJob,
+  _renderIncrementalMarkdown,
+  activeChatJobs,
+  createAdaptiveStreamRenderScheduler,
+  resetStreamingContainerState,
+} from "./dispatcher.js";
+import { renderChatHistorySidebar } from "./folders.js";
+import {
+  DEFAULT_CHAT_INFERENCE_PARAMS,
+  ensureStructuredOutputValidBeforeSend,
+  getActiveSessionInferenceParams,
+  normalizeReasoningEffort,
+  renderStructuredOutputValidationStatus,
+  setParamsInspectorOpen,
+} from "./inference_params.js";
+import {
+  COMPARE_MAX_MODELS,
+  COMPARE_MIN_MODELS,
+  _scrollMessagesListToBottom,
+  chatInput,
+  messagesList,
+  toggleInternet,
+} from "../client/bridge.js";
+import { SLASH_COMMANDS, resizeChatInput, setChatDraft, showToast } from "../client/lifecycle.js";
+import {
+  __set_compareModels,
+  activeModel,
+  availableModels,
+  closeChatToolsMenu,
+  compareModels,
+  openCustomModelMenu,
+  populateModelSelectors,
+  syncChatToolsBadge,
+} from "../models/hardware_fit.js";
+import { updateUnifiedHeaderTrigger } from "../models/header_memory.js";
+import { DisclosureOverlayController, _modalA11yController } from "../models/model_hub.js";
+import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
+import { ragSettings } from "../rag/documents_drawer.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml, formatMarkdown } from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+import { activeRagCollectionIds } from "./followups.js";
+import { chatSessions } from "./history_db.js";
+import {
+  __set_chatHistory,
+  activeProjectName,
+  activeProjectPath,
+  chatHistory,
+} from "./renderer.js";
+
+export let compareMode = false;
 
 // ======================================================================
 // INLINE MULTI-MODEL COMPARE (ConversationDAG Sibling Columns + Council Merge)
@@ -519,7 +584,7 @@ export function toggleCompareModelSelection(modelValue) {
   }
   try {
     localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
-  } catch {}
+  } catch { /* ignore */ }
   syncCompareModeUi();
   populateModelSelectors(availableModels);
 }
@@ -534,7 +599,7 @@ export function setupCompareModeToggle() {
     compareMode = !compareMode;
     if (compareMode) {
       const concrete = _collectConcreteAvailableModels();
-      compareModels = compareModels.filter((m) => concrete.includes(m));
+      (typeof __set_compareModels === "function" ? __set_compareModels(compareModels.filter((m) => concrete.includes(m))) : (globalThis.compareModels = (compareModels.filter((m) => concrete.includes(m)))));
       if (compareModels.length < COMPARE_MIN_MODELS) {
         for (const cand of concrete) {
           if (!compareModels.includes(cand)) {
@@ -545,7 +610,7 @@ export function setupCompareModeToggle() {
       }
       try {
         localStorage.setItem("hugur_compare_models", JSON.stringify(compareModels));
-      } catch {}
+      } catch { /* ignore */ }
     }
     syncCompareModeUi();
     populateModelSelectors(availableModels);
@@ -740,7 +805,7 @@ export function _renderCompareCouncilSynthesis(cardEl, councilResult) {
       await navigator.clipboard.writeText(synthText);
       copyBtn.textContent = "Copied";
       setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-    } catch {}
+    } catch { /* ignore */ }
   });
   hdr.appendChild(copyBtn);
   block.appendChild(hdr);
@@ -845,7 +910,7 @@ export function _applyCompareColumnUiState(cardEl, colIdx) {
             await navigator.clipboard.writeText((currentCol && currentCol.text) || "");
             copyBtn.textContent = "Copied";
             setTimeout(() => { copyBtn.textContent = "Copy"; }, 1200);
-          } catch {}
+          } catch { /* ignore */ }
         });
         actionsEl.appendChild(copyBtn);
 
@@ -1345,7 +1410,7 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
 
     const handleEvent = (evName, rawData) => {
       if (!rawData) return;
-      let payload = {};
+      let payload;
       try { payload = JSON.parse(rawData); } catch { return; }
       jobInfo.streamOffset = (jobInfo.streamOffset || 0) + 1;
 
@@ -1400,18 +1465,26 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
             syncLocalSessionFromDagPath(jobInfo.targetSessionId, r.dag_active_path, { forceSave: true });
           }
           if (isTargetActive) {
-            activeDagState = {
+            (typeof __set_activeDagState === "function" ? __set_activeDagState({
               ...activeDagState,
               sessionId: jobInfo.targetSessionId,
               activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
               branches: r.topic_routing.branches,
               activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
-            };
+            }) : (globalThis.activeDagState = ({
+              ...activeDagState,
+              sessionId: jobInfo.targetSessionId,
+              activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
+              branches: r.topic_routing.branches,
+              activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
+            })));
             renderBranchesDrawer();
             if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
-              chatHistory = r.dag_active_path
+              (typeof __set_chatHistory === "function" ? __set_chatHistory(r.dag_active_path
                 .filter((n) => n && (n.role === "user" || n.role === "assistant"))
-                .map((n) => ({ role: n.role, content: n.content || "" }));
+                .map((n) => ({ role: n.role, content: n.content || "" }))) : (globalThis.chatHistory = (r.dag_active_path
+                .filter((n) => n && (n.role === "user" || n.role === "assistant"))
+                .map((n) => ({ role: n.role, content: n.content || "" })))));
             }
           }
         }
@@ -1485,13 +1558,13 @@ export function stopCompareColumnJob(taskId, options = {}) {
   const jobInfo = activeChatJobs.get(taskId);
   if (!jobInfo) return;
   if (typeof jobInfo._cancelScheduledRender === "function") {
-    try { jobInfo._cancelScheduledRender(); } catch {}
+    try { jobInfo._cancelScheduledRender(); } catch { /* ignore */ }
     jobInfo._cancelScheduledRender = null;
   }
   if (typeof _cancelStreamingMarkdownJob === "function") {
     _cancelStreamingMarkdownJob(taskId);
   }
-  try { jobInfo.abortController?.abort(); } catch {}
+  try { jobInfo.abortController?.abort(); } catch { /* ignore */ }
   fetch(`${API_BASE}/api/chat/stop`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1503,7 +1576,7 @@ export function stopCompareColumnJob(taskId, options = {}) {
     const col = cardEl._compareState.columns[jobInfo.compareColIndex];
     if (col) {
       if (typeof col._cancelScheduledRender === "function") {
-        try { col._cancelScheduledRender(); } catch {}
+        try { col._cancelScheduledRender(); } catch { /* ignore */ }
         col._cancelScheduledRender = null;
       }
       const dom = _getCompareColumnDom(cardEl, jobInfo.compareColIndex);
@@ -1527,7 +1600,7 @@ export async function retryCompareColumn(cardEl, colIdx) {
   if (!col) return;
 
   if (typeof col._cancelScheduledRender === "function") {
-    try { col._cancelScheduledRender(); } catch {}
+    try { col._cancelScheduledRender(); } catch { /* ignore */ }
     col._cancelScheduledRender = null;
   }
   if (col.taskId) {
@@ -1535,10 +1608,10 @@ export async function retryCompareColumn(cardEl, colIdx) {
     const prevJob = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(prevTaskId) : null;
     if (prevJob) {
       if (typeof prevJob._cancelScheduledRender === "function") {
-        try { prevJob._cancelScheduledRender(); } catch {}
+        try { prevJob._cancelScheduledRender(); } catch { /* ignore */ }
         prevJob._cancelScheduledRender = null;
       }
-      try { prevJob.abortController?.abort(); } catch {}
+      try { prevJob.abortController?.abort(); } catch { /* ignore */ }
       activeChatJobs.delete(prevTaskId);
     }
     if (typeof _cancelStreamingMarkdownJob === "function") {
@@ -2095,7 +2168,7 @@ export function closePromptVariablesModal(options = {}) {
       document.activeElement !== session.triggerEl &&
       typeof session.triggerEl.focus === "function"
     ) {
-      try { session.triggerEl.focus(); } catch {}
+      try { session.triggerEl.focus(); } catch { /* ignore */ }
     }
   }
 }
@@ -2885,7 +2958,8 @@ export function setupPromptsDrawer() {
   loadPromptTemplates();
 }
 
-
-registerCompatGlobals({ clearComposerValidationBanner, showComposerValidationBanner, validateBeforeChatSubmit, buildChatSubmitPayload, syncCompareModeOptionsAndStatusBar, syncCompareModeUi, toggleCompareModelSelection, setupCompareModeToggle, _formatCompareTelemetryText, getCompareSiblingsForDagNode, getMergedCouncilSiblingForDagNode, _renderCompareMarkdownInto, _getCompareColumnDom, _renderCompareLiveMarkdownInto, _renderCompareColumnStreamTick, _updateCompareCardFooterState, _applyCompareColumnUiState, createCompareTurnCardElement, renderHydratedCompareTurnCard, dispatchCompareChatRequest, streamCompareColumnJob, stopCompareColumnJob, retryCompareColumn, selectCompareWinner, mergeUserPromptTemplatesIntoSlashCommands, invokePromptTemplate, openPromptVariablesModal, closePromptVariablesModal, setPromptsDrawerOpen, loadPromptTemplates, setupPromptsDrawer }, "chat/compare.js");
-defineGlobalState("_activeComposerValidationCode", () => _activeComposerValidationCode, (__v) => { _activeComposerValidationCode = __v; });
-defineGlobalState("_activeComposerValidationAction", () => _activeComposerValidationAction, (__v) => { _activeComposerValidationAction = __v; });
+// Cross-module state setters
+export function __set_compareMode(next) {
+  compareMode = next;
+  return compareMode;
+}
