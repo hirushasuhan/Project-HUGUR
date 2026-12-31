@@ -157,21 +157,28 @@ class Vectors(unittest.TestCase):
             scan_secret_content(raw_py, file_path="research/conformance.py"),
             "conformance.py must not contain contiguous secret-shaped literals at rest",
         )
-        for rust_rel in ("ingest.rs", "verify_loop.rs"):
-            rust_path = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                "..",
-                "core",
-                "src",
-                rust_rel,
+        core_src_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "..",
+            "core",
+            "src",
+        )
+        core_src_abs = os.path.abspath(core_src_dir)
+        rust_files = []
+        for walk_root, _dirs, files in os.walk(core_src_abs):
+            for fname in sorted(files):
+                if fname.endswith(".rs"):
+                    rust_files.append(os.path.join(walk_root, fname))
+        rust_files.sort()
+        self.assertTrue(rust_files, "Expected Rust source files under core/src/")
+        for rust_path in rust_files:
+            rel_path = os.path.relpath(rust_path, core_src_abs).replace("\\", "/")
+            with open(rust_path, encoding="utf-8") as f:
+                raw_rs = f.read()
+            self.assertIsNone(
+                scan_secret_content(raw_rs, file_path=f"core/src/{rel_path}"),
+                f"core/src/{rel_path} must not contain contiguous secret-shaped literals at rest",
             )
-            if os.path.exists(rust_path):
-                with open(rust_path, encoding="utf-8") as f:
-                    raw_rs = f.read()
-                self.assertIsNone(
-                    scan_secret_content(raw_rs, file_path=f"core/src/{rust_rel}"),
-                    f"core/src/{rust_rel} must not contain contiguous secret-shaped literals at rest",
-                )
         test_ingest_path = os.path.join(
             os.path.dirname(os.path.abspath(__file__)),
             "test_ingest.py",

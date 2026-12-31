@@ -995,9 +995,11 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
     def test_tauri_main_rs_spawns_bridge_after_single_instance_and_configures_job_object(
         self,
     ):
-        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
-            encoding="utf-8"
+        tauri_src_dir = REPO_ROOT / "desktop" / "src-tauri" / "src"
+        all_rs = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted(tauri_src_dir.rglob("*.rs"))
         )
+        main_rs = (tauri_src_dir / "main.rs").read_text(encoding="utf-8")
         # Extract fn main() body
         main_idx = main_rs.index("fn main()")
         main_body = main_rs[main_idx:]
@@ -1011,12 +1013,12 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
         self.assertNotIn("spawn_bridge_daemon()", main_body[:single_inst_idx])
 
         # Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE and JOB_OBJECT_LIMIT_BREAKAWAY_OK
-        # must be configured in the isolated platform_win32 module and invoked from main.rs
+        # must be configured in the isolated platform_win32 module and invoked from the bridge module
         platform_win32_rs = (
             REPO_ROOT / "desktop" / "src-tauri" / "src" / "platform_win32.rs"
         ).read_text(encoding="utf-8")
         self.assertIn("mod platform_win32;", main_rs)
-        self.assertIn("attach_child_to_kill_on_close_job(&child)", main_rs)
+        self.assertIn("attach_child_to_kill_on_close_job(&child)", all_rs)
         self.assertIn("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE", platform_win32_rs)
         self.assertIn("JOB_OBJECT_LIMIT_BREAKAWAY_OK", platform_win32_rs)
         self.assertIn(
