@@ -39,11 +39,17 @@ from ..system_service import (
     _generate_chat_title_with_llm,
 )
 
+_DEFAULT_EXECUTE_CHAT_PIPELINE_SYNC = execute_chat_pipeline_sync
+
 
 def _run_chat_pipeline_sync(
     handler: Any, body: dict[str, Any], task_id: str | None = None
 ) -> dict[str, Any]:
-    """Invoke handler._execute_chat_pipeline_sync when available to preserve test monkeypatching."""
+    """Invoke patched chat_controller.execute_chat_pipeline_sync or handler._execute_chat_pipeline_sync."""
+    if execute_chat_pipeline_sync is not _DEFAULT_EXECUTE_CHAT_PIPELINE_SYNC:
+        if task_id is None:
+            return execute_chat_pipeline_sync(body)
+        return execute_chat_pipeline_sync(body, task_id=task_id)
     fn = getattr(handler, "_execute_chat_pipeline_sync", None)
     if callable(fn):
         if task_id is None:

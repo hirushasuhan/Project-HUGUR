@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 import sys
 import threading
+import weakref
 from types import ModuleType
 from typing import Any
 
@@ -639,6 +640,7 @@ _LOADED_ROUTE_MODULES: dict[str, ModuleType] = {}
 _PATCHED_ATTRS: dict[str, Any] = {}
 _DELETED_ATTRS: set[str] = set()
 _LAZY_PATCH_ORIGINALS: dict[str, list[tuple[ModuleType, Any]]] = {}
+_SUPERSEDED_MODULES: weakref.WeakSet[ModuleType] = weakref.WeakSet()
 
 
 def _sync_side_effect_imports() -> None:
@@ -647,32 +649,49 @@ def _sync_side_effect_imports() -> None:
     for lazy_name in _LAZY_MODULE_NAMES:
         side_mod = sys.modules.get(prefix + lazy_name)
         if side_mod is None:
-            _LOADED_MODULES.pop(lazy_name, None)
             continue
-        if _LOADED_MODULES.get(lazy_name) is not side_mod:
+        prev_mod = _LOADED_MODULES.get(lazy_name)
+        if prev_mod is not side_mod:
+            if prev_mod is not None:
+                _SUPERSEDED_MODULES.add(prev_mod)
             _register_loaded_domain_module(lazy_name, side_mod)
     route_prefix = f"{__name__}.routes."
     for route_name in getattr(routes, "_ROUTE_MODULE_NAMES", ()):
         side_route = sys.modules.get(route_prefix + route_name)
         if side_route is None:
-            _LOADED_ROUTE_MODULES.pop(route_name, None)
             continue
-        if _LOADED_ROUTE_MODULES.get(route_name) is not side_route:
+        prev_route = _LOADED_ROUTE_MODULES.get(route_name)
+        if prev_route is not side_route:
+            if prev_route is not None:
+                _SUPERSEDED_MODULES.add(prev_route)
             _register_loaded_route_module(route_name, side_route)
     ctrl_prefix = f"{__name__}.controllers."
     for ctrl_name in _CONTROLLER_MODULE_NAMES:
         ctrl_key = f"controllers.{ctrl_name}"
         side_ctrl = sys.modules.get(ctrl_prefix + ctrl_name)
         if side_ctrl is None:
-            _LOADED_ROUTE_MODULES.pop(ctrl_key, None)
             continue
-        if _LOADED_ROUTE_MODULES.get(ctrl_key) is not side_ctrl:
+        prev_ctrl = _LOADED_ROUTE_MODULES.get(ctrl_key)
+        if prev_ctrl is not side_ctrl:
+            if prev_ctrl is not None:
+                _SUPERSEDED_MODULES.add(prev_ctrl)
             _register_loaded_route_module(ctrl_key, side_ctrl)
 
 
 def _iter_loaded_modules() -> list[ModuleType]:
     _sync_side_effect_imports()
-    return [*_LOADED_MODULES.values(), *_LOADED_ROUTE_MODULES.values()]
+    seen: set[int] = set()
+    result: list[ModuleType] = []
+    for mod in (
+        *_LOADED_MODULES.values(),
+        *_LOADED_ROUTE_MODULES.values(),
+        *list(_SUPERSEDED_MODULES),
+    ):
+        mod_id = id(mod)
+        if mod_id not in seen:
+            seen.add(mod_id)
+            result.append(mod)
+    return result
 
 
 def _resolve_unpatched_original(
@@ -728,11 +747,12 @@ def _register_loaded_route_module(namespace: str, mod: ModuleType) -> None:
 def load_domain_module(mod_name: str) -> ModuleType:
     """Load a bridge domain module on demand (thread-safe)."""
     loaded = _LOADED_MODULES.get(mod_name)
-    if loaded is not None and (
-        mod_name not in _LAZY_MODULE_NAMES
-        or sys.modules.get(f"{__name__}.{mod_name}") is loaded
-    ):
-        return loaded
+    if loaded is not None:
+        if mod_name not in _LAZY_MODULE_NAMES:
+            return loaded
+        live_mod = sys.modules.get(f"{__name__}.{mod_name}")
+        if live_mod is None or live_mod is loaded:
+            return loaded
     with _LOAD_LOCK:
         _sync_side_effect_imports()
         loaded = _LOADED_MODULES.get(mod_name)

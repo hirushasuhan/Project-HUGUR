@@ -292,6 +292,63 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
             bridge_server._mcp_hub = orig_hub
         self.assertIs(importlib.import_module(mod_name)._mcp_hub, orig_hub)
 
+    def test_sys_modules_eviction_without_reimport_preserves_route_patch_propagation(
+        self,
+    ) -> None:
+        import importlib
+
+        route_mod_name = "desktop.bridge.routes.update"
+        updater_mod_name = "desktop.bridge.updater"
+        route_mod = importlib.import_module(route_mod_name)
+        updater_mod = importlib.import_module(updater_mod_name)
+        bridge_pkg._sync_side_effect_imports()
+        orig_mgr = bridge_server._update_manager
+        sentinel_a = object()
+
+        try:
+            sys.modules.pop(route_mod_name, None)
+            sys.modules.pop(updater_mod_name, None)
+            with patch.object(bridge_server, "_update_manager", sentinel_a):
+                self.assertIs(route_mod._update_manager, sentinel_a)
+                self.assertIs(updater_mod._update_manager, sentinel_a)
+            self.assertIs(route_mod._update_manager, orig_mgr)
+            self.assertIs(updater_mod._update_manager, orig_mgr)
+        finally:
+            sys.modules.setdefault(updater_mod_name, updater_mod)
+            sys.modules.setdefault(route_mod_name, route_mod)
+            bridge_server._update_manager = orig_mgr
+
+    def test_run_chat_pipeline_sync_honors_both_controller_and_handler_patches(
+        self,
+    ) -> None:
+        from desktop.bridge.controllers import chat as chat_controller
+
+        handler = bridge_server.PAIBridgeHandler.__new__(bridge_server.PAIBridgeHandler)
+        ctrl_result = {"success": True, "source": "controller_patch"}
+        handler_result = {"success": True, "source": "handler_patch"}
+
+        with patch.object(
+            chat_controller,
+            "execute_chat_pipeline_sync",
+            return_value=ctrl_result,
+        ) as mock_ctrl:
+            res = chat_controller._run_chat_pipeline_sync(
+                handler, {"prompt": "hi"}, task_id="t1"
+            )
+            self.assertEqual(res, ctrl_result)
+            mock_ctrl.assert_called_once_with({"prompt": "hi"}, task_id="t1")
+
+        with patch.object(
+            bridge_server.PAIBridgeHandler,
+            "_execute_chat_pipeline_sync",
+            return_value=handler_result,
+        ) as mock_handler:
+            res = chat_controller._run_chat_pipeline_sync(
+                handler, {"prompt": "hi"}, task_id="t2"
+            )
+            self.assertEqual(res, handler_result)
+            mock_handler.assert_called_once_with({"prompt": "hi"}, task_id="t2")
+
 
 def _iter_production_desktop_files() -> list[pathlib.Path]:
     files: list[pathlib.Path] = []
