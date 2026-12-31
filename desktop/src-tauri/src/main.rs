@@ -209,7 +209,7 @@ fn main() {
                                 outcome.port,
                             ));
                         }
-                    }
+                    };
                 });
 
             // Fail-safe startup watchdog: starts counting after bridge startup settles so
