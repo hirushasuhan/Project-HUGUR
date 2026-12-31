@@ -460,11 +460,18 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                         f"() => openPresetEditorDrawer(assistantPresets.find(p => p.id === '{other_preset['id']}'))"
                     )
                     page.wait_for_function(
-                        "() => document.getElementById('preset-field-name')?.value === 'Docs Writer' && document.getElementById('preset-collections-sync-status')?.classList.contains('hidden')",
+                        "() => document.getElementById('preset-field-name')?.value === 'Docs Writer'",
                         timeout=5000,
                     )
-                    # Release the earlier stale fetch and confirm Docs Writer checkboxes remain intact
+                    # The test owns the response gate. Release it before waiting
+                    # for the drawer's async checklist refresh to settle.
                     stale_gate.set()
+                    page.locator("#preset-collections-sync-status").wait_for(
+                        state="hidden", timeout=5000
+                    )
+                    page.locator("#preset-mcp-sync-status").wait_for(
+                        state="hidden", timeout=5000
+                    )
                     page.wait_for_timeout(
                         200
                     )  # allow-fixed-wait: negative timing check ensuring late stale fetch response does not overwrite active preset
