@@ -11,3 +11,6 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 pai-core = { path = ".." }
 serde_json = { version = "1.0", features = ["arbitrary_precision"] }
+
+[lints]
+workspace = true

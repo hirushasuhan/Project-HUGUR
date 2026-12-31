@@ -8,9 +8,9 @@
     }
   },
   "legacy_pins": {
-    "expected_core_tree": "6fec881cce5e3cc9421c14bb19f0c9744e8d3138",
+    "expected_core_tree": "b17704ae6e2f104aeea6f94cc6d43fb04b1bd4ef",
     "expected_research_tree": "79348443d6e079b4e35a3e2b313e0836f2f61d59",
-    "expected_binary_sha256": "41fe4a3d8dd0e954148e1d48e8b95701373fe6f3993fc092fee4d6b6f69c4e17"
+    "expected_binary_sha256": "bb36152aa9aa33d8725d051f89a89a36911511a5c0c76b4a780d46624ea160db"
   },
   "python_embed": {
     "version": "3.14.0",
