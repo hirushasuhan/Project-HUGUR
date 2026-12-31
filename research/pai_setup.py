@@ -53,20 +53,25 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from research import net_guard
-from research.authenticode_verifier import (
+if __name__ == "__main__" and not __package__:
+    # The Windows installer invokes this file directly.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    __package__ = "research"
+
+from research import net_guard  # noqa: E402
+from research.authenticode_verifier import (  # noqa: E402
     OLLAMA_EXPECTED_SUBJECT as OLLAMA_EXPECTED_SUBJECT,
 )
-from research.authenticode_verifier import (
+from research.authenticode_verifier import (  # noqa: E402
     OLLAMA_EXPECTED_THUMBPRINT as OLLAMA_EXPECTED_THUMBPRINT,
 )
-from research.authenticode_verifier import (
+from research.authenticode_verifier import (  # noqa: E402
     OllamaVerificationError as OllamaVerificationError,
 )
-from research.authenticode_verifier import (
+from research.authenticode_verifier import (  # noqa: E402
     SetupError as SetupError,
 )
-from research.authenticode_verifier import (
+from research.authenticode_verifier import (  # noqa: E402
     verify_authenticode_publisher as verify_authenticode_publisher,
 )
 from research.subprocess_win32 import no_window_kwargs
