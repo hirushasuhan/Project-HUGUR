@@ -19,6 +19,13 @@ pub(crate) struct BridgeConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BridgeLifecycleState {
+    Starting,
+    Running,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum BridgeStartupState {
     Booting,
     Ready(BridgeConfig),
@@ -84,12 +91,12 @@ pub(crate) struct AppState {
     pub(crate) bridge_token: Mutex<String>,
     pub(crate) main_revealed: AtomicBool,
     pub(crate) bridge_readiness: Arc<BridgeReadinessGate>,
+    pub(crate) bridge_lifecycle: Mutex<BridgeLifecycleState>,
     pub(crate) shutting_down: AtomicBool,
     pub(crate) tray_status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
 pub(crate) static BRIDGE_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
-pub(crate) const STARTUP_WATCHDOG_DELAY: Duration = Duration::from_secs(6);
 
 fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
 where
@@ -141,43 +148,14 @@ fn local_appdata_install_roots() -> Vec<PathBuf> {
     local_appdata_install_roots_from(local_app.as_deref())
 }
 
-fn resolve_install_dir() -> Option<PathBuf> {
-    for env_key in ["HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"] {
-        if let Ok(val) = std::env::var(env_key) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(PathBuf::from(trimmed));
-            }
-        }
-    }
-    for cand in local_appdata_install_roots() {
-        if cand.is_dir() {
-            return Some(cand);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            if parent.join("releases").join("current.json").is_file() {
-                return Some(parent.to_path_buf());
-            }
-            if let Some(grand) = parent.parent() {
-                if grand.join("releases").join("current.json").is_file() {
-                    return Some(grand.to_path_buf());
-                }
-            }
-        }
-    }
+fn platform_install_roots() -> Vec<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         if let Ok(home) = std::env::var("HOME") {
             let base = Path::new(&home).join("Library/Application Support");
-            for prog in ["HUGUR", "PAI"] {
-                let cand = base.join(prog);
-                if cand.is_dir() {
-                    return Some(cand);
-                }
-            }
+            return ["HUGUR", "PAI"].into_iter().map(|p| base.join(p)).collect();
         }
+        Vec::new()
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -191,15 +169,66 @@ fn resolve_install_dir() -> Option<PathBuf> {
                     .map(|h| Path::new(&h).join(".local/share"))
             });
         if let Some(base) = xdg_base {
-            for prog in ["HUGUR", "PAI"] {
-                let cand = base.join(prog);
-                if cand.is_dir() {
-                    return Some(cand);
-                }
+            return ["HUGUR", "PAI"].into_iter().map(|p| base.join(p)).collect();
+        }
+        Vec::new()
+    }
+    #[cfg(not(unix))]
+    {
+        Vec::new()
+    }
+}
+
+fn resolve_install_dir_from(
+    env_override: Option<PathBuf>,
+    local_roots: &[PathBuf],
+    exe_path: Option<&Path>,
+    platform_roots: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(dir) = env_override {
+        return Some(dir);
+    }
+    let mut exe_roots = Vec::new();
+    if let Some(exe) = exe_path {
+        if let Some(parent) = exe.parent() {
+            exe_roots.push(parent.to_path_buf());
+            if let Some(grand) = parent.parent() {
+                exe_roots.push(grand.to_path_buf());
             }
         }
     }
-    None
+    for cand in local_roots
+        .iter()
+        .chain(exe_roots.iter())
+        .chain(platform_roots.iter())
+    {
+        if release_slots::read_current_release(cand).is_some() {
+            return Some(cand.clone());
+        }
+    }
+    local_roots
+        .iter()
+        .chain(platform_roots.iter())
+        .find(|p| p.is_dir())
+        .cloned()
+}
+
+fn resolve_install_dir() -> Option<PathBuf> {
+    let env_override = ["HUGUR_INSTALL_DIR", "PAI_INSTALL_DIR"]
+        .into_iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| (!v.trim().is_empty()).then(|| PathBuf::from(v.trim())))
+        });
+    let local_roots = local_appdata_install_roots();
+    let exe = std::env::current_exe().ok();
+    resolve_install_dir_from(
+        env_override,
+        &local_roots,
+        exe.as_deref(),
+        &platform_install_roots(),
+    )
 }
 
 pub(crate) fn resolve_active_version() -> String {
@@ -233,6 +262,12 @@ pub(crate) fn shutdown_bridge_child(state: &AppState) {
     }
     if let Ok(mut job_lock) = state.bridge_job.lock() {
         let _ = job_lock.take();
+    }
+    if let Ok(mut port) = state.bridge_port.lock() {
+        *port = 0;
+    }
+    if let Ok(mut lifecycle) = state.bridge_lifecycle.lock() {
+        *lifecycle = BridgeLifecycleState::Failed("Bridge process was shut down".into());
     }
     state.bridge_readiness.mark_failed_if_booting(BridgeConfig {
         port: 8765,
@@ -273,8 +308,17 @@ pub(crate) fn store_bridge_child_or_terminate(
     true
 }
 
-pub(crate) fn format_tray_status_label(version: &str) -> String {
-    format!("HUGUR Studio v{} (Active)", version)
+pub(crate) fn format_tray_status_label(
+    version: &str,
+    lifecycle: &BridgeLifecycleState,
+    port: u16,
+) -> String {
+    let status = match lifecycle {
+        BridgeLifecycleState::Running if port > 0 => "Active",
+        BridgeLifecycleState::Failed(_) => "Bridge Unavailable",
+        BridgeLifecycleState::Starting | BridgeLifecycleState::Running => "Starting",
+    };
+    format!("HUGUR Studio v{version} ({status})")
 }
 
 pub(crate) fn emit_startup_progress<E: Emitter<tauri::Wry>>(target: &E, stage: &str, percent: u8) {
@@ -371,67 +415,122 @@ fn script_working_dir(script: &Path) -> Option<&Path> {
     script.parent().filter(|p| !p.as_os_str().is_empty())
 }
 
-fn resolve_bridge_script() -> Option<(PathBuf, Option<PathBuf>)> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResolvedBridgeTarget {
+    script_path: PathBuf,
+    active_release_dir: Option<PathBuf>,
+    owning_install_root: Option<PathBuf>,
+}
+
+fn resolve_bridge_script_from(
+    install_dir: Option<&Path>,
+    exe_path: Option<&Path>,
+    cwd_candidates: &[&str],
+    local_roots: &[PathBuf],
+) -> Option<ResolvedBridgeTarget> {
     // 1. Prefer active immutable release slot listed in releases/current.json
-    if let Some(install_dir) = resolve_install_dir() {
+    if let Some(install_dir) = install_dir {
         if let Some((script, from_slot)) =
-            release_slots::resolve_bridge_script_from_root(&install_dir)
+            release_slots::resolve_bridge_script_from_root(install_dir)
         {
             if from_slot {
-                let slot_dir = release_slots::resolve_active_release_dir(&install_dir);
-                return Some((script, slot_dir));
+                let slot_dir = release_slots::resolve_active_release_dir(install_dir);
+                return Some(ResolvedBridgeTarget {
+                    script_path: script,
+                    active_release_dir: slot_dir,
+                    owning_install_root: Some(install_dir.to_path_buf()),
+                });
             }
         }
     }
 
     // 2. Fallback to legacy flat install paths
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = exe_path {
         if let Some(parent) = exe.parent() {
             let p0 = parent.join("bridge_server.py");
             if p0.is_file() {
-                return Some((p0, None));
+                return Some(ResolvedBridgeTarget {
+                    script_path: p0,
+                    active_release_dir: None,
+                    owning_install_root: None,
+                });
             }
             let p1 = parent.join("desktop/bridge_server.py");
             if p1.is_file() {
-                return Some((p1, None));
+                return Some(ResolvedBridgeTarget {
+                    script_path: p1,
+                    active_release_dir: None,
+                    owning_install_root: None,
+                });
             }
             let p2 = parent.join("../../../desktop/bridge_server.py");
             if p2.is_file() {
-                return Some((p2, None));
+                return Some(ResolvedBridgeTarget {
+                    script_path: p2,
+                    active_release_dir: None,
+                    owning_install_root: None,
+                });
             }
             let p3 = parent.join("../../../../desktop/bridge_server.py");
             if p3.is_file() {
-                return Some((p3, None));
+                return Some(ResolvedBridgeTarget {
+                    script_path: p3,
+                    active_release_dir: None,
+                    owning_install_root: None,
+                });
             }
             let p4 = parent.join("../../desktop/bridge_server.py");
             if p4.is_file() {
-                return Some((p4, None));
+                return Some(ResolvedBridgeTarget {
+                    script_path: p4,
+                    active_release_dir: None,
+                    owning_install_root: None,
+                });
             }
         }
     }
+    for c in cwd_candidates {
+        let p = Path::new(c);
+        if p.is_file() {
+            return Some(ResolvedBridgeTarget {
+                script_path: normalize_script_path(p),
+                active_release_dir: None,
+                owning_install_root: None,
+            });
+        }
+    }
+    for root in local_roots {
+        if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(root) {
+            let slot_dir = if from_slot {
+                release_slots::resolve_active_release_dir(root)
+            } else {
+                None
+            };
+            return Some(ResolvedBridgeTarget {
+                script_path: script,
+                active_release_dir: slot_dir,
+                owning_install_root: Some(root.clone()),
+            });
+        }
+    }
+    None
+}
+
+fn resolve_bridge_script() -> Option<ResolvedBridgeTarget> {
+    let install_dir = resolve_install_dir();
+    let exe = std::env::current_exe().ok();
     let candidates = [
         "desktop/bridge_server.py",
         "../desktop/bridge_server.py",
         "../../desktop/bridge_server.py",
         "bridge_server.py",
     ];
-    for c in &candidates {
-        let p = Path::new(c);
-        if p.is_file() {
-            return Some((normalize_script_path(p), None));
-        }
-    }
-    for root in local_appdata_install_roots() {
-        if let Some((script, from_slot)) = release_slots::resolve_bridge_script_from_root(&root) {
-            let slot_dir = if from_slot {
-                release_slots::resolve_active_release_dir(&root)
-            } else {
-                None
-            };
-            return Some((script, slot_dir));
-        }
-    }
-    None
+    resolve_bridge_script_from(
+        install_dir.as_deref(),
+        exe.as_deref(),
+        &candidates,
+        &local_appdata_install_roots(),
+    )
 }
 
 const BRIDGE_STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -499,7 +598,8 @@ pub(crate) struct BridgeBootOutcome {
     pub(crate) port: u16,
     pub(crate) token: String,
     pub(crate) ready: bool,
-    pub(crate) install_dir: Option<PathBuf>,
+    pub(crate) owning_install_root: Option<PathBuf>,
+    pub(crate) lifecycle: BridgeLifecycleState,
     pub(crate) rolled_back: bool,
 }
 
@@ -574,17 +674,37 @@ fn bridge_package_root(script: &Path) -> Option<PathBuf> {
     Some(script_dir.to_path_buf())
 }
 
+struct BridgeLaunchResult {
+    child: Option<Child>,
+    job: Option<BridgeJobObject>,
+    port: u16,
+    token: String,
+    lifecycle: BridgeLifecycleState,
+}
+
+impl BridgeLaunchResult {
+    fn failed(token: String, reason: impl Into<String>) -> Self {
+        Self {
+            child: None,
+            job: None,
+            port: 0,
+            token,
+            lifecycle: BridgeLifecycleState::Failed(reason.into()),
+        }
+    }
+}
+
 fn spawn_bridge_once<F>(
     script: &Path,
     active_release_dir: Option<&Path>,
     is_shutting_down: &F,
-) -> (Option<Child>, Option<BridgeJobObject>, u16, String, bool)
+) -> BridgeLaunchResult
 where
     F: Fn() -> bool,
 {
     let token = generate_token_or_panic();
     if is_shutting_down() {
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(token, "Application is shutting down");
     }
     let py_bin = resolve_python_path();
     let host_pid = std::process::id().to_string();
@@ -641,13 +761,18 @@ where
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => return (None, None, 8765, token, false),
+        Err(err) => {
+            return BridgeLaunchResult::failed(
+                token,
+                format!("Failed to spawn bridge process: {err}"),
+            );
+        }
     };
 
     let job_guard = attach_child_to_kill_on_close_job(&child);
     if is_shutting_down() {
         terminate_bridge_child(&mut child);
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(token, "Application is shutting down");
     }
 
     let ready_port = child
@@ -657,24 +782,40 @@ where
 
     if is_shutting_down() {
         terminate_bridge_child(&mut child);
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(token, "Application is shutting down");
     }
 
     let Some(actual_port) = ready_port else {
         terminate_bridge_child(&mut child);
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(
+            token,
+            "Bridge process failed readiness check before reporting a listening port",
+        );
     };
 
-    (Some(child), job_guard, actual_port, token, true)
+    BridgeLaunchResult {
+        child: Some(child),
+        job: job_guard,
+        port: actual_port,
+        token,
+        lifecycle: BridgeLifecycleState::Running,
+    }
 }
 
-fn spawn_bridge_daemon_with_hooks<P, S>(on_progress: P, is_shutting_down: S) -> BridgeBootOutcome
+fn spawn_bridge_daemon_with<R, L, P, S>(
+    mut resolve_target: R,
+    mut launch: L,
+    on_progress: P,
+    is_shutting_down: S,
+) -> BridgeBootOutcome
 where
+    R: FnMut() -> Option<ResolvedBridgeTarget>,
+    L: FnMut(&Path, Option<&Path>, &S) -> BridgeLaunchResult,
     P: Fn(&str, u8),
     S: Fn() -> bool,
 {
-    let install_dir = resolve_install_dir();
     let mut rolled_back = false;
+    let mut last_failure = "Bridge failed to start".to_string();
 
     for attempt in 0..2 {
         if is_shutting_down() {
@@ -684,7 +825,8 @@ where
                 port: 8765,
                 token: generate_token_or_panic(),
                 ready: false,
-                install_dir,
+                owning_install_root: None,
+                lifecycle: BridgeLifecycleState::Failed("Application is shutting down".to_string()),
                 rolled_back,
             };
         }
@@ -693,8 +835,8 @@ where
             on_progress("Starting local HUGUR bridge server...", 22);
         }
 
-        let (script, active_rel) = match resolve_bridge_script() {
-            Some(pair) => pair,
+        let target = match resolve_target() {
+            Some(target) => target,
             None => {
                 return BridgeBootOutcome {
                     child: None,
@@ -702,22 +844,35 @@ where
                     port: 8765,
                     token: generate_token_or_panic(),
                     ready: false,
-                    install_dir,
+                    owning_install_root: None,
+                    lifecycle: BridgeLifecycleState::Failed(
+                        "Unable to locate bridge_server.py".to_string(),
+                    ),
                     rolled_back,
                 };
             }
         };
 
-        let (child, job, port, token, ready) =
-            spawn_bridge_once(&script, active_rel.as_deref(), &is_shutting_down);
-        if ready {
+        let BridgeLaunchResult {
+            child,
+            job,
+            port,
+            token,
+            lifecycle,
+        } = launch(
+            &target.script_path,
+            target.active_release_dir.as_deref(),
+            &is_shutting_down,
+        );
+        if child.is_some() && port > 0 && lifecycle == BridgeLifecycleState::Running {
             return BridgeBootOutcome {
                 child,
                 job,
                 port,
                 token,
                 ready: true,
-                install_dir,
+                owning_install_root: target.owning_install_root,
+                lifecycle: BridgeLifecycleState::Running,
                 rolled_back,
             };
         }
@@ -729,14 +884,19 @@ where
                 port: 8765,
                 token,
                 ready: false,
-                install_dir,
+                owning_install_root: target.owning_install_root,
+                lifecycle: BridgeLifecycleState::Failed("Application is shutting down".to_string()),
                 rolled_back,
             };
         }
 
+        if let BridgeLifecycleState::Failed(reason) = lifecycle {
+            last_failure = reason;
+        }
+
         // Automatic rollback if a newly activated release slot failed readiness check
-        if attempt == 0 && active_rel.is_some() {
-            if let Some(ref root) = install_dir {
+        if attempt == 0 && target.active_release_dir.is_some() {
+            if let Some(ref root) = target.owning_install_root {
                 if let Some(prev) = release_slots::rollback_current_release(root) {
                     rolled_back = true;
                     eprintln!(
@@ -759,9 +919,23 @@ where
         port: 8765,
         token: generate_token_or_panic(),
         ready: false,
-        install_dir,
+        owning_install_root: None,
+        lifecycle: BridgeLifecycleState::Failed(last_failure),
         rolled_back,
     }
+}
+
+fn spawn_bridge_daemon_with_hooks<P, S>(on_progress: P, is_shutting_down: S) -> BridgeBootOutcome
+where
+    P: Fn(&str, u8),
+    S: Fn() -> bool,
+{
+    spawn_bridge_daemon_with(
+        resolve_bridge_script,
+        spawn_bridge_once,
+        on_progress,
+        is_shutting_down,
+    )
 }
 
 pub(crate) fn spawn_bridge_daemon() -> BridgeBootOutcome {
@@ -996,7 +1170,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn spawn_immediate_exit_test_child() -> Child {
+    pub(crate) fn spawn_immediate_exit_test_child() -> Child {
         #[cfg(unix)]
         {
             Command::new("true")
@@ -1311,6 +1485,7 @@ pub(crate) mod tests {
             bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
             bridge_readiness: Arc::new(BridgeReadinessGate::new()),
+            bridge_lifecycle: Mutex::new(BridgeLifecycleState::Starting),
             shutting_down: AtomicBool::new(false),
             tray_status_item: Mutex::new(None),
         }
@@ -1577,6 +1752,96 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn bridge_target_binds_fallback_release_to_owning_install_root() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "hugur_bridge_owner_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let hugur = base.join("HUGUR");
+        let pai = base.join("PAI");
+        let releases = pai.join("releases");
+        let slot = releases.join("1.2.0");
+        std::fs::create_dir_all(&hugur).expect("create empty HUGUR root");
+        std::fs::create_dir_all(&slot).expect("create PAI release slot");
+        std::fs::write(slot.join("bridge_server.py"), "").expect("write bridge fixture");
+        let previous = releases.join("1.1.0");
+        std::fs::create_dir_all(&previous).expect("create previous slot");
+        std::fs::write(previous.join("bridge_server.py"), "").expect("write previous bridge");
+        std::fs::write(
+            releases.join("current.json"),
+            r#"{"version":"1.2.0","previous":"1.1.0"}"#,
+        )
+        .expect("write PAI current release");
+
+        let roots = [hugur.clone(), pai.clone()];
+        assert_eq!(
+            resolve_install_dir_from(None, &roots, None, &[]),
+            Some(pai.clone())
+        );
+        let target = resolve_bridge_script_from(Some(&hugur), None, &[], &roots)
+            .expect("resolve PAI slot after empty HUGUR root");
+        assert_eq!(target.script_path, slot.join("bridge_server.py"));
+        assert_eq!(target.active_release_dir, Some(slot.clone()));
+        assert_eq!(target.owning_install_root, Some(pai.clone()));
+
+        let mut attempts = Vec::new();
+        let mut outcome = spawn_bridge_daemon_with(
+            || resolve_bridge_script_from(Some(&hugur), None, &[], &roots),
+            |_, active_release, _| {
+                attempts.push(active_release.map(Path::to_path_buf));
+                if active_release == Some(slot.as_path()) {
+                    BridgeLaunchResult::failed("test-session".into(), "readiness failed")
+                } else {
+                    BridgeLaunchResult {
+                        child: Some(spawn_long_running_test_child()),
+                        job: None,
+                        port: 43210,
+                        token: "test-session".into(),
+                        lifecycle: BridgeLifecycleState::Running,
+                    }
+                }
+            },
+            |_, _| {},
+            || false,
+        );
+        if let Some(mut child) = outcome.child.take() {
+            terminate_bridge_child(&mut child);
+        }
+        assert_eq!(attempts, [Some(slot), Some(previous)]);
+        assert!(outcome.ready && outcome.rolled_back);
+        assert_eq!(outcome.owning_install_root, Some(pai));
+        assert!(!hugur.join("releases").exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn bridge_boot_preserves_spawn_error_and_legacy_config_fallback() {
+        let outcome = spawn_bridge_daemon_with(
+            || {
+                Some(ResolvedBridgeTarget {
+                    script_path: PathBuf::from("bridge_server.py"),
+                    active_release_dir: None,
+                    owning_install_root: None,
+                })
+            },
+            |_, _, _| BridgeLaunchResult::failed("test-session".into(), "simulated spawn failure"),
+            |_, _| {},
+            || false,
+        );
+        assert!(!outcome.ready);
+        assert_eq!(outcome.port, 8765);
+        assert_eq!(
+            outcome.lifecycle,
+            BridgeLifecycleState::Failed("simulated spawn failure".into())
+        );
+    }
+
+    #[test]
     fn background_release_pruner_deletes_old_slot_asynchronously() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1621,7 +1886,7 @@ pub(crate) mod tests {
     #[test]
     fn format_tray_status_label_formats_active_version() {
         assert_eq!(
-            format_tray_status_label("1.5.4-beta.9"),
+            format_tray_status_label("1.5.4-beta.9", &BridgeLifecycleState::Running, 48123),
             "HUGUR Studio v1.5.4-beta.9 (Active)"
         );
     }

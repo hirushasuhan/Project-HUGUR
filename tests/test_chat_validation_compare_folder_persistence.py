@@ -151,9 +151,7 @@ class TestPreSendValidationAndCompareParity(unittest.TestCase):
         window = self.app_src[idx_team : idx_team + 3500]
         val_pos = window.find("validateBeforeChatSubmit")
         clear_input_pos = window.find('chatInput.value = ""')
-        filter_att_pos = window.find(
-            "currentChatAttachments = currentChatAttachments.filter"
-        )
+        filter_att_pos = window.find("currentChatAttachments.filter(")
         append_user_pos = window.find("appendUserMessage(")
         push_msg_pos = window.find("currentSession.messages.push(userMsgRecord)")
         self.assertGreater(val_pos, 0)
@@ -233,6 +231,16 @@ let compareMode = true;
 let compareModels = ["llama3.2:3b"];
 let _activeComposerValidationCode = "";
 let _activeComposerValidationAction = null;
+const uiState = {{
+  get compareMode() {{ return compareMode; }},
+  set compareMode(v) {{ compareMode = v; }},
+  get compareModels() {{ return compareModels; }},
+  set compareModels(v) {{ compareModels = v; }},
+  get _activeComposerValidationCode() {{ return _activeComposerValidationCode; }},
+  set _activeComposerValidationCode(v) {{ _activeComposerValidationCode = v; }},
+  get _activeComposerValidationAction() {{ return _activeComposerValidationAction; }},
+  set _activeComposerValidationAction(v) {{ _activeComposerValidationAction = v; }},
+}};
 let modelMenuOpened = 0;
 let inspectorOpened = 0;
 let activeParams = {{
@@ -402,6 +410,30 @@ const chatSessions = [{{ id: "session_cmp_1", messages: [] }}];
 const chatHistory = [];
 const activeDagState = {{ activeTopicId: "topic_1" }};
 const activeChatJobs = new Map();
+const uiState = {{
+  get compareMode() {{ return compareMode; }},
+  set compareMode(v) {{ compareMode = v; }},
+  get compareModels() {{ return compareModels; }},
+  set compareModels(v) {{ compareModels = v; }},
+  get activeSessionId() {{ return activeSessionId; }},
+  set activeSessionId(v) {{ activeSessionId = v; }},
+  get activeModel() {{ return activeModel; }},
+  set activeModel(v) {{ activeModel = v; }},
+  get activeProjectPath() {{ return activeProjectPath; }},
+  set activeProjectPath(v) {{ activeProjectPath = v; }},
+  get activeRagCollectionIds() {{ return activeRagCollectionIds; }},
+  set activeRagCollectionIds(v) {{ activeRagCollectionIds = v; }},
+  get activePresetId() {{ return activePresetId; }},
+  set activePresetId(v) {{ activePresetId = v; }},
+  get _activeComposerValidationCode() {{ return _activeComposerValidationCode; }},
+  set _activeComposerValidationCode(v) {{ _activeComposerValidationCode = v; }},
+  get _activeComposerValidationAction() {{ return _activeComposerValidationAction; }},
+  set _activeComposerValidationAction(v) {{ _activeComposerValidationAction = v; }},
+  chatSessions,
+  chatHistory,
+  activeDagState,
+  activeChatJobs,
+}};
 const messagesList = makeEl("messages-list");
 
 let mockPresetObj = {{
@@ -599,6 +631,14 @@ const assert = require("assert");
 let activeSessionId = null;
 let chatSessions = [];
 let chatHistory = [];
+const uiState = {{
+  get activeSessionId() {{ return activeSessionId; }},
+  set activeSessionId(v) {{ activeSessionId = v; }},
+  get chatSessions() {{ return chatSessions; }},
+  set chatSessions(v) {{ chatSessions = v; }},
+  get chatHistory() {{ return chatHistory; }},
+  set chatHistory(v) {{ chatHistory = v; }},
+}};
 const savedSessionIds = [];
 let sidebarRendered = 0;
 

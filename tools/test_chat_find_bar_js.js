@@ -16,13 +16,9 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
 const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");
 
-const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const APP_JS_SRC = readAllUiModulesSource();
 
 function extractSlice(src, startMarker, endMarker) {
@@ -579,6 +575,7 @@ function createHarness(opts) {
     "function closeTopmostGenericModal() {"
   );
 
+  context.uiState = context;
   vm.createContext(context);
   vm.runInContext(findSlice + "\n" + escapeSlice, context);
 
@@ -832,7 +829,7 @@ function addMessage(document, messagesList, buildFn) {
     "KEYBOARD_SHORTCUTS must document Ctrl+F and Ctrl+Shift+F"
   );
   const loadIdx = APP_JS_SRC.indexOf("function loadSessionMessages(session)");
-  const loadBody = APP_JS_SRC.slice(loadIdx, loadIdx + 1200);
+  const loadBody = APP_JS_SRC.slice(loadIdx, loadIdx + 1600);
   assert.ok(
     loadBody.includes("clearChatFindHighlights()"),
     "loadSessionMessages must call clearChatFindHighlights() before clearing #messages-list"
@@ -960,12 +957,10 @@ function addMessage(document, messagesList, buildFn) {
   assert.equal(thinkingDetails.open, false);
 
   // Step 3 -> DeepSeek R1 hidden tab + collapsed thinking accordion -> auto-switches tab AND opens <details>
-  let mutatingDuringSync = null;
   compareMsg._compareState = {
     isTabView: true,
     activeTabIndex: 0,
     _syncTabViewUi() {
-      mutatingDuringSync = context.chatFindState ? true : null;
       observers[observers.length - 1].trigger();
       col0.classList.toggle("is-tab-visible", this.activeTabIndex === 0);
       col1.classList.toggle("is-tab-visible", this.activeTabIndex === 1);

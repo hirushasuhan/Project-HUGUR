@@ -3,7 +3,8 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 use crate::bridge::{
-    resolve_active_version, shutdown_bridge_child, AppState, BridgeConfig, BridgeReadinessGate,
+    resolve_active_version, shutdown_bridge_child, AppState, BridgeConfig, BridgeLifecycleState,
+    BridgeReadinessGate,
 };
 use crate::platform_win32::apply_native_titlebar_theme;
 
@@ -222,13 +223,41 @@ pub(crate) fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
 }
 
 fn get_engine_status_core(state: &AppState, ver: String) -> Result<serde_json::Value, String> {
-    let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "status": "ready",
-        "version": ver,
-        "framework": "Tauri 2.0 (Rust)",
-        "loopback": format!("127.0.0.1:{}", port)
-    }))
+    let mut child_lock = state.bridge_child.lock().map_err(|e| e.to_string())?;
+    let mut port_lock = state.bridge_port.lock().map_err(|e| e.to_string())?;
+    let mut lifecycle = state.bridge_lifecycle.lock().map_err(|e| e.to_string())?;
+    let mut running = false;
+    if let Some(child) = child_lock.as_mut() {
+        match child.try_wait() {
+            Ok(None) => running = true,
+            Ok(Some(status)) => {
+                *child_lock = None;
+                *port_lock = 0;
+                *lifecycle =
+                    BridgeLifecycleState::Failed(format!("Bridge process exited ({status})"));
+            }
+            Err(err) => {
+                *lifecycle = BridgeLifecycleState::Failed(format!(
+                    "Failed to query bridge process status: {err}"
+                ))
+            }
+        }
+    }
+    let port = *port_lock;
+    if running && port > 0 && matches!(*lifecycle, BridgeLifecycleState::Running) {
+        return Ok(
+            serde_json::json!({"status":"ready","version":ver,"framework":"Tauri 2.0 (Rust)","loopback":format!("127.0.0.1:{}",port)}),
+        );
+    }
+    let reason = match &*lifecycle {
+        BridgeLifecycleState::Failed(msg) => msg.clone(),
+        BridgeLifecycleState::Starting => "Bridge process is starting".to_string(),
+        BridgeLifecycleState::Running if !running => "Bridge process is not running".to_string(),
+        BridgeLifecycleState::Running => "Bridge port is not bound".to_string(),
+    };
+    Ok(
+        serde_json::json!({"status":"error","version":ver,"framework":"Tauri 2.0 (Rust)","loopback":serde_json::Value::Null,"error":reason}),
+    )
 }
 
 #[tauri::command]
@@ -342,7 +371,9 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::bridge::tests::is_linux_zombie;
-    use crate::bridge::tests::{make_test_app_state, spawn_long_running_test_child};
+    use crate::bridge::tests::{
+        make_test_app_state, spawn_immediate_exit_test_child, spawn_long_running_test_child,
+    };
     use std::sync::Mutex;
 
     #[test]
@@ -717,8 +748,9 @@ mod tests {
 
     #[test]
     fn get_engine_status_core_returns_expected_json_fields_and_surfaces_lock_error() {
-        let state = make_test_app_state(None);
+        let state = make_test_app_state(Some(spawn_long_running_test_child()));
         *state.bridge_port.lock().expect("lock port") = 43210;
+        *state.bridge_lifecycle.lock().expect("lock lifecycle") = BridgeLifecycleState::Running;
 
         let val = get_engine_status_core(&state, "1.5.4-test".to_string())
             .expect("get_engine_status_core should succeed");
@@ -726,12 +758,29 @@ mod tests {
         assert_eq!(val["version"], "1.5.4-test");
         assert_eq!(val["framework"], "Tauri 2.0 (Rust)");
         assert_eq!(val["loopback"], "127.0.0.1:43210");
+        shutdown_bridge_child(&state);
 
         poison_mutex(&state.bridge_port);
         assert!(
             get_engine_status_core(&state, "1.5.4-test".to_string()).is_err(),
             "poisoned bridge_port mutex must return Err"
         );
+    }
+
+    #[test]
+    fn get_engine_status_rejects_stale_port_after_child_exit() {
+        let mut child = spawn_immediate_exit_test_child();
+        child.wait().expect("wait for test child");
+        let state = make_test_app_state(Some(child));
+        *state.bridge_port.lock().expect("lock port") = 43210;
+        *state.bridge_lifecycle.lock().expect("lock lifecycle") = BridgeLifecycleState::Running;
+
+        let status = get_engine_status_core(&state, "test".into()).expect("query engine status");
+
+        assert_eq!(status["status"], "error");
+        assert!(status["loopback"].is_null());
+        assert_eq!(*state.bridge_port.lock().expect("lock port"), 0);
+        assert!(state.bridge_child.lock().expect("lock child").is_none());
     }
 
     #[test]

@@ -208,7 +208,7 @@
         if (onError) {
           try {
             onError(err);
-          } catch {}
+          } catch { /* ignore */ }
         } else if (typeof console !== "undefined" && console.warn) {
           console.warn(`[Poller:${name}] tick error:`, err);
         }

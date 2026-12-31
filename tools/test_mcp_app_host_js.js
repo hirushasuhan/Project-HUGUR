@@ -351,7 +351,7 @@ for (const badHeader of INVALID_CSP_HEADERS) {
     const cspMetas = parsed.metas.filter((m) => m.httpEquiv.includes("content-security-policy"));
     assert.equal(cspMetas.length, 1);
     assert.equal(cspMetas[0].content, hostNoDom._DEFAULT_CSP_POLICY);
-    assert.ok(!/[\x00-\x1f\x7f]/.test(cspMetas[0].content));
+    assert.ok(!Array.from(cspMetas[0].content).some((ch) => { const c = ch.charCodeAt(0); return c <= 0x1f || c === 0x7f; }));
   });
 }
 

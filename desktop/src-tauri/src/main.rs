@@ -10,6 +10,7 @@ mod webview_permissions;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
@@ -18,11 +19,13 @@ use bridge::{
     emit_startup_progress, format_tray_status_label, resolve_active_version,
     should_reveal_after_watchdog, shutdown_bridge_child, spawn_background_release_pruner,
     spawn_bridge_daemon, store_bridge_child_or_terminate, AppState, BridgeConfig,
-    BridgeReadinessGate, BRIDGE_APP_HANDLE, STARTUP_WATCHDOG_DELAY,
+    BridgeLifecycleState, BridgeReadinessGate, BRIDGE_APP_HANDLE,
 };
 use ipc_commands::{emit_window_hidden, reveal_main_and_close_splash, reveal_main_window};
 use platform_win32::apply_native_titlebar_theme;
 use webview_permissions::configure_webview_microphone_permissions;
+
+const STARTUP_WATCHDOG_DELAY: Duration = Duration::from_secs(6);
 
 fn fallback_app_icon_resource<'a>() -> Option<tauri::image::Image<'a>> {
     #[cfg(windows)]
@@ -56,6 +59,7 @@ fn main() {
             bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
             bridge_readiness: Arc::new(BridgeReadinessGate::new()),
+            bridge_lifecycle: Mutex::new(BridgeLifecycleState::Starting),
             shutting_down: AtomicBool::new(false),
             tray_status_item: Mutex::new(None),
         })
@@ -79,10 +83,12 @@ fn main() {
             }
 
             let active_ver = resolve_active_version();
-            let status_i =
-                MenuItemBuilder::with_id("status", format_tray_status_label(&active_ver))
-                    .enabled(false)
-                    .build(app)?;
+            let status_i = MenuItemBuilder::with_id(
+                "status",
+                format_tray_status_label(&active_ver, &BridgeLifecycleState::Starting, 0),
+            )
+            .enabled(false)
+            .build(app)?;
             if let Ok(mut tray_lock) = app.state::<AppState>().tray_status_item.lock() {
                 *tray_lock = Some(status_i.clone());
             }
@@ -158,13 +164,18 @@ fn main() {
                         });
                         return;
                     }
+                    if let Ok(mut lifecycle) = state.bridge_lifecycle.lock() {
+                        if !state.shutting_down.load(Ordering::SeqCst) {
+                            *lifecycle = outcome.lifecycle.clone();
+                        }
+                    }
 
                     let config = BridgeConfig {
                         port: outcome.port,
                         token: outcome.token,
                     };
                     if let Ok(mut lock) = state.bridge_port.lock() {
-                        *lock = config.port;
+                        *lock = if outcome.ready { config.port } else { 0 };
                     }
                     if let Ok(mut lock) = state.bridge_token.lock() {
                         *lock = config.token.clone();
@@ -173,7 +184,7 @@ fn main() {
                     if outcome.ready {
                         state.bridge_readiness.mark_ready(config);
                         emit_startup_progress(&boot_handle, "Local HUGUR bridge ready...", 40);
-                        if let Some(root) = outcome.install_dir {
+                        if let Some(root) = outcome.owning_install_root {
                             spawn_background_release_pruner(root);
                         }
                     } else {
@@ -185,16 +196,20 @@ fn main() {
                         );
                     }
 
-                    if outcome.rolled_back {
-                        let updated_ver = resolve_active_version();
-                        if updated_ver != initial_ver {
-                            if let Ok(tray_lock) = state.tray_status_item.lock() {
-                                if let Some(ref item) = *tray_lock {
-                                    let _ = item.set_text(format_tray_status_label(&updated_ver));
-                                }
-                            }
+                    let version = if outcome.rolled_back {
+                        resolve_active_version()
+                    } else {
+                        initial_ver
+                    };
+                    if let Ok(tray_lock) = state.tray_status_item.lock() {
+                        if let Some(ref item) = *tray_lock {
+                            let _ = item.set_text(format_tray_status_label(
+                                &version,
+                                &outcome.lifecycle,
+                                outcome.port,
+                            ));
                         }
-                    }
+                    };
                 });
 
             // Fail-safe startup watchdog: starts counting after bridge startup settles so
