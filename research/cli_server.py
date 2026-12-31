@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -41,6 +42,8 @@ def _open_loopback(req: urllib.request.Request, *, timeout: float) -> Any:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     return opener.open(req, timeout=timeout)
 
+
+_log = logging.getLogger(__name__)
 
 BRIDGE_HOST = "127.0.0.1"
 DEFAULT_BRIDGE_PORT = 8765
@@ -354,8 +357,8 @@ class BridgeClient:
             raw_err = b""
             try:
                 raw_err = exc.read()
-            except Exception:
-                pass
+            except (OSError, ValueError) as read_exc:
+                _log.debug("Failed reading bridge HTTP error body: %s", read_exc)
             parsed_err: dict[str, Any] = {}
             if raw_err:
                 try:
@@ -422,8 +425,8 @@ class BridgeClient:
             raw_err = b""
             try:
                 raw_err = exc.read()
-            except Exception:
-                pass
+            except (OSError, ValueError) as read_exc:
+                _log.debug("Failed reading bridge HTTP error body: %s", read_exc)
             err_msg = f"HTTP {exc.code}: {exc.reason}"
             payload: dict[str, Any] = {}
             if raw_err:

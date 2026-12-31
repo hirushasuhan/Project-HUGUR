@@ -100,10 +100,11 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
-      - name: Validate Tauri Config, Capabilities Schema, and IPC Parity
+      - name: Validate Tauri Config, Capabilities Schema, IPC Parity, and Bridge Routes
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
+          python -m desktop.scripts.validate_bridge_routes
           python tools/ci_gate_runner.py desktop-scripts
 
       - name: Verify Unsafe Isolation (ADR-009 allowlist)

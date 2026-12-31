@@ -522,7 +522,7 @@ pub(crate) fn spawn_bridge_daemon() -> (Option<Child>, Option<BridgeJobObject>, 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -706,7 +706,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn is_linux_zombie(pid: u32) -> bool {
+    pub(crate) fn is_linux_zombie(pid: u32) -> bool {
         let status_path = format!("/proc/{pid}/status");
         match std::fs::read_to_string(status_path) {
             Ok(content) => content
@@ -716,7 +716,7 @@ mod tests {
         }
     }
 
-    fn spawn_long_running_test_child() -> Child {
+    pub(crate) fn spawn_long_running_test_child() -> Child {
         #[cfg(unix)]
         {
             Command::new("sleep")
@@ -1043,7 +1043,7 @@ mod tests {
         assert_eq!(trimmed_roots, roots);
     }
 
-    fn make_test_app_state(bridge_child: Option<Child>) -> AppState {
+    pub(crate) fn make_test_app_state(bridge_child: Option<Child>) -> AppState {
         AppState {
             bridge_child: Mutex::new(bridge_child),
             bridge_job: Mutex::new(None),

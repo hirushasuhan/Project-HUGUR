@@ -129,6 +129,7 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "research/pai_setup.py",
             "research/trust.json",
             "desktop/apply_pending_update.py",
+            "desktop/asset_manifest.py",
             "core/src/ed25519.rs",
             "core/src/updater.rs",
             "core/src/bin/pai_launcher.rs",
@@ -136,6 +137,10 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "tools/sign_catalog.py",
             "tools/verify_release_archive.py",
             "tools/package_release.py",
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+            "tools/make_catalog_input.py",
         ),
     ),
     (
