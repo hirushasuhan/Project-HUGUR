@@ -1317,7 +1317,8 @@ class TestWin32SandboxHardening(unittest.TestCase):
                 sb = self._build_sandbox(scratch_dir, k32, adv)
                 realpath_ctx = (
                     mock.patch(
-                        "research.sandbox_win32.os.path.realpath", side_effect=_fake_realpath
+                        "research.sandbox_win32.os.path.realpath",
+                        side_effect=_fake_realpath,
                     )
                     if mocked_realpath
                     else mock.patch(
