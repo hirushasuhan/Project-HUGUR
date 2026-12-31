@@ -145,7 +145,9 @@ def handle_team_status(
     qp = query_params or {}
     run_id = (qp.get("run_id", [""])[0] or "").strip()
     task_id = (qp.get("task_id", [""])[0] or "").strip()
-    handler._send_json(build_team_status_payload(handler, run_id=run_id, task_id=task_id))
+    handler._send_json(
+        build_team_status_payload(handler, run_id=run_id, task_id=task_id)
+    )
 
 
 def handle_team_office_control(
