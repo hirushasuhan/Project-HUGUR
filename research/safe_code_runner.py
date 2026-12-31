@@ -17,6 +17,7 @@ Enforces defense in depth:
 """
 
 import json
+import logging
 import os
 import stat
 import sys
@@ -947,8 +948,10 @@ def run_interactive_python(
             if sandbox is not None:
                 try:
                     sandbox.cleanup()
-                except Exception:
-                    pass
+                except OSError as cleanup_exc:
+                    logging.getLogger(__name__).debug(
+                        "OS sandbox cleanup failed: %s", cleanup_exc
+                    )
 
         if sb_result.status == "terminated":
             return {
