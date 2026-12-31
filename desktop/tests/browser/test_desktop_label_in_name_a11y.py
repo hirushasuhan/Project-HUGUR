@@ -952,7 +952,12 @@ class TestDesktopLabelInNameBrowser(unittest.TestCase):
 
                     # 5. Narrow / compact viewport hides #cmd-trigger-mem and .cmd-trigger-warn-detail
                     self.page.set_viewport_size({"width": 1024, "height": 768})
-                    self.page.wait_for_timeout(100)
+                    self.page.wait_for_function(
+                        "() => window.innerWidth === 1024", timeout=5000
+                    )
+                    self.page.evaluate(
+                        "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                    )
                     compact_ax = ax_info("custom-model-trigger")
                     self.assertEqual(compact_ax["name"], "Auto (Balanced Routing) Crit")
                     self.assertIn("RAM: 8.0 of 16.0 GB free", compact_ax["description"])

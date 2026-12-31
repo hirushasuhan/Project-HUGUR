@@ -66,7 +66,15 @@ class TestUILayoutRegressions(unittest.TestCase):
         page.goto(
             f"http://127.0.0.1:{self.port}/index.html", wait_until="domcontentloaded"
         )
-        page.wait_for_timeout(800)
+        page.wait_for_selector("#btn-chat-options", timeout=10000)
+        page.wait_for_function(
+            "(w) => window.innerWidth === w", arg=width, timeout=5000
+        )
+        page.evaluate(
+            "() => Promise.allSettled("
+            "document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)"
+            ").then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"
+        )
         return page
 
     def test_chat_options_stays_visible_with_internet_chip(self) -> None:
@@ -85,7 +93,14 @@ class TestUILayoutRegressions(unittest.TestCase):
             )
             for vw in (1024, 1280, 1366, 1440):
                 page.set_viewport_size({"width": vw, "height": 768})
-                page.wait_for_timeout(100)
+                page.wait_for_function(
+                    "(w) => window.innerWidth === w", arg=vw, timeout=5000
+                )
+                page.evaluate(
+                    "() => Promise.allSettled("
+                    "document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)"
+                    ").then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"
+                )
                 metrics = page.evaluate(
                     """() => {
                         const bar = document.querySelector('.chat-header-bar');
@@ -138,7 +153,14 @@ class TestUILayoutRegressions(unittest.TestCase):
             )
             for vw in (1024, 1180, 1280, 1340, 1380, 1440):
                 page.set_viewport_size({"width": vw, "height": 768})
-                page.wait_for_timeout(100)
+                page.wait_for_function(
+                    "(w) => window.innerWidth === w", arg=vw, timeout=5000
+                )
+                page.evaluate(
+                    "() => Promise.allSettled("
+                    "document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)"
+                    ").then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"
+                )
                 metrics = page.evaluate(
                     """() => {
                         document.querySelector('#hub-panel-discover')?.classList.add('active');
