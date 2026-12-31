@@ -797,8 +797,12 @@ class TestCheckRulesetDrift(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, f"{proc.stdout}\n{proc.stderr}")
                 self.assertIn("**Status:** PASS", summary)
                 self.assertIn("### Warnings", summary)
-                self.assertIn("bypass_actors omitted from live ruleset payload", summary)
-                self.assertIn("::warning title=ruleset-drift-audit warning::", proc.stderr)
+                self.assertIn(
+                    "bypass_actors omitted from live ruleset payload", summary
+                )
+                self.assertIn(
+                    "::warning title=ruleset-drift-audit warning::", proc.stderr
+                )
 
         # Negative control 1: present but mismatched bypass_actors still fails.
         with self.subTest(case="mismatched_bypass_still_fails"):
