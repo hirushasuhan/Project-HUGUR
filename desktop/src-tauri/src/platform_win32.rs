@@ -170,7 +170,7 @@ pub(crate) fn configure_webview_microphone_permissions(window: &tauri::WebviewWi
                     } else {
                         String::new()
                     };
-                    let state = if crate::is_allowed_local_media_origin(&uri) {
+                    let state = if crate::webview_permissions::is_allowed_local_media_origin(&uri) {
                         COREWEBVIEW2_PERMISSION_STATE_ALLOW
                     } else {
                         COREWEBVIEW2_PERMISSION_STATE_DENY
