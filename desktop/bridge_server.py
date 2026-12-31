@@ -78,21 +78,21 @@ from http.server import ThreadingHTTPServer  # noqa: E402, F401
 
 if TYPE_CHECKING:
     PORT: int
+    ChatJobManager: Any
+    PAIUpdateManager: Any
+    AssistantPresetStore: Any
+    PromptTemplateStore: Any
+    OpenAILocalHandler: Any
+    OpenAILocalServer: Any
+    RuntimeTelemetryBroadcaster: Any
+    BridgeEventBus: Any
 
-# Explicit re-exports for static analyzers and launcher callers.
+# Explicit boot-critical re-exports (non-boot classes resolve lazily via __getattr__).
 HOST = _bridge_pkg.HOST
 PAI_BRIDGE_TOKEN = _bridge_pkg.PAI_BRIDGE_TOKEN
 PAIBridgeHandler = _bridge_pkg.PAIBridgeHandler
 BRIDGE_ROUTER = _bridge_pkg.BRIDGE_ROUTER
 RouteRegistry = _bridge_pkg.RouteRegistry
-ChatJobManager = _bridge_pkg.ChatJobManager
-PAIUpdateManager = _bridge_pkg.PAIUpdateManager
-AssistantPresetStore = _bridge_pkg.AssistantPresetStore
-PromptTemplateStore = _bridge_pkg.PromptTemplateStore
-OpenAILocalHandler = _bridge_pkg.OpenAILocalHandler
-OpenAILocalServer = _bridge_pkg.OpenAILocalServer
-RuntimeTelemetryBroadcaster = _bridge_pkg.RuntimeTelemetryBroadcaster
-BridgeEventBus = _bridge_pkg.BridgeEventBus
 BridgeRuntimeState = _bridge_pkg.BridgeRuntimeState
 runtime_state = _bridge_pkg.runtime_state
 run_bridge_server = _bridge_pkg.run_bridge_server
@@ -113,6 +113,9 @@ class _BridgeFacadeModule(types.ModuleType):
 
     def __getattr__(self, name: str) -> Any:
         return _bridge_pkg.resolve_attr(name)
+
+    def __dir__(self) -> list[str]:
+        return sorted(set(super().__dir__()) | set(dir(_bridge_pkg)))
 
     def __setattr__(self, name: str, value: Any) -> None:
         state_attr = _RUNTIME_STATE_ATTR_MAP.get(name)
