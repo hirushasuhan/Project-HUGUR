@@ -104,7 +104,9 @@ python tools/test_check_unsafe_isolation.py -v       # Unsafe isolation guard un
 
 ### Desktop Verification (`desktop/` — matches `Desktop CI Gate`)
 ```powershell
-# Desktop Rust / Tauri (desktop/src-tauri)
+# Desktop Rust / Tauri (desktop/src-tauri — Windows or Linux)
+# On Ubuntu/Debian Linux, install WebKitGTK & GTK dev packages first:
+# sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev pkg-config
 cd desktop/src-tauri
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
@@ -120,7 +122,7 @@ cd ../rich_bundle
 npm ci
 npm run build
 
-# Tauri Config, IPC Parity, Bundle/Spec Freshness & Capabilities Validation (run from repo root)
+# Tauri Config, IPC Parity, Bridge Route Parity, Bundle/Spec Freshness & Capabilities Validation (run from repo root)
 cd ../..
 git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui research/openui_spec.json
 # If research/openui_spec.json changed, refresh the research/ tree pin across
@@ -128,6 +130,7 @@ git diff --exit-code -- desktop/ui/assets/vendor desktop/ui/assets/openui resear
 # then verify with `python tools/check_pins.py --ref HEAD`.
 python desktop/scripts/validate_tauri_config.py
 python desktop/scripts/validate_tauri_ipc.py
+python -m desktop.scripts.validate_bridge_routes
 python -m unittest discover -s desktop/scripts -p "test_*.py" -v
 
 # UI Stylelint Design-Token Governance (locked toolchain, run from repo root)

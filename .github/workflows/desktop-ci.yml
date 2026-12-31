@@ -157,7 +157,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Cache Cargo Build Artifacts (desktop/src-tauri Linux)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/bin/
@@ -175,7 +175,7 @@ jobs:
 
       - name: Rust Clippy (desktop/src-tauri)
         working-directory: desktop/src-tauri
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       - name: Rust Unit Tests (desktop/src-tauri)
         working-directory: desktop/src-tauri
@@ -261,10 +261,11 @@ jobs:
       - name: Run UI ESLint Gate Unit Tests
         run: python tools/ci_gate_runner.py tools-suite --profile ui-eslint
 
-      - name: Validate Tauri Config, Capabilities Schema, and IPC Parity
+      - name: Validate Tauri Config, Capabilities Schema, IPC Parity, and Bridge Routes
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
+          python -m desktop.scripts.validate_bridge_routes
           python desktop/scripts/validate_csharp_helpers.py
           python tools/ci_gate_runner.py desktop-scripts
 
