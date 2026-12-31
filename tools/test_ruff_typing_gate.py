@@ -34,12 +34,10 @@ ENFORCED_B_PLW_RULES = (
     "B007",
     "B009",
     "B010",
-    "B017",
     "B904",
     "B905",
     "PLW0108",
     "PLW0602",
-    "PLW1510",
     "PLW1641",
     "PLW2901",
     "PLW3301",
@@ -344,6 +342,12 @@ class TestRuffTypingGate(unittest.TestCase):
                 ignored,
                 f"Rule {rule} must not remain in [tool.ruff.lint] ignore",
             )
+        for rule in ("B017", "PLW1510"):
+            self.assertNotIn(
+                rule,
+                ignored,
+                f"Rule {rule} must not remain in [tool.ruff.lint] ignore",
+            )
         for rule in DEFERRED_HIGH_VOLUME_B_PLW_RULES:
             self.assertIn(
                 rule,
@@ -401,6 +405,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertNotEqual(
                     proc.returncode,
@@ -463,6 +468,7 @@ class TestRuffTypingGate(unittest.TestCase):
                     cwd=REPO_ROOT,
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 self.assertEqual(
                     proc.returncode,
@@ -485,6 +491,7 @@ class TestRuffTypingGate(unittest.TestCase):
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,
+            check=False,
         )
         self.assertEqual(
             proc.returncode,

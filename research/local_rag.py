@@ -1737,7 +1737,7 @@ class LocalRAGStore:
 
             update_rows: list[tuple[bytes, int, float, str, int]] = []
             valid_all = True
-            for (cid, _txt), vec in zip(chunk_pairs, vecs):
+            for (cid, _txt), vec in zip(chunk_pairs, vecs, strict=True):
                 if not vec:
                     valid_all = False
                     break
