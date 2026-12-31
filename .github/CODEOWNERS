@@ -29,6 +29,7 @@
 /tools/mypy_baseline.json @hirushasuhan
 /tools/check_s110_ratchet.py @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
+/tools/check_dead_css.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
 /tools/windows_parity_run.py @hirushasuhan
 /tools/fetch_push_pr_metadata.py @hirushasuhan
@@ -57,10 +58,15 @@
 /research/sign_release.py @hirushasuhan
 /research/pai_setup.py @hirushasuhan
 /desktop/apply_pending_update.py @hirushasuhan
+/desktop/asset_manifest.py @hirushasuhan
 /packaging/ @hirushasuhan
 /tools/package_release.py @hirushasuhan
 /tools/release_manifest.py @hirushasuhan
 /tools/verify_release_archive.py @hirushasuhan
+/tools/finalize_signed_release.py @hirushasuhan
+/tools/sign_exact_manifest.py @hirushasuhan
+/tools/publish_release.py @hirushasuhan
+/tools/make_catalog_input.py @hirushasuhan
 /tools/sign_catalog.py @hirushasuhan
 /tools/update_installed_desktop_pai.py @hirushasuhan
 /tools/create_desktop_shortcut.py @hirushasuhan
@@ -114,6 +120,7 @@
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
 /desktop/scripts/validate_tauri_config.py @hirushasuhan
 /desktop/scripts/validate_tauri_ipc.py @hirushasuhan
+/desktop/scripts/validate_bridge_routes.py @hirushasuhan
 /desktop/scripts/validate_csharp_helpers.py @hirushasuhan
 /desktop/ui/index.html @hirushasuhan
 /desktop/ui/app.js @hirushasuhan
