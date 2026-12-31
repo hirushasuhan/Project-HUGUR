@@ -9,9 +9,16 @@
  *  - Displaying active provider beside the Internet toggle in Chat Options with Settings shortcut
  */
 
-import { onDomReady, registerCompatGlobals } from "../compat/globals.js";
+import { onDomReady } from "../compat/globals.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
+import { closeChatOptionsPopover } from "../models/hardware_fit.js";
+import { switchSettingsCategoryTab } from "./preflight_runtime.js";
+import { API_BASE } from "../state/store.js";
 
 function _apiBase() {
+  if (typeof API_BASE === "string") {
+    return API_BASE;
+  }
   if (typeof globalThis !== "undefined" && typeof globalThis.API_BASE === "string") {
     return globalThis.API_BASE;
   }
@@ -19,7 +26,9 @@ function _apiBase() {
 }
 
 function _notify(message, tone = "info") {
-  if (typeof globalThis !== "undefined" && typeof globalThis.showToast === "function") {
+  if (typeof showToast === "function") {
+    showToast(message, tone);
+  } else if (typeof globalThis !== "undefined" && typeof globalThis.showToast === "function") {
     globalThis.showToast(message, tone);
   }
 }
@@ -356,14 +365,14 @@ async function handleClearApiKey() {
 }
 
 function openWebSearchSettingsFromChatOptions() {
-  if (typeof globalThis !== "undefined" && typeof globalThis.closeChatOptionsPopover === "function") {
-    globalThis.closeChatOptionsPopover({ restoreFocus: false });
+  if (typeof closeChatOptionsPopover === "function") {
+    closeChatOptionsPopover({ restoreFocus: false });
   }
-  if (typeof globalThis !== "undefined" && typeof globalThis.switchTab === "function") {
-    globalThis.switchTab("settings");
+  if (typeof switchTab === "function") {
+    switchTab("settings");
   }
-  if (typeof globalThis !== "undefined" && typeof globalThis.switchSettingsCategoryTab === "function") {
-    globalThis.switchSettingsCategoryTab("integrations");
+  if (typeof switchSettingsCategoryTab === "function") {
+    switchSettingsCategoryTab("integrations");
   }
   const card = document.getElementById("settings-web-search-card");
   if (card && typeof card.scrollIntoView === "function") {
@@ -411,8 +420,3 @@ export function setupWebSearchSettings() {
 }
 
 onDomReady(setupWebSearchSettings);
-
-registerCompatGlobals(
-  { loadWebSearchConfig, setupWebSearchSettings },
-  "settings/web_search.js"
-);

@@ -1,11 +1,113 @@
 // HUGUR Studio ES Module: settings/updater_controller.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { isSessionGenerating } from "../chat/bulk_select.js";
+import {
+  __set_lastSentPrompt,
+  activeDagState,
+  activeSessionId,
+  buildCleanHistoryFromMessages,
+  confirmLeaveTemporaryChatIfNeeded,
+  createNewChatSession,
+  discardTemporarySession,
+  ensureMessageId,
+  lastSentPrompt,
+  toggleTemporaryChatMode,
+} from "../chat/dag_branches.js";
+import { dispatchChatRequest } from "../chat/dispatcher.js";
+import { createChatFolder } from "../chat/folders.js";
+import {
+  abortPendingFollowupRequest,
+  cancelPendingAttachment,
+  clearFollowupGhostText,
+  clearRenderedFollowupChips,
+  currentChatAttachments,
+  deactivateRagCollection,
+  openAttachmentPreviewModal,
+  removeChatAttachment,
+  renderedAttachmentPreviewRegistry,
+  setChatAttachmentFitMode,
+  toggleAttachmentInspectorDock,
+} from "../chat/followups.js";
+import { stopCurrentChatGeneration } from "../chat/generation.js";
+import {
+  activeProjectName,
+  activeProjectPath,
+  appendAssistantPlaceholder,
+  openNativeFolderDialog,
+  pathsMatch,
+  resetAssistantBubbleToLoading,
+} from "../chat/renderer.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  SVG_ICONS,
+  btnNewFile,
+  btnSaveFile,
+  chatInput,
+  fetchBridgeJson,
+  getInitialBridgeStatusPayload,
+  messagesList,
+  runBridgeAction,
+  teamTargetProjNote,
+  toggleAgTeamMode,
+  toggleInternet,
+} from "../client/bridge.js";
+import {
+  _sseConnected,
+  _updateFallbackPoller,
+  currentTab,
+  invokeTauri,
+  isAppWindowHidden,
+  showToast,
+  switchTab,
+  toggleSidebarCollapse,
+} from "../client/lifecycle.js";
+import { loadCoworkData, loadCoworkVoiceProfile } from "../cowork/cowork_controller.js";
+import { updateActiveVersionDisplay } from "../diagnostics/health_logs.js";
+import { shouldBlockGlobalShortcutForModal } from "../models/model_hub.js";
+import {
+  _activeOfficeRunId,
+  _lastOfficeState,
+  _officeRenderDirty,
+  buildGroupedModelOptionsHtml,
+  fetchOfficeStatusOnce,
+  flushVirtualOfficeRender,
+  isVirtualOfficeVisible,
+  loadTeamRoster,
+  renderOfficeWires,
+} from "../office/virtual_office.js";
+import {
+  TrustStateStore,
+  openDeliverableProjectFile,
+  renderUpdateVerificationUI,
+  saveCurrentProjectFile,
+  showPaiAlert,
+} from "../security/trust_drawer.js";
+import { currentColorMode, setColorMode } from "./preflight_runtime.js";
+import { API_BASE, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import { WorkspaceContextStore } from "../state/workspace_context_store.js";
+import {
+  CHAT_CONTENT_SURFACE_SELECTOR,
+  closeChatFindBar,
+  closeCommandPalette,
+  closeShortcutsHelpModal,
+  closeTopmostGenericModal,
+  focusSidebarChatSearch,
+  hasOpenOverlayForEscape,
+  isElementVisibleOverlay,
+  openChatFindBar,
+  toggleCommandPalette,
+  toggleShortcutsHelpModal,
+} from "../ui/command_palette.js";
+import { chatSessions } from "../chat/history_db.js";
+import { availableModels } from "../models/hardware_fit.js";
+
+export let _isSoftwareUpdateActive = false;
+
 
 // ==========================================================================
 // Software Update System Controller (ADR-005 & GitHub Releases)
 // ==========================================================================
 let currentCachedUpdate = null;
-let updatePollingTimer = null;
 
 export function setupUpdateSystem() {
   const btnCheckUpdate = document.getElementById("btn-check-update");
@@ -33,7 +135,7 @@ export function setupUpdateSystem() {
     let devSimEnabled = false;
     try {
       devSimEnabled = localStorage.getItem("pai_dev_update_sim") === "true";
-    } catch {}
+    } catch { /* ignore */ }
     if (devSimEnabled) {
       btnSimulateUpdateDev.classList.remove("hidden");
     } else {
@@ -1061,7 +1163,7 @@ export function renderRichVisualCard(v) {
     const conn = ifaces.find((i) => String(i.state || "").toLowerCase() === "connected");
     const heroSig = conn ? parseInt(String(conn.signal || "0").replace(/[^0-9]/g, ""), 10) || 0 : 0;
 
-    let heroHtml = "";
+    let heroHtml;
     if (conn) {
       heroHtml = `
         <div class="hugur-visual-card">
@@ -1516,7 +1618,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
   clearFollowupGhostText();
   clearRenderedFollowupChips();
 
-  let promptHint = "";
+  let promptHint;
   let opts = targetOpts || {};
   if (promptOrTarget && typeof promptOrTarget === "object") {
     opts = promptOrTarget;
@@ -1685,13 +1787,12 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     dispatchOptions.topicId = topicId;
   }
 
-  lastSentPrompt = promptToSend;
+  (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(promptToSend) : (globalThis.lastSentPrompt = (promptToSend)));
   dispatchChatRequest(promptToSend, botMsgId, attachments, userRecord, isTeam, dispatchOptions);
 }
 
 
 // 12. Native Desktop Context Menu & Browser Action Interception
-let executeWebSearch = null; // Bound by setupWebSearch
 
 export function formatSelectionAsBlockquote(rawText) {
   const normalized = String(rawText || "").replace(/\r\n?/g, "\n").trim();
@@ -1713,7 +1814,7 @@ export function insertQuoteIntoChatInput(selectedText, mode = "ask") {
 
   const existingDraft = String(inputEl.value || "");
   const trimmedDraft = existingDraft.trim();
-  let nextValue = "";
+  let nextValue;
   if (mode === "explain") {
     nextValue = trimmedDraft
       ? `${quoteBlock}\n\nExplain this:\n${existingDraft}`
@@ -2352,7 +2453,7 @@ export function setupDesktopContextMenu() {
       }
       return;
     }
-    const folderName = picked.name || picked.path.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+    const folderName = picked.name || picked.path.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
     const connectRes = await WorkspaceContextStore.connectFolder({
       path: picked.path,
       name: folderName,
@@ -2482,7 +2583,7 @@ export function setupDesktopContextMenu() {
 
       if (picked && picked.path) {
         const folderPath = picked.path;
-        const folderName = picked.name || folderPath.split(/[\/\\]/).filter(Boolean).pop() || "Workspace";
+        const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
         const prevValue = coworkFolderSelect ? coworkFolderSelect.value : "";
         const prevHint = coworkFolderHint ? coworkFolderHint.textContent : "";
         const prevNote = teamTargetProjNote ? teamTargetProjNote.textContent : "";
@@ -2732,7 +2833,8 @@ export function setupDesktopContextMenu() {
   });
 }
 
-
-registerCompatGlobals({ setupUpdateSystem, getUpdateVerificationMeta, applyUpdateVerificationUI, openSoftwareUpdateModal, applySoftwareUpdateState, pollSoftwareUpdateProgress, escapeHtml, renderScrollableCodeRegion, renderAccessibleTable, _visPctClass, renderRichVisualCard, _renderColorProgressBar, _applyInlineMd, _isMdTableRow, _isMdTableSep, _splitTableCells, _buildCodeBlockHeaderInnerHtml, _buildCodeBlockHtml, _buildMdTableHeaderMeta, _renderMdTableRowCellsHtml, formatMarkdown, copyToClipboard, onCopySuccess, copyCodeBlock, regeneratePrompt, insertQuoteIntoChatInput, setupMessageSelectionPopover, setupDesktopContextMenu }, "settings/updater_controller.js");
-defineGlobalState("currentCachedUpdate", () => currentCachedUpdate, (__v) => { currentCachedUpdate = __v; });
-defineGlobalState("updatePollingTimer", () => updatePollingTimer, (__v) => { updatePollingTimer = __v; });
+// Cross-module state setters
+export function __set__isSoftwareUpdateActive(next) {
+  _isSoftwareUpdateActive = next;
+  return _isSoftwareUpdateActive;
+}

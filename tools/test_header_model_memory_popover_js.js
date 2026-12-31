@@ -471,8 +471,8 @@ function createHarness(fetchImpl, options = {}) {
   );
   const memorySrc = extractSlice(
     APP_JS_SRC,
-    "let _latestMemoryStatus = null;",
-    "\n// ============================================================================"
+    "let _latestFitMatrixList = [];",
+    "\n// HUGUR Studio ES Module:"
   );
 
   const sandbox = {
@@ -530,6 +530,12 @@ function createHarness(fetchImpl, options = {}) {
     }
   });
 
+  sandbox._latestFitMatrixByModel = {};
+  sandbox._latestMemoryStatus = null;
+  sandbox._activeTriggerLabel = "Auto (Balanced Routing)";
+  sandbox._activeHwProfile = "auto_balanced";
+  sandbox._hwProfileInitialized = false;
+  sandbox.uiState = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(MARKDOWN_CORE_SRC, sandbox, { filename: MARKDOWN_CORE_PATH });
   if (options.loadKeyboardMenuHelper) {

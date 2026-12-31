@@ -4,11 +4,11 @@
 
 These pins track the current development tree after the published beta.7 tag. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; published tags must not be moved.
 
-- `core/` tree ID: `b17704ae6e2f104aeea6f94cc6d43fb04b1bd4ef`
-- `research/` tree ID: `b0f95e976cb0f718aa0eed3cab1ab4e0f5474e34`
-- `pai-core.exe` SHA-256: `bb36152aa9aa33d8725d051f89a89a36911511a5c0c76b4a780d46624ea160db`
+- `core/` tree ID: `ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58`
+- `research/` tree ID: `b3763ebe7aad0facbb9d4bd80c0c997c049b8df7`
+- `pai-core.exe` SHA-256: `0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e`
 
-The development binary hash comes from the MSVC release artifact (`rust-core-release-e653688476af940c20d52bc21f0bf40074eec0cf`) of [Batch 3B PR #624 Windows CI run 52532192834](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52532192834); its `core/` source tree ID matches this branch. Recheck the binary hash on the combined integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
+The development binary hash comes from the MSVC release artifact of [Rust integration PR #754 Windows CI run 52983586682](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52983586682). Its source commit has the pinned `core/` tree. Recheck the binary hash on the final integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
 
 **Document ID:** `docs/FREEZE_CHECKLIST.md`  
 **Purpose:** Defines the exact sequence, verification commands, and operational procedures required to freeze Release Candidate `v1.1.0-rc4` and execute the 14-day N+1 Evaluation Window.  

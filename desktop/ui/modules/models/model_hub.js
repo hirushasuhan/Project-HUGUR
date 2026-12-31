@@ -1,5 +1,29 @@
 // HUGUR Studio ES Module: models/model_hub.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { closePromptVariablesModal } from "../chat/compare.js";
+import { closeAttachmentPreviewModal } from "../chat/followups.js";
+import { closeChatImportModal } from "../chat/import_modal.js";
+import { hideChatInteractiveDock, openNativeFolderDialog } from "../chat/renderer.js";
+import { ensureContainerAccessibilityEnhanced } from "../client/bridge.js";
+import { createSingleFlightPoller, showToast, switchTab } from "../client/lifecycle.js";
+import {
+  closeApiKeyModal,
+  closeDeleteModelModal,
+  closeRemoveKeyModal,
+  loadInstalledModels,
+  openModelInstallModal,
+  switchModel,
+} from "./hardware_fit.js";
+import { closeMemoryOptimizerModal } from "./header_memory.js";
+import { closeModelLoadSettingsDrawer, openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
+import { closeMcpSecretModal } from "../office/virtual_office.js";
+import { dismissPreflightModal } from "../projects/workspace_providers.js";
+import { showPaiPrompt } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+import { closeCommandPalette, closeShortcutsHelpModal, isElementVisibleOverlay } from "../ui/command_palette.js";
+export let _modalA11yController = null;
+export let _modalA11yInitialized = false;
+
 
 // ============================================================================
 // Unified Multi-Registry Model Hub Controller
@@ -208,6 +232,30 @@ export function initModelHub() {
   loadHubSearch();
   loadHubWatchFolders();
   loadHubQueue();
+}
+
+export async function promptAndAddWatchFolder() {
+  let pickedPath = "";
+  try {
+    if (typeof openNativeFolderDialog === "function") {
+      const picked = await openNativeFolderDialog("Select GGUF Model Watch Folder", "");
+      if (picked && picked.path) pickedPath = picked.path;
+    }
+  } catch {
+    // Fallback to prompt when running in browser preview
+  }
+  if (!pickedPath) {
+    const manual = await showPaiPrompt({
+      title: "Add GGUF Watch Folder",
+      badge: "Local Library",
+      message: "Enter the full path to a local folder containing GGUF model files (e.g. ~/.lmstudio/models):",
+      placeholder: "~/.lmstudio/models",
+      confirmText: "Add Folder",
+    });
+    if (!manual || !String(manual).trim()) return;
+    pickedPath = String(manual).trim();
+  }
+  await addHubWatchFolder(pickedPath, "");
 }
 
 export async function addHubWatchFolder(folderPath, label = "") {
@@ -565,7 +613,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
   if (_hubState.searchAbortController) {
     try {
       _hubState.searchAbortController.abort();
-    } catch {}
+    } catch { /* ignore */ }
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.searchAbortController = controller;
@@ -621,7 +669,7 @@ export async function loadHubSearch({ forceRefresh = false } = {}) {
       if (_hubState.detailAbortController) {
         try {
           _hubState.detailAbortController.abort();
-        } catch {}
+        } catch { /* ignore */ }
         _hubState.detailAbortController = null;
       }
       const insp = document.getElementById("hub-model-inspector");
@@ -688,7 +736,7 @@ export async function selectHubModel(modelSummary) {
   if (_hubState.detailAbortController) {
     try {
       _hubState.detailAbortController.abort();
-    } catch {}
+    } catch { /* ignore */ }
   }
   const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
   _hubState.detailAbortController = controller;
@@ -900,7 +948,7 @@ export function renderHubInspector(detail) {
   const archLine = `${detail.arch || "llama"} · ${detail.num_layers || fit.total_layers || 32} layers · ${ctxK}`;
   const fitSummary = `${fit.fit_badge || "CPU OFFLOAD"} · ${fit.gpu_layers || 0}/${fit.total_layers || 32} GPU layers · ${fit.estimated_vram_gb || 0} GB VRAM`;
 
-  let quantHtml = "";
+  let quantHtml;
   if (quants.length > 0) {
     quantHtml = quants.map((q, idx) => {
       const checked = idx === _hubState.selectedQuantIdx;
@@ -1673,7 +1721,7 @@ export const DisclosureOverlayController = (() => {
     }
     if (typeof ref === "string") {
       if (typeof document === "undefined") return null;
-      if (ref.startsWith("#") && !/[\s.\[\]:>+~]/.test(ref.slice(1))) {
+      if (ref.startsWith("#") && !/[\s.[\]:>+~]/.test(ref.slice(1))) {
         return document.getElementById(ref.slice(1));
       }
       return document.querySelector(ref);
@@ -1726,9 +1774,9 @@ export const DisclosureOverlayController = (() => {
     return out;
   }
 
-  function applyInertTargets(entry, panel, open) {
+  function applyInertTargets(entry, panel, nextOpen) {
     if (!entry || !entry._inertedState) return;
-    if (open) {
+    if (nextOpen) {
       const targets = resolveInertTargets(entry, panel);
       for (const el of targets) {
         if (entry._inertedState.has(el)) continue;
@@ -1736,7 +1784,7 @@ export const DisclosureOverlayController = (() => {
         if (alreadyInert) continue;
         const prevAriaHidden = typeof el.getAttribute === "function" ? el.getAttribute("aria-hidden") : null;
         entry._inertedState.set(el, { prevAriaHidden });
-        try { el.inert = true; } catch (_) {}
+        try { el.inert = true; } catch { /* ignore */ }
         if (typeof el.setAttribute === "function") {
           el.setAttribute("inert", "");
           el.setAttribute("aria-hidden", "true");
@@ -1747,7 +1795,7 @@ export const DisclosureOverlayController = (() => {
 
     for (const [el, prev] of entry._inertedState.entries()) {
       if (!el) continue;
-      try { el.inert = false; } catch (_) {}
+      try { el.inert = false; } catch { /* ignore */ }
       if (typeof el.removeAttribute === "function") {
         el.removeAttribute("inert");
         if (prev && prev.prevAriaHidden !== null) {
@@ -1788,35 +1836,35 @@ export const DisclosureOverlayController = (() => {
     return false;
   }
 
-  function applyPanelState(entry, shouldOpen, opts = {}) {
+  function applyPanelState(entry, nextOpen, opts = {}) {
     const panel = resolveEl(entry.panel);
     if (!panel) return null;
     const hiddenClass = entry.hiddenClass || "hidden";
-    panel.classList.toggle(hiddenClass, !shouldOpen);
+    panel.classList.toggle(hiddenClass, !nextOpen);
     if (entry.useHiddenAttr) {
-      if (shouldOpen) {
+      if (nextOpen) {
         panel.removeAttribute("hidden");
       } else {
         panel.setAttribute("hidden", "");
       }
     }
-    panel.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
-    try { panel.inert = !shouldOpen; } catch {}
-    if (shouldOpen) {
+    panel.setAttribute("aria-hidden", nextOpen ? "false" : "true");
+    try { panel.inert = !nextOpen; } catch { /* ignore */ }
+    if (nextOpen) {
       panel.removeAttribute("inert");
     } else {
       panel.setAttribute("inert", "");
     }
-    applyInertTargets(entry, panel, shouldOpen && opts.inertBackground !== false);
+    applyInertTargets(entry, panel, nextOpen && opts.inertBackground !== false);
 
     const triggers = resolveTriggers(entry);
     for (const trig of triggers) {
-      trig.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+      trig.setAttribute("aria-expanded", nextOpen ? "true" : "false");
       if (panel.id && !trig.getAttribute("aria-controls")) {
         trig.setAttribute("aria-controls", panel.id);
       }
       if (entry.activeClassOnTrigger) {
-        trig.classList.toggle(entry.activeClassOnTrigger, shouldOpen);
+        trig.classList.toggle(entry.activeClassOnTrigger, nextOpen);
       }
     }
     return panel;
@@ -1852,7 +1900,7 @@ export const DisclosureOverlayController = (() => {
       target = panel;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -1867,7 +1915,7 @@ export const DisclosureOverlayController = (() => {
         try {
           cand.focus();
           return cand;
-        } catch {}
+        } catch { /* ignore */ }
       }
     }
     return null;
@@ -1934,7 +1982,7 @@ export const DisclosureOverlayController = (() => {
               panel.setAttribute("tabindex", "-1");
             }
             if (typeof panel.focus === "function") {
-              try { panel.focus(); } catch (_) {}
+              try { panel.focus(); } catch { /* ignore */ }
             }
             return;
           }
@@ -1944,7 +1992,7 @@ export const DisclosureOverlayController = (() => {
             e.preventDefault();
             const target = e.shiftKey ? last : first;
             if (target && typeof target.focus === "function") {
-              try { target.focus(); } catch (_) {}
+              try { target.focus(); } catch { /* ignore */ }
             }
             return;
           }
@@ -1952,13 +2000,13 @@ export const DisclosureOverlayController = (() => {
             if (active === first || active === panel) {
               e.preventDefault();
               if (typeof last.focus === "function") {
-                try { last.focus(); } catch (_) {}
+                try { last.focus(); } catch { /* ignore */ }
               }
             }
           } else if (active === last) {
             e.preventDefault();
             if (typeof first.focus === "function") {
-              try { first.focus(); } catch (_) {}
+              try { first.focus(); } catch { /* ignore */ }
             }
           }
           return;
@@ -2046,7 +2094,7 @@ export const DisclosureOverlayController = (() => {
     applyPanelState(entry, true, opts);
     pushToStack(id);
     if (entry.onOpen) {
-      try { entry.onOpen(panel, opts); } catch {}
+      try { entry.onOpen(panel, opts); } catch { /* ignore */ }
     }
     if (opts.focus !== false) {
       focusPanel(entry, panel, opts);
@@ -2061,7 +2109,7 @@ export const DisclosureOverlayController = (() => {
     const panel = applyPanelState(entry, false);
     removeFromStack(id);
     if (entry.onClose) {
-      try { entry.onClose(panel, opts); } catch {}
+      try { entry.onClose(panel, opts); } catch { /* ignore */ }
     }
     const shouldRestore = opts.restoreFocus !== false;
     if (wasOpen && shouldRestore) {
@@ -2120,7 +2168,7 @@ export const DisclosureOverlayController = (() => {
       try {
         preferred.focus();
         return preferred;
-      } catch {}
+      } catch { /* ignore */ }
     }
 
     const container = resolveEl(opts.container);
@@ -2133,7 +2181,7 @@ export const DisclosureOverlayController = (() => {
           try {
             target.focus();
             return target;
-          } catch {}
+          } catch { /* ignore */ }
         }
       }
     }
@@ -2145,7 +2193,7 @@ export const DisclosureOverlayController = (() => {
         try {
           el.focus();
           return el;
-        } catch {}
+        } catch { /* ignore */ }
       }
     }
     return null;
@@ -2170,8 +2218,6 @@ export const DisclosureOverlayController = (() => {
   return api;
 })();
 
-let _modalA11yInitialized = false;
-let _modalA11yController = null;
 
 export function setupModalAccessibilityController() {
   if (_modalA11yInitialized) return _modalA11yController;
@@ -2234,13 +2280,13 @@ export function setupModalAccessibilityController() {
 
   function clearInert(el) {
     if (!el) return;
-    try { el.inert = false; } catch {}
+    try { el.inert = false; } catch { /* ignore */ }
     el.removeAttribute("inert");
   }
 
   function applyInert(el) {
     if (!el) return;
-    try { el.inert = true; } catch {}
+    try { el.inert = true; } catch { /* ignore */ }
     el.setAttribute("inert", "");
   }
 
@@ -2381,7 +2427,7 @@ export function setupModalAccessibilityController() {
       modal.setAttribute("tabindex", "-1");
     }
     const focusables = getFocusableElements(modal);
-    let target = null;
+    let target;
     if (isDestructiveModal(modal)) {
       target =
         focusables.find(
@@ -2395,7 +2441,7 @@ export function setupModalAccessibilityController() {
       target = focusables.length > 0 ? focusables[0] : modal;
     }
     if (target && typeof target.focus === "function") {
-      try { target.focus(); } catch {}
+      try { target.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -2413,7 +2459,7 @@ export function setupModalAccessibilityController() {
           try {
             previousFocus.focus();
             if (document.activeElement === previousFocus) return;
-          } catch {}
+          } catch { /* ignore */ }
         }
         if (!top.contains(document.activeElement)) {
           focusIntoModal(top);
@@ -2425,10 +2471,10 @@ export function setupModalAccessibilityController() {
       try {
         previousFocus.focus();
         return;
-      } catch {}
+      } catch { /* ignore */ }
     }
     if (document.body && typeof document.body.focus === "function") {
-      try { document.body.focus(); } catch {}
+      try { document.body.focus(); } catch { /* ignore */ }
     }
   }
 
@@ -2867,7 +2913,12 @@ export function shouldBlockGlobalShortcutForModal(e) {
   return true;
 }
 
-
-registerCompatGlobals({ _formatDownloads, _formatBytesShort, switchHubTab, initModelHub, addHubWatchFolder, _sanitizeHubErrorMessage, loadHubSearch, renderHubModelList, selectHubModel, updateHubInspectorQuantFit, hasActiveQueueJobForSelection, syncHubInspectorQueueButton, _resolveCompletedQueueModelName, renderHubInspector, handleHubQueueAction, loadHubWatchFolders, loadHubQueue, renderHubQueue, setupModalAccessibilityController, shouldBlockGlobalShortcutForModal, _hubState, DisclosureOverlayController }, "models/model_hub.js");
-defineGlobalState("_modalA11yInitialized", () => _modalA11yInitialized, (__v) => { _modalA11yInitialized = __v; });
-defineGlobalState("_modalA11yController", () => _modalA11yController, (__v) => { _modalA11yController = __v; });
+// Cross-module state setters
+export function __set__modalA11yController(next) {
+  _modalA11yController = next;
+  return _modalA11yController;
+}
+export function __set__modalA11yInitialized(next) {
+  _modalA11yInitialized = next;
+  return _modalA11yInitialized;
+}

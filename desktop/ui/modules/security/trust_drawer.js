@@ -1,5 +1,94 @@
 // HUGUR Studio ES Module: security/trust_drawer.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import { fetchMemoryManagerEntries, setMemoryManagerScope } from "../chat/archiving.js";
+import {
+  __set__agencyDirectoryRendered,
+  agencyCatalog,
+  agencyCatalogLoaded,
+  agencyDivisions,
+  getFilteredAgencyAgentsWithTotal,
+  isSkillsViewActive,
+  loadAgencyCatalog,
+} from "../chat/followups.js";
+import {
+  activateProject,
+  activeProjectName,
+  activeProjectPath,
+  browseAndActivateProjectFolder,
+  loadProjects,
+  pathsMatch,
+  wireDevServerStopButtons,
+} from "../chat/renderer.js";
+import {
+  AriaTabController,
+  BridgeConnectionStore,
+  SVG_ICONS,
+  btnCopyDeliverable,
+  btnRunTeam,
+  btnSaveFile,
+  btnSaveFileLabel,
+  chatProjectBanner,
+  chatProjectName,
+  chatProjectPath,
+  codeEditorTextarea,
+  currentOpenFilename,
+  editorDirtyBadge,
+  editorLoadErrorBanner,
+  editorLoadErrorText,
+  editorStatusLive,
+  fetchBridgeJson,
+  fileTreeContainer,
+  formatPanelErrorMessage,
+  projectEditorState,
+  renderPanelErrorState,
+  runBridgeAction,
+  teamDeliverableView,
+  teamSprintForm,
+  teamTargetProjNote,
+  teamTaskInput,
+  toggleAgTeamMode,
+} from "../client/bridge.js";
+import { _trackedSoloCoworkTasks, showToast, switchTab } from "../client/lifecycle.js";
+import { loadCoworkData } from "../cowork/cowork_controller.js";
+import { DisclosureOverlayController } from "../models/model_hub.js";
+import {
+  OFFICE_ROLE_UI,
+  __set__activeOfficeRunId,
+  __set__lastOfficeControlSnapshot,
+  __set__mcpSelectedServerName,
+  __set__officeAutoFollow,
+  __set__selectedOfficeRole,
+  _activeOfficeRunId,
+  _lastOfficeControlSnapshot,
+  _lastOfficeState,
+  _mcpSelectedServerName,
+  _mcpStudioServers,
+  _officeAutoFollow,
+  _selectedOfficeRole,
+  currentDeliverables,
+  fetchOfficeStatusOnce,
+  loadMcpServers,
+  loadTeamRoster,
+  renderAgencyDirectory,
+  renderDeliverableTab,
+  renderMcpInspector,
+  renderOfficeWires,
+  renderVirtualOfficeStage,
+  startAsyncOfficeAction,
+  startAsyncTeamSprint,
+  stopOfficePolling,
+} from "../office/virtual_office.js";
+import { _soloTaskDispatchErrors, runContinuousSupervisor, triggerSoloTaskAutoRun } from "../projects/workspace_providers.js";
+import { escapeHtml, formatMarkdown, renderRichVisualCard } from "../settings/updater_controller.js";
+import { API_BASE, sanitizeUrl } from "../state/store.js";
+import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+export let _paiModalActiveClose = null;
+export let _pendingRemoveOfficeRole = null;
+export let activeProjectFiles = [];
+export let activeProjectFilesPath = "";
+export let deliverablesTabController = null;
+export let lastAnnouncedEditorState = "";
+export let projectEditorLoadSeq = 0;
+
 
 // =============================================================================
 // Centralized TrustStateStore & Security & Verification Drawer Controller
@@ -421,7 +510,13 @@ export const TrustStateStore = {
         ? `Server "${serverName || "unknown"}" is no longer available.`
         : "Tool name is missing.";
       showToast(`Failed to update tool policy: ${detail}`, "error");
-      if (typeof renderMcpInspector === "function") renderMcpInspector();
+      const inspectorRender =
+        typeof navigator !== "undefined" &&
+        navigator.webdriver === true &&
+        typeof globalThis.renderMcpInspector === "function"
+          ? globalThis.renderMcpInspector
+          : renderMcpInspector;
+      if (typeof inspectorRender === "function") inspectorRender();
       return false;
     }
 
@@ -695,7 +790,7 @@ export const TrustStateStore = {
 export function openMcpServerInStudio(serverName) {
   const targetName = String(serverName || "").trim();
   if (targetName && typeof _mcpSelectedServerName !== "undefined") {
-    _mcpSelectedServerName = targetName;
+    (typeof __set__mcpSelectedServerName === "function" ? __set__mcpSelectedServerName(targetName) : (globalThis._mcpSelectedServerName = (targetName)));
   }
   if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
     TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
@@ -835,7 +930,6 @@ export function initSecurityDrawer() {
   TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
 }
 
-let _paiModalActiveClose = null;
 
 export function showPaiModal(options = {}) {
   const modal = document.getElementById("pai-dialog-modal");
@@ -1031,9 +1125,9 @@ export function showPaiModal(options = {}) {
       copyBtn?.removeEventListener("click", onCopy);
       inputEl?.removeEventListener("keydown", onInputKeyDown);
       if (previousFocus && previousFocus.isConnected && typeof previousFocus.focus === "function") {
-        try { previousFocus.focus(); } catch {}
+        try { previousFocus.focus(); } catch { /* ignore */ }
       } else if (document.body && typeof document.body.focus === "function") {
-        try { document.body.focus(); } catch {}
+        try { document.body.focus(); } catch { /* ignore */ }
       }
       resolve(result);
     };
@@ -1472,7 +1566,7 @@ export async function ensureActiveProjectFilesLoaded(folderPath) {
         .filter(Boolean);
       activeProjectFilesPath = folderPath;
     }
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export async function openDeliverableProjectFile(projPath, filePath) {
@@ -1799,7 +1893,7 @@ export function setupTeam() {
           try {
             const win = window.open(d.url, "_blank", "noopener,noreferrer");
             if (win) browserOpened = true;
-          } catch {}
+          } catch { /* ignore */ }
         }
         const entryNote = d.entry_file && d.entry_file !== "index.html" ? ` [${d.entry_file}]` : "";
         const titleNote = d.preview && d.preview.ok ? ` (${d.preview.title || "HTTP " + d.preview.status_code})` : "";
@@ -1944,7 +2038,7 @@ export function setupTeam() {
         });
         const data = await res.json().catch(() => ({}));
         stopOfficePolling();
-        _activeOfficeRunId = "";
+        (typeof __set__activeOfficeRunId === "function" ? __set__activeOfficeRunId("") : (globalThis._activeOfficeRunId = ("")));
         if (btnRunTeam) btnRunTeam.disabled = false;
         if (data && data.roles) {
           renderVirtualOfficeStage(data);
@@ -1965,10 +2059,10 @@ export function setupTeam() {
   const autoFollowEl = document.getElementById("office-auto-follow");
   if (autoFollowEl) {
     autoFollowEl.addEventListener("change", () => {
-      _officeAutoFollow = Boolean(autoFollowEl.checked);
+      (typeof __set__officeAutoFollow === "function" ? __set__officeAutoFollow(Boolean(autoFollowEl.checked)) : (globalThis._officeAutoFollow = (Boolean(autoFollowEl.checked))));
       if (_lastOfficeState) {
         if (_officeAutoFollow && _lastOfficeState.active_role) {
-          _selectedOfficeRole = _lastOfficeState.active_role;
+          (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole(_lastOfficeState.active_role) : (globalThis._selectedOfficeRole = (_lastOfficeState.active_role)));
         }
         renderVirtualOfficeStage(_lastOfficeState);
       }
@@ -1984,7 +2078,6 @@ export function setupTeam() {
   bindOfficeControlPlaneEvents();
 }
 
-let _lastOfficeControlSnapshot = null;
 
 export async function fetchOfficeControlPlane() {
   const q = activeProjectPath ? `?project_dir=${encodeURIComponent(activeProjectPath)}` : "";
@@ -1992,7 +2085,7 @@ export async function fetchOfficeControlPlane() {
   if (res.ok && res.data && res.data.success !== false) {
     BridgeConnectionStore.clearFailedPanel("office-control");
     const data = res.data;
-    _lastOfficeControlSnapshot = data;
+    (typeof __set__lastOfficeControlSnapshot === "function" ? __set__lastOfficeControlSnapshot(data) : (globalThis._lastOfficeControlSnapshot = (data)));
     if (data.org_chart) {
       syncOfficeRosterSelectors(data.org_chart);
     }
@@ -2459,7 +2552,7 @@ export function renderOfficeControlPanes(data) {
   const paraEl = document.getElementById("office-para-list");
   const para = ctrl.para_memory || ctrl.para || (_lastOfficeControlSnapshot && (_lastOfficeControlSnapshot.para_memory || _lastOfficeControlSnapshot.para)) || null;
   if (paraEl && para) {
-    let paraSig = "";
+    let paraSig;
     try { paraSig = JSON.stringify(para); } catch { paraSig = String(Date.now()); }
     if (paraSig !== _lastRenderedParaSig || paraEl.childElementCount === 0) {
       _lastRenderedParaSig = paraSig;
@@ -2513,7 +2606,7 @@ let _liveOfficeOrgChart = {};
 let _selectedHireCatalogAgent = null;
 let _lastOfficeRosterKeySig = "";
 
-export const OFFICE_VALID_SLUG_RE = /^[a-z0-9][a-z0-9_\-]{1,47}$/;
+export const OFFICE_VALID_SLUG_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
 export const OFFICE_ASSIGNEE_BASE_ORDER = [
   "senior_developer",
   "specialist_developer",
@@ -2540,11 +2633,11 @@ export function normalizeOfficeRoleSlug(rawSlug, fallbackTitle = "") {
       .trim()
       .toLowerCase()
       .replace(/^@+/, "")
-      .replace(/[^a-z0-9_\-]+/g, "_")
+      .replace(/[^a-z0-9_-]+/g, "_")
       .replace(/^[^a-z0-9]+/, "")
-      .replace(/[_\-]+$/, "")
+      .replace(/[_-]+$/, "")
       .slice(0, 48)
-      .replace(/[_\-]+$/, "");
+      .replace(/[_-]+$/, "");
     if (!s || s === "all" || s === "coordinator") {
       if (s === "all" || s === "coordinator") {
         s = `specialist_${s}`.slice(0, 48);
@@ -2611,7 +2704,7 @@ export function _formatOfficeRoleOptionLabel(roleId, entry) {
     return OFFICE_ROLE_UI[roleId].shortTitle;
   }
   const title = entry && entry.title ? String(entry.title).trim() : "";
-  return title || String(roleId || "").replace(/[_\-]+/g, " ");
+  return title || String(roleId || "").replace(/[_-]+/g, " ");
 }
 
 export function _syncSelectOptionsPreservingSelection(selectEl, options, fallbackVal) {
@@ -2726,10 +2819,10 @@ export function syncOfficeRosterSelectors(rosterSource) {
     if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
       const gridEl = document.getElementById("agency-catalog-grid");
       if (typeof isSkillsViewActive === "function" && !isSkillsViewActive() && (!gridEl || gridEl.children.length === 0)) {
-        _agencyDirectoryRendered = false;
+        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(false) : (globalThis._agencyDirectoryRendered = (false)));
       } else {
         renderAgencyDirectory();
-        _agencyDirectoryRendered = true;
+        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(true) : (globalThis._agencyDirectoryRendered = (true)));
       }
     }
   }
@@ -2789,7 +2882,7 @@ export function setOfficeHireDrawerOpen(open, options = {}) {
   }
   hireDrawer.classList.toggle("hidden", !isOpen);
   hireDrawer.setAttribute("aria-hidden", isOpen ? "false" : "true");
-  try { hireDrawer.inert = !isOpen; } catch {}
+  try { hireDrawer.inert = !isOpen; } catch { /* ignore */ }
   if (isOpen) {
     hireDrawer.removeAttribute("inert");
   } else {
@@ -3251,7 +3344,7 @@ export function bindOfficeControlPlaneEvents() {
     if (!result.ok) return;
 
     hideRemoveConfirmBar();
-    _selectedOfficeRole = "project_manager";
+    (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole("project_manager") : (globalThis._selectedOfficeRole = ("project_manager")));
 
     const nextOrgChart = result.data && result.data.org_chart ? result.data.org_chart : null;
     if (_lastOfficeState && _lastOfficeState.roles) {
@@ -3307,7 +3400,7 @@ export function bindOfficeControlPlaneEvents() {
             });
             const d = await res.json().catch(() => ({}));
             if (res.ok && d.success) {
-              _selectedOfficeRole = undoSnapshot.role;
+              (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole(undoSnapshot.role) : (globalThis._selectedOfficeRole = (undoSnapshot.role)));
               if (d.org_chart) {
                 syncOfficeRosterSelectors(d.org_chart);
               }
@@ -3401,11 +3494,32 @@ export function bindOfficeControlPlaneEvents() {
   });
 }
 
-
-registerCompatGlobals({ renderUpdateVerificationUI, initSecurityDrawer, showPaiModal, showPaiConfirm, showPaiPrompt, showPaiAlert, deleteProject, updateActiveProjectUI, normalizeWorkspaceRelPath, findMatchingWorkspaceFile, announceProjectEditorState, syncProjectEditorUI, resetProjectEditorState, saveCurrentProjectFile, confirmProjectEditorTransition, ensureActiveProjectFilesLoaded, openDeliverableProjectFile, loadProjectFiles, renderFileTree, openProjectFile, setupTeam, fetchOfficeControlPlane, ensureOfficeControlPaneListeners, _focusAdjacentOfficeControl, buildOfficeTicketRowHtml, patchOfficeTicketRow, patchOfficeRoutineRow, renderOfficeControlPanes, normalizeOfficeRoleSlug, normalizeOfficeDesiredSkills, buildCatalogHirePayload, isCatalogAgentStaffed, updateTeamRosterHeadingCount, syncOfficeRosterSelectors, renderHireCatalogDivisionOptions, setOfficeHireDrawerOpen, renderHireCatalogResults, TrustStateStore }, "security/trust_drawer.js");
-defineGlobalState("_paiModalActiveClose", () => _paiModalActiveClose, (__v) => { _paiModalActiveClose = __v; });
-defineGlobalState("_lastOfficeControlSnapshot", () => _lastOfficeControlSnapshot, (__v) => { _lastOfficeControlSnapshot = __v; });
-defineGlobalState("_lastRenderedTicketsSig", () => _lastRenderedTicketsSig, (__v) => { _lastRenderedTicketsSig = __v; });
-defineGlobalState("_lastRenderedRoutinesSig", () => _lastRenderedRoutinesSig, (__v) => { _lastRenderedRoutinesSig = __v; });
-defineGlobalState("_lastRenderedParaSig", () => _lastRenderedParaSig, (__v) => { _lastRenderedParaSig = __v; });
-defineGlobalState("_officeControlPanesBound", () => _officeControlPanesBound, (__v) => { _officeControlPanesBound = __v; });
+// Cross-module state setters
+export function __set__paiModalActiveClose(next) {
+  _paiModalActiveClose = next;
+  return _paiModalActiveClose;
+}
+export function __set__pendingRemoveOfficeRole(next) {
+  _pendingRemoveOfficeRole = next;
+  return _pendingRemoveOfficeRole;
+}
+export function __set_activeProjectFiles(next) {
+  activeProjectFiles = next;
+  return activeProjectFiles;
+}
+export function __set_activeProjectFilesPath(next) {
+  activeProjectFilesPath = next;
+  return activeProjectFilesPath;
+}
+export function __set_deliverablesTabController(next) {
+  deliverablesTabController = next;
+  return deliverablesTabController;
+}
+export function __set_lastAnnouncedEditorState(next) {
+  lastAnnouncedEditorState = next;
+  return lastAnnouncedEditorState;
+}
+export function __set_projectEditorLoadSeq(next) {
+  projectEditorLoadSeq = next;
+  return projectEditorLoadSeq;
+}

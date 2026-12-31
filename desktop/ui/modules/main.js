@@ -40,6 +40,43 @@ import "./settings/local_server.js";
 import "./models/load_settings_drawer.js";
 import "./chat/compare.js";
 
+import * as stateStoreMod from "./state/store.js";
+import * as stateWorkspaceContextStoreMod from "./state/workspace_context_store.js";
+import * as clientBridgeMod from "./client/bridge.js";
+import * as clientLifecycleMod from "./client/lifecycle.js";
+import * as chatFollowupsMod from "./chat/followups.js";
+import * as chatInferenceParamsMod from "./chat/inference_params.js";
+import * as uiDrawersMod from "./ui/drawers.js";
+import * as ragDocumentsDrawerMod from "./rag/documents_drawer.js";
+import * as presetsControllerMod from "./presets/presets_controller.js";
+import * as chatHistoryDbMod from "./chat/history_db.js";
+import * as chatDagBranchesMod from "./chat/dag_branches.js";
+import * as chatArchivingMod from "./chat/archiving.js";
+import * as chatBulkSelectMod from "./chat/bulk_select.js";
+import * as chatImportModalMod from "./chat/import_modal.js";
+import * as chatFoldersMod from "./chat/folders.js";
+import * as chatGenerationMod from "./chat/generation.js";
+import * as chatDispatcherMod from "./chat/dispatcher.js";
+import * as chatRendererMod from "./chat/renderer.js";
+import * as chatPythonRunnerMod from "./chat/python_runner.js";
+import * as securityTrustDrawerMod from "./security/trust_drawer.js";
+import * as officeVirtualOfficeMod from "./office/virtual_office.js";
+import * as modelsHardwareFitMod from "./models/hardware_fit.js";
+import * as projectsWorkspaceProvidersMod from "./projects/workspace_providers.js";
+import * as settingsPreflightRuntimeMod from "./settings/preflight_runtime.js";
+import * as settingsWebSearchMod from "./settings/web_search.js";
+import * as diagnosticsHealthLogsMod from "./diagnostics/health_logs.js";
+import * as settingsUpdaterControllerMod from "./settings/updater_controller.js";
+import * as coworkControllerMod from "./cowork/cowork_controller.js";
+import * as diagnosticsTelemetryBarMod from "./diagnostics/telemetry_bar.js";
+import * as modelsHeaderMemoryMod from "./models/header_memory.js";
+import * as modelsModelHubMod from "./models/model_hub.js";
+import * as uiCommandPaletteMod from "./ui/command_palette.js";
+import * as settingsLocalServerMod from "./settings/local_server.js";
+import * as modelsLoadSettingsDrawerMod from "./models/load_settings_drawer.js";
+import * as chatCompareMod from "./chat/compare.js";
+import { registerLegacyScriptGlobals } from "./compat/globals.js";
+
 export const LOADED_UI_MODULES = Object.freeze([
   "state/store.js",
   "state/workspace_context_store.js",
@@ -77,3 +114,98 @@ export const LOADED_UI_MODULES = Object.freeze([
   "models/load_settings_drawer.js",
   "chat/compare.js",
 ]);
+
+const DOMAIN_MODULE_NAMESPACES = [
+  stateStoreMod,
+  stateWorkspaceContextStoreMod,
+  clientBridgeMod,
+  clientLifecycleMod,
+  chatFollowupsMod,
+  chatInferenceParamsMod,
+  uiDrawersMod,
+  ragDocumentsDrawerMod,
+  presetsControllerMod,
+  chatHistoryDbMod,
+  chatDagBranchesMod,
+  chatArchivingMod,
+  chatBulkSelectMod,
+  chatImportModalMod,
+  chatFoldersMod,
+  chatGenerationMod,
+  chatDispatcherMod,
+  chatRendererMod,
+  chatPythonRunnerMod,
+  securityTrustDrawerMod,
+  officeVirtualOfficeMod,
+  modelsHardwareFitMod,
+  projectsWorkspaceProvidersMod,
+  settingsPreflightRuntimeMod,
+  settingsWebSearchMod,
+  diagnosticsHealthLogsMod,
+  settingsUpdaterControllerMod,
+  coworkControllerMod,
+  diagnosticsTelemetryBarMod,
+  modelsHeaderMemoryMod,
+  modelsModelHubMod,
+  uiCommandPaletteMod,
+  settingsLocalServerMod,
+  modelsLoadSettingsDrawerMod,
+  chatCompareMod,
+];
+
+// Expose ONLY the verified legacy-script symbols required by classic <script> helpers.
+registerLegacyScriptGlobals({
+  API_BASE: {
+    __descriptor: true,
+    get: () => stateStoreMod.API_BASE,
+    set: (next) => {
+      stateStoreMod.__set_API_BASE(next);
+    },
+  },
+  DisclosureOverlayController: modelsModelHubMod.DisclosureOverlayController,
+  RightDrawerCoordinator: uiDrawersMod.RightDrawerCoordinator,
+  applyDoctorHardwareTelemetry: projectsWorkspaceProvidersMod.applyDoctorHardwareTelemetry,
+  closeChatToolsMenu: modelsHardwareFitMod.closeChatToolsMenu,
+  getAdaptiveStreamRenderIntervalMs: chatDispatcherMod.getAdaptiveStreamRenderIntervalMs,
+  hugurOpenExternalUrl: stateStoreMod.hugurOpenExternalUrl,
+  sanitizeUrl: stateStoreMod.sanitizeUrl,
+  setDocumentsDrawerOpen: ragDocumentsDrawerMod.setDocumentsDrawerOpen,
+  showPaiConfirm: securityTrustDrawerMod.showPaiConfirm,
+  showToast: clientLifecycleMod.showToast,
+  syncChatToolsBadge: modelsHardwareFitMod.syncChatToolsBadge,
+  toggleBranchesDrawer: chatDagBranchesMod.toggleBranchesDrawer,
+});
+
+// Automated browser test harness hook (strictly inactive in production Tauri/browser & Node).
+if (typeof navigator !== "undefined" && navigator.webdriver === true) {
+  for (const modNs of DOMAIN_MODULE_NAMESPACES) {
+    for (const key of Object.keys(modNs)) {
+      if (key.startsWith("__set_")) continue;
+      const setter = modNs[`__set_${key}`];
+      try {
+        const desc = Object.getOwnPropertyDescriptor(globalThis, key);
+        if (!desc || desc.configurable) {
+          if (typeof setter === "function") {
+            Object.defineProperty(globalThis, key, {
+              get: () => modNs[key],
+              set: (next) => {
+                setter(next);
+              },
+              configurable: true,
+              enumerable: true,
+            });
+          } else if (modNs[key] !== undefined) {
+            Object.defineProperty(globalThis, key, {
+              value: modNs[key],
+              writable: true,
+              configurable: true,
+              enumerable: true,
+            });
+          }
+        }
+      } catch {
+        // Ignore read-only host globals
+      }
+    }
+  }
+}
