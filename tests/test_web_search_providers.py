@@ -376,7 +376,6 @@ class TestWebSearchConfigAndCredentials(unittest.TestCase):
             self.assertFalse(ok_off_bad)
             mock_dns.assert_not_called()
 
-
     def test_endpoint_origin_normalization_and_matching(self) -> None:
         self.assertEqual(
             search_providers._normalize_endpoint_origin("http://Example.COM:80/search"),
@@ -1036,9 +1035,6 @@ class TestSearchBridgeRoutes(unittest.TestCase):
 
         self.assertEqual(non_loopback_dns_calls, [])
         self.assertEqual(os.environ.get("PAI_INTERNET_ENABLED"), "0")
-
-
-
 
     def test_search_routes_block_ssrf_aliases_metadata_privileged_ports_and_redirects(
         self,
