@@ -1553,4 +1553,12 @@ Residual: Saving a domain hostname while offline defers DNS-to-IP SSRF checks un
 - **Elevation of privilege:** Restricts stored search credential reuse strictly to the persisted origin for that provider, limiting credential exposure if a local caller invokes `POST /api/search/test` against an arbitrary URL.
 Residual: An authenticated local caller holding `X-HUGUR-Token`/`X-PAI-Token` on `B1` can still test an unsaved endpoint with an explicitly supplied `api_key` or save a new origin with a new key; DNS rebinding on the saved hostname remains mitigated separately by `net_guard` outbound URL validation. Verified by `tests/test_web_search_providers.py`.
 
+### T242 - Tauri owning install-root rollback, lifecycle state, and live bridge status (B1/B8, 2026-12-31)
+- **Spoofing/Tampering:** Bridge target resolution prefers a valid `releases/current.json`, records the owning install root, and keeps rollback/pruning scoped to that root.
+- **Repudiation:** `BridgeLifecycleState` records `Starting`, `Running`, or a concrete `Failed` reason, while `get_engine_status` probes the child with `Child::try_wait()` and clears stale port state after exit.
+- **Information disclosure:** No new network listener or credential surface is introduced; existing loopback token handling and readiness gate remain unchanged.
+- **Denial of service:** Failed readiness rolls back the active slot only through its owning root and background pruning targets that same root.
+- **Elevation of privilege:** ADR-009 unsafe isolation is preserved; only the existing platform Win32 modules retain unsafe code.
+Residual: abrupt process termination still relies on the existing Windows job object and POSIX parent watchdog. Verified by the Rust bridge lifecycle and release-slot tests.
+
 **B8 desktop CI follow-up (T232):** Pinned workflow actions retain the existing CI identity (S); Linux runs the existing ADR-009 isolation checks to detect disallowed Rust changes (T/E); test discovery reports counts and failures (R); the workflow adds no secrets or runtime disclosure path (I); the browser suite retains a bounded timeout (D). `tools/test_ci_gate_workflow.py` and the suite-count drift test cover the workflow and discovery contracts. Residual: a runner without symlink support can fail the zero-skips desktop suite.

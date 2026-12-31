@@ -15,7 +15,6 @@ const { readAllUiModulesSource } = require("./_ui_module_loader.cjs");
 const vm = require("node:vm");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const A11Y_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "a11y_live.js");
 const APP_JS_SRC = readAllUiModulesSource();
 const A11Y_JS_SRC = fs.readFileSync(A11Y_JS_PATH, "utf8");
@@ -667,6 +666,7 @@ function buildHarness(options = {}) {
     agencySlice = options.mutateAgencySlice(agencySlice);
   }
 
+  sandbox.uiState = sandbox;
   vm.runInNewContext(controlSlice, sandbox, { filename: "desktop/ui/app.js#office-control" });
   vm.runInNewContext(stageSlice, sandbox, { filename: "desktop/ui/app.js#office-stage" });
   vm.runInNewContext(agencySlice, sandbox, { filename: "desktop/ui/app.js#agency-directory" });

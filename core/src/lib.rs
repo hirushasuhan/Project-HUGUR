@@ -9,6 +9,8 @@ pub mod conformance;
 pub mod ed25519;
 pub mod ingest;
 pub(crate) mod sha256;
+#[cfg(test)]
+pub(crate) mod test_prng;
 pub mod tier;
 pub mod updater;
 pub mod url_policy;

@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const SSE_STREAM_PATH = path.join(REPO_ROOT, "desktop", "ui", "sse_stream.js");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const INDEX_HTML_PATH = path.join(REPO_ROOT, "desktop", "ui", "index.html");
 
 function loadSseModule(overrideCode) {
@@ -301,6 +300,7 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
     };
     sandbox.window = sandbox;
     sandbox.globalThis = sandbox;
+    sandbox.uiState = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(sseSrc, sandbox);
     vm.runInContext(fnSrc, sandbox);
@@ -367,6 +367,7 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
     };
     sandbox.window = sandbox;
     sandbox.globalThis = sandbox;
+    sandbox.uiState = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(sseSrc, sandbox);
     vm.runInContext(fnSrc, sandbox);
@@ -428,6 +429,7 @@ describe("consumer behavior verification with desktop/ui/sse_stream.js", () => {
     };
     sandbox.window = sandbox;
     sandbox.globalThis = sandbox;
+    sandbox.uiState = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(sseSrc, sandbox);
     vm.runInContext(fnSrc, sandbox);
@@ -543,6 +545,7 @@ describe("createAdaptiveStreamRenderScheduler shared throttling state machine", 
     }
     sandbox.window = sandbox;
     sandbox.globalThis = sandbox;
+    sandbox.uiState = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(sseSrc, sandbox);
     if (includeIntervalHelper) {
@@ -783,6 +786,7 @@ describe("createAdaptiveStreamRenderScheduler shared throttling state machine", 
     };
     sandbox.window = sandbox;
     sandbox.globalThis = sandbox;
+    sandbox.uiState = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(sseSrc, sandbox);
     vm.runInContext(extractFunction(appSrc, "getAdaptiveStreamRenderIntervalMs"), sandbox);

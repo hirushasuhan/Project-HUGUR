@@ -118,6 +118,11 @@ globalThis.createManagedPoller ??= () => ({
 });
 
 const elementsById = new Map();
+const installedModelsListEl = makeMockElement("DIV");
+const followupModelSelectEl = makeMockElement("SELECT");
+elementsById.set("installed-models-list", installedModelsListEl);
+elementsById.set("select-followup-model", followupModelSelectEl);
+
 globalThis.document = {
   readyState: "loading",
   activeElement: null,
@@ -134,42 +139,28 @@ globalThis.document = {
 };
 
 globalThis.API_BASE = "http://127.0.0.1:8765";
-globalThis._detectedPlatformOs = "linux";
-globalThis.availableModels = [];
-globalThis.activeModel = "";
-globalThis.serverVisionReady = false;
-globalThis.serverContextWindow = 8192;
-globalThis.toggleInternet = { checked: true };
-globalThis.currentTab = "chat";
-globalThis.navItems = [];
-globalThis.tabViews = [];
-globalThis.recommendedModelsGrid = null;
-globalThis.headerModelSelect = null;
-globalThis.installedModelsList = null;
-globalThis.escapeHtml = (s) => String(s ?? "");
-globalThis.formatFitModeInfo = (mode) => {
-  const m = String(mode || "").toUpperCase();
-  if (m === "GPU_FULL") return { label: "GPU Full", cssClass: "fit-full" };
-  if (m === "HYBRID_GPU_RAM_OFFLOAD") return { label: "Hybrid Split", cssClass: "fit-hybrid" };
-  return { label: m || "Unknown", cssClass: "fit-muted" };
+globalThis.HugurMarkdownCore = {
+  escapeHtml: (s) =>
+    String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;"),
 };
-globalThis.BridgeConnectionStore = {
-  clearFailedPanel: () => {},
-  markFailedPanel: () => {},
-};
-globalThis.AriaTabController = {
-  syncAriaCurrent: () => {},
-};
-globalThis.renderPanelErrorState = () => {};
-globalThis.formatPanelErrorMessage = (label, res) => `${label}: ${res && res.message ? res.message : "error"}`;
-globalThis.updateAttachmentCapabilities = () => {};
-globalThis.closeChatOptionsPopover = () => {};
-globalThis.showToast = () => {};
-globalThis.populateTitleGenerationModelSelectors = () => {};
 
 const hwFitMod = await import("../desktop/ui/modules/models/hardware_fit.js");
 const hubMod = await import("../desktop/ui/modules/models/model_hub.js");
 const lifecycleMod = await import("../desktop/ui/modules/client/lifecycle.js");
+
+function makeJsonResponse(payload, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: (h) => (String(h).toLowerCase() === "content-type" ? "application/json" : null) },
+    text: async () => JSON.stringify(payload),
+    json: async () => payload,
+  };
+}
 
 const SAMPLE_PREFLIGHT = {
   ok: true,
@@ -194,6 +185,13 @@ const SAMPLE_PREFLIGHT = {
 
 function resetHarness() {
   elementsById.clear();
+  installedModelsListEl.innerHTML = "";
+  installedModelsListEl._innerHtmlWrites = 0;
+  installedModelsListEl.children = [];
+  followupModelSelectEl.innerHTML = "";
+  followupModelSelectEl._innerHtmlWrites = 0;
+  followupModelSelectEl.children = [];
+
   hwFitMod.hwFitCache.profile = "auto_balanced";
   hwFitMod.hwFitCache.deepHardware = null;
   hwFitMod.hwFitCache.fitMatrix = [];
@@ -205,19 +203,13 @@ function resetHarness() {
   hubMod._hubState.activeTab = "discover";
   hubMod._hubState.models = [];
 
-  globalThis.availableModels = [];
-  globalThis.activeModel = "qwen2.5:7b";
-  globalThis.installedModelsList = makeMockElement("DIV");
-  globalThis.headerModelSelect = null;
+  hwFitMod.__set_availableModels([]);
+  hwFitMod.__set_activeModel("qwen2.5:7b");
+  elementsById.set("installed-models-list", installedModelsListEl);
+  elementsById.set("select-followup-model", followupModelSelectEl);
   elementsById.set("storage-free-display", makeMockElement("SPAN"));
   elementsById.set("setting-hw-profile", Object.assign(makeMockElement("SELECT"), { value: "auto_balanced" }));
   elementsById.set("hub-model-list", makeMockElement("DIV"));
-
-  // Ensure lifecycle/model_hub global hooks point to real loadInstalledModels
-  globalThis.loadInstalledModels = hwFitMod.loadInstalledModels;
-  globalThis.refreshHardwareFitCache = hwFitMod.refreshHardwareFitCache;
-  globalThis._hubState = hubMod._hubState;
-  globalThis.updateAttachmentCapabilities = () => {};
 }
 
 describe("Model Manager tab fetch coalescing and single render", () => {
@@ -231,42 +223,35 @@ describe("Model Manager tab fetch coalescing and single render", () => {
     const fitDef = deferred();
 
     const startedRequests = [];
-    let selectorRenderCount = 0;
     const hubLoaderCalls = { search: 0, watch: 0, queue: 0 };
 
-    globalThis.populateFollowUpModelSelector = () => {
-      selectorRenderCount += 1;
-    };
-    globalThis.loadHubSearch = () => {
-      hubLoaderCalls.search += 1;
-      return Promise.resolve();
-    };
-    globalThis.loadHubWatchFolders = () => {
-      hubLoaderCalls.watch += 1;
-      return Promise.resolve();
-    };
-    globalThis.loadHubQueue = () => {
-      hubLoaderCalls.queue += 1;
-      return Promise.resolve();
-    };
-
-    globalThis.fetchBridgeJson = (url) => {
-      startedRequests.push(url);
-      if (url === "/api/system/preflight") {
+    globalThis.fetch = (url) => {
+      const sUrl = String(url);
+      if (sUrl.includes("/api/system/preflight")) {
+        startedRequests.push("/api/system/preflight");
         return preflightDef.promise;
       }
-      throw new Error(`Unexpected fetchBridgeJson URL: ${url}`);
-    };
-
-    globalThis.fetch = (url) => {
-      startedRequests.push(url);
-      if (url.endsWith("/api/hardware/deep_status")) {
+      if (sUrl.endsWith("/api/hardware/deep_status")) {
+        startedRequests.push(sUrl);
         return deepDef.promise;
       }
-      if (url.includes("/api/hardware/model_fit_matrix?profile=auto_balanced")) {
+      if (sUrl.includes("/api/hardware/model_fit_matrix?profile=auto_balanced")) {
+        startedRequests.push(sUrl);
         return fitDef.promise;
       }
-      throw new Error(`Unexpected fetch URL: ${url}`);
+      if (sUrl.includes("/api/hub/search")) {
+        hubLoaderCalls.search += 1;
+        return Promise.resolve(makeJsonResponse({ success: true, models: [] }));
+      }
+      if (sUrl.includes("/api/hub/watch_folders")) {
+        hubLoaderCalls.watch += 1;
+        return Promise.resolve(makeJsonResponse({ success: true, watch_folders: [], detected_folders: [], models: [] }));
+      }
+      if (sUrl.includes("/api/hub/queue")) {
+        hubLoaderCalls.queue += 1;
+        return Promise.resolve(makeJsonResponse({ success: true, jobs: [] }));
+      }
+      throw new Error(`Unexpected fetch URL: ${sUrl}`);
     };
 
     hubMod._hubState.activeTab = "discover";
@@ -281,19 +266,19 @@ describe("Model Manager tab fetch coalescing and single render", () => {
     // Only the active Model Hub sub-tab loader ('discover') should fire
     assert.deepEqual(hubLoaderCalls, { search: 1, watch: 0, queue: 0 });
     // Nothing rendered yet while requests are still in flight
-    assert.equal(globalThis.installedModelsList._innerHtmlWrites, 0);
-    assert.equal(selectorRenderCount, 0);
+    assert.equal(installedModelsListEl._innerHtmlWrites, 0);
+    assert.equal(followupModelSelectEl._innerHtmlWrites, 0);
 
     // Resolve all three concurrently
-    preflightDef.resolve(SAMPLE_PREFLIGHT);
-    deepDef.resolve({
-      json: async () => ({
+    preflightDef.resolve(makeJsonResponse(SAMPLE_PREFLIGHT.data));
+    deepDef.resolve(
+      makeJsonResponse({
         profile: "auto_balanced",
         deep_hardware: { budget: { compute_tier: "BALANCED" } },
       }),
-    });
-    fitDef.resolve({
-      json: async () => ({
+    );
+    fitDef.resolve(
+      makeJsonResponse({
         matrix: [
           {
             model: "qwen2.5:7b",
@@ -305,59 +290,53 @@ describe("Model Manager tab fetch coalescing and single render", () => {
           },
         ],
       }),
-    });
+    );
 
     // Wait for microtasks / Promise.allSettled completion
     await new Promise((r) => setTimeout(r, 15));
 
     // Exactly ONE render of installed models and ONE render of selectors
-    assert.equal(globalThis.installedModelsList._innerHtmlWrites, 1);
-    assert.equal(selectorRenderCount, 1);
-    assert.equal(globalThis.installedModelsList.children.length, 1);
+    assert.equal(installedModelsListEl._innerHtmlWrites, 1);
+    assert.equal(followupModelSelectEl._innerHtmlWrites, 1);
+    assert.equal(installedModelsListEl.children.length, 1);
     // The single render already has the hardware fit badge populated (zero badge churn)
-    assert.match(globalThis.installedModelsList.children[0].innerHTML, /GPU Full/);
+    assert.match(installedModelsListEl.children[0].innerHTML, /GPU Full/);
   });
 
   it("repeat switchTab('models') within 8s reuses hwFitCache without re-fetching hardware endpoints", async () => {
     const fetchCalls = [];
-    let selectorRenderCount = 0;
 
-    globalThis.populateFollowUpModelSelector = () => {
-      selectorRenderCount += 1;
-    };
-    globalThis.loadHubSearch = () => Promise.resolve();
-    globalThis.loadHubWatchFolders = () => Promise.resolve();
-    globalThis.loadHubQueue = () => Promise.resolve();
-    globalThis.fetchBridgeJson = async (url) => {
-      fetchCalls.push(url);
-      return SAMPLE_PREFLIGHT;
-    };
     globalThis.fetch = async (url) => {
-      fetchCalls.push(url);
-      if (url.endsWith("/api/hardware/deep_status")) {
-        return {
-          json: async () => ({
-            profile: "auto_balanced",
-            deep_hardware: { budget: { compute_tier: "BALANCED" } },
-          }),
-        };
+      const sUrl = String(url);
+      if (sUrl.includes("/api/system/preflight")) {
+        fetchCalls.push("/api/system/preflight");
+        return makeJsonResponse(SAMPLE_PREFLIGHT.data);
       }
-      if (url.includes("/api/hardware/model_fit_matrix")) {
-        return {
-          json: async () => ({
-            matrix: [{ model: "qwen2.5:7b", fit_mode: "GPU_FULL", recommended_ctx_size: 8192 }],
-          }),
-        };
+      if (sUrl.endsWith("/api/hardware/deep_status")) {
+        fetchCalls.push(sUrl);
+        return makeJsonResponse({
+          profile: "auto_balanced",
+          deep_hardware: { budget: { compute_tier: "BALANCED" } },
+        });
       }
-      throw new Error(`Unexpected fetch URL: ${url}`);
+      if (sUrl.includes("/api/hardware/model_fit_matrix")) {
+        fetchCalls.push(sUrl);
+        return makeJsonResponse({
+          matrix: [{ model: "qwen2.5:7b", fit_mode: "GPU_FULL", recommended_ctx_size: 8192 }],
+        });
+      }
+      if (sUrl.includes("/api/hub/")) {
+        return makeJsonResponse({ success: true, models: [], watch_folders: [], detected_folders: [], jobs: [] });
+      }
+      throw new Error(`Unexpected fetch URL: ${sUrl}`);
     };
 
     // Cold visit
     lifecycleMod.switchTab("models");
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(fetchCalls.length, 3);
-    assert.equal(globalThis.installedModelsList._innerHtmlWrites, 1);
-    assert.equal(selectorRenderCount, 1);
+    assert.equal(installedModelsListEl._innerHtmlWrites, 1);
+    assert.equal(followupModelSelectEl._innerHtmlWrites, 1);
 
     // Repeat visit within 8s TTL
     fetchCalls.length = 0;
@@ -365,39 +344,34 @@ describe("Model Manager tab fetch coalescing and single render", () => {
     await new Promise((r) => setTimeout(r, 15));
 
     assert.deepEqual(fetchCalls, ["/api/system/preflight"]);
-    assert.equal(globalThis.installedModelsList._innerHtmlWrites, 2);
-    assert.equal(selectorRenderCount, 2);
-    assert.match(globalThis.installedModelsList.children[0].innerHTML, /GPU Full/);
+    assert.equal(installedModelsListEl._innerHtmlWrites, 2);
+    assert.equal(followupModelSelectEl._innerHtmlWrites, 2);
+    assert.match(installedModelsListEl.children[0].innerHTML, /GPU Full/);
   });
 
   it("scopes switchTab('models') to the active hub sub-tab and preserves switchHubTab lazy loading", async () => {
-    const calls = { installed: [], search: 0, watch: 0, queue: 0 };
+    const calls = { preflight: 0, search: 0, watch: 0, queue: 0 };
     const hubFetchUrls = [];
-    globalThis.loadInstalledModels = (opts) => {
-      calls.installed.push(opts);
-      return Promise.resolve();
-    };
-    globalThis.loadHubSearch = () => {
-      calls.search += 1;
-    };
-    globalThis.loadHubWatchFolders = () => {
-      calls.watch += 1;
-    };
-    globalThis.loadHubQueue = () => {
-      calls.queue += 1;
-    };
     globalThis.fetch = async (url) => {
-      hubFetchUrls.push(String(url));
-      return {
-        ok: true,
-        text: async () => JSON.stringify({ success: true, models: [], watch_folders: [], detected_folders: [], jobs: [] }),
-        json: async () => ({ success: true, models: [], watch_folders: [], detected_folders: [], jobs: [] }),
-      };
+      const sUrl = String(url);
+      hubFetchUrls.push(sUrl);
+      if (sUrl.includes("/api/system/preflight")) {
+        calls.preflight += 1;
+        return makeJsonResponse(SAMPLE_PREFLIGHT.data);
+      }
+      if (sUrl.includes("/api/hub/search")) {
+        calls.search += 1;
+      } else if (sUrl.includes("/api/hub/watch_folders")) {
+        calls.watch += 1;
+      } else if (sUrl.includes("/api/hub/queue")) {
+        calls.queue += 1;
+      }
+      return makeJsonResponse({ success: true, models: [], watch_folders: [], detected_folders: [], jobs: [], matrix: [] });
     };
 
     hubMod._hubState.activeTab = "local";
     lifecycleMod.switchTab("models");
-    assert.deepEqual(calls.installed, [{ forceFit: false }]);
+    assert.equal(calls.preflight, 1);
     assert.equal(calls.watch, 1);
     assert.equal(calls.search, 0);
     assert.equal(calls.queue, 0);
@@ -417,7 +391,6 @@ describe("Model Manager tab fetch coalescing and single render", () => {
     assert.ok(hubFetchUrls.some((u) => u.includes("/api/hub/search")), `expected /api/hub/search in ${JSON.stringify(hubFetchUrls)}`);
     assert.ok(hubFetchUrls.some((u) => u.includes("/api/hub/watch_folders")), `expected /api/hub/watch_folders in ${JSON.stringify(hubFetchUrls)}`);
     assert.ok(hubFetchUrls.some((u) => u.includes("/api/hub/queue")), `expected /api/hub/queue in ${JSON.stringify(hubFetchUrls)}`);
-    assert.deepEqual(calls.installed[calls.installed.length - 1], { forceFit: false });
   });
 
   it("re-fetches model_fit_matrix when deep_status returns a different server profile, and honors explicit profileOverride", async () => {
@@ -478,21 +451,19 @@ describe("Model Manager tab fetch coalescing and single render", () => {
   });
 
   it("still renders installed models and selectors once if hardware endpoints fail or time out", async () => {
-    let selectorRenderCount = 0;
-    globalThis.populateFollowUpModelSelector = () => {
-      selectorRenderCount += 1;
-    };
-    globalThis.fetchBridgeJson = async () => SAMPLE_PREFLIGHT;
-    globalThis.fetch = async () => {
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("/api/system/preflight")) {
+        return makeJsonResponse(SAMPLE_PREFLIGHT.data);
+      }
       throw new Error("Simulated hardware timeout");
     };
 
     await hwFitMod.loadInstalledModels({ forceFit: true });
 
-    assert.equal(globalThis.installedModelsList._innerHtmlWrites, 1);
-    assert.equal(selectorRenderCount, 1);
-    assert.equal(globalThis.installedModelsList.children.length, 1);
+    assert.equal(installedModelsListEl._innerHtmlWrites, 1);
+    assert.equal(followupModelSelectEl._innerHtmlWrites, 1);
+    assert.equal(installedModelsListEl.children.length, 1);
     // Neutral render without throwing when fit cache is empty
-    assert.doesNotMatch(globalThis.installedModelsList.children[0].innerHTML, /model-fit-badge/);
+    assert.doesNotMatch(installedModelsListEl.children[0].innerHTML, /model-fit-badge/);
   });
 });

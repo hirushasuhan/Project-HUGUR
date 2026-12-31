@@ -1,14 +1,75 @@
 // HUGUR Studio ES Module: chat/bulk_select.js
-import { registerCompatGlobals, defineGlobalState } from "../compat/globals.js";
+import {
+  activateFallbackChatSession,
+  activeSessionId,
+  buildAssistantVersionSnapshot,
+  ensureMessageId,
+  isErrorAssistantRecord,
+  loadSessionMessages,
+  syncRecordTopLevelFromVersion,
+} from "./dag_branches.js";
+import { activeChatJobs, streamChatJobUntilComplete } from "./dispatcher.js";
+import {
+  __set_editingSessionId,
+  announceChatHistorySearchStatus,
+  closeAllChatExportMenus,
+  editingSessionId,
+  getFolderById,
+  lastRenderedVisibleSessionIds,
+  patchSidebarSelectionState,
+  renderChatHistorySidebar,
+} from "./folders.js";
+import { MAX_STORED_THUMBNAIL_CHARS, formatBytes, getActiveModelContextWindow, isSafeImageDataUrl } from "./followups.js";
+import { setSendButtonState } from "./generation.js";
+import {
+  __set_chatSessions,
+  chatFolders,
+  chatHistoryStore,
+  chatSessions,
+  ensureChatHistoryReady,
+  ensureSessionMessagesLoaded,
+  getSessionSearchCache,
+  invalidateSessionSearchCache,
+} from "./history_db.js";
+import {
+  CHAT_TAGS_MAX_PER_SESSION,
+  CHAT_TAG_MAX_LEN,
+  CHAT_TAG_UNTAGGED_FILTER,
+  activeChatTagFilters,
+  btnChatHeaderTags,
+  btnNewChat,
+  chatHeaderTagsLabel,
+  chatHistoryList,
+  chatHistorySearchInput,
+  chatHistorySidebar,
+  chatSessionIndicator,
+  chatTagFilterBar,
+  currentChatTitle,
+  toggleInternet,
+} from "../client/bridge.js";
+import { clearChatDraft, invokeTauri, showToast } from "../client/lifecycle.js";
+import { showPaiConfirm } from "../security/trust_drawer.js";
+import { escapeHtml } from "../settings/updater_controller.js";
+import { API_BASE } from "../state/store.js";
+import { activeModel, availableModels } from "../models/hardware_fit.js";
+
+export let activeTagPopover = null;
+export let activeTagPopoverAnchor = null;
+export let activeTagPopoverRow = null;
+export let activeTagPopoverSessionId = null;
+export let chatSelectionMode = false;
+export let editingSessionReturnSelector = null;
+export let selectionAnchorId = null;
+
 
 // =========================================================================
 // Sidebar Multi-Select Mode & Bulk Actions
 // =========================================================================
 
-let chatSelectionMode = false;
+
 export const selectedSessionIds = new Set();
-let selectionAnchorId = null;
-let lastRenderedVisibleSessionIds = [];
+
+
 let lastFailedVaultSessionIds = [];
 
 export function getVisibleSidebarSessionIds() {
@@ -144,7 +205,7 @@ export function enterChatSelectionMode(options = {}) {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId) {
-    editingSessionId = null;
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
   }
   const wasActive = chatSelectionMode;
   chatSelectionMode = true;
@@ -464,7 +525,13 @@ export async function deleteSelectedChatSessions() {
   if (idsToDelete.length === 0) return;
 
   const count = idsToDelete.length;
-  const ok = await showPaiConfirm({
+  const _confirmFn =
+    typeof navigator !== "undefined" &&
+    navigator.webdriver === true &&
+    typeof globalThis.showPaiConfirm === "function"
+      ? globalThis.showPaiConfirm
+      : showPaiConfirm;
+  const ok = await _confirmFn({
     title: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
     badge: "Destructive",
     badgeTone: "danger",
@@ -480,7 +547,7 @@ export async function deleteSelectedChatSessions() {
   }
   const idSet = new Set(idsToDelete);
   if (typeof editingSessionId !== "undefined" && idSet.has(editingSessionId)) {
-    editingSessionId = null;
+    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
     if (typeof editingSessionReturnSelector !== "undefined") {
       editingSessionReturnSelector = null;
     }
@@ -492,7 +559,7 @@ export async function deleteSelectedChatSessions() {
   }
 
   const activeWasDeleted = Boolean(activeSessionId && idSet.has(activeSessionId));
-  chatSessions = chatSessions.filter((s) => !s || !idSet.has(s.id));
+  (typeof __set_chatSessions === "function" ? __set_chatSessions(chatSessions.filter((s) => !s || !idSet.has(s.id))) : (globalThis.chatSessions = (chatSessions.filter((s) => !s || !idSet.has(s.id)))));
   if (typeof invalidateSavedChatTagsCache === "function") {
     invalidateSavedChatTagsCache();
   }
@@ -658,7 +725,7 @@ export function showSystemNotification(title, body) {
         }
       });
     }
-  } catch {}
+  } catch { /* ignore */ }
 }
 
 export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options = {}) {
@@ -684,7 +751,7 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
   ensureMessageId(assistantRecord);
   if (userRecord) ensureMessageId(userRecord);
 
-  let storedRecord = assistantRecord;
+  let storedRecord;
   if (options && options.isContinue) {
     let targetIdx = -1;
     if (options.targetMsgRef) {
@@ -894,7 +961,7 @@ export async function reconcileBackendChatJobs() {
 
       let session = chatSessions.find(s => s.id === sessionId);
       if (!session) {
-        let cleanTitle = promptText.replace(/^[\/\#\*\-\s]+/, "").trim();
+        let cleanTitle = promptText.replace(/^[/#*\-\s]+/, "").trim();
         if (cleanTitle.length > 28) cleanTitle = cleanTitle.substring(0, 28) + "...";
         session = {
           id: sessionId,
@@ -1220,7 +1287,7 @@ let _lastTagFilterBarEl = null;
 let _lastTagFilterStructSig = null;
 let _lastTagFilterFullSig = null;
 
-function invalidateSavedChatTagsCache() {
+export function invalidateSavedChatTagsCache() {
   _cachedSavedChatTags = null;
   _cachedSavedChatTagsSessionsRef = null;
   _cachedSavedChatTagsSessionsLen = -1;
@@ -1527,7 +1594,7 @@ export function closeChatTagPopover(options) {
     if (targetToFocus) {
       try {
         targetToFocus.focus();
-      } catch {}
+      } catch { /* ignore */ }
     }
   }
 }
@@ -1947,7 +2014,7 @@ export function togglePinChatSession(id, e) {
   }
   const session = chatSessions.find(s => s.id === id);
   if (!session) return;
-  session.pinned = !Boolean(session.pinned);
+  session.pinned = !session.pinned;
   saveChatSessions(session.id);
   renderChatHistorySidebar();
   showToast(session.pinned ? "Conversation pinned" : "Conversation unpinned", "info");
@@ -1969,7 +2036,7 @@ export function setAutoTitleEnabled(enabled) {
   const val = Boolean(enabled);
   try {
     localStorage.setItem(AUTO_TITLE_ENABLED_KEY, val ? "true" : "false");
-  } catch {}
+  } catch { /* ignore */ }
   const chkPopover = document.getElementById("chk-auto-generate-titles");
   if (chkPopover && chkPopover.checked !== val) {
     chkPopover.checked = val;
@@ -1996,7 +2063,7 @@ export function setTitleGenerationModel(modelName) {
     } else {
       localStorage.removeItem(TITLE_GENERATION_MODEL_KEY);
     }
-  } catch {}
+  } catch { /* ignore */ }
   ["select-chat-title-model", "setting-title-generation-model"].forEach((id) => {
     const sel = document.getElementById(id);
     if (!sel) return;
@@ -2070,7 +2137,7 @@ export function buildHeuristicChatTitle(text, maxLen = 60, fallback = "Conversat
   const startsWithTrace = rawLines.length > 0 && boilerplateRe.test(rawLines[0]);
   const proseLines = prose.split(/\r?\n/).map((ln) => ln.trim()).filter((ln) => ln && !boilerplateRe.test(ln));
 
-  let candidate = "";
+  let candidate;
   if (proseLines.length > 0 && !startsWithTrace) {
     candidate = proseLines[0];
     if (candidate.length < 8 && proseLines.length > 1) {
@@ -2086,9 +2153,13 @@ export function buildHeuristicChatTitle(text, maxLen = 60, fallback = "Conversat
     }
   }
 
-  candidate = candidate
-    .replace(/[\x00-\x1f\x7f]+/g, " ")
-    .replace(/^[\/\#\*\-\>\`\s"'\u201c\u201d]+/, "")
+  candidate = Array.from(candidate, (ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 0x1f || code === 0x7f ? " " : ch;
+  })
+    .join("")
+    .replace(/\s+/g, " ")
+    .replace(/^[/#*\->`\s"'\u201c\u201d]+/, "")
     .replace(/["'`\u201c\u201d]+$/, "")
     .replace(/\s+/g, " ")
     .trim();
@@ -2258,7 +2329,6 @@ export function renameChatSession(id, rawTitle) {
   return true;
 }
 
-let editingSessionReturnSelector = null;
 
 export function getSidebarRenameReturnSelector(sessionId) {
   const active = document.activeElement;
@@ -2317,7 +2387,7 @@ export function startSidebarRename(sessionId, returnSelector = null) {
   const session = chatSessions.find(s => s.id === sessionId);
   if (!session) return;
   editingSessionReturnSelector = returnSelector || getSidebarRenameReturnSelector(sessionId);
-  editingSessionId = sessionId;
+  (typeof __set_editingSessionId === "function" ? __set_editingSessionId(sessionId) : (globalThis.editingSessionId = (sessionId)));
   renderChatHistorySidebar();
   const input = chatHistoryList?.querySelector(".chat-history-rename-input");
   if (input) {
@@ -2392,14 +2462,17 @@ export function startHeaderTitleRename() {
 }
 
 export function sanitizeExportFilename(rawName, fallback = "hugur-chat") {
-  let cleaned = String(rawName || "")
-    .replace(/[\x00-\x1f\x7f]/g, "")
-    .replace(/[\/\\<>:"|?*]+/g, "-")
+  let cleaned = Array.from(String(rawName || ""), (ch) => {
+    const code = ch.charCodeAt(0);
+    return code <= 0x1f || code === 0x7f ? "" : ch;
+  })
+    .join("")
+    .replace(/[/\\<>:"|?*]+/g, "-")
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-")
-    .replace(/^[\.\-\s]+|[\.\-\s]+$/g, "");
+    .replace(/^[.\-\s]+|[.\-\s]+$/g, "");
   if (cleaned.length > 64) {
-    cleaned = cleaned.substring(0, 64).replace(/[\.\-]+$/, "");
+    cleaned = cleaned.substring(0, 64).replace(/[.-]+$/, "");
   }
   return cleaned || fallback;
 }
@@ -2599,9 +2672,32 @@ export async function exportAllChatSessions() {
   showToast(`Exported ${savedSessions.length} saved conversation${savedSessions.length === 1 ? "" : "s"} as JSON`, "success");
 }
 
-
-registerCompatGlobals({ getVisibleSidebarSessionIds, clearFailedBulkVaultBanner, syncBulkSelectionUi, announceSelectionCount, enterChatSelectionMode, exitChatSelectionMode, toggleChatSelectionMode, toggleSessionSelected, selectSessionRange, toggleSelectAllVisibleSessions, moveChatSessionsBatchToFolder, togglePinSelectedChatSessions, exportSelectedChatSessions, deleteSelectedChatSessions, retryFailedBulkVaultCleanup, sanitizeAttachmentForStorage, sanitizeSessionsForStorage, saveChatSessions, showSystemNotification, saveTurnToSessionById, isSessionGenerating, syncSendButtonForActiveSession, reconcileBackendChatJobs, getSessionSortTimestamp, sortSessionsByUpdatedDesc, matchChatSearchWithSnippet, normalizeChatTag, normalizeChatTags, extractImportTags, parseChatSearchQuery, getAllSavedChatTags, syncChatHeaderTagsUi, addTagToChatSession, removeTagFromChatSession, renderChatTagFilterBar, closeChatTagPopover, positionChatTagPopover, openChatTagPopover, matchesChatSearch, getChatSearchSnippet, renderSearchSnippetHtml, togglePinChatSession, isAutoTitleEnabled, setAutoTitleEnabled, getTitleGenerationModel, setTitleGenerationModel, populateTitleGenerationModelSelectors, buildHeuristicChatTitle, requestSessionTitleGeneration, renameChatSession, restoreSidebarRenameFocus, startSidebarRename, startHeaderTitleRename, sanitizeExportFilename, stripBase64ImagesFromMarkdown, formatSessionAsMarkdown, formatSessionAsJson, formatAllSessionsAsJson, formatFolderAsJson, triggerBlobDownload, exportChatSession, exportAllChatSessions, selectedSessionIds, _titleRegeneratingSessions, invalidateSavedChatTagsCache }, "chat/bulk_select.js");
-defineGlobalState("chatSelectionMode", () => chatSelectionMode, (__v) => { chatSelectionMode = __v; });
-defineGlobalState("selectionAnchorId", () => selectionAnchorId, (__v) => { selectionAnchorId = __v; });
-defineGlobalState("lastRenderedVisibleSessionIds", () => lastRenderedVisibleSessionIds, (__v) => { lastRenderedVisibleSessionIds = __v; });
-defineGlobalState("editingSessionReturnSelector", () => editingSessionReturnSelector, (__v) => { editingSessionReturnSelector = __v; });
+// Cross-module state setters
+export function __set_activeTagPopover(next) {
+  activeTagPopover = next;
+  return activeTagPopover;
+}
+export function __set_activeTagPopoverAnchor(next) {
+  activeTagPopoverAnchor = next;
+  return activeTagPopoverAnchor;
+}
+export function __set_activeTagPopoverRow(next) {
+  activeTagPopoverRow = next;
+  return activeTagPopoverRow;
+}
+export function __set_activeTagPopoverSessionId(next) {
+  activeTagPopoverSessionId = next;
+  return activeTagPopoverSessionId;
+}
+export function __set_chatSelectionMode(next) {
+  chatSelectionMode = next;
+  return chatSelectionMode;
+}
+export function __set_editingSessionReturnSelector(next) {
+  editingSessionReturnSelector = next;
+  return editingSessionReturnSelector;
+}
+export function __set_selectionAnchorId(next) {
+  selectionAnchorId = next;
+  return selectionAnchorId;
+}

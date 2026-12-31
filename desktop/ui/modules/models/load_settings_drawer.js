@@ -1,5 +1,18 @@
 // HUGUR Studio ES Module: models/load_settings_drawer.js
-import { registerCompatGlobals, onDomReady } from "../compat/globals.js";
+import { fetchBridgeJson } from "../client/bridge.js";
+import { showToast } from "../client/lifecycle.js";
+import { onDomReady } from "../compat/globals.js";
+import {
+  activeModel,
+  availableModels,
+  loadInstalledModels,
+  refreshHardwareFitCache,
+} from "./hardware_fit.js";
+import { formatLoadSettingsFitMode } from "./header_memory.js";
+import { DisclosureOverlayController, _hubState, _modalA11yController } from "./model_hub.js";
+
+import { RightDrawerCoordinator } from "../ui/drawers.js";
+
 
 // ============================================================================
 // Per-Model Load Settings Slide-Over Drawer (Live VRAM Fit & Runtime Wiring)
@@ -570,7 +583,7 @@ export function _scheduleLoadSettingsFitPreview(immediate = false) {
       qs.set("draft_max_tokens", String(payload.draft_max_tokens));
       qs.set("draft_p_min", String(payload.draft_p_min));
     }
-    let res = null;
+    let res;
     try {
       res = await fetchBridgeJson(`/api/models/load_config?${qs.toString()}`);
     } catch (err) {
@@ -884,7 +897,7 @@ export async function openModelLoadSettingsDrawer(modelName) {
   } else {
     drawer.classList.remove("hidden");
     drawer.setAttribute("aria-hidden", "false");
-    try { drawer.inert = false; } catch (_) {}
+    try { drawer.inert = false; } catch { /* ignore */ }
     if (typeof drawer.removeAttribute === "function") {
       drawer.removeAttribute("inert");
     }
@@ -893,7 +906,7 @@ export async function openModelLoadSettingsDrawer(modelName) {
     if (closeBtn) closeBtn.focus();
   }
 
-  let res = null;
+  let res;
   try {
     res = await fetchBridgeJson(
       `/api/models/load_config?model=${encodeURIComponent(targetModel)}`
@@ -942,7 +955,7 @@ export function closeModelLoadSettingsDrawer(opts = {}) {
   }
   drawer.classList.add("hidden");
   drawer.setAttribute("aria-hidden", "true");
-  try { drawer.inert = true; } catch (_) {}
+  try { drawer.inert = true; } catch { /* ignore */ }
   drawer.setAttribute("inert", "");
   if (opts.restoreFocus !== false) {
     const trig = _modelLoadDrawerState.lastTriggerEl;
@@ -956,9 +969,6 @@ export function closeModelLoadSettingsDrawer(opts = {}) {
     }
   }
 }
-
 if (typeof onDomReady === "function") {
   onDomReady(() => _initModelLoadSettingsDrawer());
 }
-
-registerCompatGlobals({ _isLocalGgufModelEntry, _findActiveLocalGgufModel, _readLoadSettingsDraftConfig, _syncLoadSettingsDraftUi, _renderLoadSettingsFitBar, _scheduleLoadSettingsFitPreview, _initModelLoadSettingsDrawer, openModelLoadSettingsDrawer, closeModelLoadSettingsDrawer, _modelLoadDrawerState }, "models/load_settings_drawer.js");

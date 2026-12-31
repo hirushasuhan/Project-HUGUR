@@ -411,6 +411,9 @@ function createHarness(opts = {}) {
     isMessagesListSticky: true,
     _ignoreProgrammaticMessagesScroll: false,
     _programmaticMessagesScrollToken: 0,
+    _historyRenderGen: 0,
+    _historyRenderTimer: null,
+    _historyViewportHydrator: null,
     currentChatTitle: { textContent: "" },
     chatHistory: [],
     activeSessionId: "",
@@ -492,6 +495,7 @@ function createHarness(opts = {}) {
   if (WorkerCtor) sandbox.Worker = WorkerCtor;
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
+  sandbox.uiState = sandbox;
 
   vm.runInNewContext(CORE_SRC, sandbox);
   vm.runInNewContext(RICH_SRC, sandbox);
