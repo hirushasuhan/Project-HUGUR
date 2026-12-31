@@ -3,17 +3,77 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
-use std::sync::atomic::AtomicBool;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tauri::menu::MenuItem;
+use tauri::{Emitter, Manager};
 
 use crate::platform_win32::{attach_child_to_kill_on_close_job, BridgeJobObject};
 use crate::release_slots;
 
-#[derive(serde::Serialize, Clone)]
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct BridgeConfig {
     pub(crate) port: u16,
     pub(crate) token: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BridgeStartupState {
+    Booting,
+    Ready(BridgeConfig),
+    Failed(BridgeConfig),
+}
+
+pub(crate) struct BridgeReadinessGate {
+    state: Mutex<BridgeStartupState>,
+    condvar: Condvar,
+}
+
+impl BridgeReadinessGate {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Mutex::new(BridgeStartupState::Booting),
+            condvar: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn mark_ready(&self, config: BridgeConfig) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = BridgeStartupState::Ready(config);
+            self.condvar.notify_all();
+        }
+    }
+
+    pub(crate) fn mark_failed(&self, fallback: BridgeConfig) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = BridgeStartupState::Failed(fallback);
+            self.condvar.notify_all();
+        }
+    }
+
+    pub(crate) fn mark_failed_if_booting(&self, fallback: BridgeConfig) {
+        if let Ok(mut guard) = self.state.lock() {
+            if matches!(*guard, BridgeStartupState::Booting) {
+                *guard = BridgeStartupState::Failed(fallback);
+                self.condvar.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn wait_settled(&self) -> Result<BridgeConfig, String> {
+        let mut guard = self.state.lock().map_err(|e| e.to_string())?;
+        loop {
+            match &*guard {
+                BridgeStartupState::Booting => {
+                    guard = self.condvar.wait(guard).map_err(|e| e.to_string())?;
+                }
+                BridgeStartupState::Ready(cfg) | BridgeStartupState::Failed(cfg) => {
+                    return Ok(cfg.clone());
+                }
+            }
+        }
+    }
 }
 
 pub(crate) struct AppState {
@@ -23,7 +83,13 @@ pub(crate) struct AppState {
     pub(crate) bridge_port: Mutex<u16>,
     pub(crate) bridge_token: Mutex<String>,
     pub(crate) main_revealed: AtomicBool,
+    pub(crate) bridge_readiness: Arc<BridgeReadinessGate>,
+    pub(crate) shutting_down: AtomicBool,
+    pub(crate) tray_status_item: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
+
+pub(crate) static BRIDGE_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+pub(crate) const STARTUP_WATCHDOG_DELAY: Duration = Duration::from_secs(6);
 
 fn generate_token_with_rng<F, E>(fill_bytes: F) -> Result<String, String>
 where
@@ -43,13 +109,19 @@ where
     Ok(token)
 }
 
-fn generate_token() -> Result<String, String> {
+pub(crate) fn generate_token() -> Result<String, String> {
     generate_token_with_rng(getrandom::fill)
 }
 
 fn generate_token_or_panic() -> String {
     generate_token().unwrap_or_else(|err| {
-        panic!("Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}");
+        // Fail closed at startup: bridge must never start without a CSPRNG token.
+        #[allow(clippy::panic)]
+        {
+            panic!(
+                "Fatal: cannot start HUGUR bridge without a cryptographically random token: {err}"
+            );
+        }
     })
 }
 
@@ -150,11 +222,85 @@ fn terminate_bridge_child(child: &mut Child) {
 }
 
 pub(crate) fn shutdown_bridge_child(state: &AppState) {
-    if let Ok(mut lock) = state.bridge_child.lock() {
-        if let Some(mut child) = lock.take() {
-            terminate_bridge_child(&mut child);
-        }
+    state.shutting_down.store(true, Ordering::SeqCst);
+    let child_to_kill = state
+        .bridge_child
+        .lock()
+        .ok()
+        .and_then(|mut lock| lock.take());
+    if let Some(mut child) = child_to_kill {
+        terminate_bridge_child(&mut child);
     }
+    if let Ok(mut job_lock) = state.bridge_job.lock() {
+        let _ = job_lock.take();
+    }
+    state.bridge_readiness.mark_failed_if_booting(BridgeConfig {
+        port: 8765,
+        token: String::new(),
+    });
+}
+
+pub(crate) fn store_bridge_child_or_terminate(
+    state: &AppState,
+    mut child: Option<Child>,
+    job: Option<BridgeJobObject>,
+) -> bool {
+    if let Ok(mut lock) = state.bridge_child.lock() {
+        if state.shutting_down.load(Ordering::SeqCst) {
+            drop(lock);
+            if let Some(ref mut c) = child {
+                terminate_bridge_child(c);
+            }
+            return false;
+        }
+        *lock = child;
+    } else {
+        if let Some(ref mut c) = child {
+            terminate_bridge_child(c);
+        }
+        return false;
+    }
+
+    if let Ok(mut job_lock) = state.bridge_job.lock() {
+        if state.shutting_down.load(Ordering::SeqCst) {
+            drop(job_lock);
+            shutdown_bridge_child(state);
+            return false;
+        }
+        *job_lock = job;
+    }
+
+    true
+}
+
+pub(crate) fn format_tray_status_label(version: &str) -> String {
+    format!("HUGUR Studio v{} (Active)", version)
+}
+
+pub(crate) fn emit_startup_progress<E: Emitter<tauri::Wry>>(target: &E, stage: &str, percent: u8) {
+    let _ = target.emit(
+        "hugur-startup-progress",
+        serde_json::json!({
+            "stage": stage,
+            "percent": percent.min(100),
+        }),
+    );
+}
+
+pub(crate) fn should_reveal_after_watchdog(
+    gate: &BridgeReadinessGate,
+    shutting_down: &AtomicBool,
+    main_revealed: &AtomicBool,
+    delay: Duration,
+) -> bool {
+    let _ = gate.wait_settled();
+    if shutting_down.load(Ordering::SeqCst) || main_revealed.load(Ordering::SeqCst) {
+        return false;
+    }
+    if !delay.is_zero() {
+        std::thread::sleep(delay);
+    }
+    !shutting_down.load(Ordering::SeqCst) && !main_revealed.load(Ordering::SeqCst)
 }
 
 fn has_explicit_install_dir_override() -> bool {
@@ -347,6 +493,24 @@ fn wait_for_bridge_ready_port<R: Read + Send + 'static>(
     rx.recv_timeout(timeout).ok().flatten()
 }
 
+pub(crate) struct BridgeBootOutcome {
+    pub(crate) child: Option<Child>,
+    pub(crate) job: Option<BridgeJobObject>,
+    pub(crate) port: u16,
+    pub(crate) token: String,
+    pub(crate) ready: bool,
+    pub(crate) install_dir: Option<PathBuf>,
+    pub(crate) rolled_back: bool,
+}
+
+pub(crate) fn spawn_background_release_pruner(install_dir: PathBuf) {
+    let _ = std::thread::Builder::new()
+        .name("hugur-release-pruner".to_string())
+        .spawn(move || {
+            let _ = release_slots::prune_old_releases(&install_dir);
+        });
+}
+
 fn build_bridge_pythonpath(
     resolved_script: &Path,
     active_release_dir: Option<&Path>,
@@ -410,11 +574,18 @@ fn bridge_package_root(script: &Path) -> Option<PathBuf> {
     Some(script_dir.to_path_buf())
 }
 
-fn spawn_bridge_once(
+fn spawn_bridge_once<F>(
     script: &Path,
     active_release_dir: Option<&Path>,
-) -> (Option<Child>, Option<BridgeJobObject>, u16, String, bool) {
+    is_shutting_down: &F,
+) -> (Option<Child>, Option<BridgeJobObject>, u16, String, bool)
+where
+    F: Fn() -> bool,
+{
     let token = generate_token_or_panic();
+    if is_shutting_down() {
+        return (None, None, 8765, token, false);
+    }
     let py_bin = resolve_python_path();
     let host_pid = std::process::id().to_string();
 
@@ -474,10 +645,20 @@ fn spawn_bridge_once(
     };
 
     let job_guard = attach_child_to_kill_on_close_job(&child);
+    if is_shutting_down() {
+        terminate_bridge_child(&mut child);
+        return (None, None, 8765, token, false);
+    }
+
     let ready_port = child
         .stdout
         .take()
         .and_then(|stdout| wait_for_bridge_ready_port(stdout, BRIDGE_STARTUP_TIMEOUT));
+
+    if is_shutting_down() {
+        terminate_bridge_child(&mut child);
+        return (None, None, 8765, token, false);
+    }
 
     let Some(actual_port) = ready_port else {
         terminate_bridge_child(&mut child);
@@ -487,29 +668,83 @@ fn spawn_bridge_once(
     (Some(child), job_guard, actual_port, token, true)
 }
 
-pub(crate) fn spawn_bridge_daemon() -> (Option<Child>, Option<BridgeJobObject>, u16, String) {
+fn spawn_bridge_daemon_with_hooks<P, S>(on_progress: P, is_shutting_down: S) -> BridgeBootOutcome
+where
+    P: Fn(&str, u8),
+    S: Fn() -> bool,
+{
     let install_dir = resolve_install_dir();
+    let mut rolled_back = false;
 
     for attempt in 0..2 {
+        if is_shutting_down() {
+            return BridgeBootOutcome {
+                child: None,
+                job: None,
+                port: 8765,
+                token: generate_token_or_panic(),
+                ready: false,
+                install_dir,
+                rolled_back,
+            };
+        }
+
+        if attempt == 0 {
+            on_progress("Starting local HUGUR bridge server...", 22);
+        }
+
         let (script, active_rel) = match resolve_bridge_script() {
             Some(pair) => pair,
-            None => return (None, None, 8765, generate_token_or_panic()),
+            None => {
+                return BridgeBootOutcome {
+                    child: None,
+                    job: None,
+                    port: 8765,
+                    token: generate_token_or_panic(),
+                    ready: false,
+                    install_dir,
+                    rolled_back,
+                };
+            }
         };
 
-        let (child, job, port, token, ready) = spawn_bridge_once(&script, active_rel.as_deref());
+        let (child, job, port, token, ready) =
+            spawn_bridge_once(&script, active_rel.as_deref(), &is_shutting_down);
         if ready {
-            if let Some(ref root) = install_dir {
-                let _ = release_slots::prune_old_releases(root);
-            }
-            return (child, job, port, token);
+            return BridgeBootOutcome {
+                child,
+                job,
+                port,
+                token,
+                ready: true,
+                install_dir,
+                rolled_back,
+            };
+        }
+
+        if is_shutting_down() {
+            return BridgeBootOutcome {
+                child: None,
+                job: None,
+                port: 8765,
+                token,
+                ready: false,
+                install_dir,
+                rolled_back,
+            };
         }
 
         // Automatic rollback if a newly activated release slot failed readiness check
         if attempt == 0 && active_rel.is_some() {
             if let Some(ref root) = install_dir {
                 if let Some(prev) = release_slots::rollback_current_release(root) {
+                    rolled_back = true;
                     eprintln!(
                         "[Tauri] Bridge readiness failed; rolled back active release to v{prev}."
+                    );
+                    on_progress(
+                        &format!("Bridge startup failed; rolling back to v{prev}..."),
+                        28,
                     );
                     continue;
                 }
@@ -518,7 +753,31 @@ pub(crate) fn spawn_bridge_daemon() -> (Option<Child>, Option<BridgeJobObject>, 
         break;
     }
 
-    (None, None, 8765, generate_token_or_panic())
+    BridgeBootOutcome {
+        child: None,
+        job: None,
+        port: 8765,
+        token: generate_token_or_panic(),
+        ready: false,
+        install_dir,
+        rolled_back,
+    }
+}
+
+pub(crate) fn spawn_bridge_daemon() -> BridgeBootOutcome {
+    spawn_bridge_daemon_with_hooks(
+        |stage, percent| {
+            if let Some(app) = BRIDGE_APP_HANDLE.get() {
+                emit_startup_progress(app, stage, percent);
+            }
+        },
+        || {
+            BRIDGE_APP_HANDLE
+                .get()
+                .map(|app| app.state::<AppState>().shutting_down.load(Ordering::SeqCst))
+                .unwrap_or(false)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -1051,6 +1310,9 @@ pub(crate) mod tests {
             bridge_port: Mutex::new(0),
             bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
+            bridge_readiness: Arc::new(BridgeReadinessGate::new()),
+            shutting_down: AtomicBool::new(false),
+            tray_status_item: Mutex::new(None),
         }
     }
 
@@ -1146,5 +1408,248 @@ pub(crate) mod tests {
         let parts: Vec<PathBuf> = std::env::split_paths(&built).collect();
 
         assert_eq!(parts, vec![slot, script_dir]);
+    }
+
+    #[test]
+    fn bridge_readiness_gate_waits_until_signaled_with_valid_config() {
+        let gate = Arc::new(BridgeReadinessGate::new());
+        let waiter_gate = Arc::clone(&gate);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (result_tx, result_rx) = std::sync::mpsc::channel();
+
+        let waiter = std::thread::spawn(move || {
+            let _ = started_tx.send(());
+            let cfg = waiter_gate
+                .wait_settled()
+                .expect("wait_settled should succeed once ready");
+            let _ = result_tx.send(cfg);
+        });
+
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("waiter thread should start");
+
+        // Negative control: while still Booting, wait_settled must not return uninitialized { port: 0, token: "" }
+        assert!(
+            result_rx.recv_timeout(Duration::from_millis(60)).is_err(),
+            "wait_settled must remain blocked while BridgeStartupState::Booting"
+        );
+
+        let token = generate_token().expect("generate bridge token");
+        gate.mark_ready(BridgeConfig {
+            port: 49201,
+            token: token.clone(),
+        });
+
+        let resolved = result_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("wait_settled should unblock after mark_ready");
+        waiter.join().expect("join waiter thread");
+
+        assert_eq!(resolved.port, 49201);
+        assert_eq!(resolved.token, token);
+        assert_eq!(resolved.token.len(), 64);
+    }
+
+    #[test]
+    fn bridge_readiness_gate_returns_fallback_config_when_boot_fails() {
+        let gate = Arc::new(BridgeReadinessGate::new());
+        let token = generate_token().expect("generate fallback token");
+        gate.mark_failed(BridgeConfig {
+            port: 8765,
+            token: token.clone(),
+        });
+
+        let resolved = gate
+            .wait_settled()
+            .expect("wait_settled should return fallback config on failure");
+        assert_eq!(resolved.port, 8765);
+        assert_eq!(resolved.token, token);
+    }
+
+    #[test]
+    fn store_bridge_child_or_terminate_kills_and_reaps_when_shutting_down() {
+        let state = make_test_app_state(None);
+        shutdown_bridge_child(&state);
+        assert!(
+            state.shutting_down.load(Ordering::SeqCst),
+            "shutdown_bridge_child must set shutting_down"
+        );
+
+        let child = spawn_long_running_test_child();
+        let pid = child.id();
+
+        let stored = store_bridge_child_or_terminate(&state, Some(child), None);
+        assert!(
+            !stored,
+            "late-booted child must be rejected when shutting_down is true"
+        );
+        assert!(
+            state
+                .bridge_child
+                .lock()
+                .expect("lock bridge_child")
+                .is_none(),
+            "bridge_child must remain None after rejecting late-booted child"
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            !is_linux_zombie(pid),
+            "late-booted child pid {pid} must be killed and reaped without leaving a zombie"
+        );
+        let _ = pid;
+    }
+
+    #[test]
+    fn shutdown_bridge_child_unblocks_booting_readiness_gate() {
+        let state = Arc::new(make_test_app_state(None));
+        let waiter_gate = Arc::clone(&state.bridge_readiness);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let waiter = std::thread::spawn(move || {
+            let res = waiter_gate.wait_settled();
+            let _ = done_tx.send(res);
+        });
+
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+            "readiness gate must block before shutdown"
+        );
+
+        shutdown_bridge_child(&state);
+
+        let cfg = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("shutdown_bridge_child must wake waiting readiness gate")
+            .expect("wait_settled should return fallback config on shutdown");
+        waiter.join().expect("join waiter thread");
+        assert_eq!(cfg.port, 8765);
+    }
+
+    #[test]
+    fn watchdog_waits_for_bridge_settlement_and_respects_shutdown() {
+        let gate = Arc::new(BridgeReadinessGate::new());
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let main_revealed = Arc::new(AtomicBool::new(false));
+
+        let w_gate = Arc::clone(&gate);
+        let w_shut = Arc::clone(&shutting_down);
+        let w_rev = Arc::clone(&main_revealed);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+
+        let handle = std::thread::spawn(move || {
+            let reveal =
+                should_reveal_after_watchdog(&w_gate, &w_shut, &w_rev, Duration::from_millis(10));
+            let _ = done_tx.send(reveal);
+        });
+
+        // Must not fire before bridge settles (e.g., during rollback)
+        assert!(
+            done_rx.recv_timeout(Duration::from_millis(60)).is_err(),
+            "watchdog must wait until bridge startup settles before counting"
+        );
+
+        gate.mark_ready(BridgeConfig {
+            port: 9001,
+            token: "a".repeat(64),
+        });
+
+        let should_reveal = done_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("watchdog should complete after bridge settles");
+        handle.join().expect("join watchdog thread");
+        assert!(
+            should_reveal,
+            "watchdog should reveal when bridge settled and main is not yet revealed"
+        );
+
+        // Negative control: shutting_down suppresses reveal
+        shutting_down.store(true, Ordering::SeqCst);
+        assert!(
+            !should_reveal_after_watchdog(
+                &gate,
+                &shutting_down,
+                &main_revealed,
+                Duration::from_millis(0)
+            ),
+            "watchdog must not reveal main window when app is shutting down"
+        );
+    }
+
+    #[test]
+    fn background_release_pruner_deletes_old_slot_asynchronously() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "hugur_bg_prune_test_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        let rels = root.join("releases");
+        std::fs::create_dir_all(rels.join("1.0.0")).expect("create old slot");
+        std::fs::create_dir_all(rels.join("1.1.0")).expect("create prev slot");
+        std::fs::create_dir_all(rels.join("1.2.0")).expect("create active slot");
+        std::fs::write(
+            rels.join("current.json"),
+            r#"{"version":"1.2.0","previous":"1.1.0"}"#,
+        )
+        .expect("write current.json");
+
+        let start = std::time::Instant::now();
+        spawn_background_release_pruner(root.clone());
+        assert!(
+            start.elapsed() < Duration::from_millis(50),
+            "spawning background pruner must return immediately"
+        );
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while rels.join("1.0.0").exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert!(
+            !rels.join("1.0.0").exists(),
+            "superseded release slot 1.0.0 should be pruned asynchronously"
+        );
+        assert!(rels.join("1.1.0").is_dir(), "previous slot must remain");
+        assert!(rels.join("1.2.0").is_dir(), "active slot must remain");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn format_tray_status_label_formats_active_version() {
+        assert_eq!(
+            format_tray_status_label("1.5.4-beta.9"),
+            "HUGUR Studio v1.5.4-beta.9 (Active)"
+        );
+    }
+
+    #[test]
+    fn spawn_bridge_daemon_with_hooks_aborts_immediately_when_shutting_down() {
+        let events = Mutex::new(Vec::<(String, u8)>::new());
+        let start = std::time::Instant::now();
+        let outcome = spawn_bridge_daemon_with_hooks(
+            |stage, pct| {
+                if let Ok(mut guard) = events.lock() {
+                    guard.push((stage.to_string(), pct));
+                }
+            },
+            || true,
+        );
+
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "boot worker must abort immediately when shutting_down is already set"
+        );
+        assert!(!outcome.ready);
+        assert!(outcome.child.is_none());
+        assert_eq!(outcome.port, 8765);
+        assert_eq!(outcome.token.len(), 64);
+        assert!(
+            events.lock().expect("lock events").is_empty(),
+            "no startup progress events should be emitted when already shutting down"
+        );
     }
 }

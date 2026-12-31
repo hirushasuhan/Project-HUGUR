@@ -1,7 +1,10 @@
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
-use crate::bridge::{resolve_active_version, shutdown_bridge_child, AppState, BridgeConfig};
+use crate::bridge::{
+    resolve_active_version, shutdown_bridge_child, AppState, BridgeConfig, BridgeReadinessGate,
+};
 use crate::platform_win32::apply_native_titlebar_theme;
 
 const EVENT_WINDOW_HIDDEN: &str = "hugur://window-hidden";
@@ -175,6 +178,7 @@ pub(crate) fn reveal_main_window(app: &tauri::AppHandle, source: &str) {
     }
 }
 
+#[cfg(test)]
 fn get_bridge_config_core(state: &AppState) -> Result<BridgeConfig, String> {
     let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
     let token = state
@@ -185,9 +189,16 @@ fn get_bridge_config_core(state: &AppState) -> Result<BridgeConfig, String> {
     Ok(BridgeConfig { port, token })
 }
 
+async fn wait_for_bridge_config(gate: Arc<BridgeReadinessGate>) -> Result<BridgeConfig, String> {
+    tauri::async_runtime::spawn_blocking(move || gate.wait_settled())
+        .await
+        .map_err(|err| format!("Failed waiting for bridge startup: {err}"))?
+}
+
 #[tauri::command]
-pub(crate) fn get_bridge_config(state: tauri::State<AppState>) -> Result<BridgeConfig, String> {
-    get_bridge_config_core(&state)
+pub(crate) async fn get_bridge_config(app: tauri::AppHandle) -> Result<BridgeConfig, String> {
+    let gate = Arc::clone(&app.state::<AppState>().bridge_readiness);
+    wait_for_bridge_config(gate).await
 }
 
 fn set_close_behavior_core(to_tray: bool, state: &AppState) {
@@ -646,6 +657,35 @@ mod tests {
             get_bridge_config_core(&poisoned_token_state).is_err(),
             "poisoned bridge_token mutex must return Err"
         );
+    }
+
+    #[test]
+    fn wait_for_bridge_config_async_resolves_after_background_boot_without_blocking_setup() {
+        use std::time::Duration;
+
+        let gate = Arc::new(BridgeReadinessGate::new());
+        let boot_gate = Arc::clone(&gate);
+        let token = crate::bridge::generate_token().expect("generate token");
+        let expected_token = token.clone();
+
+        // Simulate .setup() spawning background boot work (120ms) and returning immediately (< 50ms)
+        let setup_start = std::time::Instant::now();
+        let boot_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            boot_gate.mark_ready(BridgeConfig { port: 51234, token });
+        });
+        assert!(
+            setup_start.elapsed() < Duration::from_millis(50),
+            "spawning background boot thread must return in under 50ms"
+        );
+
+        let resolved = tauri::async_runtime::block_on(wait_for_bridge_config(Arc::clone(&gate)))
+            .expect("async wait_for_bridge_config should resolve once ready");
+        boot_thread.join().expect("join boot thread");
+
+        assert_eq!(resolved.port, 51234);
+        assert_eq!(resolved.token, expected_token);
+        assert_eq!(resolved.token.len(), 64);
     }
 
     #[test]

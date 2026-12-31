@@ -9,13 +9,17 @@ mod release_slots;
 mod webview_permissions;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
 
-use bridge::{resolve_active_version, shutdown_bridge_child, spawn_bridge_daemon, AppState};
+use bridge::{
+    emit_startup_progress, format_tray_status_label, resolve_active_version,
+    should_reveal_after_watchdog, shutdown_bridge_child, spawn_background_release_pruner,
+    spawn_bridge_daemon, store_bridge_child_or_terminate, AppState, BridgeConfig,
+    BridgeReadinessGate, BRIDGE_APP_HANDLE, STARTUP_WATCHDOG_DELAY,
+};
 use ipc_commands::{emit_window_hidden, reveal_main_and_close_splash, reveal_main_window};
 use platform_win32::apply_native_titlebar_theme;
 use webview_permissions::configure_webview_microphone_permissions;
@@ -32,7 +36,7 @@ fn fallback_app_icon_resource<'a>() -> Option<tauri::image::Image<'a>> {
 }
 
 fn main() {
-    tauri::Builder::default()
+    let run_result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let state = app.state::<AppState>();
             if !state.main_revealed.load(Ordering::SeqCst) {
@@ -51,6 +55,9 @@ fn main() {
             bridge_port: Mutex::new(0),
             bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
+            bridge_readiness: Arc::new(BridgeReadinessGate::new()),
+            shutting_down: AtomicBool::new(false),
+            tray_status_item: Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             ipc_commands::get_engine_status,
@@ -66,43 +73,19 @@ fn main() {
             ipc_commands::app_window_exit
         ])
         .setup(|app| {
-            // Spawn bridge strictly inside .setup() so secondary single-instance launches exit without creating a child process
-            let (bridge_proc, bridge_job, port, token) = spawn_bridge_daemon();
-            {
-                let state = app.state::<AppState>();
-                if let Ok(mut lock) = state.bridge_child.lock() {
-                    *lock = bridge_proc;
-                }
-                if let Ok(mut lock) = state.bridge_job.lock() {
-                    *lock = bridge_job;
-                }
-                if let Ok(mut lock) = state.bridge_port.lock() {
-                    *lock = port;
-                }
-                if let Ok(mut lock) = state.bridge_token.lock() {
-                    *lock = token;
-                };
-            }
             if let Some(window) = app.get_webview_window("main") {
                 apply_native_titlebar_theme(&window, true);
                 configure_webview_microphone_permissions(&window);
             }
-            // Fail-safe startup watchdog: reveal main window after 6s even if frontend resource gate stalls
-            let watchdog_handle = app.handle().clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs(6));
-                let state = watchdog_handle.state::<AppState>();
-                if !state.main_revealed.load(Ordering::SeqCst) {
-                    reveal_main_and_close_splash(&watchdog_handle);
-                }
-            });
+
             let active_ver = resolve_active_version();
-            let status_i = MenuItemBuilder::with_id(
-                "status",
-                format!("HUGUR Studio v{} (Active)", active_ver),
-            )
-            .enabled(false)
-            .build(app)?;
+            let status_i =
+                MenuItemBuilder::with_id("status", format_tray_status_label(&active_ver))
+                    .enabled(false)
+                    .build(app)?;
+            if let Ok(mut tray_lock) = app.state::<AppState>().tray_status_item.lock() {
+                *tray_lock = Some(status_i.clone());
+            }
             let show_i = MenuItemBuilder::with_id("show", "Open HUGUR Studio").build(app)?;
             let quit_i = MenuItemBuilder::with_id("quit", "Quit HUGUR Studio").build(app)?;
 
@@ -154,6 +137,83 @@ fn main() {
                 eprintln!("[Tauri] Warning: Failed to build system tray icon: {err}");
             }
 
+            // Spawn bridge strictly inside .setup() on a background thread so secondary
+            // single-instance launches exit without creating a child process and the splash
+            // event loop stays responsive from frame zero.
+            let _ = BRIDGE_APP_HANDLE.set(app.handle().clone());
+            let boot_handle = app.handle().clone();
+            let initial_ver = active_ver.clone();
+            let _ = std::thread::Builder::new()
+                .name("hugur-bridge-boot".to_string())
+                .spawn(move || {
+                    let outcome = spawn_bridge_daemon();
+                    let state = boot_handle.state::<AppState>();
+
+                    let stored =
+                        store_bridge_child_or_terminate(&state, outcome.child, outcome.job);
+                    if !stored {
+                        state.bridge_readiness.mark_failed_if_booting(BridgeConfig {
+                            port: 8765,
+                            token: outcome.token,
+                        });
+                        return;
+                    }
+
+                    let config = BridgeConfig {
+                        port: outcome.port,
+                        token: outcome.token,
+                    };
+                    if let Ok(mut lock) = state.bridge_port.lock() {
+                        *lock = config.port;
+                    }
+                    if let Ok(mut lock) = state.bridge_token.lock() {
+                        *lock = config.token.clone();
+                    }
+
+                    if outcome.ready {
+                        state.bridge_readiness.mark_ready(config);
+                        emit_startup_progress(&boot_handle, "Local HUGUR bridge ready...", 40);
+                        if let Some(root) = outcome.install_dir {
+                            spawn_background_release_pruner(root);
+                        }
+                    } else {
+                        state.bridge_readiness.mark_failed(config);
+                        emit_startup_progress(
+                            &boot_handle,
+                            "Bridge startup timed out; entering offline recovery...",
+                            40,
+                        );
+                    }
+
+                    if outcome.rolled_back {
+                        let updated_ver = resolve_active_version();
+                        if updated_ver != initial_ver {
+                            if let Ok(tray_lock) = state.tray_status_item.lock() {
+                                if let Some(ref item) = *tray_lock {
+                                    let _ = item.set_text(format_tray_status_label(&updated_ver));
+                                }
+                            }
+                        }
+                    }
+                });
+
+            // Fail-safe startup watchdog: starts counting after bridge startup settles so
+            // an automatic rollback never reveals an unconfigured main window prematurely.
+            let watchdog_handle = app.handle().clone();
+            let _ = std::thread::Builder::new()
+                .name("hugur-startup-watchdog".to_string())
+                .spawn(move || {
+                    let state = watchdog_handle.state::<AppState>();
+                    if should_reveal_after_watchdog(
+                        &state.bridge_readiness,
+                        &state.shutting_down,
+                        &state.main_revealed,
+                        STARTUP_WATCHDOG_DELAY,
+                    ) {
+                        reveal_main_and_close_splash(&watchdog_handle);
+                    }
+                });
+
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -186,6 +246,9 @@ fn main() {
                 _ => {}
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running HUGUR Studio Tauri application");
+        .run(tauri::generate_context!());
+    if let Err(err) = run_result {
+        eprintln!("error while running HUGUR Studio Tauri application: {err}");
+        std::process::exit(1);
+    }
 }
