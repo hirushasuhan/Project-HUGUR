@@ -2415,31 +2415,36 @@ def _load_apply_pending_update_from_file(mod_name: str = "apply_pending_update")
 
 # Release slots ship the updater helper flat. Prefer that exact slot module over
 # an older desktop package in the legacy install root.
-if (CURR_DIR / "research").is_dir():
+def _load_apply_pending_update(_module_name: str) -> Any:
+    import importlib
+
+    if (CURR_DIR / "research").is_dir():
+        try:
+            return importlib.import_module("apply_pending_update")
+        except ImportError:
+            return _load_apply_pending_update_from_file("apply_pending_update")
     try:
-        import apply_pending_update as _apu
-    except ImportError:
-        _apu = _load_apply_pending_update_from_file("apply_pending_update")
-else:
-    try:
-        from desktop import apply_pending_update as _apu
+        return importlib.import_module("desktop.apply_pending_update")
     except ImportError:
         try:
-            import apply_pending_update as _apu  # type: ignore[import-not-found,no-redef]
+            return importlib.import_module("apply_pending_update")
         except ImportError:
-            _apu = _load_apply_pending_update_from_file("apply_pending_update")
+            return _load_apply_pending_update_from_file("apply_pending_update")
 
-_MAX_UPDATE_ZIP_BYTES = _apu._MAX_UNCOMPRESSED_ZIP_BYTES
-_STRICT_SEMVER_RE = _apu._STRICT_SEMVER_RE
-_extract_update_zip_bounded = _apu._extract_zip_bounded
-_apu_find_trust_root = _apu._find_trust_root
-_apu_is_valid_semver = _apu._is_valid_semver
-_parse_semver_tuple = _apu._parse_semver
-_apu_read_legacy_version = _apu._read_legacy_version
-_semver_sort_key = _apu._semver_sort_key
-_apu_validate_zip_safety = _apu._validate_zip_safety
-_apu_get_pai_install_dir = _apu.get_pai_install_dir
-_apu_resolve_active_release_dir = _apu.resolve_active_release_dir
+
+_apu = _LazyModuleProxy("apply_pending_update", loader=_load_apply_pending_update)
+
+_MAX_UPDATE_ZIP_BYTES = _LazySymbolProxy(_apu, "_MAX_UNCOMPRESSED_ZIP_BYTES")
+_STRICT_SEMVER_RE = _LazySymbolProxy(_apu, "_STRICT_SEMVER_RE")
+_extract_update_zip_bounded = _LazySymbolProxy(_apu, "_extract_zip_bounded")
+_apu_find_trust_root = _LazySymbolProxy(_apu, "_find_trust_root")
+_apu_is_valid_semver = _LazySymbolProxy(_apu, "_is_valid_semver")
+_parse_semver_tuple = _LazySymbolProxy(_apu, "_parse_semver")
+_apu_read_legacy_version = _LazySymbolProxy(_apu, "_read_legacy_version")
+_semver_sort_key = _LazySymbolProxy(_apu, "_semver_sort_key")
+_apu_validate_zip_safety = _LazySymbolProxy(_apu, "_validate_zip_safety")
+_apu_get_pai_install_dir = _LazySymbolProxy(_apu, "get_pai_install_dir")
+_apu_resolve_active_release_dir = _LazySymbolProxy(_apu, "resolve_active_release_dir")
 
 
 def _strip_v_prefix(tag: str) -> str:
@@ -3045,9 +3050,10 @@ class _ChatPipelineHandlerMixin:
         with ephemeral_policy.ephemeral_context(is_eph, req_sid):
             from . import handler as _handler_mod
 
-            return _handler_mod.PAIBridgeHandler._execute_chat_pipeline_sync_impl(
-                self, body, task_id=task_id
+            impl_fn = getattr(  # noqa: B009
+                _handler_mod.PAIBridgeHandler, "_execute_chat_pipeline_sync_impl"
             )
+            return impl_fn(self, body, task_id=task_id)
 
     def _execute_chat_pipeline_sync_impl(
         self, body: dict[str, Any], task_id: str | None = None
