@@ -1080,7 +1080,7 @@
     flex-shrink: 0;
   }
 
-  /* Auto-RAG & Collection Chips in Composer Tray */
+  /* Collection Chips in Composer Tray */
   .chat-attachment-chip.is-collection-chip {
     max-width: 340px;
     font-family: var(--font-mono);

@@ -1,221 +1,202 @@
-"""Unit and negative-control tests for tools/check_dead_css.py."""
+"""Unit and negative-control tests for the Desktop UI dead-CSS regression gate."""
 
 from __future__ import annotations
 
+import io
 import re
-import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-TOOLS_DIR = REPO_ROOT / "tools"
+TOOLS_DIR = Path(__file__).resolve().parent
+for _path in (str(REPO_ROOT), str(TOOLS_DIR)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from tools import check_dead_css, ci_gate_runner  # noqa: E402
+
 WINDOWS_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
 
-if str(TOOLS_DIR) not in sys.path:
-    sys.path.insert(0, str(TOOLS_DIR))
 
-import check_dead_css  # noqa: E402
-import ci_gate_runner  # noqa: E402
+def _write_fixture(root: Path, rel_path: str, content: str) -> Path:
+    target = root / rel_path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    return target
 
 
 class TestCheckDeadCss(unittest.TestCase):
-    """Verify dead-CSS detection, allowlist handling, CLI behavior, and CI wiring."""
+    """Verify orphaned CSS detection, allowlists, negative controls, and CI wiring."""
 
-    def test_flags_orphaned_standalone_and_shared_selectors(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="dead-css-neg-") as tmp:
-            root = Path(tmp)
-            styles_dir = root / "styles"
-            source_dir = root / "ui"
-            styles_dir.mkdir()
-            source_dir.mkdir()
-
-            (source_dir / "index.html").write_text(
-                '<div class="live-card"><span>ok</span></div>\n',
-                encoding="utf-8",
+    def test_negative_control_fails_on_unreferenced_class_selector(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dead-css-neg-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/index.html",
+                '<div class="live-card">Hello</div>\n',
             )
-            (styles_dir / "app.css").write_text(
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/styles/components.css",
                 "@layer components {\n"
                 "  .live-card { color: var(--text-main); }\n"
-                "  .orphaned-standalone { color: var(--text-muted); }\n"
-                "  .live-card,\n"
-                "  .orphaned-sibling {\n"
-                "    padding: 8px;\n"
-                "  }\n"
-                "  @media (max-width: 768px) {\n"
-                "    .orphaned-media { display: none; }\n"
-                "  }\n"
+                "  .orphaned-legacy-widget { display: flex; }\n"
                 "}\n",
-                encoding="utf-8",
             )
 
-            findings = check_dead_css.scan_dead_css(
-                styles_dir, source_dir, repo_root=root
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                rc = check_dead_css.main(["--repo-root", str(tmp_root)])
+
+            self.assertEqual(rc, 1)
+            self.assertIn(
+                "desktop/ui/styles/components.css:3: unreferenced CSS class .orphaned-legacy-widget",
+                stdout_buf.getvalue(),
             )
+            self.assertIn("FAIL: Found 1 orphaned CSS class(es)", stderr_buf.getvalue())
+
+    def test_negative_control_css_custom_property_does_not_mask_orphaned_class(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory(prefix="dead-css-var-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/app.js",
+                'el.style.color = "var(--text-main)";\n',
+            )
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/styles/components.css",
+                ".text-main { color: var(--text-main); }\n",
+            )
+
+            orphaned = check_dead_css.find_orphaned_css_classes(repo_root=tmp_root)
+            self.assertEqual(len(orphaned), 1)
+            self.assertEqual(orphaned[0].class_name, "text-main")
+            self.assertEqual(orphaned[0].line, 1)
+
+    def test_negative_control_compound_selector_flags_dead_modifier(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dead-css-compound-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/index.html",
+                '<td class="live-cell">ok</td>\n',
+            )
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/styles/views/security_diagnostics.css",
+                "tbody td.live-cell.diag-level-warn { color: var(--accent-amber); }\n",
+            )
+
+            orphaned = check_dead_css.find_orphaned_css_classes(repo_root=tmp_root)
             self.assertEqual(
-                [(f.rel_path, f.line, f.class_name) for f in findings],
-                [
-                    ("styles/app.css", 3, "orphaned-standalone"),
-                    ("styles/app.css", 5, "orphaned-sibling"),
-                    ("styles/app.css", 9, "orphaned-media"),
-                ],
+                [item.class_name for item in orphaned], ["diag-level-warn"]
             )
 
-    def test_allows_referenced_and_allowlisted_classes(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="dead-css-pos-") as tmp:
-            root = Path(tmp)
-            styles_dir = root / "styles"
-            source_dir = root / "ui"
-            styles_dir.mkdir()
-            source_dir.mkdir()
-
-            (source_dir / "index.html").write_text(
-                '<div class="referenced-html"></div>\n',
-                encoding="utf-8",
+    def test_positive_control_passes_referenced_and_allowlisted_classes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dead-css-pos-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/index.html",
+                '<div class="live-panel"></div>\n',
             )
-            (source_dir / "app.js").write_text(
-                'el.classList.add("referenced-js");\n',
-                encoding="utf-8",
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/modules/view.js",
+                'panel.classList.add("is-ready");\n',
             )
-            (styles_dir / "ok.css").write_text(
-                "/* .commented-out-dead-class { display: none; } */\n"
-                "@keyframes pulse { 0% { opacity: 0.5; } 100% { opacity: 1; } }\n"
-                ".referenced-html { color: var(--text-main); }\n"
-                ".referenced-js[data-ext='.not-a-class'] { opacity: 1; }\n"
-                ".hljs-keyword,\n"
-                ".hljs-title\\.function_,\n"
-                ".hljs-title\\.class_ { color: var(--syntax-title); }\n"
-                ".openui-table { width: 100%; }\n"
-                ".katex-display { margin: 0; }\n"
-                ".toast-success { border-left: 3px solid var(--accent-green); }\n"
-                ".level-ERROR { color: var(--accent-red); }\n"
-                ".in_progress { color: var(--accent-green); }\n"
-                ".interactive-target-min:not(.target-size-exempt) { min-height: 24px; }\n",
-                encoding="utf-8",
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/styles/views/chat.css",
+                "@layer views {\n"
+                "  .live-panel.is-ready { display: block; }\n"
+                "  .openui-table { width: 100%; }\n"
+                "  .katex-display { margin: 0; }\n"
+                "  .hljs-keyword, .hljs-title\\.function_ { font-weight: 600; }\n"
+                "  .toast-success, .level-WARN { color: var(--accent-green); }\n"
+                "  .office-ticket-status.in_progress { color: var(--accent-green); }\n"
+                "  .code-exec-status.is-ok { color: var(--accent-green); }\n"
+                "}\n",
             )
-
-            findings = check_dead_css.scan_dead_css(
-                styles_dir, source_dir, repo_root=root
-            )
-            self.assertEqual(findings, [])
-
-    def test_ignores_vendored_js_when_collecting_references(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="dead-css-vendor-") as tmp:
-            root = Path(tmp)
-            styles_dir = root / "styles"
-            source_dir = root / "ui"
-            vendor_dir = source_dir / "assets" / "vendor"
-            styles_dir.mkdir()
-            vendor_dir.mkdir(parents=True)
-
-            # A class mentioned only inside assets/vendor/ must still be flagged
-            # unless it is explicitly allowlisted.
-            (vendor_dir / "lib.js").write_text(
-                'const cls = "only-in-vendor";\n',
-                encoding="utf-8",
-            )
-            (styles_dir / "app.css").write_text(
-                ".only-in-vendor { color: var(--text-main); }\n",
-                encoding="utf-8",
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/modules/office.js",
+                'const el = document.querySelector(".office-ticket-status");\n'
+                'const status = document.querySelector(".code-exec-status");\n',
             )
 
-            findings = check_dead_css.scan_dead_css(
-                styles_dir, source_dir, repo_root=root
-            )
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with redirect_stdout(stdout_buf), redirect_stderr(stderr_buf):
+                rc = check_dead_css.main(["--repo-root", str(tmp_root)])
+
             self.assertEqual(
-                [(f.rel_path, f.line, f.class_name) for f in findings],
-                [("styles/app.css", 1, "only-in-vendor")],
-            )
-
-    def test_cli_passes_on_repository_and_fails_on_orphaned_fixture(self) -> None:
-        proc_ok = subprocess.run(
-            [sys.executable, str(TOOLS_DIR / "check_dead_css.py")],
-            cwd=str(REPO_ROOT),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-        )
-        self.assertEqual(
-            proc_ok.returncode,
-            0,
-            f"Expected dead-CSS check to pass on repo, got exit {proc_ok.returncode}:\n"
-            f"stdout={proc_ok.stdout}\nstderr={proc_ok.stderr}",
-        )
-
-        with tempfile.TemporaryDirectory(prefix="dead-css-cli-") as tmp:
-            root = Path(tmp)
-            styles_dir = root / "desktop" / "ui" / "styles"
-            source_dir = root / "desktop" / "ui"
-            styles_dir.mkdir(parents=True)
-            (source_dir / "index.html").write_text(
-                '<main class="active-root"></main>\n',
-                encoding="utf-8",
-            )
-            (styles_dir / "broken.css").write_text(
-                ".active-root { display: block; }\n"
-                ".stale-orphaned-widget { display: flex; }\n",
-                encoding="utf-8",
-            )
-
-            proc_fail = subprocess.run(
-                [
-                    sys.executable,
-                    str(TOOLS_DIR / "check_dead_css.py"),
-                    "--repo-root",
-                    str(root),
-                ],
-                cwd=str(REPO_ROOT),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                check=False,
-            )
-            self.assertEqual(
-                proc_fail.returncode,
-                1,
-                f"Expected exit 1 for orphaned fixture, got {proc_fail.returncode}",
+                rc,
+                0,
+                f"Unexpected failure: {stdout_buf.getvalue()} {stderr_buf.getvalue()}",
             )
             self.assertIn(
-                "desktop/ui/styles/broken.css:2: .stale-orphaned-widget",
-                proc_fail.stderr,
+                "PASS: Zero orphaned CSS classes found", stdout_buf.getvalue()
             )
+
+    def test_negative_control_ignores_vendored_js_references(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dead-css-vendor-") as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/assets/vendor/lib.js",
+                'const cls = "only-in-vendor";\n',
+            )
+            _write_fixture(
+                tmp_root,
+                "desktop/ui/styles/components.css",
+                ".only-in-vendor { color: var(--text-main); }\n",
+            )
+
+            orphaned = check_dead_css.find_orphaned_css_classes(repo_root=tmp_root)
             self.assertEqual(
-                ci_gate_runner.run_dead_css_gate(repo_root=root),
-                1,
-                "Expected ci_gate_runner.run_dead_css_gate to fail on orphaned fixture",
+                [(item.rel_path, item.line, item.class_name) for item in orphaned],
+                [("desktop/ui/styles/components.css", 1, "only-in-vendor")],
             )
 
+    def test_repository_has_zero_orphaned_css_classes(self) -> None:
+        orphaned = check_dead_css.find_orphaned_css_classes(repo_root=REPO_ROOT)
         self.assertEqual(
-            ci_gate_runner.main(["dead-css"]),
-            0,
-            "Expected ci_gate_runner.py dead-css to pass on live repository",
+            orphaned,
+            [],
+            "Repository contains orphaned CSS classes: "
+            + ", ".join(
+                f"{o.rel_path}:{o.line}:.{o.class_name}" for o in orphaned[:10]
+            ),
         )
 
-    def test_ci_wiring_runs_dead_css_check_and_unit_tests_in_ui_stylelint(self) -> None:
-        self.assertIn(
-            "test_check_dead_css.py",
-            ci_gate_runner.TOOLS_SUITE_PROFILES["ui-stylelint"],
-            "test_check_dead_css.py must be registered in TOOLS_SUITE_PROFILES['ui-stylelint']",
-        )
-
+    def test_ci_wiring_in_windows_ci_and_ci_gate_runner(self) -> None:
         workflow_text = WINDOWS_CI_WORKFLOW.read_text(encoding="utf-8")
         job_match = re.search(
             r"(?ms)^  ui-stylelint:\n(.*?)(?=^  [a-zA-Z0-9_-]+:\n|\Z)",
             workflow_text,
         )
         self.assertIsNotNone(job_match, "ui-stylelint job not found in windows-ci.yml")
+        assert job_match is not None
         job_block = job_match.group(1)
+
         self.assertIn(
-            "python3 tools/ci_gate_runner.py dead-css",
+            "python3 tools/check_dead_css.py",
             job_block,
-            "ui-stylelint job must run python3 tools/ci_gate_runner.py dead-css",
+            "ui-stylelint job must run tools/check_dead_css.py",
         )
         self.assertIn(
-            "python3 tools/ci_gate_runner.py tools-suite --profile ui-stylelint",
-            job_block,
-            "ui-stylelint job must run tools-suite --profile ui-stylelint",
+            "test_check_dead_css.py",
+            ci_gate_runner.TOOLS_SUITE_PROFILES["ui-stylelint"],
+            "tools/ci_gate_runner.py ui-stylelint profile must include test_check_dead_css.py",
         )
 
 

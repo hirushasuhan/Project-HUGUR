@@ -968,4 +968,5 @@
   }
   input:checked + .slider { background-color: var(--text-main); }
   input:checked + .slider:before { transform: translateX(20px); background-color: var(--bg-base); }
+
 }

@@ -1819,6 +1819,17 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         self.assertIn("cargo clippy --all-targets -- -D warnings", linux_block)
         self.assertIn("cargo test", linux_block)
 
+    def test_bridge_route_validator_wiring(self) -> None:
+        frontend_block = extract_job_block(
+            self.workflow_text, "desktop-frontend-and-config"
+        )
+        self.assertIn(
+            "python -m desktop.scripts.validate_bridge_routes", frontend_block
+        )
+        release_text = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+        verify_block = extract_job_block(release_text, "verify")
+        self.assertIn("python -m desktop.scripts.validate_bridge_routes", verify_block)
+
     def test_desktop_ci_concurrency_cancels_prs_and_preserves_protected_branches(
         self,
     ) -> None:

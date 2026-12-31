@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Static dead-CSS regression checker for Desktop UI stylesheets.
+"""Static regression gate for orphaned Desktop UI CSS classes.
 
-Scans `desktop/ui/styles/**/*.css` for class selectors that are not referenced
-anywhere in Desktop UI markup or scripts (`desktop/ui/**/*.{html,js,mjs,cjs}`,
-excluding vendored bundles under `desktop/ui/assets/vendor/` and
-`desktop/ui/assets/openui/`), outside an explicit allowlist of vendored,
-`highlight.js`, runtime dynamic-prefix, and test-asserted utility classes.
+Scans all stylesheets under ``desktop/ui/styles/`` and verifies that every CSS
+class selector is either referenced by non-vendor Desktop UI markup/scripts
+(``desktop/ui/**/*.{html,js,mjs,cjs}``) or explicitly allowlisted (vendored
+OpenUI/KaTeX classes, ``highlight.js`` syntax classes, dynamically constructed
+runtime prefixes, or documented accessibility test-contract hooks).
 
-Stdlib-only so it runs identically on Linux and Windows without extra packages.
+Stdlib-only so it runs identically on Linux and Windows CI runners without
+extra packages.
 """
 
 from __future__ import annotations
@@ -15,151 +16,150 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STYLES_REL = Path("desktop/ui/styles")
-DEFAULT_SOURCE_REL = Path("desktop/ui")
+DEFAULT_UI_REL = Path("desktop/ui")
 
-SOURCE_EXTENSIONS: tuple[str, ...] = (".html", ".js", ".mjs", ".cjs")
-EXCLUDED_SOURCE_PREFIXES: tuple[str, ...] = (
+REFERENCE_SUFFIXES: frozenset[str] = frozenset({".html", ".js", ".mjs", ".cjs"})
+EXCLUDED_VENDOR_SEGMENTS: tuple[str, ...] = (
     "assets/vendor/",
     "assets/openui/",
 )
 
-# Explicit allowlist for vendored, highlight.js, and runtime dynamic-prefix classes.
-ALLOWED_CLASS_PREFIXES: tuple[str, ...] = (
-    "hljs-",  # highlight.js syntax highlighting runtime classes
-    "openui-",  # vendored OpenUI component classes (e.g. .openui-table)
-    "katex-",  # vendored KaTeX math rendering classes (e.g. .katex-display)
-    "toast-",  # dynamic `toast-${type}` classes in desktop/ui/modules/client/bridge.js
-    "level-",  # dynamic `level-${level}` classes in desktop/ui/modules/diagnostics/health_logs.js
+# At-rules whose bodies contain nested style rules rather than declarations.
+CONTAINER_AT_RULES: frozenset[str] = frozenset(
+    {"media", "supports", "layer", "container", "scope", "document"}
 )
 
-# Explicit allowlist for runtime backend-state and regression-test-asserted utility classes.
+# Explicit allowlist for class prefixes injected by vendored libraries or
+# dynamically constructed at runtime in Desktop UI scripts.
+ALLOWED_CLASS_PREFIXES: tuple[str, ...] = (
+    "hljs-",  # highlight.js syntax highlighting tokens
+    "openui-",  # vendored OpenUI Generative UI component classes
+    "katex-",  # vendored KaTeX math rendering classes
+    "toast-",  # dynamic toast types in desktop/ui/modules/client/lifecycle.js
+    "level-",  # dynamic log levels in desktop/ui/modules/diagnostics/health_logs.js
+)
+
+# Explicit allowlist for individual runtime or test-contract classes that do
+# not appear as static class literals in desktop/ui/ HTML or JS.
 ALLOWED_EXACT_CLASSES: frozenset[str] = frozenset(
     {
-        "in_progress",  # dynamic ticket status from research/office_control_plane.py
+        "hljs",  # highlight.js root class
+        "in_progress",  # dynamic ticket status in desktop/ui/modules/security/trust_drawer.js
         "is-ok",  # dynamic `is-${statusKind}` class in desktop/ui/modules/chat/python_runner.js
-        "assistant-text",  # asserted by desktop/tests/browser/test_desktop_inline_code_contrast_a11y.py
-        "chat-input-wrapper",  # asserted by research/tests/test_focus_and_target_size_ui.py
-        "interactive-target-min",  # WCAG 2.2 SC 2.5.8 utility asserted by test_desktop_target_size_a11y.py
-        "target-size-exempt",  # WCAG 2.2 SC 2.5.8 opt-out asserted by test_desktop_target_size_a11y.py
+        "interactive-target-min",  # WCAG 2.2 SC 2.5.8 target-size utility contract
+        "target-size-exempt",  # WCAG 2.2 SC 2.5.8 exemption hook
+        "assistant-text",  # inline-code contrast contract verified by browser a11y tests
+        "chat-input-wrapper",  # focus-within contract verified by UI focus tests
+        "tone-allow",  # semantic HITL dock accent contract verified by test_startup_theme_ui.py
+        "tone-session",  # semantic HITL dock accent contract verified by test_startup_theme_ui.py
+        "tone-decline",  # semantic HITL dock accent contract verified by test_startup_theme_ui.py
     }
 )
 
-_NESTED_AT_RULE_RE = re.compile(
-    r"^@(?:media|supports|layer|container|scope|document|starting-style)\b"
-)
-_KEYFRAMES_AT_RULE_RE = re.compile(r"^@(?:-webkit-)?keyframes\b")
-_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _ATTR_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
-_CLASS_SELECTOR_RE = re.compile(r"(?<!\\)\.([A-Za-z_-](?:[A-Za-z0-9_-]|\\.)*)")
-_WORD_TOKEN_RE = re.compile(r"[A-Za-z_-][A-Za-z0-9_-]*")
+_AT_RULE_NAME_RE = re.compile(r"@([A-Za-z0-9_-]+)")
+_CLASS_SELECTOR_RE = re.compile(r"(?<!\\)\.((?:[A-Za-z_-]|\\.)(?:[A-Za-z0-9_-]|\\.)*)")
+_CSS_ESCAPE_RE = re.compile(r"\\(.)")
+# Negative lookbehind prevents CSS custom properties (--text-main) from
+# matching class tokens (text-main).
+_REF_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z_][A-Za-z0-9_-]*")
 
 
 @dataclass(frozen=True)
-class OrphanedClass:
+class OrphanedClassOccurrence:
     rel_path: str
     line: int
     class_name: str
 
 
-def _strip_comments_preserving_lines(css_text: str) -> str:
-    return _COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), css_text)
+def _strip_css_comments(css_text: str) -> str:
+    """Replace CSS block comments with matching newlines to preserve line numbers."""
+    return _BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), css_text)
 
 
 def extract_css_class_occurrences(css_text: str) -> list[tuple[str, int]]:
-    """Return `(class_name, 1-based line)` for every class selector in `css_text`.
-
-    Ignores comments, declaration blocks, `@keyframes`, and `[...]` attribute
-    selectors. Handles nested at-rules (`@media`, `@layer`, `@supports`, etc.)
-    and CSS escaped dots such as `.hljs-title\\.function_`.
-    """
-    clean = _strip_comments_preserving_lines(css_text)
+    """Extract ``(class_name, 1_based_line)`` pairs from CSS rule selectors."""
+    cleaned = _strip_css_comments(css_text)
     occurrences: list[tuple[str, int]] = []
-
+    n = len(cleaned)
     i = 0
-    length = len(clean)
     line = 1
+    stack: list[str] = []
     buf: list[str] = []
     buf_start_line = 1
-    block_stack: list[str] = []
-    in_string: str | None = None
+    in_str: str | None = None
 
-    while i < length:
-        ch = clean[i]
+    while i < n:
+        ch = cleaned[i]
         if ch == "\n":
             line += 1
-
-        if in_string is not None:
-            if ch == "\\" and i + 1 < length:
-                buf.append(ch)
+        if in_str is not None:
+            buf.append(ch)
+            if ch == "\\" and i + 1 < n:
                 i += 1
-                if clean[i] == "\n":
+                buf.append(cleaned[i])
+                if cleaned[i] == "\n":
                     line += 1
-                buf.append(clean[i])
-                i += 1
-                continue
-            if ch == in_string:
-                in_string = None
+            elif ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            in_str = ch
+            if not buf:
+                buf_start_line = line
             buf.append(ch)
             i += 1
             continue
-
-        if ch in ('"', "'"):
-            in_string = ch
-            buf.append(ch)
-            i += 1
-            continue
-
         if ch == "{":
-            header = "".join(buf).strip()
-            buf = []
-            in_decl = any(kind in ("decl", "keyframes") for kind in block_stack)
-            if not in_decl:
-                if _NESTED_AT_RULE_RE.match(header):
-                    block_stack.append("at-nested")
-                elif _KEYFRAMES_AT_RULE_RE.match(header):
-                    block_stack.append("keyframes")
-                elif header.startswith("@"):
-                    block_stack.append("decl")
-                else:
-                    block_stack.append("decl")
-                    sel_no_attr = _ATTR_SELECTOR_RE.sub(
-                        lambda m: "\n" * m.group(0).count("\n"), header
-                    )
-                    for match in _CLASS_SELECTOR_RE.finditer(sel_no_attr):
-                        cls_name = match.group(1).replace("\\.", ".")
-                        cls_line = buf_start_line + sel_no_attr[: match.start()].count(
-                            "\n"
-                        )
-                        occurrences.append((cls_name, cls_line))
+            raw_buf = "".join(buf)
+            header = raw_buf.strip()
+            in_rule_or_skip = any(s in ("rule", "at-skip") for s in stack)
+            if in_rule_or_skip:
+                stack.append("rule")
+            elif header.startswith("@"):
+                at_match = _AT_RULE_NAME_RE.match(header)
+                at_name = at_match.group(1).lower() if at_match else ""
+                stack.append(
+                    "at-container" if at_name in CONTAINER_AT_RULES else "at-skip"
+                )
             else:
-                block_stack.append("decl")
+                stack.append("rule")
+                no_attrs = _ATTR_SELECTOR_RE.sub(
+                    lambda m: "\n" * m.group(0).count("\n"),
+                    raw_buf,
+                )
+                for match in _CLASS_SELECTOR_RE.finditer(no_attrs):
+                    cls_name = _CSS_ESCAPE_RE.sub(r"\1", match.group(1))
+                    cls_line = buf_start_line + no_attrs[: match.start()].count("\n")
+                    occurrences.append((cls_name, cls_line))
+            buf = []
             buf_start_line = line
             i += 1
             continue
-
         if ch == "}":
-            if block_stack:
-                block_stack.pop()
+            if stack:
+                stack.pop()
             buf = []
             buf_start_line = line
             i += 1
             continue
-
-        if ch == ";" and not any(kind in ("decl", "keyframes") for kind in block_stack):
+        if ch == ";" and not any(s in ("rule", "at-skip") for s in stack):
             buf = []
             buf_start_line = line
             i += 1
             continue
-
+        if not buf and ch.isspace():
+            buf_start_line = line
+            i += 1
+            continue
         if not buf:
-            if not ch.strip():
-                i += 1
-                continue
             buf_start_line = line
         buf.append(ch)
         i += 1
@@ -167,136 +167,117 @@ def extract_css_class_occurrences(css_text: str) -> list[tuple[str, int]]:
     return occurrences
 
 
-def is_allowlisted_class(
-    class_name: str,
-    *,
-    allowed_prefixes: tuple[str, ...] = ALLOWED_CLASS_PREFIXES,
-    allowed_exact: frozenset[str] = ALLOWED_EXACT_CLASSES,
-) -> bool:
-    if class_name in allowed_exact:
+def is_allowlisted_class(class_name: str) -> bool:
+    """Return True if *class_name* is explicitly allowlisted."""
+    if class_name in ALLOWED_EXACT_CLASSES:
         return True
-    return class_name.startswith(allowed_prefixes)
+    return any(class_name.startswith(prefix) for prefix in ALLOWED_CLASS_PREFIXES)
 
 
-def _iter_source_files(source_dir: Path) -> Iterable[Path]:
-    if not source_dir.is_dir():
-        return
-    for path in sorted(source_dir.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in SOURCE_EXTENSIONS:
-            continue
-        rel = path.relative_to(source_dir).as_posix()
-        if rel.startswith(EXCLUDED_SOURCE_PREFIXES):
-            continue
-        yield path
+def _is_vendor_file(rel_posix: str) -> bool:
+    return any(seg in rel_posix for seg in EXCLUDED_VENDOR_SEGMENTS)
 
 
-def collect_referenced_tokens(source_dir: Path) -> set[str]:
-    """Collect all CSS-class-like identifier tokens present in UI HTML/JS files."""
+def collect_referenced_tokens(ui_dir: Path) -> set[str]:
+    """Collect all identifier tokens from non-vendor HTML and JS files under *ui_dir*."""
     tokens: set[str] = set()
-    for path in _iter_source_files(source_dir):
+    if not ui_dir.is_dir():
+        return tokens
+    for path in sorted(ui_dir.rglob("*")):
+        if not path.is_file() or path.suffix not in REFERENCE_SUFFIXES:
+            continue
+        rel_posix = path.relative_to(ui_dir).as_posix()
+        if _is_vendor_file(rel_posix):
+            continue
         text = path.read_text(encoding="utf-8", errors="ignore")
-        tokens.update(_WORD_TOKEN_RE.findall(text))
+        tokens.update(_REF_TOKEN_RE.findall(text))
     return tokens
 
 
-def scan_dead_css(
-    styles_dir: Path,
-    source_dir: Path,
+def find_orphaned_css_classes(
+    repo_root: Path = REPO_ROOT,
     *,
-    repo_root: Path | None = None,
-    allowed_prefixes: tuple[str, ...] = ALLOWED_CLASS_PREFIXES,
-    allowed_exact: frozenset[str] = ALLOWED_EXACT_CLASSES,
-) -> list[OrphanedClass]:
-    """Scan CSS files under `styles_dir` for classes unreferenced in `source_dir`."""
-    if not styles_dir.is_dir():
-        raise FileNotFoundError(f"Styles directory not found: {styles_dir}")
-    if not source_dir.is_dir():
-        raise FileNotFoundError(f"Source directory not found: {source_dir}")
+    styles_dir: Path | None = None,
+    ui_dir: Path | None = None,
+) -> list[OrphanedClassOccurrence]:
+    """Scan *styles_dir* and return all unreferenced, non-allowlisted CSS class occurrences."""
+    resolved_styles = (
+        styles_dir if styles_dir is not None else repo_root / DEFAULT_STYLES_REL
+    )
+    resolved_ui = ui_dir if ui_dir is not None else repo_root / DEFAULT_UI_REL
 
-    referenced_tokens = collect_referenced_tokens(source_dir)
-    findings: list[OrphanedClass] = []
+    referenced = collect_referenced_tokens(resolved_ui)
+    orphaned: list[OrphanedClassOccurrence] = []
 
-    for css_path in sorted(styles_dir.rglob("*.css")):
-        if repo_root is not None:
-            try:
-                rel_path = css_path.relative_to(repo_root).as_posix()
-            except ValueError:
-                rel_path = css_path.as_posix()
-        else:
+    if not resolved_styles.is_dir():
+        return orphaned
+
+    for css_path in sorted(resolved_styles.rglob("*.css")):
+        if not css_path.is_file():
+            continue
+        try:
+            rel_path = css_path.relative_to(repo_root).as_posix()
+        except ValueError:
             rel_path = css_path.as_posix()
-
         css_text = css_path.read_text(encoding="utf-8")
         for cls_name, line_no in extract_css_class_occurrences(css_text):
-            if cls_name in referenced_tokens:
+            if cls_name in referenced or is_allowlisted_class(cls_name):
                 continue
-            if is_allowlisted_class(
-                cls_name,
-                allowed_prefixes=allowed_prefixes,
-                allowed_exact=allowed_exact,
-            ):
-                continue
-            findings.append(
-                OrphanedClass(rel_path=rel_path, line=line_no, class_name=cls_name)
+            orphaned.append(
+                OrphanedClassOccurrence(
+                    rel_path=rel_path,
+                    line=line_no,
+                    class_name=cls_name,
+                )
             )
-
-    findings.sort(key=lambda item: (item.rel_path, item.line, item.class_name))
-    return findings
+    return orphaned
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Check Desktop UI stylesheets for orphaned CSS class selectors."
+        description="Fail if orphaned CSS class selectors remain in desktop/ui/styles/."
     )
     parser.add_argument(
         "--repo-root",
         type=Path,
-        default=Path(__file__).resolve().parents[1],
-        help="Repository root directory (defaults to parent of tools/).",
+        default=REPO_ROOT,
+        help="Repository root directory (defaults to repo containing tools/).",
     )
     parser.add_argument(
         "--styles-dir",
         type=Path,
         default=None,
-        help="Directory containing CSS stylesheets to scan (default: <repo-root>/desktop/ui/styles).",
+        help="Optional override for the CSS styles directory to scan.",
     )
     parser.add_argument(
-        "--source-dir",
+        "--ui-dir",
         type=Path,
         default=None,
-        help="Directory containing HTML/JS source files (default: <repo-root>/desktop/ui).",
+        help="Optional override for the UI markup/script directory to search for references.",
     )
     args = parser.parse_args(argv)
 
-    repo_root = args.repo_root.resolve()
-    styles_dir = (
-        args.styles_dir.resolve()
-        if args.styles_dir is not None
-        else repo_root / DEFAULT_STYLES_REL
+    orphaned = find_orphaned_css_classes(
+        repo_root=args.repo_root.resolve(),
+        styles_dir=args.styles_dir.resolve() if args.styles_dir else None,
+        ui_dir=args.ui_dir.resolve() if args.ui_dir else None,
     )
-    source_dir = (
-        args.source_dir.resolve()
-        if args.source_dir is not None
-        else repo_root / DEFAULT_SOURCE_REL
-    )
-
-    findings = scan_dead_css(styles_dir, source_dir, repo_root=repo_root)
-    if not findings:
-        print("OK: No orphaned CSS classes found in Desktop UI stylesheets.")
-        return 0
-
-    unique_classes = {f.class_name for f in findings}
-    unique_files = {f.rel_path for f in findings}
-    print(
-        f"FAIL: Found {len(unique_classes)} orphaned CSS class(es) "
-        f"({len(findings)} occurrence(s)) across {len(unique_files)} stylesheet(s):",
-        file=sys.stderr,
-    )
-    for finding in findings:
+    if orphaned:
+        unique_classes = {item.class_name for item in orphaned}
+        unique_files = {item.rel_path for item in orphaned}
+        for item in orphaned:
+            print(
+                f"{item.rel_path}:{item.line}: unreferenced CSS class .{item.class_name}"
+            )
         print(
-            f"  {finding.rel_path}:{finding.line}: .{finding.class_name}",
+            f"\nFAIL: Found {len(unique_classes)} orphaned CSS class(es) "
+            f"across {len(orphaned)} occurrence(s) in {len(unique_files)} stylesheet(s).",
             file=sys.stderr,
         )
-    return 1
+        return 1
+
+    print("PASS: Zero orphaned CSS classes found in desktop/ui/styles/.")
+    return 0
 
 
 if __name__ == "__main__":

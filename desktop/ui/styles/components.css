@@ -1630,6 +1630,7 @@
   .claim-note { font-size: var(--text-xs); color: var(--text-dim); margin-bottom: 3px; }
   .claim-sources { font-size: var(--text-xs); color: var(--text-muted); }
 
+
   /* ==========================================================================
      Modals, Dialogs, Preflight, Updates & Floating Widgets
      ========================================================================== */
@@ -2854,6 +2855,7 @@
     flex-shrink: 0;
   }
 
+
   .learned-skill-pill,
   .applied-skills-bar {
     display: inline-flex;
@@ -3515,6 +3517,7 @@
     word-break: break-word;
   }
 
+
   .chat-interactive-dock {
     position: relative;
     margin-bottom: 10px;
@@ -3633,6 +3636,22 @@
     border-color: var(--accent);
     background: var(--bg-card-hover);
   }
+  .cid-option-btn.tone-allow {
+    border-color: var(--status-success-border);
+    background: rgba(16, 185, 129, 0.14);
+    color: var(--status-success);
+    font-weight: 600;
+  }
+  .cid-option-btn.tone-session {
+    border-color: var(--border-strong);
+    background: var(--bg-elevated);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+  .cid-option-btn.tone-decline {
+    border-color: var(--status-danger-border);
+    color: var(--status-danger-fg);
+  }
   .cid-option-num {
     font-family: var(--font-mono);
     font-size: var(--text-2xs);
@@ -3719,6 +3738,7 @@
     cursor: wait;
   }
 }
+
 
 @layer utilities {
   .hidden,
