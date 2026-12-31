@@ -1383,4 +1383,4 @@ export function setupDeveloperLocalServer() {
 }
 
 
-registerCompatGlobals({ _devCreateLogRow, _devSyncSelectedLogRowHighlight, closeDeveloperLogInspector, onEnterDeveloperTab, onLeaveDeveloperTab, setupDeveloperLocalServer, _devServerState }, "settings/local_server.js");
+registerCompatGlobals({ _devCreateLogRow, _devSyncSelectedLogRowHighlight, closeDeveloperLogInspector, onEnterDeveloperTab, onLeaveDeveloperTab, setupDeveloperLocalServer, _devServerState, _devBuildQuickConnectSnippet, _devBuildReplayCurl, _devExtractToolsView }, "settings/local_server.js");
