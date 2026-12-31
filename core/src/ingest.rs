@@ -971,10 +971,7 @@ fn is_literal_like_unquoted_rhs(raw_val: &str) -> bool {
         return false;
     }
     let v = raw_val.trim_matches(is_python_space);
-    if v.split('.').all(is_ascii_identifier) && !v.bytes().any(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    true
+    !(v.split('.').all(is_ascii_identifier) && !v.bytes().any(|b| b.is_ascii_digit()))
 }
 
 fn is_cred_key_part(key: &str) -> bool {
@@ -1279,15 +1276,14 @@ fn merge_line_ranges(mut ranges: Vec<ByteRange>) -> Vec<ByteRange> {
     }
     ranges.sort_unstable();
     let mut merged: Vec<ByteRange> = Vec::with_capacity(ranges.len());
-    merged.push(ranges[0]);
-    for (start, end) in ranges.into_iter().skip(1) {
-        let last = merged.last_mut().unwrap();
-        if start <= last.1 {
-            if end > last.1 {
-                last.1 = end;
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => {
+                if end > last.1 {
+                    last.1 = end;
+                }
             }
-        } else {
-            merged.push((start, end));
+            _ => merged.push((start, end)),
         }
     }
     merged
@@ -1487,17 +1483,15 @@ pub fn has_ads_colon(path: &str) -> bool {
 }
 
 pub fn is_symlink_or_reparse(meta: &std::fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if (meta.file_attributes() & 0x400) != 0 {
-            return true;
-        }
+        meta.file_type().is_symlink() || (meta.file_attributes() & 0x400) != 0
     }
-    false
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
 }
 
 fn normalize_abs_path(p: &Path) -> PathBuf {
