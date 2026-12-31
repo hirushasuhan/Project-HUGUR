@@ -3,7 +3,8 @@ use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 use crate::bridge::{
-    resolve_active_version, shutdown_bridge_child, AppState, BridgeConfig, BridgeReadinessGate,
+    resolve_active_version, shutdown_bridge_child, AppState, BridgeConfig, BridgeLifecycleState,
+    BridgeReadinessGate,
 };
 use crate::platform_win32::apply_native_titlebar_theme;
 
@@ -222,13 +223,41 @@ pub(crate) fn set_window_theme(window: tauri::WebviewWindow, dark: bool) {
 }
 
 fn get_engine_status_core(state: &AppState, ver: String) -> Result<serde_json::Value, String> {
-    let port = *state.bridge_port.lock().map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "status": "ready",
-        "version": ver,
-        "framework": "Tauri 2.0 (Rust)",
-        "loopback": format!("127.0.0.1:{}", port)
-    }))
+    let mut child_lock = state.bridge_child.lock().map_err(|e| e.to_string())?;
+    let mut port_lock = state.bridge_port.lock().map_err(|e| e.to_string())?;
+    let mut lifecycle = state.bridge_lifecycle.lock().map_err(|e| e.to_string())?;
+    let mut running = false;
+    if let Some(child) = child_lock.as_mut() {
+        match child.try_wait() {
+            Ok(None) => running = true,
+            Ok(Some(status)) => {
+                *child_lock = None;
+                *port_lock = 0;
+                *lifecycle =
+                    BridgeLifecycleState::Failed(format!("Bridge process exited ({status})"));
+            }
+            Err(err) => {
+                *lifecycle = BridgeLifecycleState::Failed(format!(
+                    "Failed to query bridge process status: {err}"
+                ))
+            }
+        }
+    }
+    let port = *port_lock;
+    if running && port > 0 && matches!(*lifecycle, BridgeLifecycleState::Running) {
+        return Ok(
+            serde_json::json!({"status":"ready","version":ver,"framework":"Tauri 2.0 (Rust)","loopback":format!("127.0.0.1:{}",port)}),
+        );
+    }
+    let reason = match &*lifecycle {
+        BridgeLifecycleState::Failed(msg) => msg.clone(),
+        BridgeLifecycleState::Starting => "Bridge process is starting".to_string(),
+        BridgeLifecycleState::Running if !running => "Bridge process is not running".to_string(),
+        BridgeLifecycleState::Running => "Bridge port is not bound".to_string(),
+    };
+    Ok(
+        serde_json::json!({"status":"error","version":ver,"framework":"Tauri 2.0 (Rust)","loopback":serde_json::Value::Null,"error":reason}),
+    )
 }
 
 #[tauri::command]

@@ -1534,3 +1534,11 @@ Residual: First request to an unloaded route namespace incurs a one-time in-proc
 - **Denial of service:** Eliminates permanent false-red `Ruleset Drift Audit` failures on `master`/`build-stage` pushes under least-privilege App credentials.
 - **Elevation of privilege:** Preserves least-privilege `Administration: Read-only` on the CI GitHub App; avoids giving CI write access to repository rulesets.
 Residual: Read-only CI tokens cannot verify `bypass_actors` changes; periodic local owner-token audits (without `--allow-omitted-bypass-actors`) remain required to detect unauthorized bypass-actor drift. Verified by `tools/test_check_ruleset_drift.py`.
+
+### T243 - Tauri owning install-root rollback, lifecycle state, and live bridge status (B1/B8, 2026-12-31)
+- **Spoofing/Tampering:** Bridge target resolution prefers a valid `releases/current.json`, records the owning install root, and keeps rollback/pruning scoped to that root.
+- **Repudiation:** `BridgeLifecycleState` records `Starting`, `Running`, or a concrete `Failed` reason, while `get_engine_status` probes the child with `Child::try_wait()` and clears stale port state after exit.
+- **Information disclosure:** No new network listener or credential surface is introduced; existing loopback token handling and readiness gate remain unchanged.
+- **Denial of service:** Failed readiness rolls back the active slot only through its owning root and background pruning targets that same root.
+- **Elevation of privilege:** ADR-009 unsafe isolation is preserved; only the existing platform Win32 modules retain unsafe code.
+Residual: abrupt process termination still relies on the existing Windows job object and POSIX parent watchdog. Verified by the Rust bridge lifecycle and release-slot tests.

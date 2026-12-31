@@ -18,7 +18,7 @@ use bridge::{
     emit_startup_progress, format_tray_status_label, resolve_active_version,
     should_reveal_after_watchdog, shutdown_bridge_child, spawn_background_release_pruner,
     spawn_bridge_daemon, store_bridge_child_or_terminate, AppState, BridgeConfig,
-    BridgeReadinessGate, BRIDGE_APP_HANDLE, STARTUP_WATCHDOG_DELAY,
+    BridgeLifecycleState, BridgeReadinessGate, BRIDGE_APP_HANDLE, STARTUP_WATCHDOG_DELAY,
 };
 use ipc_commands::{emit_window_hidden, reveal_main_and_close_splash, reveal_main_window};
 use platform_win32::apply_native_titlebar_theme;
@@ -56,6 +56,7 @@ fn main() {
             bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
             bridge_readiness: Arc::new(BridgeReadinessGate::new()),
+            bridge_lifecycle: Mutex::new(BridgeLifecycleState::Starting),
             shutting_down: AtomicBool::new(false),
             tray_status_item: Mutex::new(None),
         })
@@ -151,6 +152,9 @@ fn main() {
 
                     let stored =
                         store_bridge_child_or_terminate(&state, outcome.child, outcome.job);
+                    if let Ok(mut lifecycle) = state.bridge_lifecycle.lock() {
+                        *lifecycle = outcome.lifecycle.clone();
+                    }
                     if !stored {
                         state.bridge_readiness.mark_failed_if_booting(BridgeConfig {
                             port: 8765,
@@ -173,7 +177,7 @@ fn main() {
                     if outcome.ready {
                         state.bridge_readiness.mark_ready(config);
                         emit_startup_progress(&boot_handle, "Local HUGUR bridge ready...", 40);
-                        if let Some(root) = outcome.install_dir {
+                        if let Some(root) = outcome.owning_install_root {
                             spawn_background_release_pruner(root);
                         }
                     } else {
