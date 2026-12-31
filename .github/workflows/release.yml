@@ -100,6 +100,16 @@ jobs:
         working-directory: desktop/src-tauri
         run: cargo test
 
+      - name: Desktop Win32 C# Helpers Build & Unit Tests
+        shell: pwsh
+        run: |
+          dotnet build desktop/bin/pai_folder_picker.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build desktop/bin/pai_ui_agent.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test desktop/bin/tests/PaiWin32Helpers.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Validate Tauri Config, Capabilities Schema, IPC Parity, and Bridge Routes
         run: |
           python desktop/scripts/validate_tauri_config.py

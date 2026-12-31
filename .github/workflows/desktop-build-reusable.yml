@@ -59,29 +59,26 @@ jobs:
             cargo build
           }
 
-      - name: Build Desktop Win32 Helpers (Folder Picker & UIA Agent)
+      - name: Build & Test Desktop Win32 Helpers (Folder Picker & UIA Agent)
         shell: pwsh
         run: |
-          $fw = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
-          $csc = "$fw\csc.exe"
-          $wpf = "$fw\WPF"
-          if (-not (Test-Path $csc)) {
-            Write-Error "Required C# compiler not found at $csc"
-            exit 1
-          }
-          if (-not (Test-Path "desktop\bin\pai_folder_picker.cs")) {
-            Write-Error "Missing desktop\bin\pai_folder_picker.cs"
-            exit 1
-          }
-          & $csc /nologo /target:winexe /out:desktop\bin\pai_folder_picker.exe /r:System.Windows.Forms.dll,System.Drawing.dll desktop\bin\pai_folder_picker.cs
+          dotnet build desktop/bin/pai_folder_picker.csproj -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          if (-not (Test-Path "desktop\bin\pai_ui_agent.cs")) {
-            Write-Error "Missing desktop\bin\pai_ui_agent.cs"
+          dotnet build desktop/bin/pai_ui_agent.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          dotnet test desktop/bin/tests/PaiWin32Helpers.Tests.csproj -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if (-not (Test-Path "desktop\bin\pai_folder_picker.exe")) {
+            Write-Error "Missing built desktop\bin\pai_folder_picker.exe"
             exit 1
           }
-          & $csc /nologo /target:exe /lib:$wpf /out:desktop\bin\pai_ui_agent.exe /r:UIAutomationClient.dll,UIAutomationTypes.dll,WindowsBase.dll,System.Drawing.dll,System.Windows.Forms.dll desktop\bin\pai_ui_agent.cs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "desktop\bin\pai_ui_agent.exe")) {
+            Write-Error "Missing built desktop\bin\pai_ui_agent.exe"
+            exit 1
+          }
 
       - name: Smoke-Test Compiled Win32 Helpers
         shell: pwsh

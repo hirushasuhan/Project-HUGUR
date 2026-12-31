@@ -1276,15 +1276,14 @@ fn merge_line_ranges(mut ranges: Vec<ByteRange>) -> Vec<ByteRange> {
     }
     ranges.sort_unstable();
     let mut merged: Vec<ByteRange> = Vec::with_capacity(ranges.len());
-    merged.push(ranges[0]);
-    for (start, end) in ranges.into_iter().skip(1) {
-        let last = merged.last_mut().unwrap();
-        if start <= last.1 {
-            if end > last.1 {
-                last.1 = end;
+    for (start, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => {
+                if end > last.1 {
+                    last.1 = end;
+                }
             }
-        } else {
-            merged.push((start, end));
+            _ => merged.push((start, end)),
         }
     }
     merged
