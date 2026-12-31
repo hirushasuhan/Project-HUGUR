@@ -51,6 +51,7 @@ class DriftAuditResult:
     matched_ruleset_name: str | None
     matched_ruleset_id: Any
     drifts: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
 
 
 def _validate_api_base(api_base: str) -> str:
@@ -318,7 +319,11 @@ def _extract_rules_by_type(ruleset: dict[str, Any]) -> dict[str, dict[str, Any]]
 
 
 def compare_ruleset_against_spec(
-    live: dict[str, Any], spec: dict[str, Any]
+    live: dict[str, Any],
+    spec: dict[str, Any],
+    *,
+    allow_omitted_bypass_actors: bool = False,
+    warnings: list[str] | None = None,
 ) -> list[str]:
     """Return a list of drift descriptions comparing one live ruleset to spec."""
     drifts: list[str] = []
@@ -364,12 +369,23 @@ def compare_ruleset_against_spec(
     expected_bypass = spec.get("bypass_actors", [])
     live_bypass = live.get("bypass_actors")
     if "bypass_actors" not in live or live_bypass is None:
-        drifts.append(
-            "bypass_actors omitted from live ruleset payload (got None): "
-            "GitHub omits bypass_actors when the token lacks repository "
-            "Administration: Read-only permission; verify the GitHub App "
-            "installation permissions."
-        )
+        if allow_omitted_bypass_actors:
+            msg = (
+                "bypass_actors omitted from live ruleset payload (got None); "
+                "GitHub strips bypass_actors for tokens without write access to the ruleset. "
+                "Skipped because --allow-omitted-bypass-actors is enabled for read-only "
+                "Administration: Read-only audits; verify bypass_actors periodically with an "
+                "owner token."
+            )
+            if warnings is not None:
+                warnings.append(msg)
+        else:
+            drifts.append(
+                "bypass_actors omitted from live ruleset payload (got None): "
+                "GitHub omits bypass_actors when the token lacks repository "
+                "Administration: Read-only permission; verify the GitHub App "
+                "installation permissions."
+            )
     elif not isinstance(live_bypass, list):
         drifts.append(
             f"bypass_actors non-list payload: expected list, got {type(live_bypass).__name__}"
@@ -529,6 +545,7 @@ def audit_rulesets(
     legacy_branch_protection: dict[str, Any] | None = None,
     legacy_branch_name: str = "master",
     legacy_branch_protections: Mapping[str, dict[str, Any] | None] | None = None,
+    allow_omitted_bypass_actors: bool = False,
 ) -> DriftAuditResult:
     """Audit a collection of live rulesets against the committed specification."""
     extra_drifts: list[str] = []
@@ -565,9 +582,16 @@ def audit_rulesets(
 
     best_candidate: dict[str, Any] | None = None
     best_drifts: list[str] | None = None
+    best_warnings: list[str] = []
 
     for candidate in branch_rulesets:
-        drifts = compare_ruleset_against_spec(candidate, spec)
+        candidate_warnings: list[str] = []
+        drifts = compare_ruleset_against_spec(
+            candidate,
+            spec,
+            allow_omitted_bypass_actors=allow_omitted_bypass_actors,
+            warnings=candidate_warnings,
+        )
         if not drifts:
             if extra_drifts:
                 return DriftAuditResult(
@@ -575,16 +599,19 @@ def audit_rulesets(
                     matched_ruleset_name=str(candidate.get("name", "")),
                     matched_ruleset_id=candidate.get("id"),
                     drifts=tuple(extra_drifts),
+                    warnings=tuple(candidate_warnings),
                 )
             return DriftAuditResult(
                 passed=True,
                 matched_ruleset_name=str(candidate.get("name", "")),
                 matched_ruleset_id=candidate.get("id"),
                 drifts=(),
+                warnings=tuple(candidate_warnings),
             )
         if best_drifts is None or len(drifts) < len(best_drifts):
             best_candidate = candidate
             best_drifts = drifts
+            best_warnings = candidate_warnings
 
     assert best_candidate is not None and best_drifts is not None
     return DriftAuditResult(
@@ -592,6 +619,7 @@ def audit_rulesets(
         matched_ruleset_name=str(best_candidate.get("name", "")),
         matched_ruleset_id=best_candidate.get("id"),
         drifts=tuple(best_drifts + extra_drifts),
+        warnings=tuple(best_warnings),
     )
 
 
@@ -614,6 +642,11 @@ def _write_summary(
         lines.append("")
         lines.append("### Detected Drift")
         for item in result.drifts:
+            lines.append(f"- {item}")
+    if result.warnings:
+        lines.append("")
+        lines.append("### Warnings")
+        for item in result.warnings:
             lines.append(f"- {item}")
 
     text = "\n".join(lines) + "\n"
@@ -696,6 +729,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         help=(
             "Branch checked for absence of legacy branch protection. Repeatable "
             "(default: all explicit refs/heads/* branches in --spec)."
+        ),
+    )
+    parser.add_argument(
+        "--allow-omitted-bypass-actors",
+        action="store_true",
+        default=False,
+        help=(
+            "Emit a warning instead of failing when GitHub omits bypass_actors (None) "
+            "from the live ruleset payload under read-only Administration: Read-only "
+            "tokens. Still fails closed on mismatched or non-list bypass_actors payloads."
         ),
     )
     args = parser.parse_args(argv)
@@ -812,8 +855,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         legacy_branch_protection=legacy_protection,
         legacy_branch_name=legacy_branches[0],
         legacy_branch_protections=legacy_protections,
+        allow_omitted_bypass_actors=args.allow_omitted_bypass_actors,
     )
     _write_summary(result, args.spec, source_label)
+    for item in result.warnings:
+        print(
+            f"::warning title=ruleset-drift-audit warning::{item}",
+            file=sys.stderr,
+        )
     if not result.passed:
         print(
             "::error title=ruleset-drift-audit failed::Live GitHub rulesets drifted from "

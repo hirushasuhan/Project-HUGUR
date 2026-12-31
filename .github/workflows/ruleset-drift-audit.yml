@@ -68,10 +68,15 @@ jobs:
           # Never mutates live rulesets.
           RULESET_AUDIT_TOKEN: ${{ steps.ruleset_audit_app_token.outputs.token }}
           TARGET_REPO: ${{ github.repository }}
+        # GitHub REST API omits bypass_actors for tokens without write access to the
+        # ruleset. Keep least-privilege Administration: Read-only and pass
+        # --allow-omitted-bypass-actors so enforcement, target, conditions, rules,
+        # required status checks, and legacy branch protections remain strictly gated.
         run: |
           python tools/check_ruleset_drift.py \
             --repo "$TARGET_REPO" \
             --spec .github/rulesets/master-ci-gate.json \
             --legacy-branch master \
             --legacy-branch build-stage \
-            --token-env RULESET_AUDIT_TOKEN
+            --token-env RULESET_AUDIT_TOKEN \
+            --allow-omitted-bypass-actors
