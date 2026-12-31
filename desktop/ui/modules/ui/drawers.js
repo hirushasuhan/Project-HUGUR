@@ -1,5 +1,17 @@
 // HUGUR Studio ES Module: ui/drawers.js
-import { registerCompatGlobals } from "../compat/globals.js";
+import { setPromptsDrawerOpen } from "../chat/compare.js";
+import { toggleBranchesDrawer } from "../chat/dag_branches.js";
+import { closeFolderSettingsDrawer } from "../chat/folders.js";
+import { setParamsInspectorOpen } from "../chat/inference_params.js";
+import { setProjectsWorkspacesDrawerOpen } from "../chat/renderer.js";
+import { setVramInspectorDrawerOpen } from "../diagnostics/telemetry_bar.js";
+import { syncChatHeaderCompactMode } from "../models/hardware_fit.js";
+import { closeModelLoadSettingsDrawer } from "../models/load_settings_drawer.js";
+import { closePresetEditorDrawer } from "../presets/presets_controller.js";
+import { setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
+import { TrustStateStore } from "../security/trust_drawer.js";
+import { closeDeveloperLogInspector } from "../settings/local_server.js";
+
 
 // ==========================================================================
 // Unified Right-Side Drawer Coordinator & Modal-Aware Escape Helper
@@ -44,7 +56,7 @@ export const RightDrawerCoordinator = {
       if (id === excluded || !entry.autoCollapseHistory) continue;
       try {
         if (entry.isOpen()) return true;
-      } catch {}
+      } catch { /* ignore */ }
     }
     return false;
   },
@@ -81,7 +93,7 @@ export const RightDrawerCoordinator = {
           if (entry.isOpen()) {
             entry.close({ restoreFocus: false });
           }
-        } catch {}
+        } catch { /* ignore */ }
       });
     } finally {
       this._switchingToId = null;
@@ -300,6 +312,3 @@ RightDrawerCoordinator.register("projects-workspaces", {
     }
   },
 });
-
-
-registerCompatGlobals({ hasOpenModalForDrawerEscape, RightDrawerCoordinator }, "ui/drawers.js");

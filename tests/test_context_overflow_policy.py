@@ -509,6 +509,7 @@ const ctx = vm.createContext({
     addEventListener: () => {},
   },
 });
+ctx.uiState = ctx;
 
 vm.runInContext(
   [

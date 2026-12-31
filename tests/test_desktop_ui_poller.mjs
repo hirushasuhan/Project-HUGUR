@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const POLLER_PATH = path.join(REPO_ROOT, "desktop", "ui", "poller.js");
-const APP_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "app.js");
 const INDEX_HTML_PATH = path.join(REPO_ROOT, "desktop", "ui", "index.html");
 
 /**

@@ -499,16 +499,18 @@ pub fn handle_typed_bridge_request(req: BridgeRequest) -> BridgeResponse {
             }
             let report = ingest_folder(
                 &folder_path,
-                max_file_size,
-                max_total_bytes,
-                max_file_count,
-                max_depth,
-                max_line_length,
-                deny_patterns.as_deref(),
-                junk_patterns.as_deref(),
-                include_junk,
-                max_rejections_per_reason,
-                max_total_rejections,
+                &crate::ingest::FolderIngestOptions {
+                    max_file_size,
+                    max_total_bytes,
+                    max_file_count,
+                    max_depth,
+                    max_line_length,
+                    deny_patterns: deny_patterns.as_deref(),
+                    junk_patterns: junk_patterns.as_deref(),
+                    include_junk,
+                    max_rejections_per_reason,
+                    max_total_rejections,
+                },
             );
             match serde_json::to_value(report) {
                 Ok(v) => BridgeResponse::ok(v),

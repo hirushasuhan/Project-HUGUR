@@ -342,10 +342,15 @@ class TestActiveReplacementBehaviorsAndRetainedPublicApis(unittest.TestCase):
             self.assertFalse(linux_portal.send_desktop_notification("Title", "Body"))
 
     def test_retained_public_tauri_command_get_engine_status_registered(self) -> None:
-        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
-            encoding="utf-8"
+        tauri_src_dir = REPO_ROOT / "desktop" / "src-tauri" / "src"
+        all_rs = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted(tauri_src_dir.rglob("*.rs"))
         )
-        self.assertRegex(main_rs, r"#\[tauri::command\]\s*fn\s+get_engine_status\b")
+        main_rs = (tauri_src_dir / "main.rs").read_text(encoding="utf-8")
+        self.assertRegex(
+            all_rs,
+            r"#\[tauri::command\]\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+get_engine_status\b",
+        )
         handler_match = re.search(
             r"tauri::generate_handler!\[(.*?)\]",
             main_rs,

@@ -13,7 +13,7 @@ const specOutPath = path.join(repoRoot, "research", "openui_spec.json");
 mkdirSync(outAssetsDir, { recursive: true });
 
 // 1. Build browser IIFE bundle (React 19 + @openuidev/react-lang + @openuidev/react-ui)
-const result = await esbuild.build({
+await esbuild.build({
   entryPoints: [path.join(bundleDir, "src", "entry.tsx")],
   bundle: true,
   format: "iife",

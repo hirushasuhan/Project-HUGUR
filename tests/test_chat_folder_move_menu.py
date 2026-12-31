@@ -441,8 +441,15 @@ function buildSandbox(indexedDB) {
     announcements,
     docRef,
     showPaiConfirm: async () => true,
+    chatFolders: [],
+    chatSessions: [],
+    activeFolderMenu: null,
+    activeFolderMenuAnchor: null,
+    activeFolderMenuRow: null,
+    activeSessionId: null,
   };
   sandbox.globalThis = sandbox;
+  sandbox.uiState = sandbox;
   vm.createContext(sandbox);
   const combined = [
     inferenceBlock,

@@ -1552,3 +1552,20 @@ Residual: Saving a domain hostname while offline defers DNS-to-IP SSRF checks un
 - **Denial of service:** Unauthenticated test queries against unsaved `searxng`/`custom_http` endpoints continue to run without attaching stored credentials, and tests against the unchanged saved origin or with an explicit `api_key` continue to work normally without breaking Settings test flows.
 - **Elevation of privilege:** Restricts stored search credential reuse strictly to the persisted origin for that provider, limiting credential exposure if a local caller invokes `POST /api/search/test` against an arbitrary URL.
 Residual: An authenticated local caller holding `X-HUGUR-Token`/`X-PAI-Token` on `B1` can still test an unsaved endpoint with an explicitly supplied `api_key` or save a new origin with a new key; DNS rebinding on the saved hostname remains mitigated separately by `net_guard` outbound URL validation. Verified by `tests/test_web_search_providers.py`.
+
+### T242 - Tauri owning install-root rollback, lifecycle state, and live bridge status (B1/B8, 2026-12-31)
+- **Spoofing/Tampering:** Bridge target resolution prefers a valid `releases/current.json`, records the owning install root, and keeps rollback/pruning scoped to that root.
+- **Repudiation:** `BridgeLifecycleState` records `Starting`, `Running`, or a concrete `Failed` reason, while `get_engine_status` probes the child with `Child::try_wait()` and clears stale port state after exit.
+- **Information disclosure:** No new network listener or credential surface is introduced; existing loopback token handling and readiness gate remain unchanged.
+- **Denial of service:** Failed readiness rolls back the active slot only through its owning root and background pruning targets that same root.
+- **Elevation of privilege:** ADR-009 unsafe isolation is preserved; only the existing platform Win32 modules retain unsafe code.
+Residual: abrupt process termination still relies on the existing Windows job object and POSIX parent watchdog. Verified by the Rust bridge lifecycle and release-slot tests.
+
+#### T243 credential handling - Search credentials leaked to a new origin when endpoint changes before key validation (`research/search_providers.py`, `desktop/bridge/routes/rag.py`, B1/B2, 2026-12-31)
+- **Spoofing:** Stored credentials are bound to their normalized origin at save time (`bound_origin`); `get_search_api_key()` withholds a stored key whose recorded origin differs from the active `endpoint_url` origin, so a spoofed or changed endpoint cannot receive a credential bound to a different host.
+- **Tampering:** `_update_web_search_config()` decides whether the origin changed before touching `config.json`; the API key is validated/saved/cleared first (fail-fast), and `config.json` is persisted only after the credential step succeeds. A failed credential step leaves `config.json` at the old origin, preventing an induced mismatch between the persisted endpoint and the stored key.
+- **Repudiation:** The save response message explicitly states when a previous stored API key was cleared because the endpoint origin changed.
+- **Information disclosure:** On origin change without an explicit new key, the stale key is cleared before `config.json` is updated, so the old key is never paired with the new origin (CWE-668).
+- **Denial of service:** Credential validation failures return `(False, msg, {})` with a clear error and no partial state; valid flows continue unaffected.
+- **Elevation of privilege:** A local caller cannot induce `config.json` to point at a new origin while retaining a credential bound to the old origin; credential reuse is restricted strictly to the persisted origin.
+Residual: A hostname saved while offline defers origin binding until DNS resolution at search/test time; an authenticated local caller can still save a new origin with a new key. Verified by `tests/test_web_search_providers.py` (`test_origin_change_fails_when_credential_save_fails_config_untouched`, `test_origin_change_fails_when_credential_clear_fails_config_untouched`, `test_get_search_api_key_withholds_on_origin_mismatch`).

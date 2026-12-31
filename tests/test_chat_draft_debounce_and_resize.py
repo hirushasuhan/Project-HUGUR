@@ -163,6 +163,9 @@ function buildContext(opts = {}) {
     chatSessions: opts.chatSessions || [],
     chatHistoryReadyPromise: null,
     chatHistoryLifecycleBound: false,
+    chatDrafts: {},
+    _chatDraftsDirty: false,
+    _chatDraftsSaveTimer: null,
     chatHistorySidebar: null,
     btnToggleChatHistory: null,
     chatHistoryStore: {
@@ -215,12 +218,13 @@ function buildContext(opts = {}) {
       return false;
     },
   });
+  ctx.uiState = ctx;
 
   const codeParts = [extractDraftBlock(appSrc)];
   if (opts.includeLifecycle) {
     // Extract initChatHistory's lifecycle listener block plus the unified onAppWindowHidden coordinator.
     const initSrc = extractFunction(appSrc, "initChatHistory");
-    const m = /if \(!chatHistoryLifecycleBound\) \{[\s\S]*?\n  \}/.exec(initSrc);
+    const m = /if \(!(?:uiState\.)?chatHistoryLifecycleBound\) \{[\s\S]*?\n  \}/.exec(initSrc);
     if (!m) throw new Error("chatHistoryLifecycleBound block not found in initChatHistory");
     const hiddenFn = extractFunction(appSrc, "onAppWindowHidden");
     codeParts.push(hiddenFn);
