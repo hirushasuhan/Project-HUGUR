@@ -7,10 +7,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import desktop.bridge_server as bridge_server
+from desktop.bridge.controllers import chat as chat_controller
+from desktop.bridge.controllers import (
+    skills_runtime as skills_runtime_controller,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-
-import desktop.bridge_server as bridge_server  # noqa: E402
 
 
 class _FakeChatJobManager:
@@ -63,7 +67,7 @@ class TestSSEErrorLockRelease(unittest.TestCase):
 
         def _run_handler() -> None:
             try:
-                handler._handle_runtime_stream()
+                skills_runtime_controller.handle_runtime_stream(handler)
             except BaseException as exc:  # pragma: no cover - defensive capture
                 worker_exc.append(exc)
 
@@ -120,7 +124,7 @@ class TestSSEErrorLockRelease(unittest.TestCase):
 
         def _run_handler() -> None:
             try:
-                handler._handle_chat_stream("missing-task-id")
+                chat_controller.handle_chat_stream(handler, "missing-task-id")
             except BaseException as exc:  # pragma: no cover - defensive capture
                 worker_exc.append(exc)
 
@@ -177,7 +181,7 @@ class TestSSEErrorLockRelease(unittest.TestCase):
 
         def _run_handler() -> None:
             try:
-                handler._handle_chat_stream("existing-task-id")
+                chat_controller.handle_chat_stream(handler, "existing-task-id")
             except BaseException as exc:  # pragma: no cover - defensive capture
                 worker_exc.append(exc)
 

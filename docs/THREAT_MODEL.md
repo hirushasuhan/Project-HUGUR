@@ -1,4 +1,4 @@
-# Threat Model (v0.5 — HUGUR AI Rebrand & Post-v1.5.2-beta.1 Sync, updated 2026-12-30)
+# Threat Model (v0.5 — HUGUR AI Rebrand & Post-v1.5.2-beta.1 Sync, updated 2026-12-31)
 
 HUGUR AI (formerly Personal Agentic AI / PAI) ingests untrusted internet data, may eventually rewrite its own code and drives desktop workflows via Tauri/bridge APIs, local Ollama, cloud AI pools, MCP servers, and OS automation. This document lists what we defend, from whom, and what is still open. It is a living document: **every phase and every new feature must update it alongside [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md) and [STRIDE_THREAT_MODEL.md](STRIDE_THREAT_MODEL.md) before completion (per [AGENTS.md](../AGENTS.md)).**
 
@@ -19,7 +19,7 @@ Summary view (see full multi-subsystem Mermaid diagrams and `B1`–`B8` inventor
                                                                                                       │
  AI-generated code (UNTRUSTED) ──► Tier 1 AST ──► Tier 2 OS Sandbox (AppContainer/bwrap/WSB) ──► HMAC Verdict ──► Workspace
                                                                                                       │
- Desktop WebView / Loopback Caller ──► Tauri Shell (hugur-desktop) ──► desktop/bridge (RouteRegistry, 127.0.0.1:dynamic_port) ──► Local Store / Tools
+ Desktop WebView / Loopback Caller ──► Tauri Shell (hugur-desktop) ──► desktop/bridge (acyclic RouteRegistry + controllers/ + typed error boundaries, 127.0.0.1:dynamic_port) ──► Local Store / Tools
 ```
 Everything left of the Reasoner, Sandbox Gate, or Bridge Boundary is untrusted until verified. Generated code is untrusted *even though HUGUR wrote it*.
 

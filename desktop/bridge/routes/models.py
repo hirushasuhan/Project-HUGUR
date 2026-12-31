@@ -10,6 +10,8 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..controllers.diagnostics import handle_get_models
+from ..controllers.skills_runtime import handle_hub_queue_stream, handle_pull_model
 from ..events import (
     _bridge_event_bus,
     _get_shared_deep_hardware_snapshot,
@@ -60,15 +62,15 @@ from ..router import RouteContext, RouteRegistry
 from ..state import runtime_state
 
 
-def _get_route_5(self: Any, ctx: RouteContext) -> None:
-    self._handle_get_models()
+def get_models(self: Any, ctx: RouteContext) -> None:
+    handle_get_models(self)
 
 
-def _get_route_6(self: Any, ctx: RouteContext) -> None:
+def get_models_recommended(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "recommended": load_recommended_catalog()})
 
 
-def _get_route_57(self: Any, ctx: RouteContext) -> None:
+def get_models_storage(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     target_p = (
         query_params.get("path", [get_model_storage_path()])[0]
@@ -85,7 +87,7 @@ def _get_route_57(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_58(self: Any, ctx: RouteContext) -> None:
+def get_models_preflight_fit(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     m_tag = query_params.get("model", [""])[0].strip()
     target_p = (
@@ -96,13 +98,13 @@ def _get_route_58(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, **readiness})
 
 
-def _get_route_59(self: Any, ctx: RouteContext) -> None:
+def get_models_load_config(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     status_code, payload = _handle_get_model_load_config(query_params)
     self._send_json(payload, status=status_code)
 
 
-def _get_route_60(self: Any, ctx: RouteContext) -> None:
+def get_models_search(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     q = (query_params.get("q", [""])[0] or "").strip()
     try:
@@ -113,18 +115,18 @@ def _get_route_60(self: Any, ctx: RouteContext) -> None:
     self._send_json(payload, status=status_code)
 
 
-def _get_route_61(self: Any, ctx: RouteContext) -> None:
+def get_models_hf_files(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     repo_id = (query_params.get("repo_id", [""])[0] or "").strip()
     status_code, payload = list_huggingface_gguf_files(repo_id)
     self._send_json(payload, status=status_code)
 
 
-def _get_route_62(self: Any, ctx: RouteContext) -> None:
+def get_models_gguf_roots(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "roots": list_external_gguf_roots_info()})
 
 
-def _get_route_63(self: Any, ctx: RouteContext) -> None:
+def get_hub_search(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     q = query_params.get("q", [""])[0].strip()
     reg = query_params.get("registry", ["all"])[0].strip().lower()
@@ -151,7 +153,7 @@ def _get_route_63(self: Any, ctx: RouteContext) -> None:
     self._send_json(res)
 
 
-def _get_route_64(self: Any, ctx: RouteContext) -> None:
+def get_hub_model_detail(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     mid = (
         query_params.get("id", [""])[0].strip()
@@ -168,7 +170,7 @@ def _get_route_64(self: Any, ctx: RouteContext) -> None:
     self._send_json(res, status=200 if res.get("success") else 400)
 
 
-def _get_route_65(self: Any, ctx: RouteContext) -> None:
+def get_hub_watch_folders(self: Any, ctx: RouteContext) -> None:
     snap = _get_shared_deep_hardware_snapshot(cpu_sample_ms=10, fresh=False)
     self._send_json(
         {
@@ -180,7 +182,7 @@ def _get_route_65(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_66(self: Any, ctx: RouteContext) -> None:
+def get_hub_queue(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     stream_flag = query_params.get("stream", ["0"])[0].strip().lower() in (
         "1",
@@ -189,7 +191,7 @@ def _get_route_66(self: Any, ctx: RouteContext) -> None:
     )
     accept_hdr = (self.headers.get("Accept") or "").lower()
     if stream_flag or "text/event-stream" in accept_hdr:
-        self._handle_hub_queue_stream()
+        handle_hub_queue_stream(self)
     else:
         self._send_json(
             {
@@ -199,11 +201,11 @@ def _get_route_66(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _get_route_83(self: Any, ctx: RouteContext) -> None:
+def get_local_server_status(self: Any, ctx: RouteContext) -> None:
     self._send_json(_openai_local_server.get_status())
 
 
-def _get_route_84(self: Any, ctx: RouteContext) -> None:
+def get_local_server_logs(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     status_filter = (query_params.get("status", ["all"])[0] or "all").strip().lower()
     try:
@@ -233,7 +235,7 @@ def _get_route_84(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_85(self: Any, ctx: RouteContext) -> None:
+def get_path_startswith_api_local_server_logs(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     raw_log_id = path[len("/api/local-server/logs/") :].strip()
     if not re.fullmatch(r"[1-9][0-9]{0,12}", raw_log_id):
@@ -252,12 +254,12 @@ def _get_route_85(self: Any, ctx: RouteContext) -> None:
             self._send_json({"success": True, "log": detail})
 
 
-def _post_route_105(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_pull_model(body)
+def post_models_pull(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_pull_model(self, body)
 
 
-def _post_route_106(self: Any, ctx: RouteContext) -> None:
+def post_models_delete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     raw_name = body.get("name")
     if raw_name is None or raw_name == "":
@@ -284,12 +286,12 @@ def _post_route_106(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_107(self: Any, ctx: RouteContext) -> None:
+def post_models_recommended_refresh(self: Any, ctx: RouteContext) -> None:
     recs, sync_meta = refresh_recommended_catalog_with_status()
     self._send_json({"success": True, "recommended": recs, "sync": sync_meta})
 
 
-def _post_route_108(self: Any, ctx: RouteContext) -> None:
+def post_models_storage(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     custom_p = str(body.get("path") or "").strip()
     if not custom_p:
@@ -347,7 +349,7 @@ def _post_route_108(self: Any, ctx: RouteContext) -> None:
             self._send_json(resp_payload)
 
 
-def _post_route_109(self: Any, ctx: RouteContext) -> None:
+def post_models_import_gguf(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     import_p = str(body.get("path") or "").strip()
     action = str(body.get("action") or "link_root").strip().lower()
@@ -388,7 +390,7 @@ def _post_route_109(self: Any, ctx: RouteContext) -> None:
     self._send_json(payload, status=status_code)
 
 
-def _post_route_111(self: Any, ctx: RouteContext) -> None:
+def post_models_load_config(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     status_code, payload = _handle_post_model_load_config(body or {})
     self._send_json(payload, status=status_code)
@@ -455,7 +457,7 @@ def _check_cloud_model_key_requirement(
     )
 
 
-def _post_route_112(self: Any, ctx: RouteContext) -> None:
+def post_models_switch(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     m = str(body.get("model") or "").strip()
     preload = bool(body.get("preload", False))
@@ -541,7 +543,7 @@ def _post_route_112(self: Any, ctx: RouteContext) -> None:
             )
 
 
-def _post_route_113(self: Any, ctx: RouteContext) -> None:
+def post_models_eject(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     eject_all = bool(body.get("eject_all", False))
     target_engine = (
@@ -688,7 +690,7 @@ def _post_route_113(self: Any, ctx: RouteContext) -> None:
             self._send_json({"success": False, "error": str(exc)}, status=500)
 
 
-def _post_route_114(self: Any, ctx: RouteContext) -> None:
+def post_hub_watch_folders(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     action = str(body.get("action") or "add").strip().lower()
     if action == "add":
@@ -724,7 +726,7 @@ def _post_route_114(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_115(self: Any, ctx: RouteContext) -> None:
+def post_hub_reindex(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     force = bool(body.get("force", False))
     folders = body.get("folders") if isinstance(body.get("folders"), list) else None
@@ -734,7 +736,7 @@ def _post_route_115(self: Any, ctx: RouteContext) -> None:
     self._send_json(res)
 
 
-def _post_route_116(self: Any, ctx: RouteContext) -> None:
+def post_hub_queue(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     action = str(body.get("action") or "enqueue").strip().lower()
     if action == "enqueue":
@@ -790,7 +792,7 @@ def _post_route_116(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_219(self: Any, ctx: RouteContext) -> None:
+def post_local_server_start(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     res = _openai_local_server.start(
         port=body.get("port") if isinstance(body, dict) else None
@@ -799,22 +801,22 @@ def _post_route_219(self: Any, ctx: RouteContext) -> None:
     self._send_json(res, status=code)
 
 
-def _post_route_220(self: Any, ctx: RouteContext) -> None:
+def post_local_server_stop(self: Any, ctx: RouteContext) -> None:
     self._send_json(_openai_local_server.stop())
 
 
-def _post_route_221(self: Any, ctx: RouteContext) -> None:
+def post_local_server_config(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     res = _openai_local_server.update_config(body if isinstance(body, dict) else {})
     code = 409 if res.get("port_conflict") else (200 if res.get("success") else 400)
     self._send_json(res, status=code)
 
 
-def _post_route_222(self: Any, ctx: RouteContext) -> None:
+def post_local_server_logs_clear(self: Any, ctx: RouteContext) -> None:
     self._send_json(_openai_local_server.clear_logs())
 
 
-def _delete_route_235(self: Any, ctx: RouteContext) -> None:
+def delete_models_gguf_roots(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     body = ctx.body
     target_path = (query_params.get("path", [""])[0] or "").strip()
@@ -829,80 +831,100 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register_paths(
         "GET",
         ("/api/models", "/api/installed-models"),
-        _get_route_5,
+        get_models,
         namespace="models",
     )
     registry.register(
-        "GET", "/api/models/recommended", _get_route_6, namespace="models"
-    )
-    registry.register("GET", "/api/models/storage", _get_route_57, namespace="models")
-    registry.register(
-        "GET", "/api/models/preflight_fit", _get_route_58, namespace="models"
+        "GET", "/api/models/recommended", get_models_recommended, namespace="models"
     )
     registry.register(
-        "GET", "/api/models/load_config", _get_route_59, namespace="models"
-    )
-    registry.register("GET", "/api/models/search", _get_route_60, namespace="models")
-    registry.register("GET", "/api/models/hf_files", _get_route_61, namespace="models")
-    registry.register(
-        "GET", "/api/models/gguf_roots", _get_route_62, namespace="models"
-    )
-    registry.register("GET", "/api/hub/search", _get_route_63, namespace="models")
-    registry.register("GET", "/api/hub/model_detail", _get_route_64, namespace="models")
-    registry.register(
-        "GET", "/api/hub/watch_folders", _get_route_65, namespace="models"
-    )
-    registry.register("GET", "/api/hub/queue", _get_route_66, namespace="models")
-    registry.register(
-        "GET", "/api/local-server/status", _get_route_83, namespace="models"
+        "GET", "/api/models/storage", get_models_storage, namespace="models"
     )
     registry.register(
-        "GET", "/api/local-server/logs", _get_route_84, namespace="models"
+        "GET", "/api/models/preflight_fit", get_models_preflight_fit, namespace="models"
+    )
+    registry.register(
+        "GET", "/api/models/load_config", get_models_load_config, namespace="models"
+    )
+    registry.register(
+        "GET", "/api/models/search", get_models_search, namespace="models"
+    )
+    registry.register(
+        "GET", "/api/models/hf_files", get_models_hf_files, namespace="models"
+    )
+    registry.register(
+        "GET", "/api/models/gguf_roots", get_models_gguf_roots, namespace="models"
+    )
+    registry.register("GET", "/api/hub/search", get_hub_search, namespace="models")
+    registry.register(
+        "GET", "/api/hub/model_detail", get_hub_model_detail, namespace="models"
+    )
+    registry.register(
+        "GET", "/api/hub/watch_folders", get_hub_watch_folders, namespace="models"
+    )
+    registry.register("GET", "/api/hub/queue", get_hub_queue, namespace="models")
+    registry.register(
+        "GET", "/api/local-server/status", get_local_server_status, namespace="models"
+    )
+    registry.register(
+        "GET", "/api/local-server/logs", get_local_server_logs, namespace="models"
     )
     registry.register(
         "GET",
         'path.startswith("/api/local-server/logs/")',
-        _get_route_85,
+        get_path_startswith_api_local_server_logs,
         namespace="models",
         matcher=lambda path: path.startswith("/api/local-server/logs/"),
     )
-    registry.register("POST", "/api/models/pull", _post_route_105, namespace="models")
-    registry.register("POST", "/api/models/delete", _post_route_106, namespace="models")
+    registry.register("POST", "/api/models/pull", post_models_pull, namespace="models")
     registry.register(
-        "POST", "/api/models/recommended/refresh", _post_route_107, namespace="models"
+        "POST", "/api/models/delete", post_models_delete, namespace="models"
     )
     registry.register(
-        "POST", "/api/models/storage", _post_route_108, namespace="models"
+        "POST",
+        "/api/models/recommended/refresh",
+        post_models_recommended_refresh,
+        namespace="models",
     )
     registry.register(
-        "POST", "/api/models/import_gguf", _post_route_109, namespace="models"
+        "POST", "/api/models/storage", post_models_storage, namespace="models"
     )
     registry.register(
-        "POST", "/api/models/load_config", _post_route_111, namespace="models"
-    )
-    registry.register("POST", "/api/models/switch", _post_route_112, namespace="models")
-    registry.register("POST", "/api/models/eject", _post_route_113, namespace="models")
-    registry.register(
-        "POST", "/api/hub/watch_folders", _post_route_114, namespace="models"
-    )
-    registry.register("POST", "/api/hub/reindex", _post_route_115, namespace="models")
-    registry.register("POST", "/api/hub/queue", _post_route_116, namespace="models")
-    registry.register(
-        "POST", "/api/local-server/start", _post_route_219, namespace="models"
+        "POST", "/api/models/import_gguf", post_models_import_gguf, namespace="models"
     )
     registry.register(
-        "POST", "/api/local-server/stop", _post_route_220, namespace="models"
+        "POST", "/api/models/load_config", post_models_load_config, namespace="models"
     )
     registry.register(
-        "POST", "/api/local-server/config", _post_route_221, namespace="models"
+        "POST", "/api/models/switch", post_models_switch, namespace="models"
     )
     registry.register(
-        "POST", "/api/local-server/logs/clear", _post_route_222, namespace="models"
+        "POST", "/api/models/eject", post_models_eject, namespace="models"
+    )
+    registry.register(
+        "POST", "/api/hub/watch_folders", post_hub_watch_folders, namespace="models"
+    )
+    registry.register("POST", "/api/hub/reindex", post_hub_reindex, namespace="models")
+    registry.register("POST", "/api/hub/queue", post_hub_queue, namespace="models")
+    registry.register(
+        "POST", "/api/local-server/start", post_local_server_start, namespace="models"
+    )
+    registry.register(
+        "POST", "/api/local-server/stop", post_local_server_stop, namespace="models"
+    )
+    registry.register(
+        "POST", "/api/local-server/config", post_local_server_config, namespace="models"
+    )
+    registry.register(
+        "POST",
+        "/api/local-server/logs/clear",
+        post_local_server_logs_clear,
+        namespace="models",
     )
     registry.register(
         "DELETE",
         "/api/models/gguf_roots",
-        _delete_route_235,
+        delete_models_gguf_roots,
         namespace="models",
         parse_json_body=True,
     )

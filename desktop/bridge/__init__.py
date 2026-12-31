@@ -62,16 +62,53 @@ _BOOT_MODULE_NAMES: tuple[str, ...] = (
 
 # Non-boot domain modules loaded lazily on first symbol access or route dispatch.
 _LAZY_MODULE_NAMES: tuple[str, ...] = (
+    "title_utils",
+    "static_cache",
+    "inference_params",
+    "release_helpers",
+    "singletons",
+    "models_config",
+    "models_vision",
+    "models_ollama",
+    "models_catalog",
+    "models_storage",
+    "models_load_config",
     "models_service",
     "presets",
     "prompts",
+    "local_inference",
+    "local_inference_chat",
+    "system_hardware",
+    "system_media",
+    "system_titles",
+    "system_cowork",
     "system_service",
     "events",
+    "chat_jobs_sessions",
     "chat_jobs",
+    "chat_pipeline_prep",
+    "chat_pipeline_context",
+    "chat_pipeline_exec",
+    "chat_pipeline_post",
     "chat_pipeline",
     "updater",
+    "openai_local_translators",
+    "openai_local_chat",
+    "openai_local_responses",
+    "openai_local_anthropic",
     "openai_local",
-    "handler_methods",
+)
+
+_CONTROLLER_MODULE_NAMES: tuple[str, ...] = (
+    "chat",
+    "diagnostics",
+    "mcp_probe",
+    "projects",
+    "sessions",
+    "skills_runtime",
+    "team",
+    "team_para",
+    "tools",
 )
 
 # Static map from lazy domain module -> exported symbol names (PEP 562 dispatch).
@@ -430,10 +467,13 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_RUNTIME_SSE_LOCK",
         "_RUNTIME_SSE_WAIT_SLICE_SEC",
         "_bridge_event_bus",
+        "_extract_cowork_str",
+        "_extract_cowork_str_list",
         "_flush_graph_bridge_cache_on_shutdown",
         "_get_shared_deep_hardware_snapshot",
         "_is_cloud_or_auto_model_name",
         "_is_socket_closed",
+        "_publish_cowork_event",
         "_runtime_lifecycle_mgr",
         "_runtime_telemetry_broadcaster",
         "_shutdown_runtime_telemetry_resources",
@@ -449,9 +489,6 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_CachedSessionEntry",
         "_agent_executor",
         "_chat_job_manager",
-        "_extract_cowork_str",
-        "_extract_cowork_str_list",
-        "_publish_cowork_event",
     ),
     "chat_pipeline": (
         "GITHUB_REPO_NAME",
@@ -459,7 +496,6 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "PAI_CURRENT_VERSION",
         "VALID_CONTEXT_OVERFLOW_POLICIES",
         "VALID_REASONING_EFFORT_LEVELS",
-        "_ChatPipelineHandlerMixin",
         "_DATA_IMAGE_BASE64_RE",
         "_FOLLOWUP_DEFAULT_TIMEOUT_SEC",
         "_FOLLOWUP_MAX_ASSISTANT_CHARS",
@@ -577,7 +613,6 @@ _LAZY_MODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "_translate_anthropic_tool_choice",
         "_translate_anthropic_tools",
     ),
-    "handler_methods": ("_BridgeDomainHandlerMixin",),
 }
 
 _SYMBOL_TO_MODULE: dict[str, str] = {}
@@ -622,6 +657,14 @@ def _sync_side_effect_imports() -> None:
         side_route = sys.modules.get(route_prefix + route_name)
         if side_route is not None:
             _register_loaded_route_module(route_name, side_route)
+    ctrl_prefix = f"{__name__}.controllers."
+    for ctrl_name in _CONTROLLER_MODULE_NAMES:
+        ctrl_key = f"controllers.{ctrl_name}"
+        if ctrl_key in _LOADED_ROUTE_MODULES:
+            continue
+        side_ctrl = sys.modules.get(ctrl_prefix + ctrl_name)
+        if side_ctrl is not None:
+            _register_loaded_route_module(ctrl_key, side_ctrl)
 
 
 def _iter_loaded_modules() -> list[ModuleType]:

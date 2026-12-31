@@ -276,6 +276,8 @@ class TestBridgeServerOverflowPolicy(unittest.TestCase):
             "ephemeral": True,
         }
 
+        from desktop.bridge.controllers import chat as chat_controller
+
         with (
             patch.object(
                 bridge_server, "_execute_local_with_failover"
@@ -296,7 +298,7 @@ class TestBridgeServerOverflowPolicy(unittest.TestCase):
         ):
             # 1) Direct POST /api/chat handler
             handler, sent = self._make_stub_handler()
-            handler._handle_chat(dict(body))
+            chat_controller.handle_chat(handler, dict(body))
             self.assertEqual(len(sent), 1)
             res_chat, status_chat = sent[0]
             self.assertEqual(status_chat, 200)
@@ -309,7 +311,7 @@ class TestBridgeServerOverflowPolicy(unittest.TestCase):
 
             # 2) Async POST /api/chat/submit handler
             handler_sub, sent_sub = self._make_stub_handler()
-            handler_sub._handle_chat_submit(dict(body))
+            chat_controller.handle_chat_submit(handler_sub, dict(body))
             self.assertEqual(len(sent_sub), 1)
             sub_ack, status_sub = sent_sub[0]
             self.assertEqual(status_sub, 200)

@@ -7,9 +7,6 @@ import hmac
 import json
 import os
 import sys
-import types
-from collections import deque
-from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any
@@ -34,162 +31,6 @@ from .lazy import (
 from .logging_store import _log
 from .routes import BRIDGE_ROUTER
 from .state import runtime_state
-
-_CHAT_PIPELINE_METHODS: tuple[str, ...] = (
-    "_compact_and_align_conversation_history",
-    "_check_image_generation_availability",
-    "_execute_chat_pipeline_sync",
-    "_execute_chat_pipeline_sync_impl",
-    "_handle_chat",
-    "_handle_chat_stream",
-    "_handle_chat_submit",
-    "_handle_chat_compare_submit",
-    "_handle_chat_compare_merge",
-    "_handle_chat_followups",
-    "_handle_promote_chat_session",
-    "_handle_close_ephemeral_session",
-    "_handle_chat_title",
-)
-
-_DEFERRED_HANDLER_METHODS: tuple[str, ...] = (
-    "_handle_session_import",
-    "_handle_session_archive",
-    "_handle_sessions_archive_all",
-    "_handle_sessions_unarchive_all",
-    "_handle_session_dag_get",
-    "_execute_session_dag_mutation",
-    "_handle_session_branch_switch",
-    "_handle_session_branch_fork",
-    "_handle_session_clone",
-    "_handle_session_branch_patch",
-    "_handle_session_branch_delete",
-    "_handle_session_turn_patch",
-    "_handle_session_turn_delete",
-    "_run_humanizer_llm",
-    "_handle_tools_status",
-    "_handle_tools_detect",
-    "_handle_tools_humanize",
-    "_handle_tools_grammar",
-    "_handle_tools_plagiarism",
-    "_handle_tools_extract_file",
-    "_build_status_payload",
-    "_build_memory_status_payload",
-    "_build_team_status_payload",
-    "_handle_status",
-    "_handle_events_stream",
-    "_handle_get_models",
-    "_handle_get_cloud_config",
-    "_collect_doctor_payload",
-    "_handle_doctor",
-    "_redact_log_entry",
-    "_handle_logs_query",
-    "_handle_diagnostics_export",
-    "_handle_logs_stream",
-    "_handle_diagnostics_bundle",
-    "_handle_projects_list",
-    "_handle_project_save",
-    "_handle_project_set_active",
-    "_handle_project_delete",
-    "_handle_project_files",
-    "_handle_project_file_content",
-    "_handle_project_file_save",
-    "_handle_team_roster",
-    "_handle_team_assign",
-    "_handle_team_status",
-    "_handle_team_office_control",
-    "_handle_team_ticket",
-    "_handle_team_hire",
-    "_handle_team_budget",
-    "_handle_team_routine",
-    "_handle_team_para_memory",
-    "_para_write_entity",
-    "_para_delete_entry",
-    "_handle_team_cancel",
-    "_handle_team_run",
-    "_dispatch_async_team_task",
-    "_handle_team_explore",
-    "_handle_team_plan",
-    "_handle_team_debug",
-    "_handle_skills_list",
-    "_run_pc_diagnostic_action",
-    "_handle_skill_toggle",
-    "_handle_hub_queue_stream",
-    "_handle_pull_model",
-    "_handle_select_folder",
-    "_handle_select_file",
-    "_handle_image_save_as",
-    "_handle_system_preflight",
-    "_handle_runtime_stream",
-    "_handle_antigravity_run",
-    "_handle_antigravity_status",
-    "_handle_antigravity_stop",
-)
-
-_DEFERRED_HANDLER_STATICMETHODS: tuple[str, ...] = (
-    "_get_ecc_skills_state_path",
-    "_parse_session_dag_path",
-    "_parse_protected_terms",
-    "_para_is_automatic",
-    "_para_safe_slug",
-    "_para_sanitize_content",
-    "_para_list_entries",
-    "_pick_humanizer_local_model",
-)
-
-_DEFERRED_HANDLER_CLASSMETHODS: tuple[str, ...] = (
-    "_load_ecc_skills_state",
-    "_save_ecc_skills_state",
-)
-
-
-def _load_mixin(mod_name: str, cls_name: str) -> Any:
-    bridge_pkg = sys.modules.get(__package__ or "")
-    if bridge_pkg is not None:
-        load_fn = getattr(bridge_pkg, "load_domain_module", None)
-        mod = load_fn(mod_name) if callable(load_fn) else getattr(bridge_pkg, mod_name)
-    else:
-        import importlib
-
-        mod = importlib.import_module(f".{mod_name}", __package__)
-    return getattr(mod, cls_name)
-
-
-def _make_lazy_mixin_method(
-    mod_name: str, cls_name: str, method_name: str
-) -> Callable[..., Any]:
-    def _forward(self: Any, *args: Any, **kwargs: Any) -> Any:
-        mixin = _load_mixin(mod_name, cls_name)
-        return getattr(mixin, method_name)(self, *args, **kwargs)
-
-    _forward.__name__ = method_name
-    _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
-    return _forward
-
-
-def _make_lazy_mixin_staticmethod(
-    mod_name: str, cls_name: str, method_name: str
-) -> staticmethod[Any, Any]:
-    def _forward(*args: Any, **kwargs: Any) -> Any:
-        mixin = _load_mixin(mod_name, cls_name)
-        return getattr(mixin, method_name)(*args, **kwargs)
-
-    _forward.__name__ = method_name
-    _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
-    return staticmethod(_forward)
-
-
-def _make_lazy_mixin_classmethod(
-    mod_name: str, cls_name: str, method_name: str
-) -> classmethod[Any, Any, Any]:
-    def _forward(cls: type[Any], *args: Any, **kwargs: Any) -> Any:
-        mixin = _load_mixin(mod_name, cls_name)
-        raw = mixin.__dict__[method_name]
-        fn = raw.__func__ if isinstance(raw, classmethod) else raw
-        return fn(cls, *args, **kwargs)
-
-    _forward.__name__ = method_name
-    _forward.__qualname__ = f"PAIBridgeHandler.{method_name}"
-    return classmethod(_forward)
 
 
 class PAIBridgeHandler(BaseHTTPRequestHandler):
@@ -271,7 +112,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
         allow_immutable: bool = True,
     ) -> bool:
         """Serve a static UI asset with ETag revalidation, Cache-Control, and mtime-keyed gzip."""
-        from .system_service import (
+        from .static_cache import (
             _STATIC_COMPRESSIBLE_MEDIA_TYPES,
             _STATIC_IMMUTABLE_CACHE_CONTROL,
             _accepts_gzip,
@@ -545,7 +386,7 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 _ensure = getattr(_bridge_pkg, "ensure_domain_modules", None)
                 if callable(_ensure):
                     _ensure("presets", "models_service")
-            from .presets import _gguf_indexer, _hub_download_mgr
+            from .singletons import _gguf_indexer, _hub_download_mgr
 
             ok_dir, dir_err, resolved_dir = _hub_download_mgr.validate_target_dir(
                 stripped
@@ -690,106 +531,3 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
                 return False
 
         return True
-
-
-for _chat_method_name in _CHAT_PIPELINE_METHODS:
-    setattr(
-        PAIBridgeHandler,
-        _chat_method_name,
-        _make_lazy_mixin_method(
-            "chat_pipeline", "_ChatPipelineHandlerMixin", _chat_method_name
-        ),
-    )
-
-for _handler_method_name in _DEFERRED_HANDLER_METHODS:
-    setattr(
-        PAIBridgeHandler,
-        _handler_method_name,
-        _make_lazy_mixin_method(
-            "handler_methods", "_BridgeDomainHandlerMixin", _handler_method_name
-        ),
-    )
-
-for _handler_static_name in _DEFERRED_HANDLER_STATICMETHODS:
-    setattr(
-        PAIBridgeHandler,
-        _handler_static_name,
-        _make_lazy_mixin_staticmethod(
-            "handler_methods", "_BridgeDomainHandlerMixin", _handler_static_name
-        ),
-    )
-
-for _handler_class_name in _DEFERRED_HANDLER_CLASSMETHODS:
-    setattr(
-        PAIBridgeHandler,
-        _handler_class_name,
-        _make_lazy_mixin_classmethod(
-            "handler_methods", "_BridgeDomainHandlerMixin", _handler_class_name
-        ),
-    )
-
-
-_HANDLER_PATCH_HISTORY: dict[str, deque[Any]] = {}
-
-
-def _get_loaded_handler_methods_module() -> types.ModuleType | None:
-    bridge_pkg = sys.modules.get(__package__ or "")
-    if bridge_pkg is not None:
-        get_loaded = getattr(bridge_pkg, "get_loaded_module", None)
-        if callable(get_loaded):
-            mod = get_loaded("handler_methods")
-            if isinstance(mod, types.ModuleType):
-                return mod
-    mod = sys.modules.get(f"{__package__}.handler_methods")
-    return mod if isinstance(mod, types.ModuleType) else None
-
-
-def _load_handler_methods_module() -> types.ModuleType:
-    bridge_pkg = sys.modules.get(__package__ or "")
-    if bridge_pkg is not None:
-        load_fn = getattr(bridge_pkg, "load_domain_module", None)
-        if callable(load_fn):
-            mod = load_fn("handler_methods")
-            if isinstance(mod, types.ModuleType):
-                return mod
-    import importlib
-
-    return importlib.import_module(".handler_methods", __package__)
-
-
-class _HandlerModule(types.ModuleType):
-    """Module subclass forwarding deferred handler_methods lookups and test patches."""
-
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("__") and name.endswith("__"):
-            raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
-        mod = _load_handler_methods_module()
-        if hasattr(mod, name):
-            return getattr(mod, name)
-        raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
-
-    def __setattr__(self, name: str, value: Any) -> None:
-        super().__setattr__(name, value)
-        if name.startswith("__") and name.endswith("__"):
-            return
-        mod = _get_loaded_handler_methods_module()
-        if mod is not None and name in mod.__dict__:
-            stack = _HANDLER_PATCH_HISTORY.setdefault(name, deque())
-            stack.append(mod.__dict__[name])
-            mod.__dict__[name] = value
-
-    def __delattr__(self, name: str) -> None:
-        super().__delattr__(name)
-        mod = _get_loaded_handler_methods_module()
-        stack = _HANDLER_PATCH_HISTORY.get(name)
-        if stack:
-            orig = stack.pop()
-            if not stack:
-                _HANDLER_PATCH_HISTORY.pop(name, None)
-            if mod is not None:
-                mod.__dict__[name] = orig
-
-
-_self_mod = sys.modules.get(__name__)
-if _self_mod is not None and not isinstance(_self_mod, _HandlerModule):
-    _self_mod.__class__ = _HandlerModule

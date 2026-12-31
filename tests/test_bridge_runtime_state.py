@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import re
 import subprocess
@@ -128,7 +129,7 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
             query_params={},
             body={"enabled": True, "confirm": True},
         )
-        routes_system._post_route_149(_FakeHandler(), ctx_enable)
+        routes_system.post_desktop_control_toggle(_FakeHandler(), ctx_enable)
         self.assertEqual(sent[-1], ({"success": True, "control_enabled": True}, 200))
         self.assertTrue(chat_pipeline.runtime_state.desktop_control_enabled)
         self.assertTrue(bridge_server._desktop_control_enabled)
@@ -140,7 +141,7 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
             query_params={},
             body={"enabled": False},
         )
-        routes_system._post_route_149(_FakeHandler(), ctx_disable)
+        routes_system.post_desktop_control_toggle(_FakeHandler(), ctx_disable)
         self.assertFalse(chat_pipeline.runtime_state.desktop_control_enabled)
         self.assertFalse(bridge_server._desktop_control_enabled)
 
@@ -263,3 +264,260 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
             bridge_server._desktop_control_enabled = orig_flag
         self.assertIs(chat_pipeline.runtime_state.desktop_control_enabled, orig_flag)
         self.assertIs(bridge_server._desktop_control_enabled, orig_flag)
+
+
+def _iter_production_desktop_files() -> list[pathlib.Path]:
+    files: list[pathlib.Path] = []
+    for py_file in sorted((REPO_ROOT / "desktop").rglob("*.py")):
+        rel = py_file.relative_to(REPO_ROOT).as_posix()
+        if rel.startswith("desktop/tests/") or rel.startswith("desktop/scripts/"):
+            continue
+        files.append(py_file)
+    return files
+
+
+def _module_name_for_path(py_file: pathlib.Path) -> str:
+    rel = py_file.relative_to(REPO_ROOT).as_posix()[:-3]
+    mod = rel.replace("/", ".")
+    if mod.endswith(".__init__"):
+        mod = mod[:-9]
+    return mod
+
+
+def _resolve_relative_import(
+    importer: str, is_pkg: bool, level: int, module: str | None
+) -> str:
+    parts = importer.split(".")
+    base = parts if is_pkg else parts[:-1]
+    if level > 1:
+        base = base[: -(level - 1)]
+    if module:
+        return ".".join([*base, *module.split(".")])
+    return ".".join(base)
+
+
+def _tarjan_sccs(graph: dict[str, set[str]]) -> list[list[str]]:
+    index = 0
+    indices: dict[str, int] = {}
+    lowlink: dict[str, int] = {}
+    stack: list[str] = []
+    on_stack: set[str] = set()
+    sccs: list[list[str]] = []
+
+    def strongconnect(node: str) -> None:
+        nonlocal index
+        indices[node] = index
+        lowlink[node] = index
+        index += 1
+        stack.append(node)
+        on_stack.add(node)
+
+        for nxt in sorted(graph.get(node, ())):
+            if nxt not in indices:
+                strongconnect(nxt)
+                lowlink[node] = min(lowlink[node], lowlink[nxt])
+            elif nxt in on_stack:
+                lowlink[node] = min(lowlink[node], indices[nxt])
+
+        if lowlink[node] == indices[node]:
+            comp: list[str] = []
+            while True:
+                w = stack.pop()
+                on_stack.remove(w)
+                comp.append(w)
+                if w == node:
+                    break
+            sccs.append(comp)
+
+    for node in sorted(graph):
+        if node not in indices:
+            strongconnect(node)
+    return sccs
+
+
+class TestBridgeArchitectureGuards(unittest.TestCase):
+    """Automated AST checks enforcing acyclic layering, size budgets, route hygiene, and error boundaries."""
+
+    def test_zero_static_and_lazy_import_cycles_across_desktop(self) -> None:
+        prod_files = _iter_production_desktop_files()
+        mod_to_file = {_module_name_for_path(p): p for p in prod_files}
+        graph: dict[str, set[str]] = {m: set() for m in mod_to_file}
+
+        for mod, py_file in mod_to_file.items():
+            is_pkg = py_file.name == "__init__.py"
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name in mod_to_file and alias.name != mod:
+                            graph[mod].add(alias.name)
+                elif isinstance(node, ast.ImportFrom):
+                    if node.level > 0:
+                        target = _resolve_relative_import(
+                            mod, is_pkg, node.level, node.module
+                        )
+                    else:
+                        target = node.module or ""
+                    if target in mod_to_file and target != mod:
+                        graph[mod].add(target)
+                    for alias in node.names:
+                        cand = f"{target}.{alias.name}" if target else alias.name
+                        if cand in mod_to_file and cand != mod:
+                            graph[mod].add(cand)
+
+        cycles = [sorted(c) for c in _tarjan_sccs(graph) if len(c) > 1]
+        self.assertEqual(
+            cycles,
+            [],
+            f"Detected static/lazy import cycle(s) in desktop/: {cycles}",
+        )
+
+    def test_bridge_module_and_function_size_budgets(self) -> None:
+        max_file_loc = 1500
+        max_func_loc = 250
+        oversized_files: list[tuple[str, int]] = []
+        oversized_funcs: list[tuple[str, str, int]] = []
+
+        for py_file in sorted(BRIDGE_DIR.rglob("*.py")):
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            text = py_file.read_text(encoding="utf-8")
+            line_count = len(text.splitlines())
+            if line_count > max_file_loc:
+                oversized_files.append((rel, line_count))
+            tree = ast.parse(text, filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    end = getattr(node, "end_lineno", node.lineno) or node.lineno
+                    span = end - node.lineno + 1
+                    if span > max_func_loc:
+                        oversized_funcs.append((rel, node.name, span))
+
+        self.assertEqual(
+            oversized_files,
+            [],
+            f"Bridge modules exceeding {max_file_loc} LOC: {oversized_files}",
+        )
+        self.assertEqual(
+            oversized_funcs,
+            [],
+            f"Bridge functions exceeding {max_func_loc} LOC: {oversized_funcs}",
+        )
+
+    def test_no_numbered_route_wrappers_or_handler_mixin_dispatch(self) -> None:
+        self.assertFalse(
+            (BRIDGE_DIR / "handler_methods.py").exists(),
+            "desktop/bridge/handler_methods.py must remain deleted",
+        )
+        numbered_re = re.compile(r"^_(get|post|put|delete|patch)_route_\d+$")
+        numbered_wrappers: list[tuple[str, str]] = []
+        handler_attr_calls: list[tuple[str, int, str]] = []
+
+        for py_file in sorted((BRIDGE_DIR / "routes").rglob("*.py")):
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if numbered_re.match(node.name):
+                        numbered_wrappers.append((rel, node.name))
+                elif (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "self"
+                    and node.attr.startswith("_handle_")
+                ):
+                    handler_attr_calls.append((rel, node.lineno, node.attr))
+
+        self.assertEqual(
+            numbered_wrappers,
+            [],
+            f"Found numbered route wrappers: {numbered_wrappers}",
+        )
+        self.assertEqual(
+            handler_attr_calls,
+            [],
+            f"Found self._handle_* calls in routes/: {handler_attr_calls}",
+        )
+
+        # Verify PAIBridgeHandler has no _handle_* domain methods
+        handler_file = BRIDGE_DIR / "handler.py"
+        handler_tree = ast.parse(
+            handler_file.read_text(encoding="utf-8"), filename=str(handler_file)
+        )
+        domain_methods: list[str] = []
+        for node in handler_tree.body:
+            if isinstance(node, ast.ClassDef) and node.name == "PAIBridgeHandler":
+                for item in node.body:
+                    if isinstance(
+                        item, (ast.FunctionDef, ast.AsyncFunctionDef)
+                    ) and item.name.startswith("_handle_"):
+                        domain_methods.append(item.name)
+        self.assertEqual(
+            domain_methods,
+            [],
+            f"PAIBridgeHandler must not define domain _handle_* methods: {domain_methods}",
+        )
+
+    def test_no_silent_broad_exception_handlers_in_critical_boundaries(self) -> None:
+        def _is_broad_handler(exc_handler: ast.ExceptHandler) -> bool:
+            if exc_handler.type is None:
+                return True
+            if isinstance(exc_handler.type, ast.Name) and exc_handler.type.id in (
+                "Exception",
+                "BaseException",
+            ):
+                return True
+            if isinstance(exc_handler.type, ast.Tuple):
+                return any(
+                    isinstance(elt, ast.Name)
+                    and elt.id in ("Exception", "BaseException")
+                    for elt in exc_handler.type.elts
+                )
+            return False
+
+        def _is_silent_body(stmts: list[ast.stmt]) -> bool:
+            for stmt in stmts:
+                if isinstance(stmt, (ast.Pass, ast.Continue, ast.Break, ast.Return)):
+                    continue
+                if isinstance(stmt, ast.Raise):
+                    return False
+                # Any call (e.g. logger.warning / _log.error / handler._send_json) makes it observable
+                if any(isinstance(sub, ast.Call) for sub in ast.walk(stmt)):
+                    return False
+            return True
+
+        targets: list[tuple[pathlib.Path, str | None]] = [
+            (REPO_ROOT / "desktop" / "apply_pending_update.py", None),
+            (BRIDGE_DIR / "controllers" / "chat.py", "handle_chat_stream"),
+        ]
+        silent_broad: list[tuple[str, int]] = []
+        for py_file, fn_name in targets:
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            roots: list[ast.AST] = []
+            if fn_name is None:
+                roots.append(tree)
+            else:
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                        and node.name == fn_name
+                    ):
+                        roots.append(node)
+                self.assertTrue(
+                    roots, f"Expected function {fn_name} in {py_file.as_posix()}"
+                )
+            for root_node in roots:
+                for node in ast.walk(root_node):
+                    if (
+                        isinstance(node, ast.ExceptHandler)
+                        and _is_broad_handler(node)
+                        and _is_silent_body(node.body)
+                    ):
+                        silent_broad.append(
+                            (py_file.relative_to(REPO_ROOT).as_posix(), node.lineno)
+                        )
+
+        self.assertEqual(
+            silent_broad,
+            [],
+            f"Found silent broad except Exception blocks: {silent_broad}",
+        )

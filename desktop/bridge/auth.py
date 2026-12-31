@@ -62,10 +62,8 @@ def _mcp_tool_refresh_hw(_args: dict[str, Any]) -> dict[str, Any]:
 
 def _mcp_tool_reclaim_mem(_args: dict[str, Any]) -> dict[str, Any]:
     _ensure_auth_domain_modules("models_service")
-    from .models_service import (
-        _get_active_sidecar_manager,
-        _invalidate_deep_hardware_snapshot_cache,
-    )
+    from .models_config import _invalidate_deep_hardware_snapshot_cache
+    from .singletons import _get_active_sidecar_manager
 
     try:
         return memory_optimizer.prepare_memory_for_engine(
@@ -108,7 +106,7 @@ def _resolve_registered_workspace(
 ) -> tuple[Path | None, int, str | None]:
     """Resolve candidate_path via workspace_guard against registered projects and connected folders."""
     _ensure_auth_domain_modules("models_service")
-    from .models_service import load_projects_data
+    from .models_config import load_projects_data
 
     return workspace_guard.resolve_registered_workspace(
         candidate_path,

@@ -11,27 +11,36 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..auth import _get_adaptive_budget
+from ..controllers.projects import (
+    handle_project_delete,
+    handle_project_file_content,
+    handle_project_file_save,
+    handle_project_files,
+    handle_project_save,
+    handle_project_set_active,
+    handle_projects_list,
+)
 from ..lazy import asdict, is_cloud_model
 from ..logging_store import _log
 from ..models_service import get_current_model
 from ..router import RouteContext, RouteRegistry
 
 
-def _get_route_8(self: Any, ctx: RouteContext) -> None:
-    self._handle_projects_list()
+def get_projects(self: Any, ctx: RouteContext) -> None:
+    handle_projects_list(self)
 
 
-def _get_route_9(self: Any, ctx: RouteContext) -> None:
+def get_projects_files(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_project_files(query_params)
+    handle_project_files(self, query_params)
 
 
-def _get_route_10(self: Any, ctx: RouteContext) -> None:
+def get_projects_file_content(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_project_file_content(query_params)
+    handle_project_file_content(self, query_params)
 
 
-def _get_route_28(self: Any, ctx: RouteContext) -> None:
+def get_context_budget(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     m_name = query_params.get("model", [get_current_model()])[0] or get_current_model()
     b = _get_adaptive_budget(
@@ -40,7 +49,7 @@ def _get_route_28(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "budget": asdict(b)})
 
 
-def _post_route_110(self: Any, ctx: RouteContext) -> None:
+def post_projects_validate_path(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     resolved = Path(str(body.get("path") or "").strip())
     want_create = body.get("create") is True
@@ -98,46 +107,59 @@ def _post_route_110(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_125(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_project_save(body)
+def post_projects_save(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_project_save(self, body)
 
 
-def _post_route_126(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_project_set_active(body)
+def post_projects_set_active(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_project_set_active(self, body)
 
 
-def _post_route_127(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_project_delete(body)
+def post_projects_delete(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_project_delete(self, body)
 
 
-def _post_route_128(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_project_file_save(body)
+def post_projects_file_save(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_project_file_save(self, body)
 
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `projects` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/projects", _get_route_8, namespace="projects")
-    registry.register("GET", "/api/projects/files", _get_route_9, namespace="projects")
+    registry.register("GET", "/api/projects", get_projects, namespace="projects")
     registry.register(
-        "GET", "/api/projects/file/content", _get_route_10, namespace="projects"
-    )
-    registry.register("GET", "/api/context/budget", _get_route_28, namespace="projects")
-    registry.register(
-        "POST", "/api/projects/validate_path", _post_route_110, namespace="projects"
+        "GET", "/api/projects/files", get_projects_files, namespace="projects"
     )
     registry.register(
-        "POST", "/api/projects/save", _post_route_125, namespace="projects"
+        "GET",
+        "/api/projects/file/content",
+        get_projects_file_content,
+        namespace="projects",
     )
     registry.register(
-        "POST", "/api/projects/set_active", _post_route_126, namespace="projects"
+        "GET", "/api/context/budget", get_context_budget, namespace="projects"
     )
     registry.register(
-        "POST", "/api/projects/delete", _post_route_127, namespace="projects"
+        "POST",
+        "/api/projects/validate_path",
+        post_projects_validate_path,
+        namespace="projects",
     )
     registry.register(
-        "POST", "/api/projects/file/save", _post_route_128, namespace="projects"
+        "POST", "/api/projects/save", post_projects_save, namespace="projects"
+    )
+    registry.register(
+        "POST",
+        "/api/projects/set_active",
+        post_projects_set_active,
+        namespace="projects",
+    )
+    registry.register(
+        "POST", "/api/projects/delete", post_projects_delete, namespace="projects"
+    )
+    registry.register(
+        "POST", "/api/projects/file/save", post_projects_file_save, namespace="projects"
     )
