@@ -263,6 +263,9 @@ pub(crate) fn shutdown_bridge_child(state: &AppState) {
     if let Ok(mut job_lock) = state.bridge_job.lock() {
         let _ = job_lock.take();
     }
+    if let Ok(mut port) = state.bridge_port.lock() {
+        *port = 0;
+    }
     if let Ok(mut lifecycle) = state.bridge_lifecycle.lock() {
         *lifecycle = BridgeLifecycleState::Failed("Bridge process was shut down".into());
     }
@@ -671,17 +674,37 @@ fn bridge_package_root(script: &Path) -> Option<PathBuf> {
     Some(script_dir.to_path_buf())
 }
 
+struct BridgeLaunchResult {
+    child: Option<Child>,
+    job: Option<BridgeJobObject>,
+    port: u16,
+    token: String,
+    lifecycle: BridgeLifecycleState,
+}
+
+impl BridgeLaunchResult {
+    fn failed(token: String, reason: impl Into<String>) -> Self {
+        Self {
+            child: None,
+            job: None,
+            port: 0,
+            token,
+            lifecycle: BridgeLifecycleState::Failed(reason.into()),
+        }
+    }
+}
+
 fn spawn_bridge_once<F>(
     script: &Path,
     active_release_dir: Option<&Path>,
     is_shutting_down: &F,
-) -> (Option<Child>, Option<BridgeJobObject>, u16, String, bool)
+) -> BridgeLaunchResult
 where
     F: Fn() -> bool,
 {
     let token = generate_token_or_panic();
     if is_shutting_down() {
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(token, "Application is shutting down");
     }
     let py_bin = resolve_python_path();
     let host_pid = std::process::id().to_string();
@@ -738,13 +761,18 @@ where
 
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => return (None, None, 8765, token, false),
+        Err(err) => {
+            return BridgeLaunchResult::failed(
+                token,
+                format!("Failed to spawn bridge process: {err}"),
+            );
+        }
     };
 
     let job_guard = attach_child_to_kill_on_close_job(&child);
     if is_shutting_down() {
         terminate_bridge_child(&mut child);
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(token, "Application is shutting down");
     }
 
     let ready_port = child
@@ -754,23 +782,40 @@ where
 
     if is_shutting_down() {
         terminate_bridge_child(&mut child);
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(token, "Application is shutting down");
     }
 
     let Some(actual_port) = ready_port else {
         terminate_bridge_child(&mut child);
-        return (None, None, 8765, token, false);
+        return BridgeLaunchResult::failed(
+            token,
+            "Bridge process failed readiness check before reporting a listening port",
+        );
     };
 
-    (Some(child), job_guard, actual_port, token, true)
+    BridgeLaunchResult {
+        child: Some(child),
+        job: job_guard,
+        port: actual_port,
+        token,
+        lifecycle: BridgeLifecycleState::Running,
+    }
 }
 
-fn spawn_bridge_daemon_with_hooks<P, S>(on_progress: P, is_shutting_down: S) -> BridgeBootOutcome
+fn spawn_bridge_daemon_with<R, L, P, S>(
+    mut resolve_target: R,
+    mut launch: L,
+    on_progress: P,
+    is_shutting_down: S,
+) -> BridgeBootOutcome
 where
+    R: FnMut() -> Option<ResolvedBridgeTarget>,
+    L: FnMut(&Path, Option<&Path>, &S) -> BridgeLaunchResult,
     P: Fn(&str, u8),
     S: Fn() -> bool,
 {
     let mut rolled_back = false;
+    let mut last_failure = "Bridge failed to start".to_string();
 
     for attempt in 0..2 {
         if is_shutting_down() {
@@ -790,7 +835,7 @@ where
             on_progress("Starting local HUGUR bridge server...", 22);
         }
 
-        let target = match resolve_bridge_script() {
+        let target = match resolve_target() {
             Some(target) => target,
             None => {
                 return BridgeBootOutcome {
@@ -808,12 +853,18 @@ where
             }
         };
 
-        let (child, job, port, token, ready) = spawn_bridge_once(
+        let BridgeLaunchResult {
+            child,
+            job,
+            port,
+            token,
+            lifecycle,
+        } = launch(
             &target.script_path,
             target.active_release_dir.as_deref(),
             &is_shutting_down,
         );
-        if ready {
+        if child.is_some() && port > 0 && lifecycle == BridgeLifecycleState::Running {
             return BridgeBootOutcome {
                 child,
                 job,
@@ -837,6 +888,10 @@ where
                 lifecycle: BridgeLifecycleState::Failed("Application is shutting down".to_string()),
                 rolled_back,
             };
+        }
+
+        if let BridgeLifecycleState::Failed(reason) = lifecycle {
+            last_failure = reason;
         }
 
         // Automatic rollback if a newly activated release slot failed readiness check
@@ -865,11 +920,22 @@ where
         token: generate_token_or_panic(),
         ready: false,
         owning_install_root: None,
-        lifecycle: BridgeLifecycleState::Failed(
-            "Bridge process failed readiness check".to_string(),
-        ),
+        lifecycle: BridgeLifecycleState::Failed(last_failure),
         rolled_back,
     }
+}
+
+fn spawn_bridge_daemon_with_hooks<P, S>(on_progress: P, is_shutting_down: S) -> BridgeBootOutcome
+where
+    P: Fn(&str, u8),
+    S: Fn() -> bool,
+{
+    spawn_bridge_daemon_with(
+        resolve_bridge_script,
+        spawn_bridge_once,
+        on_progress,
+        is_shutting_down,
+    )
 }
 
 pub(crate) fn spawn_bridge_daemon() -> BridgeBootOutcome {
@@ -1703,8 +1769,14 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&hugur).expect("create empty HUGUR root");
         std::fs::create_dir_all(&slot).expect("create PAI release slot");
         std::fs::write(slot.join("bridge_server.py"), "").expect("write bridge fixture");
-        std::fs::write(releases.join("current.json"), r#"{"version":"1.2.0"}"#)
-            .expect("write PAI current release");
+        let previous = releases.join("1.1.0");
+        std::fs::create_dir_all(&previous).expect("create previous slot");
+        std::fs::write(previous.join("bridge_server.py"), "").expect("write previous bridge");
+        std::fs::write(
+            releases.join("current.json"),
+            r#"{"version":"1.2.0","previous":"1.1.0"}"#,
+        )
+        .expect("write PAI current release");
 
         let roots = [hugur.clone(), pai.clone()];
         assert_eq!(
@@ -1714,10 +1786,59 @@ pub(crate) mod tests {
         let target = resolve_bridge_script_from(Some(&hugur), None, &[], &roots)
             .expect("resolve PAI slot after empty HUGUR root");
         assert_eq!(target.script_path, slot.join("bridge_server.py"));
-        assert_eq!(target.active_release_dir, Some(slot));
-        assert_eq!(target.owning_install_root, Some(pai));
+        assert_eq!(target.active_release_dir, Some(slot.clone()));
+        assert_eq!(target.owning_install_root, Some(pai.clone()));
+
+        let mut attempts = Vec::new();
+        let mut outcome = spawn_bridge_daemon_with(
+            || resolve_bridge_script_from(Some(&hugur), None, &[], &roots),
+            |_, active_release, _| {
+                attempts.push(active_release.map(Path::to_path_buf));
+                if active_release == Some(slot.as_path()) {
+                    BridgeLaunchResult::failed("test-session".into(), "readiness failed")
+                } else {
+                    BridgeLaunchResult {
+                        child: Some(spawn_long_running_test_child()),
+                        job: None,
+                        port: 43210,
+                        token: "test-session".into(),
+                        lifecycle: BridgeLifecycleState::Running,
+                    }
+                }
+            },
+            |_, _| {},
+            || false,
+        );
+        if let Some(mut child) = outcome.child.take() {
+            terminate_bridge_child(&mut child);
+        }
+        assert_eq!(attempts, [Some(slot), Some(previous)]);
+        assert!(outcome.ready && outcome.rolled_back);
+        assert_eq!(outcome.owning_install_root, Some(pai));
         assert!(!hugur.join("releases").exists());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn bridge_boot_preserves_spawn_error_and_legacy_config_fallback() {
+        let outcome = spawn_bridge_daemon_with(
+            || {
+                Some(ResolvedBridgeTarget {
+                    script_path: PathBuf::from("bridge_server.py"),
+                    active_release_dir: None,
+                    owning_install_root: None,
+                })
+            },
+            |_, _, _| BridgeLaunchResult::failed("test-session".into(), "simulated spawn failure"),
+            |_, _| {},
+            || false,
+        );
+        assert!(!outcome.ready);
+        assert_eq!(outcome.port, 8765);
+        assert_eq!(
+            outcome.lifecycle,
+            BridgeLifecycleState::Failed("simulated spawn failure".into())
+        );
     }
 
     #[test]

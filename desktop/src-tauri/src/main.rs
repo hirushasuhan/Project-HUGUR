@@ -175,7 +175,7 @@ fn main() {
                         token: outcome.token,
                     };
                     if let Ok(mut lock) = state.bridge_port.lock() {
-                        *lock = config.port;
+                        *lock = if outcome.ready { config.port } else { 0 };
                     }
                     if let Ok(mut lock) = state.bridge_token.lock() {
                         *lock = config.token.clone();
