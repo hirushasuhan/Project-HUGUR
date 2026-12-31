@@ -24,6 +24,7 @@ Security Properties (Threats T22, T220):
 from __future__ import annotations
 
 import importlib
+import ipaddress
 import json
 import os
 import re
@@ -32,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -319,6 +320,115 @@ def get_web_search_config(config_path: str | None = None) -> dict[str, Any]:
         return dict(DEFAULT_WEB_SEARCH_CONFIG)
 
 
+_ALWAYS_BLOCKED_IPV4_NETWORKS = (
+    ipaddress.ip_network("0.0.0.0/8"),  # RFC 1122 Unspecified / "this host"
+    ipaddress.ip_network("169.254.0.0/16"),  # RFC 3927 Link-Local / Cloud Metadata
+)
+
+_ALWAYS_BLOCKED_IPV6_NETWORKS = (
+    ipaddress.ip_network("::/128"),  # RFC 4291 Unspecified
+    ipaddress.ip_network("fe80::/10"),  # RFC 4291 Link-Local
+)
+
+
+def _validate_search_resolved_ips(
+    parts: urllib.parse.SplitResult,
+    validated_ips: list[str],
+) -> None:
+    """Enforce link-local/metadata, unspecified, and loopback port rules on resolved IPs."""
+    if not validated_ips:
+        raise net_guard.UrlRejected("no validated IP addresses resolved")
+    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    for raw_ip in validated_ips:
+        cleaned = str(raw_ip).strip("[]").split("%", 1)[0]
+        try:
+            ip_obj = ipaddress.ip_address(cleaned)
+        except ValueError as exc:
+            raise net_guard.UrlRejected(
+                f"invalid resolved IP '{raw_ip}': {exc}"
+            ) from exc
+
+        if isinstance(ip_obj, ipaddress.IPv6Address):
+            if any(ip_obj in net for net in _ALWAYS_BLOCKED_IPV6_NETWORKS):
+                raise net_guard.UrlRejected(
+                    f"address {ip_obj} is link-local or unspecified and is blocked by outbound policy"
+                )
+            effective_ip: ipaddress.IPv4Address | ipaddress.IPv6Address = (
+                ip_obj.ipv4_mapped if ip_obj.ipv4_mapped is not None else ip_obj
+            )
+        else:
+            effective_ip = ip_obj
+
+        if isinstance(effective_ip, ipaddress.IPv4Address) and any(
+            effective_ip in net for net in _ALWAYS_BLOCKED_IPV4_NETWORKS
+        ):
+            raise net_guard.UrlRejected(
+                f"address {ip_obj} is link-local, metadata, or unspecified and is blocked by outbound policy"
+            )
+
+        if effective_ip.is_loopback:
+            forbidden, reason = net_guard.is_forbidden_loopback_port(port)
+            if forbidden:
+                raise net_guard.UrlRejected(reason)
+
+
+def _validate_search_request_url(
+    url: str,
+    allow_private: bool = False,
+    *,
+    allow_loopback: bool = False,
+    allowed_loopback_ports: Iterable[int] | None = None,
+) -> tuple[urllib.parse.SplitResult, list[str]]:
+    """Validate search provider URLs and resolved IPs for initial requests and redirects."""
+    parts, validated_ips = net_guard.validate_url(
+        url,
+        allow_private=allow_private,
+        allow_loopback=allow_loopback,
+        allowed_loopback_ports=allowed_loopback_ports,
+    )
+    _validate_search_resolved_ips(parts, validated_ips)
+    return parts, validated_ips
+
+
+def _normalize_endpoint_origin(url: str) -> tuple[str, str, int] | None:
+    """Normalize an HTTP(S) endpoint URL to (scheme, hostname, effective_port)."""
+    raw = (url or "").strip()
+    if not raw:
+        return None
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return None
+    scheme = (parts.scheme or "").strip().lower()
+    if scheme not in ("http", "https"):
+        return None
+    host = (parts.hostname or "").strip().lower()
+    if not host:
+        return None
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    effective_port = port if port is not None else (443 if scheme == "https" else 80)
+    return (scheme, host, effective_port)
+
+
+def _endpoint_matches_saved_origin(
+    prov_id: str,
+    target_endpoint_url: str,
+    saved_cfg: dict[str, Any],
+) -> bool:
+    """Return True iff saved_cfg is for prov_id and target_endpoint_url shares its origin."""
+    saved_prov = str(saved_cfg.get("provider") or "").strip().lower()
+    if saved_prov != (prov_id or "").strip().lower():
+        return False
+    saved_origin = _normalize_endpoint_origin(str(saved_cfg.get("endpoint_url") or ""))
+    target_origin = _normalize_endpoint_origin(target_endpoint_url)
+    if saved_origin is None or target_origin is None:
+        return False
+    return saved_origin == target_origin
+
+
 def _validate_endpoint_for_provider(
     provider_id: str,
     endpoint_url: str,
@@ -337,52 +447,34 @@ def _validate_endpoint_for_provider(
     if not ep.lower().startswith(("http://", "https://")):
         return False, "Endpoint URL must start with http:// or https://."
 
-    # Never allow targeting HUGUR's own bridge port on loopback even when allow_private=True
     parts = urllib.parse.urlsplit(ep)
     host = (parts.hostname or "").strip().lower()
     if not host:
         return False, "Endpoint URL must include a valid host."
-    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
-    blocked_bridge_port = net_guard._get_blocked_bridge_port()
-    if host in ("127.0.0.1", "localhost", "::1") and port == blocked_bridge_port:
-        return (
-            False,
-            f"Endpoint URL cannot target HUGUR's own local bridge port ({blocked_bridge_port}).",
-        )
-
-    # Validate against net_guard SSRF rules (fail closed if private/local and unchecked)
-    if not allow_private_endpoint:
-        # Check private/loopback without failing solely due to offline mode during config save
-        prev_env = os.environ.get("PAI_INTERNET_ENABLED")
-        try:
-            # Temporarily check SSRF rules against URL syntax & IP ranges if offline
-            if not net_guard.is_internet_enabled():
-                os.environ["PAI_INTERNET_ENABLED"] = "1"
-            net_guard.validate_url(ep, allow_private=False)
-        except net_guard.UrlRejected as exc:
+    try:
+        if net_guard.is_internet_enabled():
+            _validate_search_request_url(ep, allow_private=allow_private_endpoint)
+        else:
+            parsed, ips = net_guard.validate_url_syntax_and_literal_ip(
+                ep, allow_private=allow_private_endpoint
+            )
+            if ips:
+                _validate_search_resolved_ips(parsed, ips)
+            else:
+                hostname = (parsed.hostname or "").rstrip(".").lower()
+                if hostname == "localhost" or hostname.endswith(".localhost"):
+                    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+                    blocked, reason = net_guard.is_forbidden_loopback_port(port)
+                    if blocked:
+                        raise net_guard.UrlRejected(reason)
+    except net_guard.UrlRejected as exc:
+        if not allow_private_endpoint:
             return (
                 False,
                 f"Endpoint URL '{ep}' points to a local or private network address ({exc}). "
                 "Enable 'Allow local or private network endpoint' to opt in.",
             )
-        finally:
-            if prev_env is None:
-                os.environ.pop("PAI_INTERNET_ENABLED", None)
-            else:
-                os.environ["PAI_INTERNET_ENABLED"] = prev_env
-    else:
-        prev_env = os.environ.get("PAI_INTERNET_ENABLED")
-        try:
-            if not net_guard.is_internet_enabled():
-                os.environ["PAI_INTERNET_ENABLED"] = "1"
-            net_guard.validate_url(ep, allow_private=True)
-        except net_guard.UrlRejected as exc:
-            return False, f"Invalid endpoint URL: {exc}"
-        finally:
-            if prev_env is None:
-                os.environ.pop("PAI_INTERNET_ENABLED", None)
-            else:
-                os.environ["PAI_INTERNET_ENABLED"] = prev_env
+        return False, f"Invalid endpoint URL: {exc}"
 
     return True, ""
 
@@ -482,6 +574,7 @@ def save_web_search_config(
             "preferred_models": {},
             "privacy_mode": "local-only",
         }
+    prev_web_search = _normalize_web_search_dict(user_cfg.get("web_search"))
     user_cfg["web_search"] = non_secret_cfg
     try:
         _config.save_user_config(user_cfg, config_path=resolved_cfg_path)
@@ -489,6 +582,7 @@ def save_web_search_config(
         return False, str(exc), {}
 
     # Persist or clear encrypted API key separately in search_credentials.json
+    cleared_for_origin_change = False
     if clear_api_key:
         ok_k, msg_k = clear_search_api_key(prov, config_dir=config_dir)
         if not ok_k:
@@ -497,10 +591,25 @@ def save_web_search_config(
         ok_k, msg_k = save_search_api_key(prov, str(api_key), config_dir=config_dir)
         if not ok_k:
             return False, msg_k, {}
+    elif (
+        prov_cls.supports_endpoint_url
+        and not _endpoint_matches_saved_origin(prov, endpoint_url, prev_web_search)
+        and bool(get_search_credentials_status(config_dir=config_dir).get(prov, False))
+    ):
+        ok_k, msg_k = clear_search_api_key(prov, config_dir=config_dir)
+        if not ok_k:
+            return False, msg_k, {}
+        cleared_for_origin_change = True
+
+    msg = f"Web search settings saved ({prov_cls.label})."
+    if cleared_for_origin_change:
+        msg += (
+            " Previous stored API key was cleared because the endpoint origin changed."
+        )
 
     return (
         True,
-        f"Web search settings saved ({prov_cls.label}).",
+        msg,
         get_public_search_config(config_path=resolved_cfg_path, config_dir=config_dir),
     )
 
@@ -537,18 +646,22 @@ def _guarded_json_request(
     *,
     timeout: float,
     allow_private: bool,
+    allow_redirects: bool = False,
 ) -> Any:
     """Execute an HTTP request through net_guard with bounded JSON decoding."""
     if not net_guard.is_internet_enabled():
         raise SearchProviderError(
             "Internet access is disabled in HUGUR settings (offline air-gap mode)."
         )
+    effective_allow_redirects = False if allow_private else bool(allow_redirects)
     try:
         with net_guard.guarded_urlopen(
             req,
             timeout=timeout,
             allow_private=allow_private,
+            allow_redirects=effective_allow_redirects,
             allow_loopback=False,
+            validator=_validate_search_request_url,
         ) as resp:
             raw_bytes, truncated = net_guard.read_bounded(
                 resp, max_bytes=MAX_RESPONSE_BYTES
@@ -1044,6 +1157,7 @@ def execute_provider_search(
     timeout: float = 6.0,
     config: dict[str, Any] | None = None,
     api_key: str | None = None,
+    allow_stored_key: bool = True,
     config_path: str | None = None,
     config_dir: str | None = None,
 ) -> tuple[list[dict[str, str]], dict[str, Any]]:
@@ -1060,11 +1174,13 @@ def execute_provider_search(
         if max_results is not None
         else cfg["result_count"]
     )
-    resolved_key = (
-        api_key.strip()
-        if isinstance(api_key, str) and api_key.strip()
-        else get_search_api_key(prov_id, config_dir=config_dir)
-    )
+    explicit_key = api_key.strip() if isinstance(api_key, str) else ""
+    if explicit_key:
+        resolved_key = explicit_key
+    elif allow_stored_key:
+        resolved_key = get_search_api_key(prov_id, config_dir=config_dir)
+    else:
+        resolved_key = ""
 
     # Fetch slightly more if domain filtering is active so we can still fill effective_max
     fetch_count = (
@@ -1108,7 +1224,10 @@ def test_search_provider(
             "error": "Internet access is disabled in HUGUR settings (offline air-gap mode).",
         }
 
-    base_cfg = get_web_search_config(config_path=config_path)
+    resolved_cfg_path = config_path or (
+        os.path.join(config_dir, "config.json") if config_dir else None
+    )
+    base_cfg = get_web_search_config(config_path=resolved_cfg_path)
     merged = dict(base_cfg)
     if isinstance(settings, dict):
         if "provider" in settings:
@@ -1159,6 +1278,13 @@ def test_search_provider(
         }
 
     prov_cls = SEARCH_PROVIDER_REGISTRY[prov_id]
+    explicit_key = api_key.strip() if isinstance(api_key, str) else ""
+    allow_stored_key = True
+    if prov_cls.supports_endpoint_url and not explicit_key:
+        allow_stored_key = _endpoint_matches_saved_origin(
+            prov_id, str(merged.get("endpoint_url") or ""), base_cfg
+        )
+
     test_query = (query or "").strip() or "python documentation"
     test_count = min(merged["result_count"], 5)
     t0 = time.monotonic()
@@ -1169,7 +1295,8 @@ def test_search_provider(
             timeout=timeout,
             config=merged,
             api_key=api_key,
-            config_path=config_path,
+            allow_stored_key=allow_stored_key,
+            config_path=resolved_cfg_path,
             config_dir=config_dir,
         )
         latency_ms = max(1, int(round((time.monotonic() - t0) * 1000)))
