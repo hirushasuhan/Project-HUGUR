@@ -29,14 +29,14 @@ repos:
         pass_filenames: false
 
       - id: check-mypy-ratchet
-        name: Mypy baseline ratchet (tools/check_mypy_ratchet.py, mypy==2.4.1)
+        name: Mypy baseline ratchet (tools/check_mypy_ratchet.py, mypy==2.5.0)
         entry: python tools/check_mypy_ratchet.py
         language: system
         files: ^((research|desktop)/.*\.py|tools/mypy_baseline\.json)$
         pass_filenames: false
 
       - id: check-s110-ratchet
-        name: Ruff S110/S112 silent-exception ratchet (tools/check_s110_ratchet.py, ruff==0.17.6)
+        name: Ruff S110/S112 silent-exception ratchet (tools/check_s110_ratchet.py, ruff==0.17.8)
         entry: python tools/check_s110_ratchet.py
         language: system
         files: ^research/.*\.py$

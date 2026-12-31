@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "mypy_version": "2.4.1",
+  "mypy_version": "2.5.0",
   "python_version": "3.12",
   "production_file_count": 162,
   "clean_file_count": 87,

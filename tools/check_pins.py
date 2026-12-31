@@ -22,8 +22,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-PINNED_RUFF_VERSION = "0.17.6"
-PINNED_MYPY_VERSION = "2.4.1"
+PINNED_RUFF_VERSION = "0.17.8"
+PINNED_MYPY_VERSION = "2.5.0"
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
