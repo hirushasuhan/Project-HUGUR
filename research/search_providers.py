@@ -135,7 +135,7 @@ def _load_credential_records(
 
 
 def _write_raw_credentials_map(
-    mapping: dict[str, str], config_dir: str | None = None
+    mapping: dict[str, dict[str, str]], config_dir: str | None = None
 ) -> None:
     cred_file = _search_credentials_file(config_dir)
     if not mapping:
