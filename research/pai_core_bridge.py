@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import os
+import subprocess  # noqa: F401  # compatibility surface for differential tests
 from collections.abc import Iterator
 from typing import Any
 
