@@ -201,12 +201,6 @@ class TestS110RatchetGate(unittest.TestCase):
             )
         self.assertEqual(check_s110_ratchet.main([]), 0)
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
-    def test_ci_gate_runner_s110_ratchet_mode_passes(self) -> None:
-        from tools import ci_gate_runner
-
-        self.assertEqual(ci_gate_runner.main(["s110-ratchet"]), 0)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1919,29 +1919,13 @@ def run_packaging_suite(
     return 0 if passed else 1
 
 
-def run_s110_ratchet() -> int:
-    """Run the Ruff S110/S112 silent-exception baseline ratchet gate."""
-    ratchet_path = TOOLS_DIR / "check_s110_ratchet.py"
-    spec = importlib.util.spec_from_file_location("check_s110_ratchet", ratchet_path)
-    if spec is None or spec.loader is None:
-        msg = f"FATAL: Failed to load S110/S112 ratchet script: {ratchet_path}"
-        print(f"::error title=s110-ratchet::{msg}")
-        print(msg, file=sys.stderr)
-        return 1
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return int(mod.main([]))
-
-
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
             "browser-suite, root-unit-suite, desktop-scripts, tools-suite, "
-            "tools-unit-suite, js-suite, terminal-security-suite, "
-            "packaging-suite, s110-ratchet)."
+            "tools-unit-suite, js-suite, terminal-security-suite, packaging-suite)."
         )
     )
     parser.add_argument(
@@ -1959,7 +1943,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "js-suite",
             "terminal-security-suite",
             "packaging-suite",
-            "s110-ratchet",
         ),
         help="CI gate mode to execute.",
     )
@@ -2104,8 +2087,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )
-    if args.mode == "s110-ratchet":
-        return run_s110_ratchet()
 
     print(f"FATAL: Unknown gate mode: {args.mode}", file=sys.stderr)
     return 2
