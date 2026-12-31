@@ -176,6 +176,8 @@ fn platform_install_roots() -> Vec<PathBuf> {
     {
         Vec::new()
     }
+    #[allow(unreachable_code)]
+    Vec::new()
 }
 
 fn resolve_install_dir_from(
@@ -1413,6 +1415,7 @@ pub(crate) mod tests {
             bridge_token: Mutex::new(String::new()),
             main_revealed: AtomicBool::new(false),
             bridge_readiness: Arc::new(BridgeReadinessGate::new()),
+            bridge_lifecycle: Mutex::new(BridgeLifecycleState::Starting),
             shutting_down: AtomicBool::new(false),
             tray_status_item: Mutex::new(None),
         }
