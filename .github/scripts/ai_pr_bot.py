@@ -148,7 +148,13 @@ def call_nvidia_api(
             last_err = f"{model_id}: HTTP {exc.code} {err_body}"
             print(f"[WARN] Model fallback triggered ({last_err})", file=sys.stderr)
             continue
-        except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError, RuntimeError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            KeyError,
+            json.JSONDecodeError,
+            RuntimeError,
+        ) as exc:
             last_err = f"{model_id}: {exc}"
             print(f"[WARN] Model fallback triggered ({last_err})", file=sys.stderr)
             continue
@@ -188,13 +194,17 @@ def mode_resolve_conflicts(base_branch: str) -> int:
     if merge.returncode == 0:
         status = run_cmd(["git", "status", "--porcelain"]).stdout.strip()
         if status:
-            run_cmd(["git", "commit", "-m", f"chore: sync with {base_branch} [ai-sync]"])
+            run_cmd(
+                ["git", "commit", "-m", f"chore: sync with {base_branch} [ai-sync]"]
+            )
             print("MERGED_CLEANLY=true")
         else:
             print("ALREADY_UP_TO_DATE=true")
         return 0
 
-    unmerged_out = run_cmd(["git", "diff", "--name-only", "--diff-filter=U"]).stdout.strip()
+    unmerged_out = run_cmd(
+        ["git", "diff", "--name-only", "--diff-filter=U"]
+    ).stdout.strip()
     conflicted_files = [f for f in unmerged_out.splitlines() if f.strip()]
 
     if not conflicted_files:
@@ -204,9 +214,14 @@ def mode_resolve_conflicts(base_branch: str) -> int:
 
     all_protected = HARD_PROTECTED_PATHS + SCOPED_TRUST_ROOT_PATHS
     for fpath in conflicted_files:
-        if matches_any(fpath, all_protected) or not matches_any(fpath, SAFE_CONFLICT_PATHS):
+        if matches_any(fpath, all_protected) or not matches_any(
+            fpath, SAFE_CONFLICT_PATHS
+        ):
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[BLOCKED] Conflict in sensitive/non-auto-resolvable file: {fpath}", file=sys.stderr)
+            print(
+                f"[BLOCKED] Conflict in sensitive/non-auto-resolvable file: {fpath}",
+                file=sys.stderr,
+            )
             return 2
 
     tier = select_tier("", conflict_count=len(conflicted_files))
@@ -217,7 +232,10 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         content = p.read_text(encoding="utf-8", errors="replace")
         if len(content) > 120_000:
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[BLOCKED] File too large for safe AI conflict resolution: {fpath}", file=sys.stderr)
+            print(
+                f"[BLOCKED] File too large for safe AI conflict resolution: {fpath}",
+                file=sys.stderr,
+            )
             return 2
 
         system_prompt = (
@@ -244,10 +262,15 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         )
         resolved_models.append(used_model)
 
-        match = re.search(r"<resolved_file>\n?(.*?)\n?</resolved_file>", reply, flags=re.DOTALL)
+        match = re.search(
+            r"<resolved_file>\n?(.*?)\n?</resolved_file>", reply, flags=re.DOTALL
+        )
         if not match:
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[FAIL] Model output missing <resolved_file> tags for {fpath}", file=sys.stderr)
+            print(
+                f"[FAIL] Model output missing <resolved_file> tags for {fpath}",
+                file=sys.stderr,
+            )
             return 1
 
         resolved = match.group(1)
@@ -260,12 +283,14 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         run_cmd(["git", "add", fpath])
 
     model_summary = ", ".join(sorted(set(resolved_models)))
-    run_cmd([
-        "git",
-        "commit",
-        "-m",
-        f"chore: resolve merge conflicts with {base_branch} via AI ({model_summary}) [ai-conflict-resolved]",
-    ])
+    run_cmd(
+        [
+            "git",
+            "commit",
+            "-m",
+            f"chore: resolve merge conflicts with {base_branch} via AI ({model_summary}) [ai-conflict-resolved]",
+        ]
+    )
     print(f"RESOLVED_CONFLICTS={','.join(conflicted_files)}")
     return 0
 
@@ -274,8 +299,10 @@ def _filter_actionable_issues(raw_issues: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_issues, list):
         return []
     return [
-        i for i in raw_issues
-        if isinstance(i, dict) and str(i.get("severity", "")).upper() in ("CRITICAL", "WARNING")
+        i
+        for i in raw_issues
+        if isinstance(i, dict)
+        and str(i.get("severity", "")).upper() in ("CRITICAL", "WARNING")
     ]
 
 
@@ -343,7 +370,13 @@ Respond ONLY with valid JSON:
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
             errors.append(f"{model_id}: HTTP {exc.code} {err_body}")
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, RuntimeError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ValueError,
+            KeyError,
+            RuntimeError,
+        ) as exc:
             errors.append(f"{model_id}: {exc}")
 
     # Fail-closed if either model errored out
@@ -380,7 +413,11 @@ Respond ONLY with valid JSON:
             "dual_model_checked": True,
             "dual_model_passed": True,
             "model_used": " + ".join(dual_models),
-            "summary": str(verdicts[1].get("summary") or verdicts[0].get("summary") or "Dual-model consensus approved."),
+            "summary": str(
+                verdicts[1].get("summary")
+                or verdicts[0].get("summary")
+                or "Dual-model consensus approved."
+            ),
             "issues": [],
         }
 
@@ -389,24 +426,39 @@ Respond ONLY with valid JSON:
     for v in verdicts:
         m_tag = v["_model"].split("/")[-1]
         for iss in v["_issues"]:
-            combined_issues.append({
-                "severity": iss.get("severity", "WARNING"),
-                "file": iss.get("file", "?"),
-                "detail": f"[{m_tag}] {iss.get('detail', '')}",
-            })
-        if str(v.get("decision", "")).upper() != "APPROVE" or str(v.get("risk_level", "")).upper() != "LOW":
+            combined_issues.append(
+                {
+                    "severity": iss.get("severity", "WARNING"),
+                    "file": iss.get("file", "?"),
+                    "detail": f"[{m_tag}] {iss.get('detail', '')}",
+                }
+            )
+        if (
+            str(v.get("decision", "")).upper() != "APPROVE"
+            or str(v.get("risk_level", "")).upper() != "LOW"
+        ):
             if not v["_issues"]:
-                combined_issues.append({
-                    "severity": "WARNING",
-                    "file": scoped_files[0] if scoped_files else "scoped-trust-root",
-                    "detail": f"[{m_tag}] Returned decision={v.get('decision')}, risk={v.get('risk_level')}.",
-                })
+                combined_issues.append(
+                    {
+                        "severity": "WARNING",
+                        "file": (
+                            scoped_files[0] if scoped_files else "scoped-trust-root"
+                        ),
+                        "detail": f"[{m_tag}] Returned decision={v.get('decision')}, risk={v.get('risk_level')}.",
+                    }
+                )
 
-    any_critical = any(str(i.get("severity", "")).upper() == "CRITICAL" for i in combined_issues)
-    any_req_changes = any(str(v.get("decision", "")).upper() == "REQUEST_CHANGES" for v in verdicts)
+    any_critical = any(
+        str(i.get("severity", "")).upper() == "CRITICAL" for i in combined_issues
+    )
+    any_req_changes = any(
+        str(v.get("decision", "")).upper() == "REQUEST_CHANGES" for v in verdicts
+    )
 
     return {
-        "decision": "REQUEST_CHANGES" if (any_critical or any_req_changes) else "COMMENT",
+        "decision": "REQUEST_CHANGES"
+        if (any_critical or any_req_changes)
+        else "COMMENT",
         "risk_level": "HIGH" if any_critical else "MEDIUM",
         "safe_to_auto_merge": False,
         "auto_trust_root_approved": False,
@@ -523,6 +575,99 @@ Respond ONLY with valid JSON matching this schema:
     return 0
 
 
+def detect_known_ci_patterns(raw_log: str) -> list[str]:
+    """Deterministically detect known Project-HUGUR CI failure signatures."""
+    hints: list[str] = []
+    if any(
+        tok in raw_log
+        for tok in (
+            "expected_research_tree",
+            "expected_core_tree",
+            "expected_binary_sha256",
+            "RESEARCH TREE INVARIANT: FAIL",
+            "CORE TREE INVARIANT: FAIL",
+        )
+    ):
+        hints.append(
+            "**Pin drift:** Refresh matching tree SHA across "
+            "`packaging/release_pins.json`, `tools/check_n_plus_1.py`, and "
+            "`docs/FREEZE_CHECKLIST.md` (`git rev-parse HEAD:research` / `HEAD:core`)."
+        )
+    if "STALE BASELINE HEADER" in raw_log:
+        hints.append(
+            "**Mypy baseline header drift:** Update `production_file_count` / "
+            "`clean_file_count` in `tools/mypy_baseline.json` (or run "
+            "`python tools/check_mypy_ratchet.py --update-baseline`)."
+        )
+    if "drifted below 75% of discovered count" in raw_log:
+        hints.append(
+            "**Test floor drift:** Raise the reported `DEFAULT_MIN_TESTS` entry "
+            "in `tools/ci_gate_runner.py` above 75% of the discovered count."
+        )
+    if (
+        "Unowned transitive local Python imports" in raw_log
+        or "Unprotected transitive trust-root Python imports" in raw_log
+        or "Unmatched pre-commit check-trust-root entries" in raw_log
+    ):
+        hints.append(
+            "**CODEOWNERS / trust-root import closure:** Add the reported modules "
+            "to `.github/CODEOWNERS`, `PROTECTED_TRUST_ROOT_FILES` in "
+            "`tools/check_trust_root.py`, and the `check-trust-root` regex in "
+            "`.pre-commit-config.yaml`."
+        )
+    if "Missing required threat-model document update" in raw_log:
+        hints.append(
+            "**Threat-model sync:** Update `docs/TRUST_BOUNDARY_DIAGRAM.md`, "
+            "`docs/STRIDE_THREAT_MODEL.md`, and `docs/THREAT_MODEL.md` with "
+            "matching header sync dates, or add `Threat-Model-Exempt: <reason>` "
+            "to the PR description for non-boundary refactors."
+        )
+    if "missing required 'trust-root-approved' label" in raw_log:
+        hints.append(
+            "**Trust-root approval gate:** Owner review required; apply the "
+            "`trust-root-approved` label only after inspecting the protected-file diff."
+        )
+    if (
+        "unpinned action reference" in raw_log
+        or "missing timeout-minutes" in raw_log
+        or "Inline ${{ ... }} expression found in run:" in raw_log
+    ):
+        hints.append(
+            "**Workflow hardening:** Pin third-party actions to 40-char SHAs, "
+            "add bounded `timeout-minutes` to every job, and pass `${{ ... }}` "
+            "values via `env:` instead of inline inside `run:` blocks."
+        )
+    if "file would be reformatted" in raw_log:
+        hints.append(
+            "**Ruff formatting:** Run `ruff format .` and commit the formatted file(s)."
+        )
+    if "PLW0406" in raw_log:
+        hints.append(
+            "**Ruff PLW0406:** Self-import detected in a direct-run bootstrap guard; "
+            "annotate `# noqa: PLW0406` only if intentional."
+        )
+    if "W292" in raw_log:
+        hints.append(
+            "**Ruff W292:** Add a trailing newline at the end of the reported file."
+        )
+    flake_hits = [
+        name
+        for name in (
+            "test_overlapping_reindex_serializes_and_releases_lock_on_error",
+            "Test_PAI_Path_Suite",
+            "test_05_responsive_stacking_below_768px_and_zero_horizontal_overflow_both_themes",
+        )
+        if name in raw_log
+    ]
+    if flake_hits:
+        hints.append(
+            "**Possible known timing flake:** "
+            f"`{', '.join(flake_hits)}` — try re-running failed jobs first "
+            "(`gh run rerun <id> --failed`) before changing unrelated code."
+        )
+    return hints
+
+
 def mode_diagnose_ci(
     workflow_name: str,
     jobs_file: str,
@@ -565,11 +710,21 @@ RULES:
         temperature=0.15,
     )
 
+    hints = detect_known_ci_patterns(raw_log)
+    hints_block = (
+        "\n**Automated Pattern Hints (Deterministic):**\n"
+        + "\n".join(f"- {h}" for h in hints)
+        + "\n"
+        if hints
+        else ""
+    )
+
     markdown = (
         f"<!-- hugur-ci-coach -->\n"
         f"### 🔧 CI Failure Fix Instructions ({workflow_name})\n"
         f"- **Diagnosed by:** `{used_model}`\n"
-        f"- **Failed jobs:** `{failed_jobs.replace(chr(10), ', ')}`\n\n"
+        f"- **Failed jobs:** `{failed_jobs.replace(chr(10), ', ')}`\n"
+        f"{hints_block}\n"
         f"{reply}\n\n"
         f"_Please push a commit addressing the failing check(s) above so CI passes._\n"
     )
