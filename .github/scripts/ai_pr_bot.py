@@ -340,7 +340,7 @@ Respond ONLY with valid JSON:
 }"""
 
     user_prompt = (
-        f"Scoped trust-root files modified:\n"
+        "Scoped trust-root files modified:\n"
         + "\n".join(f"- {f}" for f in scoped_files)
         + f"\n\nAll changed files ({len(changed_files)}):\n"
         + "\n".join(f"- {f}" for f in changed_files[:200])
@@ -487,8 +487,10 @@ def mode_review_pr(
 
     touched_hard = [f for f in changed_files if matches_any(f, HARD_PROTECTED_PATHS)]
     touched_scoped = [
-        f for f in changed_files
-        if matches_any(f, SCOPED_TRUST_ROOT_PATHS) and not matches_any(f, HARD_PROTECTED_PATHS)
+        f
+        for f in changed_files
+        if matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+        and not matches_any(f, HARD_PROTECTED_PATHS)
     ]
 
     max_chars = 90_000
@@ -498,7 +500,13 @@ def mode_review_pr(
         truncated_note = "Note: Diff was truncated; be conservative about auto-merge."
 
     # Option 2: Scoped + Dual-Model Consensus (only for same-repo Stitch PRs with NO hard-protected files)
-    if touched_scoped and not touched_hard and not is_fork and is_stitch and not truncated_note:
+    if (
+        touched_scoped
+        and not touched_hard
+        and not is_fork
+        and is_stitch
+        and not truncated_note
+    ):
         result = _run_dual_model_scoped_review(changed_files, touched_scoped, diff_text)
         result["touched_protected_paths"] = []
         result["touched_scoped_trust_root_paths"] = touched_scoped
@@ -560,7 +568,10 @@ Respond ONLY with valid JSON matching this schema:
     # Hard deterministic security overrides (AI cannot bypass these!)
     if is_fork or touched_hard or touched_scoped or truncated_note:
         result["safe_to_auto_merge"] = False
-    if str(result.get("risk_level", "")).upper() != "LOW" or str(result.get("decision", "")).upper() != "APPROVE":
+    if (
+        str(result.get("risk_level", "")).upper() != "LOW"
+        or str(result.get("decision", "")).upper() != "APPROVE"
+    ):
         result["safe_to_auto_merge"] = False
 
     final_issues = result.get("issues", [])
