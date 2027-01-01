@@ -165,6 +165,15 @@ class TestLiveRepositoryParity(unittest.TestCase):
             report.pre_commit_trust_root_total,
         )
         self.assertEqual(report.unmatched_pre_commit_trust_root, [])
+        self.assertEqual(report.unprotected_trust_root_imports, {})
+        self.assertEqual(report.unowned_transitive_imports, {})
+        self.assertEqual(report.ast_parse_errors, [])
+        self.assertGreaterEqual(report.trust_root_imports_total, 8)
+        self.assertEqual(
+            report.trust_root_imports_protected, report.trust_root_imports_total
+        )
+        self.assertGreaterEqual(report.core_imports_total, 50)
+        self.assertEqual(report.core_imports_owned, report.core_imports_total)
 
         # Confirm REQUIRED_GOVERNANCE_PATHS derives from check_trust_root.py
         from tools import check_trust_root
@@ -207,6 +216,61 @@ class TestLiveRepositoryParity(unittest.TestCase):
                 self.assertEqual(
                     parity.resolve_owners(rules, security_module),
                     ("@hirushasuhan",),
+                )
+
+        for registered_module in (
+            "desktop/workspace_guard.py",
+            "desktop/attachment_vault.py",
+            "desktop/linux_portal.py",
+            "desktop/platform_ops.py",
+            "desktop/asset_manifest.py",
+            "research/mcp_stdio_server.py",
+            "research/model_hub.py",
+            "research/local_rag.py",
+            "research/atomic_io.py",
+            "research/hash_utils.py",
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+        ):
+            with self.subTest(registered_module=registered_module):
+                self.assertIn(registered_module, parity._DOMAINS_1_TO_6_FILES)
+                self.assertEqual(
+                    parity.resolve_owners(rules, registered_module),
+                    ("@hirushasuhan",),
+                )
+                self.assertTrue(
+                    parity.check_threat_model_sync.match_trigger_categories(
+                        registered_module
+                    ),
+                    f"{registered_module} must be registered in TRIGGER_RULES",
+                )
+
+        for ci_governance_file in (
+            ".pre-commit-config.yaml",
+            "eslint.config.mjs",
+            "tools/mypy_baseline.json",
+            "tools/requirements-ruff.txt",
+            "tools/requirements-mypy.txt",
+            "research/requirements-ci.txt",
+            "desktop/requirements-playwright.txt",
+            "tools/stylelint/package.json",
+            "tools/stylelint/package-lock.json",
+            "tools/axe/package.json",
+            "tools/axe/package-lock.json",
+            "tools/eslint/package.json",
+            "tools/eslint/package-lock.json",
+        ):
+            with self.subTest(ci_governance_file=ci_governance_file):
+                self.assertEqual(
+                    parity.resolve_owners(rules, ci_governance_file),
+                    ("@hirushasuhan",),
+                )
+                self.assertIn(
+                    ci_governance_file, check_trust_root.PROTECTED_TRUST_ROOT_FILES
+                )
+                self.assertIn(
+                    ci_governance_file, check_trust_root.REQUIRED_CODEOWNERS_PATHS
                 )
 
         for release_file in (
@@ -780,6 +844,142 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
                 rc = parity.main([])
             self.assertEqual(rc, 1)
             self.assertIn("git ls-files failed", buf_err.getvalue())
+
+    def test_unregistered_workflow_pip_requirements_and_npm_prefix_lockfiles_fail_closed(
+        self,
+    ) -> None:
+        synthetic_workflow = "\n".join(
+            [
+                "name: Synthetic Lockfile CI",
+                "on: [pull_request]",
+                "jobs:",
+                "  deps:",
+                "    runs-on: ubuntu-latest",
+                "    steps:",
+                "      - name: Install unregistered pip reqs",
+                "        run: |",
+                "          pip install --require-hashes -r tools/requirements-unowned.txt",
+                "      - name: Install relative pip reqs with working-directory",
+                "        working-directory: research",
+                "        run: pip install --require-hashes -r requirements-unowned-ci.txt",
+                "      - name: Install unregistered npm prefix tool",
+                "        run: npm ci --prefix tools/unowned-linter",
+            ]
+        )
+        report = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            workflow_contents={"synthetic-lockfiles.yml": synthetic_workflow},
+        )
+        self.assertFalse(
+            report.passed,
+            "Unregistered pip install -r and npm ci --prefix lockfiles must fail closed",
+        )
+        for expected in (
+            "tools/requirements-unowned.txt",
+            "research/requirements-unowned-ci.txt",
+            "tools/unowned-linter/package.json",
+            "tools/unowned-linter/package-lock.json",
+        ):
+            with self.subTest(lockfile=expected):
+                self.assertIn(expected, report.unprotected_workflow_gates)
+                self.assertEqual(
+                    report.unprotected_workflow_gates[expected],
+                    ["synthetic-lockfiles.yml"],
+                )
+
+    def test_unowned_transitive_import_in_trust_root_module_fails_closed(self) -> None:
+        tracked_with_helper = [*self.tracked_files, "research/unowned_helper.py"]
+        for import_style, snippet in (
+            (
+                "package-relative",
+                "from .unowned_helper import verify_helper\n",
+            ),
+            (
+                "sibling-top-level",
+                "from unowned_helper import verify_helper\n",
+            ),
+        ):
+            with self.subTest(import_style=import_style):
+                report = parity.evaluate_parity(
+                    self.codeowners_text,
+                    tracked_with_helper,
+                    python_sources={
+                        "research/updater.py": snippet,
+                        "research/unowned_helper.py": "def verify_helper():\n    return True\n",
+                    },
+                )
+                self.assertFalse(
+                    report.passed,
+                    f"Adding unowned {import_style} import to research/updater.py must fail closed",
+                )
+                self.assertIn(
+                    "research/unowned_helper.py",
+                    report.unprotected_trust_root_imports,
+                )
+                self.assertIn(
+                    "research/updater.py",
+                    report.unprotected_trust_root_imports["research/unowned_helper.py"],
+                )
+                self.assertIn(
+                    "research/unowned_helper.py",
+                    report.unowned_transitive_imports,
+                )
+
+    def test_unowned_transitive_import_in_core_boundary_module_fails_closed(
+        self,
+    ) -> None:
+        tracked_with_helper = [*self.tracked_files, "desktop/unowned_vault_helper.py"]
+        report = parity.evaluate_parity(
+            self.codeowners_text,
+            tracked_with_helper,
+            python_sources={
+                "desktop/attachment_vault.py": "from .unowned_vault_helper import helper\n",
+                "desktop/unowned_vault_helper.py": "def helper():\n    return 1\n",
+            },
+        )
+        self.assertFalse(
+            report.passed,
+            "Unowned local import in core security-boundary module must fail closed",
+        )
+        self.assertIn(
+            "desktop/unowned_vault_helper.py",
+            report.unowned_transitive_imports,
+        )
+        self.assertIn(
+            "desktop/attachment_vault.py",
+            report.unowned_transitive_imports["desktop/unowned_vault_helper.py"],
+        )
+
+    def test_ast_parse_error_in_protected_closure_fails_closed(self) -> None:
+        report = parity.evaluate_parity(
+            self.codeowners_text,
+            self.tracked_files,
+            python_sources={
+                "research/updater.py": "def broken(:\n    pass\n",
+            },
+        )
+        self.assertFalse(
+            report.passed,
+            "AST SyntaxError in protected Python module must fail closed",
+        )
+        self.assertTrue(
+            any("research/updater.py" in err for err in report.ast_parse_errors),
+            report.ast_parse_errors,
+        )
+
+    def test_removing_pre_commit_config_from_codeowners_fails_closed(self) -> None:
+        mutated = "\n".join(
+            line
+            for line in self.codeowners_text.splitlines()
+            if not line.strip().startswith("/.pre-commit-config.yaml ")
+        )
+        report = parity.evaluate_parity(mutated, self.tracked_files)
+        self.assertFalse(
+            report.passed,
+            "Removing .pre-commit-config.yaml from CODEOWNERS must fail closed",
+        )
+        self.assertIn(".pre-commit-config.yaml", report.uncovered_governance)
 
 
 if __name__ == "__main__":
