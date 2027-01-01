@@ -680,8 +680,11 @@ const ctx = {{
   activeModel: 'gemini-2.5-flash',
   serverVisionReady: true,
   toggleInternet: {{ checked: false }},
+  __cloudProviders: [{{ id: 'gemini', key_count: 1, models: ['gemini-2.5-flash'] }}],
+  __configuredCloudModels: [],
   window: {{ __cloudProviders: [{{ id: 'gemini', key_count: 1, models: ['gemini-2.5-flash'] }}], __configuredCloudModels: [] }}
 }};
+ctx._lc = ctx;
 vm.runInNewContext({json.dumps(funcs)} + `
   const offlineCloudActive = hasVisionModelInstalled();
   const gemma1bVision = isVisionModelName('gemma3:1b');

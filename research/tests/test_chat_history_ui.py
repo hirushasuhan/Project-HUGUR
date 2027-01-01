@@ -296,6 +296,7 @@ const ctx = vm.createContext({
   switchTab: () => {},
   switchChatSession: (id) => switched.push(id),
 });
+ctx._cpHandlers = ctx;
 vm.runInContext(bundle, ctx);
 const groups = ctx.buildCommandPaletteGroups("GGUF admission");
 const savedGroup = groups.find((g) => g.title === "Saved Chats");

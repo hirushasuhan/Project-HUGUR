@@ -902,6 +902,18 @@ const renderGenerationStopped = (botMsgId) => calls.renderStopped.push(botMsgId)
 const setSendButtonState = (st) => calls.sendBtn.push(st);
 const renderChatHistorySidebar = () => {{ calls.sidebar += 1; }};
 const loadSessionMessages = () => {{}};
+const _lc = {{
+  activeChatJobs,
+  get activeSessionId() {{ return activeSessionId; }},
+  chatSessions,
+  finalizeCompletedChatJob,
+  saveTurnToSessionById,
+  updateAssistantError,
+  renderGenerationStopped,
+  setSendButtonState,
+  renderChatHistorySidebar,
+  loadSessionMessages,
+}};
 
 {fn_src}
 

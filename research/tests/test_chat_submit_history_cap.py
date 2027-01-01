@@ -162,6 +162,10 @@ let activeRagCollectionIds = [];
 let chatSessions = [];
 let chatHistory = [];
 let lastSentPrompt = "";
+function __set_lastSentPrompt(v) {{ lastSentPrompt = v; }}
+function __set_activeSessionId(v) {{ activeSessionId = v; }}
+function __set_chatHistory(v) {{ chatHistory = v; }}
+function __set_activeDagState(v) {{ activeDagState = v; }}
 let activeDagState = {{
   sessionId: null,
   activeTopicId: null,

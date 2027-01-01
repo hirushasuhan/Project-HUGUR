@@ -540,6 +540,7 @@ const sandbox = {
 };
 
 vm.createContext(sandbox);
+sandbox._lc = sandbox;
 vm.runInContext(
   zeroKeyBlock
   + '\n'

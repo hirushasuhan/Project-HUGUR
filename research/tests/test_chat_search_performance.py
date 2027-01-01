@@ -405,6 +405,7 @@ function buildHarnessEnv(seedSessions = [], options = {}) {
   };
 
   const ctx = vm.createContext(sandbox);
+  ctx._cpHandlers = ctx;
   vm.runInContext(
     [
       storageAndInitBlock,
@@ -416,6 +417,7 @@ function buildHarnessEnv(seedSessions = [], options = {}) {
       paletteBlock,
       setupPaletteFn,
       "this.chatHistoryStore = chatHistoryStore;",
+      "this.CHAT_SEARCH_DEBOUNCE_MS = CHAT_SEARCH_DEBOUNCE_MS;",
     ].join("\n\n"),
     ctx
   );

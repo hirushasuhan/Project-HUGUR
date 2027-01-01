@@ -162,7 +162,10 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         app_js = read_desktop_ui_js()
         index_html = (DESKTOP_DIR / "ui" / "index.html").read_text(encoding="utf-8")
 
-        dom_start = app_js.index('document.addEventListener("DOMContentLoaded"')
+        dom_ready_marker = app_js.index("hugur:startup:dom-ready")
+        dom_start = app_js.rindex(
+            'document.addEventListener("DOMContentLoaded"', 0, dom_ready_marker
+        )
         dom_end = app_js.index("setupWindowLifecycleCoordinator();", dom_start)
         startup_block = app_js[dom_start:dom_end]
         reveal_idx = startup_block.index('invokeTauri("app_window_ready")')
@@ -174,7 +177,12 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         )
         self.assertNotIn("showPreflightModal(", startup_block)
 
-        helper_start = app_js.index("function hydrateDeferredStartupCatalogs()")
+        helper_marker = (
+            "function _hydrateDeferredStartupCatalogs()"
+            if "function _hydrateDeferredStartupCatalogs()" in app_js
+            else "function hydrateDeferredStartupCatalogs()"
+        )
+        helper_start = app_js.index(helper_marker)
         helper_end = app_js.index("\n}", helper_start)
         helper_block = app_js[helper_start:helper_end]
         for non_blocking_fn in (
@@ -447,6 +455,10 @@ const sandbox = {
 };
 
 vm.createContext(sandbox);
+sandbox._lc = sandbox;
+sandbox.__set_openOnlineConsentModalFn = (fn) => {
+  sandbox.openOnlineConsentModalFn = fn;
+};
 vm.runInContext(
   zeroKeyBlock
   + '\n'
