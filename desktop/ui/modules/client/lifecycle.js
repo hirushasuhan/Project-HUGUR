@@ -32,6 +32,9 @@ import {
 } from "../state/store.js";
 const _lc = {
   escapeHtml(text) {
+    if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.escapeHtml === "function") {
+      return window.HugurMarkdownCore.escapeHtml(text);
+    }
     return String(text ?? "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
@@ -41,9 +44,31 @@ const _lc = {
   },
 };
 
+let _lifecycleHandlersRegistered = false;
+
+export function isLifecycleHandlersRegistered() {
+  return _lifecycleHandlersRegistered;
+}
+
+function _callLifecycleHandler(name, ...args) {
+  const fn = typeof _lc !== "undefined" && typeof _lc[name] === "function"
+    ? _lc[name]
+    : typeof globalThis[name] === "function"
+      ? globalThis[name]
+      : null;
+  if (fn) {
+    return fn(...args);
+  }
+  if (typeof console !== "undefined" && typeof console.warn === "function") {
+    console.warn(`[lifecycle] Handler "${name}" invoked before registerLifecycleHandlers()`);
+  }
+  return undefined;
+}
+
 export function registerLifecycleHandlers(handlers = {}) {
   if (!handlers || typeof handlers !== "object") return;
   Object.defineProperties(_lc, Object.getOwnPropertyDescriptors(handlers));
+  _lifecycleHandlersRegistered = true;
 }
 
 
@@ -150,8 +175,8 @@ export function createSingleFlightPoller(fn, intervalMs, opts = {}) {
   };
 }
 
-export const _healthFallbackPoller = createSingleFlightPoller(() => _lc.checkServerHealth(), 5000);
-export const _memoryFallbackPoller = createSingleFlightPoller(() => _lc.pollHeaderMemoryStatus(), 20000);
+export const _healthFallbackPoller = createSingleFlightPoller(() => _callLifecycleHandler("checkServerHealth"), 5000);
+export const _memoryFallbackPoller = createSingleFlightPoller(() => _callLifecycleHandler("pollHeaderMemoryStatus"), 20000);
 export const _officeFallbackPoller = (() => {
   let _poller = null;
   const _getLc = () => (typeof _lc !== "undefined" ? _lc : globalThis);
@@ -177,13 +202,22 @@ export const _officeFallbackPoller = (() => {
             return true;
           }
           if (data && data.success) {
-            cur.applyOfficeStatusSnapshot(data, { fromFullFetch: true });
+            if (typeof cur.applyOfficeStatusSnapshot === "function") {
+              cur.applyOfficeStatusSnapshot(data, { fromFullFetch: true });
+            } else if (typeof console !== "undefined" && typeof console.warn === "function") {
+              console.warn('[lifecycle] Handler "applyOfficeStatusSnapshot" invoked before registerLifecycleHandlers()');
+            }
           }
           return !cur._activeOfficeSubscription;
         },
         onError: (errInfo) => {
           _poller = null;
-          _getLc().handleOfficePollingError(errInfo, runId, taskId);
+          const cur = _getLc();
+          if (typeof cur.handleOfficePollingError === "function") {
+            cur.handleOfficePollingError(errInfo, runId, taskId);
+          } else if (typeof console !== "undefined" && typeof console.warn === "function") {
+            console.warn('[lifecycle] Handler "handleOfficePollingError" invoked before registerLifecycleHandlers()');
+          }
         },
       });
     },
@@ -203,7 +237,7 @@ export const _updateFallbackPoller = createSingleFlightPoller(async () => {
     _updateFallbackPoller.stop();
     return;
   }
-  await _lc.pollSoftwareUpdateProgress();
+  await _callLifecycleHandler("pollSoftwareUpdateProgress");
 }, 1000);
 export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
   if (_trackedSoloCoworkTasks.size === 0) {
@@ -229,7 +263,7 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
   } catch { /* ignore */ }
 }, 2000, { allowWhileHidden: true });
 export const _supervisorPoller = createSingleFlightPoller(async () => {
-  await _lc.loadSupervisorRuns({ fromPoller: true });
+  await _callLifecycleHandler("loadSupervisorRuns", { fromPoller: true });
 }, 1500);
 
 export function stopForegroundFallbackPollers() {
@@ -290,13 +324,13 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   if (!payload || typeof payload !== "object") return;
 
   if (evName === "snapshot") {
-    if (payload.health) _lc.applyHealthStatusPayload(payload.health);
-    if (payload.memory) _lc.applyMemoryStatusPayload(payload.memory);
-    if (payload.office) _lc.applyOfficeStatusSnapshot(payload.office);
+    if (payload.health) _callLifecycleHandler("applyHealthStatusPayload", payload.health);
+    if (payload.memory) _callLifecycleHandler("applyMemoryStatusPayload", payload.memory);
+    if (payload.office) _callLifecycleHandler("applyOfficeStatusSnapshot", payload.office);
     if (payload.update && payload.update.download_state) {
       const ds = payload.update.download_state;
       if (_lc._isSoftwareUpdateActive || (ds.status && ds.status !== "idle")) {
-        _lc.applySoftwareUpdateState(ds);
+        _callLifecycleHandler("applySoftwareUpdateState", ds);
       }
     }
     if (payload.cowork && Array.isArray(payload.cowork.tasks)) {
@@ -310,15 +344,15 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   }
 
   if (evName === "health") {
-    _lc.applyHealthStatusPayload(payload);
+    _callLifecycleHandler("applyHealthStatusPayload", payload);
   } else if (evName === "memory") {
-    _lc.applyMemoryStatusPayload(payload);
+    _callLifecycleHandler("applyMemoryStatusPayload", payload);
   } else if (evName === "office") {
-    _lc.applyOfficeStatusSnapshot(payload);
+    _callLifecycleHandler("applyOfficeStatusSnapshot", payload);
   } else if (evName === "update") {
     const ds = payload.download_state || payload;
     if (ds && typeof ds === "object") {
-      _lc.applySoftwareUpdateState(ds);
+      _callLifecycleHandler("applySoftwareUpdateState", ds);
     }
   } else if (evName === "cowork") {
     applyCoworkTaskEvent(payload);
@@ -476,6 +510,9 @@ export function onAppWindowShown(source = "unknown") {
 
 export function setupWindowLifecycleCoordinator() {
   if (_lifecycleInitialized) return;
+  if (!_lifecycleHandlersRegistered && typeof console !== "undefined" && typeof console.warn === "function") {
+    console.warn("[lifecycle] setupWindowLifecycleCoordinator() called before registerLifecycleHandlers()");
+  }
   _lifecycleInitialized = true;
 
   // Tauri native window hide/show events (authoritative in tray mode)

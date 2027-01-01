@@ -361,4 +361,52 @@ describe("13. Bare Node.js isolated importability of lower layers (compat, state
       );
     }
   });
+
+  it("main.js wires lower-layer hooks/handlers synchronously before onDomReady startup", async () => {
+    const fs = await import("node:fs");
+    const mainSrc = fs.readFileSync(new URL("../desktop/ui/modules/main.js", import.meta.url), "utf8");
+    const domReadyIdx = mainSrc.indexOf("onDomReady(");
+    assert.ok(domReadyIdx > 0, "main.js must invoke onDomReady");
+    const configureBridgeIdx = mainSrc.indexOf("WorkspaceContextStore.configureBridge(");
+    const registerBridgeIdx = mainSrc.indexOf("registerBridgeHooks(");
+    const registerLifecycleIdx = mainSrc.indexOf("registerLifecycleHandlers(");
+    assert.ok(configureBridgeIdx > 0 && configureBridgeIdx < domReadyIdx, "configureBridge must run before onDomReady");
+    assert.ok(registerBridgeIdx > 0 && registerBridgeIdx < domReadyIdx, "registerBridgeHooks must run before onDomReady");
+    assert.ok(registerLifecycleIdx > 0 && registerLifecycleIdx < domReadyIdx, "registerLifecycleHandlers must run before onDomReady");
+  });
+
+  it("lifecycle.js SSE handler and store.js invokeSharedUiAction warn instead of crashing when unregistered", async () => {
+    const storeMod = await import("../desktop/ui/modules/state/store.js");
+    const lifecycleMod = await import("../desktop/ui/modules/client/lifecycle.js");
+    const warnings = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(" "));
+    try {
+      const missingRes = storeMod.invokeSharedUiAction("__nonexistent_test_action__", 123);
+      assert.equal(missingRes, undefined);
+      assert.ok(
+        warnings.some((w) => w.includes("__nonexistent_test_action__")),
+        "invokeSharedUiAction must warn when an unregistered action is invoked"
+      );
+
+      // Calling handleMultiplexedSseEvent without registering applyHealthStatusPayload must not throw
+      assert.doesNotThrow(() => {
+        lifecycleMod.handleMultiplexedSseEvent("health", JSON.stringify({ status: "ok" }));
+      });
+    } finally {
+      console.warn = origWarn;
+    }
+  });
+
+  it("DisclosureOverlayController is exported with its full API from models/model_hub.js", async () => {
+    const modelHubMod = await import("../desktop/ui/modules/models/model_hub.js");
+    assert.equal(typeof modelHubMod.DisclosureOverlayController, "object");
+    for (const method of ["register", "open", "close", "toggle", "has", "recoverFocus"]) {
+      assert.equal(
+        typeof modelHubMod.DisclosureOverlayController[method],
+        "function",
+        `DisclosureOverlayController.${method} must be exported as a function`
+      );
+    }
+  });
 });

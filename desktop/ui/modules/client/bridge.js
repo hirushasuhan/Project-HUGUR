@@ -11,6 +11,11 @@ const _bridgeHooks = {
   onHydrateDeferredStartupCatalogs: null,
   checkServerHealth: null,
 };
+let _bridgeHooksRegistered = false;
+
+export function isBridgeHooksRegistered() {
+  return _bridgeHooksRegistered;
+}
 
 export function registerBridgeHooks(hooks = {}) {
   if (!hooks || typeof hooks !== "object") return;
@@ -26,8 +31,13 @@ export function registerBridgeHooks(hooks = {}) {
   if (typeof hooks.checkServerHealth === "function") {
     _bridgeHooks.checkServerHealth = hooks.checkServerHealth;
   }
+  _bridgeHooksRegistered = true;
 }
 
+// Note: desktop/ui/index.html loads modules/main.js via <script type="module">,
+// which is always deferred until HTML parsing completes (DOM is ready in browser/WebView).
+// The `typeof document !== "undefined"` guards exist so client/bridge.js can also be
+// imported cleanly in bare Node.js unit tests without browser DOM shims.
 function _getById(id) {
   return typeof document !== "undefined" ? document.getElementById(id) : null;
 }

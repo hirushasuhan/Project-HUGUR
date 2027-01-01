@@ -30,9 +30,13 @@ export function getSharedUiAction(name) {
 }
 
 export function invokeSharedUiAction(name, ...args) {
-  const fn = _sharedUiActions.get(String(name));
+  const key = String(name);
+  const fn = _sharedUiActions.get(key);
   if (typeof fn === "function") {
     return fn(...args);
+  }
+  if (typeof console !== "undefined" && typeof console.warn === "function") {
+    console.warn(`[store] Shared UI action "${key}" invoked before registration`);
   }
   return undefined;
 }
