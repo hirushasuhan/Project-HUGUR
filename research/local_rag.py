@@ -16,6 +16,7 @@ from __future__ import annotations
 import array
 import hashlib
 import heapq
+import importlib
 import logging
 import math
 import operator
@@ -39,7 +40,7 @@ from research.ingest import wrap_untrusted_envelope
 
 _np: Any
 try:
-    import numpy as _np  # type: ignore[import-not-found]
+    _np = importlib.import_module("numpy")
 except ImportError:
     _np = None
 
