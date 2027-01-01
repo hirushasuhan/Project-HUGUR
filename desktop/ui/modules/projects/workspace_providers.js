@@ -3762,7 +3762,7 @@ export async function loadProjects() {
     if (activeProjectPath) {
       loadProjectFiles(activeProjectPath);
     }
-    callIfLoaded("presets_controller", "loadPromptTemplates");
+    callIfLoaded("compare", "loadPromptTemplates");
     return;
   }
   console.error("Failed to load projects:", res.message || res.status);

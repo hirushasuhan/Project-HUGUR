@@ -192,6 +192,12 @@ function _exposeModuleForWebdriver(modNs) {
       const desc = Object.getOwnPropertyDescriptor(globalThis, key);
       if (!desc || desc.configurable) {
         if (typeof setter === "function") {
+          const hasPreseededValue = Boolean(
+            desc && Object.prototype.hasOwnProperty.call(desc, "value") && desc.value !== undefined
+          );
+          if (hasPreseededValue) {
+            setter(desc.value);
+          }
           Object.defineProperty(globalThis, key, {
             get: () => modNs[key],
             set: (next) => {
@@ -341,11 +347,7 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/providers.css?v=20261212",
     ],
     init: (mod) => {
-      _callModIfFn(mod, "setupCustomModelDropdown");
-      _callModIfFn(mod, "setupChatToolsMenu");
-      _callModIfFn(mod, "setupChatOptionsPopover");
-      _callModIfFn(mod, "setupHardwareReadinessControls");
-      _callModIfFn(mod, "setupCloudKeys");
+      _callModIfFn(mod, "initHardwareFit");
       ensureFeature("web_search").catch(() => {});
     },
   },

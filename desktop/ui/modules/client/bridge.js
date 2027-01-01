@@ -24,6 +24,7 @@ import {
 import { onDomReady } from "../compat/globals.js";
 import {
   callIfLoaded,
+  ensureFeature,
   getLoadedFeatureModule,
   invokeLazyFeature,
   isFeatureLoaded,
@@ -1541,11 +1542,14 @@ onDomReady( async () => {
       scheduleIdleFeaturePrefetch();
     }
     if (typeof window === "undefined" || !window.__HUGUR_DISABLE_IDLE_PREFETCH__) {
-      invokeLazyFeature("preflight_runtime", "checkStartupPreflight", true)
+      ensureFeature("preflight_runtime")
+        .then((mod) => mod?.checkStartupPreflight(true))
         .then((pf) => invokeLazyFeature("workspace_providers", "ensureZeroKeyFallbackOnStartup", pf))
         .then(() => callIfLoaded("workspace_providers", "updateZeroKeySetupBanner"))
         .catch(() => {});
-      invokeLazyFeature("virtual_office", "syncDynamicMcpPromptsToSlashCommands").catch(() => {});
+      ensureFeature("virtual_office")
+        .then((mod) => mod?.syncDynamicMcpPromptsToSlashCommands())
+        .catch(() => {});
     }
   }, 0);
 
@@ -1558,14 +1562,15 @@ export function hydrateDeferredStartupCatalogs() {
     tasks.push(refreshMemoryOptimizerPill(false));
   }
   if (isFeatureLoaded("trust_drawer") && isFeatureLoaded("workspace_providers")) {
-    tasks.push(callIfLoaded("workspace_providers", "loadProjects"));
+    tasks.push(getLoadedFeatureModule("workspace_providers")?.loadProjects());
   }
   if (isFeatureLoaded("virtual_office")) {
-    tasks.push(callIfLoaded("virtual_office", "loadModelStoragePath"));
-    tasks.push(callIfLoaded("virtual_office", "loadTeamRoster"));
+    const voMod = getLoadedFeatureModule("virtual_office");
+    tasks.push(voMod?.loadModelStoragePath());
+    tasks.push(voMod?.loadTeamRoster());
     tasks.push(
-      Promise.resolve(callIfLoaded("virtual_office", "loadMcpServers")).then(() => {
-        callIfLoaded("virtual_office", "syncDynamicMcpPromptsToSlashCommands");
+      Promise.resolve(voMod?.loadMcpServers()).then(() => {
+        voMod?.syncDynamicMcpPromptsToSlashCommands();
       })
     );
   }

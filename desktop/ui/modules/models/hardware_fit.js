@@ -3933,7 +3933,7 @@ export function setupChatOptionsPopover() {
   const btnMoreSettings = document.getElementById("btn-chat-options-more-settings");
   if (btnMoreSettings) {
     btnMoreSettings.addEventListener("click", () => {
-      closeChatOptionsPopover({ restoreFocus: false });
+      closeChatOptionsPopover();
       if (typeof switchTab === "function") {
         switchTab("settings");
       }
@@ -3941,6 +3941,14 @@ export function setupChatOptionsPopover() {
   }
 
   syncChatOptionsUI();
+}
+
+export function initHardwareFit() {
+  setupCustomModelDropdown();
+  setupChatToolsMenu();
+  setupChatOptionsPopover();
+  setupHardwareReadinessControls();
+  setupCloudKeys();
 }
 
 export function updateVirtualModelsBarActive(modelName) {

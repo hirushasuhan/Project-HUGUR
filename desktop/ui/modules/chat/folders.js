@@ -147,7 +147,7 @@ import {
   updateAttachmentCapabilities,
   updateChatPlaceholderForActiveModel,
 } from "../client/lifecycle.js";
-import { callIfLoaded, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature, isFeatureLoaded } from "../core/feature_loader.js";
 import { API_BASE } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 
@@ -632,7 +632,11 @@ export function createNewChatSessionInFolder(folderId, render = true) {
       if (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)) {
         (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds([...defaults.defaultRagCollectionIds]) : (globalThis.activeRagCollectionIds = ([...defaults.defaultRagCollectionIds])));
         if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
-        callIfLoaded("documents_drawer", "renderRagCollectionsList");
+        if (typeof callIfLoaded === "function") {
+          callIfLoaded("documents_drawer", "renderRagCollectionsList");
+        } else if (typeof globalThis.renderRagCollectionsList === "function") {
+          globalThis.renderRagCollectionsList();
+        }
         if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
       }
     }
@@ -994,7 +998,8 @@ export function renderFolderSettingsRagList(selectedIds) {
   const listEl = document.getElementById("folder-settings-rag-list");
   if (!listEl) return;
   const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const _ragCols = getLoadedFeatureModule("documents_drawer")?.ragCollections;
+  const _ragModCols = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer")?.ragCollections : null;
+  const _ragCols = Array.isArray(_ragModCols) && _ragModCols.length > 0 ? _ragModCols : globalThis.ragCollections;
   const cols = Array.isArray(_ragCols) ? _ragCols : [];
   listEl.innerHTML = "";
   if (cols.length === 0) {
@@ -1087,14 +1092,33 @@ export function openFolderSettingsDrawer(folderId) {
   syncFolderSettingsFormFromParams(folder.defaultInferenceParams || null);
   renderFolderSettingsRagList(folder.defaultRagCollectionIds || []);
 
-  const _ragMod = getLoadedFeatureModule("documents_drawer");
-  if (_ragMod && typeof _ragMod.fetchRagCollections === "function" && (!Array.isArray(_ragMod.ragCollections) || _ragMod.ragCollections.length === 0)) {
-    _ragMod.fetchRagCollections().then(() => {
-      if (activeFolderSettingsId === folder.id) {
-        const current = getFolderById(folder.id);
-        renderFolderSettingsRagList(current ? current.defaultRagCollectionIds : []);
+  const _ragMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer") : null;
+  const _existingRagCols =
+    Array.isArray(_ragMod?.ragCollections) && _ragMod.ragCollections.length > 0
+      ? _ragMod.ragCollections
+      : Array.isArray(globalThis.ragCollections) && globalThis.ragCollections.length > 0
+        ? globalThis.ragCollections
+        : null;
+  if (!_existingRagCols) {
+    const loadRagAndRender = (ragMod) => {
+      if (!ragMod) return;
+      const done = () => {
+        if (activeFolderSettingsId === folder.id) {
+          const current = getFolderById(folder.id);
+          renderFolderSettingsRagList(current ? current.defaultRagCollectionIds : []);
+        }
+      };
+      if (typeof ragMod.fetchRagCollections === "function" && (!Array.isArray(ragMod.ragCollections) || ragMod.ragCollections.length === 0)) {
+        Promise.resolve(ragMod.fetchRagCollections()).then(done).catch(() => {});
+      } else {
+        done();
       }
-    }).catch(() => {});
+    };
+    if (_ragMod) {
+      loadRagAndRender(_ragMod);
+    } else if (typeof ensureFeature === "function") {
+      ensureFeature("documents_drawer").then(loadRagAndRender).catch(() => {});
+    }
   }
 
   drawer.classList.remove("collapsed");
@@ -2760,7 +2784,23 @@ export function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
   }
-  invokeLazyFeature("preflight_runtime", "switchSettingsCategoryTab", "voice");
+  if (typeof isFeatureLoaded === "function" && isFeatureLoaded("preflight_runtime")) {
+    callIfLoaded("preflight_runtime", "switchSettingsCategoryTab", "voice");
+  } else {
+    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
+      document.querySelectorAll(".settings-category-tab").forEach((btn) => {
+        const isSelected = btn.getAttribute("data-settings-tab") === "voice";
+        btn.classList.toggle("active", isSelected);
+        btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+        btn.setAttribute("tabindex", isSelected ? "0" : "-1");
+      });
+      document.querySelectorAll(".settings-tab-panel").forEach((panel) => {
+        const isSelected = panel.getAttribute("data-settings-panel") === "voice";
+        panel.classList.toggle("hidden", !isSelected);
+      });
+    }
+    invokeLazyFeature("preflight_runtime", "switchSettingsCategoryTab", "voice");
+  }
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");
   if (card && typeof card.scrollIntoView === "function") {

@@ -1684,7 +1684,11 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
   }
 
   // Guided Chat Import button, file input, and sidebar .json drag-and-drop
-  callIfLoaded("import_modal", "initChatImportUi");
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("import_modal", "initChatImportUi");
+  } else if (typeof globalThis.initChatImportUi === "function") {
+    globalThis.initChatImportUi();
+  }
 
   // Chat header tags button
   const headerTagsBtn = typeof btnChatHeaderTags !== "undefined" ? btnChatHeaderTags : document.getElementById("btn-chat-header-tags");
@@ -1809,7 +1813,11 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
       e.stopPropagation();
       const fmt = itemBtn.getAttribute("data-export-format") || "md";
       closeAllChatExportMenus();
-      callIfLoaded("hardware_fit", "closeChatToolsMenu", { restoreFocus: false });
+      if (typeof callIfLoaded === "function") {
+        callIfLoaded("hardware_fit", "closeChatToolsMenu", { restoreFocus: false });
+      } else if (typeof globalThis.closeChatToolsMenu === "function") {
+        globalThis.closeChatToolsMenu({ restoreFocus: false });
+      }
       exportChatSession(activeSessionId, fmt);
     });
   }
@@ -2042,7 +2050,11 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
   });
 
   initBranchesDrawer();
-  callIfLoaded("documents_drawer", "initDocumentsDrawer");
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("documents_drawer", "initDocumentsDrawer");
+  } else if (typeof globalThis.initDocumentsDrawer === "function") {
+    globalThis.initDocumentsDrawer();
+  }
   if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.init === "function") {
     window.HugurArtifactPreviewHost.init();
   }

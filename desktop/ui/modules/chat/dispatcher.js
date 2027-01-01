@@ -174,16 +174,29 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     pendingJobInfo.responseFormat = activeInfParams.response_format || null;
     const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
     const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
-    const _compareMod = getLoadedFeatureModule("compare");
-    const _hwMod = getLoadedFeatureModule("hardware_fit");
-    const _presetsMod = getLoadedFeatureModule("presets_controller");
-    const _ragMod = getLoadedFeatureModule("documents_drawer");
-    const _activeModel = _hwMod?.activeModel || "";
-    const _activePresetId = _presetsMod?.activePresetId ?? null;
-    const _ragSettings = _ragMod?.ragSettings;
-    const payload =
+    const _getMod = (name) => (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule(name) : null);
+    const _compareMod = _getMod("compare");
+    const _hwMod = _getMod("hardware_fit");
+    const _presetsMod = _getMod("presets");
+    const _ragMod = _getMod("documents_drawer");
+    const _activeModel = _hwMod?.activeModel || globalThis.activeModel || "";
+    const _activePresetId = _presetsMod?.activePresetId ?? globalThis.activePresetId ?? null;
+    const _ragSettings = _ragMod?.ragSettings ?? globalThis.ragSettings;
+    const _buildChatSubmitPayload =
       typeof _compareMod?.buildChatSubmitPayload === "function"
-        ? _compareMod.buildChatSubmitPayload({
+        ? _compareMod.buildChatSubmitPayload
+        : typeof globalThis.buildChatSubmitPayload === "function"
+          ? globalThis.buildChatSubmitPayload
+          : null;
+    const _getActivePresetObject =
+      typeof _presetsMod?.getActivePresetObject === "function"
+        ? _presetsMod.getActivePresetObject
+        : typeof globalThis.getActivePresetObject === "function"
+          ? globalThis.getActivePresetObject
+          : null;
+    const payload =
+      _buildChatSubmitPayload
+        ? _buildChatSubmitPayload({
             prompt: promptToSend,
             model: _activeModel,
             sessionId: targetSessionId,
@@ -198,7 +211,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             inferenceParams: activeInfParams,
             collectionIds: [...activeRagCollectionIds],
             presetId: _activePresetId,
-            presetObj: typeof _presetsMod?.getActivePresetObject === "function" ? _presetsMod.getActivePresetObject() : null,
+            presetObj: _getActivePresetObject ? _getActivePresetObject() : null,
             includeHistory: !omitClientHistory,
             history: effectiveHistory,
             isEphemeral: isEphemeralSession,
@@ -245,7 +258,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (payload.reasoning_effort === undefined && activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
       if (_activePresetId) {
-        const presetObj = typeof _presetsMod?.getActivePresetObject === "function" ? _presetsMod.getActivePresetObject() : null;
+        const presetObj = _getActivePresetObject ? _getActivePresetObject() : null;
         if (
           presetObj &&
           payload.reasoning_effort === DEFAULT_CHAT_INFERENCE_PARAMS.reasoning_effort &&
@@ -409,7 +422,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
         rag_meta: data.rag_meta || null,
         is_image: !!data.is_image,
         image_url: data.image_url,
-        model: data.model || (getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
+        model: data.model || _activeModel,
         filename: data.filename,
         is_team: !!data.is_team,
         teamData: data.is_team ? data : null,
@@ -460,7 +473,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
           maybeAutoReadAssistantMessage(botMsgId, storedRecord?.content || data.response || "");
         }
         if (data.is_team && activeProjectPath) {
-          callIfLoaded("trust_drawer", "loadProjectFiles", activeProjectPath);
+          if (typeof callIfLoaded === "function") {
+            callIfLoaded("trust_drawer", "loadProjectFiles", activeProjectPath);
+          } else if (typeof globalThis.loadProjectFiles === "function") {
+            globalThis.loadProjectFiles(activeProjectPath);
+          }
         }
         if (messagesList && typeof messagesList.setAttribute === "function") {
           messagesList.setAttribute("aria-busy", "false");

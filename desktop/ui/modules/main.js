@@ -4,6 +4,26 @@
  * Zero build step, strictly offline local assets, script-src 'self' CSP compliant.
  */
 
+import "./core/feature_loader.js";
+import "./state/store.js";
+import "./state/workspace_context_store.js";
+import "./client/bridge.js";
+import "./client/lifecycle.js";
+import "./chat/followups.js";
+import "./chat/inference_params.js";
+import "./ui/drawers.js";
+import "./chat/history_db.js";
+import "./chat/dag_branches.js";
+import "./chat/archiving.js";
+import "./chat/bulk_select.js";
+import "./chat/folders.js";
+import "./chat/generation.js";
+import "./chat/dispatcher.js";
+import "./chat/renderer.js";
+import "./diagnostics/telemetry_bar.js";
+import "./models/header_memory.js";
+import "./ui/command_palette.js";
+
 import * as featureLoaderMod from "./core/feature_loader.js";
 import * as stateStoreMod from "./state/store.js";
 import * as stateWorkspaceContextStoreMod from "./state/workspace_context_store.js";

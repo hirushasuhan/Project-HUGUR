@@ -654,7 +654,7 @@ export function applyCoworkTaskEvent(payload) {
     if (_trackedSoloCoworkTasks.size === 0) {
       _coworkFallbackPoller.stop();
     }
-    callIfLoaded("cowork_controller", "loadCoworkData");
+    callIfLoaded("cowork", "loadCoworkData");
     if (status === "COMPLETED") {
       showToast(`Task #${taskId} completed!`, "success", "Cowork Complete");
       showSystemNotification(
@@ -1119,7 +1119,13 @@ export function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
-    callIfLoaded("presets_controller", "clearActivePreset", { skipRepopulate: true });
+    const _callLoaded = (feat, fn, ...args) =>
+      typeof callIfLoaded === "function"
+        ? callIfLoaded(feat, fn, ...args)
+        : (typeof globalThis[fn] === "function" ? globalThis[fn](...args) : undefined);
+    const _getMod = (feat) =>
+      typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule(feat) : null;
+    _callLoaded("presets", "clearActivePreset", { skipRepopulate: true });
     const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
     const selectedOpt = Array.from(headerModelSelect.options || []).find((opt) => opt.value === selected);
     const cloudProviders = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
@@ -1127,17 +1133,17 @@ export function setupNavigation() {
     const isCloudModel = cloudProviders.some((p) => Array.isArray(p.models) && p.models.includes(selected))
       || configuredCloud.some((cm) => cm && cm.model_name === selected);
     if (isOffline && (isCloudModel || Boolean(selectedOpt && selectedOpt.disabled))) {
-      headerModelSelect.value = getLoadedFeatureModule("hardware_fit")?.activeModel || "auto";
+      headerModelSelect.value = _getMod("hardware_fit")?.activeModel || globalThis.activeModel || "auto";
       showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
       return;
     }
     const shouldPreload = typeof isLocalModelName === "function" ? isLocalModelName(selected) : false;
     try {
       if (shouldPreload) {
-        callIfLoaded("hardware_fit", "__set__pendingPreloadModel", selected);
+        _callLoaded("hardware_fit", "__set__pendingPreloadModel", selected);
         if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       } else {
-        callIfLoaded("hardware_fit", "__set__pendingPreloadModel", null);
+        _callLoaded("hardware_fit", "__set__pendingPreloadModel", null);
       }
       const res = await fetch(`${API_BASE}/api/models/switch`, {
         method: "POST",
@@ -1146,40 +1152,46 @@ export function setupNavigation() {
       });
       const data = await res.json();
       if (data.success) {
-        callIfLoaded("presets_controller", "clearActivePreset", { skipRepopulate: true });
-        const _hwMod = getLoadedFeatureModule("hardware_fit");
+        _callLoaded("presets", "clearActivePreset", { skipRepopulate: true });
+        const _hwMod = _getMod("hardware_fit");
         if (typeof _hwMod?.syncActiveModelAcrossViews === "function") {
           _hwMod.syncActiveModelAcrossViews(selected);
+        } else if (typeof globalThis.syncActiveModelAcrossViews === "function") {
+          globalThis.syncActiveModelAcrossViews(selected);
         } else {
-          callIfLoaded("hardware_fit", "__set_activeModel", selected);
+          if (typeof _hwMod?.__set_activeModel === "function") {
+            _hwMod.__set_activeModel(selected);
+          } else {
+            globalThis.activeModel = selected;
+          }
           document.querySelectorAll(".phub-model-pill").forEach((pill) => {
             const isMatch = pill.getAttribute("data-model") === selected;
             pill.classList.toggle("active", isMatch);
             pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
           });
         }
-        callIfLoaded("hardware_fit", "updateTriggerLabel", selected);
+        _callLoaded("hardware_fit", "updateTriggerLabel", selected);
         updateChatPlaceholderForActiveModel();
-        callIfLoaded("hardware_fit", "updateVirtualModelsBarActive", selected);
+        _callLoaded("hardware_fit", "updateVirtualModelsBarActive", selected);
         if (data.lifecycle && typeof applyRuntimeLifecyclePatch === "function") {
           applyRuntimeLifecyclePatch(data.lifecycle);
         }
         if (data.preloading) {
-          callIfLoaded("hardware_fit", "__set__pendingPreloadModel", data.loading_model || selected);
+          _callLoaded("hardware_fit", "__set__pendingPreloadModel", data.loading_model || selected);
           if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           if (typeof triggerActiveMemoryPolling === "function") triggerActiveMemoryPolling(true);
           showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
         } else {
-          callIfLoaded("hardware_fit", "__set__pendingPreloadModel", null);
+          _callLoaded("hardware_fit", "__set__pendingPreloadModel", null);
           if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
           showToast(`Switched active model to ${selected}`, "success", "Model Changed");
         }
       } else {
-        callIfLoaded("hardware_fit", "__set__pendingPreloadModel", null);
+        _callLoaded("hardware_fit", "__set__pendingPreloadModel", null);
         if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       }
     } catch (err) {
-      callIfLoaded("hardware_fit", "__set__pendingPreloadModel", null);
+      _callLoaded("hardware_fit", "__set__pendingPreloadModel", null);
       if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
@@ -1308,7 +1320,11 @@ export function closeOnlineConsentModal() {
   if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
   pendingOnlineConsentMode = null;
   pendingOnlineConsentOptions = null;
-  callIfLoaded("workspace_providers", "__set_pendingZeroKeyPreset", null);
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("workspace_providers", "__set_pendingZeroKeyPreset", null);
+  } else {
+    globalThis.pendingZeroKeyPreset = null;
+  }
 }
 
 export function openOnlineConsentModal(mode, options) {
@@ -1320,14 +1336,21 @@ export function openOnlineConsentModal(mode, options) {
 
   pendingOnlineConsentMode = mode || "internet";
   pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
-  const _wpMod = getLoadedFeatureModule("workspace_providers");
-  const _defaultZeroKeyPreset = Array.isArray(_wpMod?.ZERO_KEY_CLOUD_PRESETS) ? _wpMod.ZERO_KEY_CLOUD_PRESETS[0] : null;
+  const _wpMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("workspace_providers") : null;
+  const _zeroKeyPresets = Array.isArray(_wpMod?.ZERO_KEY_CLOUD_PRESETS)
+    ? _wpMod.ZERO_KEY_CLOUD_PRESETS
+    : (Array.isArray(globalThis.ZERO_KEY_CLOUD_PRESETS) ? globalThis.ZERO_KEY_CLOUD_PRESETS : null);
+  const _defaultZeroKeyPreset = Array.isArray(_zeroKeyPresets) ? _zeroKeyPresets[0] : null;
   const _nextZeroKeyPreset = pendingOnlineConsentMode === "zero_key_cloud"
     ? ((options && options.preset) ||
         (options && options.model_name ? options : null) ||
         _defaultZeroKeyPreset)
     : null;
-  callIfLoaded("workspace_providers", "__set_pendingZeroKeyPreset", _nextZeroKeyPreset);
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("workspace_providers", "__set_pendingZeroKeyPreset", _nextZeroKeyPreset);
+  } else {
+    globalThis.pendingZeroKeyPreset = _nextZeroKeyPreset;
+  }
 
   if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
     if (pendingOnlineConsentMode === "factcheck") {
@@ -1376,8 +1399,13 @@ export function handleOnlineConsentCancel() {
     Boolean(toggleInternet && toggleInternet.checked),
     Boolean(toggleFactcheck && toggleFactcheck.checked)
   );
-  callIfLoaded("hardware_fit", "syncChatOptionsUI");
-  callIfLoaded("workspace_providers", "updateZeroKeySetupBanner");
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("hardware_fit", "syncChatOptionsUI");
+    callIfLoaded("workspace_providers", "updateZeroKeySetupBanner");
+  } else {
+    if (typeof globalThis.syncChatOptionsUI === "function") globalThis.syncChatOptionsUI();
+    if (typeof globalThis.updateZeroKeySetupBanner === "function") globalThis.updateZeroKeySetupBanner();
+  }
   if (opts && typeof opts.onCancel === "function") {
     opts.onCancel();
   }
@@ -1386,7 +1414,10 @@ export function handleOnlineConsentCancel() {
 export async function handleOnlineConsentConfirm() {
   const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
-  const presetToActivate = getLoadedFeatureModule("workspace_providers")?.pendingZeroKeyPreset || null;
+  const presetToActivate =
+    (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("workspace_providers")?.pendingZeroKeyPreset : null) ||
+    globalThis.pendingZeroKeyPreset ||
+    null;
   closeOnlineConsentModal();
   let confirmedOk = false;
   if (mode === "internet") {
@@ -1401,7 +1432,11 @@ export async function handleOnlineConsentConfirm() {
   } else if (mode === "zero_key_cloud") {
     confirmedOk = await applyInternetState(true);
     if (confirmedOk && presetToActivate) {
-      await invokeLazyFeature("workspace_providers", "activateZeroKeyPreset", presetToActivate, { silent: false });
+      if (typeof invokeLazyFeature === "function") {
+        await invokeLazyFeature("workspace_providers", "activateZeroKeyPreset", presetToActivate, { silent: false });
+      } else if (typeof globalThis.activateZeroKeyPreset === "function") {
+        await globalThis.activateZeroKeyPreset(presetToActivate, { silent: false });
+      }
     }
   }
   if (confirmedOk && opts && typeof opts.onConfirm === "function") {
@@ -1412,7 +1447,7 @@ export async function handleOnlineConsentConfirm() {
 export function initOnlineConsentModal() {
   if (_onlineConsentModalBound) return;
   _onlineConsentModalBound = true;
-  const wpMod = getLoadedFeatureModule("workspace_providers");
+  const wpMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("workspace_providers") : null;
   if (wpMod && typeof wpMod.__set_openOnlineConsentModalFn === "function") {
     wpMod.__set_openOnlineConsentModalFn(openOnlineConsentModal);
   }
@@ -1448,10 +1483,18 @@ export async function applyFactcheckState(val) {
     if (toggleFactcheck) toggleFactcheck.checked = isFactcheckNow;
     const isOnlineNow = Boolean(toggleInternet && toggleInternet.checked);
     updateComposerPrivacyBar(isOnlineNow, isFactcheckNow);
-    callIfLoaded("hardware_fit", "syncChatOptionsUI");
+    if (typeof callIfLoaded === "function") {
+      callIfLoaded("hardware_fit", "syncChatOptionsUI");
+    } else if (typeof globalThis.syncChatOptionsUI === "function") {
+      globalThis.syncChatOptionsUI();
+    }
     if (data.success) {
       showToast(`Live Fact-Checking engine ${isFactcheckNow ? "enabled" : "disabled"}`, "info");
-      callIfLoaded("virtual_office", "invalidateSkillsCache");
+      if (typeof getLoadedFeatureModule === "function") {
+        getLoadedFeatureModule("virtual_office")?.invalidateSkillsCache();
+      } else if (typeof globalThis.invalidateSkillsCache === "function") {
+        globalThis.invalidateSkillsCache();
+      }
     } else if (data.error) {
       showToast(data.error, "warning", "Offline Mode");
     }
@@ -1476,7 +1519,11 @@ export async function applyInternetState(val) {
     if (toggleInternet) toggleInternet.checked = isNowOnline;
 
     updateInternetUIState(isNowOnline, data.active_model, isFactcheckNow);
-    callIfLoaded("hardware_fit", "syncChatOptionsUI");
+    if (typeof callIfLoaded === "function") {
+      callIfLoaded("hardware_fit", "syncChatOptionsUI");
+    } else if (typeof globalThis.syncChatOptionsUI === "function") {
+      globalThis.syncChatOptionsUI();
+    }
 
     if (isNowOnline) {
       showToast("Real-Time Internet grounding and cloud models enabled.", "info", "Internet Online");
@@ -1486,7 +1533,11 @@ export async function applyInternetState(val) {
         showToast(`Switched active model to local "${data.active_model}" for offline operation.`, "info", "Local Model Active");
       }
     }
-    callIfLoaded("virtual_office", "invalidateSkillsCache");
+    if (typeof getLoadedFeatureModule === "function") {
+      getLoadedFeatureModule("virtual_office")?.invalidateSkillsCache();
+    } else if (typeof globalThis.invalidateSkillsCache === "function") {
+      globalThis.invalidateSkillsCache();
+    }
     return isNowOnline;
   } catch (err) {
     console.error("Internet toggle error:", err);
@@ -1702,7 +1753,7 @@ export function switchTab(tab) {
       });
     }
     if (tab === "team" || tab === "cowork") {
-      callIfLoaded("cowork_controller", "loadCoworkData");
+      callIfLoaded("cowork", "loadCoworkData");
       callIfLoaded("virtual_office", "loadTeamRoster");
       if (typeof window.populateCoworkRunComposerSelectors === "function") {
         window.populateCoworkRunComposerSelectors();
@@ -1724,15 +1775,17 @@ export function switchTab(tab) {
       }
     }
     if (tab === "skills") {
-      callIfLoaded("virtual_office", "loadSkills", false);
+      const voMod = getLoadedFeatureModule("virtual_office");
+      voMod?.loadSkills(false);
       loadAgencyCatalog(false).then(() => {
         if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
-          callIfLoaded("virtual_office", "renderAgencyDivisionOptions");
-          callIfLoaded("virtual_office", "renderAgencyDirectory");
+          const officeMod = getLoadedFeatureModule("virtual_office");
+          officeMod?.renderAgencyDivisionOptions();
+          officeMod?.renderAgencyDirectory();
           __set__agencyDirectoryRendered(true);
         }
       });
-      callIfLoaded("virtual_office", "loadMcpServers");
+      voMod?.loadMcpServers();
     }
     if (tab === "tools") {
       if (typeof window._refreshHumanizerStatus === "function") {
@@ -1819,18 +1872,24 @@ export function modelSupportsVision(modelEntry) {
 
 export function hasVisionModelInstalled() {
   const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
-  const _hwMod = getLoadedFeatureModule("hardware_fit");
-  if (Array.isArray(_hwMod?.availableModels) && _hwMod.availableModels.some((m) => modelSupportsVision(m))) {
+  const _hwMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit") : null;
+  const _modelsList = Array.isArray(_hwMod?.availableModels)
+    ? _hwMod.availableModels
+    : (Array.isArray(globalThis.availableModels) ? globalThis.availableModels : null);
+  if (Array.isArray(_modelsList) && _modelsList.some((m) => modelSupportsVision(m))) {
     return true;
   }
-  const _activeModel = _hwMod?.activeModel || "";
+  const _activeModel = _hwMod?.activeModel || globalThis.activeModel || "";
   if (typeof _activeModel === "string" && _activeModel && isVisionModelName(_activeModel)) {
     if (!isOffline || !isCloudVisionModelName(_activeModel)) {
       return true;
     }
   }
   if (!isOffline) {
-    if (typeof _hwMod?.serverVisionReady === "boolean" && _hwMod.serverVisionReady) {
+    const _visionReady = typeof _hwMod?.serverVisionReady === "boolean"
+      ? _hwMod.serverVisionReady
+      : (typeof globalThis.serverVisionReady === "boolean" ? globalThis.serverVisionReady : false);
+    if (_visionReady) {
       return true;
     }
     const providers = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];

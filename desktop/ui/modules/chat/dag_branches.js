@@ -170,7 +170,7 @@ export function toggleBranchesDrawer(forceOpen, options = {}) {
 
   if (shouldOpen) {
     callIfLoaded("documents_drawer", "setDocumentsDrawerOpen", false, { restoreFocus: false });
-    callIfLoaded("presets_controller", "closePresetEditorDrawer", { restoreFocus: false });
+    callIfLoaded("presets", "closePresetEditorDrawer", { restoreFocus: false });
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
@@ -1923,7 +1923,11 @@ export function createNewChatSession(render = true) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(newSession);
   }
-  callIfLoaded("presets_controller", "syncPresetFromSession", newSession);
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("presets", "syncPresetFromSession", newSession);
+  } else if (typeof globalThis.syncPresetFromSession === "function") {
+    globalThis.syncPresetFromSession(newSession);
+  }
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(newSession);
   }
@@ -1952,7 +1956,7 @@ export function createNewChatSession(render = true) {
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
-    ${callIfLoaded("workspace_providers", "buildStarterCardsHtml") || ""}
+    ${(typeof callIfLoaded === "function" ? callIfLoaded("workspace_providers", "buildStarterCardsHtml") : (typeof globalThis.buildStarterCardsHtml === "function" ? globalThis.buildStarterCardsHtml() : "")) || ""}
   `;
 
   if (currentChatTitle) {
@@ -2319,7 +2323,7 @@ export function loadSessionMessages(session) {
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
-      ${callIfLoaded("workspace_providers", "buildStarterCardsHtml") || ""}
+      ${(typeof callIfLoaded === "function" ? callIfLoaded("workspace_providers", "buildStarterCardsHtml") : (typeof globalThis.buildStarterCardsHtml === "function" ? globalThis.buildStarterCardsHtml() : "")) || ""}
     `;
     setSendButtonState("idle");
     updateComposerContextBar(null);
@@ -2795,7 +2799,11 @@ export function activateChatSession(session) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
-  callIfLoaded("presets_controller", "syncPresetFromSession", session);
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("presets", "syncPresetFromSession", session);
+  } else if (typeof globalThis.syncPresetFromSession === "function") {
+    globalThis.syncPresetFromSession(session);
+  }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(session.id);
   }

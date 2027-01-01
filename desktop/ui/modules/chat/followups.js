@@ -948,14 +948,24 @@ export async function loadAgencyCatalog(forceRefresh = false) {
         BridgeConnectionStore.clearFailedPanel("agency-catalog");
       }
       if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
-        callIfLoaded("virtual_office", "renderAgencyDivisionOptions");
-        callIfLoaded("virtual_office", "renderAgencyDirectory");
+        if (typeof callIfLoaded === "function") {
+          callIfLoaded("virtual_office", "renderAgencyDivisionOptions");
+          callIfLoaded("virtual_office", "renderAgencyDirectory");
+        } else {
+          if (typeof globalThis.renderAgencyDivisionOptions === "function") globalThis.renderAgencyDivisionOptions();
+          if (typeof globalThis.renderAgencyDirectory === "function") globalThis.renderAgencyDirectory();
+        }
         _agencyDirectoryRendered = true;
       } else {
         _agencyDirectoryRendered = false;
       }
-      callIfLoaded("trust_drawer", "renderHireCatalogDivisionOptions");
-      callIfLoaded("trust_drawer", "renderHireCatalogResults");
+      if (typeof callIfLoaded === "function") {
+        callIfLoaded("trust_drawer", "renderHireCatalogDivisionOptions");
+        callIfLoaded("trust_drawer", "renderHireCatalogResults");
+      } else {
+        if (typeof globalThis.renderHireCatalogDivisionOptions === "function") globalThis.renderHireCatalogDivisionOptions();
+        if (typeof globalThis.renderHireCatalogResults === "function") globalThis.renderHireCatalogResults();
+      }
       return agencyCatalog;
     }
     console.warn("Agency catalog load skipped/failed:", res.message || res.status);
@@ -1889,7 +1899,8 @@ export function getActiveModelContextWindow() {
   if (typeof serverContextWindow === "number" && serverContextWindow >= 2048) {
     return serverContextWindow;
   }
-  const m = String(getLoadedFeatureModule("hardware_fit")?.activeModel || "").toLowerCase();
+  const _hwMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit") : null;
+  const m = String(_hwMod?.activeModel ?? globalThis.activeModel ?? "").toLowerCase();
   if (m.includes("gemini")) return 128000;
   if (m.includes("claude")) return 128000;
   if (m.includes("gpt-4")) return 128000;
