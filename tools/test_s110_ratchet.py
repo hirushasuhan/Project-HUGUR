@@ -50,7 +50,7 @@ class TestS110RatchetGate(unittest.TestCase):
                 ]
             },
             baseline,
-            baseline_metadata=valid_meta,
+            config=check_s110_ratchet.RatchetConfig(baseline_metadata=valid_meta),
         )
         self.assertTrue(ok, "\n".join(lines))
         self.assertIn("S110/S112 RATCHET VERDICT: PASS", "\n".join(lines))
@@ -64,7 +64,7 @@ class TestS110RatchetGate(unittest.TestCase):
                 ]
             },
             baseline,
-            baseline_metadata=valid_meta,
+            config=check_s110_ratchet.RatchetConfig(baseline_metadata=valid_meta),
         )
         self.assertFalse(ok_imp_strict, "\n".join(imp_strict_lines))
         self.assertIn("STALE HEADROOM", "\n".join(imp_strict_lines))
@@ -79,8 +79,10 @@ class TestS110RatchetGate(unittest.TestCase):
                 ]
             },
             baseline,
-            strict_headroom=False,
-            baseline_metadata=valid_meta,
+            config=check_s110_ratchet.RatchetConfig(
+                strict_headroom=False,
+                baseline_metadata=valid_meta,
+            ),
         )
         self.assertTrue(ok_imp_allow, "\n".join(imp_allow_lines))
         self.assertIn("IMPROVEMENTS", "\n".join(imp_allow_lines))
@@ -101,7 +103,7 @@ class TestS110RatchetGate(unittest.TestCase):
                 ]
             },
             baseline,
-            baseline_metadata=stale_meta,
+            config=check_s110_ratchet.RatchetConfig(baseline_metadata=stale_meta),
         )
         self.assertFalse(ok_hdr, "\n".join(hdr_lines))
         self.assertIn("STALE BASELINE HEADER", "\n".join(hdr_lines))

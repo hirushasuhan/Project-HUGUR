@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -338,15 +339,25 @@ def save_baseline(
     return payload
 
 
+@dataclass(frozen=True)
+class RatchetConfig:
+    """Configuration options for evaluating the S110/S112 baseline ratchet."""
+
+    strict_headroom: bool = True
+    baseline_metadata: dict[str, object] | None = None
+
+
 def evaluate_ratchet(
     research_files: list[str],
     violations_by_file: dict[str, list[str]],
     baseline: dict[str, int],
     *,
-    strict_headroom: bool = True,
-    baseline_metadata: dict[str, object] | None = None,
+    config: RatchetConfig | None = None,
 ) -> tuple[bool, list[str]]:
     """Compare live S110/S112 violations against committed baseline counts."""
+    effective_config = config if config is not None else RatchetConfig()
+    strict_headroom = effective_config.strict_headroom
+    baseline_metadata = effective_config.baseline_metadata
     prod_set = set(research_files)
     regressions: list[tuple[str, int, int, list[str]]] = []
     improvements: list[tuple[str, int, int]] = []
@@ -592,8 +603,10 @@ def main(argv: list[str] | None = None) -> int:
             research_files,
             violations_by_file,
             baseline,
-            strict_headroom=not args.allow_headroom,
-            baseline_metadata=baseline_payload,
+            config=RatchetConfig(
+                strict_headroom=not args.allow_headroom,
+                baseline_metadata=baseline_payload,
+            ),
         )
         print("\n".join(report_lines))
         return 0 if passed else 1
