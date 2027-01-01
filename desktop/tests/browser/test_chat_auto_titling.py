@@ -600,7 +600,13 @@ class TestChatAutoTitlingBrowser(unittest.TestCase):
                       if (activeRow) activeRow.classList.add('menu-open');
                     }"""
                 )
-                page.wait_for_timeout(250)
+                page.evaluate(
+                    """() => Promise.all(
+                        document.getAnimations()
+                            .filter((a) => a instanceof CSSTransition)
+                            .map((a) => a.finished.catch(() => {}))
+                    ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+                )
                 target_check = page.evaluate(
                     """() => {
                       const headerBtn = document.getElementById('btn-regenerate-chat-title');
@@ -660,7 +666,9 @@ class TestChatAutoTitlingBrowser(unittest.TestCase):
                     }"""
                 )
                 gate.set()
-                page.wait_for_timeout(350)
+                page.wait_for_timeout(
+                    350
+                )  # allow-fixed-wait: negative timing check ensuring in-flight auto-title does not overwrite manual rename
                 self.assertEqual(
                     page.locator("#current-chat-title").text_content(),
                     "My Manual Renamed Chat",
@@ -683,7 +691,9 @@ class TestChatAutoTitlingBrowser(unittest.TestCase):
                       );
                     }"""
                 )
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(
+                    250
+                )  # allow-fixed-wait: negative timing check ensuring disabled auto-titling sends no background request
                 self.assertEqual(
                     len(_AutoTitleMockBridgeHandler.title_requests), before_count
                 )
@@ -708,16 +718,25 @@ class TestChatAutoTitlingBrowser(unittest.TestCase):
                     }"""
                 )
                 page.locator("#btn-chat-options").click()
-                page.wait_for_timeout(200)
+                page.wait_for_selector(
+                    "#chat-options-popover:not(.hidden)", timeout=5000
+                )
+                page.evaluate(
+                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
                 page.screenshot(path="/tmp/hugur_auto_title_chat_popover.png")
 
                 # Switch to Settings view and capture Title Generation card screenshot
                 page.locator("#btn-chat-options").click()
                 page.locator('button[data-tab="settings"]').click()
-                page.wait_for_timeout(250)
+                page.wait_for_selector(
+                    "#settings-title-generation-card", state="visible", timeout=5000
+                )
                 card = page.locator("#settings-title-generation-card")
                 card.scroll_into_view_if_needed()
-                page.wait_for_timeout(150)
+                page.evaluate(
+                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
                 page.screenshot(path="/tmp/hugur_auto_title_settings.png")
 
                 context.close()

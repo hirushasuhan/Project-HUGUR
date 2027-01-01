@@ -697,7 +697,7 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
         self.page.keyboard.press("Escape")
 
         self.page.click("#custom-model-trigger")
-        self.page.wait_for_timeout(50)
+        self.page.wait_for_selector("#custom-model-menu:not(.hidden)", timeout=5000)
         self.page.evaluate(
             """() => {
                 const el = document.getElementById('mem-pop-engines-list');
@@ -715,7 +715,7 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
         self.page.keyboard.press("Escape")
 
         self.page.click("#btn-vram-inspector-toggle")
-        self.page.wait_for_timeout(50)
+        self.page.wait_for_selector("#vram-inspector-drawer:not(.hidden)", timeout=5000)
         self.page.evaluate(
             "() => document.querySelector('#vram-inspector-drawer .vram-drawer-scroll').focus()"
         )

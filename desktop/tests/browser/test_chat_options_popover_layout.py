@@ -133,7 +133,16 @@ class TestChatOptionsPopoverLayout(unittest.TestCase):
             }""",
             theme,
         )
-        page.wait_for_timeout(120)
+        page.wait_for_function(
+            "(w) => window.innerWidth === w", arg=width, timeout=5000
+        )
+        page.evaluate(
+            """() => Promise.all(
+                document.getAnimations()
+                    .filter((a) => a instanceof CSSTransition)
+                    .map((a) => a.finished.catch(() => {}))
+            ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+        )
         return page
 
     def test_chat_options_popover_stays_below_trigger_without_scroll_at_1280_and_1024(

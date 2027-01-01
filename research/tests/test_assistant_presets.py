@@ -1079,7 +1079,10 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                             }
                         }"""
                     )
-                    page.wait_for_timeout(400)
+                    page.wait_for_function(
+                        "() => typeof assistantPresets !== 'undefined' && Array.isArray(assistantPresets) && assistantPresets.some((p) => p.id === 'preset_xss_01')",
+                        timeout=10000,
+                    )
 
                     # 1. Open model selector and select untrusted preset
                     page.click("#custom-model-trigger")
@@ -1098,7 +1101,10 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     )
 
                     page.click('[data-preset-id="preset_xss_01"]')
-                    page.wait_for_timeout(200)
+                    page.wait_for_function(
+                        "() => (document.getElementById('chat-engine-badge-text')?.textContent || '').includes('Auditor')",
+                        timeout=5000,
+                    )
                     badge_text = (
                         page.locator("#chat-engine-badge-text").text_content() or ""
                     )
@@ -1119,7 +1125,11 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                         "() => localStorage.getItem('pai_active_chat_session')"
                     )
                     page.click("#btn-new-chat")
-                    page.wait_for_timeout(200)
+                    page.wait_for_selector(
+                        "#chat-active-preset-badge.hidden",
+                        state="attached",
+                        timeout=5000,
+                    )
                     self.assertTrue(
                         page.locator("#chat-active-preset-badge").evaluate(
                             "el => el.classList.contains('hidden')"
@@ -1132,7 +1142,10 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                         page.locator(
                             f'.chat-session-item[data-session-id="{session1_id}"] button'
                         ).first.click()
-                        page.wait_for_timeout(250)
+                        page.wait_for_selector(
+                            "#chat-active-preset-badge:not(.hidden)",
+                            timeout=5000,
+                        )
                         self.assertFalse(
                             page.locator("#chat-active-preset-badge").evaluate(
                                 "el => el.classList.contains('hidden')"
@@ -1143,7 +1156,10 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     # 3. RightDrawerCoordinator mutual exclusion with Prompt Templates drawer
                     page.click("#btn-chat-tools")
                     page.click("#btn-toggle-prompts-drawer")
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => !document.getElementById('prompts-drawer')?.classList.contains('collapsed')",
+                        timeout=5000,
+                    )
                     self.assertFalse(
                         page.locator("#prompts-drawer").evaluate(
                             "el => el.classList.contains('collapsed')"
@@ -1151,7 +1167,10 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     )
                     page.click("#btn-chat-tools")
                     page.click("#btn-new-preset-header")
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => !document.getElementById('preset-editor-drawer')?.classList.contains('collapsed')",
+                        timeout=5000,
+                    )
                     self.assertFalse(
                         page.locator("#preset-editor-drawer").evaluate(
                             "el => el.classList.contains('collapsed')"
@@ -1165,7 +1184,10 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     )
                     page.click("#btn-chat-tools")
                     page.click("#btn-toggle-prompts-drawer")
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => document.getElementById('preset-editor-drawer')?.classList.contains('collapsed')",
+                        timeout=5000,
+                    )
                     self.assertTrue(
                         page.locator("#preset-editor-drawer").evaluate(
                             "el => el.classList.contains('collapsed')"
@@ -1182,16 +1204,24 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                             '[data-preset-id="preset_xss_01"]', timeout=5000
                         )
                         page.click('[data-preset-id="preset_xss_01"]')
-                        page.wait_for_timeout(150)
+                        page.wait_for_selector(
+                            "#chat-active-preset-badge:not(.hidden)",
+                            timeout=5000,
+                        )
                     page.click("#btn-edit-active-preset")
-                    page.wait_for_timeout(200)
+                    page.wait_for_function(
+                        "() => !document.getElementById('preset-editor-drawer')?.classList.contains('collapsed')",
+                        timeout=5000,
+                    )
                     self.assertFalse(
                         page.locator("#preset-editor-drawer").evaluate(
                             "el => el.classList.contains('collapsed')"
                         )
                     )
                     page.click("#btn-preset-delete")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal:not(.hidden)", timeout=5000
+                    )
                     modal = page.locator("#pai-dialog-modal")
                     self.assertFalse(
                         modal.evaluate("el => el.classList.contains('hidden')"),
@@ -1236,7 +1266,9 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
 
                     # Cancel keeps drawer open and fires no DELETE request
                     page.click("#pai-dialog-cancel")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal.hidden", state="attached", timeout=5000
+                    )
                     self.assertTrue(
                         modal.evaluate("el => el.classList.contains('hidden')")
                     )
@@ -1250,9 +1282,14 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
 
                     # Confirm fires DELETE /api/presets/preset_xss_01 and closes drawer
                     page.click("#btn-preset-delete")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal:not(.hidden)", timeout=5000
+                    )
                     page.click("#pai-dialog-confirm")
-                    page.wait_for_timeout(250)
+                    page.wait_for_function(
+                        "() => document.getElementById('preset-editor-drawer')?.classList.contains('collapsed') && document.getElementById('chat-active-preset-badge')?.classList.contains('hidden')",
+                        timeout=5000,
+                    )
                     self.assertEqual(delete_preset_calls, ["preset_xss_01"])
                     self.assertTrue(
                         page.locator("#preset-editor-drawer").evaluate(
@@ -1276,7 +1313,9 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
 
                     # 5a. Card delete button -> cancel sends no delete request
                     page.click('button[aria-label="Delete /review-sec"]')
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal:not(.hidden)", timeout=5000
+                    )
                     self.assertFalse(
                         modal.evaluate("el => el.classList.contains('hidden')"),
                         "Clicking template card delete must open confirmation dialog",
@@ -1304,7 +1343,9 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                         "pai-dialog-cancel",
                     )
                     page.click("#pai-dialog-cancel")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal.hidden", state="attached", timeout=5000
+                    )
                     self.assertTrue(
                         modal.evaluate("el => el.classList.contains('hidden')")
                     )
@@ -1312,19 +1353,25 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
 
                     # 5b. Editor delete button -> cancel keeps editor open, confirm deletes
                     page.click('button[aria-label="Edit /review-sec"]')
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#prompt-editor-panel:not(.hidden)", timeout=5000
+                    )
                     self.assertFalse(
                         page.locator("#prompt-editor-panel").evaluate(
                             "el => el.classList.contains('hidden')"
                         )
                     )
                     page.click("#btn-delete-prompt-editing")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal:not(.hidden)", timeout=5000
+                    )
                     self.assertFalse(
                         modal.evaluate("el => el.classList.contains('hidden')")
                     )
                     page.click("#pai-dialog-cancel")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal.hidden", state="attached", timeout=5000
+                    )
                     self.assertEqual(delete_prompt_calls, [])
                     self.assertFalse(
                         page.locator("#prompt-editor-panel").evaluate(
@@ -1333,9 +1380,14 @@ class TestAssistantPresetsBrowserSecurityAndSessionBinding(unittest.TestCase):
                     )
 
                     page.click("#btn-delete-prompt-editing")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#pai-dialog-modal:not(.hidden)", timeout=5000
+                    )
                     page.click("#pai-dialog-confirm")
-                    page.wait_for_timeout(250)
+                    page.wait_for_function(
+                        "() => document.getElementById('prompt-editor-panel')?.classList.contains('hidden') && !document.querySelector('button[aria-label=\"Delete /review-sec\"]')",
+                        timeout=5000,
+                    )
                     self.assertEqual(len(delete_prompt_calls), 1)
                     self.assertEqual(
                         delete_prompt_calls[0].get("command"), "/review-sec"
@@ -1590,7 +1642,10 @@ class TestAssistantPresetsExportImportUI(unittest.TestCase):
                     page.wait_for_selector(
                         "#preset-import-preview-panel:not(.hidden)", timeout=5000
                     )
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => (document.getElementById('preset-import-summary')?.textContent || '').trim().length > 0",
+                        timeout=5000,
+                    )
 
                     summary = (
                         page.locator("#preset-import-summary").text_content() or ""

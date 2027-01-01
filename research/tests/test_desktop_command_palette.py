@@ -511,7 +511,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
         page = self.page
         # Allow deferred startup hydration (setTimeout(..., 0) -> hydrateDeferredStartupCatalogs)
         # to complete before checking page errors and recorded API traffic.
-        page.wait_for_timeout(300)
+        page.wait_for_timeout(
+            300
+        )  # allow-fixed-wait: negative timing check allowing deferred startup hydration to complete and confirming zero weather requests
         self.assertEqual(self.page_errors, [])
         weather_requests = [
             path
@@ -594,7 +596,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
                 }""",
                 modal_id,
             )
-            page.wait_for_timeout(30)
+            page.evaluate(
+                "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+            )
 
             before_sessions = page.evaluate("() => chatSessions.length")
             before_theme = page.locator("html").get_attribute("data-theme")
@@ -661,7 +665,9 @@ class TestDesktopCommandPaletteAndDrafts(unittest.TestCase):
                 }""",
                 modal_id,
             )
-            page.wait_for_timeout(30)
+            page.evaluate(
+                "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+            )
 
         # Ctrl+K closes #command-palette-modal when it is topmost
         palette = page.locator("#command-palette-modal")

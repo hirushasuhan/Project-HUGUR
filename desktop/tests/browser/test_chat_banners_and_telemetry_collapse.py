@@ -208,7 +208,16 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
             }""",
             theme,
         )
-        page.wait_for_timeout(240)
+        page.wait_for_function(
+            "(w) => window.innerWidth === w", arg=width, timeout=5000
+        )
+        page.evaluate(
+            """() => Promise.all(
+                document.getAnimations()
+                    .filter((a) => a instanceof CSSTransition)
+                    .map((a) => a.finished.catch(() => {}))
+            ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+        )
         return page
 
     def test_starter_prompts_unclipped_dark_and_light_at_1024_and_1280(self) -> None:
@@ -280,7 +289,7 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
 
             # Clicking Inspector in .top-nav-right opens #vram-inspector-drawer even when idle
             page.click("#btn-vram-inspector-toggle")
-            page.wait_for_timeout(120)
+            page.wait_for_selector("#vram-inspector-drawer:not(.hidden)", timeout=5000)
             drawer_open = page.evaluate(
                 "() => !document.getElementById('vram-inspector-drawer').classList.contains('hidden')"
             )
@@ -305,7 +314,17 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
                     }""",
                     state,
                 )
-                page.wait_for_timeout(240)
+                page.wait_for_function(
+                    "() => document.getElementById('runtime-telemetry-bar').getBoundingClientRect().height > 20",
+                    timeout=5000,
+                )
+                page.evaluate(
+                    """() => Promise.all(
+                        document.getAnimations()
+                            .filter((a) => a instanceof CSSTransition)
+                            .map((a) => a.finished.catch(() => {}))
+                    ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+                )
                 active_metrics = page.evaluate(
                     """() => {
                         const bar = document.getElementById('runtime-telemetry-bar');
@@ -326,7 +345,10 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
 
             # Returning to IDLE returns to the muted accessible idle bar (36px)
             page.evaluate("() => renderRuntimeTelemetry({ state: 'IDLE' })")
-            page.wait_for_timeout(240)
+            page.wait_for_function(
+                "() => document.getElementById('runtime-telemetry-bar').getBoundingClientRect().height === 36",
+                timeout=5000,
+            )
             collapsed_height = page.evaluate(
                 "() => document.getElementById('runtime-telemetry-bar').getBoundingClientRect().height"
             )
@@ -361,7 +383,10 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
             self.assertIn("/workspace/Project-HUGUR", active_info["clearTitle"])
 
             page.click("#btn-header-clear-project")
-            page.wait_for_timeout(150)
+            page.wait_for_function(
+                "() => activeProjectPath === '' && document.getElementById('btn-header-clear-project').classList.contains('hidden')",
+                timeout=5000,
+            )
             detached = page.evaluate(
                 """() => ({
                     path: activeProjectPath,
@@ -450,7 +475,10 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
 
             # Dismissing unified setup row reveals #composer-privacy-bar with 1 Enable Online...
             page.click("#btn-banner-dismiss")
-            page.wait_for_timeout(120)
+            page.wait_for_selector("#composer-privacy-bar:not(.hidden)", timeout=5000)
+            page.evaluate(
+                "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+            )
             after_dismiss = page.evaluate(
                 """() => {
                     const isVisible = (el) => {
