@@ -265,6 +265,11 @@ class TestChatContinuationBackend(unittest.TestCase):
         ).encode("utf-8")
         metrics: dict[str, Any] = {}
         with (
+            mock.patch.object(
+                bridge_server,
+                "check_runtime_admission",
+                return_value={"allowed": True, "recommended_ctx_size": 8192},
+            ),
             mock.patch.object(bridge_server, "ensure_ollama_server", return_value=True),
             mock.patch.object(
                 bridge_server, "_open_ollama_loopback", return_value=fake_resp

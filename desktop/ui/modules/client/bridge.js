@@ -660,14 +660,18 @@ export function _scrollMessagesListToBottom() {
   isMessagesListSticky = true;
   _ignoreProgrammaticMessagesScroll = true;
   const token = ++_programmaticMessagesScrollToken;
-  messagesList.scrollTop = 1e9;
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
-      if (_programmaticMessagesScrollToken === token) {
-        _ignoreProgrammaticMessagesScroll = false;
-      }
+      if (_programmaticMessagesScrollToken !== token) return;
+      messagesList.scrollTop = 1e9;
+      requestAnimationFrame(() => {
+        if (_programmaticMessagesScrollToken === token) {
+          _ignoreProgrammaticMessagesScroll = false;
+        }
+      });
     });
   } else {
+    messagesList.scrollTop = 1e9;
     _ignoreProgrammaticMessagesScroll = false;
   }
 }
