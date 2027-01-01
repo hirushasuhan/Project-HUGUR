@@ -14,7 +14,6 @@ from pathlib import Path
 from unittest import mock
 
 from desktop import bridge_server
-from desktop.bridge import handler as bridge_handler
 from research.office_control_plane import OfficeControlPlane
 
 
@@ -70,7 +69,7 @@ class TestTeamParaMemoryHandler(unittest.TestCase):
             ),
             mock.patch.object(bridge_server, "PAI_BRIDGE_TOKEN", self.token),
             mock.patch.object(bridge_server, "HUGUR_BRIDGE_TOKEN", self.token),
-            mock.patch.object(bridge_handler, "_office_control", self.office),
+            mock.patch.object(bridge_server, "_office_control", self.office),
         ]
         for p in self._patches:
             p.start()

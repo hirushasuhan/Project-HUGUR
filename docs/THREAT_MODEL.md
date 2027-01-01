@@ -19,7 +19,7 @@ Summary view (see full multi-subsystem Mermaid diagrams and `B1`–`B8` inventor
                                                                                                       │
  AI-generated code (UNTRUSTED) ──► Tier 1 AST ──► Tier 2 OS Sandbox (AppContainer/bwrap/WSB) ──► HMAC Verdict ──► Workspace
                                                                                                       │
- Desktop WebView / Loopback Caller ──► Tauri Shell (hugur-desktop) ──► desktop/bridge (RouteRegistry, 127.0.0.1:dynamic_port) ──► Local Store / Tools
+ Desktop WebView / Loopback Caller ──► Tauri Shell (hugur-desktop) ──► desktop/bridge (acyclic RouteRegistry + controllers/ + typed error boundaries, 127.0.0.1:dynamic_port) ──► Local Store / Tools
 ```
 Everything left of the Reasoner, Sandbox Gate, or Bridge Boundary is untrusted until verified. Generated code is untrusted *even though HUGUR wrote it*.
 

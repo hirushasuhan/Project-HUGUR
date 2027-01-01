@@ -12,7 +12,6 @@ from pathlib import Path
 from unittest import mock
 
 from desktop import bridge_server
-from desktop.bridge import handler as bridge_handler
 from desktop.bridge import lazy as bridge_lazy
 from research.auto_memory import AutoMemoryManager
 from research.cowork import ConnectedFoldersManager
@@ -63,7 +62,7 @@ class _CoworkContextHubHarness:
             mock.patch.object(bridge_server, "PAI_BRIDGE_TOKEN", self.token),
             mock.patch.object(bridge_server, "HUGUR_BRIDGE_TOKEN", self.token),
             mock.patch.object(bridge_server, "_auto_memory_mgr", self.mem_mgr),
-            mock.patch.object(bridge_handler, "_office_control", self.office),
+            mock.patch.object(bridge_server, "_office_control", self.office),
             mock.patch.object(
                 bridge_lazy, "_connected_folders_mgr", self.cowork_folders
             ),

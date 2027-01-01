@@ -21,6 +21,30 @@ sys.dont_write_bytecode = True
 from ..auth import _get_adaptive_budget
 from ..chat_jobs import _chat_job_manager
 from ..chat_pipeline import _is_ephemeral_request
+from ..controllers.chat import (
+    handle_chat,
+    handle_chat_compare_merge,
+    handle_chat_followups,
+    handle_chat_stream,
+    handle_chat_submit,
+    handle_chat_title,
+    handle_close_ephemeral_session,
+    handle_promote_chat_session,
+)
+from ..controllers.sessions import (
+    handle_session_archive,
+    handle_session_branch_delete,
+    handle_session_branch_fork,
+    handle_session_branch_patch,
+    handle_session_branch_switch,
+    handle_session_clone,
+    handle_session_dag_get,
+    handle_session_import,
+    handle_session_turn_delete,
+    handle_session_turn_patch,
+    handle_sessions_archive_all,
+    handle_sessions_unarchive_all,
+)
 from ..lazy import (
     _MAX_PARSE_FILE_BODY,
     _VAULT_IMAGE_EXTENSIONS,
@@ -47,7 +71,7 @@ from ..presets import _sync_chat_abort_event
 from ..router import RouteContext, RouteRegistry
 
 
-def _get_route_74(self: Any, ctx: RouteContext) -> None:
+def get_chat_status(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     task_id = query_params.get("task_id", [""])[0]
     job = _chat_job_manager.get_job(task_id)
@@ -59,21 +83,21 @@ def _get_route_74(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _get_route_75(self: Any, ctx: RouteContext) -> None:
+def get_chat_stream(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     task_id = query_params.get("task_id", [""])[0]
     try:
         offset = max(0, int(query_params.get("offset", ["0"])[0] or "0"))
     except ValueError:
         offset = 0
-    self._handle_chat_stream(task_id, offset=offset)
+    handle_chat_stream(self, task_id, offset=offset)
 
 
-def _get_route_76(self: Any, ctx: RouteContext) -> None:
+def get_chat_jobs(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "jobs": _chat_job_manager.list_jobs()})
 
 
-def _get_route_77(self: Any, ctx: RouteContext) -> None:
+def get_path_startswith_api_chat_attachments(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     parts = [p for p in path[len("/api/chat/attachments/") :].split("/") if p]
     if len(parts) == 3 and parts[2] in ("thumbnail", "preview"):
@@ -141,7 +165,7 @@ def _get_route_77(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_81(self: Any, ctx: RouteContext) -> None:
+def get_sessions(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     status_filter = (
         (query_params.get("status", ["active"])[0] or "active").strip().lower()
@@ -203,48 +227,50 @@ def _get_route_81(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "sessions": sess_list})
 
 
-def _get_route_82(self: Any, ctx: RouteContext) -> None:
+def get_path_startswith_api_sessions_and_path_endswith_dag(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
     query_params = ctx.query_params
-    self._handle_session_dag_get(path, query_params=query_params)
+    handle_session_dag_get(self, path, query_params=query_params)
 
 
-def _post_route_92(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_chat(body)
+def post_chat(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_chat(self, body)
 
 
-def _post_route_93(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_chat_submit(body)
+def post_chat_submit(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_chat_submit(self, body)
 
 
-def _post_route_94(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_chat_compare_merge(body)
+def post_chat_compare_merge(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_chat_compare_merge(self, body)
 
 
-def _post_route_95(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_chat_followups(body)
+def post_chat_followups(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_chat_followups(self, body)
 
 
-def _post_route_96(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_promote_chat_session(body)
+def post_chat_sessions_promote(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_promote_chat_session(self, body)
 
 
-def _post_route_97(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_close_ephemeral_session(body)
+def post_chat_sessions_ephemeral_close(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_close_ephemeral_session(self, body)
 
 
-def _post_route_98(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_chat_title(body)
+def post_chat_title(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_chat_title(self, body)
 
 
-def _post_route_99(self: Any, ctx: RouteContext) -> None:
+def post_chat_abort(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     task_id = str(body.get("task_id") or "").strip() if isinstance(body, dict) else ""
     if task_id:
@@ -261,7 +287,7 @@ def _post_route_99(self: Any, ctx: RouteContext) -> None:
     return
 
 
-def _post_route_102(self: Any, ctx: RouteContext) -> None:
+def post_chat_parse_file(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
 
     fname = body.get("name") or body.get("filename") or "document.txt"
@@ -416,7 +442,7 @@ def _post_route_102(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_103(self: Any, ctx: RouteContext) -> None:
+def post_chat_attach_url(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     raw_url = str(body.get("url") or "").strip()
     session_id = body.get("session_id") or "default_session"
@@ -640,7 +666,7 @@ def _post_route_103(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_104(self: Any, ctx: RouteContext) -> None:
+def post_chat_attachments_delete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     vault = get_attachment_vault()
     session_id = body.get("session_id")
@@ -767,61 +793,75 @@ def _post_route_104(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(exc)}, status=400)
 
 
-def _post_route_213(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_session_import(body)
+def post_sessions_import(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_session_import(self, body)
 
 
-def _post_route_214(self: Any, ctx: RouteContext) -> None:
-    self._handle_sessions_archive_all()
+def post_sessions_archive_all(self: Any, ctx: RouteContext) -> None:
+    handle_sessions_archive_all(self)
 
 
-def _post_route_215(self: Any, ctx: RouteContext) -> None:
-    self._handle_sessions_unarchive_all()
+def post_sessions_unarchive_all(self: Any, ctx: RouteContext) -> None:
+    handle_sessions_unarchive_all(self)
 
 
-def _post_route_216(self: Any, ctx: RouteContext) -> None:
+def post_path_startswith_api_sessions_and_path_endswith_archive(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
-    body = ctx.body
-    self._handle_session_archive(path, body)
+    body = ctx.body or {}
+    handle_session_archive(self, path, body)
 
 
-def _post_route_217(self: Any, ctx: RouteContext) -> None:
+def post_path_startswith_api_sessions_and_path_endswith_branches_switch(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
-    body = ctx.body
-    self._handle_session_branch_switch(path, body)
+    body = ctx.body or {}
+    handle_session_branch_switch(self, path, body)
 
 
-def _post_route_218(self: Any, ctx: RouteContext) -> None:
+def post_path_startswith_api_sessions_and_path_endswith_branches_fork(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
-    body = ctx.body
-    self._handle_session_branch_fork(path, body)
+    body = ctx.body or {}
+    handle_session_branch_fork(self, path, body)
 
 
-def _patch_route_233(self: Any, ctx: RouteContext) -> None:
+def patch_path_startswith_api_sessions_and_turns_in_path(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
-    body = ctx.body
-    self._handle_session_turn_patch(path, body)
+    body = ctx.body or {}
+    handle_session_turn_patch(self, path, body)
 
 
-def _patch_route_234(self: Any, ctx: RouteContext) -> None:
+def patch_path_startswith_api_sessions_and_branches_in_path(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
-    body = ctx.body
-    self._handle_session_branch_patch(path, body)
+    body = ctx.body or {}
+    handle_session_branch_patch(self, path, body)
 
 
-def _delete_route_236(self: Any, ctx: RouteContext) -> None:
+def delete_path_startswith_api_sessions_and_turns_in_path(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
-    self._handle_session_turn_delete(path)
+    handle_session_turn_delete(self, path)
 
 
-def _delete_route_237(self: Any, ctx: RouteContext) -> None:
+def delete_path_startswith_api_sessions_and_branches_in_path(
+    self: Any, ctx: RouteContext
+) -> None:
     path = ctx.path
-    self._handle_session_branch_delete(path)
+    handle_session_branch_delete(self, path)
 
 
 def _post_route_session_clone(self: Any, ctx: RouteContext) -> None:
-    self._handle_session_clone(ctx.path, ctx.body)
+    handle_session_clone(self, ctx.path, ctx.body or {})
 
 
 _ACTIVE_PYTHON_RUNS_LOCK = threading.Lock()
@@ -992,52 +1032,65 @@ def _post_route_chat_execute_python_stop(self: Any, ctx: RouteContext) -> None:
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `chat` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/chat/status", _get_route_74, namespace="chat")
-    registry.register("GET", "/api/chat/stream", _get_route_75, namespace="chat")
-    registry.register("GET", "/api/chat/jobs", _get_route_76, namespace="chat")
+    registry.register("GET", "/api/chat/status", get_chat_status, namespace="chat")
+    registry.register("GET", "/api/chat/stream", get_chat_stream, namespace="chat")
+    registry.register("GET", "/api/chat/jobs", get_chat_jobs, namespace="chat")
     registry.register(
         "GET",
         'path.startswith("/api/chat/attachments/")',
-        _get_route_77,
+        get_path_startswith_api_chat_attachments,
         namespace="chat",
         matcher=lambda path: path.startswith("/api/chat/attachments/"),
     )
-    registry.register("GET", "/api/sessions", _get_route_81, namespace="chat")
+    registry.register("GET", "/api/sessions", get_sessions, namespace="chat")
     registry.register(
         "GET",
         'path.startswith("/api/sessions/") and path.endswith("/dag")',
-        _get_route_82,
+        get_path_startswith_api_sessions_and_path_endswith_dag,
         namespace="chat",
         matcher=lambda path: (
             path.startswith("/api/sessions/") and path.endswith("/dag")
         ),
     )
-    registry.register("POST", "/api/chat", _post_route_92, namespace="chat")
-    registry.register("POST", "/api/chat/submit", _post_route_93, namespace="chat")
+    registry.register("POST", "/api/chat", post_chat, namespace="chat")
+    registry.register("POST", "/api/chat/submit", post_chat_submit, namespace="chat")
     registry.register(
-        "POST", "/api/chat/compare/merge", _post_route_94, namespace="chat"
-    )
-    registry.register("POST", "/api/chat/followups", _post_route_95, namespace="chat")
-    registry.register(
-        "POST", "/api/chat/sessions/promote", _post_route_96, namespace="chat"
+        "POST", "/api/chat/compare/merge", post_chat_compare_merge, namespace="chat"
     )
     registry.register(
-        "POST", "/api/chat/sessions/ephemeral/close", _post_route_97, namespace="chat"
+        "POST", "/api/chat/followups", post_chat_followups, namespace="chat"
     )
-    registry.register("POST", "/api/chat/title", _post_route_98, namespace="chat")
+    registry.register(
+        "POST",
+        "/api/chat/sessions/promote",
+        post_chat_sessions_promote,
+        namespace="chat",
+    )
+    registry.register(
+        "POST",
+        "/api/chat/sessions/ephemeral/close",
+        post_chat_sessions_ephemeral_close,
+        namespace="chat",
+    )
+    registry.register("POST", "/api/chat/title", post_chat_title, namespace="chat")
     registry.register_paths(
-        "POST", ("/api/chat/abort", "/api/chat/stop"), _post_route_99, namespace="chat"
+        "POST", ("/api/chat/abort", "/api/chat/stop"), post_chat_abort, namespace="chat"
     )
     registry.register(
         "POST",
         "/api/chat/parse_file",
-        _post_route_102,
+        post_chat_parse_file,
         namespace="chat",
         max_body_bytes=lambda: _MAX_PARSE_FILE_BODY,
     )
-    registry.register("POST", "/api/chat/attach_url", _post_route_103, namespace="chat")
     registry.register(
-        "POST", "/api/chat/attachments/delete", _post_route_104, namespace="chat"
+        "POST", "/api/chat/attach_url", post_chat_attach_url, namespace="chat"
+    )
+    registry.register(
+        "POST",
+        "/api/chat/attachments/delete",
+        post_chat_attachments_delete,
+        namespace="chat",
     )
     registry.register(
         "POST",
@@ -1054,20 +1107,23 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register(
         "POST",
         "/api/sessions/import",
-        _post_route_213,
+        post_sessions_import,
         namespace="chat",
         max_body_bytes=60000000,
     )
     registry.register(
-        "POST", "/api/sessions/archive-all", _post_route_214, namespace="chat"
+        "POST", "/api/sessions/archive-all", post_sessions_archive_all, namespace="chat"
     )
     registry.register(
-        "POST", "/api/sessions/unarchive-all", _post_route_215, namespace="chat"
+        "POST",
+        "/api/sessions/unarchive-all",
+        post_sessions_unarchive_all,
+        namespace="chat",
     )
     registry.register(
         "POST",
         'path.startswith("/api/sessions/") and path.endswith("/archive")',
-        _post_route_216,
+        post_path_startswith_api_sessions_and_path_endswith_archive,
         namespace="chat",
         matcher=lambda path: (
             path.startswith("/api/sessions/") and path.endswith("/archive")
@@ -1085,7 +1141,7 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register(
         "POST",
         'path.startswith("/api/sessions/") and path.endswith("/branches/switch")',
-        _post_route_217,
+        post_path_startswith_api_sessions_and_path_endswith_branches_switch,
         namespace="chat",
         matcher=lambda path: (
             path.startswith("/api/sessions/") and path.endswith("/branches/switch")
@@ -1094,7 +1150,7 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register(
         "POST",
         'path.startswith("/api/sessions/") and path.endswith("/branches/fork")',
-        _post_route_218,
+        post_path_startswith_api_sessions_and_path_endswith_branches_fork,
         namespace="chat",
         matcher=lambda path: (
             path.startswith("/api/sessions/") and path.endswith("/branches/fork")
@@ -1103,28 +1159,28 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register(
         "PATCH",
         'path.startswith("/api/sessions/") and "/turns/" in path',
-        _patch_route_233,
+        patch_path_startswith_api_sessions_and_turns_in_path,
         namespace="chat",
         matcher=lambda path: path.startswith("/api/sessions/") and "/turns/" in path,
     )
     registry.register(
         "PATCH",
         'path.startswith("/api/sessions/") and "/branches/" in path',
-        _patch_route_234,
+        patch_path_startswith_api_sessions_and_branches_in_path,
         namespace="chat",
         matcher=lambda path: path.startswith("/api/sessions/") and "/branches/" in path,
     )
     registry.register(
         "DELETE",
         'path.startswith("/api/sessions/") and "/turns/" in path',
-        _delete_route_236,
+        delete_path_startswith_api_sessions_and_turns_in_path,
         namespace="chat",
         matcher=lambda path: path.startswith("/api/sessions/") and "/turns/" in path,
     )
     registry.register(
         "DELETE",
         'path.startswith("/api/sessions/") and "/branches/" in path',
-        _delete_route_237,
+        delete_path_startswith_api_sessions_and_branches_in_path,
         namespace="chat",
         matcher=lambda path: path.startswith("/api/sessions/") and "/branches/" in path,
     )

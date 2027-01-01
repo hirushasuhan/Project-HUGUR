@@ -352,10 +352,12 @@ class TestAntigravityRunSymbol(unittest.TestCase):
         handler._send_json = lambda data, status=200: sent.append((status, data))
 
         # Negative control: empty task returns 400 and does not call driver
+        from desktop.bridge.controllers.skills_runtime import handle_antigravity_run
+
         with patch(
             "research.antigravity_driver.run_antigravity_continuous_task"
         ) as mock_neg:
-            handler._handle_antigravity_run({"task": "   ", "use_team": False})
+            handle_antigravity_run(handler, {"task": "   ", "use_team": False})
             self.assertEqual(len(sent), 1)
             self.assertEqual(sent[0][0], 400)
             mock_neg.assert_not_called()
@@ -375,8 +377,9 @@ class TestAntigravityRunSymbol(unittest.TestCase):
                 side_effect=_fake_task,
             ) as mock_task,
         ):
-            handler._handle_antigravity_run(
-                {"task": "Build a demo app", "use_team": False, "confirm": True}
+            handle_antigravity_run(
+                handler,
+                {"task": "Build a demo app", "use_team": False, "confirm": True},
             )
             self.assertTrue(
                 called.wait(timeout=3.0),
@@ -424,7 +427,11 @@ class TestAntigravityRunSymbol(unittest.TestCase):
                         "research.antigravity_driver.run_antigravity_continuous_task"
                     ) as mock_task,
                 ):
-                    handler._handle_antigravity_run(payload)
+                    from desktop.bridge.controllers.skills_runtime import (
+                        handle_antigravity_run,
+                    )
+
+                    handle_antigravity_run(handler, payload)
 
                 self.assertEqual(len(sent), 1)
                 self.assertEqual(sent[0][0], 403)
