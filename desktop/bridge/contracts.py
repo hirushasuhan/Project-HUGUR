@@ -1272,9 +1272,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.sse_fixtures:
         payload = export_sse_fixtures()
     else:
-        from .routes import BRIDGE_ROUTER
-
-        payload = export_contract_manifest(BRIDGE_ROUTER)
+        payload = export_contract_manifest()
 
     sys.stdout.write(json.dumps(payload, sort_keys=True, indent=2, ensure_ascii=False))
     sys.stdout.write("\n")
