@@ -21,6 +21,13 @@ repos:
         files: ^(research|desktop|tools)/.*\.py$
         pass_filenames: false
 
+      - id: check-playwright-waits
+        name: Playwright deterministic wait lint guard (tools/check_playwright_waits.py)
+        entry: python tools/check_playwright_waits.py
+        language: system
+        files: ^(desktop/tests/browser|research/tests)/test_.*\.py$|^tools/check_playwright_waits\.py$
+        pass_filenames: false
+
       - id: check-import-boundaries
         name: Python import boundary & sys.path hygiene guard (tools/check_import_boundaries.py)
         entry: python tools/check_import_boundaries.py
@@ -108,7 +115,7 @@ repos:
         name: Trust-root integrity & Constitution SHA-256 audit (tools/check_trust_root.py)
         entry: python tools/check_trust_root.py
         language: system
-        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py|atomic_io\.py|hash_utils\.py|requirements-ci\.txt)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|\.pre-commit-config\.yaml|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|import_boundaries|mypy_ratchet|release_version|s110_ratchet|dead_css)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|finalize_signed_release|sign_exact_manifest|publish_release|make_catalog_input|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|tools/(mypy_baseline\.json|requirements-(ruff|mypy)\.txt|(stylelint|axe|eslint)/package(-lock)?\.json)|desktop/((asset_manifest|scripts/validate_(tauri_(config|ipc)|bridge_routes|csharp_helpers))\.py|requirements-playwright\.txt)|pyproject\.toml|\.stylelintrc\.json|eslint\.config\.mjs)$
+        files: ^(docs/CONSTITUTION\.md|research/(trust\.json|updater\.py|ed25519_ref\.py|atomic_io\.py|hash_utils\.py|requirements-ci\.txt)|\.github/(CODEOWNERS|(workflows|rulesets)/.+)|\.pre-commit-config\.yaml|tools/(check_(trust_root|threat_model_sync|codeowners_parity|unsafe_isolation|secrets|pins|n_plus_1|ruleset_drift|subprocess_win32|import_boundaries|mypy_ratchet|release_version|s110_ratchet|dead_css|playwright_waits)|ci_gate_runner|detect_desktop_ci_changes|apply_ruleset|release_manifest|finalize_signed_release|sign_exact_manifest|publish_release|make_catalog_input|playwright_test_helper|windows_parity_run|fetch_push_pr_metadata)\.py|tools/(mypy_baseline\.json|requirements-(ruff|mypy)\.txt|(stylelint|axe|eslint)/package(-lock)?\.json)|desktop/((asset_manifest|scripts/validate_(tauri_(config|ipc)|bridge_routes|csharp_helpers))\.py|requirements-playwright\.txt)|pyproject\.toml|\.stylelintrc\.json|eslint\.config\.mjs)$
         pass_filenames: false
 
       - id: ui-stylelint

@@ -30,6 +30,7 @@
 /tools/check_s110_ratchet.py @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/check_dead_css.py @hirushasuhan
+/tools/check_playwright_waits.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
 /tools/windows_parity_run.py @hirushasuhan
 /tools/fetch_push_pr_metadata.py @hirushasuhan

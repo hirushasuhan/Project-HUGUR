@@ -838,7 +838,9 @@ class TestMcpStudioGuardrails(unittest.TestCase):
         self.page.wait_for_selector("#view-chat.active", timeout=5000)
         self.page.click('button.nav-item[data-tab="skills"]')
         self.page.wait_for_selector("#view-skills.active", timeout=5000)
-        self.page.wait_for_timeout(200)
+        self.page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
         after_tab_switch = self.page.evaluate(
             """() => ({
                 value: document.getElementById("mcp-json-editor").value,
@@ -1024,8 +1026,13 @@ class TestMcpStudioGuardrails(unittest.TestCase):
                 window.renderMcpInspector = () => {};
             }"""
         )
+        prev_toasts = self.page.locator("#toast-container .toast").count()
         self.page.locator("#mcp-inspector-tools-list .mcp-tool-switch").first.click()
-        self.page.wait_for_timeout(150)
+        self.page.wait_for_function(
+            "(n) => document.querySelectorAll('#toast-container .toast').length > n",
+            arg=prev_toasts,
+            timeout=5000,
+        )
 
         after_missing = self.page.evaluate(
             """() => {
@@ -1058,8 +1065,13 @@ class TestMcpStudioGuardrails(unittest.TestCase):
                 };
             }"""
         )
+        prev_toasts_throw = self.page.locator("#toast-container .toast").count()
         self.page.locator("#mcp-inspector-tools-list .mcp-tool-switch").first.click()
-        self.page.wait_for_timeout(150)
+        self.page.wait_for_function(
+            "(n) => document.querySelectorAll('#toast-container .toast').length > n",
+            arg=prev_toasts_throw,
+            timeout=5000,
+        )
 
         after_throw = self.page.evaluate(
             """() => {

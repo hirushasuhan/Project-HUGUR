@@ -281,6 +281,9 @@ jobs:
       - name: Install Locked axe-core for Target-Size Browser Tests
         run: npm ci --prefix tools/axe
 
+      - name: Enforce Deterministic Playwright Waits (tools/check_playwright_waits.py)
+        run: python tools/ci_gate_runner.py playwright-waits
+
       - name: Run Desktop UI Playwright Browser Test Suite (desktop/tests/browser & research/tests, Zero Skips)
         env:
           HUGUR_REQUIRE_BROWSER_TESTS: "1"

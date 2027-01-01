@@ -322,7 +322,10 @@ class TestPresetImportDrawerA11yBrowser(unittest.TestCase):
                             "() => !document.getElementById('preset-editor-drawer').classList.contains('collapsed')",
                             timeout=5000,
                         )
-                        page.wait_for_timeout(100)
+                        page.wait_for_function(
+                            "() => document.activeElement?.id === 'preset-field-name'",
+                            timeout=5000,
+                        )
 
                         # Drawer open must NOT steal focus to #btn-preset-import-json
                         active_on_open = page.evaluate(
