@@ -6,7 +6,8 @@ Synthesizes Overmind (`modal_shared/serving/capacity.py`, `gpu_selector.py`,
 
 Security invariants (T52, T54):
 - Pure-Python GGUF binary header parser fails closed on symlinks, bad magic, `version > 3`,
-  `tensor_count > 32768`, `kv_count > 16384`, strings > 64 KiB, array nesting >= 8, or > 8 MiB header scan.
+  `tensor_count > 32768`, `kv_count > 16384`, keys/kept strings > 64 KiB,
+  array nesting >= 8, > 8 MiB read bytes, or > 64 MiB seek-only skipped bytes.
 - Runtime admission and architecture resolution fail closed on invalid GGUF files by default.
 - Canonical prefix sorting operates only within an active TopicBranch after secret screening.
 """
@@ -31,6 +32,7 @@ GiB = 1024 * 1024 * 1024
 DEFAULT_OUTPUT_TOKENS = 2048
 CONTEXT_HEADROOM = 512
 MAX_HEADER_SCAN_BYTES = 8 * MiB
+MAX_HEADER_SKIP_BYTES = 64 * MiB
 MAX_GGUF_VERSION = 3
 MAX_GGUF_TENSORS = 32768
 MAX_GGUF_KV_COUNT = 16384
@@ -261,6 +263,17 @@ def _read_gguf_string(stream: Any, budget_remaining: list[int]) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _skip_gguf_bytes(
+    stream: Any, length: int, skip_budget: list[int], file_size: int | None
+) -> None:
+    if length < 0 or length > skip_budget[0]:
+        raise ValueError("GGUF skip budget exceeded (T52 guard)")
+    if file_size is not None and stream.tell() + length > file_size:
+        raise ValueError("Unexpected EOF in GGUF header")
+    stream.seek(length, os.SEEK_CUR)
+    skip_budget[0] -= length
+
+
 def _skip_or_read_gguf_value(
     stream: Any,
     vtype: int,
@@ -269,7 +282,10 @@ def _skip_or_read_gguf_value(
     depth: int = 0,
     file_size: int | None = None,
     array_len_out: list[int] | None = None,
+    skip_budget: list[int] | None = None,
 ) -> Any:
+    if skip_budget is None:
+        skip_budget = [MAX_HEADER_SKIP_BYTES]
     if vtype in _GGUF_TYPE_SIZES:
         sz = _GGUF_TYPE_SIZES[vtype]
         raw = _read_exact(stream, sz, budget_remaining)
@@ -291,19 +307,13 @@ def _skip_or_read_gguf_value(
         return struct.unpack(fmt, raw)[0]
     if vtype == 8:  # STRING
         length = struct.unpack("<Q", _read_exact(stream, 8, budget_remaining))[0]
-        if length > MAX_GGUF_STRING_BYTES:
-            if keep:
-                raise ValueError(f"GGUF string exceeds cap ({length})")
-            # Advance safely within budget without allocating large strings
-            if length > budget_remaining[0]:
-                raise ValueError("GGUF header budget exceeded while skipping string")
-            if file_size is not None and stream.tell() + length > file_size:
-                raise ValueError("Unexpected EOF in GGUF header")
-            stream.seek(length, os.SEEK_CUR)
-            budget_remaining[0] -= length
+        if not keep:
+            _skip_gguf_bytes(stream, length, skip_budget, file_size)
             return None
+        if length > MAX_GGUF_STRING_BYTES:
+            raise ValueError(f"GGUF string exceeds cap ({length})")
         raw = _read_exact(stream, length, budget_remaining)
-        return raw.decode("utf-8", errors="replace") if keep else None
+        return raw.decode("utf-8", errors="replace")
     if vtype == 9:  # ARRAY
         if depth >= MAX_GGUF_ARRAY_DEPTH:
             raise ValueError(
@@ -318,12 +328,7 @@ def _skip_or_read_gguf_value(
             raise ValueError(f"GGUF array length exceeds safety cap ({arr_len})")
         if elem_type in _GGUF_TYPE_SIZES and not (keep and arr_len <= 128):
             skip_bytes = int(arr_len) * _GGUF_TYPE_SIZES[elem_type]
-            if skip_bytes > budget_remaining[0]:
-                raise ValueError("GGUF array exceeds header budget")
-            if file_size is not None and stream.tell() + skip_bytes > file_size:
-                raise ValueError("Unexpected EOF in GGUF header")
-            stream.seek(skip_bytes, os.SEEK_CUR)
-            budget_remaining[0] -= skip_bytes
+            _skip_gguf_bytes(stream, skip_bytes, skip_budget, file_size)
             return None
         items = []
         for _ in range(arr_len):
@@ -334,6 +339,7 @@ def _skip_or_read_gguf_value(
                 keep=keep and arr_len <= 128,
                 depth=depth + 1,
                 file_size=file_size,
+                skip_budget=skip_budget,
             )
             if keep and arr_len <= 128:
                 items.append(val)
@@ -431,6 +437,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
             return cloned
 
     budget = [MAX_HEADER_SCAN_BYTES]
+    skip_budget = [MAX_HEADER_SKIP_BYTES]
     kv: dict[str, Any] = {}
     wanted_suffixes = (
         "general.architecture",
@@ -487,6 +494,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
                     keep=keep,
                     file_size=file_size,
                     array_len_out=arr_len_capture,
+                    skip_budget=skip_budget,
                 )
                 if arr_len_capture:
                     tokens_array_len = arr_len_capture[0]
