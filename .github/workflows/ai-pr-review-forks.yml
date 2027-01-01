@@ -1,0 +1,64 @@
+name: AI PR Review (External Forks - Read Only)
+
+on:
+  pull_request_target:
+    types: [labeled]
+    branches: [master] # ඔයාගේ default branch එක 'main' නම් මෙතන 'main' කරන්න
+
+permissions:
+  pull-requests: write
+  contents: read
+
+jobs:
+  fork-readonly-review:
+    if: >-
+      github.event.label.name == 'ai-review' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      # CRITICAL: Checkout ONLY base branch (master). NEVER checkout PR head!
+      - name: Checkout trusted base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.base_ref }}
+
+      - name: Download PR diff via GitHub API (text only, never executed)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
+          gh pr view "${{ github.event.pull_request.number }}" --json files -q '.files[].path' > /tmp/pr_files.txt
+
+      - name: Run Read-Only AI Review
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json true
+
+      - name: Post Review Comment (No Auto-Merge)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          with open("/tmp/review.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          issues_md = "\n".join(
+              f"- **[{i.get('severity', 'INFO')}]** `{i.get('file', '?')}`: {i.get('detail', '')}"
+              for i in data.get("issues", [])
+          ) or "_No issues found._"
+
+          body = (
+              f"### 🤖 HUGUR AI Review (External PR - Human Merge Required)\n"
+              f"- **Model:** `{data.get('model_used')}` | **Decision:** `{data.get('decision')}` | **Risk:** `{data.get('risk_level')}`\n\n"
+              f"**Summary:** {data.get('summary')}\n\n"
+              f"**Findings:**\n{issues_md}\n"
+          )
+
+          subprocess.run(["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body", body], check=True)
+          PY
