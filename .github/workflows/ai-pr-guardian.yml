@@ -3,7 +3,7 @@ name: AI PR Guardian (Trusted & Stitch Loop)
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    branches: [master] # ඔයාගේ default branch එක 'main' නම් මෙතන 'main' කරන්න
+    branches: [master]
 
 concurrency:
   group: ai-pr-guardian-${{ github.event.pull_request.number }}
@@ -20,11 +20,12 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       pushed_fix: ${{ steps.resolve.outputs.pushed_fix }}
     steps:
       - name: Checkout PR branch (with PAT so CI re-triggers on push)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
@@ -32,15 +33,17 @@ jobs:
 
       - name: Fetch trusted bot script strictly from base branch
         id: fetch_bot
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch origin ${{ github.base_ref }}
-          if ! git cat-file -e "origin/${{ github.base_ref }}:.github/scripts/ai_pr_bot.py" 2>/dev/null; then
-            echo "ai_pr_bot.py is not yet present on origin/${{ github.base_ref }}; skipping until merged (fail-closed)."
+          git fetch origin "$BASE_REF"
+          if ! git cat-file -e "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" 2>/dev/null; then
+            echo "ai_pr_bot.py is not yet present on origin/${BASE_REF}; skipping until merged (fail-closed)."
             echo "available=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           mkdir -p /tmp/trusted-bot
-          git show "origin/${{ github.base_ref }}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
+          git show "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
           echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Resolve conflicts & sync with base branch
@@ -48,6 +51,8 @@ jobs:
         if: steps.fetch_bot.outputs.available == 'true'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           LAST_MSG=$(git log -1 --pretty=%B)
           if echo "$LAST_MSG" | grep -qE '\[ai-conflict-resolved\]|\[ai-sync\]'; then
@@ -60,22 +65,22 @@ jobs:
           git config user.email "hugur-ai-bot@users.noreply.github.com"
 
           set +e
-          python3 /tmp/trusted-bot/ai_pr_bot.py resolve "${{ github.base_ref }}" > /tmp/resolve.log 2>&1
+          python3 /tmp/trusted-bot/ai_pr_bot.py resolve "$BASE_REF" > /tmp/resolve.log 2>&1
           EXIT_CODE=$?
           cat /tmp/resolve.log
           set -e
 
-          if [ $EXIT_CODE -eq 2 ]; then
+          if [ "$EXIT_CODE" -eq 2 ]; then
             echo "pushed_fix=blocked" >> "$GITHUB_OUTPUT"
             exit 0
-          elif [ $EXIT_CODE -ne 0 ]; then
+          elif [ "$EXIT_CODE" -ne 0 ]; then
             echo "pushed_fix=failed" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
           if grep -qE "RESOLVED_CONFLICTS=|MERGED_CLEANLY=" /tmp/resolve.log; then
             # Push resolved commit -> triggers fresh desktop-ci.yml & windows-ci.yml run
-            git push origin HEAD:${{ github.event.pull_request.head.ref }}
+            git push origin "HEAD:${HEAD_REF}"
             echo "pushed_fix=true" >> "$GITHUB_OUTPUT"
           else
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
@@ -89,19 +94,21 @@ jobs:
       !github.event.pull_request.draft &&
       needs.resolve-conflicts.outputs.pushed_fix != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # Always checkout BASE branch so untrusted PR scripts are never executed
       - name: Checkout base branch (trusted code only)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.base_ref }}
 
       - name: Fetch PR diff and changed files via GitHub API
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
-          gh pr view "${{ github.event.pull_request.number }}" --json files -q '.files[].path' > /tmp/pr_files.txt
+          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
+          gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
 
       - name: Check trusted bot script availability
         id: check_bot
@@ -162,7 +169,7 @@ jobs:
           notes_block = ("\n" + "\n".join(notes) + "\n") if notes else ""
 
           body = (
-              f"### 🤖 HUGUR AI PR Guardian Review\n"
+              f"### HUGUR AI PR Guardian Review\n"
               f"- **Model:** `{data.get('model_used')}`\n"
               f"- **Decision:** `{data.get('decision')}` | **Risk:** `{data.get('risk_level')}` | **Auto-Merge Eligible:** `{can_auto_merge}`\n"
               f"{notes_block}\n"

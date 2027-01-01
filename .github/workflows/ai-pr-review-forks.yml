@@ -3,7 +3,7 @@ name: AI PR Review (External Forks - Read Only)
 on:
   pull_request_target:
     types: [labeled]
-    branches: [master] # ඔයාගේ default branch එක 'main' නම් මෙතන 'main' කරන්න
+    branches: [master]
 
 permissions:
   pull-requests: write
@@ -15,19 +15,21 @@ jobs:
       github.event.label.name == 'ai-review' &&
       github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       # CRITICAL: Checkout ONLY base branch (master). NEVER checkout PR head!
       - name: Checkout trusted base branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.base_ref }}
 
       - name: Download PR diff via GitHub API (text only, never executed)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
-          gh pr view "${{ github.event.pull_request.number }}" --json files -q '.files[].path' > /tmp/pr_files.txt
+          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
+          gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
 
       - name: Run Read-Only AI Review
         env:
@@ -54,7 +56,7 @@ jobs:
           ) or "_No issues found._"
 
           body = (
-              f"### 🤖 HUGUR AI Review (External PR - Human Merge Required)\n"
+              f"### HUGUR AI Review (External PR - Human Merge Required)\n"
               f"- **Model:** `{data.get('model_used')}` | **Decision:** `{data.get('decision')}` | **Risk:** `{data.get('risk_level')}`\n\n"
               f"**Summary:** {data.get('summary')}\n\n"
               f"**Findings:**\n{issues_md}\n"
