@@ -12,6 +12,7 @@ concurrency:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   # 1. Conflict Resolution (Same-repo / Stitch PRs only)
@@ -72,7 +73,7 @@ jobs:
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 2. AI Code Review + Auto-Approve (Safe Stitch PRs) + Auto-Merge Enable
+  # 2. AI Code Review + Auto-Labeling + Auto-Approve (Safe Stitch PRs) + Auto-Merge
   review-and-automerge:
     needs: resolve-conflicts
     if: >-
@@ -99,12 +100,13 @@ jobs:
         run: |
           python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false
 
-      - name: Post Review, Approve Safe Stitch PRs, & Enable Auto-Merge
+      - name: Post Review, Sync Labels, Approve Safe Stitch PRs, & Enable Auto-Merge
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BOT_PAT: ${{ secrets.BOT_PAT }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
           REPO_OWNER: ${{ github.repository_owner }}
           CONFLICT_STATUS: ${{ needs.resolve-conflicts.outputs.pushed_fix }}
         run: |
@@ -112,12 +114,22 @@ jobs:
           import json
           import os
           import subprocess
+          from pathlib import Path
+
+          FORBIDDEN_BOT_LABELS = {"trust-root-approved"}
 
           with open("/tmp/review.json", encoding="utf-8") as fh:
               data = json.load(fh)
 
+          changed_files = [
+              line.strip().replace("\\", "/")
+              for line in Path("/tmp/pr_files.txt").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+
           pr = os.environ["PR_NUMBER"]
           pr_author = os.environ["PR_AUTHOR"]
+          head_ref = os.environ["HEAD_REF"]
           repo_owner = os.environ["REPO_OWNER"]
           conflict_status = os.environ.get("CONFLICT_STATUS", "")
           gh_token = os.environ["GITHUB_TOKEN"]
@@ -159,15 +171,89 @@ jobs:
               f"**Findings:**\n{issues_md}\n"
           )
 
+          # 1. Post Review Comment
           # Use BOT_PAT ONLY when requesting actual code fixes so Stitch picks it up.
-          # For APPROVE / informational reviews, post as github-actions[bot] to prevent Stitch nit-loops.
+          # Use GITHUB_TOKEN for APPROVE / info reviews to prevent Stitch nit-loops.
           comment_env = os.environ.copy()
           comment_env["GH_TOKEN"] = bot_pat if decision == "REQUEST_CHANGES" else gh_token
           subprocess.run(["gh", "pr", "comment", pr, "--body", body], env=comment_env, check=True)
 
-          # For safe, non-protected PRs opened by Stitch (not self-authored by owner):
-          # 1) Submit official approval to satisfy CODEOWNERS
-          # 2) Enable GitHub native auto-merge (still waits for Windows CI / Desktop CI gates!)
+          # 2. Auto-Manage Status & Subsystem Labels (via GITHUB_TOKEN; never touches trust-root-approved)
+          gh_env = os.environ.copy()
+          gh_env["GH_TOKEN"] = gh_token
+
+          status_defs = {
+              "ai-approved": ("0e8a16", "Approved by HUGUR AI PR Guardian"),
+              "needs-human-review": ("d93f0b", "Protected files or blocked conflict; human review required"),
+              "ai-changes-requested": ("fbca04", "AI PR Guardian requested code fixes"),
+          }
+          area_defs = {
+              "stitch-loop": ("5319e7", "Automated PR from Google Stitch Loop"),
+              "area:ui": ("1d76db", "Desktop UI and web bundles"),
+              "area:desktop": ("0075ca", "Desktop bridge, Tauri shell, and Win32 helpers"),
+              "area:rust": ("dea584", "Rust policy core"),
+              "area:python": ("3572a5", "Python research engine and agents"),
+              "area:tooling": ("cfd3d7", "CI workflows, governance tools, and packaging"),
+              "area:docs": ("008672", "Documentation and changelogs"),
+          }
+
+          if can_auto_merge:
+              target_status = "ai-approved"
+          elif protected or conflict_status == "blocked":
+              target_status = "needs-human-review"
+          elif decision == "REQUEST_CHANGES":
+              target_status = "ai-changes-requested"
+          else:
+              target_status = "needs-human-review"
+
+          labels_to_add: set[str] = {target_status}
+
+          if pr_author in ("google-labs-stitch", "google-labs-stitch[bot]") or head_ref.startswith("stitch/"):
+              labels_to_add.add("stitch-loop")
+
+          for f in changed_files:
+              if f.startswith(("desktop/ui/", "desktop/openui_bundle/", "desktop/rich_bundle/")):
+                  labels_to_add.add("area:ui")
+              elif f.startswith("desktop/"):
+                  labels_to_add.add("area:desktop")
+              if f.startswith("core/"):
+                  labels_to_add.add("area:rust")
+              if f.startswith("research/"):
+                  labels_to_add.add("area:python")
+              if f.startswith(("tools/", "packaging/", ".github/")) or f == ".pre-commit-config.yaml":
+                  labels_to_add.add("area:tooling")
+              if f.startswith("docs/") or f in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "AGENTS.md"):
+                  labels_to_add.add("area:docs")
+
+          labels_to_add -= FORBIDDEN_BOT_LABELS
+          all_defs = {**status_defs, **area_defs}
+
+          for lbl in sorted(labels_to_add):
+              color, desc = all_defs[lbl]
+              subprocess.run(
+                  ["gh", "label", "create", lbl, "--color", color, "--description", desc, "--force"],
+                  env=gh_env,
+                  capture_output=True,
+                  text=True,
+              )
+
+          # Clear stale status labels before adding the current one
+          for old_status in status_defs:
+              if old_status != target_status:
+                  subprocess.run(
+                      ["gh", "pr", "edit", pr, "--remove-label", old_status],
+                      env=gh_env,
+                      capture_output=True,
+                      text=True,
+                  )
+
+          if labels_to_add:
+              cmd = ["gh", "pr", "edit", pr]
+              for lbl in sorted(labels_to_add):
+                  cmd.extend(["--add-label", lbl])
+              subprocess.run(cmd, env=gh_env, check=False)
+
+          # 3. Approve Safe Stitch PRs (satisfies CODEOWNERS) & Enable Native Auto-Merge
           if can_auto_merge:
               pat_env = os.environ.copy()
               pat_env["GH_TOKEN"] = bot_pat

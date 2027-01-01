@@ -13,6 +13,7 @@ permissions:
   contents: read
   actions: read
   pull-requests: write
+  issues: write
 
 jobs:
   coach-on-ci-failure:
@@ -50,7 +51,26 @@ jobs:
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                   fh.write(f"{k}={v}\n")
 
+          def ensure_label(repo_name: str, name: str, color: str, desc: str) -> None:
+              subprocess.run(
+                  ["gh", "label", "create", name, "--repo", repo_name, "--color", color, "--description", desc, "--force"],
+                  capture_output=True,
+                  text=True,
+              )
+
           def post_stop_notice(pr_num: str, repo_name: str, existing_comments: list[dict], title: str, reason: str) -> None:
+              ensure_label(repo_name, "ci-coach-stuck", "b60205", "AI CI Coach reached limit or got stuck; manual fix needed")
+              ensure_label(repo_name, "needs-human-review", "d93f0b", "Protected files or blocked conflict; human review required")
+              subprocess.run(
+                  ["gh", "pr", "edit", pr_num, "--repo", repo_name, "--remove-label", "ci-coaching"],
+                  capture_output=True,
+                  text=True,
+              )
+              subprocess.run(
+                  ["gh", "pr", "edit", pr_num, "--repo", repo_name, "--add-label", "ci-coach-stuck", "--add-label", "needs-human-review"],
+                  check=False,
+              )
+
               already_notified = any(
                   "<!-- hugur-ci-coach-limit -->" in (c.get("body") or "")
                   for c in existing_comments
@@ -143,7 +163,7 @@ jobs:
               set_out("should_coach", "false")
               raise SystemExit(0)
 
-          # 5. Early-stop guard: halt if the exact same job(s) failed after 3 consecutive coaching attempts
+          # 5. Early-stop guard: halt if the exact same job(s) failed after 3 consecutive attempts
           job_sig = re.sub(r"[\r\n<>]+", "", ",".join(failed_jobs))
           prev_sigs: list[str] = []
           for c in coach_comments:
@@ -194,10 +214,11 @@ jobs:
             /tmp/failed.log \
             /tmp/ci_fix.md
 
-      - name: Post CI fix instructions for Stitch Loop
+      - name: Apply ci-coaching label & post fix instructions for Stitch Loop
         if: steps.inspect.outputs.should_coach == 'true'
         env:
-          GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BOT_PAT: ${{ secrets.BOT_PAT }}
           PR_NUMBER: ${{ steps.inspect.outputs.pr_number }}
           JOB_SIG: ${{ steps.inspect.outputs.job_sig }}
           ATTEMPT_NUM: ${{ steps.inspect.outputs.attempt_num }}
@@ -208,6 +229,20 @@ jobs:
           import subprocess
           from pathlib import Path
 
+          pr = os.environ["PR_NUMBER"]
+          gh_env = os.environ.copy()
+          gh_env["GH_TOKEN"] = os.environ["GITHUB_TOKEN"]
+
+          # Tag PR with ci-coaching via GITHUB_TOKEN
+          subprocess.run(
+              ["gh", "label", "create", "ci-coaching", "--color", "1d76db", "--description", "AI CI Coach is guiding Stitch Loop to fix CI failures", "--force"],
+              env=gh_env,
+              capture_output=True,
+              text=True,
+          )
+          subprocess.run(["gh", "pr", "edit", pr, "--add-label", "ci-coaching"], env=gh_env, check=False)
+
+          # Post coaching comment via BOT_PAT so Stitch Loop picks it up
           fix_path = Path("/tmp/ci_fix.md")
           body = fix_path.read_text(encoding="utf-8")
           sig = os.environ["JOB_SIG"]
@@ -221,8 +256,7 @@ jobs:
           )
           fix_path.write_text(final_body, encoding="utf-8")
 
-          subprocess.run(
-              ["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body-file", str(fix_path)],
-              check=True,
-          )
+          pat_env = os.environ.copy()
+          pat_env["GH_TOKEN"] = os.environ.get("BOT_PAT") or os.environ["GITHUB_TOKEN"]
+          subprocess.run(["gh", "pr", "comment", pr, "--body-file", str(fix_path)], env=pat_env, check=True)
           PY
