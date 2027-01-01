@@ -332,6 +332,8 @@ T52 GGUF update (2027-01-01): `inspect_gguf_metadata` retains an 8 MiB cap on by
 
 Physical access, a compromised OS or kernel, malicious hardware, side-channel attacks.
 
+| T250 | **CI coach and PR updater workflow policy drift (B8; S/T/R/I/D/E)** — unpinned checkout actions, unbounded runnable jobs, and direct event-expression interpolation in a shell command can change executed code, exhaust runners, or turn untrusted workflow metadata into shell input. | **Mitigated in part** | `.github/workflows/ai-ci-failure-coach.yml` and `ai-pr-auto-update.yml` pin checkout to a 40-character commit SHA and bound their jobs to 30 minutes; the coach passes the workflow name via a quoted environment variable. `tools/test_ci_gate_workflow.py` checks all three properties with negative controls. CODEOWNERS and the trust-root guard cover workflow edits. Residual: GitHub-hosted event authenticity, runner availability, upstream pinned-action behavior, repository administrator privileges, and existing bot credentials remain outside these static checks. |
+
 ## 5. Security Claims Policy (enforced by `research/tests/test_claims.py`)
 Docs, code comments and UI must not claim "100 % secure". Allowed wording: *defense in depth*, with each guarantee tied to a named test or a named residual risk in the table above. <!-- claims-lint: quote -->
 

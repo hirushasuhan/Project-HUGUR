@@ -1649,3 +1649,14 @@ T246 workspace-alias follow-up: Cowork accepts lexical/canonical workspace alias
 
 
 T246 combined-alias follow-up: trusted workspace spellings include the original lexical path, its `abspath` spelling (normalizing only the workspace), and the canonical root. Artifact descendant components retain traversal and reparse checks. `test_cowork_combined_lexical_and_canonical_workspace_aliases` reproduces a short-name prefix combined with a parent-component workspace alias; it accepts the four valid artifact spellings and rejects existing outside files and traversal inputs. Filesystem race residuals are unchanged.
+
+### T250 — CI coach and PR updater workflow policy drift (B8)
+
+- **Spoofing:** A forged `workflow_run.name` is passed as one quoted environment value to the diagnosis command; event authenticity still depends on GitHub Actions.
+- **Tampering:** Both workflows pin `actions/checkout` to a reviewed commit SHA, and CODEOWNERS plus the trust-root PR guard cover workflow edits.
+- **Repudiation:** The workflow run and PR check records retain the job outcome; the policy tests report the offending workflow and line.
+- **Information disclosure:** Passing the event name through an environment variable avoids shell source interpolation. The workflows still receive their scoped GitHub tokens and configured provider secret.
+- **Denial of service:** Each runnable job has a 30-minute timeout; GitHub runner queue time is outside the job limit.
+- **Elevation of privilege:** The pin and protected-workflow review limit action substitution and unreviewed changes, but repository administrators and configured bot credentials retain their existing permissions.
+
+`TestCiGateWorkflow.test_all_workflows_define_bounded_job_timeouts`, `TestWorkflowRunExpressions.test_no_inline_expressions_in_workflow_run_blocks`, and `TestWorkflowSupplyChainHardening.test_all_workflows_pin_third_party_actions_to_40_char_shas` provide failing negative controls and pass for these definitions. Residual: pinning a commit does not audit its upstream implementation, and GitHub Actions still loads PR workflow YAML at the merge commit.
