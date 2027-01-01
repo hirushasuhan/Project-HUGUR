@@ -2122,7 +2122,7 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
         path = "/api/audio/install_stt"
         noauth, _ = self._req(path, method="POST", payload={}, auth=False)
         self.assertEqual(noauth, 403)
-        with mock.patch("desktop.bridge.stt_installer.start_install") as start:
+        with mock.patch("desktop.bridge.routes.cloud.start_install") as start:
             invalid, data = self._req(
                 path, method="POST", payload={"package": "unexpected"}
             )

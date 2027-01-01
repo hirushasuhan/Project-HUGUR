@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import threading
 import venv
 from pathlib import Path
 from typing import Any
 
-from .models_config import get_pai_config_path
+sys.dont_write_bytecode = True
 
 _PACKAGE = "faster-whisper==1.2.1"
 _LOCK = threading.Lock()
@@ -17,7 +18,9 @@ _STATE: dict[str, str] = {"status": "idle", "message": ""}
 
 
 def _venv_dir() -> Path:
-    return get_pai_config_path().parent / "stt_venv"
+    config_dir = os.environ.get("PAI_CONFIG_DIR", "").strip()
+    root = Path(config_dir) if config_dir else Path.home() / ".pai"
+    return root / "stt_venv"
 
 
 def _venv_python() -> Path:

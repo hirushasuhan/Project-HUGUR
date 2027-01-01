@@ -11,7 +11,6 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .. import stt_installer
 from ..controllers.diagnostics import handle_get_cloud_config
 from ..controllers.skills_runtime import handle_image_save_as
 from ..lazy import (
@@ -36,6 +35,7 @@ from ..lazy import (
 from ..logging_store import _log
 from ..models_service import _get_active_sidecar_manager
 from ..router import RouteContext, RouteRegistry
+from ..stt_installer import start_install
 from ..system_service import (
     _detect_local_audio_capabilities,
     _synthesize_local_speech,
@@ -63,7 +63,7 @@ def post_audio_install_stt(self: Any, ctx: RouteContext) -> None:
             status=403,
         )
         return
-    status, payload = stt_installer.start_install()
+    status, payload = start_install()
     self._send_json(payload, status=status)
 
 

@@ -1,9 +1,13 @@
 """Isolated faster-whisper subprocess; arguments are validated by the bridge."""
 
+# ruff: noqa: E402
+
 from __future__ import annotations
 
 import json
 import sys
+
+sys.dont_write_bytecode = True
 
 from faster_whisper import WhisperModel
 
