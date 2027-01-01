@@ -174,8 +174,8 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 4,
     },
     "tools-unit-suite": {
-        "win32": 230,
-        "linux": 230,
+        "win32": 250,
+        "linux": 250,
     },
     "js-suite": {
         "win32": 20,
