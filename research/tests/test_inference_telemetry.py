@@ -31,9 +31,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 DESKTOP_DIR = REPO_ROOT / "desktop"
 
-import local_sidecars  # noqa: E402
-
 import desktop.bridge_server as bridge_server  # noqa: E402
+from research import local_sidecars  # noqa: E402
 
 
 class _FakeStreamResp:

@@ -27,7 +27,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import ed25519_ref  # noqa: E402
+from research import ed25519_ref  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -341,6 +341,13 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         # Copy live trust-root, updater modules, and guard script into a standalone git repo.
         for py_file in (REPO_ROOT / "research").glob("*.py"):
             shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        for pkg_dir in (REPO_ROOT / "research").glob("_*_pkg"):
+            if pkg_dir.is_dir():
+                shutil.copytree(
+                    pkg_dir,
+                    fake_repo / "research" / pkg_dir.name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
         shutil.copyfile(
             REPO_ROOT / "research" / "trust.json",
             fake_repo / "research" / "trust.json",
@@ -440,6 +447,13 @@ class TestTrustRootNegativeControls(unittest.TestCase):
 
         for py_file in (REPO_ROOT / "research").glob("*.py"):
             shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        for pkg_dir in (REPO_ROOT / "research").glob("_*_pkg"):
+            if pkg_dir.is_dir():
+                shutil.copytree(
+                    pkg_dir,
+                    fake_repo / "research" / pkg_dir.name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
         shutil.copyfile(
             REPO_ROOT / "research" / "trust.json",
             fake_repo / "research" / "trust.json",
@@ -540,6 +554,13 @@ class TestTrustRootNegativeControls(unittest.TestCase):
 
         for py_file in (REPO_ROOT / "research").glob("*.py"):
             shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        for pkg_dir in (REPO_ROOT / "research").glob("_*_pkg"):
+            if pkg_dir.is_dir():
+                shutil.copytree(
+                    pkg_dir,
+                    fake_repo / "research" / pkg_dir.name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
         shutil.copyfile(
             REPO_ROOT / "research" / "trust.json",
             fake_repo / "research" / "trust.json",
@@ -964,6 +985,78 @@ class TestTrustRootNegativeControls(unittest.TestCase):
         self.assertFalse(passed)
         self.assertEqual(len(errors), 1)
         self.assertIn("not found", errors[0])
+
+    def test_newly_protected_ci_lockfiles_release_tools_and_transitive_helpers_fail_closed(
+        self,
+    ):
+        newly_protected_paths = (
+            ".pre-commit-config.yaml",
+            "eslint.config.mjs",
+            "tools/mypy_baseline.json",
+            "tools/requirements-ruff.txt",
+            "tools/requirements-mypy.txt",
+            "research/requirements-ci.txt",
+            "desktop/requirements-playwright.txt",
+            "tools/stylelint/package.json",
+            "tools/stylelint/package-lock.json",
+            "tools/axe/package.json",
+            "tools/axe/package-lock.json",
+            "tools/eslint/package.json",
+            "tools/eslint/package-lock.json",
+            "research/hash_utils.py",
+            "research/atomic_io.py",
+            "desktop/asset_manifest.py",
+            "tools/finalize_signed_release.py",
+            "tools/sign_exact_manifest.py",
+            "tools/publish_release.py",
+        )
+        for protected in newly_protected_paths:
+            with self.subTest(protected=protected):
+                passed, lines = check_trust_root.check_pr_diff_guard(
+                    changed_files=["README.md", protected],
+                    pr_labels=[],
+                )
+                report = "\n".join(lines)
+                self.assertFalse(
+                    passed,
+                    f"Unapproved diff touching {protected} must fail closed",
+                )
+                self.assertIn("PR DIFF GUARD: FAIL", report)
+                self.assertIn(protected, report)
+
+                approved_passed, approved_lines = check_trust_root.check_pr_diff_guard(
+                    changed_files=["README.md", protected],
+                    pr_labels=["trust-root-approved"],
+                )
+                self.assertTrue(
+                    approved_passed,
+                    f"Approved diff touching {protected} must pass:\n"
+                    + "\n".join(approved_lines),
+                )
+
+        # CLI --pr-base-ref mode must fail closed when any representative file changes without label.
+        for representative in (
+            ".pre-commit-config.yaml",
+            "tools/requirements-ruff.txt",
+            "tools/stylelint/package-lock.json",
+            "research/hash_utils.py",
+            "desktop/asset_manifest.py",
+            "tools/finalize_signed_release.py",
+        ):
+            with self.subTest(cli_protected=representative):
+                with mock.patch.object(
+                    check_trust_root,
+                    "get_pr_changed_files",
+                    return_value=[representative],
+                ):
+                    buf = io.StringIO()
+                    with redirect_stdout(buf):
+                        rc = check_trust_root.main(
+                            ["--pr-base-ref", "origin/master", "--pr-labels", ""]
+                        )
+                    self.assertEqual(rc, 1, buf.getvalue())
+                    self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
+                    self.assertIn(representative, buf.getvalue())
 
 
 if __name__ == "__main__":

@@ -23,6 +23,8 @@ from .logging_store import (
     _infer_log_level_and_source,
     _log,
     redact_diagnostics_text,
+    register_runtime_secret_provider,
+    register_token_provider,
 )
 
 _bridge_log_store = _BridgeLogStore()
@@ -1067,6 +1069,57 @@ def _parse_preset_id_from_path(path: str) -> str | None:
     ):
         return None
     return decoded
+
+
+def _provide_bridge_tokens() -> list[str]:
+    tokens: list[str] = []
+    for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
+        tok_val = globals().get(tok_name)
+        if isinstance(tok_val, str) and len(tok_val) >= 6:
+            tokens.append(tok_val)
+    return tokens
+
+
+def _provide_cloud_provider_secrets() -> list[str]:
+    found: list[str] = []
+    providers = globals().get("CLOUD_PROVIDERS") or {}
+    get_keys_fn = globals().get("get_provider_keys")
+    if callable(get_keys_fn) and providers:
+        cfg = None
+        load_cfg_fn = globals().get("load_cloud_config")
+        if callable(load_cfg_fn):
+            try:
+                cfg = load_cfg_fn()
+            except Exception:
+                _log.debug(
+                    "_provide_cloud_provider_secrets: load_cloud_config failed",
+                    exc_info=True,
+                )
+                cfg = None
+        for p_id in providers:
+            try:
+                if cfg is not None:
+                    try:
+                        keys = get_keys_fn(p_id, cfg=cfg)
+                    except TypeError:
+                        keys = get_keys_fn(p_id)
+                else:
+                    keys = get_keys_fn(p_id)
+                for k_val in keys or []:
+                    if isinstance(k_val, str) and len(k_val.strip()) >= 6:
+                        found.append(k_val.strip())
+            except Exception:
+                _log.debug(
+                    "_provide_cloud_provider_secrets: failed for %s",
+                    p_id,
+                    exc_info=True,
+                )
+                continue
+    return found
+
+
+register_token_provider(_provide_bridge_tokens)
+register_runtime_secret_provider(_provide_cloud_provider_secrets)
 
 
 def __getattr__(name: str) -> Any:

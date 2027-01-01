@@ -24,7 +24,7 @@ import unittest
 import uuid
 
 if sys.platform.startswith("linux"):
-    from sandbox_linux import (
+    from research.sandbox_linux import (
         LinuxSandbox,
         is_bwrap_available,
         is_bwrap_functional,
@@ -635,7 +635,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
             with open(script, "w", encoding="utf-8") as f:
                 f.write("print('hi')\n")
 
-            with mock.patch("sandbox_linux.shutil.which", return_value=None):
+            with mock.patch("research.sandbox_linux.shutil.which", return_value=None):
                 res = sb.execute(script)
 
             self.assertEqual(res.status, "error")
@@ -650,8 +650,8 @@ class TestLinuxSandboxUnit(unittest.TestCase):
         """get_sandbox(max_processes=8) forwards the limit to LinuxSandbox and _prepare_launcher emits UID-offset RLIMIT_NPROC."""
         from unittest import mock
 
-        from sandbox import get_sandbox
-        from sandbox_linux import _NPROC_HEADROOM_MARGIN
+        from research.sandbox import get_sandbox
+        from research.sandbox_linux import _NPROC_HEADROOM_MARGIN
 
         sb = get_sandbox(max_processes=8)
         self.assertIsInstance(sb, LinuxSandbox)
@@ -664,7 +664,9 @@ class TestLinuxSandboxUnit(unittest.TestCase):
 
             expected = 20 + 8 + _NPROC_HEADROOM_MARGIN
             with (
-                mock.patch("sandbox_linux._count_host_uid_tasks", return_value=20),
+                mock.patch(
+                    "research.sandbox_linux._count_host_uid_tasks", return_value=20
+                ),
                 mock.patch("resource.getrlimit", return_value=(4096, 4096)),
             ):
                 launcher_path = sb._prepare_launcher(script)
@@ -681,7 +683,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
 
     def test_count_host_uid_tasks_parses_proc_status_and_handles_errors(self):
         """_count_host_uid_tasks sums Threads for matching real UID and returns None when /proc is unreadable."""
-        from sandbox_linux import _count_host_uid_tasks
+        from research.sandbox_linux import _count_host_uid_tasks
 
         with tempfile.TemporaryDirectory(prefix="pai_fake_proc_") as fake_proc:
             # Matching UID with 3 threads
@@ -724,7 +726,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
         """_compute_rlimit_nproc offsets by UID tasks, clamps to hard limit, and preserves (1, 1) for single-process."""
         import resource
 
-        from sandbox_linux import _NPROC_HEADROOM_MARGIN, _compute_rlimit_nproc
+        from research.sandbox_linux import _NPROC_HEADROOM_MARGIN, _compute_rlimit_nproc
 
         # Single-process sandbox always keeps 1 regardless of host task count
         self.assertEqual(
@@ -765,7 +767,9 @@ class TestLinuxSandboxUnit(unittest.TestCase):
         sb_single = LinuxSandbox(max_processes=1)
         sb_single.setup()
         try:
-            with mock.patch("sandbox_linux._count_host_uid_tasks", return_value=None):
+            with mock.patch(
+                "research.sandbox_linux._count_host_uid_tasks", return_value=None
+            ):
                 multi_launcher = sb_multi._prepare_launcher(
                     os.path.join(sb_multi.scratch_dir, "w.py")
                 )
@@ -815,8 +819,12 @@ class TestLinuxSandboxUnit(unittest.TestCase):
         fake_proc.communicate.return_value = (b"ok\n", b"")
 
         with (
-            mock.patch("sandbox_linux.shutil.which", return_value="/usr/bin/bwrap"),
-            mock.patch("sandbox_linux.subprocess.Popen", return_value=fake_proc),
+            mock.patch(
+                "research.sandbox_linux.shutil.which", return_value="/usr/bin/bwrap"
+            ),
+            mock.patch(
+                "research.sandbox_linux.subprocess.Popen", return_value=fake_proc
+            ),
         ):
             return sb.execute(script)
 
@@ -918,7 +926,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
 
     def test_probe_report_reader_rejects_symlink_and_fifo(self):
         """_read_regular_file_nofollow rejects symlinks and FIFOs and truncates oversized regular files."""
-        from sandbox_linux import _read_regular_file_nofollow
+        from research.sandbox_linux import _read_regular_file_nofollow
 
         with tempfile.TemporaryDirectory(prefix="pai_probe_reader_") as td:
             outside = os.path.join(td, "outside.txt")
@@ -949,7 +957,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
     ):
         from unittest import mock
 
-        from sandbox_linux import SandboxResult
+        from research.sandbox_linux import SandboxResult
 
         def _fake_execute(sb_self, script_path, args=None, extra_env=None):
             if report_content is not None:
@@ -966,7 +974,7 @@ class TestLinuxSandboxUnit(unittest.TestCase):
             )
 
         with (
-            mock.patch("sandbox_linux.is_bwrap_functional", return_value=True),
+            mock.patch("research.sandbox_linux.is_bwrap_functional", return_value=True),
             mock.patch.object(LinuxSandbox, "execute", _fake_execute),
         ):
             return probe_linux_boundary()

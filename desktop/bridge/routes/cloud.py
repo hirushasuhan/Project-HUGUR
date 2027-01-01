@@ -11,6 +11,8 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..controllers.diagnostics import handle_get_cloud_config
+from ..controllers.skills_runtime import handle_image_save_as
 from ..lazy import (
     CLOUD_PROVIDERS,
     LOCAL_IMAGE_MODEL_CATALOG,
@@ -40,43 +42,43 @@ from ..system_service import (
 )
 
 
-def _get_route_2(self: Any, ctx: RouteContext) -> None:
+def get_audio_status(self: Any, ctx: RouteContext) -> None:
     self._send_json(_detect_local_audio_capabilities())
 
 
-def _get_route_7(self: Any, ctx: RouteContext) -> None:
-    self._handle_get_cloud_config()
+def get_cloud_config(self: Any, ctx: RouteContext) -> None:
+    handle_get_cloud_config(self)
 
 
-def _get_route_29(self: Any, ctx: RouteContext) -> None:
+def get_finetune_status(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     rid = query_params.get("recipe", ["gemma3-270m"])[0] or "gemma3-270m"
     self._send_json(finetune_studio.assess_finetune_readiness(recipe_id=rid))
 
 
-def _get_route_38(self: Any, ctx: RouteContext) -> None:
+def get_github_config(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, **github_tools.get_github_token_status()})
 
 
-def _get_route_39(self: Any, ctx: RouteContext) -> None:
+def get_github_status(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     proj = query_params.get("project_path", [""])[0].strip()
     self._send_json(github_tools.get_git_status_report(proj))
 
 
-def _get_route_40(self: Any, ctx: RouteContext) -> None:
+def get_github_ci(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     proj = query_params.get("project_path", [""])[0].strip()
     self._send_json(github_tools.get_github_ci_report(proj))
 
 
-def _get_route_41(self: Any, ctx: RouteContext) -> None:
+def get_github_prs(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     proj = query_params.get("project_path", [""])[0].strip()
     self._send_json(github_tools.get_github_prs_report(proj))
 
 
-def _get_route_49(self: Any, ctx: RouteContext) -> None:
+def get_finetune_telemetry(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     job_q = query_params.get("job_dir", [""])[0].strip()
     if not job_q:
@@ -100,7 +102,7 @@ def _get_route_49(self: Any, ctx: RouteContext) -> None:
             self._send_json(finetune_studio.read_finetune_telemetry(cand))
 
 
-def _post_route_100(self: Any, ctx: RouteContext) -> None:
+def post_audio_transcriptions(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
 
     b64_audio = body.get("audio_base64") or body.get("audio") or ""
@@ -133,7 +135,7 @@ def _post_route_100(self: Any, ctx: RouteContext) -> None:
     return
 
 
-def _post_route_101(self: Any, ctx: RouteContext) -> None:
+def post_audio_speech(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     text_val = body.get("text")
     if not isinstance(text_val, str) or not text_val.strip():
@@ -154,7 +156,7 @@ def _post_route_101(self: Any, ctx: RouteContext) -> None:
     return
 
 
-def _post_route_117(self: Any, ctx: RouteContext) -> None:
+def post_cloud_save_model(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     m_name = body.get("model_name", "").strip()
     p_url = body.get("provider_url", "").strip()
@@ -169,7 +171,9 @@ def _post_route_117(self: Any, ctx: RouteContext) -> None:
             prov = _infer_provider_from_url(p_url)
         except Exception:
             try:
-                from cloud_ai import _infer_provider_from_url
+                from cloud_ai import (  # type: ignore[no-redef]
+                    _infer_provider_from_url,
+                )
 
                 prov = _infer_provider_from_url(p_url)
             except Exception:
@@ -230,7 +234,7 @@ def _post_route_117(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_118(self: Any, ctx: RouteContext) -> None:
+def post_cloud_delete_model(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     m_name = str(body.get("model_name") or "").strip()
     if not m_name:
@@ -257,7 +261,7 @@ def _post_route_118(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_119(self: Any, ctx: RouteContext) -> None:
+def post_cloud_add_key(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     prov = body.get("provider", "").strip().lower()
     key = (body.get("key") or body.get("api_key") or "").strip()
@@ -299,7 +303,7 @@ def _post_route_119(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_120(self: Any, ctx: RouteContext) -> None:
+def post_cloud_remove_key(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     prov = body.get("provider", "").strip().lower()
     key = (body.get("key") or body.get("api_key") or "").strip()
@@ -355,7 +359,7 @@ def _post_route_120(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_121(self: Any, ctx: RouteContext) -> None:
+def post_cloud_test_connection(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     prov = (body.get("provider") or "").strip().lower()
     key = (body.get("key") or body.get("api_key") or "").strip() or None
@@ -382,7 +386,7 @@ def _post_route_121(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_122(self: Any, ctx: RouteContext) -> None:
+def post_cloud_discover_models(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     provider_url = (body.get("provider_url") or "").strip()
     key = (body.get("api_key") or body.get("key") or "").strip() or None
@@ -398,7 +402,7 @@ def _post_route_122(self: Any, ctx: RouteContext) -> None:
     self._send_json(disc, status=status_code)
 
 
-def _post_route_123(self: Any, ctx: RouteContext) -> None:
+def post_image_generate(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     prompt = body.get("prompt", "").strip()
     model = body.get("model", "")
@@ -459,12 +463,12 @@ def _post_route_123(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": data_url_or_err}, status=500)
 
 
-def _post_route_124(self: Any, ctx: RouteContext) -> None:
+def post_image_save_as(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
-    self._handle_image_save_as(body)
+    handle_image_save_as(self, body)
 
 
-def _post_route_170(self: Any, ctx: RouteContext) -> None:
+def post_finetune_dataset(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     max_ex = max(5, min(int(body.get("max_examples") or 200), 1000))
     extra_pairs = (
@@ -477,7 +481,7 @@ def _post_route_170(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_171(self: Any, ctx: RouteContext) -> None:
+def post_finetune_build_splits(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     max_ex = max(5, min(int(body.get("max_examples") or 400), 2000))
     extra_pairs = (
@@ -490,7 +494,7 @@ def _post_route_171(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_172(self: Any, ctx: RouteContext) -> None:
+def post_finetune_generate(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     rid = str(body.get("recipe_id") or "gemma3-270m").strip()
     ds_path = "" if body.get("dataset_path") is None else str(body.get("dataset_path"))
@@ -509,7 +513,7 @@ def _post_route_172(self: Any, ctx: RouteContext) -> None:
     self._send_json(res_ft, status=200 if res_ft.get("success") else 400)
 
 
-def _post_route_173(self: Any, ctx: RouteContext) -> None:
+def post_finetune_run(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     sp = str(body.get("script_path") or "").strip()
     confirmed = bool(body.get("confirm") or body.get("confirmed"))
@@ -522,7 +526,7 @@ def _post_route_173(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_175(self: Any, ctx: RouteContext) -> None:
+def post_eval_replay_compare(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     base_rows = (
         body.get("baseline_rows") if isinstance(body.get("baseline_rows"), dict) else {}
@@ -540,7 +544,7 @@ def _post_route_175(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "comparison": comp})
 
 
-def _post_route_196(self: Any, ctx: RouteContext) -> None:
+def post_github_token(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tok = str(body.get("token") or "")
     ok_tok, msg_tok = github_tools.save_github_token(tok)
@@ -556,49 +560,69 @@ def _post_route_196(self: Any, ctx: RouteContext) -> None:
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `cloud` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/audio/status", _get_route_2, namespace="cloud")
-    registry.register("GET", "/api/cloud/config", _get_route_7, namespace="cloud")
-    registry.register("GET", "/api/finetune/status", _get_route_29, namespace="cloud")
-    registry.register("GET", "/api/github/config", _get_route_38, namespace="cloud")
-    registry.register("GET", "/api/github/status", _get_route_39, namespace="cloud")
-    registry.register("GET", "/api/github/ci", _get_route_40, namespace="cloud")
-    registry.register("GET", "/api/github/prs", _get_route_41, namespace="cloud")
+    registry.register("GET", "/api/audio/status", get_audio_status, namespace="cloud")
+    registry.register("GET", "/api/cloud/config", get_cloud_config, namespace="cloud")
     registry.register(
-        "GET", "/api/finetune/telemetry", _get_route_49, namespace="cloud"
+        "GET", "/api/finetune/status", get_finetune_status, namespace="cloud"
+    )
+    registry.register("GET", "/api/github/config", get_github_config, namespace="cloud")
+    registry.register("GET", "/api/github/status", get_github_status, namespace="cloud")
+    registry.register("GET", "/api/github/ci", get_github_ci, namespace="cloud")
+    registry.register("GET", "/api/github/prs", get_github_prs, namespace="cloud")
+    registry.register(
+        "GET", "/api/finetune/telemetry", get_finetune_telemetry, namespace="cloud"
     )
     registry.register(
-        "POST", "/api/audio/transcriptions", _post_route_100, namespace="cloud"
+        "POST",
+        "/api/audio/transcriptions",
+        post_audio_transcriptions,
+        namespace="cloud",
     )
-    registry.register("POST", "/api/audio/speech", _post_route_101, namespace="cloud")
+    registry.register("POST", "/api/audio/speech", post_audio_speech, namespace="cloud")
     registry.register(
-        "POST", "/api/cloud/save_model", _post_route_117, namespace="cloud"
-    )
-    registry.register(
-        "POST", "/api/cloud/delete_model", _post_route_118, namespace="cloud"
-    )
-    registry.register("POST", "/api/cloud/add_key", _post_route_119, namespace="cloud")
-    registry.register(
-        "POST", "/api/cloud/remove_key", _post_route_120, namespace="cloud"
+        "POST", "/api/cloud/save_model", post_cloud_save_model, namespace="cloud"
     )
     registry.register(
-        "POST", "/api/cloud/test_connection", _post_route_121, namespace="cloud"
+        "POST", "/api/cloud/delete_model", post_cloud_delete_model, namespace="cloud"
     )
     registry.register(
-        "POST", "/api/cloud/discover_models", _post_route_122, namespace="cloud"
-    )
-    registry.register("POST", "/api/image/generate", _post_route_123, namespace="cloud")
-    registry.register("POST", "/api/image/save_as", _post_route_124, namespace="cloud")
-    registry.register(
-        "POST", "/api/finetune/dataset", _post_route_170, namespace="cloud"
+        "POST", "/api/cloud/add_key", post_cloud_add_key, namespace="cloud"
     )
     registry.register(
-        "POST", "/api/finetune/build_splits", _post_route_171, namespace="cloud"
+        "POST", "/api/cloud/remove_key", post_cloud_remove_key, namespace="cloud"
     )
     registry.register(
-        "POST", "/api/finetune/generate", _post_route_172, namespace="cloud"
+        "POST",
+        "/api/cloud/test_connection",
+        post_cloud_test_connection,
+        namespace="cloud",
     )
-    registry.register("POST", "/api/finetune/run", _post_route_173, namespace="cloud")
     registry.register(
-        "POST", "/api/eval/replay_compare", _post_route_175, namespace="cloud"
+        "POST",
+        "/api/cloud/discover_models",
+        post_cloud_discover_models,
+        namespace="cloud",
     )
-    registry.register("POST", "/api/github/token", _post_route_196, namespace="cloud")
+    registry.register(
+        "POST", "/api/image/generate", post_image_generate, namespace="cloud"
+    )
+    registry.register(
+        "POST", "/api/image/save_as", post_image_save_as, namespace="cloud"
+    )
+    registry.register(
+        "POST", "/api/finetune/dataset", post_finetune_dataset, namespace="cloud"
+    )
+    registry.register(
+        "POST",
+        "/api/finetune/build_splits",
+        post_finetune_build_splits,
+        namespace="cloud",
+    )
+    registry.register(
+        "POST", "/api/finetune/generate", post_finetune_generate, namespace="cloud"
+    )
+    registry.register("POST", "/api/finetune/run", post_finetune_run, namespace="cloud")
+    registry.register(
+        "POST", "/api/eval/replay_compare", post_eval_replay_compare, namespace="cloud"
+    )
+    registry.register("POST", "/api/github/token", post_github_token, namespace="cloud")

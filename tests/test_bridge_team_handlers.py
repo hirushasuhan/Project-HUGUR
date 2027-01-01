@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 import desktop.bridge_server as bridge_server  # noqa: E402
 import desktop.workspace_guard as workspace_guard  # noqa: E402
+from desktop.bridge.controllers import team as team_controller  # noqa: E402
 
 
 @dataclass
@@ -145,8 +146,8 @@ class TestBridgeTeamHandlers(unittest.TestCase):
     def test_validation_errors_return_400_without_starting_ollama(self) -> None:
         handler = _RecordingHandler()
         with mock.patch.object(bridge_server, "ensure_ollama_server") as mock_ollama:
-            handler._handle_team_explore({"query": "   "})
-            handler._handle_team_debug({"bug": ""})
+            team_controller.handle_team_explore(handler, {"query": "   "})
+            team_controller.handle_team_debug(handler, {"bug": ""})
 
         self.assertEqual(
             handler.responses,
@@ -164,12 +165,13 @@ class TestBridgeTeamHandlers(unittest.TestCase):
             self._patch_multi_agent(),
             mock.patch.object(bridge_server, "ensure_ollama_server") as mock_ollama,
         ):
-            handler._handle_team_explore(
+            team_controller.handle_team_explore(
+                handler,
                 {
                     "query": "  trace routing  ",
                     "project_dir": tmp_dir,
                     "async_mode": False,
-                }
+                },
             )
 
             mock_ollama.assert_called_once()
@@ -200,20 +202,22 @@ class TestBridgeTeamHandlers(unittest.TestCase):
             self._patch_multi_agent(),
             mock.patch.object(bridge_server, "ensure_ollama_server") as mock_ollama,
         ):
-            handler._handle_team_debug(
+            team_controller.handle_team_debug(
+                handler,
                 {
                     "bug": "crash on startup",
                     "project_dir": "/nonexistent/path/for/test",
                     "test_cmd": "   ",
                     "async_mode": False,
-                }
+                },
             )
-            handler._handle_team_debug(
+            team_controller.handle_team_debug(
+                handler,
                 {
                     "bug": "timeout bug",
                     "test_cmd": " pytest -q ",
                     "async_mode": False,
-                }
+                },
             )
 
         self.assertEqual(mock_ollama.call_count, 2)
@@ -302,7 +306,9 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 bridge_server.threading, "Thread", side_effect=_capture_thread
             ),
         ):
-            handler._handle_team_explore({"query": "map routes", "async_mode": True})
+            team_controller.handle_team_explore(
+                handler, {"query": "map routes", "async_mode": True}
+            )
 
         self.assertEqual(len(created_threads), 1)
         thread = created_threads[0]
@@ -371,8 +377,9 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                 bridge_server.threading, "Thread", side_effect=_capture_thread
             ),
         ):
-            handler._handle_team_debug(
-                {"bug": "null pointer", "test_cmd": "pytest", "async_mode": True}
+            team_controller.handle_team_debug(
+                handler,
+                {"bug": "null pointer", "test_cmd": "pytest", "async_mode": True},
             )
 
         self.assertEqual(len(created_threads), 1)
@@ -445,12 +452,12 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                     ),
                 ):
                     if mode == "explore":
-                        handler._handle_team_explore(
-                            {"query": "cancel me", "async_mode": True}
+                        team_controller.handle_team_explore(
+                            handler, {"query": "cancel me", "async_mode": True}
                         )
                     else:
-                        handler._handle_team_debug(
-                            {"bug": "cancel me", "async_mode": True}
+                        team_controller.handle_team_debug(
+                            handler, {"bug": "cancel me", "async_mode": True}
                         )
 
                 created_threads[0].join(timeout=5)
@@ -495,12 +502,12 @@ class TestBridgeTeamHandlers(unittest.TestCase):
                     ),
                 ):
                     if mode == "explore":
-                        handler._handle_team_explore(
-                            {"query": "explode", "async_mode": True}
+                        team_controller.handle_team_explore(
+                            handler, {"query": "explode", "async_mode": True}
                         )
                     else:
-                        handler._handle_team_debug(
-                            {"bug": "explode", "async_mode": True}
+                        team_controller.handle_team_debug(
+                            handler, {"bug": "explode", "async_mode": True}
                         )
 
                 created_threads[0].join(timeout=5)
@@ -533,8 +540,8 @@ class TestBridgeTeamHandlers(unittest.TestCase):
             mock.patch.object(builtins, "__import__", side_effect=_failing_import),
             mock.patch.object(bridge_server, "ensure_ollama_server"),
         ):
-            handler._handle_team_explore(
-                {"query": "fallback check", "async_mode": False}
+            team_controller.handle_team_explore(
+                handler, {"query": "fallback check", "async_mode": False}
             )
 
         self.assertEqual(len(handler.responses), 1)

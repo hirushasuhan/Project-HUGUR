@@ -156,7 +156,9 @@ def _boot_health(self: Any, ctx: RouteContext) -> None:
 
 
 def _boot_status(self: Any, ctx: RouteContext) -> None:
-    self._handle_status()
+    from ..controllers.diagnostics import handle_status
+
+    handle_status(self)
 
 
 def _load_route_module(namespace: str, registry: RouteRegistry) -> ModuleType:

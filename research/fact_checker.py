@@ -21,22 +21,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-try:
-    from research.internet_service import (
-        fetch_url_text,
-        is_internet_enabled,
-        search_openalex_works,
-        search_web,
-        search_wikidata_entities,
-    )
-except ModuleNotFoundError:
-    from internet_service import (  # type: ignore[no-redef]
-        fetch_url_text,
-        is_internet_enabled,
-        search_openalex_works,
-        search_web,
-        search_wikidata_entities,
-    )
+from research.internet_service import (
+    fetch_url_text,
+    is_internet_enabled,
+    search_openalex_works,
+    search_web,
+    search_wikidata_entities,
+)
 
 # Global toggle for automated fact checking in interactive sessions
 _AUTO_FACTCHECK_ENABLED: bool = True

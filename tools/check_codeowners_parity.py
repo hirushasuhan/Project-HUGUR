@@ -12,7 +12,8 @@ last-match-wins semantics and verifies that:
   4. Every non-comment rule in `.github/CODEOWNERS` matches at least one
      tracked file (rejects stale or nonexistent paths such as
      `desktop/src-tauri/capabilities/`).
-  5. Every non-exempt local gate script and lint configuration invoked by
+  5. Every non-exempt local gate script, lint configuration, and CI dependency
+     manifest/lockfile (`pip install -r`, `npm ci --prefix`) invoked by
      `.github/workflows/*.yml` is registered in `PROTECTED_TRUST_ROOT_FILES`
      in `tools/check_trust_root.py` (fail-closed workflow-to-guard parity).
   6. The `check-trust-root` hook `files:` regex in `.pre-commit-config.yaml`
@@ -21,6 +22,11 @@ last-match-wins semantics and verifies that:
   7. Every tracked file in `_CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6` (Domains
      1-6) matches at least one category in `TRIGGER_RULES` in
      `tools/check_threat_model_sync.py` (fail-closed reverse-parity invariant).
+  8. Every non-exempt transitive local Python import of a file in
+     `PROTECTED_TRUST_ROOT_FILES` is registered in `PROTECTED_TRUST_ROOT_FILES`
+     and `.github/CODEOWNERS`, and every non-exempt transitive local Python
+     import of a file in `CORE_SECURITY_BOUNDARY_DOMAINS` is owned in
+     `.github/CODEOWNERS` (fail-closed AST import-closure parity).
 
 Uses Python 3.12 standard library modules and existing repository modules only.
 Exits 0 on full parity and 1 on any coverage gap, dead rule, or error.
@@ -29,13 +35,14 @@ Exits 0 on full parity and 1 on any coverage gap, dead rule, or error.
 from __future__ import annotations
 
 import argparse
+import ast
 import dataclasses
 import fnmatch
 import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -92,6 +99,98 @@ WORKFLOW_GATE_EXEMPT_SCRIPTS: Dict[str, str] = {
     ),
 }
 
+# Documented exemptions for local Python modules imported by PROTECTED_TRUST_ROOT_FILES
+# that are intentionally excluded from `trust-root-approved` (e.g., runtime policy/sandbox
+# targets or release packagers owned in CODEOWNERS, or test fixtures).
+# Adding a new helper imported by a trust-root file must register it in
+# PROTECTED_TRUST_ROOT_FILES, .github/CODEOWNERS, and .pre-commit-config.yaml
+# rather than silently omitting it.
+TRUST_ROOT_IMPORT_EXEMPTIONS: Dict[str, str] = {
+    "research/pai_core_bridge.py": (
+        "Domain 5 runtime Rust policy bridge imported by research/updater.py and CI runners "
+        "(owned in CODEOWNERS; excluded from trust-root-approved so runtime bridge changes do not "
+        "require trust-root-approved)."
+    ),
+    "research/sandbox_win32.py": (
+        "Domain 1 Win32 containment probe target imported by tools/ci_gate_runner.py "
+        "(owned in Domain 1 CODEOWNERS)."
+    ),
+    "research/sandbox_linux.py": (
+        "Domain 1 Linux containment probe target imported by tools/ci_gate_runner.py "
+        "(owned in Domain 1 CODEOWNERS)."
+    ),
+    "research/pai.py": (
+        "CLI entrypoint exercised by tools/windows_parity_run.py (owned in CODEOWNERS)."
+    ),
+    "research/tests/test_updater_differential.py": (
+        "Differential unit test fixture imported by tools/windows_parity_run.py."
+    ),
+    "packaging/build_payload.py": (
+        "Domain 2 release payload builder imported by tools/check_pins.py "
+        "(owned via /packaging/ in Domain 2 CODEOWNERS)."
+    ),
+    "packaging/build_portable_zip.py": (
+        "Domain 2 portable archive builder imported by tools/finalize_signed_release.py "
+        "(owned via /packaging/ in Domain 2 CODEOWNERS)."
+    ),
+    "tools/package_release.py": (
+        "Domain 2 release artifact packager imported by tools/finalize_signed_release.py "
+        "(owned in Domain 2 CODEOWNERS; also exempt in WORKFLOW_GATE_EXEMPT_SCRIPTS)."
+    ),
+    "tools/verify_release_archive.py": (
+        "Domain 2 release archive verifier imported by tools/finalize_signed_release.py "
+        "(owned in Domain 2 CODEOWNERS; also exempt in WORKFLOW_GATE_EXEMPT_SCRIPTS)."
+    ),
+    "tools/sign_catalog.py": (
+        "Domain 2 offline catalog signing helper imported by tools/sign_exact_manifest.py "
+        "(owned in Domain 2 CODEOWNERS)."
+    ),
+    "desktop/bridge/router.py": (
+        "Domain 6 runtime bridge route registry imported by desktop/scripts/validate_bridge_routes.py "
+        "(owned via /desktop/bridge/ in Domain 6 CODEOWNERS; excluded from trust-root-approved so "
+        "routine bridge route changes do not require trust-root-approved)."
+    ),
+    "desktop/bridge/routes/__init__.py": (
+        "Domain 6 runtime bridge routes package imported by desktop/scripts/validate_bridge_routes.py "
+        "(owned via /desktop/bridge/ in Domain 6 CODEOWNERS; excluded from trust-root-approved so "
+        "routine bridge route changes do not require trust-root-approved)."
+    ),
+}
+
+# Documented exemptions for non-boundary utility modules or test fixtures imported
+# transitively by CORE_SECURITY_BOUNDARY_DOMAINS Python files.
+CORE_BOUNDARY_IMPORT_EXEMPTIONS: Dict[str, str] = {
+    "research/eval_sets/hidden_tests/test_coding_tasks.py": (
+        "Frozen evaluation test fixture imported by research/eval_harness.py."
+    ),
+    "research/eval_sets/hidden_tests/test_coding_tasks_holdout.py": (
+        "Frozen evaluation holdout test fixture imported by research/eval_harness.py."
+    ),
+    "research/tests/test_updater_differential.py": (
+        "Differential unit test fixture imported by tools/windows_parity_run.py."
+    ),
+    "research/code_extraction.py": (
+        "Non-boundary code-block extraction utility imported transitively via "
+        "tools/windows_parity_run.py -> research/pai.py."
+    ),
+    "research/desktop_hook.py": (
+        "Non-boundary desktop launch subprocess hook imported transitively via "
+        "tools/windows_parity_run.py -> research/pai.py."
+    ),
+    "research/forecast_engine.py": (
+        "Non-boundary forecasting utility imported transitively via "
+        "tools/windows_parity_run.py -> research/pai.py."
+    ),
+    "research/stylometry.py": (
+        "Non-boundary text stylometry utility imported transitively via "
+        "tools/windows_parity_run.py -> research/pai.py."
+    ),
+    "research/thinking_engine.py": (
+        "Non-boundary reasoning helper imported transitively via "
+        "tools/windows_parity_run.py -> research/pai.py."
+    ),
+}
+
 # Verified core security-boundary files across Domains 1-6.
 _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     (
@@ -125,6 +224,8 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
         (
             "research/ed25519_ref.py",
             "research/updater.py",
+            "research/atomic_io.py",
+            "research/hash_utils.py",
             "research/sign_release.py",
             "research/pai_setup.py",
             "research/trust.json",
@@ -135,11 +236,11 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "core/src/bin/pai_launcher.rs",
             "packaging/build_launcher.py",
             "tools/sign_catalog.py",
-            "tools/verify_release_archive.py",
-            "tools/package_release.py",
             "tools/finalize_signed_release.py",
             "tools/sign_exact_manifest.py",
             "tools/publish_release.py",
+            "tools/verify_release_archive.py",
+            "tools/package_release.py",
             "tools/make_catalog_input.py",
         ),
     ),
@@ -169,11 +270,11 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
         "GGUF KV-cache memory sizing",
         (
             "research/model_resource_manager.py",
+            "research/model_hub.py",
             "research/memory_optimizer.py",
             "research/memory_probe.py",
             "research/model_family_spec.py",
             "research/model_profiles.json",
-            "research/model_hub.py",
             "research/service_manager.py",
             "research/linux_binary_resolver.py",
             "research/local_sidecars.py",
@@ -212,10 +313,10 @@ _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6: Tuple[Tuple[str, Tuple[str, ...]], ...] 
             "desktop/bridge/handler.py",
             "desktop/bridge/routes/static.py",
             "desktop/workspace_guard.py",
-            "desktop/desktop_launcher.py",
             "desktop/attachment_vault.py",
             "desktop/linux_portal.py",
             "desktop/platform_ops.py",
+            "desktop/desktop_launcher.py",
             "desktop/ui/index.html",
             "desktop/ui/csp_sanitizer.js",
             "desktop/ui/modules/main.js",
@@ -255,6 +356,7 @@ def _dedupe_paths(paths: Iterable[str]) -> Tuple[str, ...]:
 # paths cannot drift between trust-root-guard and codeowners-parity.
 REQUIRED_GOVERNANCE_PATHS: Tuple[str, ...] = _dedupe_paths(
     (
+        DEFAULT_PRE_COMMIT_REL,
         *check_trust_root.REQUIRED_CODEOWNERS_PATHS,
         *check_trust_root.PROTECTED_TRUST_ROOT_FILES,
     )
@@ -318,6 +420,17 @@ class ParityReport:
     uncovered_core_by_trigger: Dict[str, List[str]] = dataclasses.field(
         default_factory=dict
     )
+    trust_root_imports_total: int = 0
+    trust_root_imports_protected: int = 0
+    unprotected_trust_root_imports: Dict[str, List[str]] = dataclasses.field(
+        default_factory=dict
+    )
+    core_imports_total: int = 0
+    core_imports_owned: int = 0
+    unowned_transitive_imports: Dict[str, List[str]] = dataclasses.field(
+        default_factory=dict
+    )
+    ast_parse_errors: List[str] = dataclasses.field(default_factory=list)
 
 
 def list_tracked_files(repo_root: Path = REPO_ROOT) -> List[str]:
@@ -342,6 +455,8 @@ def list_tracked_files(repo_root: Path = REPO_ROOT) -> List[str]:
 
 
 _RUN_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)run:\s*(.*)$")
+_WORKING_DIR_KEY_RE = re.compile(r"^(\s*(?:-\s+)?)working-directory:\s*(.+?)\s*$")
+_STEP_ITEM_RE = re.compile(r"^(\s*)-\s+")
 _BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*(?:\s+#.*)?$")
 _LOCAL_GATE_SCRIPT_RE = re.compile(
     r"(?<![A-Za-z0-9_./\\-])(?:\.[/\\])?"
@@ -355,6 +470,15 @@ _RUFF_CMD_RE = re.compile(r"\bruff\s+(?:check|format)\b")
 _STYLELINT_CMD_RE = re.compile(r"(?:^|[\s/\\])stylelint(?:\s|$)")
 _ESLINT_CMD_RE = re.compile(r"(?:^|[\s/\\])eslint(?:\.js)?(?:\s|$)")
 _CONFIG_FLAG_RE = re.compile(r"--config(?:=|\s+)['\"]?([^\s'\"]+)['\"]?")
+_PIP_INSTALL_CMD_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:python(?:3(?:\.\d+)?)?\s+-m\s+)?pip(?:3(?:\.\d+)?)?\s+install\b"
+)
+_PIP_REQUIREMENT_FLAG_RE = re.compile(
+    r"(?:^|\s)(?:-r(?:\s+|=)?|--requirement(?:=|\s+))['\"]?([^\s'\"\\;|&]+)['\"]?"
+)
+_NPM_CI_PREFIX_RE = re.compile(
+    r"\bnpm\s+ci\b[^\n;|&]*?--prefix(?:=|\s+)['\"]?([^\s'\"\\;|&]+)['\"]?"
+)
 
 
 def load_workflow_files(workflows_dir: Path) -> Dict[str, str]:
@@ -375,18 +499,70 @@ def load_workflow_files(workflows_dir: Path) -> Dict[str, str]:
     return {p.name: p.read_text(encoding="utf-8") for p in paths}
 
 
-def extract_workflow_run_blocks(workflow_text: str) -> List[str]:
-    """Extract single-line and multi-line `run:` command blocks from a GitHub Actions YAML file."""
-    blocks: List[str] = []
+def _strip_yaml_quotes(value: str) -> str:
+    stripped = value.strip()
+    if (stripped.startswith("'") and stripped.endswith("'") and len(stripped) >= 2) or (
+        stripped.startswith('"') and stripped.endswith('"') and len(stripped) >= 2
+    ):
+        return stripped[1:-1]
+    return stripped
+
+
+def _resolve_workflow_rel_path(raw_path: str, working_dir: Optional[str]) -> str:
+    norm = normalize_repo_path(raw_path)
+    if not norm:
+        return ""
+    if working_dir:
+        wd = normalize_repo_path(working_dir).rstrip("/")
+        if wd and not norm.startswith(f"{wd}/") and norm != wd:
+            norm = normalize_repo_path(f"{wd}/{norm}")
+    return norm
+
+
+def extract_workflow_run_blocks_with_cwd(
+    workflow_text: str,
+) -> List[Tuple[str, Optional[str]]]:
+    """Extract `run:` blocks paired with their step-level `working-directory:` if any."""
+    blocks: List[Tuple[str, Optional[str]]] = []
     lines = workflow_text.splitlines()
     i = 0
     n = len(lines)
+    step_indent: Optional[int] = None
+    step_working_dir: Optional[str] = None
+    pending_run_indices: List[int] = []
+
     while i < n:
         line = lines[i]
         stripped = line.lstrip()
         if not stripped or stripped.startswith("#"):
             i += 1
             continue
+
+        indent = len(line) - len(stripped)
+        step_match = _STEP_ITEM_RE.match(line)
+        if step_match:
+            item_indent = len(step_match.group(1))
+            if step_indent is None or item_indent <= step_indent:
+                step_indent = item_indent
+                step_working_dir = None
+                pending_run_indices = []
+        elif step_indent is not None and indent <= step_indent:
+            step_indent = None
+            step_working_dir = None
+            pending_run_indices = []
+
+        wd_match = _WORKING_DIR_KEY_RE.match(line)
+        if wd_match:
+            wd_raw = wd_match.group(2).split(" #", 1)[0]
+            step_working_dir = normalize_repo_path(_strip_yaml_quotes(wd_raw)) or None
+            if step_working_dir and pending_run_indices:
+                for idx in pending_run_indices:
+                    blk, existing_wd = blocks[idx]
+                    if existing_wd is None:
+                        blocks[idx] = (blk, step_working_dir)
+            i += 1
+            continue
+
         match = _RUN_KEY_RE.match(line)
         if not match:
             i += 1
@@ -407,23 +583,50 @@ def extract_workflow_run_blocks(workflow_text: str) -> List[str]:
                     break
                 block_lines.append(next_line)
                 i += 1
-            blocks.append("\n".join(block_lines))
+            blocks.append(("\n".join(block_lines), step_working_dir))
+            pending_run_indices.append(len(blocks) - 1)
         else:
-            if (rhs.startswith("'") and rhs.endswith("'") and len(rhs) >= 2) or (
-                rhs.startswith('"') and rhs.endswith('"') and len(rhs) >= 2
-            ):
-                rhs = rhs[1:-1]
-            blocks.append(rhs)
+            blocks.append((_strip_yaml_quotes(rhs), step_working_dir))
+            pending_run_indices.append(len(blocks) - 1)
             i += 1
     return blocks
 
 
+def extract_workflow_run_blocks(workflow_text: str) -> List[str]:
+    """Extract single-line and multi-line `run:` command blocks from a GitHub Actions YAML file."""
+    return [block for block, _ in extract_workflow_run_blocks_with_cwd(workflow_text)]
+
+
+def _join_shell_continuations(block: str) -> List[str]:
+    """Join backslash-continued shell lines within a workflow `run:` block."""
+    joined: List[str] = []
+    buf: List[str] = []
+    for raw_line in block.splitlines():
+        trimmed = raw_line.strip()
+        if not trimmed or trimmed.startswith("#"):
+            if buf:
+                joined.append(" ".join(buf))
+                buf = []
+            continue
+        if trimmed.endswith("\\"):
+            buf.append(trimmed[:-1].rstrip())
+        else:
+            if buf:
+                buf.append(trimmed)
+                joined.append(" ".join(buf))
+                buf = []
+            else:
+                joined.append(trimmed)
+    if buf:
+        joined.append(" ".join(buf))
+    return joined
+
+
 def extract_workflow_gate_references(workflow_text: str) -> set[str]:
-    """Extract invoked local gate scripts and lint config files from workflow `run:` blocks."""
+    """Extract invoked local gate scripts, lint configs, and CI lockfiles from workflow `run:` blocks."""
     refs: set[str] = set()
-    for block in extract_workflow_run_blocks(workflow_text):
-        for raw_line in block.splitlines():
-            trimmed = raw_line.strip()
+    for block, working_dir in extract_workflow_run_blocks_with_cwd(workflow_text):
+        for trimmed in _join_shell_continuations(block):
             if not trimmed or trimmed.startswith("#"):
                 continue
 
@@ -460,6 +663,21 @@ def extract_workflow_gate_references(workflow_text: str) -> set[str]:
                     if cfg_match
                     else "eslint.config.mjs"
                 )
+            if _PIP_INSTALL_CMD_RE.search(trimmed):
+                for req_match in _PIP_REQUIREMENT_FLAG_RE.finditer(trimmed):
+                    req_path = _resolve_workflow_rel_path(
+                        req_match.group(1), working_dir
+                    )
+                    if req_path:
+                        refs.add(req_path)
+
+            for npm_match in _NPM_CI_PREFIX_RE.finditer(trimmed):
+                prefix_dir = _resolve_workflow_rel_path(
+                    npm_match.group(1), working_dir
+                ).rstrip("/")
+                if prefix_dir:
+                    refs.add(f"{prefix_dir}/package.json")
+                    refs.add(f"{prefix_dir}/package-lock.json")
     return refs
 
 
@@ -633,6 +851,333 @@ def audit_pre_commit_trust_root_parity(
     return total, matched_count, unmatched, None
 
 
+def _resolve_module_parts_in_tracked(
+    parts: Tuple[str, ...],
+    tracked_set: set[str],
+) -> List[str]:
+    if not parts:
+        return []
+    joined = "/".join(parts)
+    hits: List[str] = []
+    mod_file = f"{joined}.py"
+    pkg_init = f"{joined}/__init__.py"
+    if mod_file in tracked_set:
+        hits.append(mod_file)
+    if pkg_init in tracked_set:
+        hits.append(pkg_init)
+    return hits
+
+
+_AST_IMPORT_CACHE: Dict[
+    Tuple[str, int, int],
+    Tuple[
+        Tuple[Tuple[str, ...], ...],
+        Tuple[Tuple[int, Tuple[str, ...], Tuple[str, ...]], ...],
+        Optional[str],
+    ],
+] = {}
+
+
+def _extract_raw_ast_imports(
+    norm_self: str,
+    source_text: str,
+) -> Tuple[
+    Tuple[Tuple[str, ...], ...],
+    Tuple[Tuple[int, Tuple[str, ...], Tuple[str, ...]], ...],
+    Optional[str],
+]:
+    try:
+        tree = ast.parse(source_text, filename=norm_self)
+    except (SyntaxError, ValueError) as exc:
+        return (), (), f"AST parse failed for {norm_self}: {exc}"
+
+    imports: List[Tuple[str, ...]] = []
+    from_imports: List[Tuple[int, Tuple[str, ...], Tuple[str, ...]]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                mod_parts = tuple(p for p in alias.name.split(".") if p)
+                if mod_parts:
+                    imports.append(mod_parts)
+        elif isinstance(node, ast.ImportFrom):
+            level = node.level or 0
+            mod_parts = (
+                tuple(p for p in node.module.split(".") if p) if node.module else ()
+            )
+            names = tuple(alias.name for alias in node.names)
+            from_imports.append((level, mod_parts, names))
+    return tuple(imports), tuple(from_imports), None
+
+
+def _resolve_raw_ast_imports(
+    norm_self: str,
+    raw_imports: Tuple[Tuple[str, ...], ...],
+    raw_from_imports: Tuple[Tuple[int, Tuple[str, ...], Tuple[str, ...]], ...],
+    tracked_set: set[str],
+) -> List[str]:
+    parent = PurePosixPath(norm_self).parent
+    parent_parts: Tuple[str, ...] = () if str(parent) == "." else parent.parts
+    fallback_bases: List[Tuple[str, ...]] = [(), parent_parts]
+    if parent_parts and parent_parts[0] == "tools":
+        fallback_bases.extend([("research",), ("research", "tests")])
+    unique_bases: List[Tuple[str, ...]] = []
+    for base in fallback_bases:
+        if base not in unique_bases:
+            unique_bases.append(base)
+
+    resolved: set[str] = set()
+    stdlib_names = sys.stdlib_module_names
+
+    for mod_parts in raw_imports:
+        if not mod_parts or mod_parts[0] in stdlib_names:
+            continue
+        for base in unique_bases:
+            matched = False
+            for k in range(len(mod_parts), 0, -1):
+                hits = _resolve_module_parts_in_tracked(
+                    base + mod_parts[:k], tracked_set
+                )
+                if hits:
+                    resolved.update(hits)
+                    matched = True
+                    break
+            if matched:
+                break
+
+    for level, mod_parts, names in raw_from_imports:
+        if level > 0:
+            up = level - 1
+            if up <= len(parent_parts):
+                base = parent_parts[: len(parent_parts) - up]
+                for alias_name in names:
+                    if alias_name != "*":
+                        resolved.update(
+                            _resolve_module_parts_in_tracked(
+                                base + mod_parts + (alias_name,), tracked_set
+                            )
+                        )
+                if mod_parts:
+                    resolved.update(
+                        _resolve_module_parts_in_tracked(base + mod_parts, tracked_set)
+                    )
+        else:
+            if mod_parts and mod_parts[0] in stdlib_names:
+                continue
+            for base in unique_bases:
+                found_for_base = False
+                for alias_name in names:
+                    if alias_name != "*":
+                        hits = _resolve_module_parts_in_tracked(
+                            base + mod_parts + (alias_name,), tracked_set
+                        )
+                        if hits:
+                            resolved.update(hits)
+                            found_for_base = True
+                if mod_parts:
+                    hits = _resolve_module_parts_in_tracked(
+                        base + mod_parts, tracked_set
+                    )
+                    if hits:
+                        resolved.update(hits)
+                        found_for_base = True
+                if found_for_base:
+                    break
+
+    resolved.discard(norm_self)
+    return sorted(resolved)
+
+
+def extract_local_python_imports(
+    py_rel_path: str,
+    source_text: str,
+    tracked_set: set[str],
+) -> Tuple[List[str], Optional[str]]:
+    """Parse Python AST without executing code and return resolved local tracked imports.
+
+    Handles package-relative imports (`from .hash_utils import sha256_file`),
+    sibling imports (`from hash_utils import sha256_file`), and repo-root imports
+    (`from research.ed25519_ref import verify`). Fails closed on SyntaxError/ValueError.
+    """
+    norm_self = normalize_repo_path(py_rel_path)
+    raw_imports, raw_from_imports, parse_err = _extract_raw_ast_imports(
+        norm_self, source_text
+    )
+    if parse_err is not None:
+        return [], parse_err
+    return (
+        _resolve_raw_ast_imports(norm_self, raw_imports, raw_from_imports, tracked_set),
+        None,
+    )
+
+
+def audit_import_closure(
+    rules: Sequence[CodeownersRule],
+    tracked_set: set[str],
+    *,
+    protected_trust_root_files: Sequence[str],
+    core_domains: Sequence[Tuple[str, Sequence[str]]],
+    required_owner: str = REQUIRED_OWNER,
+    repo_root: Path = REPO_ROOT,
+    python_sources: Optional[Dict[str, str]] = None,
+    trust_root_exemptions: Dict[str, str] = TRUST_ROOT_IMPORT_EXEMPTIONS,
+    core_boundary_exemptions: Dict[str, str] = CORE_BOUNDARY_IMPORT_EXEMPTIONS,
+) -> Tuple[
+    int,
+    int,
+    Dict[str, List[str]],
+    int,
+    int,
+    Dict[str, List[str]],
+    List[str],
+]:
+    """Audit transitive local Python imports of trust-root and core-boundary files.
+
+    Returns:
+      (trust_root_imports_total, trust_root_imports_protected,
+       unprotected_trust_root_imports, core_imports_total, core_imports_owned,
+       unowned_transitive_imports, ast_parse_errors)
+    """
+    source_overrides = (
+        {normalize_repo_path(k): v for k, v in python_sources.items()}
+        if python_sources
+        else {}
+    )
+    tr_exempt = {normalize_repo_path(p) for p in trust_root_exemptions}
+    core_exempt = {normalize_repo_path(p) for p in core_boundary_exemptions}
+
+    parse_cache: Dict[str, Tuple[List[str], Optional[str]]] = {}
+    ast_errors: List[str] = []
+    seen_ast_errors: set[str] = set()
+
+    def _get_imports(py_path: str) -> List[str]:
+        if py_path in parse_cache:
+            return parse_cache[py_path][0]
+        if py_path in source_overrides:
+            imports, parse_err = extract_local_python_imports(
+                py_path, source_overrides[py_path], tracked_set
+            )
+        else:
+            full_path = repo_root / py_path
+            try:
+                st = full_path.stat()
+                cache_key = (str(full_path), st.st_mtime_ns, st.st_size)
+                cached = _AST_IMPORT_CACHE.get(cache_key)
+                if cached is None:
+                    source_text = full_path.read_text(encoding="utf-8")
+                    cached = _extract_raw_ast_imports(py_path, source_text)
+                    _AST_IMPORT_CACHE[cache_key] = cached
+                raw_imports, raw_from_imports, parse_err = cached
+                imports = (
+                    []
+                    if parse_err is not None
+                    else _resolve_raw_ast_imports(
+                        py_path, raw_imports, raw_from_imports, tracked_set
+                    )
+                )
+            except (OSError, UnicodeDecodeError) as exc:
+                err = (
+                    f"Failed to read Python file {py_path} for AST import audit: {exc}"
+                )
+                parse_cache[py_path] = ([], err)
+                if err not in seen_ast_errors:
+                    seen_ast_errors.add(err)
+                    ast_errors.append(err)
+                return []
+        parse_cache[py_path] = (imports, parse_err)
+        if parse_err is not None and parse_err not in seen_ast_errors:
+            seen_ast_errors.add(parse_err)
+            ast_errors.append(parse_err)
+        return imports
+
+    # 1. Trust-root Python transitive import closure
+    trust_root_seeds = sorted(
+        {
+            normalize_repo_path(p)
+            for p in protected_trust_root_files
+            if normalize_repo_path(p).endswith(".py")
+            and normalize_repo_path(p) in tracked_set
+        }
+    )
+    tr_visited: set[str] = set()
+    tr_queue: List[str] = list(trust_root_seeds)
+    tr_imported_by: Dict[str, set[str]] = {}
+    unowned_by: Dict[str, set[str]] = {}
+
+    while tr_queue:
+        cur = tr_queue.pop(0)
+        if cur in tr_visited:
+            continue
+        tr_visited.add(cur)
+        for imp in _get_imports(cur):
+            if imp in tr_exempt:
+                if imp not in core_exempt and required_owner not in resolve_owners(
+                    rules, imp
+                ):
+                    unowned_by.setdefault(imp, set()).add(cur)
+                continue
+            tr_imported_by.setdefault(imp, set()).add(cur)
+            if imp not in tr_visited:
+                tr_queue.append(imp)
+
+    unprotected_tr: Dict[str, List[str]] = {}
+    tr_protected_count = 0
+    for imp, importers in sorted(tr_imported_by.items()):
+        if is_protected_trust_root_path(
+            imp, protected_files=protected_trust_root_files
+        ):
+            tr_protected_count += 1
+        else:
+            unprotected_tr[imp] = sorted(importers)
+        if required_owner not in resolve_owners(rules, imp):
+            unowned_by.setdefault(imp, set()).update(importers)
+
+    # 2. Core security-boundary Python transitive import closure
+    core_seeds = sorted(
+        {
+            normalize_repo_path(p)
+            for _, domain_paths in core_domains
+            for p in domain_paths
+            if normalize_repo_path(p).endswith(".py")
+            and normalize_repo_path(p) in tracked_set
+        }
+    )
+    core_visited: set[str] = set()
+    core_queue: List[str] = list(core_seeds)
+    core_imported_by: Dict[str, set[str]] = {}
+
+    while core_queue:
+        cur = core_queue.pop(0)
+        if cur in core_visited:
+            continue
+        core_visited.add(cur)
+        for imp in _get_imports(cur):
+            if imp in core_exempt:
+                continue
+            core_imported_by.setdefault(imp, set()).add(cur)
+            if imp not in core_visited:
+                core_queue.append(imp)
+
+    core_owned_count = 0
+    for imp, importers in sorted(core_imported_by.items()):
+        if required_owner in resolve_owners(rules, imp):
+            core_owned_count += 1
+        else:
+            unowned_by.setdefault(imp, set()).update(importers)
+
+    unowned_transitive = {
+        imp: sorted(importers) for imp, importers in sorted(unowned_by.items())
+    }
+    return (
+        len(tr_imported_by),
+        tr_protected_count,
+        unprotected_tr,
+        len(core_imported_by),
+        core_owned_count,
+        unowned_transitive,
+        ast_errors,
+    )
+
+
 def evaluate_parity(
     codeowners_text: str,
     tracked_files: Iterable[str],
@@ -652,6 +1197,11 @@ def evaluate_parity(
         Tuple[str, Sequence[str]]
     ] = _CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6,
     check_reverse_trigger_parity: bool = True,
+    repo_root: Path = REPO_ROOT,
+    python_sources: Optional[Dict[str, str]] = None,
+    check_import_closure: bool = True,
+    trust_root_import_exemptions: Dict[str, str] = TRUST_ROOT_IMPORT_EXEMPTIONS,
+    core_boundary_import_exemptions: Dict[str, str] = CORE_BOUNDARY_IMPORT_EXEMPTIONS,
 ) -> ParityReport:
     """Evaluate CODEOWNERS coverage across core domains, TRIGGER_RULES, and governance."""
     rules = parse_codeowners(codeowners_text)
@@ -854,6 +1404,58 @@ def evaluate_parity(
                     + ". Add them to TRIGGER_RULES in tools/check_threat_model_sync.py."
                 )
 
+    # 8. Fail-closed Python AST transitive local-import closure audit.
+    trust_root_imports_total = 0
+    trust_root_imports_protected = 0
+    unprotected_trust_root_imports: Dict[str, List[str]] = {}
+    core_imports_total = 0
+    core_imports_owned = 0
+    unowned_transitive_imports: Dict[str, List[str]] = {}
+    ast_parse_errors: List[str] = []
+    if check_import_closure:
+        (
+            trust_root_imports_total,
+            trust_root_imports_protected,
+            unprotected_trust_root_imports,
+            core_imports_total,
+            core_imports_owned,
+            unowned_transitive_imports,
+            ast_parse_errors,
+        ) = audit_import_closure(
+            rules,
+            tracked_set,
+            protected_trust_root_files=protected_trust_root_files,
+            core_domains=core_domains,
+            required_owner=required_owner,
+            repo_root=repo_root,
+            python_sources=python_sources,
+            trust_root_exemptions=trust_root_import_exemptions,
+            core_boundary_exemptions=core_boundary_import_exemptions,
+        )
+        for parse_err in ast_parse_errors:
+            errors.append(f"AST import-closure audit failed closed: {parse_err}")
+        if unprotected_trust_root_imports:
+            details = ", ".join(
+                f"{imp} (imported by: {', '.join(importers)})"
+                for imp, importers in sorted(unprotected_trust_root_imports.items())
+            )
+            errors.append(
+                "Unprotected transitive local Python import(s) of PROTECTED_TRUST_ROOT_FILES: "
+                f"{details}. Add them to PROTECTED_TRUST_ROOT_FILES in tools/check_trust_root.py, "
+                ".github/CODEOWNERS, and .pre-commit-config.yaml (or document an exemption in "
+                "TRUST_ROOT_IMPORT_EXEMPTIONS)."
+            )
+        if unowned_transitive_imports:
+            details = ", ".join(
+                f"{imp} (imported by: {', '.join(importers)})"
+                for imp, importers in sorted(unowned_transitive_imports.items())
+            )
+            errors.append(
+                f"Unowned transitive local Python import(s) lacking {required_owner} in "
+                f".github/CODEOWNERS: {details}. Add them to .github/CODEOWNERS (or document "
+                "a non-boundary exemption in CORE_BOUNDARY_IMPORT_EXEMPTIONS)."
+            )
+
     return ParityReport(
         passed=len(errors) == 0,
         core_total=len(seen_core),
@@ -875,6 +1477,13 @@ def evaluate_parity(
         reverse_trigger_total=len(reverse_seen),
         reverse_trigger_covered=len(reverse_covered_set),
         uncovered_core_by_trigger=uncovered_core_by_trigger,
+        trust_root_imports_total=trust_root_imports_total,
+        trust_root_imports_protected=trust_root_imports_protected,
+        unprotected_trust_root_imports=unprotected_trust_root_imports,
+        core_imports_total=core_imports_total,
+        core_imports_owned=core_imports_owned,
+        unowned_transitive_imports=unowned_transitive_imports,
+        ast_parse_errors=ast_parse_errors,
     )
 
 
@@ -886,8 +1495,10 @@ def format_markdown_summary(report: ParityReport) -> str:
         f"- **Core security-boundary files covered:** {report.core_covered}/{report.core_total}",
         f"- **Core Domains 1-6 reverse TRIGGER_RULES parity:** {report.reverse_trigger_covered}/{report.reverse_trigger_total}",
         f"- **TRIGGER_RULES tracked files covered:** {report.trigger_covered}/{report.trigger_total}",
-        f"- **Workflow gate scripts/configs protected:** {report.workflow_gates_protected}/{report.workflow_gates_total}",
+        f"- **Workflow gate scripts/configs/lockfiles protected:** {report.workflow_gates_protected}/{report.workflow_gates_total}",
         f"- **Pre-commit trust-root entries matched:** {report.pre_commit_trust_root_matched}/{report.pre_commit_trust_root_total}",
+        f"- **Trust-root transitive imports protected:** {report.trust_root_imports_protected}/{report.trust_root_imports_total}",
+        f"- **Core-boundary transitive imports owned:** {report.core_imports_owned}/{report.core_imports_total}",
         f"- **Dead/unmatched CODEOWNERS rules:** {len(report.dead_rules)}",
         "",
     ]
@@ -913,10 +1524,16 @@ def print_report(report: ParityReport) -> None:
         f"TRIGGER_RULES tracked coverage  : {report.trigger_covered}/{report.trigger_total}"
     )
     print(
-        f"Workflow gate scripts protected : {report.workflow_gates_protected}/{report.workflow_gates_total}"
+        f"Workflow gate scripts/lockfiles : {report.workflow_gates_protected}/{report.workflow_gates_total}"
     )
     print(
         f"Pre-commit trust-root entries   : {report.pre_commit_trust_root_matched}/{report.pre_commit_trust_root_total}"
+    )
+    print(
+        f"Trust-root transitive imports   : {report.trust_root_imports_protected}/{report.trust_root_imports_total}"
+    )
+    print(
+        f"Core-boundary transitive imports: {report.core_imports_owned}/{report.core_imports_total}"
     )
     print(f"Dead/unmatched CODEOWNERS rules : {len(report.dead_rules)}")
 
@@ -963,6 +1580,24 @@ def print_report(report: ParityReport) -> None:
         for domain, paths in sorted(report.uncovered_core_by_trigger.items()):
             for path in sorted(paths):
                 print(f"  - [{domain}] {path}")
+
+    if report.unprotected_trust_root_imports:
+        print("")
+        print("Unprotected transitive trust-root Python imports:")
+        for imp, importers in sorted(report.unprotected_trust_root_imports.items()):
+            print(f"  - {imp} (imported by: {', '.join(importers)})")
+
+    if report.unowned_transitive_imports:
+        print("")
+        print("Unowned transitive local Python imports:")
+        for imp, importers in sorted(report.unowned_transitive_imports.items()):
+            print(f"  - {imp} (imported by: {', '.join(importers)})")
+
+    if report.ast_parse_errors:
+        print("")
+        print("AST import-closure parse errors:")
+        for err in report.ast_parse_errors:
+            print(f"  - {err}")
 
     print("")
     print("=" * 80)
@@ -1031,6 +1666,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             required_owner=args.owner,
             workflow_contents=workflow_contents,
             pre_commit_text=pre_commit_text,
+            repo_root=repo_root,
         )
     except Exception as exc:
         print(f"ERROR: CODEOWNERS parity gate failed closed: {exc}", file=sys.stderr)

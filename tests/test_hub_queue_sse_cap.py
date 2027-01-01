@@ -13,11 +13,14 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
+import desktop.bridge_server as bridge_server
+import research.model_hub as model_hub
+from desktop.bridge.controllers import (
+    skills_runtime as skills_runtime_controller,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
-
-import desktop.bridge_server as bridge_server  # noqa: E402
-import research.model_hub as model_hub  # noqa: E402
 
 
 class TestHubQueueSSESubscriberCap(unittest.TestCase):
@@ -162,7 +165,7 @@ class TestHubQueueSSESubscriberCap(unittest.TestCase):
             handler.end_headers = _boom  # type: ignore[method-assign]
 
             with patch.object(bridge_server, "_hub_download_mgr", mgr):
-                handler._handle_hub_queue_stream()
+                skills_runtime_controller.handle_hub_queue_stream(handler)
 
             with mgr._lock:
                 self.assertEqual(len(mgr._subscribers), 0)
@@ -201,7 +204,7 @@ class TestHubQueueSSESubscriberCap(unittest.TestCase):
 
             def _run_handler() -> None:
                 try:
-                    handler._handle_hub_queue_stream()
+                    skills_runtime_controller.handle_hub_queue_stream(handler)
                 except BaseException as exc:  # pragma: no cover - defensive capture
                     worker_exc.append(exc)
 
@@ -321,7 +324,12 @@ class TestHubQueueSSESubscriberCap(unittest.TestCase):
 
                     slow_handler._send_json = _slow_mgr_send_json  # type: ignore[method-assign]
                     mgr_worker = threading.Thread(
-                        target=slow_handler._handle_hub_queue_stream, daemon=True
+                        target=lambda: (
+                            skills_runtime_controller.handle_hub_queue_stream(
+                                slow_handler
+                            )
+                        ),
+                        daemon=True,
                     )
                     mgr_worker.start()
                     try:

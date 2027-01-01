@@ -20,13 +20,13 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from pai import main, probe_gpu, probe_ollama_server
+from research.pai import main, probe_gpu, probe_ollama_server
 
 
 class TestPaiCLI(unittest.TestCase):
     def test_pai_doctor_text_and_json(self):
         """Verifies `pai doctor` output in standard and JSON mode, including smoke tests."""
-        from hardware_telemetry import HardwareTelemetry
+        from research.hardware_telemetry import HardwareTelemetry
 
         real_snap = HardwareTelemetry().get_system_snapshot()
         mock_snap = dict(real_snap)
@@ -41,8 +41,11 @@ class TestPaiCLI(unittest.TestCase):
         )
 
         with (
-            patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap),
-            patch("sandbox.probe_system_boundary", return_value=(True, "OK")),
+            patch(
+                "research.pai.HardwareTelemetry.get_system_snapshot",
+                return_value=mock_snap,
+            ),
+            patch("research.sandbox.probe_system_boundary", return_value=(True, "OK")),
         ):
             # 1. Standard text mode
             f_text = io.StringIO()
@@ -92,7 +95,7 @@ class TestPaiCLI(unittest.TestCase):
         ]
         f_json = io.StringIO()
         with (
-            patch("pai._run_doctor_smoke_tests", return_value=failed_smokes),
+            patch("research.pai._run_doctor_smoke_tests", return_value=failed_smokes),
             redirect_stdout(f_json),
         ):
             code = main(["doctor", "--json"])
@@ -122,7 +125,7 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_pai_route_and_explain(self):
         """Verifies `pai route` commands."""
-        from hardware_telemetry import HardwareBudget
+        from research.hardware_telemetry import HardwareBudget
 
         mock_budget = HardwareBudget(
             compute_tier="standard",
@@ -139,7 +142,8 @@ class TestPaiCLI(unittest.TestCase):
             "candidates": [],
         }
         with patch(
-            "pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snapshot
+            "research.pai.HardwareTelemetry.get_system_snapshot",
+            return_value=mock_snapshot,
         ):
             # Standard route
             f_out = io.StringIO()
@@ -258,8 +262,8 @@ class TestPaiCLI(unittest.TestCase):
         import shutil
         import tempfile
 
-        from hardware_telemetry import HardwareBudget
-        from router import ModelRouter
+        from research.hardware_telemetry import HardwareBudget
+        from research.router import ModelRouter
 
         tmp = tempfile.mkdtemp(prefix="pai_cli_route_budget_")
         repo_dir = os.path.join(tmp, "repo")
@@ -298,13 +302,17 @@ class TestPaiCLI(unittest.TestCase):
 
         try:
             with (
-                patch("pai.enforce_sandbox_boundary", return_value=None),
+                patch("research.pai.enforce_sandbox_boundary", return_value=None),
                 patch(
-                    "pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap
+                    "research.pai.HardwareTelemetry.get_system_snapshot",
+                    return_value=mock_snap,
                 ),
                 patch.object(ModelRouter, "get_live_resident_model", return_value=None),
                 patch.object(ModelRouter, "route", new=spy_route),
-                patch("pai.call_model_generate", return_value="Mocked model output"),
+                patch(
+                    "research.pai.call_model_generate",
+                    return_value="Mocked model output",
+                ),
             ):
                 for argv in (
                     ["analyze", repo_dir, "--json"],
@@ -560,7 +568,10 @@ class TestPaiCLI(unittest.TestCase):
         when `model_explanation` cites confidence interval bounds (`372.45`, `387.45`, `402.45`)
         instead of point forecasts (`355`, `370`, `385`), and passes when point forecasts are cited.
         """
-        from pai import MODEL_EXPLANATION_LABEL, verify_forecast_explanation_numbers
+        from research.pai import (
+            MODEL_EXPLANATION_LABEL,
+            verify_forecast_explanation_numbers,
+        )
 
         report_dict = {
             "total_points": 24,
@@ -659,7 +670,8 @@ class TestPaiCLI(unittest.TestCase):
     def test_cli_unrelated_value_error_in_subcommand_not_swallowed_by_main(self):
         """Verifies an unexpected ValueError in another subcommand is not caught/masked by main()."""
         with patch(
-            "pai.cmd_forecast", side_effect=ValueError("internal bug in forecast")
+            "research.pai.cmd_forecast",
+            side_effect=ValueError("internal bug in forecast"),
         ):
             with self.assertRaises(ValueError) as ctx:
                 main(["forecast", "dummy"])
@@ -667,8 +679,8 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_cli_missing_binary_clean_one_line_error_analyze_and_docs_exit_2(self):
         """Verifies pai analyze and pai docs catch CoreBridgeUnavailableError with clean 1-line message and exit 2."""
-        import pai_core_bridge
-        from pai_core_bridge import CoreBridgeUnavailableError
+        from research import pai_core_bridge
+        from research.pai_core_bridge import CoreBridgeUnavailableError
 
         with pai_core_bridge.scoped_bridge_flags(
             use_rust_core=True,
@@ -680,7 +692,7 @@ class TestPaiCLI(unittest.TestCase):
                     f.write("# Sample Doc\n")
 
                 with patch(
-                    "pai_core_bridge.find_core_binary",
+                    "research.pai_core_bridge.find_core_binary",
                     side_effect=CoreBridgeUnavailableError("pai-core binary not found"),
                 ):
                     # 1. pai analyze
@@ -711,15 +723,15 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_cli_missing_binary_doctor_reports_failed_core_bridge_and_continues(self):
         """Verifies pai doctor turns missing binary into a failed core_bridge check and continues remaining checks."""
-        import pai_core_bridge
-        from pai_core_bridge import CoreBridgeUnavailableError
+        from research import pai_core_bridge
+        from research.pai_core_bridge import CoreBridgeUnavailableError
 
         with pai_core_bridge.scoped_bridge_flags(
             use_rust_core=True,
             fallback_python=False,
         ):
             with patch(
-                "pai_core_bridge.find_core_binary",
+                "research.pai_core_bridge.find_core_binary",
                 side_effect=CoreBridgeUnavailableError("pai-core binary not found"),
             ):
                 # 1. JSON mode
@@ -764,13 +776,13 @@ class TestPaiCLI(unittest.TestCase):
         exits with code 1 and outputs an INVALID_FILENAME rejection rather than
         falsely reporting pai-core binary not found.
         """
-        import pai_core_bridge
+        from research import pai_core_bridge
 
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             with (
                 patch("os.path.exists", return_value=True),
                 patch("os.path.isdir", return_value=False),
-                patch("pai.enforce_sandbox_boundary"),
+                patch("research.pai.enforce_sandbox_boundary"),
             ):
                 # 1. Text mode
                 f_err = io.StringIO()
@@ -794,10 +806,11 @@ class TestPaiCLI(unittest.TestCase):
         Finding W: Verifies that BridgeProtocolError produces a distinct error message
         referencing bridge protocol error rather than missing binary, exiting with code 2.
         """
-        from pai_core_bridge import BridgeProtocolError
+        from research.pai_core_bridge import BridgeProtocolError
 
         with patch(
-            "pai.cmd_analyze", side_effect=BridgeProtocolError("JSON syntax failure")
+            "research.pai.cmd_analyze",
+            side_effect=BridgeProtocolError("JSON syntax failure"),
         ):
             f_err = io.StringIO()
             with redirect_stderr(f_err):
@@ -838,7 +851,7 @@ class TestPaiCLI(unittest.TestCase):
                 for r in records:
                     f.write(json.dumps(r) + "\n")
 
-            from hardware_telemetry import HardwareTelemetry
+            from research.hardware_telemetry import HardwareTelemetry
 
             real_snap = HardwareTelemetry().get_system_snapshot()
             mock_snap = dict(real_snap)
@@ -854,11 +867,15 @@ class TestPaiCLI(unittest.TestCase):
 
             with (
                 patch(
-                    "pai_core_bridge._get_discrepancy_log_path", return_value=log_path
+                    "research.pai_core_bridge._get_discrepancy_log_path",
+                    return_value=log_path,
                 ),
-                patch("sandbox.probe_system_boundary", return_value=(True, "OK")),
                 patch(
-                    "pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap
+                    "research.sandbox.probe_system_boundary", return_value=(True, "OK")
+                ),
+                patch(
+                    "research.pai.HardwareTelemetry.get_system_snapshot",
+                    return_value=mock_snap,
                 ),
             ):
                 f_json = io.StringIO()
@@ -902,7 +919,7 @@ class TestPaiCLI(unittest.TestCase):
         """
         from pathlib import Path
 
-        from hardware_telemetry import HardwareTelemetry
+        from research.hardware_telemetry import HardwareTelemetry
 
         snapshot = HardwareTelemetry().get_system_snapshot()
         snapshot.update(avail_ram_mb=8192.0, avail_ram_gb=8.0, memory_load_pct=50)
@@ -914,13 +931,14 @@ class TestPaiCLI(unittest.TestCase):
                 "PAI_SHADOW_COMPARE": "1",
             }
             output = io.StringIO()
-            import pai_core_bridge
+            from research import pai_core_bridge
 
             with (
                 patch.dict(os.environ, env),
                 patch.object(pai_core_bridge, "PAI_USE_RUST_CORE", True),
                 patch(
-                    "pai.HardwareTelemetry.get_system_snapshot", return_value=snapshot
+                    "research.pai.HardwareTelemetry.get_system_snapshot",
+                    return_value=snapshot,
                 ),
                 redirect_stdout(output),
             ):
@@ -938,7 +956,7 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_hugur_cli_entrypoint_help(self):
         """Verifies hugur.py entrypoint renders unified HUGUR CLI help while preserving pai alias."""
-        import hugur
+        from research import hugur
 
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -965,7 +983,8 @@ class TestPaiCLI(unittest.TestCase):
         err_buf = io.StringIO()
         with (
             patch(
-                "sandbox.probe_system_boundary", return_value=(False, "bwrap not found")
+                "research.sandbox.probe_system_boundary",
+                return_value=(False, "bwrap not found"),
             ),
             redirect_stdout(out_buf),
             redirect_stderr(err_buf),
@@ -982,9 +1001,9 @@ class TestPaiCLI(unittest.TestCase):
             out_buf = io.StringIO()
             err_buf = io.StringIO()
             with (
-                patch("sandbox.is_sandbox_supported", return_value=True),
+                patch("research.sandbox.is_sandbox_supported", return_value=True),
                 patch(
-                    "sandbox.probe_system_boundary",
+                    "research.sandbox.probe_system_boundary",
                     return_value=(False, "bwrap executable not found"),
                 ),
                 redirect_stdout(out_buf),
@@ -1006,9 +1025,9 @@ class TestPaiCLI(unittest.TestCase):
             out_buf = io.StringIO()
             err_buf = io.StringIO()
             with (
-                patch("sandbox.is_sandbox_supported", return_value=True),
+                patch("research.sandbox.is_sandbox_supported", return_value=True),
                 patch(
-                    "sandbox.probe_system_boundary",
+                    "research.sandbox.probe_system_boundary",
                     return_value=(False, "bwrap executable not found"),
                 ),
                 redirect_stdout(out_buf),
@@ -1023,12 +1042,12 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_enforce_sandbox_boundary_unsupported_platform_json_and_text(self):
         """Negative control: enforce_sandbox_boundary exits 5 with clean JSON or stderr when platform unsupported."""
-        from pai import enforce_sandbox_boundary
+        from research.pai import enforce_sandbox_boundary
 
         out_json = io.StringIO()
         err_json = io.StringIO()
         with (
-            patch("sandbox.is_sandbox_supported", return_value=False),
+            patch("research.sandbox.is_sandbox_supported", return_value=False),
             redirect_stdout(out_json),
             redirect_stderr(err_json),
         ):
@@ -1044,7 +1063,7 @@ class TestPaiCLI(unittest.TestCase):
         out_text = io.StringIO()
         err_text = io.StringIO()
         with (
-            patch("sandbox.is_sandbox_supported", return_value=False),
+            patch("research.sandbox.is_sandbox_supported", return_value=False),
             redirect_stdout(out_text),
             redirect_stderr(err_text),
         ):
@@ -1056,7 +1075,7 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_pai_doctor_bridge_mode_error_does_not_crash_text_and_json(self):
         """Regression: cmd_doctor must initialize bridge_mode before try so bridge errors never raise UnboundLocalError."""
-        from hardware_telemetry import HardwareTelemetry
+        from research.hardware_telemetry import HardwareTelemetry
 
         real_snap = HardwareTelemetry().get_system_snapshot()
         mock_snap = dict(real_snap)
@@ -1071,11 +1090,14 @@ class TestPaiCLI(unittest.TestCase):
         )
 
         with (
-            patch("pai.HardwareTelemetry.get_system_snapshot", return_value=mock_snap),
-            patch("sandbox.is_sandbox_supported", return_value=True),
-            patch("sandbox.probe_system_boundary", return_value=(True, "OK")),
             patch(
-                "pai_core_bridge.get_bridge_mode",
+                "research.pai.HardwareTelemetry.get_system_snapshot",
+                return_value=mock_snap,
+            ),
+            patch("research.sandbox.is_sandbox_supported", return_value=True),
+            patch("research.sandbox.probe_system_boundary", return_value=(True, "OK")),
+            patch(
+                "research.pai_core_bridge.get_bridge_mode",
                 side_effect=RuntimeError("bridge mode probe failed"),
             ),
         ):
@@ -1105,7 +1127,7 @@ class TestPaiCLI(unittest.TestCase):
 
     def test_call_model_generate_num_ctx_selection(self):
         """Regression: call_model_generate must check > 6000 before > 2000 so 16384 num_ctx is reachable."""
-        from pai import call_model_generate
+        from research.pai import call_model_generate
 
         captured_payloads = []
 
@@ -1165,8 +1187,8 @@ class TestPaiCLI(unittest.TestCase):
         """Verifies `hugur --version` and `pai -V` print `<prog> <VERSION>` and exit 0."""
         from pathlib import Path
 
-        import hugur
-        from pai import get_cli_version
+        from research import hugur
+        from research.pai import get_cli_version
 
         repo_version_file = Path(__file__).resolve().parents[2] / "VERSION"
         expected_version = (
@@ -1194,7 +1216,7 @@ class TestPaiCLI(unittest.TestCase):
         """Missing or empty VERSION file falls back cleanly to 'unknown'."""
         from pathlib import Path
 
-        from pai import get_cli_version
+        from research.pai import get_cli_version
 
         with tempfile.TemporaryDirectory() as tmpdir:
             missing_path = Path(tmpdir) / "VERSION"
@@ -1204,7 +1226,7 @@ class TestPaiCLI(unittest.TestCase):
             empty_path.write_text("   \n", encoding="utf-8")
             self.assertEqual(get_cli_version(empty_path), "unknown")
 
-        with patch("pai.get_cli_version", return_value="unknown"):
+        with patch("research.pai.get_cli_version", return_value="unknown"):
             f_out = io.StringIO()
             with redirect_stdout(f_out):
                 with self.assertRaises(SystemExit) as cm:

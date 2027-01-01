@@ -30,9 +30,8 @@ _TESTS_DIR = Path(__file__).resolve().parent
 _RESEARCH_DIR = _TESTS_DIR.parent
 _REPO_ROOT = _RESEARCH_DIR.parent
 
-import ed25519_ref  # noqa: E402
-
 from desktop import bridge_server  # noqa: E402
+from research import ed25519_ref  # noqa: E402
 
 _TEST_ED25519_SEED = bytes(range(10, 42))  # Deterministic test-only Ed25519 seed
 

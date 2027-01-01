@@ -15,9 +15,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import local_sidecars
-import model_hub
-import net_guard
+from research import local_sidecars, model_hub, net_guard
 
 
 def _make_minimal_gguf_bytes(

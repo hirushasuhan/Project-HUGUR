@@ -22,7 +22,7 @@ RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
 
-import terminal_executor  # noqa: E402
+from research import terminal_executor  # noqa: E402
 
 
 def _quote_cmd(args: list[str]) -> str:

@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 
-from config import (
+from research.config import (
     load_machine_profile,
     load_user_config,
     save_machine_profile,

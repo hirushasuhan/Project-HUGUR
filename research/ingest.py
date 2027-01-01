@@ -35,10 +35,7 @@ import stat
 import sys
 from typing import Any
 
-try:
-    from research import path_security
-except ImportError:
-    import path_security  # type: ignore[no-redef]
+from research import path_security
 
 # -----------------------------------------------------------------------------
 # Ingestion Limits & Defaults
@@ -1447,7 +1444,7 @@ def ingest_folder(
         )
 
     items: list[IngestedItem] = []
-    rejections: list[IngestionRejection] = []
+    rejections = []
     rejection_counts: dict[str, int] = {}
     rejections_capped = False
     total_bytes = 0

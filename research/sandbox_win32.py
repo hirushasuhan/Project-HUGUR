@@ -30,17 +30,10 @@ import uuid
 from collections.abc import Mapping
 from ctypes import wintypes
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+
+from research.subprocess_win32 import no_window_kwargs
 
 _log = logging.getLogger(__name__)
-
-if TYPE_CHECKING:
-    from research.subprocess_win32 import no_window_kwargs
-else:
-    try:
-        from research.subprocess_win32 import no_window_kwargs
-    except ImportError:
-        from subprocess_win32 import no_window_kwargs
 
 # ---- Win32 Struct Definitions -----------------------------------------------
 

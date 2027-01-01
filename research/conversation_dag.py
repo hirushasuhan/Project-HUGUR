@@ -28,9 +28,9 @@ if __package__ == "research":
     from research.atomic_io import atomic_write_text
     from research.thinking_engine import _extract_topic_salience_terms
 else:
-    import ingest
-    from atomic_io import atomic_write_text
-    from thinking_engine import _extract_topic_salience_terms
+    from research import ingest
+    from research.atomic_io import atomic_write_text
+    from research.thinking_engine import _extract_topic_salience_terms
 
 
 _DAG_LOCK = threading.RLock()

@@ -1030,8 +1030,8 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
 
     def test_signed_release_slot_immutability_and_prerelease_upgrade(self):
         """A signed release activated by check_and_apply_pending remains immutable and passes Updater.verify_release re-verification."""
-        import ed25519_ref
-        from updater import MANIFEST, SIGNATURE, Updater, build_manifest
+        from research import ed25519_ref
+        from research.updater import MANIFEST, SIGNATURE, Updater, build_manifest
 
         seed = bytes(range(32))
         pub = ed25519_ref.secret_to_public(seed)
@@ -1113,8 +1113,8 @@ class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):
 
     def test_signed_release_target_version_spoofing_rejected(self):
         """Negative control: signed 1.2.0 release with spoofed target_version='9.9.9' is rejected with no state change."""
-        import ed25519_ref
-        from updater import MANIFEST, SIGNATURE, build_manifest
+        from research import ed25519_ref
+        from research.updater import MANIFEST, SIGNATURE, build_manifest
 
         seed = bytes(range(32))
         pub = ed25519_ref.secret_to_public(seed)

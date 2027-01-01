@@ -14,7 +14,7 @@ try:
 except ImportError:
     from research.tests import _bootstrap  # noqa: F401
 
-import memory_probe
+from research import memory_probe
 
 
 class TestMemoryProbe(unittest.TestCase):

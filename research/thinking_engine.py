@@ -42,10 +42,8 @@ def compute_adaptive_context_budget(
     resolved_tier = (tier or "").strip().upper()
     if not resolved_tier:
         try:
-            try:
-                from research.hardware_telemetry import HardwareTelemetry
-            except ModuleNotFoundError:
-                from hardware_telemetry import HardwareTelemetry
+            from research.hardware_telemetry import HardwareTelemetry
+
             snap = HardwareTelemetry(cpu_sample_ms=10).get_system_snapshot()
             resolved_tier = snap["budget"].compute_tier
         except Exception:
@@ -827,7 +825,7 @@ def extract_interactive_question(
 
     if is_clarify:
         first_q = clarification_eval.questions[0].strip()
-        opts: list[str] = []
+        opts = []
         for pat, cand_opts in _DEFAULT_CLARIFY_OPTIONS:
             if pat.search(first_q):
                 opts = list(cand_opts)

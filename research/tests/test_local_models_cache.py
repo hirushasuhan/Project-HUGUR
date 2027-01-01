@@ -431,6 +431,8 @@ class TestLocalModelsCache(unittest.TestCase):
             return handler
 
         # 1. Free cloud preset path
+        from desktop.bridge.controllers.skills_runtime import handle_pull_model
+
         with (
             patch.object(
                 bs, "get_model_storage_path", return_value=str(self.models_root)
@@ -441,7 +443,7 @@ class TestLocalModelsCache(unittest.TestCase):
             patch.object(bs, "get_provider_key", return_value=""),
             patch.object(bs, "invalidate_local_models_cache") as mock_inv,
         ):
-            _make_handler()._handle_pull_model({"model": "pollinations-flux"})
+            handle_pull_model(_make_handler(), {"model": "pollinations-flux"})
             mock_inv.assert_called_once()
 
         # 2. Sidecar provisioning path
@@ -460,7 +462,7 @@ class TestLocalModelsCache(unittest.TestCase):
             patch.object(bs, "create_physical_model_folder"),
             patch.object(bs, "invalidate_local_models_cache") as mock_inv,
         ):
-            _make_handler()._handle_pull_model({"model": "ternary-bonsai-2.5-27b-q2_0"})
+            handle_pull_model(_make_handler(), {"model": "ternary-bonsai-2.5-27b-q2_0"})
             mock_inv.assert_called_once()
 
         # 3. Standard Ollama pull path
@@ -484,7 +486,7 @@ class TestLocalModelsCache(unittest.TestCase):
             patch.object(bs, "create_physical_model_folder"),
             patch.object(bs, "invalidate_local_models_cache") as mock_inv,
         ):
-            _make_handler()._handle_pull_model({"model": "llama3.2:3b"})
+            handle_pull_model(_make_handler(), {"model": "llama3.2:3b"})
             mock_inv.assert_called_once()
 
     def test_force_refresh_bypasses_cache(self):

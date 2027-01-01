@@ -29,12 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from .net_guard import NoRedirect
-    from .subprocess_win32 import no_window_kwargs
-else:
-    from net_guard import NoRedirect  # type: ignore[no-redef]
-    from subprocess_win32 import no_window_kwargs  # type: ignore[no-redef]
+from research.net_guard import NoRedirect
+from research.subprocess_win32 import no_window_kwargs
 
 
 def _open_loopback(req: urllib.request.Request, *, timeout: float) -> Any:

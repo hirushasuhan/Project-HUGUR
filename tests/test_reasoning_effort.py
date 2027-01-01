@@ -662,7 +662,7 @@ class TestAssistantPresetStoreReasoningEffort(unittest.TestCase):
 
 class TestDeepThinkIndependence(unittest.TestCase):
     def test_deep_think_branch_remains_distinct_from_reasoning_effort(self):
-        src = (REPO_ROOT / "desktop" / "bridge" / "chat_pipeline.py").read_text(
+        src = (REPO_ROOT / "desktop" / "bridge" / "chat_pipeline_exec.py").read_text(
             encoding="utf-8"
         )
         self.assertIn("if is_deep_think and raw_prompt:", src)

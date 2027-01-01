@@ -43,8 +43,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import pai
-from router import ModelRouter, RouteDecision
+from research import pai
+from research.router import ModelRouter, RouteDecision
 
 
 class MockDocsServer:

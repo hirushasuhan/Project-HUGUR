@@ -16,15 +16,15 @@ from unittest.mock import patch
 
 RESEARCH_DIR = Path(__file__).resolve().parents[1]
 
-import council  # noqa: E402
-from council import (  # noqa: E402
+from research import council  # noqa: E402
+from research.council import (  # noqa: E402
     _MAX_COUNCIL_WORKERS_HARD_CAP,
     DEFAULT_COUNCIL_MAX_WORKERS,
     ModelCouncilRunner,
 )
-from cowork import CoworkOrchestrator, StuckDetectorWatchdog  # noqa: E402
-from multi_agent import MultiAgentTeam  # noqa: E402
-from thought_graph import ThoughtGraph  # noqa: E402
+from research.cowork import CoworkOrchestrator, StuckDetectorWatchdog  # noqa: E402
+from research.multi_agent import MultiAgentTeam  # noqa: E402
+from research.thought_graph import ThoughtGraph  # noqa: E402
 
 
 class TestModelCouncilV2(unittest.TestCase):

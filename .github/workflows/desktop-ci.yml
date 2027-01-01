@@ -220,6 +220,14 @@ jobs:
         working-directory: desktop/openui_bundle
         run: npm ci
 
+      - name: Typecheck OpenUI Bundle
+        working-directory: desktop/openui_bundle
+        run: npm run typecheck
+
+      - name: Run OpenUI Bundle Unit Tests
+        working-directory: desktop/openui_bundle
+        run: npm test
+
       - name: Build OpenUI Bundle
         working-directory: desktop/openui_bundle
         run: npm run build
@@ -245,6 +253,10 @@ jobs:
         working-directory: desktop/rich_bundle
         run: npm ci
 
+      - name: Run Rich Bundle Unit Tests
+        working-directory: desktop/rich_bundle
+        run: npm test
+
       - name: Build Rich Bundle
         working-directory: desktop/rich_bundle
         run: npm run build
@@ -266,7 +278,7 @@ jobs:
         run: npm ci --prefix tools/eslint
 
       - name: Run Desktop UI ESLint Gate
-        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui
+        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui desktop/openui_bundle/src desktop/openui_bundle/scripts desktop/rich_bundle/src desktop/rich_bundle/scripts
 
       - name: Run UI ESLint Gate Unit Tests
         run: python tools/ci_gate_runner.py tools-suite --profile ui-eslint

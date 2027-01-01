@@ -35,18 +35,6 @@ from unittest.mock import patch
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import main as research_main  # noqa: E402
-import pai_setup  # noqa: E402
-import terminal_executor  # noqa: E402
-from net_guard import (  # noqa: E402
-    GuardedRedirect,
-    OfflineModeRejected,
-    UrlRejected,
-    guarded_urlopen,
-    validate_url,
-)
-from outbound_policy import OutboundPolicy  # noqa: E402
-
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import (  # noqa: E402
     PAI_BRIDGE_TOKEN,
@@ -55,6 +43,11 @@ from desktop.bridge_server import (  # noqa: E402
     _update_manager,
     get_current_model,
     set_current_model,
+)
+from research import main as research_main  # noqa: E402
+from research import (  # noqa: E402
+    pai_setup,
+    terminal_executor,
 )
 from research.cloud_ai import (  # noqa: E402
     generate_image_cloud,
@@ -80,6 +73,14 @@ from research.internet_service import (  # noqa: E402
     search_wikidata_entities,
     set_internet_enabled,
 )
+from research.net_guard import (  # noqa: E402
+    GuardedRedirect,
+    OfflineModeRejected,
+    UrlRejected,
+    guarded_urlopen,
+    validate_url,
+)
+from research.outbound_policy import OutboundPolicy  # noqa: E402
 
 
 class TestOfflineAirGapDirect(unittest.TestCase):
@@ -1117,6 +1118,8 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
 
     def test_humanizer_llm_rechecks_internet_live_on_mid_request_toggle(self):
         set_internet_enabled(True)
+        from desktop.bridge.controllers import tools as tools_ctrl
+
         handler = object.__new__(PAIBridgeHandler)
 
         def _local_fails_and_toggles_offline(*args, **kwargs):
@@ -1134,7 +1137,7 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
                 bridge_server, "query_cloud_ai", return_value=(False, "temporary error")
             ),
             patch.object(
-                handler,
+                tools_ctrl,
                 "_pick_humanizer_local_model",
                 return_value=("llama3.2:3b", True),
             ),
@@ -1148,7 +1151,9 @@ class TestBridgeServerOfflineAirGap(unittest.TestCase):
                 bridge_server, "_call_cloud_chat_with_fallback", create=True
             ) as mock_fallback,
         ):
-            ok, reply = handler._run_humanizer_llm("sys", "rewrite this text")
+            ok, reply = tools_ctrl._run_humanizer_llm(
+                handler, "sys", "rewrite this text"
+            )
 
         self.assertFalse(ok)
         self.assertEqual(reply, "")
