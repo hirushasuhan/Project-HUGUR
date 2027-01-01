@@ -158,7 +158,7 @@ const DOMAIN_MODULE_NAMESPACES = [
 // ==========================================================================
 
 function _hydrateDeferredStartupCatalogs() {
-  Promise.allSettled([
+  return Promise.allSettled([
     officeVirtualOfficeMod.loadModelStoragePath(),
     modelsHeaderMemoryMod.refreshMemoryOptimizerPill(false),
     chatRendererMod.loadProjects(),

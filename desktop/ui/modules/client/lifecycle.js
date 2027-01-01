@@ -30,7 +30,9 @@ import {
   invokeSharedUiAction,
   invokeTauri,
 } from "../state/store.js";
-const _lc = {
+const _BLOCKED_HANDLER_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+
+const _lc = Object.assign(Object.create(null), {
   escapeHtml(text) {
     if (typeof window !== "undefined" && window.HugurMarkdownCore && typeof window.HugurMarkdownCore.escapeHtml === "function") {
       return window.HugurMarkdownCore.escapeHtml(text);
@@ -42,7 +44,7 @@ const _lc = {
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
   },
-};
+});
 
 let _lifecycleHandlersRegistered = false;
 
@@ -51,11 +53,18 @@ export function isLifecycleHandlersRegistered() {
 }
 
 function _callLifecycleHandler(name, ...args) {
-  const fn = typeof _lc !== "undefined" && typeof _lc[name] === "function"
-    ? _lc[name]
-    : typeof globalThis[name] === "function"
-      ? globalThis[name]
-      : null;
+  if (typeof name !== "string" || _BLOCKED_HANDLER_KEYS.has(name)) {
+    return undefined;
+  }
+  // In normal ES module execution, _lc is always defined and only explicitly
+  // injected own properties on _lc are eligible (no globalThis fallback).
+  // The globalThis branch is reachable only in standalone extracted-function VM tests.
+  const fn =
+    typeof _lc !== "undefined"
+      ? (Object.prototype.hasOwnProperty.call(_lc, name) && typeof _lc[name] === "function" ? _lc[name] : null)
+      : typeof globalThis[name] === "function"
+        ? globalThis[name]
+        : null;
   if (fn) {
     return fn(...args);
   }
@@ -67,7 +76,14 @@ function _callLifecycleHandler(name, ...args) {
 
 export function registerLifecycleHandlers(handlers = {}) {
   if (!handlers || typeof handlers !== "object") return;
-  Object.defineProperties(_lc, Object.getOwnPropertyDescriptors(handlers));
+  // Intentionally copy own property descriptors (including getters) so live
+  // ES module `let` bindings wired from main.js (e.g. activeModel, activeSessionId,
+  // _isSoftwareUpdateActive) remain reactive instead of being snapshotted at boot.
+  const descriptors = Object.getOwnPropertyDescriptors(handlers);
+  for (const key of Object.keys(descriptors)) {
+    if (_BLOCKED_HANDLER_KEYS.has(key)) continue;
+    Object.defineProperty(_lc, key, descriptors[key]);
+  }
   _lifecycleHandlersRegistered = true;
 }
 
@@ -2095,8 +2111,8 @@ export function hasChatDraft(sessionId) {
 export function setChatDraft(sessionId, text) {
   if (!sessionId) return;
   const isTempFn =
-    typeof _lc !== "undefined" && typeof _lc.isTemporarySession === "function"
-      ? _lc.isTemporarySession
+    typeof _lc !== "undefined"
+      ? (typeof _lc.isTemporarySession === "function" ? _lc.isTemporarySession : null)
       : typeof globalThis.isTemporarySession === "function"
         ? globalThis.isTemporarySession
         : null;

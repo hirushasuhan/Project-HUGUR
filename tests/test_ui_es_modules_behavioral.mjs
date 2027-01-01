@@ -409,4 +409,57 @@ describe("13. Bare Node.js isolated importability of lower layers (compat, state
       );
     }
   });
+
+  it("lifecycle.js and bridge.js do not fall back to globalThis in ES module mode and preserve live getters", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const modulesRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../desktop/ui/modules"
+    );
+    const lifecycleUrl = "file://" + path.join(modulesRoot, "client/lifecycle.js").replace(/\\/g, "/");
+    const bridgeUrl = "file://" + path.join(modulesRoot, "client/bridge.js").replace(/\\/g, "/");
+    const script = `
+      import assert from "node:assert/strict";
+      const warnings = [];
+      console.warn = (...args) => warnings.push(args.join(" "));
+      let rogueHealthCalled = false;
+      let roguePopoverCalled = false;
+      globalThis.applyHealthStatusPayload = () => { rogueHealthCalled = true; };
+      globalThis.updateEngineHealthPopoverState = () => { roguePopoverCalled = true; };
+      globalThis.document = { getElementById: () => null, querySelectorAll: () => [] };
+      const lcMod = await import(${JSON.stringify(lifecycleUrl)});
+      const brMod = await import(${JSON.stringify(bridgeUrl)});
+
+      // Negative control: unregistered lifecycle handler must NOT execute globalThis[name]
+      lcMod.handleMultiplexedSseEvent("health", JSON.stringify({ status: "ok" }));
+      assert.equal(rogueHealthCalled, false);
+      assert.ok(warnings.some((w) => w.includes("applyHealthStatusPayload")));
+
+      // Negative control: unregistered bridge hook must NOT execute globalThis.updateEngineHealthPopoverState
+      brMod.BridgeConnectionStore.updateFooter();
+      assert.equal(roguePopoverCalled, false);
+
+      // Negative control: unregistered hydrateDeferredStartupCatalogs must warn instead of silently returning
+      assert.equal(brMod.hydrateDeferredStartupCatalogs(), undefined);
+      assert.ok(warnings.some((w) => w.includes("hydrateDeferredStartupCatalogs")));
+
+      // Live getter preservation & prototype-pollution key filtering
+      let activeJobs = new Set();
+      lcMod.registerLifecycleHandlers({
+        get activeChatJobs() { return activeJobs; },
+        constructor: () => { throw new Error("blocked key"); },
+      });
+      assert.equal(lcMod.hasPendingBackgroundTasks(), false);
+      activeJobs = new Set(["job-1"]);
+      assert.equal(lcMod.hasPendingBackgroundTasks(), true);
+      console.log("OK");
+    `;
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    assert.equal(out.trim(), "OK");
+  });
 });

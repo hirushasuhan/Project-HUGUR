@@ -101,8 +101,10 @@ export const BridgeConnectionStore = {
       }
     }
     const enginePopoverFn =
-      typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.onEngineHealthStateChange === "function"
-        ? _bridgeHooks.onEngineHealthStateChange
+      typeof _bridgeHooks !== "undefined"
+        ? (typeof _bridgeHooks.onEngineHealthStateChange === "function"
+          ? _bridgeHooks.onEngineHealthStateChange
+          : null)
         : typeof globalThis.updateEngineHealthPopoverState === "function"
           ? globalThis.updateEngineHealthPopoverState
           : null;
@@ -171,8 +173,10 @@ export const BridgeConnectionStore = {
     }
     try {
       const healthFn =
-        typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.checkServerHealth === "function"
-          ? _bridgeHooks.checkServerHealth
+        typeof _bridgeHooks !== "undefined"
+          ? (typeof _bridgeHooks.checkServerHealth === "function"
+            ? _bridgeHooks.checkServerHealth
+            : null)
           : typeof globalThis.checkServerHealth === "function"
             ? globalThis.checkServerHealth
             : null;
@@ -282,8 +286,10 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
     if (!skipHealthSync && BridgeConnectionStore.state === "offline") {
       setTimeout(() => {
         const healthFn =
-          typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.checkServerHealth === "function"
-            ? _bridgeHooks.checkServerHealth
+          typeof _bridgeHooks !== "undefined"
+            ? (typeof _bridgeHooks.checkServerHealth === "function"
+              ? _bridgeHooks.checkServerHealth
+              : null)
             : typeof globalThis.checkServerHealth === "function"
               ? globalThis.checkServerHealth
               : null;
@@ -1468,6 +1474,9 @@ export function initAccessibilityEnhancer({ deferHidden = true } = {}) {
 export function hydrateDeferredStartupCatalogs() {
   if (typeof _bridgeHooks.onHydrateDeferredStartupCatalogs === "function") {
     return _bridgeHooks.onHydrateDeferredStartupCatalogs();
+  }
+  if (typeof console !== "undefined" && typeof console.warn === "function") {
+    console.warn("[bridge] hydrateDeferredStartupCatalogs() invoked before registerBridgeHooks()");
   }
   return undefined;
 }
