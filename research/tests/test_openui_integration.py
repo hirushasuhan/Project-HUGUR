@@ -1492,6 +1492,17 @@ assert.strictEqual(secondRenderProps.toolProvider, firstRenderProps.toolProvider
 sandbox.HugurOpenUIHost.refreshAllThemes();
 assert.equal(uiRoot1.renderCount, 2);
 
+// Echoed prompt wrappers must not appear in Markdown slots while the OpenUI card survives.
+const leakedContainer = new MockElement("div");
+const beforeLeakCalls = sandbox.formatMarkdownCalls.length;
+sandbox.renderHybridContentIntoContainer(
+  leakedContainer,
+  '<openui_generative_ui_spec profile="tiny">\n```openui-lang\nroot = Card([Text("safe")])\n```\n</openui_generative_ui_spec>',
+  { isStreaming: false }
+);
+assert.ok(leakedContainer.children.some((child) => child.className?.includes("hugur-openui-slot")));
+assert.ok(sandbox.formatMarkdownCalls.slice(beforeLeakCalls).every((value) => !value.includes("openui_generative_ui_spec")));
+
 // --- Test B: Scroll reflow ordering in renderStreamingJobPreview ---
 let postMutationLayoutReads = 0;
 let scrollTopWrites = [];

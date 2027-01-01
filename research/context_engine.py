@@ -77,6 +77,9 @@ class ContextTelemetry:
     context_length_exceeded: bool = False
     dropped_turns: int = 0
     stages_applied: list[str] = field(default_factory=list)
+    available_input_tokens: int = 0
+    reserved_output_tokens: int = 0
+    context_headroom_tokens: int = model_resource_manager.CONTEXT_HEADROOM
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -350,6 +353,8 @@ class ContextWindowAssembler:
 
         context_length_exceeded = False
         stages_applied: list[str] = []
+        available_input_tokens = 0
+        reserved_output_tokens = 0
 
         # Enforce Overmind reserve_output() + 4-stage Context Pressure Cascader + canonical Zone-2 order
         if os.environ.get("HUGUR_CANONICAL_PREFIX_ORDER", "1") != "0":
@@ -380,6 +385,8 @@ class ContextWindowAssembler:
                 cascade.get("context_length_exceeded", False)
             )
             stages_applied = list(cascade.get("stages_applied") or [])
+            available_input_tokens = int(cascade["available_input_tokens"])
+            reserved_output_tokens = int(cascade["reserved_output_tokens"])
             if hist_text:
                 sections["history"] = estimate_tokens(hist_text)
         elif policy == "stop_at_limit":
@@ -396,6 +403,8 @@ class ContextWindowAssembler:
                 256,
                 deployed_ctx - reserve - model_resource_manager.CONTEXT_HEADROOM,
             )
+            available_input_tokens = available_input
+            reserved_output_tokens = reserve
             raw_chars = sum(
                 len(x)
                 for x in (
@@ -456,6 +465,8 @@ class ContextWindowAssembler:
             context_length_exceeded=context_length_exceeded,
             dropped_turns=dropped_turns,
             stages_applied=stages_applied,
+            available_input_tokens=available_input_tokens,
+            reserved_output_tokens=reserved_output_tokens,
         )
         return assembled, telemetry
 
