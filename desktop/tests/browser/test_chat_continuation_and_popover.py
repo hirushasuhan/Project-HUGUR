@@ -64,7 +64,9 @@ def _wait_for_task(port: int, task_id: str, timeout: float = 5.0) -> dict[str, A
             task = data["task"]
             if task.get("status") in ("completed", "error", "aborted"):
                 return task
-        time.sleep(0.03)
+        time.sleep(
+            0.03
+        )  # allow-fixed-wait: bounded polling backoff waiting for backend task status
     raise TimeoutError(f"Task {task_id} did not settle within {timeout}s")
 
 
