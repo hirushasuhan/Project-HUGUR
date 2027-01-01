@@ -148,7 +148,7 @@ jobs:
           repo_owner = os.environ["REPO_OWNER"]
           conflict_status = os.environ.get("CONFLICT_STATUS", "")
           gh_token = os.environ["GITHUB_TOKEN"]
-          bot_pat = os.environ.get("BOT_PAT") or gh_token
+          bot_pat = (os.environ.get("BOT_PAT") or "").strip()
 
           is_stitch = (
               pr_author in ("google-labs-stitch", "google-labs-stitch[bot]")
@@ -192,6 +192,10 @@ jobs:
               if auto_trust_root and bot_pat:
                   notes.append(
                       f"> **Dual-Model Scoped Trust-Root Gate:** PASSED unanimously (`{data.get('model_used')}`) for `{', '.join(scoped_trust)}`. Applying `trust-root-approved`."
+                  )
+              elif auto_trust_root and not bot_pat:
+                  notes.append(
+                      f"> **Dual-Model Scoped Trust-Root Gate:** PASSED unanimously (`{data.get('model_used')}`) for `{', '.join(scoped_trust)}`, but `BOT_PAT` is not configured; waiting for owner/secret to apply `trust-root-approved`."
                   )
               else:
                   notes.append(
@@ -293,14 +297,14 @@ jobs:
                   cmd.extend(["--add-label", lbl])
               subprocess.run(cmd, env=gh_env, check=False)
 
-          # 3. Scoped Trust-Root Auto-Label via BOT_PAT (triggers Windows CI / trust-root-guard cleanly)
+          # 3. Scoped Trust-Root Auto-Label via BOT_PAT (never fall back to GITHUB_TOKEN)
           pat_env = os.environ.copy()
           pat_env["GH_TOKEN"] = bot_pat
 
           if auto_trust_root and not bot_pat:
               print("BOT_PAT is not set; skipping scoped trust-root-approved auto-label.")
 
-          if auto_trust_root:
+          if auto_trust_root and bot_pat:
               lbl_res = subprocess.run(
                   ["gh", "pr", "edit", pr, "--add-label", "trust-root-approved"],
                   env=pat_env,
@@ -332,8 +336,8 @@ jobs:
                               if rerun.returncode != 0:
                                   print("Rerun note (optional Actions: Write on BOT_PAT):", rerun.stderr)
 
-          # 4. Approve Safe Stitch PRs (satisfies CODEOWNERS) & Enable Native Auto-Merge
-          if can_auto_merge:
+          # 4. Approve Safe Stitch PRs (satisfies CODEOWNERS) & Enable Native Auto-Merge (requires BOT_PAT)
+          if can_auto_merge and bot_pat:
               if pr_author != repo_owner:
                   approve_res = subprocess.run(
                       [
