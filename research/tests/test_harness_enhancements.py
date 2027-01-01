@@ -5,6 +5,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    from . import _bootstrap  # noqa: F401
+
 from research import cowork, ephemeral_policy, skill_learner, thinking_engine
 from research.plugin_manager import PluginBundleManager
 

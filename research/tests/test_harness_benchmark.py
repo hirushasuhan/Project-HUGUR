@@ -4,6 +4,11 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    from . import _bootstrap  # noqa: F401
+
 from research import harness_benchmark
 
 

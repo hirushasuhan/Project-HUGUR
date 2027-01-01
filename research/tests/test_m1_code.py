@@ -15,9 +15,9 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     try:
-        from research.tests import _bootstrap  # noqa: E402, F401
+        from . import _bootstrap  # noqa: E402, F401
     except ImportError:
-        from research.tests import _bootstrap  # noqa: E402, F401
+        from . import _bootstrap  # noqa: E402, F401
 
 from research.eval_m1 import extract_python_code, run_single_task_eval  # noqa: E402
 from research.eval_m1_dataset import TASKS  # noqa: E402

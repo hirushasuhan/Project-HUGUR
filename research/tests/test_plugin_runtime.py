@@ -9,6 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    from . import _bootstrap  # noqa: F401
+
 from research import ephemeral_policy, nvidia_signatures, plugin_runtime
 from research.capabilities import PermissionDenied
 from research.mcp_hub import MCPHubManager, MCPVaultManager

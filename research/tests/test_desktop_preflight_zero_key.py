@@ -31,7 +31,7 @@ from unittest import mock
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 DESKTOP_DIR = REPO_ROOT / "desktop"

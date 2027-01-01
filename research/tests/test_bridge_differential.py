@@ -22,7 +22,7 @@ import unittest
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import ingest, pai, pai_core_bridge, value_codec, verify_loop
 from research.pai_core_bridge import (
     call_core_bridge,

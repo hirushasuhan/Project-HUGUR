@@ -8,7 +8,7 @@ import unittest
 try:
     import _bootstrap  # noqa: F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: F401
+    from . import _bootstrap  # noqa: F401
 
 from research import model_family_spec as mfs
 

@@ -34,6 +34,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+_np: Any
 try:
     import numpy as _np  # type: ignore
 except Exception:  # pragma: no cover - stdlib fallback always supported

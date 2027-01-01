@@ -9,6 +9,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+try:
+    import _bootstrap  # noqa: F401
+except ImportError:
+    from . import _bootstrap  # noqa: F401
+
 from research import skill_imports
 from research.plugin_manager import PluginBundleManager, resolve_skill_slash_command
 

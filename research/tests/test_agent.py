@@ -4,7 +4,7 @@ import unittest
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research.agent_core import StatelessAgentCore
 from research.benchmark import OfflineNetwork, run_purge_benchmark
 from research.data_verifier import VerifiedPayload

@@ -18,7 +18,7 @@ try:
     import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        from research.tests import _bootstrap  # noqa: F401
+        from . import _bootstrap  # noqa: F401
     except ImportError:
         pass
 

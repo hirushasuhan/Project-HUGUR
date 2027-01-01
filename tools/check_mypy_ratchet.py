@@ -26,7 +26,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE_PATH = REPO_ROOT / "tools" / "mypy_baseline.json"
 PRODUCTION_ROOTS: tuple[str, ...] = ("research", "desktop")
-PINNED_MYPY_VERSION = "2.4.1"
+PINNED_MYPY_VERSION = "2.5.0"
 
 _ERROR_LINE_RE = re.compile(r"^([^:]+\.py):(\d+)(?::\d+)?:\s*error:\s*(.*)$")
 

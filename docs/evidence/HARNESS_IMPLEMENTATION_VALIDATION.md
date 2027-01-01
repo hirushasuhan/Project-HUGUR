@@ -93,3 +93,12 @@ Totals across these disjoint Windows profiles: 478 executed, 479 total, 1 skippe
 ```powershell
 python tools/ci_gate_runner.py tools-suite --profile <profile> --verbosity 1 --timeout-seconds 0
 ```
+
+
+## Published branch integration follow-up (2027-01-01)
+
+PR #770 integrates master `48b1c060` without rewriting the published branch. The answer-profile wiring now lives in `inference_params.py` and `chat_pipeline_context.py`; Cowork completion verification lives in `system_cowork.py`, preserving the upstream bridge split. Threat additions use T245-T247 because upstream now owns T244.
+
+The first remote CI run exposed the standalone research-test bootstrap fallback and a mismatched mypy version in freeze-pin metadata. Test bootstraps now support direct discovery and package-relative invocation; the mypy gate/baseline use the upstream locked 2.5.0 toolchain and Ruff uses 0.17.8. Optional NumPy bindings are explicitly typed for the upgraded checker. Local mypy ratchet reports 239 production modules, 196 clean modules and 471 legacy errors, below master's 512. No baseline caps were increased. Desktop architecture discovery excludes generated dependency/compiler output, with a negative control retaining invalid production source.
+
+Remote CI status is recorded on the PR. The trust-root diff guard requires the owner's `trust-root-approved` label for the reviewed governance/package changes; no guard was disabled to bypass that requirement.

@@ -17,7 +17,7 @@ from unittest.mock import patch
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import cloud_ai
 from research.net_guard import UrlRejected
 
