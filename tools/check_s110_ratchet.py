@@ -500,6 +500,30 @@ def evaluate_ratchet(
     return True, lines
 
 
+def _scan_research_violations(
+    repo_root: Path,
+) -> tuple[list[str], dict[str, list[str]]] | None:
+    """Discover production research/ files and run Ruff S110/S112 checks."""
+    research_files = discover_research_files(repo_root)
+    if not research_files:
+        print(
+            "ERROR: No production research/ Python files discovered.",
+            file=sys.stderr,
+        )
+        return None
+
+    rc, stdout, stderr = run_ruff_s110(research_files, repo_root=repo_root)
+    # Ruff returns 0 (no violations), 1 (violations found), or 2 (fatal/config error).
+    if rc not in (0, 1):
+        print(
+            f"ERROR: ruff exited with fatal code {rc}:\n{stderr}\n{stdout}",
+            file=sys.stderr,
+        )
+        return None
+
+    return research_files, parse_ruff_json(stdout, repo_root=repo_root)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -556,49 +580,11 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        baseline: dict[str, int] | None = None
-        if not args.update_baseline:
-            baseline = load_baseline(baseline_path)
-            if args.base_ref is not None:
-                try:
-                    baseline_rel_path = baseline_path.relative_to(repo_root).as_posix()
-                except ValueError:
-                    baseline_rel_path = "tools/s110_baseline.json"
-                base_baseline = load_baseline_from_git_ref(
-                    args.base_ref,
-                    baseline_rel_path=baseline_rel_path,
-                    repo_root=repo_root,
-                )
-                mono_ok, mono_lines = evaluate_baseline_monotonicity(
-                    base_baseline,
-                    baseline,
-                    base_ref=args.base_ref,
-                    allow_baseline_increase=args.allow_baseline_increase,
-                )
-                print("\n".join(mono_lines))
-                if not mono_ok:
-                    return 1
-
-        research_files = discover_research_files(repo_root)
-        if not research_files:
-            print(
-                "ERROR: No production research/ Python files discovered.",
-                file=sys.stderr,
-            )
-            return 1
-
-        rc, stdout, stderr = run_ruff_s110(research_files, repo_root=repo_root)
-        # Ruff returns 0 (no violations), 1 (violations found), or 2 (fatal/config error).
-        if rc not in (0, 1):
-            print(
-                f"ERROR: ruff exited with fatal code {rc}:\n{stderr}\n{stdout}",
-                file=sys.stderr,
-            )
-            return 1
-
-        violations_by_file = parse_ruff_json(stdout, repo_root=repo_root)
-
         if args.update_baseline:
+            scan_result = _scan_research_violations(repo_root)
+            if scan_result is None:
+                return 1
+            research_files, violations_by_file = scan_result
             payload = save_baseline(
                 violations_by_file,
                 research_files,
@@ -612,9 +598,33 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
+        baseline = load_baseline(baseline_path)
         baseline_payload = load_baseline_payload(baseline_path)
-        if baseline is None:
-            raise RuntimeError("Baseline was not loaded before ratchet evaluation.")
+        if args.base_ref is not None:
+            try:
+                baseline_rel_path = baseline_path.relative_to(repo_root).as_posix()
+            except ValueError:
+                baseline_rel_path = "tools/s110_baseline.json"
+            base_baseline = load_baseline_from_git_ref(
+                args.base_ref,
+                baseline_rel_path=baseline_rel_path,
+                repo_root=repo_root,
+            )
+            mono_ok, mono_lines = evaluate_baseline_monotonicity(
+                base_baseline,
+                baseline,
+                base_ref=args.base_ref,
+                allow_baseline_increase=args.allow_baseline_increase,
+            )
+            print("\n".join(mono_lines))
+            if not mono_ok:
+                return 1
+
+        scan_result = _scan_research_violations(repo_root)
+        if scan_result is None:
+            return 1
+        research_files, violations_by_file = scan_result
+
         passed, report_lines = evaluate_ratchet(
             research_files,
             violations_by_file,
