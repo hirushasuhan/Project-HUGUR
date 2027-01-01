@@ -212,6 +212,13 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                                 .map((a) => a.finished.catch(() => {}))
                         ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
                     )
+                    page.wait_for_function(
+                        """() => {
+                            const badge = document.getElementById('cmd-model-status-badge');
+                            return Boolean(badge) && getComputedStyle(badge, '::before').animationName === 'cmd-status-pulse';
+                        }""",
+                        timeout=5000,
+                    )
                     metrics = page.evaluate(
                         """() => {
                             const parseRgba = (str) => {

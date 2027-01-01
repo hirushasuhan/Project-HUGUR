@@ -698,6 +698,10 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
 
         self.page.click("#custom-model-trigger")
         self.page.wait_for_selector("#custom-model-menu:not(.hidden)", timeout=5000)
+        self.page.wait_for_function(
+            "() => document.activeElement?.id === 'btn-popover-optimize-mem'",
+            timeout=5000,
+        )
         self.page.evaluate(
             """() => {
                 const el = document.getElementById('mem-pop-engines-list');
