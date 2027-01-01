@@ -1,0 +1,191 @@
+name: AI PR Guardian (Trusted & Stitch Loop)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [master]
+
+concurrency:
+  group: ai-pr-guardian-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  # 1. Conflict Resolution (Same-repo / Stitch PRs only)
+  resolve-conflicts:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      pushed_fix: ${{ steps.resolve.outputs.pushed_fix }}
+    steps:
+      - name: Checkout PR branch (with PAT so CI re-triggers on push)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          fetch-depth: 0
+          token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Fetch trusted bot script strictly from base branch
+        id: fetch_bot
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch origin "$BASE_REF"
+          if ! git cat-file -e "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" 2>/dev/null; then
+            echo "ai_pr_bot.py is not yet present on origin/${BASE_REF}; skipping until merged (fail-closed)."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          mkdir -p /tmp/trusted-bot
+          git show "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve conflicts & sync with base branch
+        id: resolve
+        if: steps.fetch_bot.outputs.available == 'true'
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          LAST_MSG=$(git log -1 --pretty=%B)
+          if echo "$LAST_MSG" | grep -qE '\[ai-conflict-resolved\]|\[ai-sync\]'; then
+            echo "Last commit was created by AI bot; skipping conflict check."
+            echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "hugur-ai-bot[bot]"
+          git config user.email "hugur-ai-bot@users.noreply.github.com"
+
+          set +e
+          python3 /tmp/trusted-bot/ai_pr_bot.py resolve "$BASE_REF" > /tmp/resolve.log 2>&1
+          EXIT_CODE=$?
+          cat /tmp/resolve.log
+          set -e
+
+          if [ "$EXIT_CODE" -eq 2 ]; then
+            echo "pushed_fix=blocked" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ "$EXIT_CODE" -ne 0 ]; then
+            echo "pushed_fix=failed" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+
+          if grep -qE "RESOLVED_CONFLICTS=|MERGED_CLEANLY=" /tmp/resolve.log; then
+            # Push resolved commit -> triggers fresh desktop-ci.yml & windows-ci.yml run
+            git push origin "HEAD:${HEAD_REF}"
+            echo "pushed_fix=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # 2. AI Code Review + Conditional Auto-Merge Enable
+  review-and-automerge:
+    needs: resolve-conflicts
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft &&
+      needs.resolve-conflicts.outputs.pushed_fix != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Always checkout BASE branch so untrusted PR scripts are never executed
+      - name: Checkout base branch (trusted code only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.base_ref }}
+
+      - name: Fetch PR diff and changed files via GitHub API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
+          gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
+
+      - name: Check trusted bot script availability
+        id: check_bot
+        run: |
+          if [ ! -f .github/scripts/ai_pr_bot.py ]; then
+            echo "ai_pr_bot.py is not yet present on base branch; skipping until merged (fail-closed)."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
+      - name: Run NVIDIA NIM AI Review
+        if: steps.check_bot.outputs.available == 'true'
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+        run: |
+          python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false
+
+      - name: Post Review Comment & Enable Auto-Merge if Eligible
+        if: steps.check_bot.outputs.available == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CONFLICT_STATUS: ${{ needs.resolve-conflicts.outputs.pushed_fix }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          with open("/tmp/review.json", encoding="utf-8") as fh:
+              data = json.load(fh)
+
+          pr = os.environ["PR_NUMBER"]
+          conflict_status = os.environ.get("CONFLICT_STATUS", "")
+
+          issues_md = "\n".join(
+              f"- **[{i.get('severity', 'INFO')}]** `{i.get('file', '?')}`: {i.get('detail', '')}"
+              for i in data.get("issues", [])
+          ) or "_No issues found._"
+
+          protected = data.get("touched_protected_paths", [])
+          notes = []
+          if protected:
+              notes.append(
+                  f"> **Security Gate:** Protected paths modified (`{', '.join(protected)}`). Auto-merge disabled; human review required."
+              )
+          if conflict_status == "blocked":
+              notes.append(
+                  "> **Conflict Gate:** Merge conflicts exist in protected or non-auto-resolvable files. Manual conflict resolution required."
+              )
+
+          can_auto_merge = (
+              data.get("safe_to_auto_merge") is True
+              and conflict_status != "blocked"
+          )
+
+          notes_block = ("\n" + "\n".join(notes) + "\n") if notes else ""
+
+          body = (
+              f"### HUGUR AI PR Guardian Review\n"
+              f"- **Model:** `{data.get('model_used')}`\n"
+              f"- **Decision:** `{data.get('decision')}` | **Risk:** `{data.get('risk_level')}` | **Auto-Merge Eligible:** `{can_auto_merge}`\n"
+              f"{notes_block}\n"
+              f"**Summary:** {data.get('summary')}\n\n"
+              f"**Findings:**\n{issues_md}\n"
+          )
+
+          subprocess.run(["gh", "pr", "comment", pr, "--body", body], check=True)
+
+          # Enable GitHub native auto-merge (will STILL wait for required CI rulesets!)
+          if can_auto_merge:
+              res = subprocess.run(
+                  ["gh", "pr", "merge", pr, "--auto", "--squash"],
+                  capture_output=True,
+                  text=True,
+              )
+              if res.returncode != 0:
+                  print("Auto-merge enable note:", res.stderr)
+          PY
