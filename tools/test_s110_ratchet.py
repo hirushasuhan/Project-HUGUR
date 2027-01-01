@@ -33,7 +33,7 @@ class TestS110RatchetGate(unittest.TestCase):
     ) -> None:
         files = ["research/clean_mod.py", "research/legacy_mod.py"]
         baseline = {"research/legacy_mod.py": 2}
-        valid_meta: dict[str, object] = {
+        valid_meta: check_s110_ratchet.BaselineMetadata = {
             "research_file_count": 2,
             "clean_file_count": 1,
             "legacy_file_count": 1,
@@ -88,7 +88,7 @@ class TestS110RatchetGate(unittest.TestCase):
         self.assertIn("IMPROVEMENTS", "\n".join(imp_allow_lines))
 
         # Stale header count drift -> FAIL in strict mode
-        stale_meta: dict[str, object] = {
+        stale_meta: check_s110_ratchet.BaselineMetadata = {
             "research_file_count": 1,
             "clean_file_count": 0,
             "legacy_file_count": 1,

@@ -26,6 +26,7 @@ import sys
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict, cast
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE_PATH = REPO_ROOT / "tools" / "s110_baseline.json"
@@ -127,9 +128,22 @@ def parse_ruff_json(output: str, repo_root: Path = REPO_ROOT) -> dict[str, list[
     return dict(violations_by_file)
 
 
+class BaselineMetadata(TypedDict, total=False):
+    """Expected header metadata keys in ``tools/s110_baseline.json``."""
+
+    schema_version: int
+    ruff_version: str
+    rules: list[str]
+    research_file_count: int
+    clean_file_count: int
+    legacy_file_count: int
+    total_legacy_violations: int
+    baseline_violations: dict[str, int]
+
+
 def load_baseline_payload(
     baseline_path: Path = DEFAULT_BASELINE_PATH,
-) -> dict[str, object]:
+) -> BaselineMetadata:
     """Load the raw JSON payload from s110_baseline.json."""
     if not baseline_path.is_file():
         raise FileNotFoundError(f"S110/S112 baseline file not found: {baseline_path}")
@@ -143,7 +157,7 @@ def load_baseline_payload(
         raise ValueError(
             "Invalid s110_baseline.json: 'baseline_violations' must be a dict."
         )
-    return raw
+    return cast(BaselineMetadata, raw)
 
 
 def parse_baseline_json(
@@ -344,7 +358,7 @@ class RatchetConfig:
     """Configuration options for evaluating the S110/S112 baseline ratchet."""
 
     strict_headroom: bool = True
-    baseline_metadata: dict[str, object] | None = None
+    baseline_metadata: BaselineMetadata | None = None
 
 
 def evaluate_ratchet(
