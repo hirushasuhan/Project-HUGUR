@@ -841,7 +841,10 @@ run().catch((err) => {
         ) as tmp_dir:
             for label, code in (
                 ("window-dot", "export const x = 1;\nwindow.__forbidden = x;\n"),
-                ("globalthis-dot", "export const y = 2;\nglobalThis.__forbidden = y;\n"),
+                (
+                    "globalthis-dot",
+                    "export const y = 2;\nglobalThis.__forbidden = y;\n",
+                ),
                 ("window-bracket", "export const z = 3;\nwindow['__forbidden'] = z;\n"),
             ):
                 fixture = Path(tmp_dir) / f"{label}.js"
@@ -876,7 +879,9 @@ run().catch((err) => {
         self,
     ) -> None:
         verifier = REPO_ROOT / "tools" / "check_js_import_boundaries.py"
-        self.assertTrue(verifier.is_file(), "tools/check_js_import_boundaries.py must exist")
+        self.assertTrue(
+            verifier.is_file(), "tools/check_js_import_boundaries.py must exist"
+        )
 
         # 1. Positive control: real desktop/ui/modules/ passes with 0 upward edges.
         proc_ok = subprocess.run(

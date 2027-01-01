@@ -289,7 +289,11 @@ def analyze_modules(
 
     tdz_bindings: list[tuple[str, str, str]] = []
     for (src, dst), syms in sorted(edge_symbols.items()):
-        if src in mod_to_scc and dst in mod_to_scc and mod_to_scc[src] == mod_to_scc[dst]:
+        if (
+            src in mod_to_scc
+            and dst in mod_to_scc
+            and mod_to_scc[src] == mod_to_scc[dst]
+        ):
             dst_tdz = tdz_exports_by_mod.get(dst, set())
             for sym in syms:
                 if sym in dst_tdz:
@@ -357,7 +361,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if not args.modules_dir.is_dir():
-        print(f"ERROR: Modules directory not found: {args.modules_dir}", file=sys.stderr)
+        print(
+            f"ERROR: Modules directory not found: {args.modules_dir}", file=sys.stderr
+        )
         return 1
 
     result = analyze_modules(

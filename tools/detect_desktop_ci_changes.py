@@ -77,6 +77,10 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
         "explicit:tools/check_import_boundaries.py",
     ),
     (
+        "tools/check_js_import_boundaries.py",
+        "explicit:tools/check_js_import_boundaries.py",
+    ),
+    (
         "tools/detect_desktop_ci_changes.py",
         "explicit:tools/detect_desktop_ci_changes.py",
     ),
