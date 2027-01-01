@@ -359,6 +359,7 @@ _READ_TOOL_PREFIXES = (
     "query_",
     "diff",
     "log",
+    "directory_tree",
 )
 _DESTRUCTIVE_TOOL_TOKENS = (
     "delete",
@@ -398,6 +399,8 @@ _WRITE_TOOL_TOKENS = (
     "add_",
     "save",
     "insert",
+    "append_",
+    "copy_",
 )
 _SECRET_ELICIT_FIELD_RE = re.compile(
     r"(?:password|passwd|secret|api[_\-]?key|token|private[_\-]?key|credential|pin|ssn)",
