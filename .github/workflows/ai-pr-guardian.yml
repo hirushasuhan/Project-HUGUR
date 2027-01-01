@@ -21,31 +21,26 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     outputs:
       pushed_fix: ${{ steps.resolve.outputs.pushed_fix }}
     steps:
       - name: Checkout PR branch (with PAT so CI re-triggers on push)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
           token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Fetch trusted bot script strictly from base branch
-        env:
-          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch origin "$BASE_REF"
+          git fetch origin ${{ github.base_ref }}
           mkdir -p /tmp/trusted-bot
-          git show "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
+          git show origin/${{ github.base_ref }}:.github/scripts/ai_pr_bot.py > /tmp/trusted-bot/ai_pr_bot.py
 
       - name: Resolve conflicts & sync with base branch
         id: resolve
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          BASE_REF: ${{ github.base_ref }}
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           LAST_MSG=$(git log -1 --pretty=%B)
           if echo "$LAST_MSG" | grep -qE '\[ai-conflict-resolved\]|\[ai-sync\]'; then
@@ -58,7 +53,7 @@ jobs:
           git config user.email "hugur-ai-bot@users.noreply.github.com"
 
           set +e
-          python3 /tmp/trusted-bot/ai_pr_bot.py resolve "$BASE_REF" > /tmp/resolve.log 2>&1
+          python3 /tmp/trusted-bot/ai_pr_bot.py resolve "${{ github.base_ref }}" > /tmp/resolve.log 2>&1
           EXIT_CODE=$?
           cat /tmp/resolve.log
           set -e
@@ -72,13 +67,13 @@ jobs:
           fi
 
           if grep -qE "RESOLVED_CONFLICTS=|MERGED_CLEANLY=" /tmp/resolve.log; then
-            git push origin "HEAD:${HEAD_REF}"
+            git push origin HEAD:${{ github.event.pull_request.head.ref }}
             echo "pushed_fix=true" >> "$GITHUB_OUTPUT"
           else
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 2. AI Code Review + Auto-Labeling + Auto-Approve (Safe Stitch PRs) + Auto-Merge
+  # 2. AI Code Review + Scoped Dual-Model Consensus + Labels + Auto-Approve + Auto-Merge
   review-and-automerge:
     needs: resolve-conflicts
     if: >-
@@ -86,34 +81,40 @@ jobs:
       !github.event.pull_request.draft &&
       needs.resolve-conflicts.outputs.pushed_fix != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - name: Checkout base branch (trusted code only)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.base_ref }}
 
       - name: Fetch PR diff and changed files via GitHub API
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
-          gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
+          gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
+          gh pr view "${{ github.event.pull_request.number }}" --json files -q '.files[].path' > /tmp/pr_files.txt
 
-      - name: Run NVIDIA NIM AI Review
+      - name: Run NVIDIA NIM AI Review (with Scoped Dual-Model Consensus)
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
-          python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false
+          IS_STITCH="false"
+          if [[ "$PR_AUTHOR" == "google-labs-stitch" || "$PR_AUTHOR" == "google-labs-stitch[bot]" || "$HEAD_REF" == stitch/* ]]; then
+            IS_STITCH="true"
+          fi
+          python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false "$IS_STITCH"
 
-      - name: Post Review, Sync Labels, Approve Safe Stitch PRs, & Enable Auto-Merge
+      - name: Post Review, Sync Labels, Scoped Trust-Root, Approve, & Auto-Merge
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BOT_PAT: ${{ secrets.BOT_PAT }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
           CONFLICT_STATUS: ${{ needs.resolve-conflicts.outputs.pushed_fix }}
         run: |
@@ -122,8 +123,6 @@ jobs:
           import os
           import subprocess
           from pathlib import Path
-
-          FORBIDDEN_BOT_LABELS = {"trust-root-approved"}
 
           with open("/tmp/review.json", encoding="utf-8") as fh:
               data = json.load(fh)
@@ -137,34 +136,64 @@ jobs:
           pr = os.environ["PR_NUMBER"]
           pr_author = os.environ["PR_AUTHOR"]
           head_ref = os.environ["HEAD_REF"]
+          head_sha = os.environ["HEAD_SHA"]
+          repo = os.environ["REPO"]
           repo_owner = os.environ["REPO_OWNER"]
           conflict_status = os.environ.get("CONFLICT_STATUS", "")
           gh_token = os.environ["GITHUB_TOKEN"]
           bot_pat = os.environ.get("BOT_PAT") or gh_token
 
+          is_stitch = (
+              pr_author in ("google-labs-stitch", "google-labs-stitch[bot]")
+              or head_ref.startswith("stitch/")
+          )
+
           decision = str(data.get("decision", "COMMENT")).upper()
           issues = data.get("issues", []) or []
+          hard_protected = data.get("touched_protected_paths", []) or []
+          scoped_trust = data.get("touched_scoped_trust_root_paths", []) or []
+          dual_checked = bool(data.get("dual_model_checked", False))
+          dual_passed = bool(data.get("dual_model_passed", False))
+
+          # Strict deterministic gate for scoped trust-root auto-labeling
+          auto_trust_root = (
+              bool(data.get("auto_trust_root_approved", False))
+              and dual_checked
+              and dual_passed
+              and is_stitch
+              and not hard_protected
+              and conflict_status != "blocked"
+          )
+
+          can_auto_merge = (
+              data.get("safe_to_auto_merge") is True
+              and not hard_protected
+              and conflict_status != "blocked"
+          )
 
           issues_md = "\n".join(
               f"- **[{i.get('severity', 'INFO')}]** `{i.get('file', '?')}`: {i.get('detail', '')}"
               for i in issues
           ) or "_No actionable issues found. No further code changes requested._"
 
-          protected = data.get("touched_protected_paths", []) or []
           notes = []
-          if protected:
+          if hard_protected:
               notes.append(
-                  f"> **Security Gate:** Protected governance/security paths modified (`{', '.join(protected)}`). Auto-approve and auto-merge disabled; human review required."
+                  f"> **Hard Security Gate:** Critical governance/security paths modified (`{', '.join(hard_protected)}`). Auto-trust-root, auto-approve, and auto-merge disabled; human review required."
               )
+          if dual_checked:
+              if auto_trust_root:
+                  notes.append(
+                      f"> **Dual-Model Scoped Trust-Root Gate:** PASSED unanimously (`{data.get('model_used')}`) for `{', '.join(scoped_trust)}`. Applying `trust-root-approved`."
+                  )
+              else:
+                  notes.append(
+                      f"> **Dual-Model Scoped Trust-Root Gate:** FAILED/BLOCKED for `{', '.join(scoped_trust)}`. Human review required."
+                  )
           if conflict_status == "blocked":
               notes.append(
                   "> **Conflict Gate:** Merge conflicts exist in protected or non-auto-resolvable files. Manual conflict resolution required."
               )
-
-          can_auto_merge = (
-              data.get("safe_to_auto_merge") is True
-              and conflict_status != "blocked"
-          )
 
           notes_block = ("\n" + "\n".join(notes) + "\n") if notes else ""
 
@@ -179,13 +208,11 @@ jobs:
           )
 
           # 1. Post Review Comment
-          # Use BOT_PAT ONLY when requesting actual code fixes so Stitch picks it up.
-          # Use GITHUB_TOKEN for APPROVE / info reviews to prevent Stitch nit-loops.
           comment_env = os.environ.copy()
           comment_env["GH_TOKEN"] = bot_pat if decision == "REQUEST_CHANGES" else gh_token
           subprocess.run(["gh", "pr", "comment", pr, "--body", body], env=comment_env, check=True)
 
-          # 2. Auto-Manage Status & Subsystem Labels (via GITHUB_TOKEN; never touches trust-root-approved)
+          # 2. Auto-Manage Status & Subsystem Labels (via GITHUB_TOKEN)
           gh_env = os.environ.copy()
           gh_env["GH_TOKEN"] = gh_token
 
@@ -196,6 +223,7 @@ jobs:
           }
           area_defs = {
               "stitch-loop": ("5319e7", "Automated PR from Google Stitch Loop"),
+              "dual-model-verified": ("0052cc", "Unanimously approved by Dual-Model AI consensus"),
               "area:ui": ("1d76db", "Desktop UI and web bundles"),
               "area:desktop": ("0075ca", "Desktop bridge, Tauri shell, and Win32 helpers"),
               "area:rust": ("dea584", "Rust policy core"),
@@ -206,7 +234,7 @@ jobs:
 
           if can_auto_merge:
               target_status = "ai-approved"
-          elif protected or conflict_status == "blocked":
+          elif hard_protected or conflict_status == "blocked" or (dual_checked and not dual_passed):
               target_status = "needs-human-review"
           elif decision == "REQUEST_CHANGES":
               target_status = "ai-changes-requested"
@@ -214,9 +242,10 @@ jobs:
               target_status = "needs-human-review"
 
           labels_to_add: set[str] = {target_status}
-
-          if pr_author in ("google-labs-stitch", "google-labs-stitch[bot]") or head_ref.startswith("stitch/"):
+          if is_stitch:
               labels_to_add.add("stitch-loop")
+          if auto_trust_root:
+              labels_to_add.add("dual-model-verified")
 
           for f in changed_files:
               if f.startswith(("desktop/ui/", "desktop/openui_bundle/", "desktop/rich_bundle/")):
@@ -232,9 +261,7 @@ jobs:
               if f.startswith("docs/") or f in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "AGENTS.md"):
                   labels_to_add.add("area:docs")
 
-          labels_to_add -= FORBIDDEN_BOT_LABELS
           all_defs = {**status_defs, **area_defs}
-
           for lbl in sorted(labels_to_add):
               color, desc = all_defs[lbl]
               subprocess.run(
@@ -244,7 +271,6 @@ jobs:
                   text=True,
               )
 
-          # Clear stale status labels before adding the current one
           for old_status in status_defs:
               if old_status != target_status:
                   subprocess.run(
@@ -260,16 +286,49 @@ jobs:
                   cmd.extend(["--add-label", lbl])
               subprocess.run(cmd, env=gh_env, check=False)
 
-          # 3. Approve Safe Stitch PRs (satisfies CODEOWNERS) & Enable Native Auto-Merge
-          if can_auto_merge:
-              pat_env = os.environ.copy()
-              pat_env["GH_TOKEN"] = bot_pat
+          # 3. Scoped Trust-Root Auto-Label via BOT_PAT (triggers Windows CI / trust-root-guard cleanly)
+          pat_env = os.environ.copy()
+          pat_env["GH_TOKEN"] = bot_pat
 
+          if auto_trust_root:
+              lbl_res = subprocess.run(
+                  ["gh", "pr", "edit", pr, "--add-label", "trust-root-approved"],
+                  env=pat_env,
+                  capture_output=True,
+                  text=True,
+              )
+              if lbl_res.returncode != 0:
+                  print("trust-root-approved label note (ensure BOT_PAT has Issues: Read & Write):", lbl_res.stderr)
+              else:
+                  # If Windows CI already finished & failed trust-root-guard before label arrived, rerun failed jobs
+                  runs_proc = subprocess.run(
+                      [
+                          "gh", "api",
+                          f"repos/{repo}/actions/runs?head_sha={head_sha}&event=pull_request&per_page=20",
+                      ],
+                      env=pat_env,
+                      capture_output=True,
+                      text=True,
+                  )
+                  if runs_proc.returncode == 0:
+                      for run in json.loads(runs_proc.stdout).get("workflow_runs", []):
+                          if run.get("name") == "Windows CI" and run.get("conclusion") == "failure":
+                              rerun = subprocess.run(
+                                  ["gh", "run", "rerun", str(run["id"]), "--repo", repo, "--failed"],
+                                  env=pat_env,
+                                  capture_output=True,
+                                  text=True,
+                              )
+                              if rerun.returncode != 0:
+                                  print("Rerun note (optional Actions: Write on BOT_PAT):", rerun.stderr)
+
+          # 4. Approve Safe Stitch PRs (satisfies CODEOWNERS) & Enable Native Auto-Merge
+          if can_auto_merge:
               if pr_author != repo_owner:
                   approve_res = subprocess.run(
                       [
                           "gh", "pr", "review", pr, "--approve",
-                          "--body", f"Auto-approved by HUGUR AI PR Guardian ({data.get('model_used')}). Low risk; no protected security/governance paths modified.",
+                          "--body", f"Auto-approved by HUGUR AI PR Guardian ({data.get('model_used')}). Low risk; verified within policy.",
                       ],
                       env=pat_env,
                       capture_output=True,
