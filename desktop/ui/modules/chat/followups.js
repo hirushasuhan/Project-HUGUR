@@ -309,7 +309,8 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
   const controller = new AbortController();
   activeFollowupAbortController = controller;
 
-  const modelToUse = prefs.model || storedRecord.model || getLoadedFeatureModule("hardware_fit")?.activeModel || "";
+  const _hwModFollowup = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit") : null;
+  const modelToUse = prefs.model || storedRecord.model || (_hwModFollowup ? _hwModFollowup.activeModel : globalThis.activeModel) || "";
   try {
     const resp = await fetch(`${API_BASE}/api/chat/followups`, {
       method: "POST",
@@ -400,7 +401,8 @@ export function setupPcControlBar() {
   if (selFollowupModel) {
     const savedModel = localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "";
     if (savedModel) {
-      populateFollowUpModelSelector(getLoadedFeatureModule("hardware_fit")?.availableModels || []);
+      const _hwModSaved = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit") : null;
+      populateFollowUpModelSelector((_hwModSaved ? _hwModSaved.availableModels : globalThis.availableModels) || []);
       selFollowupModel.value = savedModel;
     }
     selFollowupModel.addEventListener("change", () => {
@@ -1348,7 +1350,11 @@ export function toggleRagCollectionById(collectionId) {
     isNowActive = true;
   }
   if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
-  callIfLoaded("documents_drawer", "renderRagCollectionsList");
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("documents_drawer", "renderRagCollectionsList");
+  } else if (typeof globalThis.renderRagCollectionsList === "function") {
+    globalThis.renderRagCollectionsList();
+  }
   if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
   return isNowActive;
 }
@@ -1415,7 +1421,7 @@ export async function attachUrlToChat(rawUrl) {
         url: normalizedUrl,
         session_id: targetSid,
         ephemeral: isEphemeralUrl,
-        model: getLoadedFeatureModule("hardware_fit")?.activeModel || "",
+        model: (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit")?.activeModel : globalThis.activeModel) || "",
       }),
     });
     let data = {};
@@ -1590,21 +1596,24 @@ export function setupContextAutocomplete() {
     const isUrl = isContextUrlQuery(rawQuery);
     const online = typeof isInternetOnline === "function" ? isInternetOnline() : false;
 
-    const _ragMod = getLoadedFeatureModule("documents_drawer");
-    if (
-      _ragMod &&
-      !_ragMod.ragCollectionsLoadedOnce &&
-      !_ragMod.ragCollectionsLoading &&
-      typeof _ragMod.fetchRagCollections === "function"
-    ) {
-      _ragMod.fetchRagCollections().then(() => {
+    const _ragMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer") : null;
+    const _ragLoadedOnce = _ragMod ? _ragMod.ragCollectionsLoadedOnce : Boolean(globalThis.ragCollectionsLoadedOnce);
+    const _ragLoading = _ragMod ? _ragMod.ragCollectionsLoading : Boolean(globalThis.ragCollectionsLoading);
+    const _fetchRagCollections =
+      _ragMod && typeof _ragMod.fetchRagCollections === "function"
+        ? _ragMod.fetchRagCollections
+        : typeof globalThis.fetchRagCollections === "function"
+          ? globalThis.fetchRagCollections
+          : null;
+    if (!_ragLoadedOnce && !_ragLoading && _fetchRagCollections) {
+      _fetchRagCollections().then(() => {
         if (chatAutocompleteController.isOpen("context") && currentContextRange) {
           renderContextList(currentContextRange.query);
         }
       });
     }
 
-    const _ragCols = getLoadedFeatureModule("documents_drawer")?.ragCollections;
+    const _ragCols = _ragMod ? _ragMod.ragCollections : globalThis.ragCollections;
     const cols = Array.isArray(_ragCols) ? _ragCols : [];
     const activeIds = typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)
       ? activeRagCollectionIds
@@ -1890,7 +1899,11 @@ export function updateDocumentsActiveBadge() {
   const attCount = Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0;
   const colCount = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds.length : 0;
   badge.textContent = String(attCount + colCount);
-  callIfLoaded("hardware_fit", "syncChatToolsBadge");
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("hardware_fit", "syncChatToolsBadge");
+  } else if (typeof globalThis.syncChatToolsBadge === "function") {
+    globalThis.syncChatToolsBadge();
+  }
 }
 
 export function formatTokensCompact(tokens) {
@@ -2351,7 +2364,8 @@ export function renderChatAttachmentsTray() {
     : [];
   const activeCols = (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
     .map(cid => {
-      const _ragCols = getLoadedFeatureModule("documents_drawer")?.ragCollections;
+      const _ragModTray = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer") : null;
+      const _ragCols = _ragModTray ? _ragModTray.ragCollections : globalThis.ragCollections;
       const found = (Array.isArray(_ragCols) ? _ragCols : []).find(c => c.id === cid);
       return found ? { id: found.id, name: found.name, file_count: found.file_count || 0 } : null;
     })
@@ -2565,7 +2579,11 @@ export function deactivateRagCollection(colId) {
   if (!colId) return;
   activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== colId);
   saveActiveRagCollections();
-  callIfLoaded("documents_drawer", "renderRagCollectionsList");
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("documents_drawer", "renderRagCollectionsList");
+  } else if (typeof globalThis.renderRagCollectionsList === "function") {
+    globalThis.renderRagCollectionsList();
+  }
   renderChatAttachmentsTray();
 }
 
@@ -2684,7 +2702,7 @@ export async function parseAndAddAttachment(file, options = {}) {
             mime_type: file.type || "",
             session_id: targetSid,
             ephemeral: isEphemeralUpload,
-            model: getLoadedFeatureModule("hardware_fit")?.activeModel || "",
+            model: (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit")?.activeModel : globalThis.activeModel) || "",
             source: sourceVal,
             base64: base64Data
           })

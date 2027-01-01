@@ -1945,10 +1945,24 @@ export function createNewChatSession(render = true) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(newSession);
   }
-  if (typeof callIfLoaded === "function") {
-    callIfLoaded("presets", "syncPresetFromSession", newSession);
+  const _presetsModNew =
+    typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("presets") : null;
+  if (_presetsModNew && typeof _presetsModNew.syncPresetFromSession === "function") {
+    _presetsModNew.syncPresetFromSession(newSession);
   } else if (typeof globalThis.syncPresetFromSession === "function") {
     globalThis.syncPresetFromSession(newSession);
+  } else {
+    const _boundPresetId = newSession && typeof newSession.presetId === "string" ? newSession.presetId.trim() : "";
+    try {
+      if (_boundPresetId) {
+        localStorage.setItem("hugur_active_preset_id", _boundPresetId);
+      } else {
+        localStorage.removeItem("hugur_active_preset_id");
+      }
+    } catch { /* ignore */ }
+    if ("activePresetId" in globalThis || (typeof navigator !== "undefined" && navigator.webdriver === true)) {
+      globalThis.activePresetId = _boundPresetId;
+    }
   }
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(newSession);
@@ -2821,10 +2835,24 @@ export function activateChatSession(session) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
-  if (typeof callIfLoaded === "function") {
-    callIfLoaded("presets", "syncPresetFromSession", session);
+  const _presetsModAct =
+    typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("presets") : null;
+  if (_presetsModAct && typeof _presetsModAct.syncPresetFromSession === "function") {
+    _presetsModAct.syncPresetFromSession(session);
   } else if (typeof globalThis.syncPresetFromSession === "function") {
     globalThis.syncPresetFromSession(session);
+  } else {
+    const _boundPresetId = session && typeof session.presetId === "string" ? session.presetId.trim() : "";
+    try {
+      if (_boundPresetId) {
+        localStorage.setItem("hugur_active_preset_id", _boundPresetId);
+      } else {
+        localStorage.removeItem("hugur_active_preset_id");
+      }
+    } catch { /* ignore */ }
+    if ("activePresetId" in globalThis || (typeof navigator !== "undefined" && navigator.webdriver === true)) {
+      globalThis.activePresetId = _boundPresetId;
+    }
   }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(session.id);

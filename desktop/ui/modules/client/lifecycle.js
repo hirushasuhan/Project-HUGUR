@@ -1125,7 +1125,22 @@ export function setupNavigation() {
         : (typeof globalThis[fn] === "function" ? globalThis[fn](...args) : undefined);
     const _getMod = (feat) =>
       typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule(feat) : null;
-    _callLoaded("presets", "clearActivePreset", { skipRepopulate: true });
+    const _clearPreset = () => {
+      const _presetsMod = _getMod("presets");
+      if (_presetsMod && typeof _presetsMod.clearActivePreset === "function") {
+        _presetsMod.clearActivePreset({ skipRepopulate: true });
+      } else if (typeof globalThis.clearActivePreset === "function") {
+        globalThis.clearActivePreset({ skipRepopulate: true });
+      } else {
+        try {
+          localStorage.removeItem("hugur_active_preset_id");
+        } catch { /* ignore */ }
+        if ("activePresetId" in globalThis) {
+          globalThis.activePresetId = "";
+        }
+      }
+    };
+    _clearPreset();
     const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
     const selectedOpt = Array.from(headerModelSelect.options || []).find((opt) => opt.value === selected);
     const cloudProviders = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
@@ -1152,7 +1167,7 @@ export function setupNavigation() {
       });
       const data = await res.json();
       if (data.success) {
-        _callLoaded("presets", "clearActivePreset", { skipRepopulate: true });
+        _clearPreset();
         const _hwMod = _getMod("hardware_fit");
         if (typeof _hwMod?.syncActiveModelAcrossViews === "function") {
           _hwMod.syncActiveModelAcrossViews(selected);

@@ -905,6 +905,24 @@ export function setupLazyFeatureTriggers() {
         globalThis.assistantPresets = [];
       }
     }
+    if (!("activePresetId" in globalThis)) {
+      let initialPresetId;
+      try {
+        initialPresetId = localStorage.getItem("hugur_active_preset_id") || "";
+      } catch {
+        initialPresetId = "";
+      }
+      try {
+        Object.defineProperty(globalThis, "activePresetId", {
+          value: initialPresetId,
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      } catch {
+        globalThis.activePresetId = initialPresetId;
+      }
+    }
     if (typeof globalThis.openDeveloperLogDrawer !== "function") {
       const devLogOpenStub = function (opts = {}) {
         const drawer = typeof document !== "undefined" ? document.getElementById("developer-log-drawer") : null;
