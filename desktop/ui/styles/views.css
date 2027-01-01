@@ -4,6 +4,11 @@
    directly via ordered <link> tags in desktop/ui/index.html inside @layer views.
    ========================================================================== */
 @import url("./views/chat.css");
+@import url("./views/chat_folder_drawer.css");
+@import url("./views/chat_menus_banners.css");
+@import url("./views/chat_messages.css");
+@import url("./views/chat_composer.css");
+@import url("./views/chat_overlays.css");
 @import url("./views/projects.css");
 @import url("./views/models.css");
 @import url("./views/providers.css");
@@ -13,9 +18,12 @@
 @import url("./views/diagnostics_shell.css");
 @import url("./views/responsive.css");
 @import url("./views/drawers.css");
+@import url("./views/drawers_artifacts.css");
 @import url("./views/model_hub.css");
 @import url("./views/developer.css");
 @import url("./views/security_diagnostics.css");
 @import url("./views/onboarding.css");
 @import url("./views/cowork_composer.css");
 @import url("./views/prompts_presets.css");
+@import url("./views/presets_drawer.css");
+@import url("./views/settings_panel.css");

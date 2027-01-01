@@ -1,26 +1,62 @@
 {
+  "extends": [
+    "./tools/stylelint/node_modules/stylelint-config-recommended/index.js"
+  ],
   "ignoreFiles": [
     "desktop/ui/assets/**"
   ],
   "rules": {
+    "no-descending-specificity": null,
     "no-duplicate-selectors": true,
     "declaration-no-important": true,
     "color-no-hex": true,
     "declaration-property-value-disallowed-list": {
       "color": [
         "/#[0-9a-fA-F]{3,8}\\b/",
-        "/\\b(?:rgb|rgba|hsl|hsla)\\(/"
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
+      ],
+      "background": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
       ],
       "background-color": [
         "/#[0-9a-fA-F]{3,8}\\b/",
-        "/\\b(?:rgb|rgba|hsl|hsla)\\(/"
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
+      ],
+      "border": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
+      ],
+      "/^border-/": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
       ],
       "border-color": [
         "/#[0-9a-fA-F]{3,8}\\b/",
-        "/\\b(?:rgb|rgba|hsl|hsla)\\(/"
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
+      ],
+      "box-shadow": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
+      ],
+      "outline": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
+      ],
+      "fill": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
+      ],
+      "stroke": [
+        "/#[0-9a-fA-F]{3,8}\\b/",
+        "/\\b(?:rgb|rgba|hsl|hsla|oklch)\\(/i"
       ],
       "font-size": [
         "/\\b\\d+(?:\\.\\d+)?px\\b/"
+      ],
+      "z-index": [
+        "/^\\s*[+-]?\\d+\\s*$/",
+        "/^\\s*calc\\((?!.*var\\(--z-)/i"
       ]
     }
   },
