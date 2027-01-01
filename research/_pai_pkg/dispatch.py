@@ -45,6 +45,8 @@ def dispatch_cli_main(
 
     parser = build_parser(prog=prog)
     args = parser.parse_args(argv)
+    if args.subcommand == "skills":
+        return args.skills_handler(args)
 
     if not args.subcommand:
         # ADR-014: Interactive shell REPL when connected to terminal

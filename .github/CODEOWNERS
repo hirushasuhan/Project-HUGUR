@@ -193,3 +193,26 @@
 /research/memory_reflector.py @hirushasuhan
 /research/finetune_studio.py @hirushasuhan
 /research/ephemeral_policy.py @hirushasuhan
+
+# Refactored boundary implementations and verified plugin harness
+/research/_pai_pkg/* @hirushasuhan
+/research/_shell_pkg/* @hirushasuhan
+/research/_multi_agent_pkg/* @hirushasuhan
+/research/_bridge_pkg/* @hirushasuhan
+/research/_facade_utils.py @hirushasuhan
+/research/answer_profiles.py @hirushasuhan
+/research/thinking_engine.py @hirushasuhan
+/research/web_search_builtin.py @hirushasuhan
+/research/search_providers.py @hirushasuhan
+/research/harness_benchmark.py @hirushasuhan
+/research/plugin_runtime.py @hirushasuhan
+/research/plugin_paths.py @hirushasuhan
+/research/plugin_search_terms.py @hirushasuhan
+/research/skill_imports.py @hirushasuhan
+/research/skill_optimization.py @hirushasuhan
+/research/_verify_loop_pkg/* @hirushasuhan
+/research/authenticode_verifier.py @hirushasuhan
+/research/nvidia_signatures.py @hirushasuhan
+/research/nvidia_agent_root.pem @hirushasuhan
+/research/gguf_utils.py @hirushasuhan
+/research/sidecar_memory_hooks.py @hirushasuhan

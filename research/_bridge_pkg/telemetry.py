@@ -75,67 +75,45 @@ def is_telemetry_driver() -> bool:
 
 
 def _get_discrepancy_log_path() -> Path:
-
     override = os.environ.get("PAI_SHADOW_LOG")
-
     pai_dir_env = os.environ.get("PAI_DIR")
-
     home_dir = Path.home()
-
     cache_key = (override, pai_dir_env, str(home_dir))
-
     cached = _DISCREPANCY_LOG_PATH_CACHE.get(cache_key)
-
     if cached is not None and (override or pai_dir_env or cached.parent.is_dir()):
         return cached
 
     if override:
         resolved = Path(override)
-
     elif pai_dir_env:
         resolved = Path(pai_dir_env) / "shadow_discrepancies.jsonl"
-
     else:
         pai_dir = home_dir / ".pai"
-
         try:
             pai_dir.mkdir(parents=True, exist_ok=True)
-
             probe = pai_dir / ".probe_write"
-
             with open(probe, "w", encoding="utf-8") as f:
                 f.write("ok")
-
             if probe.exists():
                 probe.unlink()
-
             resolved = pai_dir / "shadow_discrepancies.jsonl"
-
         except OSError:
             import tempfile
 
             temp_pai = Path(tempfile.gettempdir()) / "pai"
-
             temp_pai.mkdir(parents=True, exist_ok=True)
-
             resolved = temp_pai / "shadow_discrepancies.jsonl"
 
     _DISCREPANCY_LOG_PATH_CACHE[cache_key] = resolved
-
     return resolved
 
 
 def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
     """
-
     Returns candidate paths for the durable shadow write-failure marker file (Findings AL & AO).
-
     Derives marker filename from the active log path's resolved hash so that different logs
-
     (e.g., test suites vs host dogfood window) never share or delete each other's marker files.
-
     """
-
     import tempfile
 
     if log_path is None:
@@ -143,18 +121,14 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
 
     try:
         resolved_log = log_path.resolve()
-
     except Exception:
         resolved_log = log_path
 
     log_hash = hashlib.sha256(str(resolved_log).encode("utf-8")).hexdigest()[:16]
-
     marker_name = f"shadow_log_write_failure_{log_hash}.marker"
 
     candidates: list[Path] = []
-
     custom = os.environ.get("PAI_SHADOW_MARKER")
-
     if custom:
         candidates.append(Path(custom))
 
@@ -166,7 +140,6 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
 
     try:
         candidates.append(Path(tempfile.gettempdir()) / f"hugur_{marker_name}")
-
         candidates.append(Path(tempfile.gettempdir()) / f"pai_{marker_name}")
 
     except (OSError, RuntimeError, ValueError) as exc:
@@ -174,11 +147,8 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
 
     try:
         dir_env = _env_first("HUGUR_DIR", "PAI_DIR")
-
         state_dir = Path(dir_env) if dir_env else Path.home() / ".hugur"
-
         candidates.append(state_dir / marker_name)
-
         if not dir_env:
             candidates.append(Path.home() / ".pai" / marker_name)
 
@@ -186,22 +156,16 @@ def _get_write_failure_marker_paths(log_path: Path | None = None) -> list[Path]:
         logger.debug("Skipping state-dir write-failure marker paths: %s", exc)
 
     dedup: list[Path] = []
-
     seen = set()
-
     for p in candidates:
         try:
             res = p.resolve()
-
             if res not in seen:
                 seen.add(res)
-
                 dedup.append(p)
-
         except Exception:
             if p not in dedup:
                 dedup.append(p)
-
     return dedup
 
 
@@ -209,22 +173,16 @@ def _record_durable_write_failure(
     op: str, record_type: str, exc: Exception, source: str
 ) -> None:
     """
-
     Persists a durable write failure marker across processes upon disk write errors (Finding AL).
-
     Prints a single diagnostic line to sys.stderr and writes JSONL marker entries to durable paths.
-
     """
-
     global _LOG_WRITE_FAILURES_COUNT
-
     _LOG_WRITE_FAILURES_COUNT += 1
 
     msg = f"CRITICAL: Failed to write shadow telemetry record ({exc}); durable write-failure marker recorded.\n"
 
     with contextlib.suppress(OSError, ValueError):
         sys.stderr.write(msg)
-
         sys.stderr.flush()
 
     entry = {
@@ -234,13 +192,10 @@ def _record_durable_write_failure(
         "error": str(exc),
         "source": source,
     }
-
     line = json.dumps(entry, ensure_ascii=False) + "\n"
-
     for marker_path in _get_write_failure_marker_paths():
         try:
             marker_path.parent.mkdir(parents=True, exist_ok=True)
-
             with open(marker_path, "a", encoding="utf-8") as f:
                 f.write(line)
 
@@ -333,18 +288,12 @@ def record_shadow_discrepancy(op: str, detail: str, **extra: Any) -> None:
 
 def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
     """
-
     Returns (comparisons_count, discrepancies_count, list_of_discrepancies).
-
     """
-
     comparisons = 0
-
     discrepancies: list[dict[str, Any]] = []
-
     try:
         log_file = _get_discrepancy_log_path()
-
         if log_file.exists() and log_file.is_file():
             with open(log_file, encoding="utf-8") as f:
                 for raw_line in f:
@@ -353,29 +302,22 @@ def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
                     if line:
                         try:
                             obj = json.loads(line)
-
                             if (
                                 isinstance(obj, dict)
                                 and obj.get("type") == "comparison"
                             ):
                                 comparisons += 1
-
                             elif isinstance(obj, dict):
                                 discrepancies.append(obj)
-
                             else:
                                 discrepancies.append({"corrupted": line})
-
                         except Exception:
                             discrepancies.append({"corrupted": line})
-
     except Exception as e:
         logger.warning("Failed to read shadow discrepancies log: %s", e)
 
     # Incorporate durable write failure markers as discrepancies (Finding AL)
-
     marker_discrepancies: list[dict[str, Any]] = []
-
     for marker_path in _get_write_failure_marker_paths():
         try:
             if marker_path.exists() and marker_path.is_file():
@@ -386,9 +328,7 @@ def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
                         if line:
                             try:
                                 obj = json.loads(line)
-
                                 obj["discrepancy_type"] = "log_write_failure"
-
                                 if obj not in marker_discrepancies:
                                     marker_discrepancies.append(obj)
 
@@ -411,7 +351,6 @@ def get_shadow_stats() -> tuple[int, int, list[dict[str, Any]]]:
 
     if not discrepancies and _SHADOW_DISCREPANCIES:
         discrepancies = list(_SHADOW_DISCREPANCIES)
-
     if comparisons == 0 and _SHADOW_COMPARISONS_COUNT > 0:
         comparisons = _SHADOW_COMPARISONS_COUNT
 
@@ -438,75 +377,43 @@ def _format_iso(ts: float | None) -> str | None:
 
 def get_shadow_telemetry_summary() -> dict[str, Any]:
     """
-
     Returns aggregated shadow telemetry summary:
-
     - total_comparisons
-
     - total_discrepancies
-
     - corrupt_lines
-
     - cli_comparisons
-
     - cli_discrepancies
-
     - first_comparison_timestamp / first_comparison_iso
-
     - last_comparison_timestamp / last_comparison_iso
-
     - first_cli_comparison_timestamp / first_cli_comparison_iso
-
     - last_cli_comparison_timestamp / last_cli_comparison_iso
-
     - window_started
-
     - window_active
-
     - operations: mapping of op name to comparisons, discrepancies, first/last comparison ISO timestamps.
-
     - cli_operations: mapping of op name to comparisons, discrepancies, first/last comparison ISO timestamps for source='cli'.
-
     - sources: mapping of source name to comparisons and discrepancies.
-
     """
-
     total_comparisons = 0
-
     total_discrepancies = 0
-
     corrupt_lines = 0
-
     first_ts: float | None = None
-
     last_ts: float | None = None
-
     first_cli_ts: float | None = None
-
     last_cli_ts: float | None = None
-
     cli_comparisons = 0
-
     cli_discrepancies = 0
-
     driver_comparisons = 0
-
     distinct_digests: set[str] = set()
-
     distinct_inputs_by_op: dict[str, set[str]] = {}
-
     binary_hashes: set[str] = set()
 
     ops: dict[str, dict[str, Any]] = {}
-
     cli_ops: dict[str, dict[str, Any]] = {}
-
     sources: dict[str, dict[str, int]] = {}
 
     def _ensure_op(
         target_dict: dict[str, dict[str, Any]], op_name: str
     ) -> dict[str, Any]:
-
         if op_name not in target_dict:
             target_dict[op_name] = {
                 "comparisons": 0,
@@ -516,19 +423,15 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
                 "last_comparison_timestamp": None,
                 "last_comparison_iso": None,
             }
-
         return target_dict[op_name]
 
     def _ensure_source(src_name: str) -> dict[str, int]:
-
         if src_name not in sources:
             sources[src_name] = {"comparisons": 0, "discrepancies": 0}
-
         return sources[src_name]
 
     try:
         log_file = _get_discrepancy_log_path()
-
         if log_file.exists() and log_file.is_file():
             with open(log_file, encoding="utf-8") as f:
                 for raw_line in f:
@@ -536,83 +439,58 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
 
                     if not line:
                         continue
-
                     try:
                         obj = json.loads(line)
-
                     except Exception:
                         corrupt_lines += 1
-
                         total_discrepancies += 1
-
                         cli_discrepancies += 1
-
                         continue
-
                     if not isinstance(obj, dict):
                         corrupt_lines += 1
-
                         total_discrepancies += 1
-
                         cli_discrepancies += 1
-
                         continue
 
                     entry_type = obj.get("type")
-
                     op_name = str(obj.get("op") or "unknown")
-
                     source_name = str(obj.get("source") or "unknown")
-
                     ts = obj.get("timestamp")
 
                     if isinstance(ts, (int, float)):
                         if first_ts is None or ts < first_ts:
                             first_ts = ts
-
                         if last_ts is None or ts > last_ts:
                             last_ts = ts
-
                         if source_name == "cli":
                             if first_cli_ts is None or ts < first_cli_ts:
                                 first_cli_ts = ts
-
                             if last_cli_ts is None or ts > last_cli_ts:
                                 last_cli_ts = ts
 
                     op_rec = _ensure_op(ops, op_name)
-
                     src_rec = _ensure_source(source_name)
-
                     cli_op_rec = (
                         _ensure_op(cli_ops, op_name) if source_name == "cli" else None
                     )
 
                     bh = obj.get("binary_hash")
-
                     if bh and isinstance(bh, str):
                         binary_hashes.add(bh)
 
                     if entry_type == "comparison":
                         total_comparisons += 1
-
                         op_rec["comparisons"] += 1
-
                         src_rec["comparisons"] += 1
 
                         if source_name == "cli":
                             cli_comparisons += 1
-
                             if obj.get("driver") is True:
                                 driver_comparisons += 1
-
                             cd = obj.get("content_digest")
-
                             if cd and isinstance(cd, str):
                                 distinct_digests.add(cd)
-
                                 distinct_inputs_by_op.setdefault(op_name, set()).add(cd)
-
                             if cli_op_rec is not None:
                                 cli_op_rec["comparisons"] += 1
 
@@ -622,15 +500,12 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
                                 or ts < op_rec["first_comparison_timestamp"]
                             ):
                                 op_rec["first_comparison_timestamp"] = ts
-
                                 op_rec["first_comparison_iso"] = _format_iso(ts)
-
                             if (
                                 op_rec["last_comparison_timestamp"] is None
                                 or ts > op_rec["last_comparison_timestamp"]
                             ):
                                 op_rec["last_comparison_timestamp"] = ts
-
                                 op_rec["last_comparison_iso"] = _format_iso(ts)
 
                             if source_name == "cli" and cli_op_rec is not None:
@@ -639,67 +514,46 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
                                     or ts < cli_op_rec["first_comparison_timestamp"]
                                 ):
                                     cli_op_rec["first_comparison_timestamp"] = ts
-
                                     cli_op_rec["first_comparison_iso"] = _format_iso(ts)
-
                                 if (
                                     cli_op_rec["last_comparison_timestamp"] is None
                                     or ts > cli_op_rec["last_comparison_timestamp"]
                                 ):
                                     cli_op_rec["last_comparison_timestamp"] = ts
-
                                     cli_op_rec["last_comparison_iso"] = _format_iso(ts)
 
                     elif entry_type == "discrepancy":
                         total_discrepancies += 1
-
                         op_rec["discrepancies"] += 1
-
                         src_rec["discrepancies"] += 1
-
                         if source_name == "cli":
                             cli_discrepancies += 1
-
                             if cli_op_rec is not None:
                                 cli_op_rec["discrepancies"] += 1
-
                     else:
                         total_discrepancies += 1
-
                         op_rec["discrepancies"] += 1
-
                         src_rec["discrepancies"] += 1
-
                         if source_name == "cli":
                             cli_discrepancies += 1
-
                             if cli_op_rec is not None:
                                 cli_op_rec["discrepancies"] += 1
-
     except Exception as e:
         logger.warning("Failed to parse shadow telemetry summary: %s", e)
 
     if total_comparisons == 0 and _SHADOW_COMPARISONS_COUNT > 0:
         total_comparisons = _SHADOW_COMPARISONS_COUNT
-
         total_discrepancies = len(_SHADOW_DISCREPANCIES)
-
         if get_telemetry_source() == "cli":
             cli_comparisons = total_comparisons
-
             cli_discrepancies = total_discrepancies
-
         curr_bh = get_core_binary_hash()
-
         if curr_bh:
             binary_hashes.add(curr_bh)
 
     # Check durable write failure markers on disk (Findings AL & AO)
-
     durable_failures = 0
-
     first_marker_path: str | None = None
-
     first_marker_entry: dict[str, Any] | None = None
 
     for marker_path in _get_write_failure_marker_paths():
@@ -707,24 +561,17 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
             if marker_path.exists() and marker_path.is_file():
                 with open(marker_path, encoding="utf-8") as f:
                     cnt = 0
-
                     for line in f:
                         line_s = line.strip()
-
                         if line_s:
                             cnt += 1
-
                             if first_marker_entry is None:
                                 try:
                                     first_marker_entry = json.loads(line_s)
-
                                     first_marker_path = str(marker_path)
-
                                 except Exception:
                                     first_marker_entry = {"corrupt": line_s}
-
                                     first_marker_path = str(marker_path)
-
                     durable_failures = max(durable_failures, cnt if cnt > 0 else 1)
 
         except OSError as exc:
@@ -738,18 +585,15 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
 
     if total_write_failures > 0:
         total_discrepancies += total_write_failures
-
         cli_discrepancies += total_write_failures
 
     cli_span_seconds = 0.0
-
     if first_cli_ts is not None and last_cli_ts is not None:
         cli_span_seconds = max(0.0, last_cli_ts - first_cli_ts)
 
     binary_rebuild_detected = bool(len(binary_hashes) > 1)
 
     window_started = bool(cli_comparisons > 0)
-
     window_active = bool(
         window_started
         and cli_discrepancies == 0
@@ -765,16 +609,12 @@ def get_shadow_telemetry_summary() -> dict[str, Any]:
             for op, req_min in REQUIRED_CLI_OP_QUOTAS.items()
         )
     )
-
     distinct_inputs_met = all(
         len(distinct_inputs_by_op.get(op, set())) >= req_distinct
         for op, req_distinct in REQUIRED_DISTINCT_INPUTS.items()
     )
-
     quotas_met = bool(volume_met and distinct_inputs_met)
-
     span_met = bool(cli_span_seconds >= REQUIRED_WINDOW_SECONDS)
-
     window_complete = bool(window_active and quotas_met and span_met)
 
     return {

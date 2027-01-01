@@ -105,16 +105,12 @@ def reset_core_binary_cache() -> None:
 
 def get_core_binary_hash() -> str | None:
     """Computes and caches the SHA-256 digest of the active pai-core binary (Finding AX)."""
-
     try:
         bin_path = find_core_binary()
-
         if bin_path and os.path.isfile(bin_path):
             return _get_or_compute_binary_hash(bin_path)
-
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Failed to compute pai-core binary SHA-256 hash: %s", exc)
-
     return None
 
 
@@ -132,15 +128,10 @@ class BridgeProtocolError(CoreBridgeUnavailableError):
 
 def check_handshake(binary_path: str) -> dict[str, Any]:
     """
-
     Performs handshake with pai-core binary, verifying protocol, platform,
-
     vector count, and compiled vector set hash.
-
     """
-
     req_json = json.dumps({"op": "handshake"})
-
     try:
         proc = subprocess.run(
             [binary_path, "--bridge"],
@@ -154,7 +145,6 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
             ),
             check=False,
         )
-
     except Exception as exc:
         raise CoreBridgeUnavailableError(
             f"Failed to execute '{binary_path}' for handshake: {exc}"
@@ -162,16 +152,13 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
 
     if proc.returncode != 0:
         err_msg = proc.stderr.decode("utf-8", errors="replace").strip()
-
         raise CoreBridgeUnavailableError(
             f"pai-core handshake failed with exit code {proc.returncode}: {err_msg}"
         )
 
     stdout_str = proc.stdout.decode("utf-8", errors="replace").strip()
-
     try:
         resp = json.loads(stdout_str)
-
     except Exception as exc:
         raise CoreBridgeUnavailableError(
             f"pai-core handshake returned invalid JSON: {stdout_str[:100]}"
@@ -181,18 +168,14 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
         raise CoreBridgeUnavailableError(f"pai-core handshake rejected: {resp}")
 
     result = resp.get("result", {})
-
     if not isinstance(result, dict) or result.get("protocol_version") != 1:
         raise CoreBridgeUnavailableError(
             f"Incompatible pai-core protocol version: {result}"
         )
 
     # Verify compiled vector-set hash against current repo vector files
-
     repo_vectors_hash = compute_repo_vectors_hash()
-
     binary_vectors_hash = result.get("conformance_vectors_hash")
-
     if binary_vectors_hash != repo_vectors_hash:
         raise CoreBridgeUnavailableError(
             f"pai-core binary was built with outdated vector set or source: "
@@ -201,7 +184,6 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
         )
 
     # Attach verified binary SHA-256 digest to handshake result (Finding AX)
-
     try:
         if os.path.isfile(binary_path):
             result["binary_hash"] = _get_or_compute_binary_hash(binary_path)
@@ -218,20 +200,15 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
 
 def _verify_pinned_binary_hash(bin_path: str) -> None:
     """Verifies binary SHA-256 matches HUGUR_CORE_SHA256 or PAI_CORE_SHA256 env var if set (cached by path/mtime/pin)."""
-
     pinned = _env_first("HUGUR_CORE_SHA256", "PAI_CORE_SHA256")
-
     if pinned:
         pinned = pinned.strip().lower()
-
         try:
             actual = _get_or_compute_binary_hash(bin_path)
-
         except OSError as exc:
             raise CoreBridgeUnavailableError(
                 f"hugur-core/pai-core binary at '{bin_path}' could not be hashed: {exc}"
             ) from exc
-
         if actual != pinned:
             raise CoreBridgeUnavailableError(
                 f"hugur-core/pai-core binary at '{bin_path}' failed pinned SHA-256 check: "
@@ -434,82 +411,58 @@ class _BridgeWorker:
             return ""
 
     def _close_locked(self, force_kill: bool = False) -> str:
-
         proc = self._proc
-
         reader_thread = self._reader_thread
-
         writer_thread = self._writer_thread
-
         write_queue = self._write_queue
-
         self._proc = None
-
         self._binary = None
-
         self._resp_queue = None
-
         self._reader_thread = None
-
         self._write_queue = None
-
         self._writer_thread = None
-
         if proc is None:
             return ""
 
         if force_kill:
             # Kill the child first so the OS closes the pipe read end and unblocks any
-
             # stalled stdin write in the daemon writer thread on both Linux and Windows.
-
             if proc.poll() is None:
                 with contextlib.suppress(OSError):
                     proc.kill()
-
                 with contextlib.suppress(OSError, subprocess.SubprocessError):
                     proc.wait(timeout=1.0)
-
             if write_queue is not None:
                 with contextlib.suppress(queue.Full):
                     write_queue.put_nowait(None)
-
         else:
             if write_queue is not None:
                 with contextlib.suppress(queue.Full):
                     write_queue.put_nowait(None)
-
             if (
                 writer_thread is not None
                 and writer_thread is not threading.current_thread()
             ):
                 with contextlib.suppress(RuntimeError):
                     writer_thread.join(timeout=0.5)
-
             if proc.stdin is not None:
                 with contextlib.suppress(OSError, ValueError):
                     proc.stdin.close()
-
             if proc.poll() is None:
                 try:
                     proc.wait(timeout=1.0)
-
                 except (OSError, subprocess.SubprocessError):
                     with contextlib.suppress(OSError):
                         proc.terminate()
-
                     try:
                         proc.wait(timeout=0.5)
-
                     except (OSError, subprocess.SubprocessError):
                         with contextlib.suppress(OSError):
                             proc.kill()
-
                         with contextlib.suppress(OSError, subprocess.SubprocessError):
                             proc.wait(timeout=1.0)
 
         err_msg = ""
-
         if proc.poll() is not None:
             err_msg = self._collect_stderr_locked(proc)
 
@@ -531,7 +484,6 @@ class _BridgeWorker:
             if pipe is not None:
                 with contextlib.suppress(OSError, ValueError):
                     pipe.close()
-
         return err_msg
 
     def close(self) -> None:

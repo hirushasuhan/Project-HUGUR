@@ -36,7 +36,12 @@ from ..models_service import (
     is_ollama_running,
     load_plugins_list,
 )
-from ..presets import _ensure_agency_presets_seeded_once, _plugin_mgr, _skill_learner
+from ..presets import (
+    _ensure_agency_presets_seeded_once,
+    _mcp_hub,
+    _plugin_mgr,
+    _skill_learner,
+)
 from ..prompts import get_plugins_config_path
 from ..router import RouteContext, RouteRegistry
 from ..system_service import _can_route_model_via_cloud
@@ -153,73 +158,82 @@ def _get_route_35(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_129(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_assign(body)
 
 
 def _post_route_130(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_run(body)
 
 
 def _post_route_131(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_cancel(body)
 
 
 def _post_route_132(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_explore(body)
 
 
 def _post_route_133(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_plan(body)
 
 
 def _post_route_134(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_debug(body)
 
 
 def _post_route_135(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_ticket(body)
 
 
 def _post_route_136(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_hire(body)
 
 
 def _post_route_137(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_budget(body)
 
 
 def _post_route_138(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_routine(body)
 
 
 def _post_route_139(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_team_para_memory(body)
 
 
 def _post_route_143(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     self._handle_skill_toggle(body)
 
 
 def _post_route_146(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     self._handle_antigravity_run(body)
 
 
 def _post_route_176(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
+    if _is_ephemeral_request(body):
+        self._send_json(
+            {
+                "success": False,
+                "error": "Ephemeral sessions cannot optimize persistent skills.",
+            },
+            status=400,
+        )
+        return
     _ensure_agency_presets_seeded_once()
     skill_id = str(body.get("skill_id") or "").strip()
     proj_p = str(body.get("project_path") or "").strip()
@@ -227,7 +241,14 @@ def _post_route_176(self: Any, ctx: RouteContext) -> None:
         body.get("scenarios") if isinstance(body.get("scenarios"), list) else None
     )
     criteria = body.get("criteria") if isinstance(body.get("criteria"), list) else None
-    rounds = max(1, min(int(body.get("max_rounds") or 2), 4))
+    try:
+        rounds = max(1, min(int(body.get("max_rounds") or 2), 4))
+        call_budget = max(1, min(int(body.get("max_model_calls") or 64), 128))
+    except (TypeError, ValueError, OverflowError):
+        self._send_json(
+            {"success": False, "error": "Invalid optimizer budget."}, status=400
+        )
+        return
     active_m = get_current_model()
     local_m_list, _ = get_all_installed_local_models()
     inst_names = [m["name"] for m in local_m_list]
@@ -254,12 +275,19 @@ def _post_route_176(self: Any, ctx: RouteContext) -> None:
         criteria=criteria,
         max_rounds=rounds,
         project_path=proj_p,
+        held_out_scenarios=(
+            body.get("held_out_scenarios")
+            if isinstance(body.get("held_out_scenarios"), list)
+            else None
+        ),
+        max_model_calls=call_budget,
+        apply_changes=body.get("apply_changes") is True,
     )
     self._send_json(opt_res, status=200 if opt_res.get("success") else 400)
 
 
 def _post_route_177(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     p_name = body.get("name", "").strip()
     p_desc = body.get("description", "").strip()
     p_cat = body.get("category", "Custom Extensions").strip()
@@ -311,7 +339,7 @@ def _post_route_177(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_178(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     p_id = body.get("id", "").strip()
     proj_p = str(body.get("project_path") or "").strip()
     resolved_ws: Path | None = Path(proj_p) if proj_p else None
@@ -352,7 +380,7 @@ def _post_route_178(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_179(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
     a_reply = str(body.get("response") or "").strip()
@@ -420,7 +448,7 @@ def _post_route_179(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_180(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     proj_p = str(body.get("project_path") or "").strip()
     scope_val = str(body.get("scope") or "global").strip().lower()
@@ -514,7 +542,7 @@ def _post_route_181(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_182(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
     a_reply = str(body.get("response") or "").strip()
@@ -565,7 +593,7 @@ def _post_route_182(self: Any, ctx: RouteContext) -> None:
 
 
 def _post_route_183(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     agent_id = body.get("id", "").strip()
     enabled_flag = bool(body.get("enabled", True))
     ok_act, msg_act, plug_obj = activate_agent_as_skill(
@@ -592,6 +620,86 @@ def _post_route_supervisor_stop(self: Any, ctx: RouteContext) -> None:
     self._handle_antigravity_stop(ctx.body)
 
 
+def _post_plugin_runtime(self: Any, ctx: RouteContext) -> None:
+    from research import plugin_runtime
+
+    body = ctx.body or {}
+    raw_project = body.get("project_path")
+    if not isinstance(raw_project, str) or not raw_project.strip():
+        self._send_json(
+            {"success": False, "error": "A registered project is required."}, status=400
+        )
+        return
+    project = self._resolve_workspace_or_send_error(raw_project)
+    if project is None:
+        return
+    if _is_ephemeral_request(body):
+        self._send_json(
+            {
+                "success": False,
+                "error": "Plugin execution is unavailable in ephemeral sessions.",
+            },
+            status=400,
+        )
+        return
+    try:
+        name = body.get("plugin", "")
+        if not isinstance(name, str):
+            raise ValueError("Invalid plugin name")
+        action = body.get("action", "servers")
+        if action == "servers":
+            result = {
+                "servers": plugin_runtime.registered_mcp_servers(str(project), name)
+            }
+        elif action in {"connect", "hook"}:
+            if body.get("confirm") is not True:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Plugin execution requires confirmation.",
+                    },
+                    status=403,
+                )
+                return
+            root, identity = plugin_runtime.load_registered_plugin(project, name)
+            import hashlib
+
+            digest = hashlib.sha256(
+                json.dumps(identity, sort_keys=True).encode()
+            ).hexdigest()
+            if body.get("approved_digest") != digest:
+                raise ValueError(
+                    "Plugin approval version differs from the active version"
+                )
+            if action == "connect":
+                result = {
+                    "servers": plugin_runtime.connect_plugin_mcp(
+                        str(project),
+                        name,
+                        _mcp_hub,
+                        lambda _: True,
+                        approved_digest=digest,
+                    )
+                }
+            else:
+                payload = body.get("payload", {})
+                if not isinstance(payload, dict):
+                    raise ValueError("Hook payload must be an object")
+                result = plugin_runtime.run_plugin_hooks(
+                    str(project),
+                    name,
+                    body.get("event", ""),
+                    payload,
+                    approved_digest=digest,
+                    confirm_fn=lambda _: True,
+                )
+        else:
+            raise ValueError("Unknown plugin runtime action")
+        self._send_json({"success": True, **result})
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
+        self._send_json({"success": False, "error": str(exc)}, status=400)
+
+
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `agents` routes on the central RouteRegistry."""
     registry.register("GET", "/api/team/roster", _get_route_11, namespace="agents")
@@ -609,6 +717,9 @@ def register_routes(registry: RouteRegistry) -> None:
     registry.register("GET", "/api/skills/read", _get_route_18, namespace="agents")
     registry.register("GET", "/api/plugins/list", _get_route_33, namespace="agents")
     registry.register("GET", "/api/skills/learned", _get_route_34, namespace="agents")
+    registry.register(
+        "POST", "/api/plugins/runtime", _post_plugin_runtime, namespace="agents"
+    )
     registry.register("GET", "/api/agents/catalog", _get_route_35, namespace="agents")
     registry.register("POST", "/api/team/assign", _post_route_129, namespace="agents")
     registry.register("POST", "/api/team/run", _post_route_130, namespace="agents")

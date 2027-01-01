@@ -6,6 +6,7 @@ import http.server
 import io
 import json
 import socketserver
+import tempfile
 import threading
 import time
 import unittest
@@ -482,6 +483,8 @@ class TestOllamaVisionProbeCache(unittest.TestCase):
             fake_sc.list_installed_gguf_models.return_value = list(gguf_models)
 
             with (
+                tempfile.TemporaryDirectory(prefix="hugur-vision-home-") as fake_home,
+                patch.object(Path, "home", return_value=Path(fake_home)),
                 patch.object(
                     bs.urllib.request, "urlopen", side_effect=redirected_urlopen
                 ),

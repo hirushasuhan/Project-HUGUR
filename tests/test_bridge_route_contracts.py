@@ -27,6 +27,7 @@ UI_CONTRACT_FILES: tuple[Path, ...] = (
 # in desktop/ui/app.js or desktop/ui/mcp_app_host.js. Any newly added uncalled
 # route must be explicitly classified here or wired to the UI.
 UNCALLED_EXACT_ROUTE_DISPOSITIONS: dict[tuple[str, str], str] = {
+    ("POST", "/api/plugins/runtime"): "explicit_verified_plugin_runtime_api",
     ("DELETE", "/api/rag/collections"): "rest_alias_for_post_delete_collection",
     ("GET", "/api/context/budget"): "review_candidate_diagnostics_api",
     ("GET", "/api/cowork/runbooks"): "review_candidate_cowork_api",

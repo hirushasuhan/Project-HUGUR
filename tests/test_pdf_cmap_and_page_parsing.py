@@ -9,7 +9,6 @@ Covers:
 
 from __future__ import annotations
 
-import sys
 import unittest
 import zlib
 from pathlib import Path
@@ -154,7 +153,9 @@ class TestPurePythonPdfCmapAndPageParsing(unittest.TestCase):
             + _flate_obj(9, part2)
             + b"%%EOF\n"
         )
-        with patch.dict(sys.modules, {"pypdf": None}):
+        with patch(
+            "desktop.attachment_vault._extract_pdf_text_structured", return_value=None
+        ):
             text, sections, pages = _parse_pdf_structured(pdf_bytes)
         self.assertEqual(pages, 1)
         self.assertEqual(len(sections), 1)
@@ -175,7 +176,9 @@ class TestPurePythonPdfCmapAndPageParsing(unittest.TestCase):
             + _flate_obj(3, content_stream)
             + b"%%EOF\n"
         )
-        with patch.dict(sys.modules, {"pypdf": None}):
+        with patch(
+            "desktop.attachment_vault._extract_pdf_text_structured", return_value=None
+        ):
             with self.assertRaises(VaultSecurityError):
                 _parse_pdf_structured(many_refs_pdf, max_streams=3)
 

@@ -18,6 +18,21 @@ from tools import check_import_boundaries  # noqa: E402
 class TestImportBoundariesVerifier(unittest.TestCase):
     """Positive and negative controls for the stdlib AST import boundary checker."""
 
+    def test_frozen_corpus_is_data_but_adjacent_tools_remain_checked(self) -> None:
+        with self._make_repo(
+            {
+                "tools/corpus/frozen_snapshot/old.py": "import sys\nsys.path.insert(0, '.')\n",
+                "tools/corpus/active.py": "import sys\nsys.path.insert(0, '.')\n",
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            self.assertEqual(
+                [v.rel_path for v in violations], ["tools/corpus/active.py"]
+            )
+
     def _make_repo(self, files: dict[str, str]) -> tempfile.TemporaryDirectory[str]:
         td = tempfile.TemporaryDirectory(prefix="hugur-import-boundary-test-")
         root = Path(td.name)

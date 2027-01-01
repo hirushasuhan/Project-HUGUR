@@ -36,13 +36,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-if __package__ == "research":
-    from research import config as _config
-    from research import credential_store, net_guard
-else:
-    import config as _config  # type: ignore[no-redef]
-    import credential_store  # type: ignore[no-redef]
-    import net_guard  # type: ignore[no-redef]
+from research import config as _config
+from research import credential_store, net_guard
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
 MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB bounded response read
@@ -836,12 +831,8 @@ class DuckDuckGoLiteProvider(SearchProvider):
             raise SearchProviderError(
                 "Internet access is disabled in HUGUR settings (offline air-gap mode)."
             )
-        if __package__ == "research":
-            from research.internet_service import search_duckduckgo_lite
-        else:
-            from internet_service import (  # type: ignore[no-redef]
-                search_duckduckgo_lite,
-            )
+        from research.web_search_builtin import search_duckduckgo_lite
+
         return search_duckduckgo_lite(query, max_results=max_results, timeout=timeout)
 
 

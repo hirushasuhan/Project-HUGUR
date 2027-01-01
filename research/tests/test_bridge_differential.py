@@ -1325,10 +1325,15 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies Finding BE: PAI_CORE_SHA256 pinned hash check matches or raises CoreBridgeUnavailableError."""
         pai_core_bridge.reset_core_binary_cache()
         old_pinned = os.environ.get("PAI_CORE_SHA256")
+        old_binary = os.environ.get("PAI_CORE_BIN")
         try:
             real_bin = pai_core_bridge.find_core_binary()
             real_hash = pai_core_bridge.get_core_binary_hash()
             self.assertIsNotNone(real_hash)
+
+            # Keep this hash test on the handshake-validated executable when
+            # both renamed binaries exist with different build revisions.
+            os.environ["PAI_CORE_BIN"] = real_bin
 
             # 1. Matching pinned hash succeeds
             pai_core_bridge.reset_core_binary_cache()
@@ -1345,6 +1350,10 @@ class TestBridgeDifferential(unittest.TestCase):
                 pai_core_bridge.find_core_binary()
             self.assertIn("failed pinned SHA-256 check", str(ctx.exception))
         finally:
+            if old_binary is None:
+                os.environ.pop("PAI_CORE_BIN", None)
+            else:
+                os.environ["PAI_CORE_BIN"] = old_binary
             if old_pinned is not None:
                 os.environ["PAI_CORE_SHA256"] = old_pinned
             else:

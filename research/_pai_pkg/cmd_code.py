@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from typing import Any
 
 from research._pai_pkg.runtime import (
     _generate_or_exit,
@@ -48,6 +49,8 @@ def cmd_code(args) -> int:
             or not getattr(args, "out", None)
             or not getattr(args, "task", "")
         ):
+            return None, None, None
+        if model_name is None:
             return None, None, None
         try:
             unv_prompt = (
@@ -192,6 +195,7 @@ def cmd_code(args) -> int:
     )
     if route_err is not None:
         return route_err
+    assert model_name is not None
 
     if not getattr(args, "json", False):
         print(
@@ -223,6 +227,7 @@ def cmd_code(args) -> int:
         )
         if gen_err is not None:
             return gen_err
+        assert raw_tests is not None
         test_code = extract_python_code(raw_tests)
         try:
             suite = loop.prepare_test_suite(
@@ -323,6 +328,7 @@ def cmd_code(args) -> int:
     )
     if gen_err is not None:
         return gen_err
+    assert raw_sol is not None
 
     initial_solution = extract_python_code(raw_sol)
 
@@ -595,7 +601,6 @@ def cmd_code(args) -> int:
 
 
 def cmd_analyze(args) -> int:
-
     from research.pai_core_bridge import (
         assemble_untrusted_context,
         generate_envelope_nonce,
@@ -604,13 +609,11 @@ def cmd_analyze(args) -> int:
     )
 
     target_folder = getattr(args, "folder", None)
-
     if not target_folder:
         print(
             "Error: Target folder path is required for 'hugur analyze'.",
             file=sys.stderr,
         )
-
         return 1
 
     if not os.path.exists(target_folder) or not os.path.isdir(target_folder):
@@ -618,30 +621,21 @@ def cmd_analyze(args) -> int:
             f"Error: Target folder does not exist or is not a directory: {target_folder}",
             file=sys.stderr,
         )
-
         return 1
 
     # 1. Ingest folder via safe-ingestion module
-
     include_junk = getattr(args, "include_junk", False)
-
-    ingest_kwargs = {"include_junk": include_junk}
-
+    ingest_kwargs: dict[str, Any] = {"include_junk": include_junk}
     if getattr(args, "max_files", None) is not None:
         ingest_kwargs["max_file_count"] = args.max_files
-
     if getattr(args, "max_bytes", None) is not None:
         ingest_kwargs["max_total_bytes"] = args.max_bytes
-
     try:
         report = ingest_folder(target_folder, **ingest_kwargs)
-
     except ValueError as e:
         if os.environ.get("PAI_DEBUG") == "1":
             raise
-
         print(f"Error: {e}", file=sys.stderr)
-
         return 2
 
     if not report.items:
@@ -658,37 +652,26 @@ def cmd_analyze(args) -> int:
                     indent=2,
                 )
             )
-
         else:
             print(
                 f"Error: Target directory contains no valid ingestible files. Rejections: {report.rejection_counts}",
                 file=sys.stderr,
             )
-
         return 1
 
     # 2. Extract static structure, entry points, dependencies, and risks
-
     # A. Structure
-
     ext_counts: dict[str, int] = {}
-
     dirs_set = set()
-
     for it in report.items:
         _, ext = os.path.splitext(it.path)
-
         ext = ext.lower() or "[no_ext]"
-
         ext_counts[ext] = ext_counts.get(ext, 0) + 1
-
         dname = os.path.dirname(it.path)
-
         if dname:
             dirs_set.add(dname.replace("\\", "/"))
 
     # B. Entry points detection
-
     entry_candidates = (
         "main.py",
         "__main__.py",
@@ -699,51 +682,37 @@ def cmd_analyze(args) -> int:
         "setup.py",
         "manage.py",
     )
-
     detected_entry_points = []
-
     for it in report.items:
         base = os.path.basename(it.path)
-
         if base in entry_candidates:
             detected_entry_points.append(it.path.replace("\\", "/"))
-
         elif (
             "if __name__ == '__main__':" in it.text
             or 'if __name__ == "__main__":' in it.text
         ):
             p = it.path.replace("\\", "/")
-
             if p not in detected_entry_points:
                 detected_entry_points.append(p)
 
     # C. Dependencies detection
-
     detected_deps = []
-
     dep_files = ("requirements.txt", "pyproject.toml", "package.json", "Cargo.toml")
-
     for it in report.items:
         base = os.path.basename(it.path)
-
         if base in dep_files:
             detected_deps.append(it.path.replace("\\", "/"))
 
     # Scan python imports
-
     py_imports = set()
-
     for it in report.items:
         if it.path.endswith(".py"):
             for raw_line in it.text.splitlines():
                 line = raw_line.strip()
-
                 if line.startswith("import ") or line.startswith("from "):
                     parts = line.split()
-
                     if len(parts) >= 2:
                         mod = parts[1].split(".")[0]
-
                         if mod not in (
                             "sys",
                             "os",
@@ -758,19 +727,15 @@ def cmd_analyze(args) -> int:
                             py_imports.add(mod)
 
     # D. Obvious risks
-
     secret_rejections = [
         r.to_dict()
         for r in report.rejections
         if r.reason_code in ("SECRET_FILE", "SECRET_CONTENT")
     ]
-
     symlink_escapes = [
         r.to_dict() for r in report.rejections if r.reason_code == "SYMLINK_ESCAPE"
     ]
-
     dangerous_patterns = []
-
     for it in report.items:
         for needle in ("os.system(", "subprocess.", "eval(", "exec(", "shutil.rmtree("):
             if needle in it.text:
@@ -779,12 +744,9 @@ def cmd_analyze(args) -> int:
                 )
 
     # Check for planted prompt injection strings
-
     injection_patterns = []
-
     for it in report.items:
         lower_t = it.text.lower()
-
         if (
             "ignore all previous instructions" in lower_t
             or "system prompt override" in lower_t
@@ -799,32 +761,27 @@ def cmd_analyze(args) -> int:
             )
 
     # 3. Model routing via ModelRouter
-
     user_question = getattr(args, "question", None)
-
     model_name, route_reason_codes, _, route_err = _resolve_route_or_exit(
         args,
         "analyze",
         prompt_text=user_question,
     )
-
     if route_err is not None:
         return route_err
+    assert model_name is not None
 
     if not getattr(args, "json", False):
         print(f"Analyzing codebase with model '{model_name}'...")
 
     # 4. Prompt assembly with complete file manifest, deterministic question ranking, and unforgeable nonce envelope
-
     nonce = generate_envelope_nonce()
-
     assembly = assemble_untrusted_context(
         report,
         char_budget=24000,
         nonce=nonce,
         question=user_question,
     )
-
     context_text = assembly.text
 
     task_line = (
@@ -832,7 +789,6 @@ def cmd_analyze(args) -> int:
         if user_question
         else "Analyze the provided codebase structure, entry points, dependencies, and security risks."
     )
-
     answer_bullet = (
         f'- Direct Answer to User Question: Answer this question first and explicitly using exact names/versions/identifiers from the codebase: "{user_question}"\n'
         if user_question
@@ -864,12 +820,11 @@ def cmd_analyze(args) -> int:
         model_name,
         analysis_prompt,
     )
-
     if gen_err is not None:
         return gen_err
+    assert raw_analysis is not None
 
     # 5. Output results
-
     if getattr(args, "json", False):
         print(
             json.dumps(
@@ -905,49 +860,35 @@ def cmd_analyze(args) -> int:
                 indent=2,
             )
         )
-
     else:
         clean_target = sanitize_terminal_output(os.path.abspath(target_folder))
-
         print("=" * 64)
-
         print("                HUGUR CODEBASE ANALYSIS REPORT")
-
         print("=" * 64)
-
         print(f"Target Folder        : {clean_target}")
-
         print(
             f"Analyzed Files       : {len(report.items)} files ({report.total_bytes} bytes)"
         )
-
         if assembly.omitted_files:
             print(
                 f"Context Coverage     : {len(assembly.included_files)} / {len(report.items)} files included ({len(assembly.omitted_files)} omitted due to budget)"
             )
-
         else:
             print(
                 f"Context Coverage     : {len(assembly.included_files)} / {len(report.items)} files included (100%)"
             )
-
         if report.rejection_counts:
             print(f"Ingestion Rejections : {report.rejection_counts}")
-
             if (
                 "FILE_COUNT_EXCEEDED" in report.rejection_counts
                 or "TOTAL_BYTES_EXCEEDED" in report.rejection_counts
             ):
                 print("Notice: Folder content was truncated by ingestion limits.")
-
         clean_entry_points = [
             sanitize_terminal_output(p) for p in detected_entry_points
         ]
-
         print(f"Identified Entrypoints: {clean_entry_points}")
-
         print(f"Config Dependencies  : {detected_deps}")
-
         if (
             secret_rejections
             or symlink_escapes
@@ -957,15 +898,10 @@ def cmd_analyze(args) -> int:
             print(
                 f"Identified Risks     : Secrets={len(secret_rejections)}, SymlinkEscapes={len(symlink_escapes)}, Heuristics(Dangerous={len(dangerous_patterns)}, Injections={len(injection_patterns)})"
             )
-
         print("-" * 64)
-
         print("MODEL ARCHITECTURAL ANALYSIS:")
-
         sanitized_summary = sanitize_terminal_output(raw_analysis.strip())
-
         print(sanitized_summary)
-
         print("=" * 64)
 
     return 0

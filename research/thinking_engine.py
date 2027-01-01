@@ -20,6 +20,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from research.answer_profiles import answer_contract_for
+
 
 @dataclass
 class ContextBudget:
@@ -507,6 +509,7 @@ def format_cognitive_system_prompt(
     active_model: str = "HUGUR",
     context_mode_directive: str = "",
     custom_system_prompt: str = "",
+    answer_profile: str = "chat",
 ) -> str:
     """Assembles an Anthropic-grade modular XML cognitive system prompt.
 
@@ -517,6 +520,7 @@ def format_cognitive_system_prompt(
         f"<workspace_path>{workspace_path}</workspace_path>\n" if workspace_path else ""
     )
     mode_block = f"{context_mode_directive.strip()}\n" if context_mode_directive else ""
+    answer_contract = answer_contract_for(answer_profile, internet_enabled)
     memory_block = (
         f"<persistent_memory>\n{memory_context.strip()}\n</persistent_memory>\n"
         if memory_context
@@ -658,6 +662,9 @@ def format_cognitive_system_prompt(
         "</operational_parameters>",
         "",
         mode_block.rstrip() if mode_block else "",
+        f"<answer_contract>{answer_contract}</answer_contract>"
+        if answer_contract
+        else "",
         memory_block.rstrip() if memory_block else "",
         skills_block.rstrip() if skills_block else "",
         history_block.rstrip() if history_block else "",

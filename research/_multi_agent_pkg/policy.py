@@ -177,54 +177,40 @@ def _has_usable_cloud_models() -> bool:
 
 def assess_team_execution_policy(prefer_parallel: bool = False) -> dict[str, Any]:
     """Assess host RAM/VRAM pressure to choose safe sequential vs parallel role execution."""
-
     stats: dict[str, float] = {
         "total_ram_mb": 0.0,
         "avail_ram_mb": 0.0,
         "memory_load_pct": 0.0,
         "page_avail_mb": 0.0,
     }
-
     try:
         from research.memory_optimizer import get_host_ram_stats
 
         loaded = get_host_ram_stats()
-
         if isinstance(loaded, dict):
             stats.update({k: float(loaded.get(k) or 0.0) for k in stats})
-
     except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
         logger.debug("Unable to read host RAM stats for execution mode: %s", exc)
 
     avail_mb = float(stats.get("avail_ram_mb") or 0.0)
-
     total_mb = float(stats.get("total_ram_mb") or 0.0)
-
     load_pct = float(stats.get("memory_load_pct") or 0.0)
-
     internet_ok = _is_internet_allowed_safely()
-
     cloud_ready = bool(internet_ok and _has_usable_cloud_models())
 
     if prefer_parallel and avail_mb >= 8192.0 and load_pct < 65.0:
         mode = "parallel_local"
-
         evict_between = False
-
         reason = f"Parallel execution safe ({int(avail_mb)} MB RAM free, load {load_pct:.0f}%)."
-
     else:
         mode = "sequential_local"
-
         evict_between = True
-
         if avail_mb > 0:
             reason = (
                 f"Sequential role execution active ({int(avail_mb)} MB RAM free"
                 f"{f' / {int(total_mb)} MB' if total_mb > 0 else ''}, load {load_pct:.0f}%): "
                 "one agent finishes and evicts idle local weights before the next starts."
             )
-
         else:
             reason = "Sequential role execution active: one agent runs to completion before handing off."
 
@@ -441,15 +427,11 @@ class AgentMessage:
 
 def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> list[str]:
     """Queries loopback Ollama server and local llama.cpp GGUF catalog for installed models."""
-
     try:
         net_guard.validate_url(base_url, allow_private=True)
-
     except Exception:
         return []
-
     discovered: list[str] = []
-
     try:
         from research.local_sidecars import (
             SidecarRuntimeManager,
@@ -457,7 +439,6 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> list[
         )
 
         sc = SidecarRuntimeManager()
-
         if (
             sc.is_llama_server_running(timeout=0.3)
             or find_llama_server_binary() is not None
@@ -465,21 +446,16 @@ def discover_available_models(base_url: str = "http://127.0.0.1:11434") -> list[
             for gm in sc.list_installed_gguf_models():
                 if gm.get("name"):
                     discovered.append(str(gm["name"]))
-
     except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
         logger.debug("GGUF sidecar model discovery unavailable: %s", exc)
-
     try:
         from research.service_manager import fetch_ollama_tags
 
         data = fetch_ollama_tags(base_url, timeout=2.5, max_bytes=_MAX_DISCOVERY_BYTES)
-
         for m in data.get("models", []):
             if m.get("name") and str(m.get("name")) not in discovered:
                 discovered.append(str(m.get("name")))
-
         return discovered
-
     except Exception:
         return discovered
 
@@ -617,22 +593,16 @@ class TeamRoleModelRegistry:
 
     def load_saved_config(self):
         """Loads saved team role-to-model configuration overrides."""
-
         cfg_file = self.get_config_path()
-
         if cfg_file.is_file():
             try:
                 data = json.loads(cfg_file.read_text(encoding="utf-8"))
-
                 if isinstance(data, dict):
                     for r, m in data.items():
                         canon = self.ROLE_ALIASES.get(r.lower())
-
                         if canon and isinstance(m, str) and m.strip():
                             self.role_models[canon] = m.strip()
-
                             self.custom_roles.add(canon)
-
             except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
                 logger.warning(
                     "Failed to load team configuration from %s: %s", cfg_file, exc
@@ -640,16 +610,12 @@ class TeamRoleModelRegistry:
 
     def save_config(self):
         """Persists custom team role-to-model assignments to ~/.pai/team_config.json."""
-
         cfg_file = self.get_config_path()
-
         try:
             cfg_file.parent.mkdir(parents=True, exist_ok=True)
-
             cfg_file.write_text(
                 json.dumps(self.role_models, indent=2), encoding="utf-8"
             )
-
         except (OSError, TypeError, ValueError) as exc:
             logger.warning("Failed to save team configuration to %s: %s", cfg_file, exc)
 
@@ -738,24 +704,18 @@ class TeamRoleModelRegistry:
 
     def reset_to_defaults(self, persist: bool = True) -> str:
         """Resets all team role models to automatic intelligent defaults."""
-
         self.custom_roles.clear()
-
         cfg_file = self.get_config_path()
-
         if cfg_file.is_file():
             try:
                 cfg_file.unlink()
-
             except OSError as exc:
                 logger.warning(
                     "Failed to remove team configuration %s during reset: %s",
                     cfg_file,
                     exc,
                 )
-
         self._initialize_mappings()
-
         return "All team roles have been reset to automatic intelligent defaults."
 
     def format_config_help(self, color_enabled: bool = False) -> str:

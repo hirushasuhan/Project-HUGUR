@@ -62,22 +62,17 @@ class FrozenTestSuite:
     @classmethod
     def create(cls, test_code: str, source: str = "model") -> FrozenTestSuite:
         """Parses, counts assertions, extracts referenced symbols and test IDs, and computes SHA-256 hash."""
-
         clean_code = test_code.strip()
-
         if not clean_code:
             raise VacuousTestError("Test suite is empty")
 
         try:
             tree = ast.parse(clean_code, filename="test_suite.py")
-
         except SyntaxError as e:
             raise TestSyntaxError(f"Test suite has invalid syntax: {e}") from e
 
         # H3: Normalize top-level test function invocations into `if __name__ == '__main__':`
-
         # Prevents import-time execution crashes during module load while preserving standalone script capability
-
         test_func_names = {
             node.name
             for node in tree.body
@@ -96,9 +91,7 @@ class FrozenTestSuite:
             ):
                 if stmt.value.func.id in test_func_names:
                     main_calls.append(stmt)
-
                     continue
-
             new_body.append(stmt)
 
         if main_calls:
@@ -111,59 +104,45 @@ class FrozenTestSuite:
                 body=list(main_calls),
                 orelse=[],
             )
-
             new_body.append(main_if)
-
             tree.body = new_body
-
             ast.fix_missing_locations(tree)
-
             clean_code = ast.unparse(tree)
 
         symbols: set[str] = set()
-
         assertions = 0
-
         expected_ids: list[str] = []
-
         has_module_assert = False
 
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name.startswith("test"):
                 expected_ids.append(node.name)
-
             elif isinstance(node, ast.ClassDef):
                 is_tc = any(
                     (isinstance(base, ast.Name) and base.id == "TestCase")
                     or (isinstance(base, ast.Attribute) and base.attr == "TestCase")
                     for base in node.bases
                 )
-
                 if is_tc:
                     for sub in node.body:
                         if isinstance(sub, ast.FunctionDef) and sub.name.startswith(
                             "test"
                         ):
                             expected_ids.append(f"{node.name}.{sub.name}")
-
             elif isinstance(node, ast.Assert):
                 has_module_assert = True
 
         for walk_node in ast.walk(tree):
             if isinstance(walk_node, ast.Assert):
                 assertions += 1
-
             elif isinstance(walk_node, ast.Call):
                 # Check for unittest assertions (self.assertEqual, etc.)
-
                 if isinstance(
                     walk_node.func, ast.Attribute
                 ) and walk_node.func.attr.startswith("assert"):
                     assertions += 1
-
                 elif isinstance(walk_node.func, ast.Name):
                     symbols.add(walk_node.func.id)
-
                 elif isinstance(walk_node.func, ast.Attribute) and isinstance(
                     walk_node.func.value, ast.Name
                 ):
@@ -177,7 +156,6 @@ class FrozenTestSuite:
 
         if has_module_assert and not expected_ids:
             expected_ids.append("<module>")
-
         elif has_module_assert and expected_ids:
             expected_ids.insert(0, "<module>")
 
@@ -337,23 +315,15 @@ def _stage_single_file_atomic(
     overwrite: bool = False,
 ) -> str:
     """
-
     Shared race-free atomic file staging helper (ADR-011 v2.1).
-
     - Strictly rejects symlinks in out_dir and destination file.
-
     - Rejects directories matching target filename.
-
     - If overwrite is False: uses atomic os.O_CREAT | os.O_EXCL to prevent collisions.
-
     - If overwrite is True: writes to temporary file, fsyncs, and atomically replaces via os.replace.
-
     """
-
     abs_out = os.path.abspath(out_dir)
 
     # Check for symlink in out_dir itself
-
     if os.path.islink(abs_out):
         raise ValueError(f"Symlinks strictly rejected in staging target: {abs_out}")
 
@@ -362,30 +332,23 @@ def _stage_single_file_atomic(
     dest_path = os.path.join(abs_out, filename)
 
     # Check destination is not an existing directory
-
     if os.path.isdir(dest_path):
         raise IsADirectoryError(
             f"Target destination is a directory, not a regular file: {dest_path}"
         )
 
     # Reject symlink destination both with and without overwrite
-
     if os.path.islink(dest_path):
         raise ValueError(f"Symlink destination rejected: {dest_path}")
 
     if not overwrite:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY
-
         try:
             fd = os.open(dest_path, flags, 0o644)
-
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(content)
-
                 f.flush()
-
                 os.fsync(f.fileno())
-
         except FileExistsError:
             raise FileExistsError(
                 f"Refusing to overwrite existing file '{dest_path}'. Use --overwrite to replace."
@@ -393,7 +356,6 @@ def _stage_single_file_atomic(
 
     else:
         # Atomic replace via temporary file in target directory
-
         atomic_write_text(
             dest_path,
             content,

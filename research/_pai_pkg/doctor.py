@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import platform
 import statistics
@@ -24,6 +25,8 @@ from research.config import (
 )
 from research.hardware_telemetry import HardwareTelemetry
 from research.router import ModelRouter
+
+_diagnostic_log = logging.getLogger(__name__)
 
 _cli_main_hook: Callable[[list[str]], int] | None = None
 
@@ -252,7 +255,6 @@ def _run_doctor_smoke_tests() -> list[dict[str, Any]]:
 # -----------------------------------------------------------------------------
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Runs comprehensive system diagnostics, candidate eligibility, ingestion limits, and e2e smoke checks."""
-
     if getattr(args, "clear_shadow", False) or getattr(args, "reset_shadow", False):
         if not getattr(args, "yes", False):
             print(
@@ -260,39 +262,26 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 "Pass --yes to confirm.",
                 file=sys.stderr,
             )
-
             return 1
-
         try:
             from research.pai_core_bridge import clear_shadow_log
 
             archived = clear_shadow_log()
-
             if archived:
                 print(
                     f"Warning: Active evaluation window invalidated. Shadow log archived to {archived}."
                 )
-
             else:
                 print("Shadow discrepancy telemetry log reset.")
-
             return 0
-
         except Exception as e:
             print(f"Failed to clear shadow log: {e}", file=sys.stderr)
-
             return 1
-
     # Check core bridge availability & ingest limits
-
     core_bridge_ok = True
-
     core_bridge_err_msg = ""
-
     bin_path = None
-
     bin_sha = None
-
     try:
         from research.pai_core_bridge import (
             CoreBridgeUnavailableError,
@@ -306,78 +295,54 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
         try:
             bin_path = find_core_binary()
-
             bin_sha = get_core_binary_hash()
-
         except Exception:
             bin_path = None
-
             bin_sha = None
-
         if is_rust_core_enabled() and not is_python_fallback_forced():
             find_core_binary()
-
         ingest_limits = get_ingest_limits()
-
     except CoreBridgeUnavailableError as e:
         core_bridge_ok = False
-
         core_bridge_err_msg = (
             f"pai-core bridge unavailable ({e}). Build with 'cargo build --release' in core/ "
             "or set PAI_RUST_FALLBACK_PYTHON=1 to select the Python reference path."
         )
-
         from research.pai_core_bridge import py_get_ingest_limits
 
         ingest_limits = py_get_ingest_limits()
 
     telem = HardwareTelemetry()
-
     snap = telem.get_system_snapshot()
-
     gpu_desc = probe_gpu()
-
     ollama_status = probe_ollama_server()
 
     # Router & Profile diagnostics
-
     router = ModelRouter(load_system_profile=True)
-
     prof_path = get_machine_profile_path()
-
     has_profile = os.path.exists(prof_path) and router.machine_profile is not None
 
     avail_ram = snap.get("avail_ram_mb", 0.0) or 0.0
 
     # Build candidate eligibility table
-
     candidates_status = []
-
     for name, c in router.candidates.items():
         fit, fit_msg = router.check_candidate_fit(c, avail_ram)
-
         is_calibrated = bool(
             router.machine_profile
             and name in router.machine_profile.get("calibrated_profiles", {})
         )
-
         if is_calibrated:
-            cal_delta = router.machine_profile["calibrated_profiles"][name].get(
+            cal_delta = (router.machine_profile or {})["calibrated_profiles"][name].get(
                 "host_delta_mb"
             )
-
             req_ram = round(cal_delta + c.headroom_mb, 1)
-
             cal_status = f"Calibrated ({cal_delta:.1f} MB)"
-
         elif has_profile:
             req_ram = round(c.host_delta_mb * 1.5 + c.headroom_mb, 1)
-
             cal_status = "Uncalibrated (1.5x rule)"
-
         else:
             req_ram = round(c.host_delta_mb * 1.5 + c.headroom_mb, 1)
-
             cal_status = "Not calibrated -- run pai calibrate"
 
         candidates_status.append(
@@ -396,21 +361,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
 
     # Per-task-class routing admission check
-
     budget = snap.get("budget")
-
     task_routes: dict[str, Any] = {}
-
     for t_cls in ("code", "analyze", "docs", "forecast", "chat"):
         try:
             dec = router.route(t_cls, budget=budget)
-
             task_routes[t_cls] = {
                 "selected_model": dec.selected_model,
                 "admitted": dec.selected_model is not None,
                 "reason_codes": dec.reason_codes,
             }
-
         except Exception as e:
             task_routes[t_cls] = {
                 "selected_model": None,
@@ -419,26 +379,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             }
 
     # Sandbox Execution Boundary Probe (ADR-011 / M2a)
-
     try:
         from research.sandbox import is_sandbox_supported, probe_system_boundary
 
         if is_sandbox_supported():
             s_ok, s_msg = probe_system_boundary()
-
             sandbox_info = {
                 "supported": True,
                 "verified": s_ok,
                 "message": s_msg,
             }
-
         else:
             sandbox_info = {
                 "supported": False,
                 "verified": False,
                 "message": f"Sandbox boundary not supported on {sys.platform}",
             }
-
     except Exception as e:
         sandbox_info = {
             "supported": False,
@@ -447,39 +403,29 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         }
 
     # Run mock-server smoke tests for code, analyze, docs, forecast (unless --skip-smoke)
-
     if getattr(args, "skip_smoke", False):
         smoke_results = []
-
     else:
         try:
             from research.pai_core_bridge import set_telemetry_source
 
             set_telemetry_source("doctor")
-
         except ImportError:
             pass
-
         try:
             smoke_results = _run_doctor_smoke_tests()
-
         finally:
             try:
                 from research.pai_core_bridge import set_telemetry_source
 
                 set_telemetry_source("unknown")
-
             except ImportError:
                 pass
 
     # Build end-to-end pass/fail check table
-
     os_ok = bool((snap.get("cpu_cores") or 0) > 0 and avail_ram > 0)
-
     sb_ok = bool(sandbox_info.get("verified"))
-
     ram_admit_ok = any(c["eligible"] for c in candidates_status)
-
     limits_ok = bool(
         ingest_limits.get("max_file_size_bytes", 0) > 0
         and ingest_limits.get("max_total_bytes", 0) > 0
@@ -514,9 +460,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ]
 
     # Core bridge shadow discrepancy diagnostic
-
     bridge_mode = "unknown"
-
     try:
         from research.pai_core_bridge import (
             get_bridge_mode,
@@ -529,7 +473,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
 
         bridge_mode = get_bridge_mode()
-
         if not core_bridge_ok:
             checks_table.append(
                 {
@@ -538,7 +481,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "detail": core_bridge_err_msg,
                 }
             )
-
         elif is_python_fallback_forced():
             checks_table.append(
                 {
@@ -547,7 +489,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "detail": "fallback to Python active",
                 }
             )
-
         elif bridge_mode == "binary-missing fallback":
             checks_table.append(
                 {
@@ -556,7 +497,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "detail": "fallback to Python active (pai-core binary missing or failed handshake)",
                 }
             )
-
         elif not is_rust_core_enabled():
             checks_table.append(
                 {
@@ -565,7 +505,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "detail": "not active (flag off)",
                 }
             )
-
         elif not is_shadow_compare_enabled():
             checks_table.append(
                 {
@@ -574,60 +513,39 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "detail": "comparison disabled",
                 }
             )
-
         else:
             comparisons, discrepancies, _ = get_shadow_stats()
-
             summary = get_shadow_telemetry_summary()
-
             cli_comps = summary.get("cli_comparisons", 0)
-
             cli_disc = summary.get("cli_discrepancies", 0)
-
             corrupt = summary.get("corrupt_lines", 0)
-
             log_write_fail = summary.get("log_write_failures", 0)
-
             binary_rebuild = summary.get("binary_rebuild_detected", False)
-
             bin_hashes = summary.get("binary_hashes", [])
 
             if binary_rebuild:
                 detail_str = f"Multiple pai-core binary hashes detected ({bin_hashes}); binary rebuild occurred during window (window invalidated)"
-
                 passed_val = False
-
             elif log_write_fail > 0:
                 detail_str = f"Log write failure detected ({log_write_fail} failure(s)); discrepancy could not be persisted (window invalidated)"
-
                 passed_val = False
-
             elif corrupt > 0:
                 detail_str = (
                     f"{corrupt} corrupt line(s) in shadow log (window invalidated)"
                 )
-
                 passed_val = False
-
             elif cli_disc > 0:
                 detail_str = f"{cli_disc} discrepancies in {cli_comps} CLI comparisons (window invalidated)"
-
                 passed_val = False
-
             elif cli_comps == 0:
                 detail_str = f"0 CLI comparisons (window not started; {comparisons} synthetic comparisons excluded)"
-
                 passed_val = True
-
             else:
                 w_comp = summary.get("window_complete", False)
-
                 comp_status = "WINDOW COMPLETE" if w_comp else "active window clean"
-
                 detail_str = (
                     f"0 discrepancies in {cli_comps} CLI comparisons ({comp_status})"
                 )
-
                 passed_val = True
 
             checks_table.append(
@@ -637,7 +555,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     "detail": detail_str,
                 }
             )
-
     except Exception as e:
         checks_table.append(
             {
@@ -665,9 +582,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         )
 
         shadow_summary = get_shadow_telemetry_summary()
-
         shadow_discrepancies_list = get_shadow_discrepancies()
-
     except Exception:
         shadow_summary = {
             "total_comparisons": 0,
@@ -676,7 +591,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "last_comparison_iso": None,
             "operations": {},
         }
-
         shadow_discrepancies_list = []
 
     doc_data: dict[str, Any] = {
@@ -707,7 +621,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "sha256": bin_sha,
             "pinned_sha256": os.environ.get("PAI_CORE_SHA256"),
             "pinned_match": (
-                bin_sha.lower() == os.environ.get("PAI_CORE_SHA256").strip().lower()
+                bin_sha.lower() == os.environ.get("PAI_CORE_SHA256", "").strip().lower()
             )
             if (bin_sha and os.environ.get("PAI_CORE_SHA256"))
             else None,
@@ -718,293 +632,197 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
     if getattr(args, "json", False):
         print(json.dumps(doc_data, indent=2))
-
         return 0 if all_passed else 1
 
     # Human-readable output
-
     print("=" * 64)
-
     print("             HUGUR AI SYSTEM & HARDWARE DOCTOR")
-
     print("=" * 64)
-
     print(
         f"OS Platform          : {platform.system()} {platform.release()} ({platform.machine()})"
     )
-
     print(f"Python Runtime       : {platform.python_version()} [{sys.executable}]")
-
     print(f"Telemetry Source     : {snap.get('source')}")
-
     print(
         f"CPU Cores / Load     : {snap.get('cpu_cores')} cores / {snap.get('cpu_load_pct', 'n/a')}%"
     )
-
     print(
         f"RAM Total / Avail    : {snap.get('total_ram_gb', 'n/a')} GB / {snap.get('avail_ram_gb', 'n/a')} GB ({avail_ram:.1f} MB)"
     )
-
     print(f"Memory Pressure      : {snap.get('memory_load_pct', 'n/a')}%")
-
     batt = snap.get("battery")
-
     batt_str = (
         f"{batt['percent']}% ({'AC' if batt['on_ac'] else 'Battery'})"
         if batt
         else "Desktop / Non-battery"
     )
-
     print(f"Power / Battery      : {batt_str}")
-
     print(f"GPU / Display        : {gpu_desc}")
-
     print(f"Compute Tier         : {snap['budget'].compute_tier}")
 
     print("\n--- Model Server Status (Loopback) ---")
-
     if ollama_status["reachable"]:
         v_str = f"v{ollama_status['version']}" if ollama_status["version"] else "online"
-
         print(
             f"Ollama Server        : Reachable ({v_str}) on {ollama_status['endpoint']}"
         )
-
         loaded = ollama_status.get("resident_models", [])
-
         if loaded:
             print("Loaded Models in RAM :")
-
             for m in loaded:
                 print(
                     f"  * {m['name']} (RAM: {m['size_mb']} MB, VRAM: {m['vram_mb']} MB)"
                 )
-
         else:
             print("Loaded Models in RAM : None (cold / idle)")
-
     else:
         print(
             f"Ollama Server        : OFFLINE / UNREACHABLE on {ollama_status['endpoint']}"
         )
-
         print("  Notice: Run 'ollama serve' to enable local inference.")
 
     print("\n--- Machine Profile & Calibration ---")
-
     if has_profile:
         print(f"Machine Profile      : Active ({prof_path})")
-
     else:
         print("Machine Profile      : Not calibrated -- run hugur calibrate")
-
         print(
             "  Recommendation: Run 'hugur calibrate' to establish machine-specific baselines."
         )
 
     print("\n--- Safe Ingestion Limits ---")
-
     print(
         f"Max File / Run Bytes : {ingest_limits['max_file_size_bytes']} B / {ingest_limits['max_total_bytes']} B "
         f"(Max files: {ingest_limits['max_file_count']}, Max depth: {ingest_limits['max_depth']})"
     )
 
     print("\n--- Sandbox Execution Boundary ---")
-
     sb_info = doc_data.get("sandbox", {})
-
     if sb_info.get("verified"):
         print(f"Sandbox Boundary     : [VERIFIED FAIL-CLOSED] {sb_info.get('message')}")
-
     elif sb_info.get("supported"):
         print(f"Sandbox Boundary     : [FAILED] {sb_info.get('message')}")
-
     else:
         print(f"Sandbox Boundary     : [UNSUPPORTED] {sb_info.get('message')}")
 
     print("\n--- Candidate Eligibility Report ---")
-
     print(
         f"{'Model Name':<22} {'Req RAM':<12} {'Calibration':<24} {'License':<12} {'Fit Status'}"
     )
-
     print("-" * 80)
-
-    for c in candidates_status:
-        fit_lbl = "[ELIGIBLE]" if c["eligible"] else "[INSUFFICIENT RAM]"
-
+    for candidate_status in candidates_status:
+        fit_lbl = "[ELIGIBLE]" if candidate_status["eligible"] else "[INSUFFICIENT RAM]"
         print(
-            f"{c['name']:<22} {c['required_ram_mb']:<10.1f}MB {c['calibration_status']:<24} {c['license_status']:<12} {fit_lbl}"
+            f"{candidate_status['name']:<22} {candidate_status['required_ram_mb']:<10.1f}MB {candidate_status['calibration_status']:<24} {candidate_status['license_status']:<12} {fit_lbl}"
         )
 
     print("\n--- Core Bridge Shadow Telemetry ---")
-
     print(f"Bridge Mode          : [{bridge_mode}]")
-
     if bin_path:
         print(f"Core Binary Path     : {bin_path}")
-
         print(f"Core Binary SHA-256  : {bin_sha or 'unknown'}")
-
         pinned = os.environ.get("PAI_CORE_SHA256")
-
         if pinned:
             pinned_clean = pinned.strip().lower()
-
             match_str = (
                 "MATCH" if (bin_sha and bin_sha.lower() == pinned_clean) else "MISMATCH"
             )
-
             print(f"Pinned SHA-256 Check : [{match_str}] (target: {pinned_clean})")
-
     else:
         print("Core Binary Path     : None (binary missing or not resolved)")
-
     st = doc_data.get("shadow_telemetry", {})
-
     cli_comp = st.get("cli_comparisons", 0)
-
     cli_disc = st.get("cli_discrepancies", 0)
-
     tot_comp = st.get("total_comparisons", 0)
-
     tot_disc = st.get("total_discrepancies", 0)
-
     corrupt = st.get("corrupt_lines", 0)
-
     log_write_fail = st.get("log_write_failures", 0)
-
     w_start = (
         st.get("first_cli_comparison_iso")
         or "Window not started (awaits first CLI comparison)"
     )
-
     w_end = st.get("last_cli_comparison_iso") or "n/a"
-
     w_span_sec = st.get("cli_span_seconds", 0.0)
-
     w_span_days = w_span_sec / 86400.0
-
     w_comp = st.get("window_complete", False)
-
     if w_comp:
         w_status = "COMPLETE"
-
     elif st.get("window_active"):
         w_status = "ACTIVE"
-
     elif not st.get("window_started"):
         w_status = "NOT STARTED"
-
     else:
         w_status = "INVALIDATED"
 
     print(f"Evaluation Window    : [{w_status}]")
-
     print(
         f"Window Complete      : {w_comp} (Quotas met: {st.get('quotas_met', False)}, Span met: {st.get('span_met', False)})"
     )
-
     driver_comp = st.get("driver_comparisons", 0)
-
     manual_comp = st.get("manual_comparisons", 0)
-
     distinct_inputs = st.get("distinct_content_digests_count", 0)
-
     distinct_by_op = st.get("distinct_inputs_by_op", {})
-
     req_distinct = st.get(
         "required_distinct_inputs", {"ingest_file": 50, "ingest_folder": 20}
     )
-
     file_dist = distinct_by_op.get("ingest_file", 0)
-
     folder_dist = distinct_by_op.get("ingest_folder", 0)
-
     file_req = req_distinct.get("ingest_file", 50)
-
     folder_req = req_distinct.get("ingest_folder", 20)
-
     dist_met = st.get("distinct_inputs_met", False)
-
     print(
         f"CLI Comparisons (Req): {cli_comp:>5} / 1000 (driver: {driver_comp}, manual: {manual_comp}, discrepancies: {cli_disc})"
     )
-
     print(
         f"CLI Distinct Inputs  : ingest_file {file_dist}/{file_req}, ingest_folder {folder_dist}/{folder_req} (Met: {dist_met}, Total Unique: {distinct_inputs})"
     )
-
     print(
         f"Total Log Records    : {tot_comp} comparisons, {tot_disc} discrepancies, {corrupt} corrupt lines, {log_write_fail} write failures"
     )
-
     bin_hashes_list = st.get("binary_hashes", [])
-
     bin_hash_str = ", ".join(bin_hashes_list) if bin_hashes_list else "None recorded"
-
     print(f"Recorded Binary Hash : {bin_hash_str}")
-
     if st.get("binary_rebuild_detected"):
         print(
             "  WARNING: Multiple pai-core binary hashes detected in log! Binary was rebuilt during evaluation window."
         )
-
     if log_write_fail > 0:
         marker_p = st.get("write_failure_marker_path")
-
         marker_entry = st.get("write_failure_first_entry")
-
         if marker_p:
             print(f"Write Failure Marker : {marker_p}")
-
         if marker_entry:
             op_f = marker_entry.get("op", "unknown")
-
             type_f = marker_entry.get("type", "unknown")
-
             err_f = marker_entry.get("error", "unknown")
-
             ts_val = marker_entry.get("timestamp")
-
             ts_str = (
                 time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts_val))
                 if isinstance(ts_val, (int, float))
                 else "unknown"
             )
-
             print(
                 f"First Marker Entry   : [{ts_str}] op={op_f} type={type_f} error={err_f}"
             )
-
     print(f"CLI Window Span      : {w_start} -> {w_end} ({w_span_days:.1f} / 7.0 days)")
 
     cli_ops = st.get("cli_operations", {})
-
     if cli_ops:
         print("CLI Operations Breakdown (Counting Toward Quota):")
-
         for op_name, op_data in sorted(cli_ops.items()):
             print(
                 f"  * {op_name:<24}: {op_data.get('comparisons', 0):>4} comps, {op_data.get('discrepancies', 0):>2} disc"
             )
-
     else:
         print("CLI Operations Breakdown : None recorded yet")
 
     print("\n--- End-to-End Doctor Pass/Fail Table ---")
-
     print(f"{'Check Name':<22} {'Status':<10} {'Details'}")
-
     print("-" * 80)
-
     for ch in checks_table:
         st_lbl = "[PASS]" if ch["passed"] else "[FAIL]"
-
         print(f"{ch['check']:<22} {st_lbl:<10} {ch['detail']}")
-
     print("=" * 64)
-
     return 0 if all_passed else 1
 
 
@@ -1066,7 +884,7 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         try:
             evict_ollama_model(m_name, endpoint=base_url, timeout=5.0)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in unload")
 
         # Poll /api/ps until model is confirmed absent from resident memory (up to 10s)
         t_start = time.time()
@@ -1195,7 +1013,7 @@ def cmd_models_list(args: argparse.Namespace) -> int:
             and name in router.machine_profile.get("calibrated_profiles", {})
         )
         if is_cal:
-            cal_delta = router.machine_profile["calibrated_profiles"][name].get(
+            cal_delta = (router.machine_profile or {})["calibrated_profiles"][name].get(
                 "host_delta_mb"
             )
             req_ram = round(cal_delta + c.headroom_mb, 1)

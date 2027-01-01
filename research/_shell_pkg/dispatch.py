@@ -13,13 +13,9 @@ def execute_subcommand(
     main_fn: Callable[[list[str]], int] | None = None,
 ) -> int:
     """Dispatches a parsed slash/chat argv list into the canonical PAI CLI main()."""
-
     fn = main_fn if main_fn is not None else dispatch_cli_main
-
     try:
         return fn(argv)
-
     except SystemExit as se:
         code = se.code
-
         return int(code) if isinstance(code, int) else 1

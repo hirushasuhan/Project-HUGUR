@@ -231,6 +231,14 @@ class TestInteractiveShellADR014(unittest.TestCase):
     def setUp(self) -> None:
         from research import shell
 
+        # Rendering units stay independent of a running local model server.
+        # Residency-specific tests override this default within their own scope.
+        resident_probe = patch(
+            "research.router.ModelRouter.get_live_resident_model", return_value=None
+        )
+        resident_probe.start()
+        self.addCleanup(resident_probe.stop)
+
         shell._active_model_override = None
         shell._session_active_project = None
         os.environ.pop("PAI_ACTIVE_MODEL", None)

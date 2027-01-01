@@ -33,7 +33,7 @@ try:
     import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        import tests._bootstrap  # noqa: F401
+        from research.tests import _bootstrap  # noqa: F401
     except ImportError:
         pass
 

@@ -166,22 +166,16 @@ class _MultiAgentOfficeMixin:
         self._init_office_state()
 
     def _is_cancelled(self) -> bool:
-
         ev = getattr(self, "cancel_event", None)
-
         if ev is None:
             return False
-
         try:
             if callable(ev):
                 return bool(ev())
-
             if hasattr(ev, "is_set"):
                 return bool(ev.is_set())
-
         except Exception as exc:
             logger.warning("Cancellation check failed; treating run as active: %s", exc)
-
         return False
 
     def _init_office_state(self) -> None:
@@ -270,35 +264,24 @@ class _MultiAgentOfficeMixin:
         }
 
     def _sync_control_plane_state(self) -> None:
-
         st = getattr(self, "_office_state", None)
-
         if not isinstance(st, dict):
             return
-
         if self._ticket_board is not None:
             t_snap = self._ticket_board.snapshot()
-
             st["tickets"] = t_snap
-
             active_by_role: dict[str, str] = {}
-
             for tk in t_snap.get("tickets") or []:
                 owner = tk.get("checked_out_by") or tk.get("checkout_owner")
-
                 if tk.get("status") == "in_progress" and owner:
                     active_by_role[str(owner)] = str(tk.get("ticket_id") or "")
-
             for r_id, r_obj in (st.get("roles") or {}).items():
                 r_obj["active_ticket"] = active_by_role.get(r_id, "")
-
         if self._budget_policy is not None:
             st["budget"] = self._budget_policy.snapshot()
-
         if self.control_plane is not None:
             try:
                 st["org_chart"] = self.control_plane.load_org_roster()
-
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.debug("Failed to load org roster for office state: %s", exc)
 
@@ -435,20 +418,14 @@ class _MultiAgentOfficeMixin:
         }
 
     def _emit_office_state(self) -> None:
-
         cb = getattr(self, "event_callback", None)
-
         if cb is None:
             return
-
         try:
             snap = self.get_office_snapshot()
-
             deliv = self._office_state.get("deliverables")
-
             if isinstance(deliv, dict) and deliv:
                 snap["deliverables"] = dict(deliv)
-
             snap["messages"] = [
                 {
                     "id": m.msg_id,
@@ -461,9 +438,7 @@ class _MultiAgentOfficeMixin:
                 }
                 for m in self.conversation_log[-40:]
             ]
-
             cb(snap)
-
         except Exception as exc:
             logger.debug("Office state callback raised error: %s", exc)
 
@@ -494,57 +469,40 @@ class _MultiAgentOfficeMixin:
         cloud_fallback_used: bool | None = None,
         artifact: str | None = None,
     ) -> None:
-
         roles = self._office_state.get("roles") or {}
-
         r = roles.get(role)
-
         if r is not None:
             now = time.time()
-
             if status is not None:
                 r["status"] = status
-
                 if status == "WORKING" and r.get("started_at") is None:
                     r["started_at"] = now
-
                 if status in ("DONE", "ERROR", "SKIPPED"):
                     r["finished_at"] = now
-
             if progress_pct is not None:
                 r["progress_pct"] = max(0, min(100, int(progress_pct)))
-
             if current_task is not None:
                 r["current_task"] = str(current_task)[:180]
-
             if actual_model is not None and actual_model:
                 r["actual_model_used"] = str(actual_model)
-
             if cloud_fallback_used is not None:
                 r["cloud_fallback_used"] = bool(cloud_fallback_used)
-
             if artifact:
                 arts = r.setdefault("artifacts", [])
-
                 if artifact not in arts:
                     arts.append(artifact)
-
             r["assigned_model"] = self.registry.role_models.get(
                 role, r.get("assigned_model", "auto")
             )
-
         if status == "WORKING":
             self._office_state["active_role"] = role
-
         if overall_pct is not None:
             self._office_state["overall_progress_pct"] = max(
                 int(self._office_state.get("overall_progress_pct") or 0),
                 0,
                 min(100, int(overall_pct)),
             )
-
         self._office_state["updated_at"] = time.time()
-
         self._emit_office_state()
 
     @staticmethod
@@ -690,55 +648,40 @@ class _MultiAgentOfficeMixin:
 
     def _build_role_control_context(self, role: str) -> str:
         """Assemble Paperclip charter, attached skills, active ticket, and PARA memory context."""
-
         blocks: list[str] = []
-
         roles_map = (
             (self._office_state.get("roles") or {})
             if isinstance(getattr(self, "_office_state", None), dict)
             else {}
         )
-
         r_meta = roles_map.get(role) or {}
-
         charter = str(r_meta.get("charter") or "").strip()
-
         reports_to = r_meta.get("reports_to")
-
         skills = [
             str(s) for s in (r_meta.get("desired_skills") or []) if str(s).strip()
         ]
-
         if charter or reports_to:
             blocks.append(
                 f"Org Charter (reports_to={reports_to or 'board'}): {charter}"
             )
-
         if skills:
             blocks.append(f"Attached Desk Skills: {', '.join(skills)}")
-
         t_id = (getattr(self, "_sprint_tickets_map", None) or {}).get(role) or str(
             r_meta.get("active_ticket") or ""
         )
-
         if t_id and self._ticket_board is not None:
             tk = self._ticket_board.get_ticket(t_id)
-
             if tk is not None:
                 blocks.append(
                     f"Checked-Out Ticket [{tk.ticket_id}] ({tk.status}): {tk.title}"
                 )
-
         if self.control_plane is not None and self._persist_para_memory:
             try:
                 para_ctx = self.control_plane.para.format_context_for_role()
-
                 if para_ctx:
                     blocks.append(para_ctx)
-
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.debug("Failed to format PARA role context: %s", exc)
-
         return "\n".join(blocks)
 
     def _record_budget_usage(
@@ -838,18 +781,12 @@ class _MultiAgentOfficeMixin:
         timeout: float = 240.0,
     ) -> str:
         """
-
         Invokes model assigned to the role with memory-safe sequential eviction,
-
         Paperclip lifecycle/budget guardrails, charter/skill injection,
-
         direct cloud/zero-key routing, and optional cloud fallback when local execution fails.
-
         """
-
         if self._is_cancelled():
             self._last_error = "Sprint cancelled by user."
-
             return ""
 
         roles_map = (
@@ -857,50 +794,38 @@ class _MultiAgentOfficeMixin:
             if isinstance(getattr(self, "_office_state", None), dict)
             else {}
         )
-
         if (roles_map.get(role) or {}).get("lifecycle_state") == "paused":
             self._set_role_state(
                 role, status="PAUSED", current_task="Paused via Org Control Plane"
             )
-
             self._add_role_thought(
                 role, "Desk paused via Org Control Plane; skipping call."
             )
-
             return ""
 
         if self._budget_policy is not None:
             ok_budget, budget_reason = self._budget_policy.can_admit(
                 critical=(role == "project_manager")
             )
-
             if not ok_budget:
                 self._last_error = f"Budget guardrail hold: {budget_reason}"
-
                 self._office_state["status"] = "PAUSED"
-
                 self._set_role_state(
                     role, status="PAUSED", current_task=budget_reason[:120]
                 )
-
                 self._add_role_thought(
                     role, f"Paused by budget guardrail: {budget_reason}"
                 )
-
                 self._emit_office_state()
-
                 return ""
 
         primary_model = self.registry.role_models.get(role, "qwen2.5-coder:1.5b")
-
         fallbacks = self.registry.role_fallbacks.get(role, [])
-
         candidate_queue = [primary_model] + [
             fb for fb in fallbacks if fb != primary_model
         ]
 
         ctrl_ctx = self._build_role_control_context(role)
-
         ctrl_block = (
             f"\nPaperclip Org & Memory Context:\n{ctrl_ctx}\n" if ctrl_ctx else ""
         )
@@ -917,55 +842,38 @@ class _MultiAgentOfficeMixin:
         from research._shell_pkg.dispatch import CaptureStream, execute_subcommand  # noqa: F401
 
         exec_fn = self.executor or execute_subcommand
-
         prev_disable_failover = os.environ.get("PAI_DISABLE_CHAT_FAILOVER")
-
         os.environ["PAI_DISABLE_CHAT_FAILOVER"] = "1"
-
         cloud_candidate_attempted = False
-
         try:
             for attempt_model in candidate_queue:
                 if self._is_cancelled():
                     self._last_error = "Sprint cancelled by user."
-
                     return ""
 
                 # Route explicit Cloud / Zero-Key / Custom Cloud models directly when no test executor is injected
-
                 if self.executor is None and _is_cloud_model_name(attempt_model):
                     cloud_candidate_attempted = True
-
                     self._add_role_thought(
                         role, f"Routing task to assigned Cloud model '{attempt_model}'."
                     )
-
                     ok_c, out_c, used_c = self._try_cloud_persona_query(
                         role, persona_prompt, attempt_model, timeout
                     )
-
                     if ok_c:
                         thought_s, clean_c = self._extract_thought_summary(out_c)
-
                         if thought_s:
                             self._add_role_thought(role, thought_s)
-
                         self._set_role_state(role, actual_model=used_c or attempt_model)
-
                         self._record_budget_usage(role, persona_prompt, clean_c)
-
                         return clean_c
-
                     self._last_error = out_c
-
                     self.output_fn(
                         f"  ⚠️ [Cloud Failover] Role '{role}' on '{attempt_model}' failed ({out_c})."
                     )
-
                     continue
 
                 # Sequential RAM/VRAM safety: evict previous local Ollama weights before loading a different local model
-
                 if (
                     self.executor is None
                     and self._execution_policy.get("evict_between_roles", True)
@@ -981,7 +889,6 @@ class _MultiAgentOfficeMixin:
                         evicted = evict_ollama_loaded_models(
                             except_model=attempt_model, timeout=2.0
                         )
-
                         if evicted:
                             self._add_role_thought(
                                 role,
@@ -1002,46 +909,33 @@ class _MultiAgentOfficeMixin:
                     self._add_role_thought(
                         role, f"Running local GGUF sidecar '{attempt_model}'..."
                     )
-
                     try:
                         from research.local_sidecars import SidecarRuntimeManager
 
                         sc = SidecarRuntimeManager()
-
                         ok_sc, sc_out = sc.query_llama_cpp(
                             persona_prompt,
                             model_name=attempt_model,
                             timeout=min(timeout, 240.0),
                         )
-
                         if ok_sc and sc_out and len(sc_out.strip()) > 20:
                             thought_s, clean_sc = self._extract_thought_summary(
                                 sc_out.strip()
                             )
-
                             if thought_s:
                                 self._add_role_thought(role, thought_s)
-
                             self._set_role_state(role, actual_model=attempt_model)
-
                             self._record_budget_usage(role, persona_prompt, clean_sc)
-
                             return clean_sc
-
                         err_text = sc_out or "Ternary Bonsai sidecar unavailable"
-
                     except Exception as exc:
                         err_text = str(exc)
-
                     err_note = self._extract_concise_error(err_text)
-
                     if err_note:
                         self._last_error = err_note
-
                         self.output_fn(
                             f"  ⚠️ [Sidecar Failover] Role '{role}' on '{attempt_model}' unavailable ({err_note}). Falling back..."
                         )
-
                     if (
                         len(candidate_queue) > 1
                         and attempt_model != candidate_queue[-1]
@@ -1049,9 +943,7 @@ class _MultiAgentOfficeMixin:
                         next_model = candidate_queue[
                             candidate_queue.index(attempt_model) + 1
                         ]
-
                         self.registry.role_models[role] = next_model
-
                     continue
 
                 exec_argv = [
@@ -1061,22 +953,15 @@ class _MultiAgentOfficeMixin:
                     "--model-timeout",
                     str(timeout),
                 ]
-
                 if "gemma" in attempt_model.lower():
                     exec_argv.append("--gemma4-opt-in")
-
                 exec_argv += ["--", persona_prompt]
-
                 self._add_role_thought(
                     role, f"Running local model '{attempt_model}'..."
                 )
-
                 cap_out = io.StringIO()
-
                 cap_err = io.StringIO()
-
                 rc = 0
-
                 err_text = ""
 
                 try:
@@ -1085,74 +970,52 @@ class _MultiAgentOfficeMixin:
                         contextlib.redirect_stderr(cap_err),
                     ):
                         ret = exec_fn(exec_argv)
-
                     rc = ret if isinstance(ret, int) else 0
-
                     out = cap_out.getvalue().strip()
-
                     err_text = cap_err.getvalue().strip()
-
                     if rc == 0 and out and len(out) > 20:
                         self._last_loaded_local_model = attempt_model
-
                         thought_s, clean_out = self._extract_thought_summary(out)
-
                         if thought_s:
                             self._add_role_thought(role, thought_s)
-
                         self._set_role_state(role, actual_model=attempt_model)
-
                         self._record_budget_usage(role, persona_prompt, clean_out)
-
                         return clean_out
-
                 except Exception as e:
                     rc = 1
-
                     err_text = f"{cap_err.getvalue().strip()} {e}".strip()
 
                 if self._is_service_offline_error(err_text):
                     self._service_offline = True
-
                     self._last_error = self._extract_concise_error(err_text) or (
                         "Local AI service (Ollama) is not running on 127.0.0.1:11434. "
                         "Run 'hugur setup' or start Ollama from the Start Menu."
                     )
-
                     self.output_fn(f"  ❌ [{role}] {self._last_error}")
-
                     break
 
                 err_note = self._extract_concise_error(err_text)
-
                 if err_note:
                     self._last_error = err_note
-
                     self.output_fn(
                         f"  ⚠️ [Failover Warning] Role '{role}' on '{attempt_model}' failed ({err_note}). Checking alternatives..."
                     )
 
                 # If failed or returned empty, record failover and try next model
-
                 if len(candidate_queue) > 1 and attempt_model != candidate_queue[-1]:
                     next_model = candidate_queue[
                         candidate_queue.index(attempt_model) + 1
                     ]
-
                     self.output_fn(
                         f"  🔄 [Auto-Switch] Role '{role}' switching from '{attempt_model}' -> '{next_model}'..."
                     )
-
                     self.registry.role_models[role] = next_model
 
             # Cloud Fallback when local execution is constrained / offline / fails,
-
             # permitted ONLY when offline air-gap is NOT active and either real runtime or explicit allow_cloud_fallback=True.
-
             cloud_permitted = (
                 self.executor is None or self.allow_cloud_fallback is True
             ) and (self.allow_cloud_fallback is not False)
-
             if (
                 cloud_permitted
                 and not cloud_candidate_attempted
@@ -1163,51 +1026,38 @@ class _MultiAgentOfficeMixin:
                         role,
                         "Offline Air-Gap active: cloud fallback blocked fail-closed.",
                     )
-
                 elif _has_usable_cloud_models():
                     self._add_role_thought(
                         role,
                         "Local model unavailable or memory-constrained; engaging Cloud AI fallback...",
                     )
-
                     ok_fb, out_fb, used_fb = self._try_cloud_persona_query(
                         role, persona_prompt, "auto", timeout
                     )
-
                     if ok_fb:
                         self._service_offline = False
-
                         self._last_error = ""
-
                         thought_s, clean_fb = self._extract_thought_summary(out_fb)
-
                         if thought_s:
                             self._add_role_thought(role, thought_s)
-
                         self._set_role_state(
                             role,
                             status="FALLBACK_CLOUD",
                             actual_model=used_fb or "cloud:auto",
                             cloud_fallback_used=True,
                         )
-
                         self.log_and_display_message(
                             sender="project_manager",
                             recipient=role,
                             performative="FAILOVER",
                             content_preview=f"Memory/local fallback -> Cloud AI ({used_fb or 'auto'})",
                         )
-
                         self._record_budget_usage(role, persona_prompt, clean_fb)
-
                         return clean_fb
-
                     self._last_error = self._last_error or out_fb
-
         finally:
             if prev_disable_failover is None:
                 os.environ.pop("PAI_DISABLE_CHAT_FAILOVER", None)
-
             else:
                 os.environ["PAI_DISABLE_CHAT_FAILOVER"] = prev_disable_failover
 

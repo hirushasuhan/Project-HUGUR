@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import subprocess
@@ -18,15 +19,15 @@ from research.hardware_telemetry import HardwareTelemetry
 from research.router import ModelRouter
 from research.subprocess_win32 import no_window_kwargs
 
+_diagnostic_log = logging.getLogger(__name__)
+
 
 # -----------------------------------------------------------------------------
 # Cross-Platform Hardware Diagnostics
 # -----------------------------------------------------------------------------
 def probe_gpu() -> str:
     """Probes host GPU / iGPU across Windows, Linux, and macOS without blocking."""
-
     # 1. Check nvidia-smi if installed
-
     try:
         res = subprocess.run(
             ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
@@ -39,17 +40,14 @@ def probe_gpu() -> str:
             ),
             check=False,
         )
-
         if res.returncode == 0 and res.stdout.strip():
             return "; ".join(
                 [line.strip() for line in res.stdout.splitlines() if line.strip()]
             )
-
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     # 2. Windows: query CIM / WMI
-
     if sys.platform == "win32":
         try:
             cmd = [
@@ -59,7 +57,6 @@ def probe_gpu() -> str:
                 "-Command",
                 "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name",
             ]
-
             res = subprocess.run(
                 cmd,
                 **no_window_kwargs(
@@ -72,41 +69,33 @@ def probe_gpu() -> str:
                 ),
                 check=False,
             )
-
             if res.returncode == 0 and res.stdout.strip():
                 gpus = [
                     line.strip() for line in res.stdout.splitlines() if line.strip()
                 ]
-
                 if gpus:
                     return ", ".join(gpus)
-
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     # 3. Linux: lspci or DRM
-
     elif sys.platform.startswith("linux"):
         try:
             res = subprocess.run(
                 ["lspci"], capture_output=True, text=True, timeout=1.5, check=False
             )
-
             if res.returncode == 0 and res.stdout.strip():
                 gpus = [
                     line.split(":")[-1].strip()
                     for line in res.stdout.splitlines()
                     if any(k in line for k in ("VGA", "3D", "Display"))
                 ]
-
                 if gpus:
                     return "; ".join(gpus)
-
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     # 4. macOS: system_profiler
-
     elif sys.platform == "darwin":
         try:
             res = subprocess.run(
@@ -116,19 +105,16 @@ def probe_gpu() -> str:
                 timeout=2.5,
                 check=False,
             )
-
             if res.returncode == 0 and res.stdout.strip():
                 models = [
                     line.split(":", 1)[1].strip()
                     for line in res.stdout.splitlines()
                     if "Chipset Model:" in line
                 ]
-
                 if models:
                     return ", ".join(models)
-
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     return "Integrated / Standard Display (No discrete GPU probed)"
 
@@ -158,7 +144,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, A
         out["version"] = data.get("version")
         out["reachable"] = True
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_ollama_server")
 
     try:
         # Check installed models (/api/tags)
@@ -168,7 +154,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, A
             if isinstance(m, dict) and m.get("name"):
                 out["models"].append(m["name"])
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_ollama_server")
 
     if not out["reachable"]:
         return out
@@ -187,7 +173,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, A
                 }
             )
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_ollama_server")
 
     return out
 
@@ -234,22 +220,16 @@ def call_model_generate(
     seed: int | None = None,
 ) -> str:
     """
-
     Invokes model generation via local Ollama or 3rd-party Cloud AI (Gemini, OpenAI, Groq, DeepSeek).
-
     Enforces Threat T21 / loopback binding invariants for local server.
-
     """
-
     if timeout is None:
         try:
             timeout = float(os.environ.get("PAI_MODEL_TIMEOUT", "300.0"))
-
         except Exception:
             timeout = 300.0
 
     # 1. Check for 3rd-Party Cloud AI model selection
-
     try:
         from research.cloud_ai import (
             get_active_cloud_provider,
@@ -261,22 +241,16 @@ def call_model_generate(
             ok_cloud, reply_cloud = query_cloud_ai(
                 prompt, model=model_name, timeout=timeout
             )
-
             if ok_cloud:
                 return _truncate_repetitive_loops(reply_cloud)
-
             raise RuntimeError(f"Cloud AI generation failed: {reply_cloud}")
-
     except Exception:
         if "is_cloud_model" in locals() and is_cloud_model(model_name):
             raise
 
     url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
-
     parts = urllib.parse.urlsplit(url)
-
     hostname = (parts.hostname or "").lower()
-
     if hostname not in ("127.0.0.1", "localhost", "::1", "[::1]"):
         raise ValueError(f"Model server endpoint must be local loopback, got '{url}'")
 
@@ -286,25 +260,19 @@ def call_model_generate(
         "stream": False,
         "think": False,
     }
-
     options: dict[str, Any] = {
         "num_predict": int(os.environ.get("PAI_NUM_PREDICT", "4096")),
         "repeat_penalty": float(os.environ.get("PAI_REPEAT_PENALTY", "1.18")),
         "repeat_last_n": int(os.environ.get("PAI_REPEAT_LAST_N", "64")),
     }
-
     if temperature is not None:
         options["temperature"] = float(temperature)
-
     if seed is not None:
         options["seed"] = int(seed)
-
     if len(prompt) > 6000:
         options["num_ctx"] = int(os.environ.get("PAI_NUM_CTX", "16384"))
-
     elif len(prompt) > 2000 or "code" in prompt.lower() or "file" in prompt.lower():
         options["num_ctx"] = int(os.environ.get("PAI_NUM_CTX", "8192"))
-
     if options:
         req_payload["options"] = options
 
@@ -317,22 +285,16 @@ def call_model_generate(
     )
 
     def _execute_req() -> str:
-
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             resp_json = json.loads(resp.read().decode("utf-8"))
-
             raw = str(resp_json.get("response", ""))
-
             return _truncate_repetitive_loops(raw)
 
     try:
         return _execute_req()
-
     except Exception as e:
         is_http_err = isinstance(e, urllib.error.HTTPError)
-
         err_str = str(e).lower()
-
         is_conn_refused = not is_http_err and (
             isinstance(e, ConnectionRefusedError)
             or (
@@ -344,23 +306,20 @@ def call_model_generate(
                 )
             )
         )
-
         if is_conn_refused and hostname in ("127.0.0.1", "localhost", "::1", "[::1]"):
             try:
                 from research.service_manager import OllamaServiceManager
 
                 sm = OllamaServiceManager.get_instance()
-
                 ok, msg = sm.ensure_service_running()
-
                 if ok:
                     return _execute_req()
-
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in call_model_generate"
+                )
 
             # Failover to 3rd-Party Cloud AI if configured
-
             try:
                 from research.cloud_ai import (
                     get_active_cloud_provider,
@@ -368,15 +327,14 @@ def call_model_generate(
                 )
 
                 cloud_prov = get_active_cloud_provider()
-
                 if cloud_prov:
                     ok_c, res_c = query_cloud_ai(prompt, timeout=timeout)
-
                     if ok_c:
                         return _truncate_repetitive_loops(res_c)
-
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in call_model_generate"
+                )
 
             from research.service_manager import SERVICE_OFFLINE_GUIDANCE
 

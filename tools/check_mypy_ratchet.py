@@ -102,6 +102,8 @@ def run_mypy(
         mypy_exe,
         "--config-file",
         str(cfg),
+        "--platform",
+        "linux",
         "--no-error-summary",
         "--no-color-output",
         "--show-error-codes",

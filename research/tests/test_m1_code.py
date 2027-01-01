@@ -17,7 +17,7 @@ except ImportError:
     try:
         from research.tests import _bootstrap  # noqa: E402, F401
     except ImportError:
-        import tests._bootstrap  # noqa: E402, F401
+        from research.tests import _bootstrap  # noqa: E402, F401
 
 from research.eval_m1 import extract_python_code, run_single_task_eval  # noqa: E402
 from research.eval_m1_dataset import TASKS  # noqa: E402

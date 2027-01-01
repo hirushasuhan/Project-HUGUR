@@ -115,44 +115,32 @@ def _is_safe_literal(
     depth: int = 0,
 ) -> bool:
     """
-
     Returns True only if `node` is a safe literal (int, float, str, bytes, bool, None),
-
     `float('inf')`/`float('-inf')`, a literal container (list, tuple, set, dict) of safe literals,
-
     or a reference to a previously validated local variable in `allowed_vars`.
-
     Strictly rejects Ellipsis (...), arbitrary function/method calls, attributes, subscripts, etc.
-
     """
-
     if depth > MAX_RECURSION_DEPTH:
         return False
 
     if isinstance(node, ast.Constant):
         if node.value is Ellipsis:
             return False
-
         if isinstance(node.value, int) and not isinstance(node.value, bool):
             if node.value < MIN_INT64 or node.value > MAX_INT64:
                 return False
-
         if isinstance(node.value, float) and not isinstance(node.value, bool):
             if not math.isfinite(node.value):
                 return False
-
             if not allow_inexact_floats and round(node.value, 2) != node.value:
                 return False
-
         if isinstance(node.value, str):
             if "\0" in node.value or any(
                 0xD800 <= ord(c) <= 0xDFFF for c in node.value
             ):
                 return False
-
         if isinstance(node.value, bytes) and b"\0" in node.value:
             return False
-
         return isinstance(node.value, (int, float, str, bytes, bool, type(None)))
 
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
@@ -162,22 +150,16 @@ def _is_safe_literal(
             and not isinstance(node.operand.value, bool)
         ):
             op_val = node.operand.value
-
             if isinstance(op_val, int):
                 signed_val = -op_val if isinstance(node.op, ast.USub) else op_val
-
                 if signed_val < MIN_INT64 or signed_val > MAX_INT64:
                     return False
-
             elif isinstance(op_val, float):
                 if not math.isfinite(op_val):
                     return False
-
                 if not allow_inexact_floats and round(op_val, 2) != op_val:
                     return False
-
             return True
-
         return False
 
     if (
@@ -194,7 +176,6 @@ def _is_safe_literal(
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
         if len(node.elts) > MAX_COLLECTION_LENGTH:
             return False
-
         return all(
             _is_safe_literal(elt, allowed_vars, allow_inexact_floats, depth + 1)
             for elt in node.elts
@@ -203,7 +184,6 @@ def _is_safe_literal(
     if isinstance(node, ast.Dict):
         if len(node.keys) > MAX_COLLECTION_LENGTH:
             return False
-
         return all(
             k is not None
             and _is_safe_literal(k, allowed_vars, allow_inexact_floats, depth + 1)

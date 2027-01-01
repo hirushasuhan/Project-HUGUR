@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 
@@ -18,6 +19,8 @@ from research._shell_pkg.terminal import (
     set_terminal_title,
 )
 
+_diagnostic_log = logging.getLogger(__name__)
+
 
 def get_available_models() -> list[str]:
     """Returns list of installed local model names from Ollama, or fallback catalog."""
@@ -26,14 +29,14 @@ def get_available_models() -> list[str]:
         if info.get("reachable") and info.get("models"):
             return list(info["models"])
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in get_available_models")
     try:
         from research.router import ModelRouter
 
         router = ModelRouter(load_system_profile=True)
         return list(router.candidates.keys())
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in get_available_models")
     return ["qwen2.5-coder:7b", "qwen2.5-coder:1.5b", "llama3.2:3b", "llama3.2:1b"]
 
 
@@ -80,7 +83,7 @@ def switch_active_model(target_model_str: str, stream=sys.stdout) -> tuple[bool,
             )
             return True, f"Active model switched to cloud model '{target_model_str}'"
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in switch_active_model")
 
     resolved = resolve_model_name(target_model_str)
     avail = get_available_models()
@@ -134,7 +137,7 @@ def format_models_list(color_enabled: bool = False) -> str:
                     f"{prefix}{colorize(m_name, CYAN, color_enabled)} ({prov}{badge})"
                 )
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in format_models_list")
 
     lines.append(colorize("─" * 40, DIM, color_enabled))
     lines.append(

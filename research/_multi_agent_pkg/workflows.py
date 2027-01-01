@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from research._multi_agent_pkg.office import _MultiAgentOfficeMixin
 from research._multi_agent_pkg.policy import (
     SYNC_TOOL_NAME,
     PermissionDenied,
@@ -28,7 +29,7 @@ from research._multi_agent_pkg.policy import (
 logger = logging.getLogger("pai.multi_agent")
 
 
-class _MultiAgentWorkflowsMixin:
+class _MultiAgentWorkflowsMixin(_MultiAgentOfficeMixin):
     @staticmethod
     def _collect_codebase_context(
         project_dir: Path | None,
@@ -36,16 +37,11 @@ class _MultiAgentWorkflowsMixin:
         max_total_chars: int = 25000,
     ) -> str:
         """Extracts existing text source files from the active project with containment and secret filtering."""
-
         ok_dir, base_resolved, _ = _validate_workspace_dir(project_dir)
-
         if not ok_dir or base_resolved is None:
             return ""
-
         snippets = []
-
         total_len = 0
-
         priority_files = [
             "script.js",
             "index.html",
@@ -54,15 +50,11 @@ class _MultiAgentWorkflowsMixin:
             "app.py",
             "README.md",
         ]
-
         ordered_files: list[Path] = []
-
         for name in priority_files:
             cand = base_resolved / name
-
             if _is_safe_readable_workspace_file(cand, base_resolved):
                 ordered_files.append(cand)
-
         try:
             for cand in sorted(base_resolved.iterdir()):
                 if (
@@ -72,7 +64,6 @@ class _MultiAgentWorkflowsMixin:
                     and _is_safe_readable_workspace_file(cand, base_resolved)
                 ):
                     ordered_files.append(cand)
-
         except OSError as exc:
             logger.warning(
                 "Failed to enumerate workspace directory %s: %s", base_resolved, exc
@@ -94,62 +85,43 @@ class _MultiAgentWorkflowsMixin:
             ".bak",
             ".candidate",
         }
-
         run_nonce = ingest.generate_envelope_nonce()
-
         for f in ordered_files:
             if f.suffix.lower() in skip_exts:
                 continue
-
             try:
                 raw_bytes = f.read_bytes()
-
                 if b"\x00" in raw_bytes:
                     continue
-
                 content = ingest.sanitize_text_content(raw_bytes).strip()
-
                 if not content:
                     continue
-
                 if ingest.scan_secret_content(content, file_path=f.name) is not None:
                     continue
-
                 if len(content) > max_chars_per_file:
                     content = (
                         content[:max_chars_per_file]
                         + "\n... [truncated for context budget] ..."
                     )
-
                 lang_tag = f.suffix.lstrip(".") or "text"
-
                 if lang_tag == "js":
                     lang_tag = "javascript"
-
                 elif lang_tag == "py":
                     lang_tag = "python"
-
                 raw_snippet = f"[File: {f.name} ({len(raw_bytes):,} bytes)]\n```{lang_tag}\n{content}\n```"
-
                 wrapped = ingest.wrap_untrusted_envelope(
                     raw_snippet,
                     header=f"Project File: {f.name}",
                     nonce=run_nonce,
                 )
-
                 if total_len + len(wrapped) > max_total_chars:
                     break
-
                 snippets.append(wrapped)
-
                 total_len += len(wrapped)
-
             except (OSError, UnicodeDecodeError, ValueError) as exc:
                 logger.debug("Skipping unreadable workspace file %s: %s", f, exc)
-
         if not snippets:
             return ""
-
         return "\n--- Active Project Codebase ---\n" + "\n\n".join(snippets)
 
     def _reject_sync(self, fname: str, reason: str) -> tuple[bool, str]:
@@ -302,30 +274,18 @@ class _MultiAgentWorkflowsMixin:
         max_matches: int = 25,
     ) -> dict[str, Any]:
         """
-
         Claude Code 'Explore' subagent contract:
-
         - CRITICAL: STRICT READ-ONLY MODE - NO FILE WRITES OR MODIFICATIONS.
-
         - Scans project codebase for symbols, functions, classes, and references.
-
         - Emits file_path:line_number citations and structural summary.
-
         """
-
         standalone = self._office_state.get("status") != "RUNNING"
-
         if standalone:
             self._service_offline = False
-
             self._last_error = ""
-
             self._execution_policy = assess_team_execution_policy(prefer_parallel=False)
-
             self._init_office_state()
-
             self._office_state["status"] = "RUNNING"
-
             self._set_role_state(
                 "project_manager",
                 status="WORKING",
@@ -333,7 +293,6 @@ class _MultiAgentWorkflowsMixin:
                 current_task=f"Dispatching codebase scout: '{query[:55]}'",
                 overall_pct=6,
             )
-
             self._add_role_thought(
                 "project_manager", f"Assigned Codebase Scout to inspect '{query[:80]}'."
             )
@@ -345,7 +304,6 @@ class _MultiAgentWorkflowsMixin:
             "scanned_files": [],
             "read_only_verified": True,
         }
-
         self._set_role_state(
             "explorer",
             status="WORKING",
@@ -353,7 +311,6 @@ class _MultiAgentWorkflowsMixin:
             current_task=f"Scanning codebase for '{query[:60]}'",
             overall_pct=12,
         )
-
         self.log_and_display_message(
             sender="project_manager",
             recipient="explorer",
@@ -362,18 +319,14 @@ class _MultiAgentWorkflowsMixin:
         )
 
         citations: list[str] = []
-
         scanned_files: list[str] = []
-
         relevant_code_snippets: list[str] = []
 
         ok_dir, base_resolved, _ = _validate_workspace_dir(project_dir)
-
         if ok_dir and base_resolved is not None:
             keywords = [
                 k.strip() for k in re.split(r"\s+", query) if len(k.strip()) > 2
             ]
-
             skip_exts = {
                 ".png",
                 ".jpg",
@@ -400,51 +353,36 @@ class _MultiAgentWorkflowsMixin:
                     and d.lower() not in ingest.DEFAULT_SENSITIVE_DIRS
                     and not ingest._is_symlink_or_reparse(os.path.join(root, d))
                 ]
-
                 for fname in sorted(files):
                     if any(
                         fname.endswith(ext) for ext in skip_exts
                     ) or fname.startswith("."):
                         continue
-
                     fpath = Path(root) / fname
-
                     if not _is_safe_readable_workspace_file(fpath, base_resolved):
                         continue
-
                     try:
                         rel_path = fpath.relative_to(base_resolved).as_posix()
-
                     except ValueError:
                         rel_path = fpath.name
-
                     try:
                         raw_bytes = fpath.read_bytes()
-
                         if b"\x00" in raw_bytes:
                             continue
-
                         clean_text = ingest.sanitize_text_content(raw_bytes)
-
                         if (
                             ingest.scan_secret_content(clean_text, file_path=rel_path)
                             is not None
                         ):
                             continue
-
                         scanned_files.append(rel_path)
-
                         for idx, line in enumerate(clean_text.splitlines(), 1):
                             line_str = line.strip()
-
                             if not line_str:
                                 continue
-
                             if any(k.lower() in line_str.lower() for k in keywords):
                                 citation = f"{rel_path}:{idx}: {line_str}"
-
                                 citations.append(citation)
-
                                 if len(citations) <= max_matches:
                                     relevant_code_snippets.append(citation)
 
@@ -452,9 +390,7 @@ class _MultiAgentWorkflowsMixin:
                         logger.debug("Skipping unreadable file during scan: %s", exc)
 
         results["citations"] = citations[:max_matches]
-
         results["scanned_files"] = scanned_files
-
         self._set_role_state(
             "explorer",
             status="WORKING",
@@ -462,7 +398,6 @@ class _MultiAgentWorkflowsMixin:
             current_task=f"Analyzing {len(scanned_files)} file(s), {len(citations)} match(es)",
             overall_pct=16,
         )
-
         self._add_role_thought(
             "explorer",
             f"Scanned {len(scanned_files)} workspace file(s) and extracted {len(citations)} citation(s).",
@@ -482,11 +417,9 @@ class _MultiAgentWorkflowsMixin:
             if relevant_code_snippets
             else "No direct string matches found in scanned files."
         )
-
         wrapped_citations = ingest.wrap_untrusted_envelope(
             citation_summary, header="Workspace Code Citations"
         )
-
         scanned_summary = (
             ", ".join(scanned_files[:20]) if scanned_files else "No local files"
         )
@@ -504,7 +437,6 @@ class _MultiAgentWorkflowsMixin:
             user_prompt=exp_prompt,
             timeout=120.0,
         )
-
         results["findings"] = exp_out
 
         if not self._service_offline:
@@ -515,19 +447,16 @@ class _MultiAgentWorkflowsMixin:
                 current_task=f"Found {len(citations)} citation(s) across {len(scanned_files)} file(s)",
                 overall_pct=92 if standalone else 20,
             )
-
             self._update_deliverables_preview(
                 explorer_findings=exp_out,
                 citations=results["citations"],
             )
-
             self.log_and_display_message(
                 sender="explorer",
                 recipient="project_manager",
                 performative="INFORM",
                 content_preview=f"Scouted codebase: {len(citations)} citations found across {len(scanned_files)} files.",
             )
-
             if standalone:
                 self._set_role_state(
                     "project_manager",
@@ -536,29 +465,20 @@ class _MultiAgentWorkflowsMixin:
                     current_task=f"Reviewed {len(citations)} codebase citation(s)",
                     overall_pct=100,
                 )
-
                 self._office_state["status"] = "COMPLETED"
-
                 self._office_state["active_role"] = "project_manager"
-
                 self._emit_office_state()
-
                 results["office_state"] = self.get_office_snapshot()
-
         else:
             self._set_role_state(
                 "explorer",
                 status="ERROR",
                 current_task=self._last_error or "Explorer unavailable",
             )
-
             if standalone:
                 self._office_state["status"] = "FAILED"
-
                 self._emit_office_state()
-
                 results["office_state"] = self.get_office_snapshot()
-
         return results
 
     def run_implementation_planning(

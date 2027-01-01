@@ -376,6 +376,11 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
         "seed": seed,
         "stop": stop,
         "reasoning_effort": reasoning_effort,
+        "answer_profile": (
+            src.get("answer_profile")
+            if src.get("answer_profile") in ("chat", "grounded", "research")
+            else "chat"
+        ),
         "context_overflow_policy": context_overflow_policy,
         "custom_system_prompt": custom_system_prompt,
         "response_format": response_format,
@@ -4458,6 +4463,7 @@ class _ChatPipelineHandlerMixin:
                     effective_inf_body["custom_system_prompt"] = preset_sys
 
         inf_params = _parse_inference_params(effective_inf_body)
+        is_deep_think = is_deep_think or inf_params["answer_profile"] == "research"
         temp_val = inf_params["temperature"]
         top_p_val = inf_params["top_p"]
         max_tokens_override = inf_params["max_tokens"]
@@ -4484,6 +4490,7 @@ class _ChatPipelineHandlerMixin:
             active_model=station_active_model_label,
             context_mode_directive=context_mode_eval.directive,
             custom_system_prompt=custom_sys_prompt,
+            answer_profile=inf_params["answer_profile"],
         )
 
         puzzle_eval = detect_puzzle_or_constraints(raw_prompt)

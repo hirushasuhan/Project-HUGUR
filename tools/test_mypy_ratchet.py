@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -20,6 +22,16 @@ from tools import check_mypy_ratchet  # noqa: E402
 
 
 class TestMypyRatchetGate(unittest.TestCase):
+    def test_mypy_target_platform_is_stable_across_hosts(self) -> None:
+        with (
+            patch.object(check_mypy_ratchet.shutil, "which", return_value="mypy"),
+            patch.object(check_mypy_ratchet.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 0, "", "")
+            check_mypy_ratchet.run_mypy(["research/config.py"], repo_root=REPO_ROOT)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("--platform") + 1], "linux")
+
     def test_pyproject_has_mypy_config_and_targeted_ruff_rules(self) -> None:
         config = tomllib.loads(
             (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -357,6 +369,17 @@ class TestMypyRatchetGate(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("mypy"), "mypy CLI not installed")
     def test_base_ref_monotonicity_end_to_end_git_repo(self) -> None:
+        # Windows environment restoration can remove an empty Git config value
+        # while retaining its count. This fixture uses an independent repository.
+        git_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_CONFIG_")
+        }
+        env_patch = patch.dict(os.environ, git_env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
         def _git(cwd: Path, *args: str) -> None:
             proc = subprocess.run(
                 ["git", *args],

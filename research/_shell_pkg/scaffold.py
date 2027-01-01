@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import os
 import re
 import sys
@@ -29,6 +30,8 @@ from research._shell_pkg.terminal import (
     ThinkingSpinner,
     _active_model_override,
 )
+
+_diagnostic_log = logging.getLogger(__name__)
 
 
 def create_project_scaffold(
@@ -707,38 +710,25 @@ def analyze_and_fix_bugs(
     executor: Callable[[list[str]], int] | None = None,
 ) -> tuple[bool, str, list[str]]:
     """
-
     Analyzes a target file or project folder for bugs, errors, and logic flaws,
-
     creates .bak backup(s), validates syntax, and applies fixes directly to the file(s).
-
     Returns (success, report, fixed_files).
-
     """
-
     clean_target = (target_str or "").strip().strip('"').strip("'")
-
     if not clean_target or clean_target == ".":
         active_p = get_active_project_dir()
-
         if active_p and active_p.is_dir():
             clean_target = str(active_p)
-
         else:
             clean_target = "."
 
     resolved = resolve_target_file(clean_target)
-
     is_file = resolved is not None and resolved.is_file()
-
     is_dir = False
-
     if not is_file:
         cand_dir = Path(clean_target).expanduser().resolve()
-
         if cand_dir.is_dir():
             is_dir = True
-
             resolved = cand_dir
 
     if not is_file and not is_dir:
@@ -748,18 +738,15 @@ def analyze_and_fix_bugs(
             [],
         )
 
+    assert resolved is not None
     fixed_files: list[str] = []
-
     reports: list[str] = []
 
     if is_file:
         files_to_check = [resolved]
-
         project_dir = resolved.parent
-
     else:
         project_dir = resolved
-
         exts = (
             ".js",
             ".py",
@@ -772,7 +759,6 @@ def analyze_and_fix_bugs(
             ".rs",
             ".json",
         )
-
         priority_order = (
             "script.js",
             "main.py",
@@ -781,23 +767,16 @@ def analyze_and_fix_bugs(
             "style.css",
             "package.json",
         )
-
         files_to_check = []
-
         seen_paths = set()
-
         for pname in priority_order:
             pp = resolved / pname
-
             if pp.is_file():
                 files_to_check.append(pp)
-
                 seen_paths.add(pp.resolve())
-
         for p in sorted(resolved.rglob("*")):
             if p.is_file() and p.suffix.lower() in exts:
                 parts = p.parts
-
                 if any(
                     j in parts
                     for j in (
@@ -811,35 +790,26 @@ def analyze_and_fix_bugs(
                     )
                 ):
                     continue
-
                 if p.name.endswith(".bak") or p.name.endswith(".candidate"):
                     continue
-
                 rp = p.resolve()
-
                 if rp not in seen_paths:
                     files_to_check.append(p)
-
                     seen_paths.add(rp)
-
                 if len(files_to_check) >= 5:
                     break
-
         # Note: preserve existing project layout; prioritize main entry files up to 5 files
-
         files_to_check = files_to_check[:5]
 
     if not files_to_check:
         return False, f"No code files found in '{resolved}' to analyze.", []
 
+    exec_fn: Callable[[list[str]], int]
     if executor is None:
         ok_svc, msg_svc = _preflight_ollama_interactive(stream)
-
         if not ok_svc:
             return False, f"Error: {msg_svc}", []
-
         exec_fn = execute_subcommand
-
     else:
         exec_fn = executor
 
@@ -850,22 +820,24 @@ def analyze_and_fix_bugs(
     for fpath in files_to_check:
         try:
             orig_content = fpath.read_text(encoding="utf-8")
-
         except UnicodeDecodeError:
             try:
                 orig_content = fpath.read_text(encoding="cp1252")
-
             except Exception:
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in analyze_and_fix_bugs"
+                )
                 continue
-
         except Exception:
+            _diagnostic_log.debug(
+                "Optional operation unavailable in analyze_and_fix_bugs"
+            )
             continue
 
         if not orig_content.strip():
             continue
 
         suffix = fpath.suffix.lstrip(".").lower()
-
         lang_map = {
             "html": "html",
             "htm": "html",
@@ -876,9 +848,7 @@ def analyze_and_fix_bugs(
             "css": "css",
             "json": "json",
         }
-
         lang = lang_map.get(suffix, suffix or "text")
-
         sibling_ctx = _collect_sibling_project_context(
             project_dir, exclude_names={fpath.name}, max_chars=2600
         )
@@ -896,54 +866,36 @@ def analyze_and_fix_bugs(
         )
 
         spinner = ThinkingSpinner(stream)
-
         capture = CaptureStream(stream, on_first_write=spinner.stop)
-
         stderr_buf = io.StringIO()
-
         prev_failover = os.environ.get("PAI_DISABLE_CHAT_FAILOVER")
-
         os.environ["PAI_DISABLE_CHAT_FAILOVER"] = "1"
-
         rc = 0
-
         try:
             spinner.start()
-
             chat_cmd = ["chat"]
-
             if _active_model_override:
                 chat_cmd += ["--model", _active_model_override]
-
             chat_cmd += ["--", fix_prompt]
-
             with (
                 contextlib.redirect_stdout(capture),
                 contextlib.redirect_stderr(stderr_buf),
             ):
                 rc = exec_fn(chat_cmd)
-
         except KeyboardInterrupt:
             return False, "Operation cancelled by user.", fixed_files
-
         except Exception as e:
             reports.append(f"Error analyzing '{fpath.name}': {e}")
-
             continue
-
         finally:
             spinner.stop()
-
             if prev_failover is None:
                 os.environ.pop("PAI_DISABLE_CHAT_FAILOVER", None)
-
             else:
                 os.environ["PAI_DISABLE_CHAT_FAILOVER"] = prev_failover
 
         model_out = capture.getvalue()
-
         err_out = stderr_buf.getvalue()
-
         if (
             rc != 0
             or _is_ollama_offline_text(err_out)
@@ -952,26 +904,21 @@ def analyze_and_fix_bugs(
             err_msg = (
                 err_out or model_out or f"Model command failed (exit code {rc})"
             ).strip()
-
             if _is_ollama_offline_text(err_msg):
                 return False, f"Error: {err_msg}", fixed_files
-
             if not model_out.strip():
                 reports.append(f"Error analyzing '{fpath.name}': {err_msg}")
-
                 continue
 
         if not model_out or not model_out.strip():
             continue
 
         extracted = list(block_pattern.finditer(model_out))
-
         explanation = (
             model_out.split("```")[0].strip()
             if "```" in model_out
             else "Applied bug fixes to file."
         )
-
         expl_text = (
             "\n".join(explanation.splitlines()[:6])
             if explanation
@@ -979,46 +926,34 @@ def analyze_and_fix_bugs(
         )
 
         candidate_writes: list[tuple[Path, str, str]] = []
-
         if extracted:
             for m in extracted:
                 blk_fname = m.group(1)
-
                 blk_body = m.group(3).strip()
-
                 if len(blk_body) <= 10:
                     continue
-
                 if blk_fname:
                     dest_p = project_dir / Path(blk_fname).name
-
                     if (
                         not dest_p.is_file()
                         and fpath.name.lower() == Path(blk_fname).name.lower()
                     ):
                         dest_p = fpath
-
                 else:
                     dest_p = fpath
-
                 existing_t = (
                     dest_p.read_text(encoding="utf-8", errors="replace")
                     if dest_p.is_file()
                     else orig_content
                 )
-
                 candidate_writes.append((dest_p, blk_body, existing_t))
-
         else:
             candidate_writes.append((fpath, model_out.strip(), orig_content))
 
         # Keep only the longest block per destination file so explanatory snippets don't clobber main fix
-
         best_by_dest: dict[Path, tuple[str, str]] = {}
-
         for dest_p, blk_body, existing_t in candidate_writes:
             prev_pair = best_by_dest.get(dest_p)
-
             if prev_pair is None or len(blk_body) > len(prev_pair[0]):
                 best_by_dest[dest_p] = (blk_body, existing_t)
 
@@ -1027,71 +962,61 @@ def analyze_and_fix_bugs(
 
             if existing_t and _has_truncation_stub_marker(existing_t, fixed_code):
                 cand_path = dest_p.with_name(dest_p.name + ".candidate")
-
                 try:
                     cand_path.write_text(fixed_code, encoding="utf-8")
-
                 except Exception:
-                    pass
-
+                    _diagnostic_log.debug(
+                        "Optional operation unavailable in analyze_and_fix_bugs"
+                    )
                 reports.append(
                     f"=== Bug Fix Skipped (Incomplete Output): {dest_p.name} ===\n"
                     f"Model output looked truncated/stubbed; original preserved.\n"
                     f"[Draft saved: {cand_path}]"
                 )
-
                 continue
 
             syntax_err = _verify_generated_syntax(dest_p, fixed_code)
-
             if syntax_err is not None:
                 repaired = _repair_code_syntax(
                     dest_p, fixed_code, syntax_err, exec_fn, stream
                 )
-
                 if repaired is not None and not (
                     existing_t and _has_truncation_stub_marker(existing_t, repaired)
                 ):
                     fixed_code = repaired
-
                 else:
                     cand_path = dest_p.with_name(dest_p.name + ".candidate")
-
                     try:
                         cand_path.write_text(fixed_code, encoding="utf-8")
-
                     except Exception:
-                        pass
-
+                        _diagnostic_log.debug(
+                            "Optional operation unavailable in analyze_and_fix_bugs"
+                        )
                     reports.append(
                         f"=== Bug Fix Rejected (Syntax Validation Failed): {dest_p.name} ===\n"
                         f"{syntax_err}\n[Draft saved: {cand_path}]"
                     )
-
                     continue
 
             bak_path = dest_p.with_suffix(dest_p.suffix + ".bak")
-
             try:
                 if existing_t:
                     bak_path.write_text(existing_t, encoding="utf-8")
-
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in analyze_and_fix_bugs"
+                )
 
             try:
                 dest_p.write_text(fixed_code, encoding="utf-8")
-
                 if str(dest_p) not in fixed_files:
                     fixed_files.append(str(dest_p))
-
                 reports.append(
                     f"=== Bug Fix Report: {dest_p.name} ===\n"
                     f"{expl_text}\n"
                     f"[Updated: {dest_p}]\n"
                     f"[Backup: {bak_path}]"
                 )
-
             except Exception as e:
                 reports.append(f"Error writing fixed file '{dest_p}': {e}")
 
@@ -1101,7 +1026,6 @@ def analyze_and_fix_bugs(
             if reports
             else "No fixes applied. (Code was clean or model returned empty response)"
         )
-
         return False, detail, []
 
     return True, "\n\n".join(reports), fixed_files

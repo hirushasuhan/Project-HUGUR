@@ -21,7 +21,7 @@ except ImportError:
     try:
         from research.tests import _bootstrap  # noqa: E402, F401
     except ImportError:
-        import tests._bootstrap  # noqa: E402, F401
+        from research.tests import _bootstrap  # noqa: E402, F401
 
 from research.hardware_telemetry import HardwareTelemetry  # noqa: E402
 
