@@ -200,6 +200,34 @@ class HarnessEnhancementTests(unittest.TestCase):
         task.quality_score = float("nan")
         self.assertFalse(orchestrator.complete_task(task.task_id, "done"))
 
+    def test_cowork_workspace_alias_accepts_files_but_rejects_escape(self):
+        workspace = self.root / "project"
+        (workspace / "alias").mkdir(parents=True)
+        aliased = workspace / "alias" / ".."
+        output = workspace / "result.json"
+        output.write_text('{"ok":true}', encoding="utf-8")
+        outside = self.root / "outside.json"
+        outside.write_text("{}", encoding="utf-8")
+        with patch.object(Path, "home", return_value=self.root):
+            orchestrator = cowork.CoworkOrchestrator(str(aliased))
+        for artifact in ("result.json", str(output), str(aliased / "result.json")):
+            with self.subTest(artifact=artifact):
+                task = orchestrator.start_task("Alias", "Verify file")
+                self.assertTrue(
+                    orchestrator.complete_task(
+                        task.task_id, "done", [{"path": artifact}]
+                    )
+                )
+        for artifact in (str(outside), "../outside.json"):
+            with self.subTest(artifact=artifact):
+                task = orchestrator.start_task("Escape", "Reject file")
+                self.assertFalse(
+                    orchestrator.complete_task(
+                        task.task_id, "done", [{"path": artifact}]
+                    )
+                )
+                self.assertEqual(task.status, "RUNNING")
+
     def test_team_scopes_skills_and_uses_distinct_run_ids(self):
         from research import multi_agent
 

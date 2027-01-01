@@ -9,7 +9,7 @@
   },
   "legacy_pins": {
     "expected_core_tree": "ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58",
-    "expected_research_tree": "a3fc2ea6d4db5c4978ad54752760c2cd96b4780d",
+    "expected_research_tree": "02698e8ca0e5f22fcb22f256756cc5b19c02dc70",
     "expected_binary_sha256": "0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e"
   },
   "python_embed": {

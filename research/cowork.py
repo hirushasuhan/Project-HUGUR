@@ -612,16 +612,22 @@ class CoworkOrchestrator:
             if not p_str:
                 continue
             p = Path(p_str)
-            if not p.is_absolute():
-                p = Path(workspace_dir) / p
             try:
-                root = Path(workspace_dir).resolve(strict=True)
+                lexical_root = Path(workspace_dir).absolute()
+                root = lexical_root.resolve(strict=True)
+                if p.is_absolute():
+                    try:
+                        relative = p.relative_to(lexical_root)
+                    except ValueError:
+                        relative = p.relative_to(root)
+                else:
+                    relative = p
+                from research.skill_imports import contained_path
+
+                p = contained_path(root, relative.as_posix())
                 if not p.resolve(strict=True).is_relative_to(root):
                     issues.append(f"Deliverable is outside task workspace: {p.name}")
                     continue
-                from research.skill_imports import contained_path
-
-                contained_path(root, p.absolute().relative_to(root).as_posix())
                 if not p.is_file() or p.stat().st_size > 2 * 1024 * 1024:
                     issues.append(
                         f"Deliverable is unavailable or exceeds verification limit: {p.name}"

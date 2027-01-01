@@ -1,6 +1,6 @@
 # HUGUR harness integration validation
 
-Validation date: 2027-01-01. Runtime checks used Windows 11 and Python 3.14.0. Mypy uses the repository's Python 3.12/Linux static target. Linux runtime and remote CI execution were not observed in this session.
+Validation date: 2027-01-01. Local runtime checks used Windows 11 and Python 3.14.0. Mypy uses the repository's Python 3.12/Linux static target. Remote Windows/Linux and Desktop CI were subsequently observed on PR #770; the integration follow-up below distinguishes those results from the initial local checks.
 
 ## Delivered behavior
 
@@ -25,7 +25,7 @@ The existing local `pai-core.exe` differed from the approved pin. Its previous b
 - Approved binary SHA-256: `0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e`.
 - The binary passed the current repository's handshake/vector identity check before replacement. The approved binary pin and the Constitution trust root were preserved.
 
-## Completed validation
+## Initial local validation before current-master integration
 
 | Check | Observed result |
 | --- | --- |
@@ -45,7 +45,7 @@ The symlink skips remain unexecuted coverage. No Windows developer-mode or admin
 
 ## Reproduction
 
-Install the pinned lint dependencies from `tools/requirements-mypy.txt` and use Ruff 0.17.6. Install the locked frontend linters with `npm ci --prefix tools/eslint` and `npm ci --prefix tools/stylelint`. Windows validation needs the existing native verifier/installer prerequisites. Embedded-runtime tests use the official Python embed ZIP only after checking the SHA-256 recorded in `packaging/release_pins.json`.
+Install the current hash-pinned dependencies from `tools/requirements-mypy.txt` and `tools/requirements-ruff.txt` (mypy 2.5.0 and Ruff 0.17.8 after integration). Install the locked frontend linters with `npm ci --prefix tools/eslint` and `npm ci --prefix tools/stylelint`. Windows validation needs the existing native verifier/installer prerequisites. Embedded-runtime tests use the official Python embed ZIP only after checking the SHA-256 recorded in `packaging/release_pins.json`.
 
 ```powershell
 $env:PYTHONIOENCODING = "utf-8"
@@ -63,13 +63,11 @@ python tools/check_secrets.py
 
 For local test processes, inherited `GIT_CONFIG_*` injection was removed from the child environment. This avoids Windows empty-environment-value restoration corrupting temporary-repository fixtures. User Git configuration was not edited. The pinned mypy executable takes precedence over unrelated user-installed versions.
 
-Threat-model and source pin checks use a staged validation snapshot while the feature changes remain uncommitted. Published release tags are unchanged. Installer/release readiness still requires the project's ordinary reviewed CI and signing workflow.
+The initial checks used a staged snapshot; changes are now committed and pushed on `fix-731-rebase`. Current branch checks use HEAD. Published release tags are unchanged. Installer/release readiness still requires the project's ordinary reviewed CI and signing workflow.
 
 ```powershell
-$harnessTree = git write-tree
-$harnessSnapshot = git commit-tree $harnessTree -p HEAD -m "HUGUR validation snapshot"
-python tools/check_pins.py --ref $harnessSnapshot
-python tools/check_threat_model_sync.py --base origin/master --head $harnessSnapshot
+python tools/check_pins.py --ref HEAD
+python tools/check_threat_model_sync.py --base origin/master --head HEAD
 ```
 
 ## Windows tools profiles
@@ -108,3 +106,6 @@ Post-integration local regression checks: root discovery ran 386 tests successfu
 
 
 The next Linux full-suite run executed 2,574 tests and found three stale expectations: two sprint completion fixtures declared files without writing them, and the legacy CLI help comparison omitted the new `skills` command. The fixture now writes verified Python artifacts and adds a negative control proving missing artifacts leave the persisted task RUNNING. CLI coverage preserves historical help snapshots, adds `help_chat_profiles.txt`, tests the legacy alias explicitly, and filters the intentional new command before the setup-only comparison. The complete Cowork body-guard/setup regression group then passed 42 local tests. Production artifact checks and test floors were preserved. The preceding Desktop CI workflow and Windows packaging job passed; final branch CI remains authoritative.
+
+
+Remote [Windows CI run 53117874329](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/53117874329) passed Linux portability (2,537 executed / 2,575 total, 38 allowed skips), Rust core and Windows packaging; [Desktop CI run 53117874313](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/53117874313) passed. Its Windows full suite ran 2,575 tests and reported five Cowork path-validation failures. A lexical workspace alias reproduced the defect locally: canonical root comparison was followed by relative-path derivation against the unresolved artifact spelling. The fix derives relative components against the trusted lexical or canonical workspace root, then applies the existing traversal/reparse and canonical containment checks. Regression coverage accepts relative/canonical/alias artifacts and rejects outside-root and parent traversal paths. The Cowork regression group passed 46 local tests; the completion/alias tests also passed with Rust required. All three threat documents describe this scope and the remaining filesystem-race gap. The PR checks record the final commit's CI outcomes.

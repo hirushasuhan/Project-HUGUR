@@ -325,3 +325,6 @@ Physical access, a compromised OS or kernel, malicious hardware, side-channel at
 
 ## 5. Security Claims Policy (enforced by `research/tests/test_claims.py`)
 Docs, code comments and UI must not claim "100 % secure". Allowed wording: *defense in depth*, with each guarantee tied to a named test or a named residual risk in the table above. <!-- claims-lint: quote -->
+
+
+T246 validation follow-up: Windows CI exposed mixed lexical/canonical workspace names in artifact checks. Cowork now derives a relative path using either trusted root spelling before component-wise link/traversal validation. `test_cowork_workspace_alias_accepts_files_but_rejects_escape` accepts valid aliases and rejects outside/traversal inputs; filesystem TOCTOU races remain open.
