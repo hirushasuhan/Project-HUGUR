@@ -696,11 +696,14 @@ class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):
         )
         self.page.keyboard.press("Escape")
 
-        self.page.click("#custom-model-trigger")
-        self.page.wait_for_selector("#custom-model-menu:not(.hidden)", timeout=5000)
-        self.page.wait_for_function(
-            "() => document.activeElement?.id === 'btn-popover-optimize-mem'",
+        with self.page.expect_response(
+            lambda r: "/api/system/memory_status" in r.url,
             timeout=5000,
+        ):
+            self.page.click("#custom-model-trigger")
+        self.page.wait_for_selector("#custom-model-menu:not(.hidden)", timeout=5000)
+        self.page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
         )
         self.page.evaluate(
             """() => {
