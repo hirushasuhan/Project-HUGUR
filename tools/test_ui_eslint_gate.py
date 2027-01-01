@@ -955,11 +955,11 @@ run().catch((err) => {
             self.assertIn("MAX_SCC_SIZE_RATCHET", proc_scc.stderr)
             self.assertIn("MAX_TDZ_CIRCULAR_BINDINGS_RATCHET", proc_scc.stderr)
 
-        # 4. CI workflow wiring: desktop-ci.yml must invoke tools/check_js_import_boundaries.py.
+        # 4. CI workflow wiring: desktop-ci.yml must invoke js-import-boundaries via ci_gate_runner.py.
         desktop_ci = (REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("python tools/check_js_import_boundaries.py", desktop_ci)
+        self.assertIn("python tools/ci_gate_runner.py js-import-boundaries", desktop_ci)
 
 
 if __name__ == "__main__":

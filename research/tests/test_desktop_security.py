@@ -1601,11 +1601,15 @@ const http = require("http");
 const vm = require("vm");
 
 const src = fs.readFileSync(process.env.APP_JS, "utf8").replace(/\r\n/g, "\n");
+const interceptorMatch = src.match(/function installFetchInterceptor\([\s\S]*?\n\}/);
+if (!interceptorMatch) {
+  throw new Error("Could not extract installFetchInterceptor from desktop UI modules");
+}
 const blockMatch = src.match(/let API_BASE = "[^"]+";[\s\S]*?const _bridgeAuth = \(\(\) => \{[\s\S]*?\n\}\)\(\);/);
 if (!blockMatch) {
   throw new Error("Could not extract _bridgeAuth block from desktop/ui/app.js");
 }
-const bridgeAuthBlock = blockMatch[0];
+const bridgeAuthBlock = `${interceptorMatch[0]}\n${blockMatch[0]}`;
 
 function startRecordingServer() {
   const received = [];

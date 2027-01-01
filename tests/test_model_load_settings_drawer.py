@@ -1344,6 +1344,7 @@ const sandbox = {
   API_BASE: 'http://127.0.0.1:8765',
   activeModel: 'qwen2.5-coder-14b-q4_k_m.gguf',
   _pendingPreloadModel: null,
+  __set__pendingPreloadModel: (v) => { sandbox._pendingPreloadModel = v; },
   _latestMemoryStatus: null,
   _latestFitMatrixList: [],
   _activeHwProfile: 'auto_balanced',

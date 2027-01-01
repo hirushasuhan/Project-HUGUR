@@ -2057,7 +2057,13 @@ export function hasChatDraft(sessionId) {
 
 export function setChatDraft(sessionId, text) {
   if (!sessionId) return;
-  if (typeof _lc.isTemporarySession === "function" && _lc.isTemporarySession(sessionId)) return;
+  const isTempFn =
+    typeof _lc !== "undefined" && typeof _lc.isTemporarySession === "function"
+      ? _lc.isTemporarySession
+      : typeof globalThis.isTemporarySession === "function"
+        ? globalThis.isTemporarySession
+        : null;
+  if (isTempFn && isTempFn(sessionId)) return;
   const str = typeof text === "string" ? text : "";
   if (str.trim().length > 0) {
     if (chatDrafts[sessionId] === str) return;

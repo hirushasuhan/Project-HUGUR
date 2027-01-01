@@ -109,6 +109,7 @@ export const WorkspaceContextStore = (() => {
     let result;
     if (button && typeof _bridgeRunAction === "function") {
       result = await _bridgeRunAction("/api/cowork/folders/connect", {
+        method: "POST",
         body: { path, name },
         button,
         busyLabel,
@@ -149,6 +150,7 @@ export const WorkspaceContextStore = (() => {
     let result;
     if (button && typeof _bridgeRunAction === "function") {
       result = await _bridgeRunAction("/api/cowork/folders/disconnect", {
+        method: "POST",
         body: { folder_id: folderId },
         button,
         busyLabel,
