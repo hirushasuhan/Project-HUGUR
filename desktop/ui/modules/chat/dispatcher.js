@@ -179,21 +179,15 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     const _hwMod = _getMod("hardware_fit");
     const _presetsMod = _getMod("presets");
     const _ragMod = _getMod("documents_drawer");
-    const _activeModel = _hwMod?.activeModel || globalThis.activeModel || "";
-    const _activePresetId = _presetsMod?.activePresetId ?? globalThis.activePresetId ?? null;
-    const _ragSettings = _ragMod?.ragSettings ?? globalThis.ragSettings;
-    const _buildChatSubmitPayload =
-      typeof _compareMod?.buildChatSubmitPayload === "function"
-        ? _compareMod.buildChatSubmitPayload
-        : typeof globalThis.buildChatSubmitPayload === "function"
-          ? globalThis.buildChatSubmitPayload
-          : null;
-    const _getActivePresetObject =
-      typeof _presetsMod?.getActivePresetObject === "function"
-        ? _presetsMod.getActivePresetObject
-        : typeof globalThis.getActivePresetObject === "function"
-          ? globalThis.getActivePresetObject
-          : null;
+    const _activeModel = (_hwMod ? _hwMod.activeModel : globalThis.activeModel) || "";
+    const _activePresetId = (_presetsMod ? _presetsMod.activePresetId : globalThis.activePresetId) ?? null;
+    const _ragSettings = _ragMod ? _ragMod.ragSettings : globalThis.ragSettings;
+    const _buildChatSubmitPayload = _compareMod
+      ? (typeof _compareMod.buildChatSubmitPayload === "function" ? _compareMod.buildChatSubmitPayload : null)
+      : (typeof globalThis.buildChatSubmitPayload === "function" ? globalThis.buildChatSubmitPayload : null);
+    const _getActivePresetObject = _presetsMod
+      ? (typeof _presetsMod.getActivePresetObject === "function" ? _presetsMod.getActivePresetObject : null)
+      : (typeof globalThis.getActivePresetObject === "function" ? globalThis.getActivePresetObject : null);
     const payload =
       _buildChatSubmitPayload
         ? _buildChatSubmitPayload({

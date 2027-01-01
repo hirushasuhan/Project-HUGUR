@@ -1777,7 +1777,7 @@ export async function confirmLeaveTemporaryChatIfNeeded() {
   if (!activeSes || !activeSes.ephemeral) return true;
   const hasMessages = Array.isArray(activeSes.messages) && activeSes.messages.length > 0;
   if (!hasMessages) return true;
-  return await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
+  const confirmOpts = {
     title: "Leave Temporary Chat?",
     badge: "Unsaved",
     badgeTone: "warning",
@@ -1785,7 +1785,19 @@ export async function confirmLeaveTemporaryChatIfNeeded() {
     confirmText: "Discard & Leave",
     cancelText: "Stay",
     danger: true,
-  });
+  };
+  try {
+    if (typeof invokeLazyFeature === "function") {
+      const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
+      return typeof result === "boolean" ? result : true;
+    }
+    if (typeof globalThis.showPaiConfirm === "function") {
+      return Boolean(await globalThis.showPaiConfirm(confirmOpts));
+    }
+  } catch (err) {
+    console.warn("[dag_branches] Failed to load leave-temporary-chat confirmation dialog:", err);
+  }
+  return true;
 }
 
 export function createNewTemporaryChatSession(render = true) {

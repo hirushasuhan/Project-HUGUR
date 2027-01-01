@@ -2788,6 +2788,8 @@ export function openAudioSettings() {
   if (typeof isFeatureLoaded === "function" && isFeatureLoaded("preflight_runtime")) {
     callIfLoaded("preflight_runtime", "switchSettingsCategoryTab", "voice");
   } else {
+    // Synchronously reveal the voice panel so scrollIntoView/focus below succeed immediately,
+    // then delegate to the canonical switchSettingsCategoryTab("voice") once preflight_runtime loads.
     if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
       document.querySelectorAll(".settings-category-tab").forEach((btn) => {
         const isSelected = btn.getAttribute("data-settings-tab") === "voice";
@@ -2800,7 +2802,11 @@ export function openAudioSettings() {
         panel.classList.toggle("hidden", !isSelected);
       });
     }
-    invokeLazyFeature("preflight_runtime", "switchSettingsCategoryTab", "voice");
+    if (typeof invokeLazyFeature === "function") {
+      Promise.resolve(invokeLazyFeature("preflight_runtime", "switchSettingsCategoryTab", "voice")).catch((err) => {
+        console.warn("[folders] Failed to load preflight_runtime for audio settings:", err);
+      });
+    }
   }
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");

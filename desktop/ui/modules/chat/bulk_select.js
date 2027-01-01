@@ -530,15 +530,26 @@ export async function deleteSelectedChatSessions() {
     typeof globalThis.showPaiConfirm === "function"
       ? globalThis.showPaiConfirm
       : ((opts) => invokeLazyFeature("trust_drawer", "showPaiConfirm", opts));
-  const ok = await _confirmFn({
-    title: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
-    badge: "Destructive",
-    badgeTone: "danger",
-    message: `Are you sure you want to permanently delete ${count} selected conversation${count === 1 ? "" : "s"} and their saved attachment vaults?`,
-    confirmText: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
-    cancelText: "Cancel",
-    danger: true,
-  });
+  let ok;
+  try {
+    ok = Boolean(
+      await _confirmFn({
+        title: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
+        badge: "Destructive",
+        badgeTone: "danger",
+        message: `Are you sure you want to permanently delete ${count} selected conversation${count === 1 ? "" : "s"} and their saved attachment vaults?`,
+        confirmText: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
+        cancelText: "Cancel",
+        danger: true,
+      })
+    );
+  } catch (err) {
+    console.warn("[bulk_select] Failed to open bulk-delete confirmation dialog:", err);
+    if (typeof showToast === "function") {
+      showToast("Could not open delete confirmation dialog. No conversations were deleted.", "error");
+    }
+    return;
+  }
   if (!ok) return;
 
   if (typeof closeAllChatExportMenus === "function") {

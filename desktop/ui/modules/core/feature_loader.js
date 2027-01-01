@@ -277,10 +277,16 @@ export function getLoadedFeatureModule(featureKey) {
  * @param {...unknown} args
  */
 export function callIfLoaded(featureKey, fnName, ...args) {
+  if (!FEATURE_REGISTRY[featureKey]) {
+    console.warn(`[feature_loader] callIfLoaded called with unknown feature key "${featureKey}".`);
+    return undefined;
+  }
   const mod = getLoadedFeatureModule(featureKey);
-  if (mod && typeof mod[fnName] === "function") {
+  if (!mod) return undefined;
+  if (typeof mod[fnName] === "function") {
     return mod[fnName](...args);
   }
+  console.warn(`[feature_loader] Feature "${featureKey}" is loaded but does not export "${fnName}".`);
   return undefined;
 }
 
@@ -296,6 +302,7 @@ export async function invokeLazyFeature(featureKey, fnName, ...args) {
   if (mod && typeof mod[fnName] === "function") {
     return mod[fnName](...args);
   }
+  console.warn(`[feature_loader] Feature "${featureKey}" does not export "${fnName}".`);
   return undefined;
 }
 

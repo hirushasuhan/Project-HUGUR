@@ -3346,7 +3346,7 @@ function syncProjectsWorkspacesFallbackInert(open) {
   projectsWorkspacesFallbackInertState.clear();
 }
 
-function setProjectsWorkspacesDrawerOpen(open, options = {}) {
+export function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   const shouldOpen = Boolean(open);
   const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
   const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
@@ -3396,7 +3396,7 @@ function setProjectsWorkspacesDrawerOpen(open, options = {}) {
   }
 }
 
-function setProjectFileTreeCollapsed(collapsed) {
+export function setProjectFileTreeCollapsed(collapsed) {
   const isCollapsed = Boolean(collapsed);
   const splitBody = editorSplitBody || document.getElementById("editor-split-body");
   const pane = fileTreeContainer || document.getElementById("file-tree-container");

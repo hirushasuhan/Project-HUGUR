@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -371,3 +372,84 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
     assert.ok(reuseHealthIdx > bridgeReadyIdx, "startup must pass bridgeStatus into checkServerHealth");
   });
 });
+
+describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore parity", () => {
+  const uiDir = fileURLToPath(new URL("../desktop/ui", import.meta.url));
+  const modulesDir = path.join(uiDir, "modules");
+
+  it("every callIfLoaded / invokeLazyFeature invocation targets a registered feature and exported function", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    const registry = loaderMod.FEATURE_REGISTRY;
+    const jsFiles = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (entry.name.endsWith(".js")) jsFiles.push(full);
+      }
+    };
+    walk(modulesDir);
+
+    const moduleSrcCache = new Map();
+    const errors = [];
+    const callRe = /\b(callIfLoaded|invokeLazyFeature)\(\s*"([^"]+)"\s*,\s*"([^"]+)"/g;
+    for (const filePath of jsFiles) {
+      const src = fs.readFileSync(filePath, "utf8");
+      for (const match of src.matchAll(callRe)) {
+        const [, helper, featureKey, fnName] = match;
+        const entry = registry[featureKey];
+        if (!entry) {
+          errors.push(`${path.relative(modulesDir, filePath)}: ${helper}("${featureKey}", "${fnName}") uses unknown feature key`);
+          continue;
+        }
+        if (!moduleSrcCache.has(entry.module)) {
+          moduleSrcCache.set(entry.module, fs.readFileSync(path.join(modulesDir, entry.module), "utf8"));
+        }
+        const modSrc = moduleSrcCache.get(entry.module);
+        const exportRe = new RegExp(
+          `export\\s+(?:async\\s+)?(?:function|const|let|var)\\s+${fnName}\\b|export\\s*\\{[^}]*\\b${fnName}\\b`
+        );
+        if (!exportRe.test(modSrc)) {
+          errors.push(`${path.relative(modulesDir, filePath)}: ${helper}("${featureKey}", "${fnName}") is not exported by ${entry.module}`);
+        }
+      }
+    }
+    assert.deepEqual(errors, [], `Lazy feature contract violations:\n${errors.join("\n")}`);
+  });
+
+  it("desktop/ui/markdown_core.js exposes every window.HugurMarkdownCore method called by chat/renderer.js", () => {
+    const rendererSrc = fs.readFileSync(path.join(modulesDir, "chat/renderer.js"), "utf8");
+    const mdCoreSrc = fs.readFileSync(path.join(uiDir, "markdown_core.js"), "utf8");
+    const sandbox = { window: {}, globalThis: {} };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(mdCoreSrc, sandbox);
+    const api = sandbox.window.HugurMarkdownCore || {};
+
+    const called = new Set();
+    for (const match of rendererSrc.matchAll(/HugurMarkdownCore\.([A-Za-z0-9_]+)/g)) {
+      called.add(match[1]);
+    }
+    assert.ok(called.size >= 10, "Expected renderer.js to delegate markdown helpers to HugurMarkdownCore");
+    const missing = [...called].filter((name) => typeof api[name] !== "function");
+    assert.deepEqual(missing, [], `Missing HugurMarkdownCore methods: ${missing.join(", ")}`);
+  });
+
+  it("every media=\"not all\" deferred stylesheet in index.html is registered in feature_loader.js", () => {
+    const indexHtml = fs.readFileSync(path.join(uiDir, "index.html"), "utf8");
+    const loaderSrc = fs.readFileSync(path.join(modulesDir, "core/feature_loader.js"), "utf8");
+    const deferredLinks = [...indexHtml.matchAll(/<link[^>]+media="not all"[^>]*>/g)];
+    assert.ok(deferredLinks.length >= 14, "Expected deferred non-initial stylesheets in index.html");
+
+    const missing = [];
+    for (const [tag] of deferredLinks) {
+      const hrefMatch = tag.match(/href="([^"]+)"/);
+      assert.ok(hrefMatch, `Deferred link missing href: ${tag}`);
+      const baseHref = hrefMatch[1].split("?")[0];
+      if (!loaderSrc.includes(baseHref)) {
+        missing.push(baseHref);
+      }
+    }
+    assert.deepEqual(missing, [], `Deferred stylesheets missing from feature_loader.js: ${missing.join(", ")}`);
+  });
+});
+
