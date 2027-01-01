@@ -16,6 +16,7 @@ from __future__ import annotations
 import array
 import hashlib
 import heapq
+import importlib
 import logging
 import math
 import operator
@@ -33,14 +34,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    import numpy as _np  # type: ignore[import-not-found]
-except ImportError:
-    _np = None
-
 from research import ephemeral_policy
 from research.data_verifier import DataVerifier
 from research.ingest import wrap_untrusted_envelope
+
+_np: Any
+try:
+    _np = importlib.import_module("numpy")
+except ImportError:
+    _np = None
 
 _log = logging.getLogger(__name__)
 

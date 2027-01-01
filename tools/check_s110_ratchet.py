@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE_PATH = REPO_ROOT / "tools" / "s110_baseline.json"
 RESEARCH_ROOT = "research"
 ENFORCED_RULES: tuple[str, ...] = ("S110", "S112")
-PINNED_RUFF_VERSION = "0.17.6"
+PINNED_RUFF_VERSION = "0.17.8"
 
 
 def discover_research_files(repo_root: Path = REPO_ROOT) -> list[str]:

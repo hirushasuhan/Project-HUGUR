@@ -12,6 +12,12 @@ dependencies = []
 [project.scripts]
 hugur = "research.hugur:main"
 
+[project.optional-dependencies]
+verified-plugins = ["model-signing==1.1.1", "pyopenssl>=26.0", "certifi>=2026.2.25"]
+
+[tool.setuptools.package-data]
+research = ["nvidia_agent_root.pem"]
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["research*", "desktop*", "packaging*"]

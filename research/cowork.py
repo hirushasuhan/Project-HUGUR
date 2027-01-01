@@ -15,8 +15,10 @@ Implements Anthropic's flagship Cowork paradigm:
 
 from __future__ import annotations
 
+import copy
 import json
-import os  # noqa: F401
+import math
+import os
 import re
 import threading
 import time
@@ -25,7 +27,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .atomic_io import atomic_write_json
+from research.atomic_io import atomic_write_json
 
 
 @dataclass
@@ -588,6 +590,7 @@ class CoworkOrchestrator:
             quality_score = task.quality_score
             deliverables_snapshot = [dict(d) for d in task.deliverables]
             graph_path = task.graph_path
+            workspace_dir = task.workspace_dir
 
         issues: list[str] = []
         if require_all_checklist:
@@ -597,7 +600,9 @@ class CoworkOrchestrator:
             if pending:
                 issues.append(f"Checklist has incomplete items: {pending}")
 
-        if quality_score > 0.0 and quality_score < min_quality:
+        if not math.isfinite(quality_score) or quality_score < 0 or quality_score > 1:
+            issues.append("Quality score must be finite and between zero and one")
+        elif quality_score > 0.0 and quality_score < min_quality:
             issues.append(
                 f"Quality score {quality_score:.2f} is below required threshold {min_quality:.2f}"
             )
@@ -607,11 +612,47 @@ class CoworkOrchestrator:
             if not p_str:
                 continue
             p = Path(p_str)
-            if p.exists() and p.is_file():
+            try:
+                lexical_root = Path(workspace_dir).absolute()
+                root = lexical_root.resolve(strict=True)
+                if p.is_absolute():
+                    root_spellings = (
+                        lexical_root,
+                        Path(os.path.abspath(workspace_dir)),
+                        root,
+                    )
+                    for spelling in root_spellings:
+                        if p.is_relative_to(spelling):
+                            relative = p.relative_to(spelling)
+                            break
+                    else:
+                        raise ValueError("Deliverable is outside task workspace")
+                else:
+                    relative = p
+                from research.skill_imports import contained_path
+
+                p = contained_path(root, relative.as_posix())
+                if not p.resolve(strict=True).is_relative_to(root):
+                    issues.append(f"Deliverable is outside task workspace: {p.name}")
+                    continue
+                if not p.is_file() or p.stat().st_size > 2 * 1024 * 1024:
+                    issues.append(
+                        f"Deliverable is unavailable or exceeds verification limit: {p.name}"
+                    )
+                    continue
+            except (OSError, ValueError):
+                issues.append(
+                    f"Deliverable is missing or has an invalid path: {p.name}"
+                )
+                continue
+            if p.is_file():
                 try:
                     raw_text = p.read_text(encoding="utf-8", errors="replace")
-                except Exception:
-                    raw_text = ""
+                except Exception as exc:
+                    issues.append(
+                        f"Deliverable could not be read: {p.name} ({type(exc).__name__})"
+                    )
+                    continue
                 if p.suffix.lower() == ".py":
                     try:
                         import ast
@@ -621,6 +662,11 @@ class CoworkOrchestrator:
                         issues.append(
                             f"Python syntax error in deliverable {p.name}: {exc}"
                         )
+                if p.suffix.lower() == ".json":
+                    try:
+                        json.loads(raw_text)
+                    except ValueError:
+                        issues.append(f"Invalid JSON deliverable: {p.name}")
                 try:
                     from research.ingest import scan_secret_content
 
@@ -630,10 +676,12 @@ class CoworkOrchestrator:
                             f"Reality Checker security gate detected secret ({hit}) in deliverable {p.name}"
                         )
                 except Exception:
-                    pass
+                    issues.append(f"Secret scan unavailable for deliverable: {p.name}")
 
         if graph_path:
             gp = Path(graph_path)
+            if not gp.is_file():
+                issues.append("ThoughtGraph file is missing")
             if gp.exists():
                 try:
                     from research.reasoning_engine import RadialExplorer
@@ -685,16 +733,55 @@ class CoworkOrchestrator:
         deliverables: list[dict[str, str]] | None = None,
     ) -> bool:
         """Marks task as completed and saves deliverables."""
+        if (
+            not isinstance(task_id, str)
+            or not isinstance(summary, str)
+            or not summary.strip()
+        ):
+            return False
+        if deliverables is not None and (
+            not isinstance(deliverables, list)
+            or any(
+                not isinstance(d, dict)
+                or not isinstance(d.get("path"), str)
+                or not d["path"].strip()
+                for d in deliverables
+            )
+        ):
+            return False
         with self._lock:
             task = self._tasks.get(task_id)
             if not task:
                 return False
 
+            if task.status == "COMPLETED":
+                return task.result_summary == summary
+            if (
+                task.status != "RUNNING"
+                or task.cancel_requested
+                or task.pause_requested
+            ):
+                return False
+            previous_state = copy.deepcopy(task.__dict__)
+            old_deliverables = task.deliverables
+            task.deliverables = old_deliverables + [
+                d for d in (deliverables or []) if d not in old_deliverables
+            ]
+            verified, issues = self.verify_task_quality(
+                task_id, require_all_checklist=False
+            )
+            if not verified:
+                task.deliverables = old_deliverables
+                task.error_message = "Completion verification failed: " + "; ".join(
+                    issues
+                )
+                self._save_task(task)
+                return False
+
             task.status = "COMPLETED"
+            task.error_message = None
             task.updated_at = time.time()
             task.result_summary = summary
-            if deliverables:
-                task.deliverables.extend(deliverables)
 
             for item in task.checklist:
                 item["completed"] = True
@@ -707,7 +794,11 @@ class CoworkOrchestrator:
                 }
             )
 
-            self._save_task(task)
+            try:
+                self._save_task(task)
+            except OSError:
+                task.__dict__.update(previous_state)
+                raise
             return True
 
     def generate_author_handoff(

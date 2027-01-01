@@ -20,7 +20,7 @@ from unittest import mock
 try:
     import _bootstrap  # noqa: F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: F401
+    from . import _bootstrap  # noqa: F401
 
 from research import ed25519_ref, sign_release
 from research.updater import MANIFEST, SIGNATURE, Updater

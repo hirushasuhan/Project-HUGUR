@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2026-12-31)**
+> **Living Security Analysis (synced 2027-01-01)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1346,6 +1346,45 @@ Whenever a feature is added or changed:
 2. Evaluate all 6 STRIDE letters (`S`, `T`, `R`, `I`, `D`, `E`) for the new feature and add/update rows in Section 2 above plus [THREAT_MODEL.md](THREAT_MODEL.md).
 3. Add at least one negative-control test per new guard/boundary (`docs/DEFINITION_OF_DONE.md`) and run `python -m unittest discover -s tests -p "test_claims.py" -v` inside `research/`.
 
+## Verified NVIDIA plugin runtime and live benchmark runner (T247)
+
+| STRIDE | Implemented behavior and residual risk |
+| --- | --- |
+| Spoofing | `nvidia_signatures.py` calls the upstream OMS certificate verifier against a separately distributed, SHA-256-pinned NVIDIA root. Complete plugin registration and every plugin load require a successful verification. CLI users may explicitly select their trusted verifier interpreter. HTTP callers cannot select an interpreter or trust anchor. Root changes remain code changes subject to review. |
+| Tampering | Preview captures all plugin resources, including binary assets, and rechecks the snapshot after verification. Registration verifies the staged copy and atomically replaces its active pointer under the existing exclusive writer lock and expected-version comparison. Runtime rechecks hashes and signatures. A parent NVIDIA signature excludes detached child `skills/*/skill.oms.sig` artifacts. Verification stages only that narrow metadata exclusion and rejects other unsigned additions. Every excluded file remains in the registration's resource inventory. Local check/use races and modifications by an already authorized host process remain open. |
+| Repudiation | Registration records the publisher receipt, file digests and source plugin identity. Hook approval is bound to the active digest and the broker names the plugin/event/version. Benchmark reports record corpus and harness digests, model, seed controls, schema contract, outcomes and measured latency. Durable per-hook execution journaling and external audit storage remain open. |
+| Information disclosure | Snapshot capture rejects detected credentials. Hook subprocesses use a restricted environment and receive only explicitly supplied bounded stdin. Hook bodies stay outside broker argument summaries. HTTP execution rejects ephemeral sessions and requires a registered project. Model benchmarks use public synthetic fixtures and store response hashes. Hook/server code executes with host access and may read local files under the approved execution. Signature validity does not establish acceptable data handling. |
+| Denial of service | Plugin snapshots are limited to 1024 entries and 32 MiB. Signature subprocesses have a 60-second timeout. Hook declarations cap individual execution time at 60 seconds and reject input above 64 KiB and captured output above 1 MiB. Capture memory, aggregate event duration, descendant processes and retained plugin versions remain open resource risks. Signature verification adds latency to registered-plugin discovery. |
+| Elevation of privilege | Registration grants no hook or MCP execution rights. Hooks execute through a one-call ToolBroker grant with confirmation. Commands launch bundled files directly, including the supported Windows adapter for signed polyglot `.cmd` scripts. MCP registration accepts local stdio and rejects shell commands and unpinned package runners through existing validation. Connections default to read-only/lockdown policies and roll back newly opened clients on partial failure. The new HTTP route requires token authentication, an explicit project path, matching approved digest and confirmation for side effects. Process startup is host execution, and read-only MCP policy constrains exposed tools rather than the server process's OS privileges. |
+
+Negative controls are in `research/tests/test_plugin_runtime.py`, `research/tests/test_harness_benchmark.py` and `research/tests/test_skill_imports.py`. Real upstream verification and tampered/unsigned-file rejections are recorded in `docs/evidence/nvidia_signature_verification.json`. Live answer-contract smoke results are in the `harness_live_*.json` evidence files. Quality promotion remains governed by measured results. These fixtures cover a small development set and provide no general model-quality guarantee.
+
+## Harness imports, answer profiles, recursive learning and Cowork (T246)
+
+| STRIDE | Implemented mitigation, coverage and residual gap |
+| --- | --- |
+| Spoofing | Catalog import checks the configured NVIDIA origin and full HEAD revision. Source resources have recorded digests. The configured remote is locally editable. Legacy skill imports remain unverified unless signature verification is requested. Full plugin verification is covered by T247. |
+| Tampering | Imported resource snapshots are rehashed before model context construction. Active manifest replacement is atomic with an exclusive import lock and expected-version comparison. Extra files, traversal and linked components are rejected. Optimizer promotion rereads the initial prompt and checks held-out performance. Local filesystem check/use races and the optimizer's read/write race across concurrent processes remain. |
+| Repudiation | Imported snapshots retain revision, path, resource hashes and license text. Optimizer results include proposal, held-out scores, call count and applied status. Instinct source event IDs suppress repeated evidence within the retained 100-event window. No external audit service or per-turn durable provenance is added. |
+| Information disclosure | Imported UTF-8 resources and optimizer candidates use existing secret scans. Ephemeral optimizer and instinct writes are rejected, including the Desktop optimizer route. Existing model/provider policy controls model calls. Regex secret scans and local model grading have incomplete coverage. |
+| Denial of service | Imports bound directories, file count and total resource bytes. Optimizer calls and rounds are bounded. Cowork bounds deliverable reads. Retained snapshots consume disk over time, synchronous model calls rely on provider timeouts, and a process crash can leave an import lock requiring local recovery. |
+| Elevation of privilege | Plugin preview exposes selected skill surfaces and lists executable declarations without launching them. Imported manifests are reconstructed from reviewed skill metadata. Existing ordinary skill writers refuse managed imports. Answer profiles change prompt guidance, and Desktop research reuses its existing deep-think path and permissions. Cowork rejects late completion after cancellation or pause and rejects missing, outside-workspace or invalid deliverables. Zero quality means unscored, checklist completion still follows existing completion behavior, and graph verdict quality depends on its producer. |
+
+Coverage is in `research/tests/test_skill_imports.py`, `research/tests/test_harness_enhancements.py`, existing skill/plugin suites, and Cowork lifecycle tests. Answer profiles are available in CLI flags and Desktop inference parameters. The CLI remains offline. Import/update commands operate on local checkouts, compare resource contents with committed Git blobs without invoking worktree filters, and disable Git lazy fetching. Plugin skills are activated individually. Cowork's team workflow now passes its project scope to skill selection and uses distinct UUID run IDs. Applied skill metadata includes the imported digest and source revision. Live upstream verification, GPU workloads and live model quality comparisons require separate evaluation.
+
+## NVIDIA Blueprint workspace skill (T245)
+
+| STRIDE | Implemented behavior and residual risk |
+| --- | --- |
+| Spoofing | The skill is an original HUGUR bundle with links to NVIDIA sources. Workspace scope limits discovery. A local editor can still change the apparent provenance. |
+| Tampering | The existing loader validates path containment and scans the skill. A passing scan does not establish integrity or detect all instruction injection. |
+| Repudiation | The stable slug and tracked source identify the intended bundle. Per-turn provenance for local edits and separately retrieved documents remains open. |
+| Information disclosure | Discovery loads text and the skill directs research through session permissions. A permitted downstream provider can receive selected context under existing routing policy. |
+| Denial of service | The checked-in bundle is short and has no supplemental resources. Live research can still encounter timeouts or large sources under existing limits. |
+| Elevation of privilege | The bundle declares no executable resources or MCP tools. Tool execution depends on the caller's existing permissions. A model can still attempt an inappropriate authorized tool call. |
+
+`test_nvidia_blueprint_skill.py` checks local bundle scanning and workspace isolation, including no-project and different-project negative controls. Live Desktop and provider behavior were outside this test.
+
 ## Stitch Batch 3A Addendum (2026-12-29)
 
 Consolidated 38 CI-green Stitch PRs into `codex/stitch-batch-3a` (including queued threat-doc updates from #538, #540, #547, #551, #564, #569, #574, #575, #580, #585, #592, #593, #595, #600, #602, #605, #606, #609, #616); added 19 unique Threat Register row(s) (`T186`–`T204` where applicable) covering UI focus/keyboard safety, MCP secret-setup modal, Memory Manager controls, archive/delete lifecycle, and unified bridge route contracts. All new controls remain scoped honestly to their tested modules (`desktop/ui/`, `desktop/bridge_server.py`, `desktop/src-tauri/`).
@@ -1578,3 +1617,21 @@ Residual: A hostname saved while offline defers origin binding until DNS resolut
 - **Denial of service:** AST parsing fails closed on `SyntaxError`, `ValueError`, or unreadable tracked Python files in the protected closure, and uses a stat-keyed in-process cache to keep repeated parity checks fast in CI and local pre-commit hooks.
 - **Elevation of privilege:** Closing transitive helper and CI lockfile governance gaps prevents a PR from poisoning CI dependency resolution (`pip install -r`, `npm ci --prefix`) or modifying helper modules imported by `research/updater.py` or `tools/detect_desktop_ci_changes.py` without `@hirushasuhan` review and `trust-root-approved`.
 Residual: dynamic runtime imports (`importlib.import_module`) are not resolved statically by AST inspection, and threat-model docs remain intentionally excluded from `PROTECTED_TRUST_ROOT_FILES` so routine feature PRs can update them without `trust-root-approved`. Verified by `tools/test_check_codeowners_parity.py` and `research/tests/test_trust_root.py`.
+## Import-refactor integration (T216, B3/B6/B7/B8)
+
+- **Spoofing:** Canonical package imports preserve module identity and avoid bare sibling lookup.
+- **Tampering:** Existing path guards and signed snapshot checks remain in the extracted leaf modules; import-cycle and size checks apply to production modules.
+- **Repudiation:** Rebase recovery retains the original feature stash for inspection. Benchmark reports retain model, corpus and runner identity.
+- **Information disclosure:** Shared helpers preserve secret scanning and scoped storage. No source code or credentials are sent by the static checks.
+- **Denial of service:** Budgets and deadlines remain in the optimizer, signature and runtime adapters. The existing master monolith sizes set integration ceilings for graph, RAG and sidecar modules.
+- **Elevation of privilege:** Package restructuring grants no execution permission. Runtime hooks and MCP startup still require the approved version and an explicit confirmation channel.
+
+Validation includes `tools/test_check_import_boundaries.py`, `tools/test_mypy_ratchet.py`, `test_plugin_runtime.py` and the CLI/agent regression suites. The mypy target is Linux for reproducible static analysis on Windows and CI. Frozen benchmark corpus data is excluded from source auditing, with an adjacent-file negative control. This does not validate Linux runtime behavior or make the inherited legacy typing backlog disappear.
+
+The T216/T236 rebase validation also keeps extracted modules under the strict S110/S112 exception gate. Optional error paths emit static debug messages without exception text or request data; visibility depends on the host logging configuration. Generated compiler/dependency outputs are excluded from desktop AST discovery, with a negative control that still rejects invalid UTF-8 in a production source file. `tools/test_s110_ratchet.py` and `tools/test_ci_gate_workflow.py` verify these controls.
+
+
+T246 workspace-alias follow-up: Cowork accepts lexical/canonical workspace aliases (S), retains component-wise traversal/reparse rejection and syntax/secret checks (T/I/E), persists failed completions as RUNNING (R), and preserves the 2 MiB verification budget (D). `test_cowork_workspace_alias_accepts_files_but_rejects_escape` covers relative and absolute alias forms plus outside-root/traversal negative controls. The checks do not remove filesystem TOCTOU races.
+
+
+T246 combined-alias follow-up: trusted workspace spellings include the original lexical path, its `abspath` spelling (normalizing only the workspace), and the canonical root. Artifact descendant components retain traversal and reparse checks. `test_cowork_combined_lexical_and_canonical_workspace_aliases` reproduces a short-name prefix combined with a parent-component workspace alias; it accepts the four valid artifact spellings and rejects existing outside files and traversal inputs. Filesystem race residuals are unchanged.

@@ -20,7 +20,7 @@ from unittest.mock import patch
 try:
     import _bootstrap  # noqa: F401
 except ImportError:
-    import tests._bootstrap  # noqa: F401
+    from . import _bootstrap  # noqa: F401
 from research import cloud_ai, graphql_agent, internet_service
 from research.net_guard import UrlRejected
 

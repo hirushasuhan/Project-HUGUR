@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import subprocess
@@ -17,6 +18,8 @@ from typing import Any
 from research.hardware_telemetry import HardwareTelemetry
 from research.router import ModelRouter
 from research.subprocess_win32 import no_window_kwargs
+
+_diagnostic_log = logging.getLogger(__name__)
 
 
 # -----------------------------------------------------------------------------
@@ -42,7 +45,7 @@ def probe_gpu() -> str:
                 [line.strip() for line in res.stdout.splitlines() if line.strip()]
             )
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     # 2. Windows: query CIM / WMI
     if sys.platform == "win32":
@@ -73,7 +76,7 @@ def probe_gpu() -> str:
                 if gpus:
                     return ", ".join(gpus)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     # 3. Linux: lspci or DRM
     elif sys.platform.startswith("linux"):
@@ -90,7 +93,7 @@ def probe_gpu() -> str:
                 if gpus:
                     return "; ".join(gpus)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     # 4. macOS: system_profiler
     elif sys.platform == "darwin":
@@ -111,7 +114,7 @@ def probe_gpu() -> str:
                 if models:
                     return ", ".join(models)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in probe_gpu")
 
     return "Integrated / Standard Display (No discrete GPU probed)"
 
@@ -141,7 +144,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, A
         out["version"] = data.get("version")
         out["reachable"] = True
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_ollama_server")
 
     try:
         # Check installed models (/api/tags)
@@ -151,7 +154,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, A
             if isinstance(m, dict) and m.get("name"):
                 out["models"].append(m["name"])
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_ollama_server")
 
     if not out["reachable"]:
         return out
@@ -170,7 +173,7 @@ def probe_ollama_server(base_url: str = "http://127.0.0.1:11434") -> dict[str, A
                 }
             )
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in probe_ollama_server")
 
     return out
 
@@ -312,7 +315,9 @@ def call_model_generate(
                 if ok:
                     return _execute_req()
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in call_model_generate"
+                )
 
             # Failover to 3rd-Party Cloud AI if configured
             try:
@@ -327,7 +332,9 @@ def call_model_generate(
                     if ok_c:
                         return _truncate_repetitive_loops(res_c)
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in call_model_generate"
+                )
 
             from research.service_manager import SERVICE_OFFLINE_GUIDANCE
 

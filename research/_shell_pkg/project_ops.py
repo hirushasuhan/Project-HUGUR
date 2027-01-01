@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
@@ -25,6 +26,8 @@ from research._shell_pkg.terminal import (
     colorize,
     get_session_history,
 )
+
+_diagnostic_log = logging.getLogger(__name__)
 
 
 def resolve_target_dir(target_str: str) -> Path:
@@ -229,7 +232,9 @@ def get_active_project_dir() -> Path | None:
                 _session_active_project = recent_candidates[0]
                 return recent_candidates[0]
         except Exception:
-            pass
+            _diagnostic_log.debug(
+                "Optional operation unavailable in get_active_project_dir"
+            )
 
     return None
 
@@ -246,7 +251,9 @@ def set_active_project_dir(path: str | Path) -> Path | None:
             os.environ["PAI_ACTIVE_PROJECT"] = str(p)
             return p
     except Exception:
-        pass
+        _diagnostic_log.debug(
+            "Optional operation unavailable in set_active_project_dir"
+        )
     return None
 
 
@@ -284,7 +291,7 @@ def format_project_status(active_p: Path, color_enabled: bool = False) -> str:
         else:
             lines.append("  (No files in this project folder yet)")
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in format_project_status")
     tip = colorize(
         "💡 Any modification instructions (e.g. 'make drone faster', 'add sound') will directly update files here.",
         DIM,
@@ -321,7 +328,7 @@ def resolve_target_file(target_str: str) -> Path | None:
         if p.is_file():
             return p.resolve()
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in resolve_target_file")
 
     user_home = Path.home()
     c_lower = clean.lower()
@@ -351,7 +358,9 @@ def resolve_target_file(target_str: str) -> Path | None:
                 if candidate.is_file():
                     return candidate.resolve()
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in resolve_target_file"
+                )
 
     return None
 
@@ -409,7 +418,9 @@ def _collect_sibling_project_context(
                     candidates.append(p)
                     seen.add(rp)
     except Exception:
-        pass
+        _diagnostic_log.debug(
+            "Optional operation unavailable in _collect_sibling_project_context"
+        )
 
     chunks: list[str] = []
     remaining = max_chars
@@ -428,6 +439,9 @@ def _collect_sibling_project_context(
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
         except Exception:
+            _diagnostic_log.debug(
+                "Optional operation unavailable in _collect_sibling_project_context"
+            )
             continue
         if not text.strip():
             continue
@@ -517,13 +531,17 @@ def _verify_generated_syntax(file_path: Path, content: str) -> str | None:
                     return err.splitlines()[0][:240]
                 return None
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in _verify_generated_syntax"
+                )
             finally:
                 if tmp_path is not None:
                     try:
                         tmp_path.unlink(missing_ok=True)
                     except Exception:
-                        pass
+                        _diagnostic_log.debug(
+                            "Optional operation unavailable in _verify_generated_syntax"
+                        )
 
         # Lightweight fallback delimiter balance check ignoring quotes & comments
         pairs = {"(": ")", "{": "}", "[": "]"}
@@ -612,7 +630,9 @@ def _preflight_ollama_interactive(stream: Any) -> tuple[bool, str]:
         if not sm.is_running(timeout=0.5):
             return sm.ensure_service_running()
     except Exception:
-        pass
+        _diagnostic_log.debug(
+            "Optional operation unavailable in _preflight_ollama_interactive"
+        )
     return True, ""
 
 
@@ -746,7 +766,7 @@ def edit_target_file(
                 if not ok_svc:
                     return False, f"Error: {msg_svc}", None
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in edit_target_file")
 
     candidate_models: list[str | None] = [_active_model_override]
     for fb in ("qwen3.5:4b", "qwen2.5-coder:1.5b", "llama3.2:3b", "llama3.2:1b"):
@@ -916,7 +936,9 @@ def edit_target_file(
                     if dest == resolved_path or primary_updated_content is None:
                         primary_updated_content = body
                 except Exception:
-                    pass
+                    _diagnostic_log.debug(
+                        "Optional operation unavailable in edit_target_file"
+                    )
 
     if not updated_files and candidate_warnings:
         return False, "\n".join(candidate_warnings), None
@@ -928,7 +950,9 @@ def edit_target_file(
             try:
                 cand_path.write_text(updated_content, encoding="utf-8")
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in edit_target_file"
+                )
             return (
                 False,
                 f"Model output looked incomplete/truncated; original file preserved and draft saved to {cand_path}.",
@@ -948,7 +972,9 @@ def edit_target_file(
                 try:
                     cand_path.write_text(updated_content, encoding="utf-8")
                 except Exception:
-                    pass
+                    _diagnostic_log.debug(
+                        "Optional operation unavailable in edit_target_file"
+                    )
                 return (
                     False,
                     f"Generated edit failed validation ({syntax_err}); original file preserved and draft saved to {cand_path}.",
@@ -959,7 +985,7 @@ def edit_target_file(
         try:
             bak_path.write_text(original_content, encoding="utf-8")
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in edit_target_file")
         try:
             resolved_path.write_text(updated_content, encoding="utf-8")
             updated_files.append(resolved_path)

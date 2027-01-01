@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import platform
 import statistics
@@ -24,6 +25,8 @@ from research.config import (
 )
 from research.hardware_telemetry import HardwareTelemetry
 from research.router import ModelRouter
+
+_diagnostic_log = logging.getLogger(__name__)
 
 _cli_main_hook: Callable[[list[str]], int] | None = None
 
@@ -880,7 +883,7 @@ def cmd_calibrate(args: argparse.Namespace) -> int:
         try:
             evict_ollama_model(m_name, endpoint=base_url, timeout=5.0)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in unload")
 
         # Poll /api/ps until model is confirmed absent from resident memory (up to 10s)
         t_start = time.time()

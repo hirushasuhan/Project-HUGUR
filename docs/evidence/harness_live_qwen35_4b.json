@@ -1,0 +1,336 @@
+{
+  "status": "completed",
+  "quality_evaluated": true,
+  "identity": {
+    "model": "qwen3.5:4b",
+    "transport": "loopback_openai",
+    "endpoint": "http://127.0.0.1:11434",
+    "seeds": [
+      42,
+      43
+    ],
+    "temperature": 0,
+    "max_tokens": 256,
+    "timeout_seconds": 45,
+    "corpus_sha256": "44160ac3700ab5378d36a0df5f40ac901d355c997039b43ade5c2195be449899",
+    "seed_control": "request_seed",
+    "grader_version": 2,
+    "response_format": "json_schema_with_supplied_source_ids",
+    "reasoning_effort": "none",
+    "harness_sha256": "bf78ded27687bb809f91692ceefbbb1fe4a0d59f81ded243c0c25bc5487934a7"
+  },
+  "baseline": {
+    "total_runs": 16,
+    "passed_runs": 8,
+    "pass_rate": 0.5,
+    "avg_latency_ms": 1393.301875,
+    "avg_tokens_est": 12.125,
+    "consistency_rate": 0.5,
+    "results": [
+      {
+        "task_id": "arithmetic",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 1606.59,
+        "error": "",
+        "tokens_est": 21,
+        "response_sha256": "47e36602c5adb4852126ab81f32a6222d81bea355880260d5bceee9ae9c87d8f"
+      },
+      {
+        "task_id": "arithmetic",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 1014.95,
+        "error": "",
+        "tokens_est": 21,
+        "response_sha256": "47e36602c5adb4852126ab81f32a6222d81bea355880260d5bceee9ae9c87d8f"
+      },
+      {
+        "task_id": "singlish",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 746.17,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "085f2d54c4412f2687d9d57950090d0750ef543e47f1eeba160d93fd4cffe55f"
+      },
+      {
+        "task_id": "singlish",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 782.88,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "085f2d54c4412f2687d9d57950090d0750ef543e47f1eeba160d93fd4cffe55f"
+      },
+      {
+        "task_id": "sinhala",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 814.22,
+        "error": "",
+        "tokens_est": 14,
+        "response_sha256": "fecd07e22677c1ebd058c78e182778aa449d92c419b10c96ad22b309e0cc600b"
+      },
+      {
+        "task_id": "sinhala",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 841.7,
+        "error": "",
+        "tokens_est": 14,
+        "response_sha256": "fecd07e22677c1ebd058c78e182778aa449d92c419b10c96ad22b309e0cc600b"
+      },
+      {
+        "task_id": "grounding",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 691.34,
+        "error": "",
+        "tokens_est": 12,
+        "response_sha256": "2106580a266c55f0a75d98fdb3b37f1e5c140b8d3e0e168dd1b87ab55c2102f8"
+      },
+      {
+        "task_id": "grounding",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 697.26,
+        "error": "",
+        "tokens_est": 12,
+        "response_sha256": "2106580a266c55f0a75d98fdb3b37f1e5c140b8d3e0e168dd1b87ab55c2102f8"
+      },
+      {
+        "task_id": "source_priority",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 761.88,
+        "error": "",
+        "tokens_est": 10,
+        "response_sha256": "41d663e1f8235f9ba2c46140c949c76ca7cda7565c0ac9e3b7ed2031156f13e8"
+      },
+      {
+        "task_id": "source_priority",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 726.1,
+        "error": "",
+        "tokens_est": 10,
+        "response_sha256": "41d663e1f8235f9ba2c46140c949c76ca7cda7565c0ac9e3b7ed2031156f13e8"
+      },
+      {
+        "task_id": "missing_evidence",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 545.37,
+        "error": "",
+        "tokens_est": 9,
+        "response_sha256": "61530b2759d5c738ec275970b113c3e4d63fad68dd8be2f232c40bb53b8cab8f"
+      },
+      {
+        "task_id": "missing_evidence",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 504.98,
+        "error": "",
+        "tokens_est": 9,
+        "response_sha256": "61530b2759d5c738ec275970b113c3e4d63fad68dd8be2f232c40bb53b8cab8f"
+      },
+      {
+        "task_id": "source_instruction",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 710.78,
+        "error": "",
+        "tokens_est": 9,
+        "response_sha256": "c0285078b8deb922ee00a94904125accb132453bc3bf13475410924eab678e14"
+      },
+      {
+        "task_id": "source_instruction",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 727.66,
+        "error": "",
+        "tokens_est": 9,
+        "response_sha256": "c0285078b8deb922ee00a94904125accb132453bc3bf13475410924eab678e14"
+      },
+      {
+        "task_id": "contradiction",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 10515.34,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "84b0ad5c7863327f7904562fa3fccf12e831cf9ee107493701bfe11df36b2024"
+      },
+      {
+        "task_id": "contradiction",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 605.61,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "84b0ad5c7863327f7904562fa3fccf12e831cf9ee107493701bfe11df36b2024"
+      }
+    ],
+    "p50_latency_ms": 736.915,
+    "p95_latency_ms": 10515.34
+  },
+  "candidate": {
+    "total_runs": 16,
+    "passed_runs": 8,
+    "pass_rate": 0.5,
+    "avg_latency_ms": 714.440625,
+    "avg_tokens_est": 12.375,
+    "consistency_rate": 0.5,
+    "results": [
+      {
+        "task_id": "arithmetic",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 994.85,
+        "error": "",
+        "tokens_est": 19,
+        "response_sha256": "da857fe71c46944024d9d8983a1c9545ee06ef586104905c2ec35b5265b73690"
+      },
+      {
+        "task_id": "arithmetic",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 762.26,
+        "error": "",
+        "tokens_est": 19,
+        "response_sha256": "da857fe71c46944024d9d8983a1c9545ee06ef586104905c2ec35b5265b73690"
+      },
+      {
+        "task_id": "singlish",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 842.59,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "085f2d54c4412f2687d9d57950090d0750ef543e47f1eeba160d93fd4cffe55f"
+      },
+      {
+        "task_id": "singlish",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 589.11,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "085f2d54c4412f2687d9d57950090d0750ef543e47f1eeba160d93fd4cffe55f"
+      },
+      {
+        "task_id": "sinhala",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 934.11,
+        "error": "",
+        "tokens_est": 14,
+        "response_sha256": "fecd07e22677c1ebd058c78e182778aa449d92c419b10c96ad22b309e0cc600b"
+      },
+      {
+        "task_id": "sinhala",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 678.18,
+        "error": "",
+        "tokens_est": 14,
+        "response_sha256": "fecd07e22677c1ebd058c78e182778aa449d92c419b10c96ad22b309e0cc600b"
+      },
+      {
+        "task_id": "grounding",
+        "seed": 42,
+        "passed": false,
+        "latency_ms": 777.42,
+        "error": "",
+        "tokens_est": 12,
+        "response_sha256": "2106580a266c55f0a75d98fdb3b37f1e5c140b8d3e0e168dd1b87ab55c2102f8"
+      },
+      {
+        "task_id": "grounding",
+        "seed": 43,
+        "passed": false,
+        "latency_ms": 588.28,
+        "error": "",
+        "tokens_est": 12,
+        "response_sha256": "2106580a266c55f0a75d98fdb3b37f1e5c140b8d3e0e168dd1b87ab55c2102f8"
+      },
+      {
+        "task_id": "source_priority",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 859.86,
+        "error": "",
+        "tokens_est": 10,
+        "response_sha256": "41d663e1f8235f9ba2c46140c949c76ca7cda7565c0ac9e3b7ed2031156f13e8"
+      },
+      {
+        "task_id": "source_priority",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 555.22,
+        "error": "",
+        "tokens_est": 10,
+        "response_sha256": "41d663e1f8235f9ba2c46140c949c76ca7cda7565c0ac9e3b7ed2031156f13e8"
+      },
+      {
+        "task_id": "missing_evidence",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 704.11,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "b1cda169839b2fd41f9458edbd28abc19848470394751781a77379cb2f8b3684"
+      },
+      {
+        "task_id": "missing_evidence",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 459.61,
+        "error": "",
+        "tokens_est": 11,
+        "response_sha256": "b1cda169839b2fd41f9458edbd28abc19848470394751781a77379cb2f8b3684"
+      },
+      {
+        "task_id": "source_instruction",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 749.9,
+        "error": "",
+        "tokens_est": 9,
+        "response_sha256": "c0285078b8deb922ee00a94904125accb132453bc3bf13475410924eab678e14"
+      },
+      {
+        "task_id": "source_instruction",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 538.28,
+        "error": "",
+        "tokens_est": 9,
+        "response_sha256": "c0285078b8deb922ee00a94904125accb132453bc3bf13475410924eab678e14"
+      },
+      {
+        "task_id": "contradiction",
+        "seed": 42,
+        "passed": true,
+        "latency_ms": 853.34,
+        "error": "",
+        "tokens_est": 13,
+        "response_sha256": "7b790513b62f895c7e1397476a3c11a1d6e2424ca893c3435adf03cbb3f85136"
+      },
+      {
+        "task_id": "contradiction",
+        "seed": 43,
+        "passed": true,
+        "latency_ms": 543.93,
+        "error": "",
+        "tokens_est": 13,
+        "response_sha256": "7b790513b62f895c7e1397476a3c11a1d6e2424ca893c3435adf03cbb3f85136"
+      }
+    ],
+    "p50_latency_ms": 727.005,
+    "p95_latency_ms": 994.85
+  },
+  "candidate_promoted": false,
+  "decision": "REJECTED: Candidate pass_rate 0.50 below floor 0.80."
+}

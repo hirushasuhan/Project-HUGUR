@@ -38,7 +38,7 @@ try:
     import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        import tests._bootstrap  # noqa: F401
+        from . import _bootstrap  # noqa: F401
     except ImportError:
         pass
 
@@ -253,6 +253,8 @@ class TestBridgeSentinelBodyGuard(unittest.TestCase):
 class _FakeMultiAgentTeam:
     """Deterministic stub for MultiAgentTeam.run_collaborative_workflow."""
 
+    write_artifacts = True
+
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.conversation_log: list[Any] = []
 
@@ -265,6 +267,12 @@ class _FakeMultiAgentTeam:
         }
 
     def run_collaborative_workflow(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if self.write_artifacts:
+            workspace = Path(kwargs["active_project_dir"])
+            for name in ("desktop/bridge_server.py", "research/tests/test_sample.py"):
+                target = workspace / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("# verified fixture artifact\n", encoding="utf-8")
         return {
             "plan": "1. Implement fix\n2. Verify",
             "specialist_assets": "",
@@ -306,7 +314,13 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
         return orch
 
     @contextlib.contextmanager
-    def _patch_team_sprint_env(self, orch: Any, *, warn_mock: bool = False):
+    def _patch_team_sprint_env(
+        self,
+        orch: Any,
+        *,
+        warn_mock: bool = False,
+        team_type: type = _FakeMultiAgentTeam,
+    ):
         import research.multi_agent as research_ma
 
         with contextlib.ExitStack() as stack:
@@ -340,7 +354,7 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
                         )
                     )
                     stack.enter_context(
-                        patch.object(ma_mod, "MultiAgentTeam", _FakeMultiAgentTeam)
+                        patch.object(ma_mod, "MultiAgentTeam", team_type)
                     )
             mock_warn = (
                 stack.enter_context(patch.object(bridge_server._log, "warning"))
@@ -450,6 +464,35 @@ class TestTeamSprintCoworkCompletion(unittest.TestCase):
             self.assertEqual(updated.status, "COMPLETED")
             self.assertIn("2 file artifact(s)", updated.result_summary)
             self.assertEqual(len(updated.deliverables), 2)
+
+    def test_sprint_cannot_complete_cowork_when_artifacts_were_not_written(
+        self,
+    ) -> None:
+        class MissingArtifactsTeam(_FakeMultiAgentTeam):
+            write_artifacts = False
+
+        with tempfile.TemporaryDirectory() as td:
+            orch = self._make_isolated_orchestrator(td)
+            task = orch.start_task(
+                title="Missing files", goal="Reject claims", workspace_dir=td
+            )
+            with self._patch_team_sprint_env(orch, team_type=MissingArtifactsTeam):
+                status, _ = self._post_team_run(
+                    {
+                        "task": "Reject claimed files",
+                        "project_dir": td,
+                        "async_mode": False,
+                        "cowork_task_id": task.task_id,
+                    }
+                )
+            self.assertEqual(status, 200)
+            self.assertEqual(orch.get_task(task.task_id).status, "RUNNING")
+            saved = json.loads(
+                (orch.storage_dir / f"task_{task.task_id}.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(saved["status"], "RUNNING")
 
     def test_orchestrator_exception_logged_and_does_not_abort_sync_response(
         self,

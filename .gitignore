@@ -74,7 +74,12 @@ dist/
 
 # User config & machine calibration profiles (ADR-010)
 .pai/
-.hugur/
+.hugur/*
+!.hugur/skills/
+.hugur/skills/*
+!.hugur/skills/nvidia-blueprint-research/
+.hugur/skills/nvidia-blueprint-research/*
+!.hugur/skills/nvidia-blueprint-research/SKILL.md
 machine_profile.json
 
 # Frozen corpus snapshot directory (Finding AS)
@@ -86,3 +91,6 @@ tools/corpus/manual_projects/
 # Large raw branding originals (kept locally/externally, never committed to git)
 public/PAI Logo.png
 public/HUGUR Logo.png
+
+# Distributed public NVIDIA certificate anchor
+!research/nvidia_agent_root.pem

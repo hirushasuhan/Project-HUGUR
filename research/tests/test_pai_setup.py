@@ -1731,6 +1731,7 @@ class TestPaiSetupP3(unittest.TestCase):
 
         env = os.environ.copy()
         env["PYTHONPATH"] = str(RESEARCH_DIR.parent)
+        env["HUGUR_CLI_PROG"] = "hugur"
 
         # Test A: pai setup --help works and lists options
         proc_help = subprocess.run(
@@ -1764,11 +1765,13 @@ class TestPaiSetupP3(unittest.TestCase):
             "generate",
         )
         for sub in baseline_subcommands:
+            # Legacy subcommand snapshots use the pai alias; the new chat snapshot uses hugur.
+            sub_env = env | {"HUGUR_CLI_PROG": "hugur" if sub == "chat" else "pai"}
             p = subprocess.run(
                 [sys.executable, str(pai_py), sub, "--help"],
                 capture_output=True,
                 text=True,
-                env=env,
+                env=sub_env,
                 check=False,
             )
             self.assertEqual(
@@ -1779,6 +1782,9 @@ class TestPaiSetupP3(unittest.TestCase):
                 golden_file.is_file(),
                 f"Missing golden file for subcommand {sub}: {golden_file}",
             )
+            if sub == "chat":
+                golden_file = golden_dir / "help_chat_profiles.txt"
+                self.assertIn("--answer-profile", p.stdout)
             golden_text = golden_file.read_text(encoding="utf-8")
             if is_generator_py:
                 self.assertEqual(
@@ -1805,6 +1811,7 @@ class TestPaiSetupP3(unittest.TestCase):
 
         filtered_help = proc_main_help.stdout
         for cmd in [
+            "skills",
             "server",
             "load",
             "unload",
@@ -1818,7 +1825,9 @@ class TestPaiSetupP3(unittest.TestCase):
             "council",
             "cloud",
         ]:
-            filtered_help = re.sub(r"," + cmd, "", filtered_help)
+            filtered_help = re.sub(
+                r"(?<=[{,])" + cmd + r",|," + cmd + r"(?=})", "", filtered_help
+            )
             filtered_help = re.sub(
                 r"\n\s+" + cmd + r"\s+[^\n]+(?:\n\s{20,}[^\n]+)*", "", filtered_help
             )
