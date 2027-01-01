@@ -109,6 +109,7 @@ import {
   activeProjectPath,
   appendAssistantPlaceholder,
   appendUserMessage,
+  buildStarterCardsHtml,
   chatHistory,
   enterUserMessageEditMode,
   escapeHtml,
@@ -4084,7 +4085,7 @@ export function setupChat() {
             <p>Conversation cleared. Ready for your next instruction!</p>
           </div>
         </div>
-        ${callIfLoaded("workspace_providers", "buildStarterCardsHtml") || ""}
+        ${buildStarterCardsHtml()}
       `;
       chatInput.value = "";
       showToast("Conversation cleared", "info");

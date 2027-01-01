@@ -18,6 +18,7 @@ import {
   setupNavigation,
   setupWindowLifecycleCoordinator,
   showToast,
+  syncSettingsCategoryTabDom,
   updateComposerPrivacyBar,
   updateInternetUIState,
 } from "./lifecycle.js";
@@ -1696,6 +1697,13 @@ export function applyStoredSettings() {
     const hwMod = getLoadedFeatureModule("hardware_fit");
     populateTitleGenerationModelSelectors(hwMod && Array.isArray(hwMod.availableModels) ? hwMod.availableModels : []);
     setTitleGenerationModel(getTitleGenerationModel());
+
+    try {
+      const savedSettingsTab = sessionStorage.getItem("pai_settings_active_tab");
+      if (savedSettingsTab && ["general", "voice", "integrations", "updates"].includes(savedSettingsTab)) {
+        syncSettingsCategoryTabDom(savedSettingsTab);
+      }
+    } catch { /* ignore */ }
   } catch (e) {
     console.warn("Could not read stored settings:", e);
   }

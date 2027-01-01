@@ -3146,8 +3146,53 @@ document.addEventListener("click", (e) => {
   const createFirstFileBtn = e.target.closest("[data-action='create-first-file']");
   if (createFirstFileBtn) {
     if (btnNewFile) btnNewFile.click();
+    return;
+  }
+
+  const starterCard = e.target.closest(".starter-prompt-card");
+  if (starterCard && chatInput && (!messagesList || messagesList.contains(starterCard))) {
+    const promptText = starterCard.getAttribute("data-prompt") || "";
+    if (promptText) {
+      chatInput.value = promptText;
+      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
+      chatInput.focus();
+      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
+    }
   }
 });
+
+export const STARTER_PROMPTS = [
+  {
+    title: "Debug a code snippet",
+    desc: "Find the root cause and propose a clean fix",
+    prompt: "Debug a code snippet: Find the root cause and propose a clean fix",
+  },
+  {
+    title: "Summarize a document",
+    desc: "Extract key decisions, risks, and action items",
+    prompt: "Summarize a document: Extract key decisions, risks, and action items",
+  },
+  {
+    title: "Compare architectures",
+    desc: "Evaluate tradeoffs across performance and cost",
+    prompt: "Compare architectures: Evaluate tradeoffs across performance and cost",
+  },
+  {
+    title: "Draft a quick script",
+    desc: "Write a tested Python utility for local files",
+    prompt: "Draft a quick script: Write a tested Python utility for local files",
+  },
+];
+
+export function buildStarterCardsHtml() {
+  const cards = STARTER_PROMPTS.map((item) => `
+    <button type="button" class="starter-prompt-card" data-prompt="${escapeHtml(item.prompt)}">
+      <span class="starter-prompt-title">${escapeHtml(item.title)}</span>
+      <span class="starter-prompt-desc">${escapeHtml(item.desc)}</span>
+    </button>
+  `).join("");
+  return `<div class="starter-prompts-grid" id="starter-prompts-grid" role="group" aria-label="Starter prompt suggestions">${cards}</div>`;
+}
 
 // Delegated keyboard activation for role="button" KaTeX copy controls (WCAG 2.2 SC 2.1.1)
 document.addEventListener("keydown", (e) => {

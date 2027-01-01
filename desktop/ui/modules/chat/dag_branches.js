@@ -45,6 +45,7 @@ import {
   __set_chatHistory,
   appendAssistantPlaceholder,
   appendUserMessage,
+  buildStarterCardsHtml,
   chatHistory,
   resetAssistantBubbleToLoading,
   syncComposerContextBarFromMessages,
@@ -1977,7 +1978,7 @@ export function createNewChatSession(render = true) {
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
-    ${(typeof callIfLoaded === "function" ? callIfLoaded("workspace_providers", "buildStarterCardsHtml") : (typeof globalThis.buildStarterCardsHtml === "function" ? globalThis.buildStarterCardsHtml() : "")) || ""}
+    ${buildStarterCardsHtml()}
   `;
 
   if (currentChatTitle) {
@@ -2344,7 +2345,7 @@ export function loadSessionMessages(session) {
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
-      ${(typeof callIfLoaded === "function" ? callIfLoaded("workspace_providers", "buildStarterCardsHtml") : (typeof globalThis.buildStarterCardsHtml === "function" ? globalThis.buildStarterCardsHtml() : "")) || ""}
+      ${buildStarterCardsHtml()}
     `;
     setSendButtonState("idle");
     updateComposerContextBar(null);
