@@ -147,7 +147,13 @@ def call_nvidia_api(
             last_err = f"{model_id}: HTTP {exc.code} {err_body}"
             print(f"[WARN] Model fallback triggered ({last_err})", file=sys.stderr)
             continue
-        except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError, RuntimeError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            KeyError,
+            json.JSONDecodeError,
+            RuntimeError,
+        ) as exc:
             last_err = f"{model_id}: {exc}"
             print(f"[WARN] Model fallback triggered ({last_err})", file=sys.stderr)
             continue
@@ -187,13 +193,17 @@ def mode_resolve_conflicts(base_branch: str) -> int:
     if merge.returncode == 0:
         status = run_cmd(["git", "status", "--porcelain"]).stdout.strip()
         if status:
-            run_cmd(["git", "commit", "-m", f"chore: sync with {base_branch} [ai-sync]"])
+            run_cmd(
+                ["git", "commit", "-m", f"chore: sync with {base_branch} [ai-sync]"]
+            )
             print("MERGED_CLEANLY=true")
         else:
             print("ALREADY_UP_TO_DATE=true")
         return 0
 
-    unmerged_out = run_cmd(["git", "diff", "--name-only", "--diff-filter=U"]).stdout.strip()
+    unmerged_out = run_cmd(
+        ["git", "diff", "--name-only", "--diff-filter=U"]
+    ).stdout.strip()
     conflicted_files = [f for f in unmerged_out.splitlines() if f.strip()]
 
     if not conflicted_files:
@@ -203,9 +213,14 @@ def mode_resolve_conflicts(base_branch: str) -> int:
 
     all_protected = HARD_PROTECTED_PATHS + SCOPED_TRUST_ROOT_PATHS
     for fpath in conflicted_files:
-        if matches_any(fpath, all_protected) or not matches_any(fpath, SAFE_CONFLICT_PATHS):
+        if matches_any(fpath, all_protected) or not matches_any(
+            fpath, SAFE_CONFLICT_PATHS
+        ):
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[BLOCKED] Conflict in sensitive/non-auto-resolvable file: {fpath}", file=sys.stderr)
+            print(
+                f"[BLOCKED] Conflict in sensitive/non-auto-resolvable file: {fpath}",
+                file=sys.stderr,
+            )
             return 2
 
     tier = select_tier("", conflict_count=len(conflicted_files))
@@ -216,7 +231,10 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         content = p.read_text(encoding="utf-8", errors="replace")
         if len(content) > 120_000:
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[BLOCKED] File too large for safe AI conflict resolution: {fpath}", file=sys.stderr)
+            print(
+                f"[BLOCKED] File too large for safe AI conflict resolution: {fpath}",
+                file=sys.stderr,
+            )
             return 2
 
         system_prompt = (
@@ -243,10 +261,15 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         )
         resolved_models.append(used_model)
 
-        match = re.search(r"<resolved_file>\n?(.*?)\n?</resolved_file>", reply, flags=re.DOTALL)
+        match = re.search(
+            r"<resolved_file>\n?(.*?)\n?</resolved_file>", reply, flags=re.DOTALL
+        )
         if not match:
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[FAIL] Model output missing <resolved_file> tags for {fpath}", file=sys.stderr)
+            print(
+                f"[FAIL] Model output missing <resolved_file> tags for {fpath}",
+                file=sys.stderr,
+            )
             return 1
 
         resolved = match.group(1)
@@ -259,12 +282,14 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         run_cmd(["git", "add", fpath])
 
     model_summary = ", ".join(sorted(set(resolved_models)))
-    run_cmd([
-        "git",
-        "commit",
-        "-m",
-        f"chore: resolve merge conflicts with {base_branch} via AI ({model_summary}) [ai-conflict-resolved]",
-    ])
+    run_cmd(
+        [
+            "git",
+            "commit",
+            "-m",
+            f"chore: resolve merge conflicts with {base_branch} via AI ({model_summary}) [ai-conflict-resolved]",
+        ]
+    )
     print(f"RESOLVED_CONFLICTS={','.join(conflicted_files)}")
     return 0
 
@@ -273,8 +298,10 @@ def _filter_actionable_issues(raw_issues: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_issues, list):
         return []
     return [
-        i for i in raw_issues
-        if isinstance(i, dict) and str(i.get("severity", "")).upper() in ("CRITICAL", "WARNING")
+        i
+        for i in raw_issues
+        if isinstance(i, dict)
+        and str(i.get("severity", "")).upper() in ("CRITICAL", "WARNING")
     ]
 
 
@@ -312,7 +339,7 @@ Respond ONLY with valid JSON:
 }"""
 
     user_prompt = (
-        f"Trust-root files modified:\n"
+        "Trust-root files modified:\n"
         + "\n".join(f"- {f}" for f in trust_files[:100])
         + f"\n\nAll changed files ({len(changed_files)}):\n"
         + "\n".join(f"- {f}" for f in changed_files[:200])
@@ -342,7 +369,13 @@ Respond ONLY with valid JSON:
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")[:300]
             errors.append(f"{model_id}: HTTP {exc.code} {err_body}")
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, RuntimeError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ValueError,
+            KeyError,
+            RuntimeError,
+        ) as exc:
             errors.append(f"{model_id}: {exc}")
 
     # Fail-closed if either model errored out
@@ -379,7 +412,11 @@ Respond ONLY with valid JSON:
             "dual_model_checked": True,
             "dual_model_passed": True,
             "model_used": " + ".join(dual_models),
-            "summary": str(verdicts[1].get("summary") or verdicts[0].get("summary") or "Dual-model trust-root audit approved."),
+            "summary": str(
+                verdicts[1].get("summary")
+                or verdicts[0].get("summary")
+                or "Dual-model trust-root audit approved."
+            ),
             "issues": [],
         }
 
@@ -388,24 +425,37 @@ Respond ONLY with valid JSON:
     for v in verdicts:
         m_tag = v["_model"].split("/")[-1]
         for iss in v["_issues"]:
-            combined_issues.append({
-                "severity": iss.get("severity", "WARNING"),
-                "file": iss.get("file", "?"),
-                "detail": f"[{m_tag}] {iss.get('detail', '')}",
-            })
-        if str(v.get("decision", "")).upper() != "APPROVE" or str(v.get("risk_level", "")).upper() != "LOW":
+            combined_issues.append(
+                {
+                    "severity": iss.get("severity", "WARNING"),
+                    "file": iss.get("file", "?"),
+                    "detail": f"[{m_tag}] {iss.get('detail', '')}",
+                }
+            )
+        if (
+            str(v.get("decision", "")).upper() != "APPROVE"
+            or str(v.get("risk_level", "")).upper() != "LOW"
+        ):
             if not v["_issues"]:
-                combined_issues.append({
-                    "severity": "WARNING",
-                    "file": trust_files[0] if trust_files else "trust-root",
-                    "detail": f"[{m_tag}] Returned decision={v.get('decision')}, risk={v.get('risk_level')}.",
-                })
+                combined_issues.append(
+                    {
+                        "severity": "WARNING",
+                        "file": trust_files[0] if trust_files else "trust-root",
+                        "detail": f"[{m_tag}] Returned decision={v.get('decision')}, risk={v.get('risk_level')}.",
+                    }
+                )
 
-    any_critical = any(str(i.get("severity", "")).upper() == "CRITICAL" for i in combined_issues)
-    any_req_changes = any(str(v.get("decision", "")).upper() == "REQUEST_CHANGES" for v in verdicts)
+    any_critical = any(
+        str(i.get("severity", "")).upper() == "CRITICAL" for i in combined_issues
+    )
+    any_req_changes = any(
+        str(v.get("decision", "")).upper() == "REQUEST_CHANGES" for v in verdicts
+    )
 
     return {
-        "decision": "REQUEST_CHANGES" if (any_critical or any_req_changes) else "COMMENT",
+        "decision": "REQUEST_CHANGES"
+        if (any_critical or any_req_changes)
+        else "COMMENT",
         "risk_level": "HIGH" if any_critical else "MEDIUM",
         "safe_to_auto_merge": False,
         "auto_trust_root_approved": False,
@@ -449,8 +499,10 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
         return 0
 
     trust_files = [
-        f for f in changed_files
-        if matches_any(f, HARD_PROTECTED_PATHS) or matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+        f
+        for f in changed_files
+        if matches_any(f, HARD_PROTECTED_PATHS)
+        or matches_any(f, SCOPED_TRUST_ROOT_PATHS)
     ] or changed_files
 
     result = _run_dual_model_trust_audit(changed_files, trust_files, diff_text)
@@ -476,8 +528,10 @@ def mode_review_pr(
 
     touched_hard = [f for f in changed_files if matches_any(f, HARD_PROTECTED_PATHS)]
     touched_scoped = [
-        f for f in changed_files
-        if matches_any(f, SCOPED_TRUST_ROOT_PATHS) and not matches_any(f, HARD_PROTECTED_PATHS)
+        f
+        for f in changed_files
+        if matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+        and not matches_any(f, HARD_PROTECTED_PATHS)
     ]
 
     max_chars = 90_000
@@ -486,7 +540,13 @@ def mode_review_pr(
         diff_text = diff_text[:max_chars] + "\n... [DIFF TRUNCATED DUE TO SIZE] ..."
         truncated_note = "Note: Diff was truncated; be conservative about auto-merge."
 
-    if touched_scoped and not touched_hard and not is_fork and is_stitch and not truncated_note:
+    if (
+        touched_scoped
+        and not touched_hard
+        and not is_fork
+        and is_stitch
+        and not truncated_note
+    ):
         result = _run_dual_model_trust_audit(changed_files, touched_scoped, diff_text)
         result["touched_protected_paths"] = []
         result["touched_scoped_trust_root_paths"] = touched_scoped
@@ -547,7 +607,10 @@ Respond ONLY with valid JSON matching this schema:
 
     if is_fork or touched_hard or touched_scoped or truncated_note:
         result["safe_to_auto_merge"] = False
-    if str(result.get("risk_level", "")).upper() != "LOW" or str(result.get("decision", "")).upper() != "APPROVE":
+    if (
+        str(result.get("risk_level", "")).upper() != "LOW"
+        or str(result.get("decision", "")).upper() != "APPROVE"
+    ):
         result["safe_to_auto_merge"] = False
 
     final_issues = result.get("issues", [])
