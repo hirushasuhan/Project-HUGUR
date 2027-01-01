@@ -576,7 +576,12 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                 (320, 700),
             ):
                 self.page.set_viewport_size({"width": width, "height": height})
-                self.page.wait_for_timeout(50)
+                self.page.wait_for_function(
+                    "(w) => window.innerWidth === w", arg=width, timeout=5000
+                )
+                self.page.evaluate(
+                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
                 metrics = self.page.evaluate(
                     """() => {
                         const treeRect = document.getElementById('file-tree-container').getBoundingClientRect();
@@ -684,7 +689,12 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
 
         for width, height in ((1280, 800), (1024, 768)):
             self.page.set_viewport_size({"width": width, "height": height})
-            self.page.wait_for_timeout(50)
+            self.page.wait_for_function(
+                "(w) => window.innerWidth === w", arg=width, timeout=5000
+            )
+            self.page.evaluate(
+                "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+            )
 
             # 1. #view-projects has zero outer vertical overflow
             view_metrics = self.page.evaluate(
