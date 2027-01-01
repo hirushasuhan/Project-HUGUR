@@ -1132,6 +1132,33 @@ class TestAstTrustRootProtectedPathsLoader(unittest.TestCase):
                 ),
                 "conditional or nested assignment",
             ),
+            (
+                "try_except_reassignment",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)',
+                        "try:",
+                        "    pass",
+                        "except Exception:",
+                        '    PROTECTED_TRUST_ROOT_FILES = ("docs/CONSTITUTION.md",)',
+                    ]
+                ),
+                "conditional or nested assignment",
+            ),
+            (
+                "match_case_reassignment",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)',
+                        "match 1:",
+                        "    case _:",
+                        '        PROTECTED_TRUST_ROOT_FILES = ("docs/CONSTITUTION.md",)',
+                    ]
+                ),
+                "conditional or nested assignment",
+            ),
         )
         for case_name, source, expected_fragment in bad_cases:
             with self.subTest(case=case_name):

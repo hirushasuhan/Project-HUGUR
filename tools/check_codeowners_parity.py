@@ -482,47 +482,79 @@ def _extract_static_str_sequence(
     return deduped
 
 
+def _iter_nested_stmt_blocks(stmt: ast.stmt) -> Iterable[Sequence[ast.stmt]]:
+    """Yield nested statement blocks contained directly within compound statements."""
+    if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+        yield stmt.body
+        if stmt.orelse:
+            yield stmt.orelse
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+        yield stmt.body
+    elif isinstance(stmt, ast.Try):
+        yield stmt.body
+        for handler in stmt.handlers:
+            yield handler.body
+        if stmt.orelse:
+            yield stmt.orelse
+        if stmt.finalbody:
+            yield stmt.finalbody
+    elif hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar):
+        yield stmt.body
+        for handler in stmt.handlers:
+            yield handler.body
+        if stmt.orelse:
+            yield stmt.orelse
+        if stmt.finalbody:
+            yield stmt.finalbody
+    elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+        for case in stmt.cases:
+            yield case.body
+
+
 def _check_nested_module_mutations(
     stmts: Sequence[ast.stmt],
     filename: str,
 ) -> None:
     """Reject module-level conditional/nested mutations of trust-root path constants."""
-    for stmt in stmts:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        if isinstance(stmt, ast.Assign):
-            for target in stmt.targets:
-                for name in _iter_assigned_names(target):
+    stack: List[Sequence[ast.stmt]] = [stmts]
+    while stack:
+        current_block = stack.pop()
+        for stmt in current_block:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    for name in _iter_assigned_names(target):
+                        if name in _TRUST_ROOT_PATH_CONSTANTS:
+                            raise ValueError(
+                                f"{filename}:{stmt.lineno}: conditional or nested assignment to "
+                                f"{name} is not allowed (failing closed)."
+                            )
+            elif isinstance(stmt, ast.AnnAssign):
+                for name in _iter_assigned_names(stmt.target):
                     if name in _TRUST_ROOT_PATH_CONSTANTS:
                         raise ValueError(
-                            f"{filename}:{stmt.lineno}: conditional or nested assignment to "
-                            f"{name} is not allowed (failing closed)."
+                            f"{filename}:{stmt.lineno}: conditional or nested annotated assignment "
+                            f"to {name} is not allowed (failing closed)."
                         )
-        elif isinstance(stmt, ast.AnnAssign):
-            for name in _iter_assigned_names(stmt.target):
-                if name in _TRUST_ROOT_PATH_CONSTANTS:
-                    raise ValueError(
-                        f"{filename}:{stmt.lineno}: conditional or nested annotated assignment "
-                        f"to {name} is not allowed (failing closed)."
-                    )
-        elif isinstance(stmt, ast.AugAssign):
-            for name in _iter_assigned_names(stmt.target):
-                if name in _TRUST_ROOT_PATH_CONSTANTS:
-                    raise ValueError(
-                        f"{filename}:{stmt.lineno}: conditional or nested augmented assignment "
-                        f"to {name} is not allowed (failing closed)."
-                    )
-        elif isinstance(stmt, ast.Delete):
-            for target in stmt.targets:
-                for name in _iter_assigned_names(target):
+            elif isinstance(stmt, ast.AugAssign):
+                for name in _iter_assigned_names(stmt.target):
                     if name in _TRUST_ROOT_PATH_CONSTANTS:
                         raise ValueError(
-                            f"{filename}:{stmt.lineno}: conditional or nested deletion of "
-                            f"{name} is not allowed (failing closed)."
+                            f"{filename}:{stmt.lineno}: conditional or nested augmented assignment "
+                            f"to {name} is not allowed (failing closed)."
                         )
-        for child in ast.iter_child_nodes(stmt):
-            if isinstance(child, ast.stmt):
-                _check_nested_module_mutations([child], filename)
+            elif isinstance(stmt, ast.Delete):
+                for target in stmt.targets:
+                    for name in _iter_assigned_names(target):
+                        if name in _TRUST_ROOT_PATH_CONSTANTS:
+                            raise ValueError(
+                                f"{filename}:{stmt.lineno}: conditional or nested deletion of "
+                                f"{name} is not allowed (failing closed)."
+                            )
+            else:
+                for nested_block in _iter_nested_stmt_blocks(stmt):
+                    stack.append(nested_block)
 
 
 def parse_trust_root_protected_paths_ast(
@@ -622,9 +654,8 @@ def parse_trust_root_protected_paths_ast(
         elif not isinstance(
             stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
         ):
-            for child in ast.iter_child_nodes(stmt):
-                if isinstance(child, ast.stmt):
-                    _check_nested_module_mutations([child], filename)
+            for nested_block in _iter_nested_stmt_blocks(stmt):
+                _check_nested_module_mutations(nested_block, filename)
 
     for required_name in _TRUST_ROOT_PATH_CONSTANTS:
         if required_name not in parsed_targets:

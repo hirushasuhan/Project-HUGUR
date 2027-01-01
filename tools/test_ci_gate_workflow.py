@@ -4648,6 +4648,8 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
     def test_codeowners_parity_base_ref_ast_protected_paths_and_superset_scenarios(
         self,
     ) -> None:
+        from tools import check_codeowners_parity
+
         step_script = (
             self._extract_step_run_script(
                 "codeowners-parity",
@@ -4666,13 +4668,8 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="hugur-pr-parity-") as tmpdir:
             repo = Path(tmpdir) / "repo"
+            repo.mkdir(parents=True)
             sentinel_path = Path(tmpdir) / "pr_head_executed.sentinel"
-            subprocess.run(
-                ["git", "clone", "--shared", "--no-tags", str(REPO_ROOT), str(repo)],
-                capture_output=True,
-                text=True,
-                check=True,
-            )
 
             def _git(*git_args: str) -> str:
                 res = subprocess.run(
@@ -4684,31 +4681,71 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
                 )
                 return res.stdout.strip()
 
-            _git("config", "user.email", "ci@example.com")
-            _git("config", "user.name", "CI")
+            # Build a lightweight, self-contained synthetic git repo with stub
+            # files for tracked core/governance paths so the test runs fast and
+            # avoids cloning the full working tree or coupling to unrelated files.
+            stub_paths: set[str] = set()
+            for (
+                _,
+                domain_files,
+            ) in check_codeowners_parity.CORE_SECURITY_BOUNDARY_DOMAINS:
+                stub_paths.update(domain_files)
+            for raw_path in check_codeowners_parity.REQUIRED_GOVERNANCE_PATHS:
+                norm = raw_path.strip().replace("\\", "/").lstrip("/")
+                if norm.endswith("/"):
+                    stub_paths.add(f"{norm}__stub__.txt")
+                elif norm:
+                    stub_paths.add(norm)
+            for rel_path in sorted(stub_paths):
+                target = repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("", encoding="utf-8")
 
-            # Sync current working-tree checker scripts into the base commit so the
-            # simulated PR exercises the exact candidate BASE_REF implementation.
             for rel_script in (
                 "tools/check_codeowners_parity.py",
                 "tools/check_trust_root.py",
                 "tools/check_threat_model_sync.py",
             ):
                 shutil.copyfile(REPO_ROOT / rel_script, repo / rel_script)
-            if _git("status", "--porcelain"):
-                _git("add", "tools/")
-                _git("commit", "-m", "sync base parity checker")
-            c0 = _git("rev-parse", "HEAD")
 
             base_trust_root_text = (repo / "tools" / "check_trust_root.py").read_text(
                 encoding="utf-8"
             )
-            base_codeowners_text = (repo / ".github" / "CODEOWNERS").read_text(
-                encoding="utf-8"
+            base_codeowners_text = "* @hirushasuhan\n"
+            base_pre_commit_pattern = (
+                "^("
+                + "|".join(
+                    re.escape(p.rstrip("/")) + ("/.*" if p.endswith("/") else "")
+                    for p in check_trust_root.PROTECTED_TRUST_ROOT_FILES
+                )
+                + ")$"
             )
-            base_pre_commit_text = (repo / ".pre-commit-config.yaml").read_text(
-                encoding="utf-8"
+            base_pre_commit_text = textwrap.dedent(
+                f"""\
+                repos:
+                  - repo: local
+                    hooks:
+                      - id: check-trust-root
+                        name: Check Trust Root
+                        entry: python tools/check_trust_root.py
+                        language: system
+                        pass_filenames: false
+                        files: '{base_pre_commit_pattern}'
+                """
             )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                base_codeowners_text, encoding="utf-8"
+            )
+            (repo / ".pre-commit-config.yaml").write_text(
+                base_pre_commit_text, encoding="utf-8"
+            )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "synthetic base parity repo")
+            c0 = _git("rev-parse", "HEAD")
 
             def _run_pr_parity(
                 base_sha: str,
@@ -4770,8 +4807,8 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
             # Scenario 2: PR registers new gate in PR HEAD tools/check_trust_root.py,
             # .github/CODEOWNERS, and .pre-commit-config.yaml -> passes from BASE_REF.
             updated_trust_root = base_trust_root_text.replace(
-                '    "tools/check_playwright_waits.py",\n',
-                '    "tools/check_playwright_waits.py",\n    "tools/check_new_gate.py",\n',
+                '    "tools/check_codeowners_parity.py",\n',
+                '    "tools/check_codeowners_parity.py",\n    "tools/check_new_gate.py",\n',
             )
             self.assertEqual(
                 updated_trust_root.count('"tools/check_new_gate.py"'),
@@ -4782,12 +4819,12 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
                 updated_trust_root, encoding="utf-8"
             )
             (repo / ".github" / "CODEOWNERS").write_text(
-                base_codeowners_text + "\n/tools/check_new_gate.py @hirushasuhan\n",
+                base_codeowners_text + "/tools/check_new_gate.py @hirushasuhan\n",
                 encoding="utf-8",
             )
             updated_pre_commit = base_pre_commit_text.replace(
-                "playwright_waits)",
-                "playwright_waits|new_gate)",
+                ")$'",
+                "|tools/check_new_gate\\.py)$'",
                 1,
             )
             self.assertNotEqual(updated_pre_commit, base_pre_commit_text)
@@ -4860,10 +4897,10 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
             # PR HEAD code.
             tampered_expr = (
                 f'    (__import__("pathlib").Path({str(sentinel_path)!r})'
-                '.write_text("executed", encoding="utf-8") or "tools/check_playwright_waits.py"),\n'
+                '.write_text("executed", encoding="utf-8") or "tools/check_codeowners_parity.py"),\n'
             )
             tampered_trust_root = base_trust_root_text.replace(
-                '    "tools/check_playwright_waits.py",\n',
+                '    "tools/check_codeowners_parity.py",\n',
                 tampered_expr,
             )
             (repo / "tools" / "check_trust_root.py").write_text(
