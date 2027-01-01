@@ -3606,7 +3606,7 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
             python_lint_block,
         )
         self.assertIn(
-            "python tools/check_test_sleep_ratchet.py",
+            "python tools/ci_gate_runner.py test-sleep-ratchet",
             python_lint_block,
         )
         self.assertNotIn(

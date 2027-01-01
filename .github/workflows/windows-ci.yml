@@ -121,9 +121,9 @@ jobs:
         run: |
           python tools/check_import_boundaries.py
 
-      - name: Test Sleep Baseline Ratchet
+      - name: Test Sleep Baseline Ratchet (tools/check_test_sleep_ratchet.py)
         run: |
-          python tools/check_test_sleep_ratchet.py
+          python tools/ci_gate_runner.py test-sleep-ratchet
 
       - name: Run Python Lint & Typing Gate Unit Tests (Zero Skips)
         run: |
