@@ -11,9 +11,11 @@ Enforces two invariants:
 Frozen evaluation datasets under ``research/eval_sets/`` and test files under
 ``research/tests/`` are excluded so SHA-256 dataset pins remain intact.
 
-When legacy violations are remediated, run:
+Strict headroom mode is enabled by default: fixing legacy violations (or removing
+stale baseline entries) causes the ratchet to fail until you either run:
     python tools/check_s110_ratchet.py --update-baseline
-to lock in the lower counts (and automatically promote 0-violation files to strict checking).
+to lock in the lower counts (and automatically promote 0-violation files to strict
+checking), or pass ``--allow-headroom`` to permit unratcheted improvements.
 """
 
 from __future__ import annotations
@@ -529,7 +531,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Enforce zero Ruff S110/S112 violations on clean/hardened research/ modules "
-            "and a non-increasing baseline ratchet on legacy research/ modules."
+            "and a non-increasing baseline ratchet on legacy research/ modules. "
+            "Strict headroom mode is enabled by default: after fixing violations, run "
+            "--update-baseline to lock in lower counts or pass --allow-headroom."
         )
     )
     parser.add_argument(
@@ -552,7 +556,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--allow-headroom",
         action="store_true",
-        help="Allow live violations below baseline caps and stale header counts without failing.",
+        help=(
+            "Disable default strict headroom mode (required if you fixed violations "
+            "without running --update-baseline, or to tolerate stale header counts)."
+        ),
     )
     parser.add_argument(
         "--base-ref",
