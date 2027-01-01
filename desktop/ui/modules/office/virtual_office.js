@@ -5015,7 +5015,7 @@ export function initSkillDistillModal() {
 
   optBtn?.addEventListener("click", async () => {
     const sid = _skillModalState.skillId;
-    if (!sid) return;
+    if (!sid || _skillModalState.isLoading) return;
     if (isSkillModalDirty()) {
       const choice = await showPaiConfirm({
         title: "Unsaved Skill Changes",

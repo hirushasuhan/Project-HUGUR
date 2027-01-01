@@ -899,6 +899,7 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
         retry_btn = self.page.locator(
             "#file-tree-container [data-action='retry-load-files']"
         )
+        retry_btn.wait_for(state="visible")
         self.assertTrue(retry_btn.is_visible())
 
         if os.environ.get("HUGUR_CAPTURE_PROJECTS_DRAWER_SCREENSHOTS") == "1":
