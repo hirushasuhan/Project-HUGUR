@@ -35,6 +35,7 @@ from ..lazy import (
 from ..logging_store import _log
 from ..models_service import _get_active_sidecar_manager
 from ..router import RouteContext, RouteRegistry
+from ..stt_installer import start_install
 from ..system_service import (
     _detect_local_audio_capabilities,
     _synthesize_local_speech,
@@ -44,6 +45,26 @@ from ..system_service import (
 
 def get_audio_status(self: Any, ctx: RouteContext) -> None:
     self._send_json(_detect_local_audio_capabilities())
+
+
+def post_audio_install_stt(self: Any, ctx: RouteContext) -> None:
+    if ctx.body:
+        self._send_json(
+            {"success": False, "error": "Installer does not accept parameters."},
+            status=400,
+        )
+        return
+    if not is_internet_enabled():
+        self._send_json(
+            {
+                "success": False,
+                "error": "Enable internet access before installing the offline dictation runtime.",
+            },
+            status=403,
+        )
+        return
+    status, payload = start_install()
+    self._send_json(payload, status=status)
 
 
 def get_cloud_config(self: Any, ctx: RouteContext) -> None:
@@ -483,15 +504,31 @@ def post_finetune_dataset(self: Any, ctx: RouteContext) -> None:
 
 def post_finetune_build_splits(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
-    max_ex = max(5, min(int(body.get("max_examples") or 400), 2000))
+    try:
+        max_ex = max(5, min(int(body.get("max_examples") or 400), 2000))
+    except (TypeError, ValueError):
+        self._send_json(
+            {"success": False, "error": "Invalid max_examples value."}, status=400
+        )
+        return
     extra_pairs = (
         body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
     )
-    self._send_json(
-        finetune_studio.build_group_safe_splits(
+    try:
+        result = finetune_studio.build_group_safe_splits(
             extra_pairs=extra_pairs, max_examples=max_ex
         )
-    )
+    except Exception:
+        _log.exception("Group-safe dataset build failed")
+        self._send_json(
+            {
+                "success": False,
+                "error": "Dataset build failed. Check saved sessions and retry.",
+            },
+            status=500,
+        )
+        return
+    self._send_json(result, status=200 if result.get("success") else 400)
 
 
 def post_finetune_generate(self: Any, ctx: RouteContext) -> None:
@@ -561,6 +598,9 @@ def post_github_token(self: Any, ctx: RouteContext) -> None:
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `cloud` routes on the central RouteRegistry."""
     registry.register("GET", "/api/audio/status", get_audio_status, namespace="cloud")
+    registry.register(
+        "POST", "/api/audio/install_stt", post_audio_install_stt, namespace="cloud"
+    )
     registry.register("GET", "/api/cloud/config", get_cloud_config, namespace="cloud")
     registry.register(
         "GET", "/api/finetune/status", get_finetune_status, namespace="cloud"
