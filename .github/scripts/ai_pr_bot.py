@@ -121,7 +121,12 @@ def call_nvidia_api(
             last_err = f"{model_id}: HTTP {exc.code} {err_body}"
             print(f"[WARN] Model fallback triggered ({last_err})", file=sys.stderr)
             continue
-        except (urllib.error.URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            KeyError,
+            json.JSONDecodeError,
+        ) as exc:
             last_err = f"{model_id}: {exc}"
             print(f"[WARN] Model fallback triggered ({last_err})", file=sys.stderr)
             continue
@@ -161,13 +166,17 @@ def mode_resolve_conflicts(base_branch: str) -> int:
     if merge.returncode == 0:
         status = run_cmd(["git", "status", "--porcelain"]).stdout.strip()
         if status:
-            run_cmd(["git", "commit", "-m", f"chore: sync with {base_branch} [ai-sync]"])
+            run_cmd(
+                ["git", "commit", "-m", f"chore: sync with {base_branch} [ai-sync]"]
+            )
             print("MERGED_CLEANLY=true")
         else:
             print("ALREADY_UP_TO_DATE=true")
         return 0
 
-    unmerged_out = run_cmd(["git", "diff", "--name-only", "--diff-filter=U"]).stdout.strip()
+    unmerged_out = run_cmd(
+        ["git", "diff", "--name-only", "--diff-filter=U"]
+    ).stdout.strip()
     conflicted_files = [f for f in unmerged_out.splitlines() if f.strip()]
 
     if not conflicted_files:
@@ -177,9 +186,14 @@ def mode_resolve_conflicts(base_branch: str) -> int:
 
     # Security Gate: abort if any conflicted file is protected or outside safe list
     for fpath in conflicted_files:
-        if matches_any(fpath, PROTECTED_PATHS) or not matches_any(fpath, SAFE_CONFLICT_PATHS):
+        if matches_any(fpath, PROTECTED_PATHS) or not matches_any(
+            fpath, SAFE_CONFLICT_PATHS
+        ):
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[BLOCKED] Conflict in sensitive/non-auto-resolvable file: {fpath}", file=sys.stderr)
+            print(
+                f"[BLOCKED] Conflict in sensitive/non-auto-resolvable file: {fpath}",
+                file=sys.stderr,
+            )
             return 2
 
     tier = select_tier("", conflict_count=len(conflicted_files))
@@ -190,7 +204,10 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         content = p.read_text(encoding="utf-8", errors="replace")
         if len(content) > 120_000:
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[BLOCKED] File too large for safe AI conflict resolution: {fpath}", file=sys.stderr)
+            print(
+                f"[BLOCKED] File too large for safe AI conflict resolution: {fpath}",
+                file=sys.stderr,
+            )
             return 2
 
         system_prompt = (
@@ -217,10 +234,15 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         )
         resolved_models.append(used_model)
 
-        match = re.search(r"<resolved_file>\n?(.*?)\n?</resolved_file>", reply, flags=re.DOTALL)
+        match = re.search(
+            r"<resolved_file>\n?(.*?)\n?</resolved_file>", reply, flags=re.DOTALL
+        )
         if not match:
             run_cmd(["git", "merge", "--abort"], check=False)
-            print(f"[FAIL] Model output missing <resolved_file> tags for {fpath}", file=sys.stderr)
+            print(
+                f"[FAIL] Model output missing <resolved_file> tags for {fpath}",
+                file=sys.stderr,
+            )
             return 1
 
         resolved = match.group(1)
@@ -233,17 +255,21 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         run_cmd(["git", "add", fpath])
 
     model_summary = ", ".join(sorted(set(resolved_models)))
-    run_cmd([
-        "git",
-        "commit",
-        "-m",
-        f"chore: resolve merge conflicts with {base_branch} via AI ({model_summary}) [ai-conflict-resolved]",
-    ])
+    run_cmd(
+        [
+            "git",
+            "commit",
+            "-m",
+            f"chore: resolve merge conflicts with {base_branch} via AI ({model_summary}) [ai-conflict-resolved]",
+        ]
+    )
     print(f"RESOLVED_CONFLICTS={','.join(conflicted_files)}")
     return 0
 
 
-def mode_review_pr(diff_file: str, files_file: str, output_file: str, is_fork: bool) -> int:
+def mode_review_pr(
+    diff_file: str, files_file: str, output_file: str, is_fork: bool
+) -> int:
     """Review PR diff text safely (never executes PR code)."""
     changed_files = [
         line.strip()
@@ -322,7 +348,9 @@ Respond ONLY with valid JSON matching this schema:
 
 def main() -> int:
     if len(sys.argv) < 2:
-        print("Usage: ai_pr_bot.py [resolve <base_branch> | review <diff> <files> <out> <is_fork>]")
+        print(
+            "Usage: ai_pr_bot.py [resolve <base_branch> | review <diff> <files> <out> <is_fork>]"
+        )
         return 1
 
     cmd = sys.argv[1]
