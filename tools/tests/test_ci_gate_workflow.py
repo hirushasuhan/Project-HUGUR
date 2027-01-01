@@ -4620,6 +4620,35 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
                 "Missing BASE_REF on pull_request must fail closed",
             )
 
+            # Negative control: spoofed or partial label names must still run base-ref and fail closed.
+            for bad_labels in (
+                "not-trust-root-approved",
+                "trust-root-approved-fake",
+                "trust-root",
+            ):
+                env_bad_label = dict(os.environ)
+                env_bad_label.update(
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "PR_BASE_SHA": c0,
+                        "PR_LABELS": bad_labels,
+                    }
+                )
+                proc_bad_label = subprocess.run(
+                    [bash_bin, "-c", step_script],
+                    cwd=repo,
+                    env=env_bad_label,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertNotEqual(
+                    proc_bad_label.returncode,
+                    0,
+                    f"Spoofed PR_LABELS={bad_labels!r} must still run base-ref checker and fail closed",
+                )
+                self.assertIn("BASE_PARITY_FAIL", proc_bad_label.stdout)
+
             # A protected-branch push must evaluate its committed checker, including
             # newly registered gates absent from the preceding commit.
             head_checker = repo / "tools" / "check_codeowners_parity.py"
@@ -4638,6 +4667,27 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
             )
             self.assertEqual(proc_push.returncode, 0, proc_push.stderr)
             self.assertIn("HEAD_PARITY_PASS", proc_push.stdout)
+
+            # Positive control: an owner-reviewed PR carrying exact 'trust-root-approved'
+            # evaluates the HEAD checker so newly added trust-root files / test globs pass.
+            env_approved = dict(os.environ)
+            env_approved.update(
+                {
+                    "EVENT_NAME": "pull_request",
+                    "PR_BASE_SHA": c0,
+                    "PR_LABELS": "governance, trust-root-approved",
+                }
+            )
+            proc_approved = subprocess.run(
+                [bash_bin, "-c", step_script],
+                cwd=repo,
+                env=env_approved,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc_approved.returncode, 0, proc_approved.stderr)
+            self.assertIn("HEAD_PARITY_PASS", proc_approved.stdout)
 
             head_checker.write_text("raise SystemExit(1)\n", encoding="utf-8")
             proc_push_bad = subprocess.run(
