@@ -6,10 +6,7 @@ import sys
 import unittest
 from unittest.mock import MagicMock
 
-import desktop_orchestrator
-import desktop_verifier
-import skill_eval
-import webapp_verifier
+from research import desktop_orchestrator, desktop_verifier, skill_eval, webapp_verifier
 
 
 def _fake_api_key() -> str:

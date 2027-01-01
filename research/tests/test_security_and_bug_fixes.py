@@ -138,7 +138,7 @@ class TestBug2TerminalAllowlistTOCTOU(unittest.TestCase):
     """BUG-2: Atomic snapshot check in terminal_executor.is_session_allowed."""
 
     def setUp(self) -> None:
-        import terminal_executor
+        from research import terminal_executor
 
         self.te = terminal_executor
         self.te.clear_session_allowlist()
@@ -239,10 +239,10 @@ class TestBug3SilentExceptLogging(unittest.TestCase):
         )
 
     def test_exploration_mock_exceptions_emit_log_records(self) -> None:
-        import terminal_executor
+        from research import terminal_executor
 
         handler = logging.handlers.MemoryHandler(capacity=100)
-        te_logger = logging.getLogger("terminal_executor")
+        te_logger = logging.getLogger(terminal_executor.__name__)
         orig_level = te_logger.level
         te_logger.setLevel(logging.DEBUG)
         te_logger.addHandler(handler)
@@ -267,10 +267,10 @@ class TestBug3SilentExceptLogging(unittest.TestCase):
             te_logger.setLevel(orig_level)
 
     def test_preservation_happy_path_produces_no_warnings(self) -> None:
-        import terminal_executor
+        from research import terminal_executor
 
         handler = logging.handlers.MemoryHandler(capacity=100)
-        te_logger = logging.getLogger("terminal_executor")
+        te_logger = logging.getLogger(terminal_executor.__name__)
         te_logger.addHandler(handler)
         try:
             url = terminal_executor._detect_descendant_listening_url(
@@ -405,7 +405,7 @@ class TestBug5SandboxMagicNumber(unittest.TestCase):
                         )
 
     def test_preservation_memory_limit_numeric_equivalence(self) -> None:
-        import sandbox_win32
+        from research import sandbox_win32
 
         self.assertEqual(sandbox_win32._JOB_MEMORY_HEADROOM_MULTIPLIER, 2)
         rng = random.Random(99)
@@ -446,8 +446,7 @@ class TestBug6ErrorHandlingConventions(unittest.TestCase):
         self.assertIn("## Error Handling Conventions", contrib)
 
     def test_preservation_runtime_error_types_unchanged(self) -> None:
-        import credential_store
-        import terminal_executor
+        from research import credential_store, terminal_executor
 
         with self.assertRaises(credential_store.CredentialStoreError):
             credential_store.unprotect_secret("dpapi:not-valid-base64!!!")
@@ -465,7 +464,7 @@ class TestBug7DpapiPortabilityWarnings(unittest.TestCase):
     """BUG-7: DPAPI machine/profile binding warnings documented in credential_store.py."""
 
     def test_exploration_dpapi_warnings_present(self) -> None:
-        import credential_store
+        from research import credential_store
 
         mod_doc = (
             ast.get_docstring(
@@ -488,7 +487,7 @@ class TestBug7DpapiPortabilityWarnings(unittest.TestCase):
         self.assertIn("different machine", unprot_doc.lower())
 
     def test_preservation_dpapi_roundtrip_unchanged(self) -> None:
-        import credential_store
+        from research import credential_store
 
         blob = credential_store.protect_secret("hello-hugur-secret")
         if sys.platform == "win32":
@@ -581,7 +580,7 @@ class TestTerminalCommandClassifierHardening(unittest.TestCase):
     """Regression tests for shell chaining, control-character, and pipeline-stage hardening."""
 
     def setUp(self) -> None:
-        import terminal_executor
+        from research import terminal_executor
 
         self.te = terminal_executor
         self.te.clear_session_allowlist()

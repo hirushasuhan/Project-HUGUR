@@ -21,10 +21,8 @@ try:
     import _bootstrap  # noqa: F401
 except ImportError:
     import tests._bootstrap  # noqa: F401
-import cloud_ai
-import graphql_agent
-import internet_service
-from net_guard import UrlRejected
+from research import cloud_ai, graphql_agent, internet_service
+from research.net_guard import UrlRejected
 
 
 class _TempEnvMixin:
@@ -620,7 +618,7 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
     def test_guarded_redirect_handler_validates_target_and_strips_cross_origin_headers(
         self,
     ) -> None:
-        import net_guard
+        from research import net_guard
 
         handler = net_guard.GuardedRedirectHandler(
             allow_private=False, max_redirections=3
@@ -696,7 +694,7 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
     def test_build_safe_opener_blocks_live_redirect_to_private_and_enforces_cap(
         self,
     ) -> None:
-        import net_guard
+        from research import net_guard
 
         class _RedirServerHandler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -744,8 +742,7 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
     def test_github_api_request_uses_build_safe_opener_and_blocks_private_redirect(
         self,
     ) -> None:
-        import github_tools
-        import net_guard
+        from research import github_tools, net_guard
 
         class _FakeGitHubRedirectOpener:
             def open(self, req, timeout=15):
@@ -781,7 +778,7 @@ class TestSharedGuardedHttpOpener(unittest.TestCase):
     def test_guarded_redirect_handler_canonical_port_normalization_and_alias(
         self,
     ) -> None:
-        import net_guard
+        from research import net_guard
 
         self.assertIs(net_guard.GuardedRedirect, net_guard.GuardedRedirectHandler)
         self.assertFalse(hasattr(net_guard, "_SENSITIVE_REDIRECT_HEADERS"))
@@ -1159,7 +1156,7 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
     def test_validate_url_accepts_digit_domains_and_rejects_non_canonical_ipv4(
         self,
     ) -> None:
-        import net_guard
+        from research import net_guard
 
         internet_service.set_internet_enabled(True)
         with patch(
@@ -1194,10 +1191,8 @@ class TestSearchWebShortCircuitAndParallelFallbacks(unittest.TestCase, _TempEnvM
             mock_dns.assert_not_called()
 
     def test_all_guarded_openers_disable_ambient_proxies(self) -> None:
-        import net_guard
-        import network_pipeline
-        import sidecar_installer
-        from outbound_policy import OutboundPolicy
+        from research import net_guard, network_pipeline, sidecar_installer
+        from research.outbound_policy import OutboundPolicy
 
         def _assert_proxy_free(
             opener: urllib.request.OpenerDirector, first_handler: object, label: str
@@ -1331,7 +1326,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
     def test_dns_rebinding_toctou_resolves_once_and_does_not_hit_loopback(self) -> None:
         import socket
 
-        import net_guard
+        from research import net_guard
 
         local_hits = []
         attempted_peers = []
@@ -1426,7 +1421,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
     def test_env_proxy_cannot_divert_guarded_urlopen_or_safe_opener(self) -> None:
         import socket
 
-        import net_guard
+        from research import net_guard
 
         proxy_hits = []
         attempted_peers = []
@@ -1502,7 +1497,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
     def test_pinned_http_preserves_host_header_and_pins_redirect_hops(self) -> None:
         import socket
 
-        import net_guard
+        from research import net_guard
 
         seen_requests = []
 
@@ -1595,7 +1590,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
     def test_pinned_multi_ip_fallback_and_ipv6_formatting(self) -> None:
         import socket
 
-        import net_guard
+        from research import net_guard
 
         seen_hosts = []
 
@@ -1676,7 +1671,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
         import socket
         import ssl
 
-        import net_guard
+        from research import net_guard
 
         # Default PinnedHTTPSHandler SSLContext must enforce strict cert & hostname verification
         https_handler = net_guard.PinnedHTTPSHandler(allow_private=False)
@@ -1778,7 +1773,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
     ) -> None:
         import socket
 
-        import sidecar_installer
+        from research import sidecar_installer
 
         sidecar_ng = sidecar_installer.net_guard
         dns_calls = []
@@ -1827,7 +1822,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
     ) -> None:
         import socket
 
-        import sidecar_installer
+        from research import sidecar_installer
 
         sidecar_ng = sidecar_installer.net_guard
         handler = sidecar_installer._SafeProvisionRedirectHandler()
@@ -1870,7 +1865,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
                 )
 
     def test_port_scoped_loopback_policy_and_redirect_enforcement(self) -> None:
-        import net_guard
+        from research import net_guard
 
         # Direct validate_url port-scoped loopback checks
         _, ips_11434 = net_guard.validate_url(
@@ -2062,7 +2057,7 @@ class TestNetGuardIpPinningAndProxyDisabling(unittest.TestCase, _TempEnvMixin):
     ) -> None:
         import os
 
-        import net_guard
+        from research import net_guard
 
         # Both handlers inherit the single shared _resolve_pinned_ips implementation
         self.assertIs(

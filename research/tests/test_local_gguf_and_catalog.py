@@ -405,14 +405,15 @@ class TestRemoteCatalogRefresh(unittest.TestCase):
                 return_value=self.catalog_path,
             ),
             mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
-            mock.patch("net_guard.is_internet_enabled", return_value=True),
+            mock.patch("research.net_guard.is_internet_enabled", return_value=True),
             mock.patch.object(
                 bridge_server,
                 "get_all_installed_local_models",
                 return_value=([], False),
             ),
             mock.patch(
-                "net_guard.validate_url", return_value=(None, ["93.184.216.34"])
+                "research.net_guard.validate_url",
+                return_value=(None, ["93.184.216.34"]),
             ),
             mock.patch.object(
                 bridge_server.urllib.request,
@@ -498,14 +499,15 @@ class TestRemoteCatalogRefresh(unittest.TestCase):
                 return_value=self.catalog_path,
             ),
             mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
-            mock.patch("net_guard.is_internet_enabled", return_value=True),
+            mock.patch("research.net_guard.is_internet_enabled", return_value=True),
             mock.patch.object(
                 bridge_server,
                 "get_all_installed_local_models",
                 return_value=([], False),
             ),
             mock.patch(
-                "net_guard.validate_url", return_value=(None, ["93.184.216.34"])
+                "research.net_guard.validate_url",
+                return_value=(None, ["93.184.216.34"]),
             ),
             mock.patch.object(
                 bridge_server.urllib.request,
@@ -589,7 +591,7 @@ class TestRemoteCatalogRefresh(unittest.TestCase):
                 return_value=self.catalog_path,
             ),
             mock.patch.object(bridge_server, "is_internet_enabled", return_value=True),
-            mock.patch("net_guard.is_internet_enabled", return_value=True),
+            mock.patch("research.net_guard.is_internet_enabled", return_value=True),
             mock.patch.object(
                 bridge_server,
                 "get_all_installed_local_models",

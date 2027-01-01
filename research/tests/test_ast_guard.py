@@ -4,7 +4,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from ast_guard import check_source
+from research.ast_guard import check_source
 
 
 class AstGuard(unittest.TestCase):

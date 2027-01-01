@@ -23,12 +23,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import hardware_deep_probe, ingest
-except ModuleNotFoundError:
-    import hardware_deep_probe
-    import ingest
-
+from research import hardware_deep_probe, ingest
 
 MiB = 1024 * 1024
 GiB = 1024 * 1024 * 1024

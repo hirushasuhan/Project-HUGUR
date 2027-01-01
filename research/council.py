@@ -85,10 +85,7 @@ class ModelCouncilRunner:
             return [m.strip() for m in override.split(",") if m.strip()]
 
         try:
-            try:
-                from research.cloud_ai import is_cloud_model
-            except ModuleNotFoundError:
-                from cloud_ai import is_cloud_model
+            from research.cloud_ai import is_cloud_model
         except Exception:
 
             def is_cloud_model(m):
@@ -101,16 +98,11 @@ class ModelCouncilRunner:
                 # or across complementary Cloud models if Ollama is unavailable.
                 alt = "llama3.2:3b"
                 try:
-                    try:
-                        from research.service_manager import (
-                            OLLAMA_LOOPBACK_ENDPOINT,
-                            fetch_ollama_tags,
-                        )
-                    except ImportError:
-                        from service_manager import (
-                            OLLAMA_LOOPBACK_ENDPOINT,
-                            fetch_ollama_tags,
-                        )
+                    from research.service_manager import (
+                        OLLAMA_LOOPBACK_ENDPOINT,
+                        fetch_ollama_tags,
+                    )
+
                     tags_data = fetch_ollama_tags(
                         OLLAMA_LOOPBACK_ENDPOINT,
                         timeout=1.0,
@@ -166,13 +158,7 @@ class ModelCouncilRunner:
         responses: dict[str, str] = {}
 
         if generator_fn is None:
-            try:
-                if __package__:
-                    from .pai import call_model_generate
-                else:
-                    from pai import call_model_generate  # type: ignore[no-redef]
-            except ImportError:
-                from research.pai import call_model_generate
+            from research._pai_pkg.runtime import call_model_generate
 
             def gen_callable(m, p):
                 return call_model_generate(model_name=m, prompt=p, timeout=120.0)
@@ -520,10 +506,8 @@ class ModelCouncilRunner:
             )
 
         try:
-            try:
-                from research.cloud_ai import is_cloud_model
-            except ModuleNotFoundError:
-                from cloud_ai import is_cloud_model
+            from research.cloud_ai import is_cloud_model
+
             has_cloud = any(is_cloud_model(m) for m in models)
         except Exception:
             has_cloud = False

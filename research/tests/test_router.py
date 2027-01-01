@@ -16,8 +16,8 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-from hardware_telemetry import HardwareBudget
-from router import ModelCandidate, ModelRouter, RouteDecision
+from research.hardware_telemetry import HardwareBudget
+from research.router import ModelCandidate, ModelRouter, RouteDecision
 
 
 def _recent_calibrated_on(days_ago: int = 1) -> str:
@@ -351,7 +351,7 @@ class TestModelRouter(unittest.TestCase):
         """ADR-010: Router prioritizes empirical machine profile calibration over card priors."""
         import tempfile
 
-        from config import save_machine_profile
+        from research.config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
             prof_path = os.path.join(tmpdir, "machine_profile.json")
@@ -391,7 +391,7 @@ class TestModelRouter(unittest.TestCase):
         """ADR-010: Uncalibrated models apply 1.5x multiplier + 512MB headroom."""
         import tempfile
 
-        from config import save_machine_profile
+        from research.config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
             prof_path = os.path.join(tmpdir, "machine_profile.json")
@@ -448,7 +448,7 @@ class TestModelRouter(unittest.TestCase):
         """User configuration allow_models filter and preferred_models priority."""
         import tempfile
 
-        from config import save_user_config
+        from research.config import save_user_config
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = os.path.join(tmpdir, "config.json")
@@ -524,7 +524,7 @@ class TestModelRouter(unittest.TestCase):
         """
         import tempfile
 
-        from config import save_machine_profile
+        from research.config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
             prof_path = os.path.join(tmpdir, "machine_profile.json")
@@ -586,7 +586,7 @@ class TestModelRouter(unittest.TestCase):
         """
         import tempfile
 
-        from config import save_machine_profile
+        from research.config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
             prof_path = os.path.join(tmpdir, "foreign_profile.json")
@@ -757,7 +757,7 @@ class TestModelRouter(unittest.TestCase):
         """
         import tempfile
 
-        from config import save_machine_profile
+        from research.config import save_machine_profile
 
         with tempfile.TemporaryDirectory() as tmpdir:
             prof_path = os.path.join(tmpdir, "machine_profile.json")
@@ -838,7 +838,7 @@ class TestModelRouter(unittest.TestCase):
         """
         import tempfile
 
-        from config import save_user_config
+        from research.config import save_user_config
 
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = os.path.join(tmpdir, "config.json")

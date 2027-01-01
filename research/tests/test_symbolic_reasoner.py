@@ -10,13 +10,13 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from agent_core import StatelessAgentCore
-from ast_guard import check_source
-from benchmark import OfflineNetwork
-from code_synthesizer import CodeSynthesizer
-from hardware_telemetry import HardwareBudget, HardwareTelemetry
-from reasoner import NeuroSymbolicReasoner
-from symbolic_core import (
+from research.agent_core import StatelessAgentCore
+from research.ast_guard import check_source
+from research.benchmark import OfflineNetwork
+from research.code_synthesizer import CodeSynthesizer
+from research.hardware_telemetry import HardwareBudget, HardwareTelemetry
+from research.reasoner import NeuroSymbolicReasoner
+from research.symbolic_core import (
     ConflictDetector,
     EvidenceAtom,
     ExecutionGraph,

@@ -38,10 +38,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import credential_store
-import mcp_client
-import mcp_hub
-from capabilities import Risk
+from research import credential_store, mcp_client, mcp_hub
+from research.capabilities import PermissionDenied, Risk
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -425,9 +423,7 @@ class TestMCPJsonConversionAndVaultResolution(unittest.TestCase):
             )
 
             # 1. Denied confirmation callback must block probe before spawning child
-            import capabilities
-
-            with self.assertRaises(capabilities.PermissionDenied):
+            with self.assertRaises(PermissionDenied):
                 hub.probe_server_config(
                     {
                         "name": "denied-probe",

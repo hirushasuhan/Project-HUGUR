@@ -15,10 +15,14 @@ import unittest
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_DIR)
 
-from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS  # noqa: E402
-from eval_sets.hidden_tests.test_coding_tasks_holdout import HIDDEN_TESTS_HOLDOUT  # noqa: E402
-from eval_sets.mutants import MUTANTS  # noqa: E402
-from eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # noqa: E402
+from research.eval_sets.hidden_tests.test_coding_tasks import (  # noqa: E402
+    HIDDEN_TESTS,
+)
+from research.eval_sets.hidden_tests.test_coding_tasks_holdout import (  # noqa: E402
+    HIDDEN_TESTS_HOLDOUT,
+)
+from research.eval_sets.mutants import MUTANTS  # noqa: E402
+from research.eval_sets.mutants_holdout import MUTANTS_HOLDOUT  # noqa: E402
 
 
 class TestMutantBenchmark(unittest.TestCase):

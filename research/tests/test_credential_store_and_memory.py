@@ -17,10 +17,7 @@ try:
     import _bootstrap  # noqa: F401
 except ImportError:
     import tests._bootstrap  # noqa: F401
-import auto_memory
-import cloud_ai
-import credential_store
-import quota_engine
+from research import auto_memory, cloud_ai, credential_store, quota_engine
 
 
 def _dyn_openai_key() -> str:
@@ -364,7 +361,7 @@ class TestAutoMemorySecretAndInjectionGuards(unittest.TestCase):
     def test_stylometry_load_profile_warm_cache_zero_reads_and_invalidation(
         self,
     ) -> None:
-        import stylometry
+        from research import stylometry
 
         analyzer = stylometry.StylometryAnalyzer()
         vp_path = Path(self.tmp_dir) / "voice_profile.json"
@@ -502,7 +499,7 @@ class TestAutoMemorySecretAndInjectionGuards(unittest.TestCase):
     def test_stylometry_negative_controls_external_edit_failed_write_and_symlink(
         self,
     ) -> None:
-        import stylometry
+        from research import stylometry
 
         analyzer = stylometry.StylometryAnalyzer()
         vp_path = Path(self.tmp_dir) / "voice_neg.json"

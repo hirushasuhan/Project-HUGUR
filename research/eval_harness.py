@@ -32,20 +32,13 @@ import tempfile
 import time
 from typing import Any
 
+from . import pai
+from .eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
+from .sandbox import get_sandbox
+
 _log = logging.getLogger(__name__)
 
 _DIR = os.path.dirname(os.path.abspath(__file__))
-
-if __package__:
-    from . import pai
-    from .eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-    from .sandbox import get_sandbox
-else:
-    import pai  # type: ignore[no-redef]
-    from eval_sets.hidden_tests.test_coding_tasks import (  # type: ignore[no-redef]
-        HIDDEN_TESTS,
-    )
-    from sandbox import get_sandbox  # type: ignore[no-redef]
 
 
 class EvalSetIntegrityError(Exception):
@@ -168,18 +161,11 @@ def query_model_digest(
     falling back to /api/show, or returns None.
     Does not use parent_model as digest.
     """
-    try:
-        from research.service_manager import (
-            fetch_ollama_tags,
-            ollama_loopback_request,
-            validate_ollama_loopback_endpoint,
-        )
-    except ImportError:
-        from service_manager import (
-            fetch_ollama_tags,
-            ollama_loopback_request,
-            validate_ollama_loopback_endpoint,
-        )
+    from research.service_manager import (
+        fetch_ollama_tags,
+        ollama_loopback_request,
+        validate_ollama_loopback_endpoint,
+    )
 
     url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
     try:
@@ -809,10 +795,7 @@ def run_single_task_evaluation(
     # Measure RAM before
     ram_before: float | None = None
     try:
-        if __package__:
-            from .hardware_telemetry import HardwareTelemetry
-        else:
-            from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
+        from research.hardware_telemetry import HardwareTelemetry
 
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
@@ -1036,10 +1019,7 @@ def run_single_task_evaluation_gate_off(
     # Measure RAM before
     ram_before: float | None = None
     try:
-        if __package__:
-            from .hardware_telemetry import HardwareTelemetry
-        else:
-            from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
+        from research.hardware_telemetry import HardwareTelemetry
 
         telem = HardwareTelemetry()
         ram_before = telem.get_system_snapshot().get("avail_ram_mb")
@@ -1075,10 +1055,7 @@ def run_single_task_evaluation_gate_off(
         )
         sol_code = pai.extract_python_code(raw_sol)
 
-        if __package__:
-            from .ast_guard import check_source
-        else:
-            from ast_guard import check_source  # type: ignore[no-redef]
+        from research.ast_guard import check_source
 
         guard_rep = check_source(sol_code)
         if not guard_rep.ok:
