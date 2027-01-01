@@ -149,6 +149,56 @@ class TestModelLoadSettingsDrawerA11yBrowser(unittest.TestCase):
         )
         return context, page
 
+    def test_max_context_marks_dirty_and_save_remains_visible(self) -> None:
+        context, page = self._open_page()
+        saved: list[dict] = []
+
+        def intercept_save(route):
+            if route.request.method != "POST":
+                route.continue_()
+                return
+            body = route.request.post_data_json
+            saved.append(body)
+            effective = {**body["config"], "native_ctx": 32768, "total_layers": 32}
+            route.fulfill(
+                status=200,
+                content_type="application/json",
+                body=json.dumps(
+                    {
+                        "success": True,
+                        "effective": effective,
+                        "has_custom_override": True,
+                    }
+                ),
+            )
+
+        try:
+            page.route("**/api/models/load_config*", intercept_save)
+            page.evaluate("() => window.openModelLoadSettingsDrawer('qwen2.5-7b.gguf')")
+            page.wait_for_function(
+                "() => document.getElementById('model-load-settings-drawer').dataset.loadState === 'ready'"
+            )
+            page.locator("#load-settings-ctx-slider").evaluate(
+                "el => { el.value = el.max; el.dispatchEvent(new Event('input', { bubbles: true })); }"
+            )
+            self.assertEqual(
+                page.locator("#load-settings-ctx-input").input_value(), "32768"
+            )
+            self.assertEqual(
+                page.locator("#model-load-settings-drawer").get_attribute("data-dirty"),
+                "true",
+            )
+            save = page.locator("#btn-load-settings-save")
+            self.assertTrue(save.is_visible())
+            self.assertTrue(save.is_enabled())
+            save.click()
+            page.wait_for_function(
+                "() => document.getElementById('model-load-settings-drawer').dataset.dirty === 'false'"
+            )
+            self.assertEqual(saved[-1]["config"]["ctx_size"], 32768)
+        finally:
+            context.close()
+
     def test_modal_semantics_focus_trap_escape_shortcuts_and_focus_restoration(
         self,
     ) -> None:
