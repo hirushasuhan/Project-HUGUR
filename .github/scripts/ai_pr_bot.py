@@ -3,6 +3,7 @@
 Project-HUGUR AI PR Guardian, Trust-Root Auditor & CI Failure Coach
 - Tiered NVIDIA NIM routing (Nemotron 3.5 Super VL / Ultra 550B / Qwen4 / Lightning)
 - Fail-closed Dual-Model Consensus (Super VL + Ultra 550B) for trust-root audits
+- Focused protected-file diff extraction for large PRs (280k char cap)
 - Safe merge conflict resolution & CI failure coaching for Google Stitch Loop
 """
 
@@ -174,6 +175,19 @@ def select_tier(text: str, conflict_count: int = 0) -> str:
     if conflict_count == 0 and lines < 120:
         return "fast"
     return "primary"
+
+
+def _extract_file_diffs(full_diff: str, target_files: set[str]) -> str:
+    """Extract only the unified diff sections belonging to target_files."""
+    sections = re.split(r"(?=^diff --git )", full_diff, flags=re.MULTILINE)
+    kept: list[str] = []
+    for sec in sections:
+        if not sec.startswith("diff --git "):
+            continue
+        m = re.match(r"^diff --git a/(.+?) b/(.+?)\n", sec)
+        if m and (m.group(1) in target_files or m.group(2) in target_files):
+            kept.append(sec)
+    return "".join(kept)
 
 
 def mode_resolve_conflicts(base_branch: str) -> int:
@@ -424,10 +438,22 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
         for line in Path(files_file).read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-    diff_text = Path(diff_file).read_text(encoding="utf-8", errors="replace")
+    full_diff = Path(diff_file).read_text(encoding="utf-8", errors="replace")
 
-    max_chars = 90_000
-    if len(diff_text) > max_chars:
+    trust_files = [
+        f for f in changed_files
+        if matches_any(f, HARD_PROTECTED_PATHS) or matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+    ]
+
+    # If the PR is huge (e.g., 47 UI files + 2 trust-root files), audit the FULL diff of the trust-root files
+    max_chars = 280_000
+    if len(full_diff) > max_chars and trust_files:
+        focused_diff = _extract_file_diffs(full_diff, set(trust_files))
+        diff_to_audit = focused_diff if focused_diff.strip() else full_diff[:max_chars]
+    else:
+        diff_to_audit = full_diff
+
+    if len(diff_to_audit) > max_chars:
         result: dict[str, Any] = {
             "decision": "COMMENT",
             "risk_level": "HIGH",
@@ -436,25 +462,20 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
             "dual_model_checked": False,
             "dual_model_passed": False,
             "model_used": f"{MODELS['primary']} + {MODELS['heavy']}",
-            "summary": "PR diff exceeds 90,000 characters; fail-closed for auto trust-root-approved label. Human review required.",
+            "summary": "Trust-root diff exceeds 280,000 characters; fail-closed for auto trust-root-approved label. Human review required.",
             "issues": [
                 {
                     "severity": "WARNING",
                     "file": "diff-size-guard",
-                    "detail": "Diff too large to audit completely without truncation.",
+                    "detail": "Trust-root diff too large to audit completely without truncation.",
                 }
             ],
         }
         Path(output_file).write_text(json.dumps(result, indent=2), encoding="utf-8")
         return 0
 
-    trust_files = [
-        f for f in changed_files
-        if matches_any(f, HARD_PROTECTED_PATHS) or matches_any(f, SCOPED_TRUST_ROOT_PATHS)
-    ] or changed_files
-
-    result = _run_dual_model_trust_audit(changed_files, trust_files, diff_text)
-    result["touched_trust_root_paths"] = trust_files
+    result = _run_dual_model_trust_audit(changed_files, trust_files or changed_files, diff_to_audit)
+    result["touched_trust_root_paths"] = trust_files or changed_files
     Path(output_file).write_text(json.dumps(result, indent=2), encoding="utf-8")
     return 0
 
@@ -480,7 +501,7 @@ def mode_review_pr(
         if matches_any(f, SCOPED_TRUST_ROOT_PATHS) and not matches_any(f, HARD_PROTECTED_PATHS)
     ]
 
-    max_chars = 90_000
+    max_chars = 280_000
     truncated_note = ""
     if len(diff_text) > max_chars:
         diff_text = diff_text[:max_chars] + "\n... [DIFF TRUNCATED DUE TO SIZE] ..."
@@ -502,8 +523,9 @@ Evaluate the diff strictly for REAL issues:
 1. Security vulnerabilities (XSS, CSP bypass, command injection, secret leaks, path traversal, unsafe Tauri IPC/permissions).
 2. Functional bugs, broken imports/routes, syntax errors, regressions in UI accessibility (a11y) or bridge API contracts.
 
-IMPORTANT ANTI-NOISE RULE:
+IMPORTANT ANTI-NOISE & ANTI-FALSE-POSITIVE RULES:
 - Do NOT invent trivial cosmetic or comment-only NIT suggestions if the PR is otherwise clean.
+- Do NOT flag missing files/symbols unless you verified they are absent from the full diff; if a diff is truncated, do not guess that moved code was deleted.
 - When decision is "APPROVE", return an EMPTY "issues": [] list unless there is a genuine WARNING.
 
 Respond ONLY with valid JSON matching this schema:
