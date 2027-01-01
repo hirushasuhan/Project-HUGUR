@@ -156,6 +156,16 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify Unsafe Isolation (ADR-009 allowlist)
+        run: |
+          python tools/check_unsafe_isolation.py
+          python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
+
       - name: Cache Cargo Build Artifacts (desktop/src-tauri Linux)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -268,6 +278,10 @@ jobs:
           python -m desktop.scripts.validate_bridge_routes
           python desktop/scripts/validate_csharp_helpers.py
           python tools/ci_gate_runner.py desktop-scripts
+
+      - name: Run Desktop Python Unit Test Suite (desktop/tests, Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py desktop-unit-suite
 
       - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
