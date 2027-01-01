@@ -580,7 +580,16 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                     "(w) => window.innerWidth === w", arg=width, timeout=5000
                 )
                 self.page.evaluate(
-                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                    """async () => {
+                        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                        const anims = typeof document.getAnimations === "function"
+                            ? document.getAnimations()
+                            : [];
+                        if (anims.length) {
+                            await Promise.allSettled(anims.map((a) => a.finished));
+                        }
+                        await new Promise((r) => requestAnimationFrame(r));
+                    }"""
                 )
                 metrics = self.page.evaluate(
                     """() => {

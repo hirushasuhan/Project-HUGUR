@@ -7,8 +7,11 @@ import {
 
 export let _visibilityListeners = new Set();
 
-export function escapeHtml(str) {
-  return String(str ?? "")
+export function escapeHtml(text) {
+  if (typeof window !== "undefined" && window.HugurMarkdownCore?.escapeHtml) {
+    return window.HugurMarkdownCore.escapeHtml(text);
+  }
+  return String(text ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

@@ -85,6 +85,7 @@ import {
 import { currentColorMode, setColorMode } from "./preflight_runtime.js";
 import {
   API_BASE,
+  escapeHtml,
   registerUiActionHandlers,
   sanitizeImageDataUrl,
   sanitizeUrl,
@@ -1141,9 +1142,7 @@ export async function applySoftwareUpdateAndRestart() {
 }
 
 // Helpers
-export function escapeHtml(text) {
-  return window.HugurMarkdownCore.escapeHtml(text);
-}
+export { escapeHtml };
 
 export function renderScrollableCodeRegion(contentHtml, options = {}) {
   return window.HugurMarkdownCore.renderScrollableCodeRegion(contentHtml, options);
