@@ -129,7 +129,7 @@
     color: var(--accent-green);
     font-weight: 700;
   }
-  .project-card-path { font-size: var(--text-xs); color: var(--text-dim); font-family: var(--font-mono); overflow-wrap: anywhere; word-break: break-word; }
+  .project-card-path { font-size: var(--text-xs); color: var(--text-dim); font-family: var(--font-mono); overflow-wrap: anywhere; }
   .project-card-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 
   .editor-card { height: 100%; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
@@ -191,7 +191,7 @@
   }
   .active-file-info { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; gap: 8px; }
   .editor-actions { display: flex; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 8px; }
-  .open-filename { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-main); font-weight: 600; overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+  .open-filename { font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-main); font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
   .editor-dirty-badge {
     display: inline-flex;
     align-items: center;

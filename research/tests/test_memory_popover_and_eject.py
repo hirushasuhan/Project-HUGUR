@@ -612,10 +612,10 @@ class TestLiveVramTelemetryAndModelEject(unittest.TestCase):
     def test_ui_handles_zero_eviction_neutral_toast_and_preload_error_state(
         self,
     ) -> None:
+        from _desktop_sources import read_desktop_components_css
+
         app_js = read_desktop_ui_js()
-        css_text = (
-            REPO_ROOT / "desktop" / "ui" / "styles" / "components.css"
-        ).read_text(encoding="utf-8")
+        css_text = read_desktop_components_css()
         self.assertIn("is-error", app_js)
         self.assertIn("Load Failed", app_js)
         self.assertIn("Retry Load", app_js)

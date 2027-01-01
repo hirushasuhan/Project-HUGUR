@@ -42,7 +42,7 @@ STANDARDIZED_VIEW_INPUT_SELECTORS: dict[str, tuple[str, ...]] = {
         ".hub-select",
     ),
     "developer.css": (".dev-mono-input",),
-    "prompts_presets.css": (".settings-search-input",),
+    "settings_panel.css": (".settings-search-input",),
 }
 
 
