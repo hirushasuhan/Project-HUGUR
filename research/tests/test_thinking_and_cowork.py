@@ -106,6 +106,11 @@ class TestThinkingEngine(unittest.TestCase):
 class TestAutoMemory(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
+        from unittest.mock import patch
+
+        home_patch = patch.object(Path, "home", return_value=Path(self.temp_dir))
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
         self.mgr = AutoMemoryManager(workspace_path=self.temp_dir)
 
     def tearDown(self):
@@ -186,6 +191,11 @@ class TestStylometry(unittest.TestCase):
 class TestCoworkEngine(unittest.TestCase):
     def setUp(self):
         self.temp_dir = tempfile.mkdtemp()
+        from unittest.mock import patch
+
+        home_patch = patch.object(Path, "home", return_value=Path(self.temp_dir))
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
         self.orchestrator = CoworkOrchestrator(workspace_path=self.temp_dir)
         self.folders_mgr = ConnectedFoldersManager(
             config_path=Path(self.temp_dir) / "connected.json"
@@ -219,13 +229,15 @@ class TestCoworkEngine(unittest.TestCase):
         self.assertTrue(updated_task.checklist[0]["completed"])
 
         # Completion
+        artifact_path = Path(self.temp_dir) / "ed25519_auth.rs"
+        artifact_path.write_text("pub fn verify() -> bool { true }", encoding="utf-8")
         ok_comp = self.orchestrator.complete_task(
             task.task_id,
             summary="Ed25519 token migration verified with 100% test pass.",
             deliverables=[
                 {
                     "name": "ed25519_auth.rs",
-                    "path": "/path/to/ed25519_auth.rs",
+                    "path": str(artifact_path),
                     "type": "code",
                 }
             ],

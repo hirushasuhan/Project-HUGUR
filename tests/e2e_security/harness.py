@@ -864,8 +864,8 @@ def build_signed_update_bundle(
         raise ValueError(f"Unknown bundle variant: {variant!r}")
 
     ensure_research_on_path()
-    import ed25519_ref
-    from updater import MANIFEST, SIGNATURE, build_manifest
+    from research import ed25519_ref
+    from research.updater import MANIFEST, SIGNATURE, build_manifest
 
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)

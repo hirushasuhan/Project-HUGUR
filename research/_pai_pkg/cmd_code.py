@@ -50,6 +50,8 @@ def cmd_code(args) -> int:
             or not getattr(args, "task", "")
         ):
             return None, None, None
+        if model_name is None:
+            return None, None, None
         try:
             unv_prompt = (
                 f"Write a Python solution for the following task:\n{args.task}\n\n"
@@ -768,6 +770,7 @@ def cmd_analyze(args) -> int:
     )
     if route_err is not None:
         return route_err
+    assert model_name is not None
 
     if not getattr(args, "json", False):
         print(f"Analyzing codebase with model '{model_name}'...")

@@ -5,7 +5,7 @@ import unittest
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research.agent_core import StatelessAgentCore
 from research.local_knowledge import CompositeKnowledge, LocalKnowledge
 from research.net_guard import UrlRejected

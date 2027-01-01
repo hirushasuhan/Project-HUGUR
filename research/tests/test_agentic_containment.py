@@ -22,7 +22,7 @@ from unittest.mock import MagicMock, patch
 try:
     import _bootstrap  # noqa: F401
 except ImportError:
-    import tests._bootstrap  # noqa: F401
+    from . import _bootstrap  # noqa: F401
 
 from research import (
     antigravity_driver,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import re
 import sys
@@ -75,6 +76,8 @@ from research._shell_pkg.terminal import (
     should_enable_color,
     should_pin_header,
 )
+
+_diagnostic_log = logging.getLogger(__name__)
 
 
 def run_interactive_shell(
@@ -904,7 +907,9 @@ def run_interactive_shell(
                                 )
                                 continue
                     except Exception:
-                        pass
+                        _diagnostic_log.debug(
+                            "Optional operation unavailable in run_interactive_shell"
+                        )
 
                 spinner = ThinkingSpinner(stream) if cmd_name == "chat" else None
                 capture = CaptureStream(
@@ -990,7 +995,9 @@ def run_interactive_shell(
                                         )
                                     )
                         except Exception:
-                            pass
+                            _diagnostic_log.debug(
+                                "Optional operation unavailable in run_interactive_shell"
+                            )
 
                     # Auto-save generated code if prompt asked to save it
                     if "```" in cmd_out:
@@ -1025,10 +1032,10 @@ def run_interactive_shell(
                             block_pattern = re.compile(
                                 r"(?:(?:###|####)\s*(?:\d+\.\s*)?(?:File:?\s*)?([a-zA-Z0-9_\-\.]+)[^\n]*\r?\n)?```([a-zA-Z0-9_\-]+)?\r?\n([\s\S]*?)(?:\r?\n```|\Z)"
                             )
-                            for match in block_pattern.finditer(cmd_out):
-                                target_fname = match.group(1)
-                                lang_tag = (match.group(2) or "").lower()
-                                block_code = match.group(3).strip()
+                            for block_match in block_pattern.finditer(cmd_out):
+                                target_fname = block_match.group(1)
+                                lang_tag = (block_match.group(2) or "").lower()
+                                block_code = block_match.group(3).strip()
                                 if not target_fname:
                                     if (
                                         lang_tag in ("javascript", "js")
@@ -1112,7 +1119,9 @@ def run_interactive_shell(
                                             )
                                         )
                                     except Exception:
-                                        pass
+                                        _diagnostic_log.debug(
+                                            "Optional operation unavailable in run_interactive_shell"
+                                        )
 
                         if any(
                             k in lower_line

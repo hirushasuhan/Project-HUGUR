@@ -24,7 +24,7 @@ _PARENT = os.path.dirname(_DIR)
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import pai  # noqa: E402
 
 FIXTURES_DIR = os.path.join(_PARENT, "eval_sets", "forecast_series")

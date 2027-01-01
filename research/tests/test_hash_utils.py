@@ -8,7 +8,7 @@ from pathlib import Path
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import hash_utils, sidecar_installer, updater
 
 

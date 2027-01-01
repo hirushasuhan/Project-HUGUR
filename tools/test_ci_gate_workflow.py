@@ -2557,6 +2557,21 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
 class TestDesktopCiPathFilter(unittest.TestCase):
     """Tests for tools/detect_desktop_ci_changes.py manifest & AST path filtering."""
 
+    def test_generated_build_bytes_are_excluded_but_invalid_source_is_rejected(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "desktop").mkdir()
+            (root / "desktop" / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
+            generated = root / "desktop" / "src-tauri" / "target" / "assets" / "hash.py"
+            generated.parent.mkdir(parents=True)
+            generated.write_bytes(b"\xff\xfe\x00")
+            self.helper.collect_desktop_ast_research_dependencies(root)
+            (root / "desktop" / "main.py").write_bytes(b"\xff\xfe\x00")
+            with self.assertRaises(self.helper.DependencyDiscoveryError):
+                self.helper.collect_desktop_ast_research_dependencies(root)
+
     @classmethod
     def setUpClass(cls) -> None:
         tools_dir = str(REPO_ROOT / "tools")

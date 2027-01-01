@@ -5,9 +5,9 @@ from __future__ import annotations
 import logging
 import os
 import sys
-import time
+import uuid
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from research._multi_agent_pkg.policy import (
     BudgetPolicy,
@@ -30,15 +30,12 @@ from research._multi_agent_pkg.policy import (
     ingest,
     resolve_agent_mentions,
 )
+from research._multi_agent_pkg.workflows import _MultiAgentWorkflowsMixin
 
 logger = logging.getLogger("pai.multi_agent")
 
 
-class _MultiAgentCollaborativeMixin:
-    if TYPE_CHECKING:
-
-        def __getattr__(self, name: str) -> Any: ...
-
+class _MultiAgentCollaborativeMixin(_MultiAgentWorkflowsMixin):
     def run_collaborative_workflow(
         self,
         task_prompt: str,
@@ -107,7 +104,11 @@ class _MultiAgentCollaborativeMixin:
                 distiller = _get_default_skill_distiller()
                 if distiller is not None:
                     effective_skills_ctx, _ = distiller.build_skills_context(
-                        query=task_prompt, max_chars=1400
+                        query=task_prompt,
+                        max_chars=1400,
+                        project_path=str(active_project_dir)
+                        if active_project_dir
+                        else "",
                     )
             except Exception:
                 effective_skills_ctx = ""
@@ -157,7 +158,9 @@ class _MultiAgentCollaborativeMixin:
         self._service_offline = False
         self._last_error = ""
         self._execution_policy = assess_team_execution_policy(prefer_parallel=False)
-        self._sprint_run_id = f"sprint-{int(time.time())}"
+
+        self._sprint_run_id = f"sprint-{uuid.uuid4().hex}"
+
         self._sprint_tickets_map = {}
         if BudgetPolicy is not None:
             b_cfg = (

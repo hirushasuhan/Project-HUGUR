@@ -1277,9 +1277,19 @@ export function _getOpenUIActionCallbacks() {
 export function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
   if (!containerEl) return false;
   const host = window.HugurOpenUIHost;
-  const raw = String(text || "");
+  const raw = String(text || "").replace(/<\/?openui_generative_ui_spec\b[^>]*>/gi, "");
   const isStreaming = !!opts.isStreaming;
-  const preParsedSegments = Array.isArray(opts.parsedSegments) ? opts.parsedSegments : null;
+  const preParsedSegments = Array.isArray(opts.parsedSegments)
+    ? opts.parsedSegments.map((segment) => {
+      if (!segment || segment.type !== "markdown") return segment;
+      const content = String(segment.content || "").replace(/<\/?openui_generative_ui_spec\b[^>]*>/gi, "");
+      if (content === segment.content) return segment;
+      // Worker-rendered blocks still contain the original wrapper, so re-render cleaned content.
+      const cleaned = { ...segment, content };
+      delete cleaned.blocks;
+      return cleaned;
+    })
+    : null;
   let containerState = _streamContainerStates.get(containerEl);
 
   const hasOpenUIInput = preParsedSegments

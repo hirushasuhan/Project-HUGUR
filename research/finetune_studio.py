@@ -193,8 +193,8 @@ def build_safe_sharegpt_dataset(
             except Exception:
                 continue
             msgs = (
-                sdata.get("messages")
-                if isinstance(sdata, dict)
+                sdata.get("messages", [])
+                if isinstance(sdata, dict) and isinstance(sdata.get("messages"), list)
                 else (sdata if isinstance(sdata, list) else [])
             )
             pending_user: str | None = None
@@ -424,8 +424,8 @@ def build_group_safe_splits(
             except Exception:
                 continue
             msgs = (
-                sdata.get("messages")
-                if isinstance(sdata, dict)
+                sdata.get("messages", [])
+                if isinstance(sdata, dict) and isinstance(sdata.get("messages"), list)
                 else (sdata if isinstance(sdata, list) else [])
             )
             base_gid = sf.stem

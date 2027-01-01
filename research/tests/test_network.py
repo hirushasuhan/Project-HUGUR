@@ -7,7 +7,7 @@ import unittest
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research.net_guard import UrlRejected, validate_url
 from research.network_pipeline import NetworkPipeline, _GuardedRedirect
 from research.outbound_policy import OutboundPolicy

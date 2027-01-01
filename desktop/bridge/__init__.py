@@ -709,6 +709,9 @@ def _resolve_unpatched_original(
     for _, orig_val in originals:
         if orig_val is not patched_val:
             return orig_val
+    lazy_original = lazy.__dict__.get(name, _MISSING)
+    if lazy_original is not _MISSING and lazy_original is not patched_val:
+        return lazy_original
     return _MISSING
 
 

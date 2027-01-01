@@ -86,6 +86,7 @@ SCANNED_ROOTS: tuple[str, ...] = (
 DEFAULT_MAX_RESEARCH_MODULE_LOC: int = 1500
 
 # Explicit per-file LOC ratchet ceilings for deferred legacy monoliths in research/.
+# Ceilings include features already merged on the rebase target a613b78f.
 # Modules listed here may shrink over follow-up waves but must never grow past their cap.
 LEGACY_MODULE_SIZE_RATCHET: dict[str, int] = {
     "research/humanizer_engine.py": 3800,
@@ -521,6 +522,9 @@ def check_repo_import_boundaries(
             if any(part in _SKIP_DIRS for part in py_file.parts):
                 continue
             rel_path = py_file.relative_to(root).as_posix()
+            # Historical benchmark inputs are data, outside the executed package tree.
+            if rel_path.startswith("tools/corpus/frozen_snapshot/"):
+                continue
             files_scanned += 1
             violations.extend(
                 scan_file(

@@ -121,3 +121,5 @@ Create these labels under **Issues -> Labels -> New label** before opening start
 **Body Outline:**
 - Highlight hybrid IPC design: Tauri WebView2 (strict CSP, Win32 `DwmSetWindowAttribute` dark/light chrome sync) <-> authenticated loopback bridge (`X-HUGUR-Token`, `--port 0`) <-> Rust `hugur-core` (`tier.rs`, `url_policy.rs`, `ingest.rs`, `verify_loop.rs`, `updater.rs`).
 - Highlight cross-language golden conformance vectors + CI differential testing on Windows and Linux.
+
+<!-- ai-bot-smoke-test -->

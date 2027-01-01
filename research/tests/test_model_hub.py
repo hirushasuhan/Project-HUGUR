@@ -855,10 +855,19 @@ class TestLocalGGUFIndexer(unittest.TestCase):
                 except BaseException as exc:  # pragma: no cover - defensive
                     errors.append(exc)
 
-            with patch.object(
-                model_hub.model_resource_manager,
-                "inspect_gguf_metadata",
-                side_effect=_tracking_inspect,
+            # Fit enrichment runs after the scan lock and can read metadata again.
+            # Count only the two forced disk scans whose serialization is tested.
+            with (
+                patch.object(
+                    model_hub.model_resource_manager,
+                    "inspect_gguf_metadata",
+                    side_effect=_tracking_inspect,
+                ),
+                patch.object(
+                    model_hub.model_resource_manager,
+                    "build_model_fit_matrix",
+                    return_value=[],
+                ),
             ):
                 t1 = threading.Thread(target=_worker, daemon=True)
                 t2 = threading.Thread(target=_worker, daemon=True)
@@ -873,6 +882,7 @@ class TestLocalGGUFIndexer(unittest.TestCase):
 
             self.assertEqual(errors, [])
             self.assertEqual(len(results), 2)
+            self.assertEqual(call_count, 2)
             self.assertEqual(
                 max_concurrent,
                 1,

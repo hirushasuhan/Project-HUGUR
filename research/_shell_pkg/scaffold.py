@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import logging
 import os
 import re
 import sys
@@ -29,6 +30,8 @@ from research._shell_pkg.terminal import (
     ThinkingSpinner,
     _active_model_override,
 )
+
+_diagnostic_log = logging.getLogger(__name__)
 
 
 def create_project_scaffold(
@@ -735,6 +738,7 @@ def analyze_and_fix_bugs(
             [],
         )
 
+    assert resolved is not None
     fixed_files: list[str] = []
     reports: list[str] = []
 
@@ -820,8 +824,14 @@ def analyze_and_fix_bugs(
             try:
                 orig_content = fpath.read_text(encoding="cp1252")
             except Exception:
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in analyze_and_fix_bugs"
+                )
                 continue
         except Exception:
+            _diagnostic_log.debug(
+                "Optional operation unavailable in analyze_and_fix_bugs"
+            )
             continue
 
         if not orig_content.strip():
@@ -954,7 +964,9 @@ def analyze_and_fix_bugs(
                 try:
                     cand_path.write_text(fixed_code, encoding="utf-8")
                 except Exception:
-                    pass
+                    _diagnostic_log.debug(
+                        "Optional operation unavailable in analyze_and_fix_bugs"
+                    )
                 reports.append(
                     f"=== Bug Fix Skipped (Incomplete Output): {dest_p.name} ===\n"
                     f"Model output looked truncated/stubbed; original preserved.\n"
@@ -976,7 +988,9 @@ def analyze_and_fix_bugs(
                     try:
                         cand_path.write_text(fixed_code, encoding="utf-8")
                     except Exception:
-                        pass
+                        _diagnostic_log.debug(
+                            "Optional operation unavailable in analyze_and_fix_bugs"
+                        )
                     reports.append(
                         f"=== Bug Fix Rejected (Syntax Validation Failed): {dest_p.name} ===\n"
                         f"{syntax_err}\n[Draft saved: {cand_path}]"
@@ -988,7 +1002,9 @@ def analyze_and_fix_bugs(
                 if existing_t:
                     bak_path.write_text(existing_t, encoding="utf-8")
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in analyze_and_fix_bugs"
+                )
 
             try:
                 dest_p.write_text(fixed_code, encoding="utf-8")

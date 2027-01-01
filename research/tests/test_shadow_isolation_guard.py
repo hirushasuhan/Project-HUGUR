@@ -46,7 +46,7 @@ _repo_root = os.path.dirname(_research_dir)
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import pai_core_bridge  # noqa: E402
 from research.pai import main  # noqa: E402
 
