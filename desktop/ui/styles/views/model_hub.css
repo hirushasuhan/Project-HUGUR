@@ -255,7 +255,7 @@
   #finetune-lab-card {
     margin-top: 20px;
     position: relative;
-    z-index: 1;
+    z-index: var(--z-base);
   }
 
   .hub-model-card {
@@ -308,7 +308,7 @@
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--text-primary);
-    word-break: break-word;
+    overflow-wrap: break-word;
     margin: 0;
   }
 

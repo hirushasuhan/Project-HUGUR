@@ -122,8 +122,23 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             }""",
             theme,
         )
-        page.wait_for_timeout(120)
+        self._settle_layout(page, expected_width=width)
         return page
+
+    def _settle_layout(self, page, expected_width: int | None = None) -> None:
+        if expected_width is not None:
+            page.wait_for_function(
+                "(w) => window.innerWidth === w",
+                arg=expected_width,
+                timeout=5000,
+            )
+        page.evaluate(
+            """() => Promise.all(
+                document.getAnimations()
+                    .filter((a) => a instanceof CSSTransition)
+                    .map((a) => a.finished.catch(() => {}))
+            ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+        )
 
     def test_header_layout_no_overflow_title_width_and_no_overlap_across_viewports_and_themes(
         self,
@@ -133,7 +148,7 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             try:
                 for vw, vh in ((1440, 900), (1280, 800), (1024, 768)):
                     page.set_viewport_size({"width": vw, "height": vh})
-                    page.wait_for_timeout(120)
+                    self._settle_layout(page, expected_width=vw)
                     metrics = page.evaluate(
                         """() => {
                             const container = document.querySelector('.chat-container');
@@ -192,7 +207,11 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
 
                 # Also verify with a right-hand drawer open at 1024x768
                 page.click("#btn-toggle-params-inspector")
-                page.wait_for_timeout(120)
+                page.wait_for_function(
+                    "() => document.getElementById('btn-toggle-params-inspector')?.getAttribute('aria-expanded') === 'true'",
+                    timeout=5000,
+                )
+                self._settle_layout(page)
                 with_drawer = page.evaluate(
                     """() => {
                         const bar = document.querySelector('.chat-header-bar');
@@ -252,7 +271,8 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
                 ("#btn-chat-options", "#chat-options-popover"),
             ):
                 page.click(trigger_sel)
-                page.wait_for_timeout(80)
+                page.wait_for_selector(f"{panel_sel}:not(.hidden)", timeout=5000)
+                self._settle_layout(page)
                 state = page.evaluate(
                     """(panelSel) => {
                         const container = document.querySelector('.chat-container');
@@ -277,10 +297,16 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
                 self.assertTrue(state["panelVisible"], f"{trigger_sel}: {state}")
                 self.assertTrue(state["panelInViewport"], f"{trigger_sel}: {state}")
                 page.keyboard.press("Escape")
-                page.wait_for_timeout(60)
+                page.wait_for_selector(
+                    f"{panel_sel}.hidden", state="attached", timeout=5000
+                )
 
             page.click("#btn-toggle-params-inspector")
-            page.wait_for_timeout(80)
+            page.wait_for_function(
+                "() => document.getElementById('btn-toggle-params-inspector')?.getAttribute('aria-expanded') === 'true'",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             after_params = page.evaluate(
                 """() => {
                     const container = document.querySelector('.chat-container');
@@ -354,7 +380,10 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             # Keyboard open with ArrowDown, navigate with ArrowDown, close with Escape
             page.focus("#btn-chat-tools")
             page.keyboard.press("ArrowDown")
-            page.wait_for_timeout(60)
+            page.wait_for_function(
+                "() => document.getElementById('btn-chat-tools')?.getAttribute('aria-expanded') === 'true'",
+                timeout=5000,
+            )
             self.assertEqual(
                 page.get_attribute("#btn-chat-tools", "aria-expanded"), "true"
             )
@@ -368,7 +397,10 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
                 "btn-toggle-documents-drawer",
             )
             page.keyboard.press("Escape")
-            page.wait_for_timeout(60)
+            page.wait_for_function(
+                "() => document.getElementById('btn-chat-tools')?.getAttribute('aria-expanded') === 'false'",
+                timeout=5000,
+            )
             self.assertEqual(
                 page.get_attribute("#btn-chat-tools", "aria-expanded"), "false"
             )
@@ -380,7 +412,10 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             # Open Docs drawer from Tools menu, verify Tools closes and Escape returns focus to #btn-chat-tools
             page.click("#btn-chat-tools")
             page.click("#btn-toggle-documents-drawer")
-            page.wait_for_timeout(80)
+            page.wait_for_function(
+                "() => !document.getElementById('documents-drawer')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
             drawer_state = page.evaluate(
                 """() => ({
                     toolsClosed: document.getElementById('chat-tools-menu').classList.contains('hidden'),
@@ -393,7 +428,10 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             self.assertEqual(drawer_state["docsExpanded"], "true")
 
             page.keyboard.press("Escape")
-            page.wait_for_timeout(80)
+            page.wait_for_function(
+                "() => document.activeElement?.id === 'btn-chat-tools'",
+                timeout=5000,
+            )
             self.assertEqual(
                 page.evaluate("() => document.activeElement?.id || ''"),
                 "btn-chat-tools",
@@ -402,7 +440,9 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             # Open Export submenu inside Tools menu and verify Markdown & JSON items
             page.click("#btn-chat-tools")
             page.click("#btn-export-current-chat")
-            page.wait_for_timeout(60)
+            page.wait_for_selector(
+                "#chat-header-export-menu:not(.hidden)", timeout=5000
+            )
             export_state = page.evaluate(
                 """() => {
                     const menu = document.getElementById('chat-header-export-menu');
@@ -438,7 +478,10 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
 
             # Toggle via sidebar Temp Chat button
             page.click("#btn-new-temp-chat")
-            page.wait_for_timeout(120)
+            page.wait_for_function(
+                "() => Boolean(document.getElementById('btn-new-temp-chat')?.classList.contains('is-active'))",
+                timeout=5000,
+            )
 
             enabled_state = page.evaluate(
                 """() => {
@@ -467,7 +510,10 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
             page.click(
                 '#chat-active-mode-chips [data-mode-id="btn-toggle-temp-chat"] .chat-mode-chip-remove'
             )
-            page.wait_for_timeout(120)
+            page.wait_for_function(
+                "() => !document.getElementById('btn-new-temp-chat')?.classList.contains('is-active')",
+                timeout=5000,
+            )
             disabled_state = page.evaluate(
                 """() => ({
                     sidebarActive: Boolean(document.getElementById('btn-new-temp-chat')?.classList.contains('is-active')),
@@ -479,7 +525,10 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
 
             # Re-enable via Ctrl+Shift+' keyboard shortcut
             page.keyboard.press("Control+Shift+'")
-            page.wait_for_timeout(120)
+            page.wait_for_function(
+                "() => Boolean(document.getElementById('btn-new-temp-chat')?.classList.contains('is-active'))",
+                timeout=5000,
+            )
             shortcut_state = page.evaluate(
                 """() => ({
                     sidebarActive: Boolean(document.getElementById('btn-new-temp-chat')?.classList.contains('is-active')),
@@ -507,7 +556,11 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
 
             # At 1024x768, Tools and Params labels collapse to compact icon buttons with tooltips & aria-label
             page.set_viewport_size({"width": 1024, "height": 768})
-            page.wait_for_timeout(120)
+            self._settle_layout(page, expected_width=1024)
+            page.wait_for_function(
+                "() => getComputedStyle(document.querySelector('#btn-chat-tools .chat-header-btn-label')).display === 'none'",
+                timeout=5000,
+            )
             narrow_state = page.evaluate(
                 """() => {
                     const toolsBtn = document.getElementById('btn-chat-tools');
@@ -537,9 +590,13 @@ class TestFocusedChatHeaderToolsMenu(unittest.TestCase):
 
             # At 1280x800, opening a right drawer narrows .chat-main-column <= 760px and engages .is-compact
             page.set_viewport_size({"width": 1280, "height": 800})
-            page.wait_for_timeout(120)
+            self._settle_layout(page, expected_width=1280)
             page.click("#btn-toggle-params-inspector")
-            page.wait_for_timeout(120)
+            page.wait_for_function(
+                "() => document.getElementById('btn-toggle-params-inspector')?.getAttribute('aria-expanded') === 'true'",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             drawer_compact = page.evaluate(
                 """() => {
                     if (typeof syncChatHeaderCompactMode === 'function') syncChatHeaderCompactMode();

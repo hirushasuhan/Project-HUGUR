@@ -690,12 +690,13 @@ class TestInteractiveShellADR014(unittest.TestCase):
         outputs: list[str] = []
         inputs = iter(["/time", "/exit"])
 
+        real_dt = datetime.datetime
         with (
             patch("datetime.datetime") as mock_dt,
             patch("research.pai.main") as mock_pai_main,
         ):
             mock_dt.now.return_value.astimezone.return_value = fake_time
-            mock_dt.side_effect = datetime.datetime
+            mock_dt.side_effect = real_dt
 
             code = run_interactive_shell(
                 input_fn=lambda _: next(inputs),

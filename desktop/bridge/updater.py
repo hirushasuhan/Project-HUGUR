@@ -21,7 +21,10 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from .chat_pipeline import (
+from .events import _bridge_event_bus
+from .lazy import _LazySingletonProxy, append_log, is_internet_enabled, no_window_kwargs
+from .logging_store import _log
+from .release_helpers import (
     _MAX_UPDATE_ZIP_BYTES,
     _TRUSTED_UPDATE_RELEASE_HOSTS,
     GITHUB_REPO_NAME,
@@ -40,9 +43,6 @@ from .chat_pipeline import (
     _validate_strict_semver,
     get_pai_version,
 )
-from .events import _bridge_event_bus
-from .lazy import _LazySingletonProxy, append_log, is_internet_enabled, no_window_kwargs
-from .logging_store import _log
 from .state import runtime_state
 from .system_service import (
     _build_update_verification_snapshot,
@@ -738,6 +738,401 @@ class PAIUpdateManager:
             "message": "Download cancelled successfully.",
         }
 
+    def _run_simulated_download_worker(self, target_version: str, total_b: int) -> None:
+        """Run explicit developer test-flow simulated update staging."""
+        if not _is_simulated_update_allowed():
+            raise PermissionError(
+                "Simulated updates are disabled outside explicit dev/test mode."
+            )
+        steps = 35
+        step_delay = 0.09
+        s = 0
+        while s < steps:
+            if self._cancel_flag.is_set():
+                return
+            if not self._pause_event.is_set():
+                time.sleep(0.12)
+                continue
+            time.sleep(step_delay)
+            s += 1
+            pct = int((s / steps) * 100)
+            bytes_dl = int((s / steps) * total_b)
+            updated_step = False
+            with self.lock:
+                if self.download_state["status"] == "downloading":
+                    self.download_state["percentage"] = pct
+                    self.download_state["bytes_downloaded"] = bytes_dl
+                    self.download_state["speed_mbps"] = 16.8
+                    updated_step = True
+            if updated_step:
+                self._publish_update_event()
+
+        if self._cancel_flag.is_set():
+            return
+
+        with self.lock:
+            self.download_state["status"] = "verifying"
+            self.download_state["percentage"] = 100
+        self._publish_update_event()
+        time.sleep(0.5)
+
+        sim_verif = _build_update_verification_snapshot(
+            verified=True,
+            mode="simulated",
+            signature_status="simulated",
+            signature_label="Simulated (Dev Test)",
+            signature_detail="Developer simulation flow - no release signature checked.",
+            digest_status="simulated",
+            digest_label="Simulated",
+            digest_detail="Developer simulation flow - no archive payload hashed.",
+            trust_root=self._find_trust_root(self._resolve_install_dir()),
+        )
+        with self.lock:
+            self.download_state["verification"] = sim_verif
+            self.download_state["status"] = "ready"
+            self.download_state["staged_path"] = (
+                f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
+            )
+            self.download_state["verification_mode"] = "simulated"
+            if isinstance(self.cached_update_info, dict):
+                self.cached_update_info["verification_mode"] = "simulated"
+        self._publish_update_event()
+        append_log(
+            f"[Updater] Simulated update package v{target_version} staged (verification_mode=simulated)."
+        )
+
+    def _fetch_release_manifest_and_sig(
+        self,
+        temp_dir: str,
+        parsed_dl: Any,
+        manifest_url: str | None,
+        signature_url: str | None,
+    ) -> tuple[str | None, str | None, str | None, int | None]:
+        """Download manifest.json and manifest.sig over pinned HTTPS release hosts."""
+        manifest_local_path: str | None = None
+        sig_local_path: str | None = None
+        expected_sha256: str | None = None
+        expected_size: int | None = None
+
+        if manifest_url and str(manifest_url).strip():
+            m_req = urllib.request.Request(
+                str(manifest_url),
+                headers={
+                    "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
+                    "Accept": "application/json",
+                },
+            )
+            with self._open_trusted_release_url(m_req, timeout=10.0) as m_resp:
+                m_bytes = m_resp.read(1024 * 1024 + 1)
+                if len(m_bytes) > 1024 * 1024:
+                    raise ValueError("Update manifest exceeds 1 MiB limit")
+                manifest_local_path = os.path.join(temp_dir, "manifest.json")
+                Path(manifest_local_path).write_bytes(m_bytes)
+                m_doc = json.loads(m_bytes.decode("utf-8"))
+                files_map = m_doc.get("files") if isinstance(m_doc, dict) else None
+                if isinstance(files_map, dict):
+                    dl_basename = os.path.basename(parsed_dl.path)
+                    f_meta = files_map.get(dl_basename)
+                    if not isinstance(f_meta, dict):
+                        for k_name, v_meta in files_map.items():
+                            if str(k_name).endswith(".zip") and isinstance(
+                                v_meta, dict
+                            ):
+                                f_meta = v_meta
+                                break
+                    if isinstance(f_meta, dict):
+                        expected_sha256 = (
+                            str(f_meta.get("sha256", "")).lower().strip() or None
+                        )
+                        if isinstance(f_meta.get("size"), int) and f_meta["size"] > 0:
+                            expected_size = int(f_meta["size"])
+
+        if signature_url and str(signature_url).strip():
+            s_req = urllib.request.Request(
+                str(signature_url),
+                headers={"User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"},
+            )
+            with self._open_trusted_release_url(s_req, timeout=10.0) as s_resp:
+                s_bytes = s_resp.read(8192 + 1)
+                if not s_bytes or len(s_bytes) > 8192:
+                    raise ValueError("Invalid manifest.sig payload size")
+                sig_local_path = os.path.join(temp_dir, "manifest.sig")
+                Path(sig_local_path).write_bytes(s_bytes)
+
+        return manifest_local_path, sig_local_path, expected_sha256, expected_size
+
+    def _stream_release_payload_to_disk(
+        self, download_url: str, pkg_path: str, total_b: int
+    ) -> tuple[bool, int, str]:
+        """Stream release zip to disk with pause/cancel support; returns (cancelled, bytes, sha256)."""
+        import hashlib as _hashlib
+
+        req = urllib.request.Request(
+            download_url,
+            headers={
+                "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
+                "Accept": "*/*",
+            },
+        )
+        max_zip_bytes = _MAX_UPDATE_ZIP_BYTES
+        sha_h = _hashlib.sha256()
+        dl_so_far = 0
+
+        with (
+            self._open_trusted_release_url(req, timeout=20.0) as resp,
+            open(pkg_path, "wb") as out_f,
+        ):
+            content_len = resp.headers.get("Content-Length")
+            t_bytes = (
+                int(content_len)
+                if content_len and content_len.isdigit() and int(content_len) > 0
+                else (total_b if total_b > 0 else 2300998)
+            )
+            with self.lock:
+                self.download_state["total_bytes"] = t_bytes
+
+            chunk_size = 64 * 1024
+            start_time = time.time()
+            while not self._cancel_flag.is_set():
+                while not self._pause_event.is_set():
+                    if self._cancel_flag.is_set():
+                        break
+                    time.sleep(0.12)
+                if self._cancel_flag.is_set():
+                    break
+
+                chunk = resp.read(chunk_size)
+                if not chunk:
+                    break
+                dl_so_far += len(chunk)
+                if dl_so_far > max_zip_bytes:
+                    raise ValueError("Update payload exceeds 250 MiB limit")
+                out_f.write(chunk)
+                sha_h.update(chunk)
+                elapsed = max(0.01, time.time() - start_time)
+                speed_mbps = round((dl_so_far * 8) / (elapsed * 1024 * 1024), 1)
+                pct = min(99, int((dl_so_far / t_bytes) * 100)) if t_bytes > 0 else 50
+                changed_pct = False
+                with self.lock:
+                    if self.download_state["status"] == "downloading":
+                        prev_pct = self.download_state.get("percentage", -1)
+                        self.download_state["bytes_downloaded"] = dl_so_far
+                        self.download_state["percentage"] = pct
+                        self.download_state["speed_mbps"] = speed_mbps
+                        changed_pct = pct != prev_pct
+                if changed_pct:
+                    self._publish_update_event()
+                time.sleep(0.02)
+
+        return self._cancel_flag.is_set(), dl_so_far, sha_h.hexdigest().lower()
+
+    def _verify_and_stage_release_payload(
+        self,
+        target_version: str,
+        pkg_path: str,
+        manifest_local_path: str | None,
+        sig_local_path: str | None,
+        actual_sha256: str,
+        dl_so_far: int,
+        expected_sha256: str | None,
+        expected_size: int | None,
+    ) -> None:
+        """Verify size, SHA-256 digest, zip integrity, and Ed25519 signature, then mark ready."""
+        import zipfile as _zipfile
+
+        with self.lock:
+            self.download_state["status"] = "verifying"
+            self.download_state["percentage"] = 100
+        self._publish_update_event()
+
+        pai_dir = self._resolve_install_dir()
+        trust_root = self._find_trust_root(pai_dir)
+        if expected_size is not None and dl_so_far != expected_size:
+            size_err = f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B"
+            with self.lock:
+                self.download_state["verification"] = (
+                    _build_update_verification_snapshot(
+                        verified=False,
+                        mode="failed",
+                        signature_status="pending",
+                        signature_label="Not Checked",
+                        signature_detail="Aborted after payload size mismatch.",
+                        digest_status="failed",
+                        digest_label="Size Mismatch",
+                        digest_detail=size_err,
+                        digest_sha256=actual_sha256,
+                        trust_root=trust_root,
+                        error=size_err,
+                    )
+                )
+            raise ValueError(size_err)
+        if expected_sha256 and not hmac.compare_digest(actual_sha256, expected_sha256):
+            hash_err = f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})"
+            with self.lock:
+                self.download_state["verification"] = (
+                    _build_update_verification_snapshot(
+                        verified=False,
+                        mode="failed",
+                        signature_status="pending",
+                        signature_label="Not Checked",
+                        signature_detail="Aborted after SHA-256 digest mismatch.",
+                        digest_status="failed",
+                        digest_label="Digest Mismatch",
+                        digest_detail=hash_err,
+                        digest_sha256=actual_sha256,
+                        trust_root=trust_root,
+                        error=hash_err,
+                    )
+                )
+            raise ValueError(hash_err)
+        if not _zipfile.is_zipfile(pkg_path):
+            zip_err = "Downloaded update payload is not a valid zip archive"
+            with self.lock:
+                self.download_state["verification"] = (
+                    _build_update_verification_snapshot(
+                        verified=False,
+                        mode="failed",
+                        signature_status="pending",
+                        signature_label="Not Checked",
+                        signature_detail="Aborted: archive is not a valid zip.",
+                        digest_status="failed",
+                        digest_label="Archive Rejected",
+                        digest_detail=zip_err,
+                        digest_sha256=actual_sha256,
+                        trust_root=trust_root,
+                        error=zip_err,
+                    )
+                )
+            raise ValueError(zip_err)
+
+        try:
+            self._verify_staged_release_signature(
+                pkg_path, manifest_local_path, sig_local_path
+            )
+        except Exception as sig_err:
+            with self.lock:
+                self.download_state["verification"] = (
+                    _build_update_verification_snapshot(
+                        verified=False,
+                        mode="failed",
+                        signature_status="failed",
+                        signature_label="Verification Failed",
+                        signature_detail=str(sig_err),
+                        digest_status="verified" if expected_sha256 else "pending",
+                        digest_label="Verified" if expected_sha256 else "Not Checked",
+                        digest_detail=f"SHA-256 computed ({actual_sha256[:12]}...)"
+                        if actual_sha256
+                        else "",
+                        digest_sha256=actual_sha256,
+                        trust_root=trust_root,
+                        error=str(sig_err),
+                    )
+                )
+            raise
+
+        verif_result = _build_update_verification_snapshot(
+            verified=True,
+            mode="ed25519_signed",
+            signature_status="verified",
+            signature_label="Verified (Ed25519)",
+            signature_detail="Ed25519 manifest signature verified against trust.json.",
+            digest_status="verified",
+            digest_label="Verified",
+            digest_detail=f"SHA-256 verified ({actual_sha256[:12]}...)"
+            if actual_sha256
+            else "Manifest file digests verified.",
+            digest_sha256=actual_sha256,
+            trust_root=trust_root,
+            trust_root_verified=True,
+        )
+        computed_verification_mode = "ed25519_verified"
+
+        with self.lock:
+            self.download_state["verification"] = verif_result
+            self.download_state["status"] = "ready"
+            self.download_state["staged_path"] = pkg_path
+            self.download_state["manifest_path"] = manifest_local_path
+            self.download_state["signature_path"] = sig_local_path
+            self.download_state["expected_sha256"] = expected_sha256
+            self.download_state["verification_mode"] = computed_verification_mode
+            if isinstance(self.cached_update_info, dict):
+                self.cached_update_info["verification_mode"] = (
+                    computed_verification_mode
+                )
+        self._publish_update_event()
+        append_log(
+            f"[Updater] Update package v{target_version} downloaded & verified "
+            f"(mode={computed_verification_mode}, sha256={actual_sha256[:12]}...)."
+        )
+
+    def _run_real_download_worker(
+        self,
+        target_version: str,
+        download_url: str | None,
+        manifest_url: str | None,
+        signature_url: str | None,
+        total_b: int,
+    ) -> None:
+        """Validate URLs, download release artifacts, verify signatures, and stage."""
+        try:
+            parsed_dl = self._validate_trusted_release_url(
+                str(download_url or ""), label="download URL"
+            )
+            if manifest_url is not None and str(manifest_url).strip() != "":
+                self._validate_trusted_release_url(
+                    str(manifest_url), label="manifest URL"
+                )
+            if signature_url is not None and str(signature_url).strip() != "":
+                self._validate_trusted_release_url(
+                    str(signature_url), label="signature URL"
+                )
+        except Exception as url_err:
+            raise ValueError(f"Blocked unsafe update URL: {url_err}") from url_err
+
+        temp_dir = tempfile.mkdtemp(prefix="pai_update_")
+        pkg_path = os.path.join(temp_dir, f"payload-{target_version}.zip")
+        self._active_pkg_path = pkg_path
+        try:
+            (
+                manifest_local_path,
+                sig_local_path,
+                expected_sha256,
+                expected_size,
+            ) = self._fetch_release_manifest_and_sig(
+                temp_dir, parsed_dl, manifest_url, signature_url
+            )
+            cancelled, dl_so_far, actual_sha256 = self._stream_release_payload_to_disk(
+                str(download_url), pkg_path, total_b
+            )
+            if cancelled:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                with self.lock:
+                    self.download_state["status"] = "idle"
+                    self.download_state["percentage"] = 0
+                self._publish_update_event()
+                append_log("[Updater] Download cancelled.")
+                return
+            self._verify_and_stage_release_payload(
+                target_version,
+                pkg_path,
+                manifest_local_path,
+                sig_local_path,
+                actual_sha256,
+                dl_so_far,
+                expected_sha256,
+                expected_size,
+            )
+        except Exception as net_err:
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            append_log(
+                f"[Updater] Upstream asset download/verification failed: {net_err}"
+            )
+            with self.lock:
+                self.download_state["status"] = "error"
+                self.download_state["error_message"] = f"Download failed: {net_err}"
+            self._publish_update_event()
+            return
+
     def start_download(
         self,
         target_version: str | None = None,
@@ -751,7 +1146,6 @@ class PAIUpdateManager:
             if self.download_state["status"] == "downloading":
                 return {"success": False, "error": "Download already in progress."}
 
-            # Reset flags
             self._cancel_flag.clear()
             self._pause_event.set()
 
@@ -823,405 +1217,19 @@ class PAIUpdateManager:
             )
         self._publish_update_event()
 
-        def _worker():
+        def _worker() -> None:
             try:
                 self._active_pkg_path = None
                 if is_simulated:
-                    if not _is_simulated_update_allowed():
-                        raise PermissionError(
-                            "Simulated updates are disabled outside explicit dev/test mode."
-                        )
-                    # Explicit developer Test Flow simulation (no real archive)
-                    steps = 35
-                    step_delay = 0.09
-                    s = 0
-                    while s < steps:
-                        if self._cancel_flag.is_set():
-                            return
-                        if not self._pause_event.is_set():
-                            time.sleep(0.12)
-                            continue
-                        time.sleep(step_delay)
-                        s += 1
-                        pct = int((s / steps) * 100)
-                        bytes_dl = int((s / steps) * total_b)
-                        updated_step = False
-                        with self.lock:
-                            if self.download_state["status"] == "downloading":
-                                self.download_state["percentage"] = pct
-                                self.download_state["bytes_downloaded"] = bytes_dl
-                                self.download_state["speed_mbps"] = 16.8
-                                updated_step = True
-                        if updated_step:
-                            self._publish_update_event()
-
-                    if self._cancel_flag.is_set():
-                        return
-
-                    with self.lock:
-                        self.download_state["status"] = "verifying"
-                        self.download_state["percentage"] = 100
-                    self._publish_update_event()
-                    time.sleep(0.5)
-
-                    sim_verif = _build_update_verification_snapshot(
-                        verified=True,
-                        mode="simulated",
-                        signature_status="simulated",
-                        signature_label="Simulated (Dev Test)",
-                        signature_detail="Developer simulation flow - no release signature checked.",
-                        digest_status="simulated",
-                        digest_label="Simulated",
-                        digest_detail="Developer simulation flow - no archive payload hashed.",
-                        trust_root=self._find_trust_root(self._resolve_install_dir()),
-                    )
-                    with self.lock:
-                        self.download_state["verification"] = sim_verif
-                        self.download_state["status"] = "ready"
-                        self.download_state["staged_path"] = (
-                            f"%LOCALAPPDATA%\\Programs\\PAI\\releases\\v{target_version}"
-                        )
-                        self.download_state["verification_mode"] = "simulated"
-                        if isinstance(self.cached_update_info, dict):
-                            self.cached_update_info["verification_mode"] = "simulated"
-                    self._publish_update_event()
-                    append_log(
-                        f"[Updater] Simulated update package v{target_version} staged (verification_mode=simulated)."
-                    )
+                    self._run_simulated_download_worker(target_version, total_b)
                 else:
-                    # Validate download, manifest, and signature URLs against HTTPS trusted release host allowlist
-                    try:
-                        parsed_dl = self._validate_trusted_release_url(
-                            download_url, label="download URL"
-                        )
-                        if manifest_url is not None and str(manifest_url).strip() != "":
-                            self._validate_trusted_release_url(
-                                str(manifest_url), label="manifest URL"
-                            )
-                        if (
-                            signature_url is not None
-                            and str(signature_url).strip() != ""
-                        ):
-                            self._validate_trusted_release_url(
-                                str(signature_url), label="signature URL"
-                            )
-                    except Exception as url_err:
-                        raise ValueError(
-                            f"Blocked unsafe update URL: {url_err}"
-                        ) from url_err
-
-                    # Real network stream download with resilient pause, cancel, SHA-256, and Ed25519 verification
-                    temp_dir = tempfile.mkdtemp(prefix="pai_update_")
-                    pkg_path = os.path.join(temp_dir, f"payload-{target_version}.zip")
-                    manifest_local_path = None
-                    sig_local_path = None
-                    expected_sha256 = None
-                    expected_size = None
-                    self._active_pkg_path = pkg_path
-
-                    try:
-                        # Fetch manifest.json and manifest.sig over pinned HTTPS release hosts when provided
-                        if manifest_url and str(manifest_url).strip():
-                            m_req = urllib.request.Request(
-                                str(manifest_url),
-                                headers={
-                                    "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
-                                    "Accept": "application/json",
-                                },
-                            )
-                            with self._open_trusted_release_url(
-                                m_req, timeout=10.0
-                            ) as m_resp:
-                                m_bytes = m_resp.read(1024 * 1024 + 1)
-                                if len(m_bytes) > 1024 * 1024:
-                                    raise ValueError(
-                                        "Update manifest exceeds 1 MiB limit"
-                                    )
-                                manifest_local_path = os.path.join(
-                                    temp_dir, "manifest.json"
-                                )
-                                Path(manifest_local_path).write_bytes(m_bytes)
-                                m_doc = json.loads(m_bytes.decode("utf-8"))
-                                files_map = (
-                                    m_doc.get("files")
-                                    if isinstance(m_doc, dict)
-                                    else None
-                                )
-                                if isinstance(files_map, dict):
-                                    dl_basename = os.path.basename(parsed_dl.path)
-                                    f_meta = files_map.get(dl_basename)
-                                    if not isinstance(f_meta, dict):
-                                        # Fallback to matching payload/desktop zip entry in manifest
-                                        for k_name, v_meta in files_map.items():
-                                            if str(k_name).endswith(
-                                                ".zip"
-                                            ) and isinstance(v_meta, dict):
-                                                f_meta = v_meta
-                                                break
-                                    if isinstance(f_meta, dict):
-                                        expected_sha256 = (
-                                            str(f_meta.get("sha256", ""))
-                                            .lower()
-                                            .strip()
-                                            or None
-                                        )
-                                        if (
-                                            isinstance(f_meta.get("size"), int)
-                                            and f_meta["size"] > 0
-                                        ):
-                                            expected_size = int(f_meta["size"])
-
-                        if signature_url and str(signature_url).strip():
-                            s_req = urllib.request.Request(
-                                str(signature_url),
-                                headers={
-                                    "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}"
-                                },
-                            )
-                            with self._open_trusted_release_url(
-                                s_req, timeout=10.0
-                            ) as s_resp:
-                                s_bytes = s_resp.read(8192 + 1)
-                                if not s_bytes or len(s_bytes) > 8192:
-                                    raise ValueError(
-                                        "Invalid manifest.sig payload size"
-                                    )
-                                sig_local_path = os.path.join(temp_dir, "manifest.sig")
-                                Path(sig_local_path).write_bytes(s_bytes)
-
-                        req = urllib.request.Request(
-                            download_url,
-                            headers={
-                                "User-Agent": f"HUGUR-Studio-Updater/{self.current_version}",
-                                "Accept": "*/*",
-                            },
-                        )
-                        import hashlib as _hashlib
-                        import zipfile as _zipfile
-
-                        max_zip_bytes = _MAX_UPDATE_ZIP_BYTES
-                        sha_h = _hashlib.sha256()
-
-                        with (
-                            self._open_trusted_release_url(req, timeout=20.0) as resp,
-                            open(pkg_path, "wb") as out_f,
-                        ):
-                            content_len = resp.headers.get("Content-Length")
-                            t_bytes = (
-                                int(content_len)
-                                if content_len
-                                and content_len.isdigit()
-                                and int(content_len) > 0
-                                else (total_b if total_b > 0 else 2300998)
-                            )
-                            with self.lock:
-                                self.download_state["total_bytes"] = t_bytes
-
-                            dl_so_far = 0
-                            chunk_size = 64 * 1024
-                            start_time = time.time()
-                            while not self._cancel_flag.is_set():
-                                while not self._pause_event.is_set():
-                                    if self._cancel_flag.is_set():
-                                        break
-                                    time.sleep(0.12)
-                                if self._cancel_flag.is_set():
-                                    break
-
-                                chunk = resp.read(chunk_size)
-                                if not chunk:
-                                    break
-                                dl_so_far += len(chunk)
-                                if dl_so_far > max_zip_bytes:
-                                    raise ValueError(
-                                        "Update payload exceeds 250 MiB limit"
-                                    )
-                                out_f.write(chunk)
-                                sha_h.update(chunk)
-                                elapsed = max(0.01, time.time() - start_time)
-                                speed_mbps = round(
-                                    (dl_so_far * 8) / (elapsed * 1024 * 1024), 1
-                                )
-                                pct = (
-                                    min(99, int((dl_so_far / t_bytes) * 100))
-                                    if t_bytes > 0
-                                    else 50
-                                )
-                                changed_pct = False
-                                with self.lock:
-                                    if self.download_state["status"] == "downloading":
-                                        prev_pct = self.download_state.get(
-                                            "percentage", -1
-                                        )
-                                        self.download_state["bytes_downloaded"] = (
-                                            dl_so_far
-                                        )
-                                        self.download_state["percentage"] = pct
-                                        self.download_state["speed_mbps"] = speed_mbps
-                                        changed_pct = pct != prev_pct
-                                if changed_pct:
-                                    self._publish_update_event()
-
-                                time.sleep(0.02)
-
-                        if self._cancel_flag.is_set():
-                            shutil.rmtree(temp_dir, ignore_errors=True)
-                            with self.lock:
-                                self.download_state["status"] = "idle"
-                                self.download_state["percentage"] = 0
-                            self._publish_update_event()
-                            append_log("[Updater] Download cancelled.")
-                            return
-
-                        with self.lock:
-                            self.download_state["status"] = "verifying"
-                            self.download_state["percentage"] = 100
-                        self._publish_update_event()
-
-                        pai_dir = self._resolve_install_dir()
-                        trust_root = self._find_trust_root(pai_dir)
-                        actual_sha256 = sha_h.hexdigest().lower()
-                        if expected_size is not None and dl_so_far != expected_size:
-                            size_err = f"Size mismatch for update payload: expected {expected_size}B, got {dl_so_far}B"
-                            with self.lock:
-                                self.download_state["verification"] = (
-                                    _build_update_verification_snapshot(
-                                        verified=False,
-                                        mode="failed",
-                                        signature_status="pending",
-                                        signature_label="Not Checked",
-                                        signature_detail="Aborted after payload size mismatch.",
-                                        digest_status="failed",
-                                        digest_label="Size Mismatch",
-                                        digest_detail=size_err,
-                                        digest_sha256=actual_sha256,
-                                        trust_root=trust_root,
-                                        error=size_err,
-                                    )
-                                )
-                            raise ValueError(size_err)
-                        if expected_sha256 and not hmac.compare_digest(
-                            actual_sha256, expected_sha256
-                        ):
-                            hash_err = f"SHA-256 digest mismatch for update payload ({actual_sha256[:12]} != {expected_sha256[:12]})"
-                            with self.lock:
-                                self.download_state["verification"] = (
-                                    _build_update_verification_snapshot(
-                                        verified=False,
-                                        mode="failed",
-                                        signature_status="pending",
-                                        signature_label="Not Checked",
-                                        signature_detail="Aborted after SHA-256 digest mismatch.",
-                                        digest_status="failed",
-                                        digest_label="Digest Mismatch",
-                                        digest_detail=hash_err,
-                                        digest_sha256=actual_sha256,
-                                        trust_root=trust_root,
-                                        error=hash_err,
-                                    )
-                                )
-                            raise ValueError(hash_err)
-                        if not _zipfile.is_zipfile(pkg_path):
-                            zip_err = (
-                                "Downloaded update payload is not a valid zip archive"
-                            )
-                            with self.lock:
-                                self.download_state["verification"] = (
-                                    _build_update_verification_snapshot(
-                                        verified=False,
-                                        mode="failed",
-                                        signature_status="pending",
-                                        signature_label="Not Checked",
-                                        signature_detail="Aborted: archive is not a valid zip.",
-                                        digest_status="failed",
-                                        digest_label="Archive Rejected",
-                                        digest_detail=zip_err,
-                                        digest_sha256=actual_sha256,
-                                        trust_root=trust_root,
-                                        error=zip_err,
-                                    )
-                                )
-                            raise ValueError(zip_err)
-
-                        # Enforce Ed25519 signature + Constitution verification against trust.json before staging
-                        try:
-                            self._verify_staged_release_signature(
-                                pkg_path, manifest_local_path, sig_local_path
-                            )
-                        except Exception as sig_err:
-                            with self.lock:
-                                self.download_state["verification"] = (
-                                    _build_update_verification_snapshot(
-                                        verified=False,
-                                        mode="failed",
-                                        signature_status="failed",
-                                        signature_label="Verification Failed",
-                                        signature_detail=str(sig_err),
-                                        digest_status="verified"
-                                        if expected_sha256
-                                        else "pending",
-                                        digest_label="Verified"
-                                        if expected_sha256
-                                        else "Not Checked",
-                                        digest_detail=f"SHA-256 computed ({actual_sha256[:12]}...)"
-                                        if actual_sha256
-                                        else "",
-                                        digest_sha256=actual_sha256,
-                                        trust_root=trust_root,
-                                        error=str(sig_err),
-                                    )
-                                )
-                            raise
-
-                        verif_result = _build_update_verification_snapshot(
-                            verified=True,
-                            mode="ed25519_signed",
-                            signature_status="verified",
-                            signature_label="Verified (Ed25519)",
-                            signature_detail="Ed25519 manifest signature verified against trust.json.",
-                            digest_status="verified",
-                            digest_label="Verified",
-                            digest_detail=f"SHA-256 verified ({actual_sha256[:12]}...)"
-                            if actual_sha256
-                            else "Manifest file digests verified.",
-                            digest_sha256=actual_sha256,
-                            trust_root=trust_root,
-                            trust_root_verified=True,
-                        )
-                        computed_verification_mode = "ed25519_verified"
-
-                        with self.lock:
-                            self.download_state["verification"] = verif_result
-                            self.download_state["status"] = "ready"
-                            self.download_state["staged_path"] = pkg_path
-                            self.download_state["manifest_path"] = manifest_local_path
-                            self.download_state["signature_path"] = sig_local_path
-                            # Only record manifest-supplied digest; never self-bless actual_sha256
-                            self.download_state["expected_sha256"] = expected_sha256
-                            self.download_state["verification_mode"] = (
-                                computed_verification_mode
-                            )
-                            if isinstance(self.cached_update_info, dict):
-                                self.cached_update_info["verification_mode"] = (
-                                    computed_verification_mode
-                                )
-                        self._publish_update_event()
-                        append_log(
-                            f"[Updater] Update package v{target_version} downloaded & verified "
-                            f"(mode={computed_verification_mode}, sha256={actual_sha256[:12]}...)."
-                        )
-                    except Exception as net_err:
-                        shutil.rmtree(temp_dir, ignore_errors=True)
-                        append_log(
-                            f"[Updater] Upstream asset download/verification failed: {net_err}"
-                        )
-                        with self.lock:
-                            self.download_state["status"] = "error"
-                            self.download_state["error_message"] = (
-                                f"Download failed: {net_err}"
-                            )
-                        self._publish_update_event()
-                        return
+                    self._run_real_download_worker(
+                        target_version,
+                        download_url,
+                        manifest_url,
+                        signature_url,
+                        total_b,
+                    )
             except Exception as e:
                 append_log(f"[Updater] Download failed: {e}")
                 with self.lock:

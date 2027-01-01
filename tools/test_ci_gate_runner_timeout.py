@@ -39,9 +39,12 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-unit-suite"], 600
         )
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["js-suite"], 300)
-        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["browser-suite"], 600)
+        self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["browser-suite"], 1500)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["root-unit-suite"], 600)
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["desktop-scripts"], 300)
+        self.assertEqual(
+            ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["desktop-unit-suite"], 300
+        )
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-suite"], 600)
 
     def test_sandbox_suite_uses_default_timeout_and_cancels(self) -> None:
@@ -246,6 +249,12 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
                 1,
             )
             self.assertEqual(
+                ci_gate_runner.run_desktop_unit_suite(
+                    platform_name="linux", timeout_seconds=-2
+                ),
+                1,
+            )
+            self.assertEqual(
                 ci_gate_runner.run_tools_suite(
                     platform_name="linux", profile="core-tools", timeout_seconds=-2
                 ),
@@ -284,7 +293,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
 
         self.assertEqual(rc, 0)
         self.assertGreater(mock_loader.call_count, 0)
-        mock_arm.assert_called_once_with(600, exit=True)
+        mock_arm.assert_called_once_with(1500, exit=True)
         mock_cancel.assert_called_once_with()
         self.assertEqual(os.getcwd(), orig_cwd)
         self.assertEqual(os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS"), orig_require)
@@ -367,7 +376,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
 
     def test_resolve_timeout_seconds_helper(self) -> None:
         self.assertEqual(
-            ci_gate_runner._resolve_timeout_seconds("browser-suite", None), 600
+            ci_gate_runner._resolve_timeout_seconds("browser-suite", None), 1500
         )
         self.assertEqual(
             ci_gate_runner._resolve_timeout_seconds("root-unit-suite", 0), 0
@@ -551,6 +560,69 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             )
         self.assertEqual(rc_skip, 1)
         self.assertIn("below required minimum floor", stderr_buf.getvalue())
+
+    def test_desktop_unit_suite_uses_default_timeout_floor_and_zero_skips(
+        self,
+    ) -> None:
+        fake_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["desktop-unit-suite"]["linux"]
+        )
+        orig_cwd = os.getcwd()
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_desktop_unit_test_module",
+                return_value=types.ModuleType("dummy_desktop_unit"),
+            ) as mock_loader,
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "dump_traceback_later"
+            ) as mock_arm,
+            mock.patch.object(
+                ci_gate_runner.faulthandler, "cancel_dump_traceback_later"
+            ) as mock_cancel,
+        ):
+            rc = ci_gate_runner.main(
+                ["desktop-unit-suite", "--platform", "linux", "--verbosity", "0"]
+            )
+
+        self.assertEqual(rc, 0)
+        self.assertGreater(mock_loader.call_count, 0)
+        mock_arm.assert_called_once_with(300, exit=True)
+        mock_cancel.assert_called_once_with()
+        self.assertEqual(os.getcwd(), orig_cwd)
+
+        # Negative control: skipped test must fail closed.
+        skipped_res = _make_result(
+            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["desktop-unit-suite"]["linux"]
+            + 1
+        )
+        skipped_res.skipped.append((unittest.TestCase(), "unexpected skip"))
+        stderr_buf = io.StringIO()
+        with (
+            mock.patch.object(
+                ci_gate_runner,
+                "_load_desktop_unit_test_module",
+                return_value=types.ModuleType("dummy_desktop_unit"),
+            ),
+            mock.patch.object(
+                unittest.TestLoader,
+                "loadTestsFromModule",
+                return_value=unittest.TestSuite(),
+            ),
+            mock.patch.object(unittest.TextTestRunner, "run", return_value=skipped_res),
+            redirect_stderr(stderr_buf),
+        ):
+            rc_skip = ci_gate_runner.run_desktop_unit_suite(
+                platform_name="linux", verbosity=0, timeout_seconds=0
+            )
+        self.assertEqual(rc_skip, 1)
+        self.assertIn("zero skips are allowed", stderr_buf.getvalue())
 
     def test_bridge_key_constants_declared_once(self) -> None:
         source = (TOOLS_DIR / "ci_gate_runner.py").read_text(encoding="utf-8")

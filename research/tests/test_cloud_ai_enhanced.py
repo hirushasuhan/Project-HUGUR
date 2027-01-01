@@ -734,7 +734,9 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
                 bridge_cloud, "unprotect_secret", side_effect=_counting_bridge_unprotect
             ),
         ):
-            bridge_server.PAIBridgeHandler._handle_get_cloud_config(fake_handler)
+            from desktop.bridge.controllers.diagnostics import handle_get_cloud_config
+
+            handle_get_cloud_config(fake_handler)
             self.assertEqual(counts["load_calls"], 1)
             self.assertEqual(counts["disk_reads"], 1)
             self.assertEqual(counts["unprotect_calls"], num_keys)
@@ -781,19 +783,25 @@ class TestCloudConfigStatCacheAndReuse(unittest.TestCase):
 
         def _run_models():
             try:
+                from desktop.bridge.controllers.diagnostics import handle_get_models
+
                 handler = MagicMock()
                 handler._send_json = lambda p: payloads.__setitem__("models", p)
                 barrier.wait(timeout=5)
-                bridge_server.PAIBridgeHandler._handle_get_models(handler)
+                handle_get_models(handler)
             except Exception as exc:
                 errors.append(exc)
 
         def _run_config():
             try:
+                from desktop.bridge.controllers.diagnostics import (
+                    handle_get_cloud_config,
+                )
+
                 handler = MagicMock()
                 handler._send_json = lambda p: payloads.__setitem__("config", p)
                 barrier.wait(timeout=5)
-                bridge_server.PAIBridgeHandler._handle_get_cloud_config(handler)
+                handle_get_cloud_config(handler)
             except Exception as exc:
                 errors.append(exc)
 

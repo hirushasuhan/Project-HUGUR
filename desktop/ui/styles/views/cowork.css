@@ -200,7 +200,7 @@
   }
   .cowork-task-error-text {
     min-width: 0;
-    word-break: break-word;
+    overflow-wrap: break-word;
   }
 
   .supervisor-run-row {
@@ -245,7 +245,7 @@
   }
   .supervisor-log-line {
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: break-word;
   }
   .supervisor-log-ts {
     color: var(--text-dim);
@@ -311,7 +311,7 @@
   }
   .fipa-agents { color: var(--text-dim); }
   .fipa-agents strong { color: var(--text-main); }
-  .fipa-body { font-size: var(--text-xs); color: var(--text-muted); line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
+  .fipa-body { font-size: var(--text-xs); color: var(--text-muted); line-height: 1.45; white-space: pre-wrap; overflow-wrap: break-word; }
 
   .deliverables-tab-bar { display: flex; gap: 4px; border-bottom: 1px solid var(--border-subtle); margin-bottom: 12px; }
   .deliv-tab-btn {
@@ -361,18 +361,18 @@
   .conn-dot.testing {
     background: var(--accent-amber);
     border-color: var(--accent-amber);
-    box-shadow: 0 0 8px rgba(234, 179, 8, 0.75);
+    box-shadow: var(--status-warn-glow);
     animation: connPulse 1s ease-in-out infinite;
   }
   .conn-dot.ok {
     background: var(--accent-green);
     border-color: var(--accent-green);
-    box-shadow: 0 0 9px rgba(34, 197, 94, 0.85);
+    box-shadow: var(--status-success-glow);
   }
   .conn-dot.fail {
     background: var(--accent-red);
     border-color: var(--accent-red);
-    box-shadow: 0 0 9px rgba(239, 68, 68, 0.85);
+    box-shadow: var(--status-danger-glow);
   }
   .conn-status-text {
     font-size: var(--text-xs);

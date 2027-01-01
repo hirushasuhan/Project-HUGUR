@@ -25,7 +25,7 @@ class TestBridgeLazyLoading(unittest.TestCase):
         "desktop.bridge.chat_pipeline",
         "desktop.bridge.updater",
         "desktop.bridge.openai_local",
-        "desktop.bridge.handler_methods",
+        "desktop.bridge.system_titles",
         "desktop.attachment_vault",
         "desktop.platform_ops",
         "desktop.apply_pending_update",
@@ -299,23 +299,23 @@ import desktop.bridge_server as bs
 
 models_mod = bridge_pkg.load_domain_module("models_service")
 orig_fn = models_mod.load_projects_data
-handler_loaded_before = "desktop.bridge.handler_methods" in sys.modules
+sibling_loaded_before = "desktop.bridge.system_titles" in sys.modules
 
 sentinel_mock = MagicMock(return_value={"active_project": "", "projects": []})
 with patch.object(bs, "load_projects_data", sentinel_mock):
-    handler_mod = bridge_pkg.load_domain_module("handler_methods")
+    sibling_mod = bridge_pkg.load_domain_module("system_titles")
     patched_in_models = models_mod.load_projects_data is sentinel_mock
-    patched_in_handler = handler_mod.load_projects_data is sentinel_mock
+    patched_in_sibling = sibling_mod.load_projects_data is sentinel_mock
 
 restored_in_models = models_mod.load_projects_data is orig_fn
-restored_in_handler = handler_mod.load_projects_data is orig_fn
+restored_in_sibling = sibling_mod.load_projects_data is orig_fn
 
 print(json.dumps({
-    "handler_loaded_before": handler_loaded_before,
+    "sibling_loaded_before": sibling_loaded_before,
     "patched_in_models": patched_in_models,
-    "patched_in_handler": patched_in_handler,
+    "patched_in_sibling": patched_in_sibling,
     "restored_in_models": restored_in_models,
-    "restored_in_handler": restored_in_handler,
+    "restored_in_sibling": restored_in_sibling,
 }))
 """
         sub_env = os.environ.copy()
@@ -330,11 +330,11 @@ print(json.dumps({
             timeout=30,
         )
         data = json.loads(out.strip().splitlines()[-1])
-        self.assertFalse(data["handler_loaded_before"])
+        self.assertFalse(data["sibling_loaded_before"])
         self.assertTrue(data["patched_in_models"])
-        self.assertTrue(data["patched_in_handler"])
+        self.assertTrue(data["patched_in_sibling"])
         self.assertTrue(data["restored_in_models"])
-        self.assertTrue(data["restored_in_handler"])
+        self.assertTrue(data["restored_in_sibling"])
 
     def test_all_lazy_module_exports_resolve_on_owning_module(self) -> None:
         script = """

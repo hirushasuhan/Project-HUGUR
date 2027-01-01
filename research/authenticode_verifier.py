@@ -62,9 +62,6 @@ def verify_authenticode_publisher(
             "No accepted thumbprints configured for Authenticode verification"
         )
 
-    # Use the OS PowerShell binary and its own Security module. A parent process
-    # can prepend other module roots to PSModulePath; PowerShell 5.1 may then load
-    # incompatible type data before Get-AuthenticodeSignature is available.
     sys_root = os.environ.get("SystemRoot", r"C:\Windows")
     ps_path = (
         Path(sys_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
@@ -80,7 +77,6 @@ def verify_authenticode_publisher(
             "Windows PowerShell Authenticode verifier is unavailable"
         )
 
-    # Pass paths and parameters via environment variables to prevent quote escaping bugs.
     env = os.environ.copy()
     env["PSModulePath"] = str(security_modules)
     env["PAI_SECURITY_MODULE"] = str(security_module)

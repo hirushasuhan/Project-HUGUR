@@ -74,7 +74,9 @@ def _start_ephemeral_bridge(temp_home: str, token: str) -> tuple[subprocess.Pope
         if not line:
             if proc.poll() is not None:
                 break
-            time.sleep(0.05)
+            time.sleep(
+                0.05
+            )  # allow-fixed-wait: bounded polling backoff waiting for bridge subprocess startup
             continue
         if "PAI_BRIDGE_READY" in line:
             payload_str = line.split("PAI_BRIDGE_READY", 1)[1].strip()
@@ -196,8 +198,17 @@ class TestModularCSSBrowserRegression(unittest.TestCase):
                 "styles/tokens.css",
                 "styles/reset.css",
                 "styles/layout.css",
+                "styles/layout_workspace.css",
+                "styles/components_popups.css",
                 "styles/components.css",
+                "styles/components_overlays.css",
+                "styles/components_dock_compare.css",
                 "styles/views/chat.css",
+                "styles/views/chat_folder_drawer.css",
+                "styles/views/chat_menus_banners.css",
+                "styles/views/chat_messages.css",
+                "styles/views/chat_composer.css",
+                "styles/views/chat_overlays.css",
                 "styles/views/projects.css",
                 "styles/views/models.css",
                 "styles/views/providers.css",
@@ -207,12 +218,15 @@ class TestModularCSSBrowserRegression(unittest.TestCase):
                 "styles/views/diagnostics_shell.css",
                 "styles/views/responsive.css",
                 "styles/views/drawers.css",
+                "styles/views/drawers_artifacts.css",
                 "styles/views/model_hub.css",
                 "styles/views/developer.css",
                 "styles/views/security_diagnostics.css",
                 "styles/views/onboarding.css",
                 "styles/views/cowork_composer.css",
                 "styles/views/prompts_presets.css",
+                "styles/views/presets_drawer.css",
+                "styles/views/settings_panel.css",
                 "openui_theme.css",
             ]
             actual_links = page.evaluate(

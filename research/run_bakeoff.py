@@ -12,11 +12,12 @@ import os
 import time
 from typing import Any
 
-from research.code_extraction import extract_python_code
-from research.eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-from research.hardware_telemetry import HardwareBudget, HardwareTelemetry
-from research.reasoner import LocalLLMReasoner
 from research.safe_code_runner import run_isolated_task_eval
+
+from .code_extraction import extract_python_code
+from .eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
+from .hardware_telemetry import HardwareBudget, HardwareTelemetry
+from .reasoner import LocalLLMReasoner
 
 
 def evaluate_coding_task(

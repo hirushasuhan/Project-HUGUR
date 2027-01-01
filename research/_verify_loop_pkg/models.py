@@ -78,11 +78,8 @@ class FrozenTestSuite:
             for node in tree.body
             if isinstance(node, ast.FunctionDef) and node.name.startswith("test")
         }
-
-        main_calls: list[ast.stmt] = []
-
-        new_body: list[ast.stmt] = []
-
+        main_calls = []
+        new_body = []
         for stmt in tree.body:
             if (
                 isinstance(stmt, ast.Expr)
@@ -353,7 +350,6 @@ def _stage_single_file_atomic(
             raise FileExistsError(
                 f"Refusing to overwrite existing file '{dest_path}'. Use --overwrite to replace."
             ) from None
-
     else:
         # Atomic replace via temporary file in target directory
         atomic_write_text(

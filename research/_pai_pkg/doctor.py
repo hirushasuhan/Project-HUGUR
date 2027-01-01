@@ -332,8 +332,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             router.machine_profile
             and name in router.machine_profile.get("calibrated_profiles", {})
         )
-        if is_calibrated:
-            cal_delta = (router.machine_profile or {})["calibrated_profiles"][name].get(
+        if is_calibrated and router.machine_profile is not None:
+            cal_delta = router.machine_profile["calibrated_profiles"][name].get(
                 "host_delta_mb"
             )
             req_ram = round(cal_delta + c.headroom_mb, 1)
@@ -593,6 +593,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         }
         shadow_discrepancies_list = []
 
+    pinned_sha_env = os.environ.get("PAI_CORE_SHA256")
     doc_data: dict[str, Any] = {
         "all_passed": all_passed,
         "os": {
@@ -619,11 +620,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "core_binary": {
             "path": bin_path,
             "sha256": bin_sha,
-            "pinned_sha256": os.environ.get("PAI_CORE_SHA256"),
-            "pinned_match": (
-                bin_sha.lower() == os.environ.get("PAI_CORE_SHA256", "").strip().lower()
-            )
-            if (bin_sha and os.environ.get("PAI_CORE_SHA256"))
+            "pinned_sha256": pinned_sha_env,
+            "pinned_match": (bin_sha.lower() == pinned_sha_env.strip().lower())
+            if (bin_sha and pinned_sha_env)
             else None,
         },
         "shadow_discrepancies": shadow_discrepancies_list,
@@ -710,10 +709,10 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"{'Model Name':<22} {'Req RAM':<12} {'Calibration':<24} {'License':<12} {'Fit Status'}"
     )
     print("-" * 80)
-    for candidate_status in candidates_status:
-        fit_lbl = "[ELIGIBLE]" if candidate_status["eligible"] else "[INSUFFICIENT RAM]"
+    for cand_item in candidates_status:
+        fit_lbl = "[ELIGIBLE]" if cand_item["eligible"] else "[INSUFFICIENT RAM]"
         print(
-            f"{candidate_status['name']:<22} {candidate_status['required_ram_mb']:<10.1f}MB {candidate_status['calibration_status']:<24} {candidate_status['license_status']:<12} {fit_lbl}"
+            f"{cand_item['name']:<22} {cand_item['required_ram_mb']:<10.1f}MB {cand_item['calibration_status']:<24} {cand_item['license_status']:<12} {fit_lbl}"
         )
 
     print("\n--- Core Bridge Shadow Telemetry ---")
@@ -1012,8 +1011,8 @@ def cmd_models_list(args: argparse.Namespace) -> int:
             router.machine_profile
             and name in router.machine_profile.get("calibrated_profiles", {})
         )
-        if is_cal:
-            cal_delta = (router.machine_profile or {})["calibrated_profiles"][name].get(
+        if is_cal and router.machine_profile is not None:
+            cal_delta = router.machine_profile["calibrated_profiles"][name].get(
                 "host_delta_mb"
             )
             req_ram = round(cal_delta + c.headroom_mb, 1)

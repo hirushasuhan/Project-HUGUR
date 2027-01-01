@@ -14,7 +14,7 @@ from ..prompts import _get_local_prompt_user_name, _prompt_template_store
 from ..router import RouteContext, RouteRegistry
 
 
-def _get_route_88(self: Any, ctx: RouteContext) -> None:
+def get_prompts(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     proj_q = query_params.get("project_path", [""])[0].strip()
     templates, err = _prompt_template_store.list_templates(project_path=proj_q)
@@ -31,7 +31,7 @@ def _get_route_88(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _get_route_89(self: Any, ctx: RouteContext) -> None:
+def get_presets(self: Any, ctx: RouteContext) -> None:
     self._send_json(
         {
             "success": True,
@@ -40,7 +40,7 @@ def _get_route_89(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_90(self: Any, ctx: RouteContext) -> None:
+def get_presets_export(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     preset_id_q = (query_params.get("id", [""])[0] or "").strip()
     try:
@@ -57,7 +57,7 @@ def _get_route_90(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, **exported})
 
 
-def _get_route_91(self: Any, ctx: RouteContext) -> None:
+def get_path_startswith_api_presets(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     preset_id = _parse_preset_id_from_path(path)
     if not preset_id:
@@ -73,7 +73,7 @@ def _get_route_91(self: Any, ctx: RouteContext) -> None:
             self._send_json({"success": True, "preset": preset})
 
 
-def _post_route_223(self: Any, ctx: RouteContext) -> None:
+def post_presets(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     try:
         created = _assistant_preset_store.create_preset(body)
@@ -82,7 +82,7 @@ def _post_route_223(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(exc)}, status=400)
 
 
-def _post_route_224(self: Any, ctx: RouteContext) -> None:
+def post_presets_import(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     if not isinstance(body, dict):
         self._send_json(
@@ -114,7 +114,7 @@ def _post_route_224(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(exc)}, status=400)
 
 
-def _post_route_226(self: Any, ctx: RouteContext) -> None:
+def post_prompts(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     proj_path = str(body.get("project_path") or "").strip()
     saved, err, code = _prompt_template_store.save_template(
@@ -129,7 +129,7 @@ def _post_route_226(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "prompt": saved}, status=code)
 
 
-def _post_route_227(self: Any, ctx: RouteContext) -> None:
+def post_prompts_delete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     proj_path = str(body.get("project_path") or "").strip()
     ok_del, err, code = _prompt_template_store.delete_template(
@@ -147,7 +147,7 @@ def _post_route_227(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "deleted": True}, status=200)
 
 
-def _post_route_228(self: Any, ctx: RouteContext) -> None:
+def post_prompts_import(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     proj_path = str(body.get("project_path") or "").strip()
     raw_prompts = (
@@ -171,7 +171,7 @@ def _post_route_228(self: Any, ctx: RouteContext) -> None:
         self._send_json(res_payload, status=code)
 
 
-def _put_route_232(self: Any, ctx: RouteContext) -> None:
+def put_path_startswith_api_presets(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     body = ctx.body
     preset_id = _parse_preset_id_from_path(path)
@@ -192,7 +192,7 @@ def _put_route_232(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "preset": updated})
 
 
-def _delete_route_239(self: Any, ctx: RouteContext) -> None:
+def delete_path_startswith_api_presets(self: Any, ctx: RouteContext) -> None:
     path = ctx.path
     preset_id = _parse_preset_id_from_path(path)
     if not preset_id:
@@ -210,38 +210,40 @@ def _delete_route_239(self: Any, ctx: RouteContext) -> None:
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `presets` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/prompts", _get_route_88, namespace="presets")
-    registry.register("GET", "/api/presets", _get_route_89, namespace="presets")
-    registry.register("GET", "/api/presets/export", _get_route_90, namespace="presets")
+    registry.register("GET", "/api/prompts", get_prompts, namespace="presets")
+    registry.register("GET", "/api/presets", get_presets, namespace="presets")
+    registry.register(
+        "GET", "/api/presets/export", get_presets_export, namespace="presets"
+    )
     registry.register(
         "GET",
         'path.startswith("/api/presets/")',
-        _get_route_91,
+        get_path_startswith_api_presets,
         namespace="presets",
         matcher=lambda path: path.startswith("/api/presets/"),
     )
-    registry.register("POST", "/api/presets", _post_route_223, namespace="presets")
+    registry.register("POST", "/api/presets", post_presets, namespace="presets")
     registry.register(
-        "POST", "/api/presets/import", _post_route_224, namespace="presets"
+        "POST", "/api/presets/import", post_presets_import, namespace="presets"
     )
-    registry.register("POST", "/api/prompts", _post_route_226, namespace="presets")
+    registry.register("POST", "/api/prompts", post_prompts, namespace="presets")
     registry.register(
-        "POST", "/api/prompts/delete", _post_route_227, namespace="presets"
+        "POST", "/api/prompts/delete", post_prompts_delete, namespace="presets"
     )
     registry.register(
-        "POST", "/api/prompts/import", _post_route_228, namespace="presets"
+        "POST", "/api/prompts/import", post_prompts_import, namespace="presets"
     )
     registry.register(
         "PUT",
         'path.startswith("/api/presets/")',
-        _put_route_232,
+        put_path_startswith_api_presets,
         namespace="presets",
         matcher=lambda path: path.startswith("/api/presets/"),
     )
     registry.register(
         "DELETE",
         'path.startswith("/api/presets/")',
-        _delete_route_239,
+        delete_path_startswith_api_presets,
         namespace="presets",
         matcher=lambda path: path.startswith("/api/presets/"),
     )

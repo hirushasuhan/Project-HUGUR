@@ -17,23 +17,46 @@ if TYPE_CHECKING:
 
 sys.dont_write_bytecode = True
 
-from .lazy import (
-    _PRESET_ID_RE,
-    MCPHubManager,
-    MCPVaultManager,
-    ModelCouncilRunner,
-    OfficeControlPlane,
-    PluginBundleManager,
-    SidecarRuntimeManager,
-    SkillDistiller,
-    StylometryAnalyzer,
-    TicketBoard,
-    _LazySingletonProxy,
-    _model_hub_mod,
-    _office_control_plane_mod,
-    is_internet_enabled,
+from .inference_params import (
+    _sanitize_bounded_int,
+    _sanitize_reasoning_effort,
+    _sanitize_temperature,
+    _sanitize_top_p,
 )
+from .lazy import _PRESET_ID_RE, _LazySingletonProxy
 from .logging_store import _log
+from .singletons import (  # noqa: F401
+    _STATIC_PREVIEW_LOCK,
+    _STATIC_PREVIEW_SERVERS,
+    _SUPERVISOR_CANCEL_EVENTS,
+    _SUPERVISOR_MAX_LINE_CHARS,
+    _SUPERVISOR_MAX_LOG_LINES,
+    _SUPERVISOR_MAX_RUNS,
+    _SUPERVISOR_RUNS,
+    _SUPERVISOR_RUNS_LOCK,
+    _TEAM_CANCEL_EVENTS,
+    _TEAM_RUNS,
+    _TEAM_RUNS_LOCK,
+    _append_supervisor_log,
+    _backlog_ticket_board,
+    _chat_abort_event,
+    _council_runner,
+    _DynamicGGUFIndexerProxy,
+    _gguf_indexer,
+    _hub_download_mgr,
+    _mcp_hub,
+    _mcp_vault,
+    _office_control,
+    _plugin_mgr,
+    _prune_supervisor_runs_locked,
+    _remove_office_agent,
+    _resolve_model_storage_root,
+    _sidecar_mgr,
+    _skill_learner,
+    _snapshot_supervisor_run,
+    _stylometry_analyzer,
+    _sync_chat_abort_event,
+)
 
 
 class AssistantPresetStore:
@@ -168,9 +191,7 @@ class AssistantPresetStore:
 
     @staticmethod
     def _sanitize_reasoning_effort(value: Any, *, default: str = "auto") -> str:
-        from . import chat_pipeline as _chat_pipeline
-
-        return _chat_pipeline._sanitize_reasoning_effort(value, default=default)
+        return _sanitize_reasoning_effort(value, default=default)
 
     @classmethod
     def _normalize_fields(
@@ -179,9 +200,6 @@ class AssistantPresetStore:
         *,
         existing: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        from . import chat_pipeline as _chat_pipeline
-        from . import system_service as _system_service
-
         if not isinstance(payload, dict):
             raise ValueError("Preset payload must be a JSON object.")
         base = existing or {}
@@ -216,12 +234,12 @@ class AssistantPresetStore:
             if "temperature" in payload
             else base.get("temperature", 0.3)
         )
-        temperature = _chat_pipeline._sanitize_temperature(raw_temp, default=0.3)
+        temperature = _sanitize_temperature(raw_temp, default=0.3)
 
         raw_top_p = (
             payload.get("top_p") if "top_p" in payload else base.get("top_p", 0.9)
         )
-        top_p = _chat_pipeline._sanitize_top_p(raw_top_p, default=0.9)
+        top_p = _sanitize_top_p(raw_top_p, default=0.9)
         if top_p is None:
             top_p = 0.9
 
@@ -230,16 +248,14 @@ class AssistantPresetStore:
             if "max_tokens" in payload
             else base.get("max_tokens", None)
         )
-        max_tokens = _system_service._sanitize_bounded_int(
-            raw_max_tokens, cap=131072, default=None
-        )
+        max_tokens = _sanitize_bounded_int(raw_max_tokens, cap=131072, default=None)
 
         raw_reasoning_effort = (
             payload.get("reasoning_effort")
             if "reasoning_effort" in payload
             else base.get("reasoning_effort", "auto")
         )
-        reasoning_effort = _chat_pipeline._sanitize_reasoning_effort(
+        reasoning_effort = _sanitize_reasoning_effort(
             raw_reasoning_effort, default="auto"
         )
 
@@ -410,9 +426,6 @@ class AssistantPresetStore:
     @classmethod
     def export_preset_dict(cls, preset: dict[str, Any]) -> dict[str, Any]:
         """Serialize a preset to its portable schema (no internal IDs, timestamps, keys, or paths)."""
-        from . import chat_pipeline as _chat_pipeline
-        from . import system_service as _system_service
-
         return {
             "name": str(preset.get("name") or "").strip()[: cls.MAX_NAME_LEN],
             "description": str(preset.get("description") or "").strip()[
@@ -425,15 +438,14 @@ class AssistantPresetStore:
             "system_prompt": str(preset.get("system_prompt") or "").strip()[
                 : cls.MAX_PROMPT_LEN
             ],
-            "temperature": _chat_pipeline._sanitize_temperature(
+            "temperature": _sanitize_temperature(
                 preset.get("temperature"), default=0.3
             ),
-            "top_p": _chat_pipeline._sanitize_top_p(preset.get("top_p"), default=0.9)
-            or 0.9,
-            "max_tokens": _system_service._sanitize_bounded_int(
+            "top_p": _sanitize_top_p(preset.get("top_p"), default=0.9) or 0.9,
+            "max_tokens": _sanitize_bounded_int(
                 preset.get("max_tokens"), cap=131072, default=None
             ),
-            "reasoning_effort": _chat_pipeline._sanitize_reasoning_effort(
+            "reasoning_effort": _sanitize_reasoning_effort(
                 preset.get("reasoning_effort"), default="auto"
             ),
             "collection_ids": cls._clean_str_list(preset.get("collection_ids")),
@@ -810,183 +822,23 @@ class AssistantPresetStore:
 
 
 _assistant_preset_store = _LazySingletonProxy(AssistantPresetStore)
-_stylometry_analyzer = _LazySingletonProxy(StylometryAnalyzer)
-_council_runner = _LazySingletonProxy(ModelCouncilRunner)
-_mcp_vault = _LazySingletonProxy(MCPVaultManager)
-_mcp_hub = _LazySingletonProxy(
-    lambda: MCPHubManager(
-        vault=_mcp_vault._lazy_resolve(),
-        offline_check_fn=lambda: is_internet_enabled(),  # noqa: PLW0108  # Late lookup preserves test monkeypatching of is_internet_enabled
-    )
-)
-_plugin_mgr = _LazySingletonProxy(PluginBundleManager)
-_skill_learner = _LazySingletonProxy(
-    lambda: SkillDistiller(plugin_mgr=_plugin_mgr._lazy_resolve())
-)
-_office_control = _LazySingletonProxy(OfficeControlPlane)
-
-
-def _remove_office_agent(office_control: Any, role: str) -> dict[str, Any]:
-    """Remove a custom specialist role from the Virtual Office org chart."""
-    slug = (role or "").strip().lower()
-    valid_slug_re = _office_control_plane_mod.VALID_SLUG_RE
-    if not slug or not valid_slug_re.match(slug):
-        return {
-            "success": False,
-            "error": "Invalid agent role slug.",
-        }
-    defaults = _office_control_plane_mod.default_org_roster()
-    if slug in defaults:
-        return {
-            "success": False,
-            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
-        }
-    roster = office_control.load_org_roster()
-    if slug not in roster:
-        return {"success": False, "error": f"Unknown office role '{slug}'."}
-    if not roster[slug].get("custom"):
-        return {
-            "success": False,
-            "error": f"Built-in core role '{slug}' cannot be removed from the org chart.",
-        }
-    removed = roster.pop(slug)
-    reassigned_reports: list[str] = []
-    for other_role, cfg in roster.items():
-        if cfg.get("reports_to") == slug:
-            cfg["reports_to"] = "project_manager"
-            reassigned_reports.append(other_role)
-    office_control._save_org_roster(roster)
-    return {
-        "success": True,
-        "agent": removed,
-        "roster": roster,
-        "reassigned_reports": reassigned_reports,
-    }
-
-
-_backlog_ticket_board = _LazySingletonProxy(
-    lambda: TicketBoard(goal_title="Office Task & Issue Queue")
-)
-_sidecar_mgr = _LazySingletonProxy(
-    lambda: SidecarRuntimeManager()  # noqa: PLW0108  # Late lookup preserves test monkeypatching of SidecarRuntimeManager
-)
-
-
-class _DynamicGGUFIndexerProxy:
-    """Delegates attribute lookups to the active module-level _gguf_indexer."""
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(_gguf_indexer, name)
-
-
-def _resolve_model_storage_root() -> Path:
-    from . import models_service as _models_service
-
-    return Path(_models_service.get_model_storage_path())
-
-
-_gguf_indexer = _LazySingletonProxy(
-    lambda: _model_hub_mod.LocalGGUFIndexer()  # noqa: PLW0108  # Late lookup preserves lazy module proxy and monkeypatching
-)
-_hub_download_mgr = _LazySingletonProxy(
-    lambda: _model_hub_mod.HubDownloadManager(
-        storage_root_fn=_resolve_model_storage_root,
-        internet_enabled_fn=lambda: is_internet_enabled(),  # noqa: PLW0108  # Late lookup preserves test monkeypatching of is_internet_enabled
-        indexer=_DynamicGGUFIndexerProxy(),
-    )
-)
 
 _PRESET_SEED_LOCK = threading.Lock()
 _PRESET_SEED_DONE = False
 
 
 def _ensure_agency_presets_seeded_once() -> None:
-    """Idempotently seed core agency presets once (deferred out of module import)."""
+    """Seed built-in Agency specialist presets lazily on first preset access."""
     global _PRESET_SEED_DONE
     if _PRESET_SEED_DONE:
-        return
-    if os.environ.get("PAI_SKIP_PRESET_SEED") == "1":
-        _PRESET_SEED_DONE = True
         return
     with _PRESET_SEED_LOCK:
         if _PRESET_SEED_DONE:
             return
         try:
-            _skill_learner.ensure_agency_presets_seeded(enable_core=True)
-        except Exception:
-            _log.warning("Agency preset seeding failed", exc_info=True)
-        finally:
+            _assistant_preset_store.seed_agency_presets()
             _PRESET_SEED_DONE = True
-
-
-_sync_chat_abort_event = threading.Event()
-# Backwards-compatible alias for anonymous synchronous /api/chat aborts
-# (background /api/chat/submit jobs use per-task events inside ChatJobManager).
-_chat_abort_event = _sync_chat_abort_event
-_TEAM_RUNS_LOCK = threading.Lock()
-_TEAM_RUNS: dict[str, dict[str, Any]] = {}
-_TEAM_CANCEL_EVENTS: dict[str, threading.Event] = {}
-_SUPERVISOR_RUNS_LOCK = threading.Lock()
-_SUPERVISOR_RUNS: dict[str, dict[str, Any]] = {}
-_SUPERVISOR_CANCEL_EVENTS: dict[str, threading.Event] = {}
-_SUPERVISOR_MAX_LOG_LINES = 200
-_SUPERVISOR_MAX_RUNS = 50
-_SUPERVISOR_MAX_LINE_CHARS = 500
-_STATIC_PREVIEW_LOCK = threading.Lock()
-_STATIC_PREVIEW_SERVERS: dict[str, dict[str, Any]] = {}
-
-
-def _prune_supervisor_runs_locked() -> None:
-    """Keep the in-memory supervisor run registry bounded by removing oldest terminal runs."""
-    if len(_SUPERVISOR_RUNS) <= _SUPERVISOR_MAX_RUNS:
-        return
-    terminal_ids = [
-        rid
-        for rid, entry in sorted(
-            _SUPERVISOR_RUNS.items(),
-            key=lambda kv: float(kv[1].get("started_at", 0.0)),
-        )
-        if entry.get("status") not in ("RUNNING", "STOPPING")
-    ]
-    excess = len(_SUPERVISOR_RUNS) - _SUPERVISOR_MAX_RUNS
-    for rid in terminal_ids[:excess]:
-        _SUPERVISOR_RUNS.pop(rid, None)
-        _SUPERVISOR_CANCEL_EVENTS.pop(rid, None)
-
-
-def _append_supervisor_log(run_id: str, line: str, *, level: str = "info") -> None:
-    """Append a bounded, single-line log entry to a supervisor run's in-memory ring buffer."""
-    cleaned = str(line or "").replace("\r", "").strip()
-    if not cleaned:
-        return
-    if len(cleaned) > _SUPERVISOR_MAX_LINE_CHARS:
-        cleaned = cleaned[: _SUPERVISOR_MAX_LINE_CHARS - 3] + "..."
-    ts_str = time.strftime("%H:%M:%S")
-    with _SUPERVISOR_RUNS_LOCK:
-        entry = _SUPERVISOR_RUNS.get(run_id)
-        if entry is None:
-            return
-        logs = entry.setdefault("logs", [])
-        logs.append({"ts": ts_str, "text": cleaned, "level": level})
-        if len(logs) > _SUPERVISOR_MAX_LOG_LINES:
-            del logs[:-_SUPERVISOR_MAX_LOG_LINES]
-        entry["updated_at"] = time.time()
-
-
-def _snapshot_supervisor_run(entry: dict[str, Any]) -> dict[str, Any]:
-    """Return a JSON-safe snapshot of a Continuous Supervisor run entry."""
-    return {
-        "run_id": str(entry.get("run_id") or ""),
-        "task": str(entry.get("task") or ""),
-        "project_dir": str(entry.get("project_dir") or ""),
-        "use_team": bool(entry.get("use_team", True)),
-        "status": str(entry.get("status") or "RUNNING"),
-        "current_turn": int(entry.get("current_turn") or 0),
-        "max_turns": int(entry.get("max_turns") or 6),
-        "started_at": float(entry.get("started_at") or 0.0),
-        "updated_at": float(entry.get("updated_at") or 0.0),
-        "finished_at": entry.get("finished_at"),
-        "error": str(entry.get("error") or ""),
-        "summary": str(entry.get("summary") or ""),
-        "logs": list(entry.get("logs") or []),
-    }
+        except Exception as _seed_exc:
+            _log.debug(
+                "[Presets] Deferred agency preset seeding skipped: %s", _seed_exc
+            )

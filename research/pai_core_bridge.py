@@ -394,12 +394,9 @@ def is_core_binary_available() -> bool:
     """Checks whether a valid pai-core binary exists and passes handshake."""
     if _br_worker._CORE_BIN_NOT_FOUND:
         return False
-
     try:
         bin_path = find_core_binary()
-
         return bool(bin_path)
-
     except Exception:
         return False
 
@@ -1027,7 +1024,7 @@ def verify_ed25519(public_key: bytes, message: bytes, signature: bytes) -> bool:
     - The Rust path (`Updater.verify_release` via bridge `verify_release`) verifies signatures
       internally inside the Rust core engine.
     """
-    from research import ed25519_ref
+    from . import ed25519_ref
 
     if not is_rust_core_enabled():
         return ed25519_ref.verify(public_key, message, signature)

@@ -27,12 +27,21 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const RENDERER_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "modules", "chat", "renderer.js");
 const LIFECYCLE_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "modules", "client", "lifecycle.js");
 const A11Y_LIVE_JS_PATH = path.join(REPO_ROOT, "desktop", "ui", "a11y_live.js");
-const COMPONENTS_CSS_PATH = path.join(REPO_ROOT, "desktop", "ui", "styles", "components.css");
+const STYLES_DIR = path.join(REPO_ROOT, "desktop", "ui", "styles");
 
 const RENDERER_SRC = fs.readFileSync(RENDERER_JS_PATH, "utf8");
 const LIFECYCLE_SRC = fs.readFileSync(LIFECYCLE_JS_PATH, "utf8");
 const A11Y_LIVE_SRC = fs.readFileSync(A11Y_LIVE_JS_PATH, "utf8");
-const COMPONENTS_CSS_SRC = fs.readFileSync(COMPONENTS_CSS_PATH, "utf8");
+const COMPONENTS_CSS_SRC = [
+  "components_popups.css",
+  "components.css",
+  "components_overlays.css",
+  "components_dock_compare.css",
+]
+  .map((name) => path.join(STYLES_DIR, name))
+  .filter((p) => fs.existsSync(p))
+  .map((p) => fs.readFileSync(p, "utf8"))
+  .join("\n");
 const ALL_UI_SRC = readAllUiModulesSource();
 
 function extractBlock(src, startMarker, endMarker) {

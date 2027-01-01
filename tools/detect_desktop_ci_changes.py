@@ -553,12 +553,10 @@ def match_path(path: str, rules: DesktopDependencyRules) -> str | None:
 
 
 def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
-    """Return True if `path` is a deleted `test_*.py` under `desktop/tests/browser/`,
+    """Return True if `path` is a deleted `test_*.py` under `desktop/tests/`,
     `tests/`, or `research/tests/`, a deleted `test_*.mjs` under `tests/` or
     `research/tests/`, or a deleted `test_*_js.js` under `tools/`."""
-    if not path.startswith(
-        ("desktop/tests/browser/", "tests/", "research/tests/", "tools/")
-    ):
+    if not path.startswith(("desktop/tests/", "tests/", "research/tests/", "tools/")):
         return False
     rel_path = Path(path)
     if (
@@ -569,7 +567,7 @@ def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
         return False
     filename = rel_path.name
     is_py_test = (
-        path.startswith(("desktop/tests/browser/", "tests/", "research/tests/"))
+        path.startswith(("desktop/tests/", "tests/", "research/tests/"))
         and filename.startswith("test_")
         and filename.endswith(".py")
     )

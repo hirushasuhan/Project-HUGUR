@@ -17,12 +17,13 @@ import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from research.mcp_stdio_server import (
+from research.thought_graph import ThoughtGraph, sanitize_thought_text
+
+from .mcp_stdio_server import (
     DEFAULT_MCP_PROTOCOL_VERSION,
     dispatch_jsonrpc_request,
     run_jsonrpc_stdio_loop,
 )
-from research.thought_graph import ThoughtGraph, sanitize_thought_text
 
 MCP_PROTOCOL_VERSION = DEFAULT_MCP_PROTOCOL_VERSION
 CRASH_SERVER_INFO = {"name": "pai-crash-reasoning", "version": "1.0.0"}

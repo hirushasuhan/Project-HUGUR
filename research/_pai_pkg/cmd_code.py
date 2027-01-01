@@ -59,6 +59,7 @@ def cmd_code(args) -> int:
                 "- Implement all required functions and classes in module 'solution'.\n"
                 "- Return ONLY the Python solution code enclosed in ```python ... ``` without explanations.\n"
             )
+            assert model_name is not None
             raw_unv = call_model_generate(
                 model_name,
                 unv_prompt,
@@ -815,6 +816,7 @@ def cmd_analyze(args) -> int:
         "- Language & Style: Reply in the same language and style as the user's question (if Singlish or Sinhala, reply in natural Singlish or Sinhala; otherwise reply in English), while keeping all code, file paths, identifiers, and technical terms in English.\n"
     )
 
+    assert model_name is not None
     raw_analysis, gen_err = _generate_or_exit(
         args,
         model_name,

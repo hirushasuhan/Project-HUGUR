@@ -90,7 +90,6 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     )
 
     # Bridge-backed server & model lifecycle commands (server, load, unload, ps, ls, get, log)
-
     register_lifecycle_subparsers(subparsers)
 
     # route

@@ -13,6 +13,22 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..chat_pipeline_prep import run_pc_diagnostic_action
+from ..controllers.diagnostics import handle_status
+from ..controllers.skills_runtime import (
+    handle_runtime_stream,
+    handle_select_file,
+    handle_select_folder,
+    handle_system_preflight,
+)
+from ..controllers.tools import (
+    handle_tools_detect,
+    handle_tools_extract_file,
+    handle_tools_grammar,
+    handle_tools_humanize,
+    handle_tools_plagiarism,
+    handle_tools_status,
+)
 from ..events import (
     _bridge_event_bus,
     _get_shared_deep_hardware_snapshot,
@@ -73,15 +89,15 @@ from ..system_service import (
 )
 
 
-def _get_route_1(self: Any, ctx: RouteContext) -> None:
+def get_health(self: Any, ctx: RouteContext) -> None:
     self._send_json({"ok": True, "status": "ready"})
 
 
-def _get_route_3(self: Any, ctx: RouteContext) -> None:
-    self._handle_status()
+def get_status(self: Any, ctx: RouteContext) -> None:
+    handle_status(self)
 
 
-def _get_route_30(self: Any, ctx: RouteContext) -> None:
+def get_desktop_capabilities(self: Any, ctx: RouteContext) -> None:
     ui_bin = find_ui_agent_binary()
     _, _, v_mode, v_model = _build_desktop_model_callbacks(get_current_model())
     self._send_json(
@@ -95,35 +111,35 @@ def _get_route_30(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_31(self: Any, ctx: RouteContext) -> None:
+def get_desktop_dev_server_status(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     sid = (query_params.get("server_id", [""])[0] or "").strip()
     st = terminal_executor.get_dev_server_status(sid)
     self._send_json(st, status=200 if st.get("success") else 404)
 
 
-def _get_route_32(self: Any, ctx: RouteContext) -> None:
-    self._handle_tools_status()
+def get_tools_status(self: Any, ctx: RouteContext) -> None:
+    handle_tools_status(self)
 
 
-def _get_route_36(self: Any, ctx: RouteContext) -> None:
+def get_system_diagnostics(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     diag_kind = (query_params.get("kind", ["wifi"])[0] or "wifi").strip().lower()
-    diag_payload = self._run_pc_diagnostic_action(
+    diag_payload = run_pc_diagnostic_action(
         {"kind": diag_kind, "command": query_params.get("cmd", [""])[0]}
     )
     self._send_json(diag_payload)
 
 
-def _get_route_37(self: Any, ctx: RouteContext) -> None:
+def get_desktop_dev_servers(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "servers": terminal_executor.list_dev_servers()})
 
 
-def _get_route_44(self: Any, ctx: RouteContext) -> None:
+def get_system_capabilities_route(self: Any, ctx: RouteContext) -> None:
     self._send_json(get_system_capabilities())
 
 
-def _get_route_45(self: Any, ctx: RouteContext) -> None:
+def get_hardware_deep_status(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     fresh = _is_truthy_query_flag(query_params, "fresh")
     include_fit = _is_truthy_query_flag(query_params, "include_fit_matrix")
@@ -145,7 +161,7 @@ def _get_route_45(self: Any, ctx: RouteContext) -> None:
     self._send_json(payload)
 
 
-def _get_route_46(self: Any, ctx: RouteContext) -> None:
+def get_hardware_model_fit_matrix(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     fresh = _is_truthy_query_flag(query_params, "fresh")
     prof = _resolve_hw_resource_profile(query_params, fallback_to_saved=True)
@@ -170,7 +186,7 @@ def _get_route_46(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "profile": prof, "matrix": matrix})
 
 
-def _get_route_50(self: Any, ctx: RouteContext) -> None:
+def get_system_sidecars(self: Any, ctx: RouteContext) -> None:
     self._send_json(
         {
             "success": True,
@@ -179,25 +195,25 @@ def _get_route_50(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_55(self: Any, ctx: RouteContext) -> None:
+def get_system_memory_status(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     inc_apps = query_params.get("apps", ["0"])[0] == "1"
     self._send_json(_build_memory_status_payload_dict(include_apps=inc_apps))
 
 
-def _get_route_56(self: Any, ctx: RouteContext) -> None:
-    self._handle_runtime_stream()
+def get_system_runtime_stream(self: Any, ctx: RouteContext) -> None:
+    handle_runtime_stream(self)
 
 
-def _get_route_67(self: Any, ctx: RouteContext) -> None:
-    self._handle_system_preflight()
+def get_system_preflight(self: Any, ctx: RouteContext) -> None:
+    handle_system_preflight(self)
 
 
-def _get_route_68(self: Any, ctx: RouteContext) -> None:
-    self._handle_select_folder("Select Project Workspace Folder")
+def get_utils_select_folder(self: Any, ctx: RouteContext) -> None:
+    handle_select_folder(self, "Select Project Workspace Folder")
 
 
-def _post_route_144(self: Any, ctx: RouteContext) -> None:
+def post_settings_toggle(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     feature = body.get("feature", "")
     val = bool(body.get("value", False))
@@ -272,44 +288,44 @@ def _post_route_144(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_147(self: Any, ctx: RouteContext) -> None:
+def post_utils_select_folder(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
-    dlg_title = (
+    dlg_title = str(
         body.get("title")
         if isinstance(body, dict) and body.get("title")
         else "Select Project Workspace Folder"
     )
-    initial_path = (
+    initial_path = str(
         body.get("initial_path")
         if isinstance(body, dict) and body.get("initial_path")
         else ""
     )
-    self._handle_select_folder(dlg_title, initial_path=initial_path)
+    handle_select_folder(self, dlg_title, initial_path=initial_path)
 
 
-def _post_route_148(self: Any, ctx: RouteContext) -> None:
+def post_utils_select_file(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
-    dlg_title = (
+    dlg_title = str(
         body.get("title")
         if isinstance(body, dict) and body.get("title")
         else "Select GGUF Model File"
     )
-    initial_path = (
+    initial_path = str(
         body.get("initial_path")
         if isinstance(body, dict) and body.get("initial_path")
         else ""
     )
-    file_filter = (
+    file_filter = str(
         body.get("filter")
         if isinstance(body, dict) and body.get("filter")
         else "GGUF Models (*.gguf)|*.gguf|All Files (*.*)|*.*"
     )
-    self._handle_select_file(
-        dlg_title, initial_path=initial_path, file_filter=file_filter
+    handle_select_file(
+        self, dlg_title, initial_path=initial_path, file_filter=file_filter
     )
 
 
-def _post_route_149(self: Any, ctx: RouteContext) -> None:
+def post_desktop_control_toggle(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     target_enabled = bool(body.get("enabled", False))
     if target_enabled and not body.get("confirm") and not body.get("confirmed"):
@@ -331,7 +347,7 @@ def _post_route_149(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_150(self: Any, ctx: RouteContext) -> None:
+def post_desktop_state(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     if not runtime_state.desktop_control_enabled and not body.get("confirm"):
         self._send_json(
@@ -349,7 +365,7 @@ def _post_route_150(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(exc)}, status=500)
 
 
-def _post_route_151(self: Any, ctx: RouteContext) -> None:
+def post_desktop_confirm_action(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     action_id = str(body.get("action_id", "")).strip()
     approved = bool(body.get("approved", False))
@@ -573,14 +589,14 @@ def _post_route_151(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_152(self: Any, ctx: RouteContext) -> None:
+def post_desktop_stop_dev_server(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     sid = str(body.get("server_id") or "").strip()
     res_stop = terminal_executor.stop_dev_server(sid)
     self._send_json(res_stop, status=200 if res_stop.get("success") else 404)
 
 
-def _post_route_153(self: Any, ctx: RouteContext) -> None:
+def post_desktop_open_preview(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     req_url = str(body.get("url") or "").strip()
     proj_dir = str(body.get("project_dir") or "").strip()
@@ -697,7 +713,7 @@ def _post_route_153(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_154(self: Any, ctx: RouteContext) -> None:
+def post_desktop_open_url(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     raw_url = str(body.get("url") or "").strip()
     if not raw_url or len(raw_url) > 2048:
@@ -747,14 +763,14 @@ def _post_route_154(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": bool(opened), "url": raw_url, "opened": bool(opened)})
 
 
-def _post_route_155(self: Any, ctx: RouteContext) -> None:
+def post_desktop_abort(self: Any, ctx: RouteContext) -> None:
     _desktop_abort_event.set()
     with _pending_hitl_lock:
         _pending_hitl_actions.clear()
     self._send_json({"success": True, "aborted": True})
 
 
-def _post_route_156(self: Any, ctx: RouteContext) -> None:
+def post_desktop_verify_webapp(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     target_url = str(body.get("url") or "").strip()
     srv_addr = getattr(getattr(self, "server", None), "server_address", None)
@@ -796,7 +812,7 @@ def _post_route_156(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_174(self: Any, ctx: RouteContext) -> None:
+def post_hardware_tune_profile(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     prof = str(body.get("profile") or "auto_balanced").strip().lower()
     if prof not in _ALLOWED_HW_RESOURCE_PROFILES:
@@ -815,7 +831,7 @@ def _post_route_174(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "profile": prof})
 
 
-def _post_route_184(self: Any, ctx: RouteContext) -> None:
+def post_system_optimize_memory(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     stop_all = bool(body.get("stop_all_engines", True))
     _runtime_lifecycle_mgr.begin_evict(
@@ -842,111 +858,156 @@ def _post_route_184(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, **res_opt})
 
 
-def _post_route_208(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_tools_detect(body)
+def post_tools_detect(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_tools_detect(self, body)
 
 
-def _post_route_209(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_tools_humanize(body)
+def post_tools_humanize(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_tools_humanize(self, body)
 
 
-def _post_route_210(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_tools_grammar(body)
+def post_tools_grammar(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_tools_grammar(self, body)
 
 
-def _post_route_211(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_tools_plagiarism(body)
+def post_tools_plagiarism(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_tools_plagiarism(self, body)
 
 
-def _post_route_212(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_tools_extract_file(body)
+def post_tools_extract_file(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_tools_extract_file(self, body)
 
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `system` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/health", _get_route_1, namespace="system")
-    registry.register("GET", "/api/status", _get_route_3, namespace="system")
+    registry.register("GET", "/api/health", get_health, namespace="system")
+    registry.register("GET", "/api/status", get_status, namespace="system")
     registry.register(
-        "GET", "/api/desktop/capabilities", _get_route_30, namespace="system"
+        "GET", "/api/desktop/capabilities", get_desktop_capabilities, namespace="system"
     )
     registry.register(
-        "GET", "/api/desktop/dev_server_status", _get_route_31, namespace="system"
+        "GET",
+        "/api/desktop/dev_server_status",
+        get_desktop_dev_server_status,
+        namespace="system",
     )
-    registry.register("GET", "/api/tools/status", _get_route_32, namespace="system")
+    registry.register("GET", "/api/tools/status", get_tools_status, namespace="system")
     registry.register(
-        "GET", "/api/system/diagnostics", _get_route_36, namespace="system"
-    )
-    registry.register(
-        "GET", "/api/desktop/dev_servers", _get_route_37, namespace="system"
-    )
-    registry.register(
-        "GET", "/api/system/capabilities", _get_route_44, namespace="system"
+        "GET", "/api/system/diagnostics", get_system_diagnostics, namespace="system"
     )
     registry.register(
-        "GET", "/api/hardware/deep_status", _get_route_45, namespace="system"
+        "GET", "/api/desktop/dev_servers", get_desktop_dev_servers, namespace="system"
     )
     registry.register(
-        "GET", "/api/hardware/model_fit_matrix", _get_route_46, namespace="system"
-    )
-    registry.register("GET", "/api/system/sidecars", _get_route_50, namespace="system")
-    registry.register(
-        "GET", "/api/system/memory_status", _get_route_55, namespace="system"
-    )
-    registry.register(
-        "GET", "/api/system/runtime_stream", _get_route_56, namespace="system"
-    )
-    registry.register("GET", "/api/system/preflight", _get_route_67, namespace="system")
-    registry.register(
-        "GET", "/api/utils/select_folder", _get_route_68, namespace="system"
+        "GET",
+        "/api/system/capabilities",
+        get_system_capabilities_route,
+        namespace="system",
     )
     registry.register(
-        "POST", "/api/settings/toggle", _post_route_144, namespace="system"
+        "GET", "/api/hardware/deep_status", get_hardware_deep_status, namespace="system"
     )
     registry.register(
-        "POST", "/api/utils/select_folder", _post_route_147, namespace="system"
+        "GET",
+        "/api/hardware/model_fit_matrix",
+        get_hardware_model_fit_matrix,
+        namespace="system",
     )
     registry.register(
-        "POST", "/api/utils/select_file", _post_route_148, namespace="system"
+        "GET", "/api/system/sidecars", get_system_sidecars, namespace="system"
     )
     registry.register(
-        "POST", "/api/desktop/control_toggle", _post_route_149, namespace="system"
-    )
-    registry.register("POST", "/api/desktop/state", _post_route_150, namespace="system")
-    registry.register(
-        "POST", "/api/desktop/confirm_action", _post_route_151, namespace="system"
+        "GET", "/api/system/memory_status", get_system_memory_status, namespace="system"
     )
     registry.register(
-        "POST", "/api/desktop/stop_dev_server", _post_route_152, namespace="system"
+        "GET",
+        "/api/system/runtime_stream",
+        get_system_runtime_stream,
+        namespace="system",
     )
     registry.register(
-        "POST", "/api/desktop/open_preview", _post_route_153, namespace="system"
+        "GET", "/api/system/preflight", get_system_preflight, namespace="system"
     )
     registry.register(
-        "POST", "/api/desktop/open_url", _post_route_154, namespace="system"
-    )
-    registry.register("POST", "/api/desktop/abort", _post_route_155, namespace="system")
-    registry.register(
-        "POST", "/api/desktop/verify_webapp", _post_route_156, namespace="system"
+        "GET", "/api/utils/select_folder", get_utils_select_folder, namespace="system"
     )
     registry.register(
-        "POST", "/api/hardware/tune_profile", _post_route_174, namespace="system"
+        "POST", "/api/settings/toggle", post_settings_toggle, namespace="system"
     )
     registry.register(
-        "POST", "/api/system/optimize_memory", _post_route_184, namespace="system"
-    )
-    registry.register("POST", "/api/tools/detect", _post_route_208, namespace="system")
-    registry.register(
-        "POST", "/api/tools/humanize", _post_route_209, namespace="system"
-    )
-    registry.register("POST", "/api/tools/grammar", _post_route_210, namespace="system")
-    registry.register(
-        "POST", "/api/tools/plagiarism", _post_route_211, namespace="system"
+        "POST", "/api/utils/select_folder", post_utils_select_folder, namespace="system"
     )
     registry.register(
-        "POST", "/api/tools/extract_file", _post_route_212, namespace="system"
+        "POST", "/api/utils/select_file", post_utils_select_file, namespace="system"
+    )
+    registry.register(
+        "POST",
+        "/api/desktop/control_toggle",
+        post_desktop_control_toggle,
+        namespace="system",
+    )
+    registry.register(
+        "POST", "/api/desktop/state", post_desktop_state, namespace="system"
+    )
+    registry.register(
+        "POST",
+        "/api/desktop/confirm_action",
+        post_desktop_confirm_action,
+        namespace="system",
+    )
+    registry.register(
+        "POST",
+        "/api/desktop/stop_dev_server",
+        post_desktop_stop_dev_server,
+        namespace="system",
+    )
+    registry.register(
+        "POST",
+        "/api/desktop/open_preview",
+        post_desktop_open_preview,
+        namespace="system",
+    )
+    registry.register(
+        "POST", "/api/desktop/open_url", post_desktop_open_url, namespace="system"
+    )
+    registry.register(
+        "POST", "/api/desktop/abort", post_desktop_abort, namespace="system"
+    )
+    registry.register(
+        "POST",
+        "/api/desktop/verify_webapp",
+        post_desktop_verify_webapp,
+        namespace="system",
+    )
+    registry.register(
+        "POST",
+        "/api/hardware/tune_profile",
+        post_hardware_tune_profile,
+        namespace="system",
+    )
+    registry.register(
+        "POST",
+        "/api/system/optimize_memory",
+        post_system_optimize_memory,
+        namespace="system",
+    )
+    registry.register(
+        "POST", "/api/tools/detect", post_tools_detect, namespace="system"
+    )
+    registry.register(
+        "POST", "/api/tools/humanize", post_tools_humanize, namespace="system"
+    )
+    registry.register(
+        "POST", "/api/tools/grammar", post_tools_grammar, namespace="system"
+    )
+    registry.register(
+        "POST", "/api/tools/plagiarism", post_tools_plagiarism, namespace="system"
+    )
+    registry.register(
+        "POST", "/api/tools/extract_file", post_tools_extract_file, namespace="system"
     )

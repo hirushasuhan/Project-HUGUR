@@ -187,7 +187,6 @@ def check_handshake(binary_path: str) -> dict[str, Any]:
     try:
         if os.path.isfile(binary_path):
             result["binary_hash"] = _get_or_compute_binary_hash(binary_path)
-
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning(
             "Failed to compute binary hash during handshake for %s: %s",

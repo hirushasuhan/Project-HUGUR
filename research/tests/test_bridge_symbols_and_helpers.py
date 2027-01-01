@@ -580,7 +580,8 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
         mock_probe.assert_called_once()
 
     def test_pc_diagnostic_doctor_action_succeeds(self):
-        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
+        from desktop.bridge.chat_pipeline_prep import run_pc_diagnostic_action
+
         sample_hw = {
             "os": "Linux Test",
             "cpu": "Mock Xeon",
@@ -616,7 +617,7 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
                 return_value={"markdown": "WiFi OK"},
             ),
         ):
-            res = handler._run_pc_diagnostic_action({"kind": "doctor"})
+            res = run_pc_diagnostic_action({"kind": "doctor"})
         self.assertTrue(res.get("success"))
         self.assertEqual(res.get("kind"), "doctor")
         md = res.get("markdown", "")
@@ -662,6 +663,8 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
         mock_q.assert_called_once()
 
     def test_humanizer_llm_cloud_fallback_succeeds(self):
+        from desktop.bridge.controllers import tools as tools_ctrl
+
         handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
         with (
             patch.object(
@@ -672,7 +675,7 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
             ),
             patch.object(bridge_server, "is_cloud_model", return_value=False),
             patch.object(
-                handler, "_pick_humanizer_local_model", return_value=(None, False)
+                tools_ctrl, "_pick_humanizer_local_model", return_value=(None, False)
             ),
             patch.object(bridge_server, "is_internet_enabled", return_value=True),
             patch.object(bridge_server, "has_usable_cloud_keys", return_value=True),
@@ -687,7 +690,9 @@ class TestRepairedDesktopWorkflows(unittest.TestCase):
                 return_value=(True, "Humanized cloud reply"),
             ) as mock_q,
         ):
-            ok, reply = handler._run_humanizer_llm("Humanize system", "Draft text")
+            ok, reply = tools_ctrl._run_humanizer_llm(
+                handler, "Humanize system", "Draft text"
+            )
         self.assertTrue(ok)
         self.assertEqual(reply, "Humanized cloud reply")
         mock_q.assert_called_once()

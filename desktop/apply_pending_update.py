@@ -99,7 +99,7 @@ def _log_update(msg: str) -> None:
     line = f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}"
     try:
         print(line)
-    except Exception:
+    except OSError:
         pass
     try:
         log_dir = Path.home() / ".pai" / "updates"
@@ -107,7 +107,7 @@ def _log_update(msg: str) -> None:
         log_file = log_dir / "apply.log"
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(line + "\n")
-    except Exception:
+    except OSError:
         pass
 
 
@@ -236,29 +236,56 @@ def _is_version_downgrade(target_v: str, current_v: str) -> bool:
     return _semver_sort_key(target_v) < _semver_sort_key(current_v)
 
 
-def read_current_release(pai_dir: Path) -> dict[str, Any] | None:
+class CorruptReleaseStateError(RuntimeError):
+    """Raised when persistent release or anti-rollback state exists but is unreadable or corrupt."""
+
+
+def read_current_release(
+    pai_dir: Path, *, strict: bool = False
+) -> dict[str, Any] | None:
     """Read and validate releases/current.json if present."""
     curr_json = pai_dir / "releases" / "current.json"
     if not curr_json.is_file():
         return None
     try:
         doc = json.loads(curr_json.read_text(encoding="utf-8"))
-        if not isinstance(doc, dict):
-            return None
-        ver = str(doc.get("version") or "").strip()
-        if not is_safe_release_version(ver):
-            return None
-        prev_raw = doc.get("previous")
-        prev = (
-            str(prev_raw).strip()
-            if isinstance(prev_raw, str) and prev_raw.strip()
-            else None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        _log_update(
+            f"[ERROR] Failed reading release pointer {curr_json}: {type(exc).__name__}: {exc}"
         )
-        if prev is not None and not is_safe_release_version(prev):
-            prev = None
-        return {"version": ver, "previous": prev, "raw": doc}
-    except Exception:
+        if strict:
+            raise CorruptReleaseStateError(
+                f"Unreadable or corrupt release pointer: {curr_json}"
+            ) from exc
         return None
+    if not isinstance(doc, dict):
+        _log_update(
+            f"[WARN] Corrupt release pointer {curr_json}: expected JSON object."
+        )
+        if strict:
+            raise CorruptReleaseStateError(
+                f"Corrupt release pointer schema: {curr_json}"
+            )
+        return None
+    ver = str(doc.get("version") or "").strip()
+    if not is_safe_release_version(ver):
+        _log_update(
+            f"[WARN] Corrupt release pointer {curr_json}: invalid version {ver!r}."
+        )
+        if strict:
+            raise CorruptReleaseStateError(
+                f"Invalid version in release pointer: {curr_json}"
+            )
+        return None
+    prev_raw = doc.get("previous")
+    prev = (
+        str(prev_raw).strip()
+        if isinstance(prev_raw, str) and prev_raw.strip()
+        else None
+    )
+    if prev is not None and not is_safe_release_version(prev):
+        prev = None
+    return {"version": ver, "previous": prev, "raw": doc}
 
 
 def resolve_active_release_dir(pai_dir: Path | None = None) -> Path | None:
@@ -281,35 +308,63 @@ def _read_legacy_version(pai_dir: Path) -> str:
                 v = cand.read_text(encoding="utf-8").strip()
                 if v:
                     return v
-            except Exception:
-                pass
+            except (OSError, UnicodeDecodeError) as exc:
+                _log_update(
+                    f"[WARN] Failed reading legacy version file {cand}: {type(exc).__name__}: {exc}"
+                )
     return ""
 
 
-def _read_installed_version(pai_dir: Path) -> str:
-    cur = read_current_release(pai_dir)
+def _read_installed_version(pai_dir: Path, *, strict: bool = False) -> str:
+    cur = read_current_release(pai_dir, strict=strict)
     if cur and cur.get("version"):
         return str(cur["version"])
     return _read_legacy_version(pai_dir)
 
 
-def _read_highest_seen(pai_dir: Path) -> str:
+def _read_highest_seen(pai_dir: Path, *, strict: bool = False) -> str:
     state_file = pai_dir / "state.json"
-    if state_file.is_file():
-        try:
-            doc = json.loads(state_file.read_text(encoding="utf-8"))
-            if isinstance(doc, dict):
-                v = str(doc.get("highest_seen") or "").strip()
-                if v:
-                    return v
-        except Exception:
-            pass
-    return ""
+    if not state_file.is_file():
+        return ""
+    try:
+        doc = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        _log_update(
+            f"[ERROR] Failed reading anti-rollback state {state_file}: {type(exc).__name__}: {exc}"
+        )
+        if strict:
+            raise CorruptReleaseStateError(
+                f"Unreadable or corrupt anti-rollback state: {state_file}"
+            ) from exc
+        return ""
+    if not isinstance(doc, dict):
+        _log_update(
+            f"[ERROR] Corrupt anti-rollback state {state_file}: expected JSON object."
+        )
+        if strict:
+            raise CorruptReleaseStateError(
+                f"Corrupt anti-rollback state schema: {state_file}"
+            )
+        return ""
+    raw_v = doc.get("highest_seen")
+    if raw_v is None or raw_v == "":
+        return ""
+    v = str(raw_v).strip()
+    if not is_safe_release_version(v):
+        _log_update(
+            f"[ERROR] Corrupt anti-rollback state {state_file}: invalid highest_seen {v!r}."
+        )
+        if strict:
+            raise CorruptReleaseStateError(
+                f"Invalid highest_seen version in anti-rollback state: {state_file}"
+            )
+        return ""
+    return v
 
 
 def _update_highest_seen(pai_dir: Path, clean_v: str) -> None:
     """Monotonically advance state.json['highest_seen'] without ever lowering it."""
-    existing = _read_highest_seen(pai_dir)
+    existing = _read_highest_seen(pai_dir, strict=True)
     if existing and _semver_sort_key(existing) >= _semver_sort_key(clean_v):
         new_highest = existing
     else:
@@ -541,7 +596,8 @@ def _activate_release_slot(
     try:
         if pending_file.exists():
             pending_file.unlink()
-    except Exception:
+    except Exception as _exc:
+        _log_update(f"[Updater] Suppressed error at line 599: {_exc}")
         pass
 
     if staged_path and os.path.isfile(staged_path):
@@ -550,7 +606,8 @@ def _activate_release_slot(
             parent_dir = os.path.dirname(staged_path)
             if "pai_update_" in parent_dir:
                 shutil.rmtree(parent_dir, ignore_errors=True)
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 608: {_exc}")
             pass
 
 
@@ -651,7 +708,8 @@ def check_and_apply_pending() -> bool:
         _log_update(f"[WARN] Malformed pending_update.json: {e}")
         try:
             pending_file.unlink()
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 709: {_exc}")
             pass
         return False
 
@@ -662,7 +720,8 @@ def check_and_apply_pending() -> bool:
         )
         try:
             pending_file.unlink()
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 720: {_exc}")
             pass
         return False
     target_version = raw_target
@@ -674,8 +733,14 @@ def check_and_apply_pending() -> bool:
     is_simulated = bool(data.get("is_simulated", False))
     _log_update(f"[+] Applying pending update to v{clean_v} from {staged_path}...")
 
-    installed_ver = _read_installed_version(pai_dir)
-    highest_seen = _read_highest_seen(pai_dir)
+    try:
+        installed_ver = _read_installed_version(pai_dir, strict=True)
+        highest_seen = _read_highest_seen(pai_dir, strict=True)
+    except CorruptReleaseStateError as exc:
+        _log_update(
+            f"[REJECTED] Refusing update v{clean_v} due to corrupt anti-rollback state: {exc}"
+        )
+        return False
     if (installed_ver and _is_version_downgrade(clean_v, installed_ver)) or (
         highest_seen and _is_version_downgrade(clean_v, highest_seen)
     ):
@@ -685,7 +750,8 @@ def check_and_apply_pending() -> bool:
         )
         try:
             pending_file.unlink()
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 749: {_exc}")
             pass
         return False
 
@@ -706,7 +772,8 @@ def check_and_apply_pending() -> bool:
         )
         try:
             pending_file.unlink()
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 770: {_exc}")
             pass
         return False
 
@@ -724,7 +791,8 @@ def check_and_apply_pending() -> bool:
             )
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 788: {_exc}")
                 pass
             return False
         if require_signed or not allow_unsigned_dev:
@@ -733,7 +801,8 @@ def check_and_apply_pending() -> bool:
             )
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 797: {_exc}")
                 pass
             return False
         releases_dir = pai_dir / "releases"
@@ -767,7 +836,8 @@ def check_and_apply_pending() -> bool:
             _log_update(f"[REJECTED] Archive safety check failed: {zip_err}")
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 831: {_exc}")
                 pass
             return False
 
@@ -781,7 +851,8 @@ def check_and_apply_pending() -> bool:
             )
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 845: {_exc}")
                 pass
             return False
         try:
@@ -821,7 +892,8 @@ def check_and_apply_pending() -> bool:
             _log_update(f"[REJECTED] Signed update verification failed: {verif_err}")
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 885: {_exc}")
                 pass
             return False
 
@@ -834,7 +906,8 @@ def check_and_apply_pending() -> bool:
             )
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 898: {_exc}")
                 pass
             return False
         if verified_version != target_version:
@@ -844,7 +917,8 @@ def check_and_apply_pending() -> bool:
             )
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 908: {_exc}")
                 pass
             return False
         clean_v = verified_version
@@ -858,7 +932,8 @@ def check_and_apply_pending() -> bool:
             )
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 922: {_exc}")
                 pass
             return False
         try:
@@ -867,7 +942,8 @@ def check_and_apply_pending() -> bool:
             _log_update(f"[REJECTED] Archive digest verification failed: {dig_err}")
             try:
                 pending_file.unlink()
-            except Exception:
+            except Exception as _exc:
+                _log_update(f"[Updater] Suppressed error at line 931: {_exc}")
                 pass
             return False
 
@@ -883,7 +959,8 @@ def check_and_apply_pending() -> bool:
         )
         try:
             pending_file.unlink()
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 947: {_exc}")
             pass
         return False
 
@@ -952,7 +1029,8 @@ def _is_pid_running(pid: int) -> bool:
                 **no_window_kwargs({"text": True}),
             )
             return str(pid) in out
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 1016: {_exc}")
             return False
     try:
         os.kill(pid, 0)
@@ -974,7 +1052,8 @@ def _terminate_pid(pid: int | None, timeout: float = 2.5) -> None:
                 **no_window_kwargs({"capture_output": True}),
                 check=False,
             )
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 1038: {_exc}")
             pass
         return
 
@@ -1122,7 +1201,8 @@ def apply_and_restart(grace_seconds: float = 1.8) -> bool:
                 launch_exe = (
                     str(le).strip() if isinstance(le, str) and le.strip() else None
                 )
-        except Exception:
+        except Exception as _exc:
+            _log_update(f"[Updater] Suppressed error at line 1186: {_exc}")
             pass
 
     # Allow UI brief window to invoke app_window_exit cleanly, then terminate recorded PIDs

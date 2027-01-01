@@ -1756,7 +1756,7 @@ class SidecarRuntimeManager:
 
         # Merge externally indexed GGUF models from ~/.pai/gguf_index.json before raw external scan
         try:
-            from research import model_hub
+            from . import model_hub
 
             for im in model_hub.LocalGGUFIndexer().list_indexed_models(
                 include_fit=False

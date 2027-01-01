@@ -417,6 +417,7 @@ def cmd_chat(args) -> int:
     )
 
     # Build cognitive system prompt using PAI Cognitive Engine v2
+    assert model_name is not None
     cognitive_sys = format_cognitive_system_prompt(
         clock_context=clock_ctx,
         workspace_path=str(Path.cwd()),

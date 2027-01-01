@@ -13,7 +13,7 @@ if __name__ == "__main__" and not __package__:
     _repo_root = str(Path(__file__).resolve().parent.parent)
     if _repo_root not in sys.path:
         sys.path = [_repo_root, *sys.path]
-    from research.pai import main as _direct_main
+    from research.pai import main as _direct_main  # noqa: PLW0406
 
     sys.exit(_direct_main())
 
@@ -199,6 +199,15 @@ from research._pai_pkg.runtime import (
 )
 from research._pai_pkg.runtime import (
     probe_ollama_server as probe_ollama_server,
+)
+from research.cli_server import (
+    LIFECYCLE_SUBCOMMANDS as LIFECYCLE_SUBCOMMANDS,
+)
+from research.cli_server import (
+    dispatch_lifecycle_command as dispatch_lifecycle_command,
+)
+from research.cli_server import (
+    register_lifecycle_subparsers as register_lifecycle_subparsers,
 )
 from research.config import (
     get_machine_profile_path as get_machine_profile_path,

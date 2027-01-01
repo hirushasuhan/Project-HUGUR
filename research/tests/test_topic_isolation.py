@@ -43,8 +43,11 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         self.assertEqual(len(dag.branches), 2)
 
         # Bridge compaction must also emit zero stale history for unrelated side questions
-        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        aligned_q, compacted_prompt = handler._compact_and_align_conversation_history(
+        from desktop.bridge.chat_pipeline_prep import (
+            compact_and_align_conversation_history,
+        )
+
+        aligned_q, compacted_prompt = compact_and_align_conversation_history(
             history, "Explain photosynthesis in simple terms"
         )
         self.assertEqual(aligned_q, "Explain photosynthesis in simple terms")

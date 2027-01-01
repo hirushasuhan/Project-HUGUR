@@ -12,7 +12,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
-import desktop.bridge.handler as bridge_handler
+import desktop.bridge.controllers.skills_runtime as skills_runtime_controller
 import desktop.bridge_server as bridge_server
 
 
@@ -57,17 +57,17 @@ class TestEccSkillsBridge(unittest.TestCase):
         ]
         self._patches = [
             mock.patch.object(
-                bridge_handler,
+                skills_runtime_controller,
                 "get_plugins_config_path",
                 return_value=self._plugins_path,
             ),
             mock.patch.object(
-                bridge_handler,
+                skills_runtime_controller,
                 "load_ecc_skills_catalog",
                 return_value=self._ecc_catalog,
             ),
             mock.patch.object(
-                bridge_handler,
+                skills_runtime_controller,
                 "load_plugins_list",
                 return_value=[],
             ),

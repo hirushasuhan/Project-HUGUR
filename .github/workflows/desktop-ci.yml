@@ -156,6 +156,16 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify Unsafe Isolation (ADR-009 allowlist)
+        run: |
+          python tools/check_unsafe_isolation.py
+          python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation
+
       - name: Cache Cargo Build Artifacts (desktop/src-tauri Linux)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -210,6 +220,14 @@ jobs:
         working-directory: desktop/openui_bundle
         run: npm ci
 
+      - name: Typecheck OpenUI Bundle
+        working-directory: desktop/openui_bundle
+        run: npm run typecheck
+
+      - name: Run OpenUI Bundle Unit Tests
+        working-directory: desktop/openui_bundle
+        run: npm test
+
       - name: Build OpenUI Bundle
         working-directory: desktop/openui_bundle
         run: npm run build
@@ -235,6 +253,10 @@ jobs:
         working-directory: desktop/rich_bundle
         run: npm ci
 
+      - name: Run Rich Bundle Unit Tests
+        working-directory: desktop/rich_bundle
+        run: npm test
+
       - name: Build Rich Bundle
         working-directory: desktop/rich_bundle
         run: npm run build
@@ -256,7 +278,7 @@ jobs:
         run: npm ci --prefix tools/eslint
 
       - name: Run Desktop UI ESLint Gate
-        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui
+        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui desktop/openui_bundle/src desktop/openui_bundle/scripts desktop/rich_bundle/src desktop/rich_bundle/scripts
 
       - name: Run UI ESLint Gate Unit Tests
         run: python tools/ci_gate_runner.py tools-suite --profile ui-eslint
@@ -269,6 +291,10 @@ jobs:
           python desktop/scripts/validate_csharp_helpers.py
           python tools/ci_gate_runner.py desktop-scripts
 
+      - name: Run Desktop Python Unit Test Suite (desktop/tests, Zero Skips)
+        run: |
+          python tools/ci_gate_runner.py desktop-unit-suite
+
       - name: Run Unified Node.js Test Suites (Zero Skips)
         run: |
           python tools/ci_gate_runner.py js-suite
@@ -280,6 +306,9 @@ jobs:
 
       - name: Install Locked axe-core for Target-Size Browser Tests
         run: npm ci --prefix tools/axe
+
+      - name: Enforce Deterministic Playwright Waits (tools/check_playwright_waits.py)
+        run: python tools/ci_gate_runner.py playwright-waits
 
       - name: Run Desktop UI Playwright Browser Test Suite (desktop/tests/browser & research/tests, Zero Skips)
         env:

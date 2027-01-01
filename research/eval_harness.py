@@ -32,9 +32,9 @@ import tempfile
 import time
 from typing import Any
 
-from research import pai
-from research.eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
-from research.sandbox import get_sandbox
+from . import pai
+from .eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
+from .sandbox import get_sandbox
 
 _log = logging.getLogger(__name__)
 

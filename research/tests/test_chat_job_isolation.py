@@ -298,12 +298,15 @@ class TestChatJobManagerIsolation(unittest.TestCase):
                 ),
                 patch.object(self.mgr, "emit_event", side_effect=tracking_emit),
             ):
-                handler._handle_chat_submit(
+                from desktop.bridge.controllers.chat import handle_chat_submit
+
+                handle_chat_submit(
+                    handler,
                     {
                         "prompt": "Race check",
                         "model": "auto",
                         "session_id": "sess_race_done",
-                    }
+                    },
                 )
                 task_id = sent_payloads[0]["task_id"]
                 self.assertTrue(persist_started.wait(timeout=5))
@@ -358,12 +361,15 @@ class TestChatJobManagerIsolation(unittest.TestCase):
                     bridge_server, "_persist_chat_turn_and_enrich", persist_mock
                 ),
             ):
-                handler._handle_chat_submit(
+                from desktop.bridge.controllers.chat import handle_chat_submit
+
+                handle_chat_submit(
+                    handler,
                     {
                         "prompt": "Cancel before claim",
                         "model": "auto",
                         "session_id": "sess_race_abort",
-                    }
+                    },
                 )
                 task_id = sent_payloads[0]["task_id"]
                 self.assertTrue(pipeline_entered.wait(timeout=5))

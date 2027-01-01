@@ -38,7 +38,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from research import (
+from . import (
     atomic_io,
     gguf_utils,
     ingest,
@@ -1034,7 +1034,7 @@ def search_models(
     online = bool(check_net())
     snap = hw_snapshot
     if snap is None:
-        from research import hardware_deep_probe
+        from . import hardware_deep_probe
 
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 
@@ -1169,7 +1169,7 @@ def get_model_detail(
 
     snap = hw_snapshot
     if snap is None:
-        from research import hardware_deep_probe
+        from . import hardware_deep_probe
 
         snap = hardware_deep_probe.get_deep_hardware_snapshot(cpu_sample_ms=5)
 

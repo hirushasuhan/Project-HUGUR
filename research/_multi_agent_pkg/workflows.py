@@ -385,7 +385,6 @@ class _MultiAgentWorkflowsMixin(_MultiAgentOfficeMixin):
                                 citations.append(citation)
                                 if len(citations) <= max_matches:
                                     relevant_code_snippets.append(citation)
-
                     except (OSError, UnicodeDecodeError, ValueError) as exc:
                         logger.debug("Skipping unreadable file during scan: %s", exc)
 

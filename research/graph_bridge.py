@@ -18,13 +18,6 @@ blocks secret files via `ingest.is_secret_file()`, and bounds graph payload size
 
 from __future__ import annotations
 
-from research import path_security
-
-try:
-    import networkx as _nx
-except Exception:
-    _nx = None
-
 import ast
 import bisect
 import concurrent.futures
@@ -43,16 +36,16 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from research import ingest, path_security
-    from research.atomic_io import atomic_write_bytes
-    from research.memory_reflector import ReflectionStore
-else:
-    from research import ingest
-    from research.atomic_io import atomic_write_bytes
-    from research.memory_reflector import ReflectionStore
+from research import ingest, path_security
+from research.atomic_io import atomic_write_bytes
+from research.memory_reflector import ReflectionStore
+
+try:
+    import networkx as _nx  # type: ignore[import-not-found]
+except Exception:
+    _nx = None  # type: ignore[assignment]
 
 
 DEFAULT_MAX_GRAPH_BYTES = 64 * 1024 * 1024

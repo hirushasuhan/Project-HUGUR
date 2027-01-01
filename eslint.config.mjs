@@ -5,6 +5,7 @@ const requireFromToolchain = createRequire(
 );
 const js = requireFromToolchain("@eslint/js");
 const globals = requireFromToolchain("globals");
+const tseslint = requireFromToolchain("typescript-eslint");
 
 // Strict first-party JavaScript rules: full @eslint/js recommended set plus no-shadow.
 const STRICT_JS_RULES = {
@@ -86,7 +87,9 @@ export default [
     files: [
       "tests/**/*.mjs",
       "desktop/openui_bundle/scripts/**/*.mjs",
+      "desktop/openui_bundle/tests/**/*.mjs",
       "desktop/rich_bundle/scripts/**/*.mjs",
+      "desktop/rich_bundle/tests/**/*.mjs",
     ],
     languageOptions: {
       ecmaVersion: 2022,
@@ -104,6 +107,7 @@ export default [
       sourceType: "module",
       globals: {
         ...globals.browser,
+        ...globals.worker,
       },
     },
     rules: STRICT_JS_RULES,
@@ -118,5 +122,38 @@ export default [
       },
     },
     rules: STRICT_JS_RULES,
+  },
+  {
+    files: ["desktop/openui_bundle/src/**/*.{ts,tsx}"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      parser: tseslint.parser,
+      parserOptions: {
+        ecmaFeatures: {
+          jsx: true,
+        },
+      },
+      globals: {
+        ...globals.browser,
+      },
+    },
+    plugins: {
+      "@typescript-eslint": tseslint.plugin,
+    },
+    rules: {
+      ...STRICT_JS_RULES,
+      // TypeScript's `tsc --noEmit` enforces undefined symbol and type checks for .ts/.tsx.
+      "no-undef": "off",
+      "no-redeclare": "off",
+      "@typescript-eslint/no-redeclare": "error",
+      "no-unused-vars": "off",
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
+      "no-shadow": "off",
+      "@typescript-eslint/no-shadow": "error",
+    },
   },
 ];

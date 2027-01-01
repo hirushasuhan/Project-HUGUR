@@ -12,10 +12,27 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 sys.dont_write_bytecode = True
+
+_TOKEN_PROVIDERS: list[Callable[[], list[str]]] = []
+_RUNTIME_SECRET_PROVIDERS: list[Callable[[], list[str]]] = []
+
+
+def register_token_provider(provider: Callable[[], list[str]]) -> None:
+    """Register a callback returning active bridge auth tokens for redaction."""
+    if provider not in _TOKEN_PROVIDERS:
+        _TOKEN_PROVIDERS.append(provider)
+
+
+def register_runtime_secret_provider(provider: Callable[[], list[str]]) -> None:
+    """Register a callback returning configured provider API keys for redaction."""
+    if provider not in _RUNTIME_SECRET_PROVIDERS:
+        _RUNTIME_SECRET_PROVIDERS.append(provider)
+
 
 _log = logging.getLogger(__name__)
 if _log.level == logging.NOTSET:
@@ -167,12 +184,13 @@ def redact_diagnostics_text(text: str, extra_secrets: list[str] | None = None) -
 
     # 1. Exact known secrets (bridge token + configured provider keys)
     tokens_to_strip: list[str] = []
-    from . import lazy as _lazy_mod
-
-    for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
-        tok_val = getattr(_lazy_mod, tok_name, None)
-        if isinstance(tok_val, str) and len(tok_val) >= 6:
-            tokens_to_strip.append(tok_val)
+    for provider in _TOKEN_PROVIDERS:
+        try:
+            for tok_val in provider() or []:
+                if isinstance(tok_val, str) and len(tok_val) >= 6:
+                    tokens_to_strip.append(tok_val)
+        except Exception:
+            _log.debug("redact_diagnostics_text: token provider failed", exc_info=True)
     if extra_secrets:
         for s in extra_secrets:
             if isinstance(s, str) and len(s) >= 6:
@@ -258,38 +276,16 @@ def _collect_known_runtime_secrets() -> list[str]:
         v = os.environ.get(env_key, "").strip()
         if len(v) >= 6:
             found.append(v)
-    try:
-        from . import lazy as _lazy_mod
-
-        providers = getattr(_lazy_mod, "CLOUD_PROVIDERS", None) or {}
-        get_keys_fn = getattr(_lazy_mod, "get_provider_keys", None)
-        if callable(get_keys_fn) and providers:
-            cfg = None
-            load_cfg_fn = getattr(_lazy_mod, "load_cloud_config", None)
-            if callable(load_cfg_fn):
-                try:
-                    cfg = load_cfg_fn()
-                except Exception:
-                    cfg = None
-            for p_id in providers:
-                try:
-                    if cfg is not None:
-                        try:
-                            keys = get_keys_fn(p_id, cfg=cfg)
-                        except TypeError:
-                            keys = get_keys_fn(p_id)
-                    else:
-                        keys = get_keys_fn(p_id)
-                    for k_val in keys or []:
-                        if isinstance(k_val, str) and len(k_val.strip()) >= 6:
-                            found.append(k_val.strip())
-                except Exception:
-                    continue
-    except Exception:
-        _log.debug(
-            "_collect_known_runtime_secrets: failed to inspect provider keys",
-            exc_info=True,
-        )
+    for provider in _RUNTIME_SECRET_PROVIDERS:
+        try:
+            for k_val in provider() or []:
+                if isinstance(k_val, str) and len(k_val.strip()) >= 6:
+                    found.append(k_val.strip())
+        except Exception:
+            _log.debug(
+                "_collect_known_runtime_secrets: secret provider failed",
+                exc_info=True,
+            )
     return found
 
 

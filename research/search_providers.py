@@ -32,12 +32,21 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 from research import config as _config
 from research import credential_store, net_guard
+
+_duckduckgo_search_fn: Callable[..., list[dict[str, str]]] | None = None
+
+
+def register_duckduckgo_search_fn(fn: Callable[..., list[dict[str, str]]]) -> None:
+    """Register a facade-compatible search callable without importing its owner."""
+    global _duckduckgo_search_fn
+    _duckduckgo_search_fn = fn
+
 
 USER_AGENT = "PAIAssistantApp/1.1 (Interactive AI Assistant; Windows x64; contact: pai-dev@localdomain.org)"
 MAX_RESPONSE_BYTES = 1024 * 1024  # 1 MiB bounded response read
@@ -831,9 +840,12 @@ class DuckDuckGoLiteProvider(SearchProvider):
             raise SearchProviderError(
                 "Internet access is disabled in HUGUR settings (offline air-gap mode)."
             )
-        from research.web_search_builtin import search_duckduckgo_lite
+        fn = _duckduckgo_search_fn
+        if fn is None:
+            from research.web_search_builtin import search_duckduckgo_lite
 
-        return search_duckduckgo_lite(query, max_results=max_results, timeout=timeout)
+            fn = search_duckduckgo_lite
+        return fn(query, max_results=max_results, timeout=timeout)
 
 
 class SearXNGProvider(SearchProvider):

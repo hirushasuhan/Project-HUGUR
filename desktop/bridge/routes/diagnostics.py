@@ -9,32 +9,40 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..auth import _trace_collector
-from ..chat_pipeline import PAI_CURRENT_VERSION
+from ..controllers.diagnostics import (
+    handle_diagnostics_bundle,
+    handle_diagnostics_export,
+    handle_doctor,
+    handle_events_stream,
+    handle_logs_query,
+    handle_logs_stream,
+)
 from ..lazy import (
     _pending_hitl_actions,
     _pending_hitl_lock,
     _resolved_hitl_actions,
     trajectory_evals,
 )
+from ..release_helpers import PAI_CURRENT_VERSION
 from ..router import RouteContext, RouteRegistry
 from ..system_service import _default_update_verification, _get_enriched_mcp_servers
 from ..updater import _update_manager
 
 
-def _get_route_4(self: Any, ctx: RouteContext) -> None:
+def get_events_stream(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     mode = (query_params.get("mode", ["foreground"])[0] or "foreground").strip().lower()
     if mode not in ("foreground", "background"):
         mode = "foreground"
-    self._handle_events_stream(mode=mode)
+    handle_events_stream(self, mode=mode)
 
 
-def _get_route_43(self: Any, ctx: RouteContext) -> None:
+def get_doctor(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_doctor(query_params)
+    handle_doctor(self, query_params)
 
 
-def _get_route_47(self: Any, ctx: RouteContext) -> None:
+def get_traces_recent(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     cap_q = query_params.get("capability_id", [""])[0]
     conv_q = query_params.get("conversation_id", [""])[0]
@@ -55,7 +63,7 @@ def _get_route_47(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "spans": spans})
 
 
-def _get_route_48(self: Any, ctx: RouteContext) -> None:
+def get_traces_detail(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     tid = query_params.get("trace_id", [""])[0].strip()
     spans = _trace_collector.get_trace_spans(tid) if tid else []
@@ -74,26 +82,26 @@ def _get_route_48(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_51(self: Any, ctx: RouteContext) -> None:
+def get_logs(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_logs_query(query_params)
+    handle_logs_query(self, query_params)
 
 
-def _get_route_52(self: Any, ctx: RouteContext) -> None:
+def get_logs_stream(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_logs_stream(query_params)
+    handle_logs_stream(self, query_params)
 
 
-def _get_route_53(self: Any, ctx: RouteContext) -> None:
+def get_diagnostics_bundle(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_diagnostics_bundle(query_params)
+    handle_diagnostics_bundle(self, query_params)
 
 
-def _get_route_54(self: Any, ctx: RouteContext) -> None:
-    self._handle_diagnostics_export()
+def get_diagnostics_export(self: Any, ctx: RouteContext) -> None:
+    handle_diagnostics_export(self)
 
 
-def _get_route_80(self: Any, ctx: RouteContext) -> None:
+def get_security_status(self: Any, ctx: RouteContext) -> None:
     with _pending_hitl_lock:
         pending_list = [dict(v) for v in _pending_hitl_actions.values()]
         resolved_map = {k: dict(v) for k, v in _resolved_hitl_actions.items()}
@@ -131,28 +139,36 @@ def _get_route_80(self: Any, ctx: RouteContext) -> None:
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `diagnostics` routes on the central RouteRegistry."""
     registry.register(
-        "GET", "/api/events/stream", _get_route_4, namespace="diagnostics"
+        "GET", "/api/events/stream", get_events_stream, namespace="diagnostics"
     )
     registry.register_paths(
         "GET",
         ("/api/doctor", "/api/system/hardware"),
-        _get_route_43,
+        get_doctor,
         namespace="diagnostics",
     )
     registry.register(
-        "GET", "/api/traces/recent", _get_route_47, namespace="diagnostics"
+        "GET", "/api/traces/recent", get_traces_recent, namespace="diagnostics"
     )
     registry.register(
-        "GET", "/api/traces/detail", _get_route_48, namespace="diagnostics"
+        "GET", "/api/traces/detail", get_traces_detail, namespace="diagnostics"
     )
-    registry.register("GET", "/api/logs", _get_route_51, namespace="diagnostics")
-    registry.register("GET", "/api/logs/stream", _get_route_52, namespace="diagnostics")
+    registry.register("GET", "/api/logs", get_logs, namespace="diagnostics")
     registry.register(
-        "GET", "/api/diagnostics/bundle", _get_route_53, namespace="diagnostics"
-    )
-    registry.register(
-        "GET", "/api/diagnostics/export", _get_route_54, namespace="diagnostics"
+        "GET", "/api/logs/stream", get_logs_stream, namespace="diagnostics"
     )
     registry.register(
-        "GET", "/api/security/status", _get_route_80, namespace="diagnostics"
+        "GET",
+        "/api/diagnostics/bundle",
+        get_diagnostics_bundle,
+        namespace="diagnostics",
+    )
+    registry.register(
+        "GET",
+        "/api/diagnostics/export",
+        get_diagnostics_export,
+        namespace="diagnostics",
+    )
+    registry.register(
+        "GET", "/api/security/status", get_security_status, namespace="diagnostics"
     )

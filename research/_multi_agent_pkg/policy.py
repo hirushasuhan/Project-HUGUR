@@ -51,8 +51,6 @@ from research.capabilities import (
     ToolRequest as ToolRequest,
 )
 
-logger = logging.getLogger("pai.multi_agent")
-
 try:
     from research.agency_registry import (
         build_agent_persona_context,
@@ -117,6 +115,8 @@ except ModuleNotFoundError:
         ParaMemoryStore = None  # type: ignore
         TicketBoard = None  # type: ignore
 
+
+logger = logging.getLogger("pai.multi_agent")
 
 _DEFAULT_SKILL_DISTILLER_LOCK = threading.Lock()
 _DEFAULT_SKILL_DISTILLER: Any | None = None

@@ -8,11 +8,12 @@ import os
 import time
 from typing import Any
 
-from research.code_extraction import extract_python_code
 from research.eval_m1_dataset import TASKS
 from research.hardware_telemetry import HardwareBudget
 from research.reasoner import LocalLLMReasoner, TemplateReasoner
 from research.safe_code_runner import run_isolated_task_eval
+
+from .code_extraction import extract_python_code
 
 
 def run_single_task_eval(

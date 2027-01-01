@@ -894,7 +894,6 @@ class _MultiAgentOfficeMixin:
                                 role,
                                 f"Freed RAM/VRAM from {', '.join(evicted)} before running local '{attempt_model}'.",
                             )
-
                     except (ImportError, OSError, RuntimeError, ValueError) as exc:
                         logger.debug(
                             "Skipping Ollama model eviction before '%s': %s",

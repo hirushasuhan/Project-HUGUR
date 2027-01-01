@@ -148,16 +148,26 @@ from research._verify_loop_pkg.models import (
 from research._verify_loop_pkg.models import (
     stage_unverified_artifact as stage_unverified_artifact,
 )
-from research.sandbox import get_sandbox, is_sandbox_supported
-from research.value_codec import MAX_COLLECTION_LENGTH as MAX_COLLECTION_LENGTH
-from research.value_codec import MAX_INT64 as MAX_INT64
-from research.value_codec import MAX_ITEM_COUNT as MAX_ITEM_COUNT
-from research.value_codec import MAX_RECURSION_DEPTH as MAX_RECURSION_DEPTH
-from research.value_codec import MIN_INT64 as MIN_INT64
 
-logger = logging.getLogger("pai.verify_loop")
+from .sandbox import get_sandbox, is_sandbox_supported
+from .value_codec import (
+    MAX_COLLECTION_LENGTH as MAX_COLLECTION_LENGTH,
+)
+from .value_codec import (
+    MAX_INT64 as MAX_INT64,
+)
+from .value_codec import (
+    MAX_ITEM_COUNT as MAX_ITEM_COUNT,
+)
+from .value_codec import (
+    MAX_RECURSION_DEPTH as MAX_RECURSION_DEPTH,
+)
+from .value_codec import (
+    MIN_INT64 as MIN_INT64,
+)
 
 _CURR_DIR = os.path.dirname(os.path.abspath(__file__))
+logger = logging.getLogger("pai.verify_loop")
 
 
 def append_canonical_example_tests(

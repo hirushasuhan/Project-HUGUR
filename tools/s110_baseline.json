@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "ruff_version": "0.17.6",
+  "ruff_version": "0.17.8",
   "rules": [
     "S110",
     "S112"

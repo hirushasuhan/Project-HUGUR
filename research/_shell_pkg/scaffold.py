@@ -731,7 +731,7 @@ def analyze_and_fix_bugs(
             is_dir = True
             resolved = cand_dir
 
-    if not is_file and not is_dir:
+    if resolved is None or (not is_file and not is_dir):
         return (
             False,
             f"Error: Target '{clean_target}' not found (must be an existing file or project directory).",
@@ -959,7 +959,6 @@ def analyze_and_fix_bugs(
 
         for dest_p, (raw_fixed_code, existing_t) in best_by_dest.items():
             fixed_code = raw_fixed_code
-
             if existing_t and _has_truncation_stub_marker(existing_t, fixed_code):
                 cand_path = dest_p.with_name(dest_p.name + ".candidate")
                 try:

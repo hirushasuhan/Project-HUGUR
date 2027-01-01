@@ -527,16 +527,22 @@ class TestOllamaVisionProbeCache(unittest.TestCase):
                 self.assertEqual(preflight["models"]["count"], 50)
                 self.assertEqual(stats, {"total": 20, "http_200": 20, "http_404": 0})
 
-                # 2. Warm SSE tick (_build_status_payload): 0 calls
+                # 2. Warm SSE tick (build_status_payload): 0 calls
+                from desktop.bridge.controllers import (
+                    diagnostics as diagnostics_controller,
+                )
+
                 handler = bs.PAIBridgeHandler.__new__(bs.PAIBridgeHandler)
                 handler._send_json = MagicMock()
                 handler.wfile = io.BytesIO()
                 stats.update({"total": 0, "http_200": 0, "http_404": 0})
-                handler._build_status_payload(allow_blocking_ollama_probe=False)
+                diagnostics_controller.build_status_payload(
+                    handler, allow_blocking_ollama_probe=False
+                )
                 self.assertEqual(stats, {"total": 0, "http_200": 0, "http_404": 0})
 
-                # 3. Warm /api/models (_handle_get_models): 0 calls
-                handler._handle_get_models()
+                # 3. Warm /api/models (handle_get_models): 0 calls
+                diagnostics_controller.handle_get_models(handler)
                 self.assertEqual(stats, {"total": 0, "http_200": 0, "http_404": 0})
         finally:
             server.shutdown()

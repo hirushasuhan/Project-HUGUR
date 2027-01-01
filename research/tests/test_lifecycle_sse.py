@@ -614,9 +614,8 @@ class TestMultiplexedStatusSSE(unittest.TestCase):
                     "_get_adaptive_budget",
                     return_value=SimpleNamespace(num_ctx=16384),
                 ),
-                mock.patch.object(
-                    PAIBridgeHandler,
-                    "_build_team_status_payload",
+                mock.patch(
+                    "desktop.bridge.controllers.diagnostics.build_team_status_payload",
                     return_value={
                         "success": True,
                         "status": "idle",

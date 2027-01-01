@@ -266,7 +266,6 @@ class _MultiAgentCollaborativeMixin(_MultiAgentWorkflowsMixin):
                         self.output_fn(f"\n❌ [Team Aborted] {svc_msg}")
                         results["error"] = svc_msg
                         return results
-
             except (ImportError, OSError, RuntimeError, ValueError) as exc:
                 logger.debug("Ollama service preflight check failed: %s", exc)
 
@@ -1102,7 +1101,6 @@ class _MultiAgentCollaborativeMixin(_MultiAgentWorkflowsMixin):
                         "name": learned.name,
                         "usage_count": learned.usage_count,
                     }
-
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.debug("Optional skill learning step failed: %s", exc)
 
@@ -1134,12 +1132,10 @@ class _MultiAgentCollaborativeMixin(_MultiAgentWorkflowsMixin):
                 self.control_plane.para.save_entry(
                     "projects", proj_label, summary_line, author_role="project_manager"
                 )
-
             except (OSError, RuntimeError, ValueError) as exc:
                 logger.warning(
                     "Failed to persist sprint summary to PARA memory: %s", exc
                 )
-
         if self._ticket_board is not None:
             results["tickets"] = self._ticket_board.snapshot()
         if self._budget_policy is not None:

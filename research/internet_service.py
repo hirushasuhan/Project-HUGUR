@@ -33,10 +33,15 @@ from research.ingest import (
     wrap_untrusted_envelope,
 )
 from research.net_guard import (
+    SENSITIVE_REDIRECT_HEADERS as _SENSITIVE_REDIRECT_HEADERS,  # noqa: F401
+)
+from research.net_guard import (
     GuardedRedirect,
+    OfflineModeRejected,  # noqa: F401
     PinnedHTTPHandler,
     PinnedHTTPSHandler,
     UrlRejected,
+    build_safe_opener,  # noqa: F401
     guarded_urlopen,
     is_internet_enabled,
     validate_url,
@@ -1388,3 +1393,15 @@ def fetch_url_text(
     if len(cleaned) > max_chars:
         truncated += f"\n\n[Content truncated to {max_chars} characters]"
     return True, truncated
+
+
+def _dispatch_duckduckgo_lite(
+    query: str,
+    *,
+    max_results: int = 5,
+    timeout: float = 6.0,
+) -> list[dict[str, str]]:
+    return search_duckduckgo_lite(query, max_results=max_results, timeout=timeout)
+
+
+_search_providers.register_duckduckgo_search_fn(_dispatch_duckduckgo_lite)

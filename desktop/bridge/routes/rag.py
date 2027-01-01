@@ -37,7 +37,7 @@ from ..router import RouteContext, RouteRegistry
 from ..system_service import parse_uploaded_file_content
 
 
-def _get_route_14(self: Any, ctx: RouteContext) -> None:
+def get_graph_overview(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     proj_q = query_params.get("project_path", [""])[0].strip()
     try:
@@ -69,14 +69,14 @@ def _get_route_14(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _get_route_19(self: Any, ctx: RouteContext) -> None:
+def get_weather(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     city = query_params.get("city", [""])[0]
     ok, msg, raw = fetch_live_weather(city)
     self._send_json({"success": ok, "message": msg, "data": raw})
 
 
-def _get_route_20(self: Any, ctx: RouteContext) -> None:
+def get_search(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     q = query_params.get("q", [""])[0]
     raw_max = (query_params.get("max_results", [""])[0] or "").strip()
@@ -164,7 +164,7 @@ def _post_search_test(self: Any, ctx: RouteContext) -> None:
     self._send_json(result)
 
 
-def _get_route_86(self: Any, ctx: RouteContext) -> None:
+def get_rag_collections(self: Any, ctx: RouteContext) -> None:
     self._send_json(
         {
             "success": True,
@@ -175,7 +175,7 @@ def _get_route_86(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_87(self: Any, ctx: RouteContext) -> None:
+def get_rag_status(self: Any, ctx: RouteContext) -> None:
     self._send_json(
         {
             "success": True,
@@ -186,7 +186,7 @@ def _get_route_87(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_140(self: Any, ctx: RouteContext) -> None:
+def post_graph_query(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     try:
         gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
@@ -216,7 +216,7 @@ def _post_route_140(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "pack": _safe_asdict(pack)})
 
 
-def _post_route_141(self: Any, ctx: RouteContext) -> None:
+def post_graph_affected(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     try:
         gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
@@ -239,7 +239,7 @@ def _post_route_141(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "affected": _safe_asdict(aff)})
 
 
-def _post_route_142(self: Any, ctx: RouteContext) -> None:
+def post_graph_reflect(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     try:
         gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
@@ -268,7 +268,7 @@ def _post_route_142(self: Any, ctx: RouteContext) -> None:
             self._send_json({"success": False, "error": str(exc)}, status=400)
 
 
-def _post_route_145(self: Any, ctx: RouteContext) -> None:
+def post_factcheck(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     if not is_internet_enabled():
         self._send_json(
@@ -296,7 +296,7 @@ def _post_route_145(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "claims": claims_data, "report": report})
 
 
-def _post_route_225(self: Any, ctx: RouteContext) -> None:
+def post_rag_collections(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     col_name = str(body.get("name") or "").strip()
     col_desc = str(body.get("description") or "").strip()
@@ -329,7 +329,7 @@ def _post_route_rag_rename_collection(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(exc)}, status=status)
 
 
-def _post_route_229(self: Any, ctx: RouteContext) -> None:
+def post_rag_collections_delete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     col_id = str(body.get("collection_id") or body.get("id") or "").strip()
     if not col_id:
@@ -348,7 +348,7 @@ def _post_route_229(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_230(self: Any, ctx: RouteContext) -> None:
+def post_rag_collections_upload(self: Any, ctx: RouteContext) -> None:
     body = ctx.body if isinstance(ctx.body, dict) else {}
 
     col_id = str(body.get("collection_id") or "").strip()
@@ -430,7 +430,7 @@ def _post_route_230(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(exc)}, status=400)
 
 
-def _post_route_231(self: Any, ctx: RouteContext) -> None:
+def post_rag_documents_delete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     doc_id = str(body.get("doc_id") or body.get("id") or "").strip()
     if not doc_id:
@@ -446,7 +446,7 @@ def _post_route_231(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _delete_route_238(self: Any, ctx: RouteContext) -> None:
+def delete_rag_collections(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     col_id = (query_params.get("id", [""])[0] or "").strip()
     if not col_id:
@@ -525,22 +525,28 @@ def _post_rag_reindex(self: Any, ctx: RouteContext) -> None:
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `rag` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/graph/overview", _get_route_14, namespace="rag")
-    registry.register("GET", "/api/weather", _get_route_19, namespace="rag")
-    registry.register("GET", "/api/search", _get_route_20, namespace="rag")
+    registry.register("GET", "/api/graph/overview", get_graph_overview, namespace="rag")
+    registry.register("GET", "/api/weather", get_weather, namespace="rag")
+    registry.register("GET", "/api/search", get_search, namespace="rag")
     registry.register("GET", "/api/search/config", _get_search_config, namespace="rag")
     registry.register(
         "POST", "/api/search/config", _post_search_config, namespace="rag"
     )
     registry.register("POST", "/api/search/test", _post_search_test, namespace="rag")
-    registry.register("GET", "/api/rag/collections", _get_route_86, namespace="rag")
-    registry.register("GET", "/api/rag/status", _get_route_87, namespace="rag")
+    registry.register(
+        "GET", "/api/rag/collections", get_rag_collections, namespace="rag"
+    )
+    registry.register("GET", "/api/rag/status", get_rag_status, namespace="rag")
     registry.register("GET", "/api/rag/settings", _get_rag_settings, namespace="rag")
-    registry.register("POST", "/api/graph/query", _post_route_140, namespace="rag")
-    registry.register("POST", "/api/graph/affected", _post_route_141, namespace="rag")
-    registry.register("POST", "/api/graph/reflect", _post_route_142, namespace="rag")
-    registry.register("POST", "/api/factcheck", _post_route_145, namespace="rag")
-    registry.register("POST", "/api/rag/collections", _post_route_225, namespace="rag")
+    registry.register("POST", "/api/graph/query", post_graph_query, namespace="rag")
+    registry.register(
+        "POST", "/api/graph/affected", post_graph_affected, namespace="rag"
+    )
+    registry.register("POST", "/api/graph/reflect", post_graph_reflect, namespace="rag")
+    registry.register("POST", "/api/factcheck", post_factcheck, namespace="rag")
+    registry.register(
+        "POST", "/api/rag/collections", post_rag_collections, namespace="rag"
+    )
     registry.register(
         "POST",
         "/api/rag/collections/rename",
@@ -548,16 +554,22 @@ def register_routes(registry: RouteRegistry) -> None:
         namespace="rag",
     )
     registry.register(
-        "POST", "/api/rag/collections/delete", _post_route_229, namespace="rag"
+        "POST",
+        "/api/rag/collections/delete",
+        post_rag_collections_delete,
+        namespace="rag",
     )
     registry.register(
-        "POST", "/api/rag/collections/upload", _post_route_230, namespace="rag"
+        "POST",
+        "/api/rag/collections/upload",
+        post_rag_collections_upload,
+        namespace="rag",
     )
     registry.register(
-        "POST", "/api/rag/documents/delete", _post_route_231, namespace="rag"
+        "POST", "/api/rag/documents/delete", post_rag_documents_delete, namespace="rag"
     )
     registry.register("POST", "/api/rag/settings", _post_rag_settings, namespace="rag")
     registry.register("POST", "/api/rag/reindex", _post_rag_reindex, namespace="rag")
     registry.register(
-        "DELETE", "/api/rag/collections", _delete_route_238, namespace="rag"
+        "DELETE", "/api/rag/collections", delete_rag_collections, namespace="rag"
     )

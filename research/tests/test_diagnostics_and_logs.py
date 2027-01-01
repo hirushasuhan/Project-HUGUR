@@ -377,8 +377,10 @@ class TestLogsAndDiagnosticsEndpoints(unittest.TestCase):
             "system_prompt": "leaked system prompt",
             "user_prompt": "leaked user prompt",
         }
+        from desktop.bridge.controllers import diagnostics as diag_ctrl
+
         with patch.object(
-            PAIBridgeHandler, "_collect_doctor_payload", return_value=fake_doctor
+            diag_ctrl, "collect_doctor_payload", return_value=fake_doctor
         ):
             status, exported = self._get_json("/api/diagnostics/export")
         self.assertEqual(status, 200)

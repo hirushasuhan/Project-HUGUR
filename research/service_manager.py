@@ -35,9 +35,8 @@ from http.client import HTTPMessage
 from pathlib import Path
 from typing import Any
 
-from research import config as config_module
 from research import linux_binary_resolver
-from research.subprocess_win32 import no_window_kwargs as _no_window_kwargs
+from research.subprocess_win32 import no_window_kwargs
 
 logger = logging.getLogger("pai.service_manager")
 
@@ -225,12 +224,11 @@ def get_ollama_consent_mode(config_dir: str | Path | None = None) -> str:
     Returns user consent mode from ~/.pai/config.json.
     Allowed values: 'ask', 'always', 'never'. Default: 'ask' (D17 provisional default).
     """
+    from research.config import get_user_config_path, load_user_config
 
     try:
-        cfg_path = config_module.get_user_config_path(
-            str(config_dir) if config_dir else None
-        )
-        cfg = config_module.load_user_config(cfg_path)
+        cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
+        cfg = load_user_config(cfg_path)
         mode = cfg.get("ollama_start_consent", DEFAULT_CONSENT_MODE)
         if mode in ALLOWED_CONSENT_MODES:
             return mode
@@ -247,13 +245,12 @@ def set_ollama_consent_mode(mode: str, config_dir: str | Path | None = None) -> 
         raise ValueError(
             f"Invalid consent mode: {mode!r}; must be one of {ALLOWED_CONSENT_MODES}"
         )
+    from research.config import get_user_config_path, load_user_config, save_user_config
 
-    cfg_path = config_module.get_user_config_path(
-        str(config_dir) if config_dir else None
-    )
-    cfg = config_module.load_user_config(cfg_path)
+    cfg_path = get_user_config_path(str(config_dir) if config_dir else None)
+    cfg = load_user_config(cfg_path)
     cfg["ollama_start_consent"] = mode
-    config_module.save_user_config(cfg, cfg_path)
+    save_user_config(cfg, cfg_path)
 
 
 def validate_ollama_loopback_endpoint(endpoint: str) -> str:
@@ -891,7 +888,7 @@ class OllamaServiceManager:
                 popen_kwargs["start_new_session"] = True
 
             try:
-                proc = subprocess.Popen(cmd, **_no_window_kwargs(popen_kwargs))
+                proc = subprocess.Popen(cmd, **no_window_kwargs(popen_kwargs))
                 self.child_process = proc
                 self.child_pid = proc.pid
 
@@ -949,7 +946,7 @@ class OllamaServiceManager:
                 if taskkill.is_file():
                     subprocess.run(
                         [str(taskkill), "/F", "/T", "/PID", str(target_pid)],
-                        **_no_window_kwargs(
+                        **no_window_kwargs(
                             {
                                 "stdout": subprocess.DEVNULL,
                                 "stderr": subprocess.DEVNULL,

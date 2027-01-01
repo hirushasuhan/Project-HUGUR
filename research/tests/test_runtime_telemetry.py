@@ -1285,14 +1285,18 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                     if not line or line.strip() == "":
                         break
 
+                from desktop.bridge.controllers.diagnostics import (
+                    build_memory_status_payload,
+                )
+
                 dummy_handler = object.__new__(PAIBridgeHandler)
                 with patch.object(
                     mo,
                     "get_memory_optimizer_status",
                     wraps=mo.get_memory_optimizer_status,
                 ) as spy_mem_status:
-                    payload_cached = dummy_handler._build_memory_status_payload(
-                        include_apps=False
+                    payload_cached = build_memory_status_payload(
+                        dummy_handler, include_apps=False
                     )
                     self.assertTrue(payload_cached["success"])
                     self.assertEqual(payload_cached["vram_total_mb"], 8192)
@@ -1307,8 +1311,8 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                     with patch.object(
                         mo, "get_top_external_memory_consumers", return_value=[]
                     ):
-                        payload_apps = dummy_handler._build_memory_status_payload(
-                            include_apps=True
+                        payload_apps = build_memory_status_payload(
+                            dummy_handler, include_apps=True
                         )
                     self.assertTrue(payload_apps["success"])
                     self.assertEqual(spy_mem_status.call_count, 1)
@@ -1338,8 +1342,8 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                 "get_memory_optimizer_status",
                 wraps=mo.get_memory_optimizer_status,
             ) as spy_mem_status:
-                payload_fresh = dummy_handler._build_memory_status_payload(
-                    include_apps=False
+                payload_fresh = build_memory_status_payload(
+                    dummy_handler, include_apps=False
                 )
                 self.assertTrue(payload_fresh["success"])
                 self.assertEqual(spy_mem_status.call_count, 1)

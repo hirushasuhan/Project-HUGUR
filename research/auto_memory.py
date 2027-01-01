@@ -27,8 +27,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from research import path_security
-
 if os.name == "nt":
     fcntl = None
     try:
@@ -42,12 +40,14 @@ else:
     except ImportError:  # pragma: no cover
         fcntl = None
 
-from research.atomic_io import atomic_write_json
+from research import path_security
 from research.ingest import (
     sanitize_text_content,
     scan_secret_content,
     wrap_untrusted_envelope,
 )
+
+from .atomic_io import atomic_write_json
 
 VALID_MEMORY_TYPES = ("user", "feedback", "project", "reference")
 
