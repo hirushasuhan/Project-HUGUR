@@ -18,7 +18,7 @@ from __future__ import annotations
 import copy
 import json
 import math
-import os  # noqa: F401
+import os
 import re
 import threading
 import time
@@ -616,10 +616,17 @@ class CoworkOrchestrator:
                 lexical_root = Path(workspace_dir).absolute()
                 root = lexical_root.resolve(strict=True)
                 if p.is_absolute():
-                    try:
-                        relative = p.relative_to(lexical_root)
-                    except ValueError:
-                        relative = p.relative_to(root)
+                    root_spellings = (
+                        lexical_root,
+                        Path(os.path.abspath(workspace_dir)),
+                        root,
+                    )
+                    for spelling in root_spellings:
+                        if p.is_relative_to(spelling):
+                            relative = p.relative_to(spelling)
+                            break
+                    else:
+                        raise ValueError("Deliverable is outside task workspace")
                 else:
                     relative = p
                 from research.skill_imports import contained_path

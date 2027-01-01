@@ -328,3 +328,6 @@ Docs, code comments and UI must not claim "100 % secure". Allowed wording: *defe
 
 
 T246 validation follow-up: Windows CI exposed mixed lexical/canonical workspace names in artifact checks. Cowork now derives a relative path using either trusted root spelling before component-wise link/traversal validation. `test_cowork_workspace_alias_accepts_files_but_rejects_escape` accepts valid aliases and rejects outside/traversal inputs; filesystem TOCTOU races remain open.
+
+
+T246 combined-alias follow-up: trusted workspace spellings include the original lexical path, its `abspath` spelling (normalizing only the workspace), and the canonical root. Artifact descendant components retain traversal and reparse checks. `test_cowork_combined_lexical_and_canonical_workspace_aliases` reproduces a short-name prefix combined with a parent-component workspace alias; it accepts the four valid artifact spellings and rejects existing outside files and traversal inputs. Filesystem race residuals are unchanged.

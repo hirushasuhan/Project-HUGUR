@@ -476,3 +476,6 @@ B8 source discovery excludes generated `target/`, `node_modules/`, bytecode and 
 
 
 B7 Cowork artifact verification (T246) derives relative artifact components against the lexical or canonical workspace root before applying the existing link/traversal guard. This accepts Windows temporary-folder short/long-name aliases without resolving away untrusted descendant links. Canonical containment, size, syntax and secret checks still apply; filesystem races remain a residual risk.
+
+
+T246 combined-alias follow-up: trusted workspace spellings include the original lexical path, its `abspath` spelling (normalizing only the workspace), and the canonical root. Artifact descendant components retain traversal and reparse checks. `test_cowork_combined_lexical_and_canonical_workspace_aliases` reproduces a short-name prefix combined with a parent-component workspace alias; it accepts the four valid artifact spellings and rejects existing outside files and traversal inputs. Filesystem race residuals are unchanged.

@@ -1632,3 +1632,6 @@ The T216/T236 rebase validation also keeps extracted modules under the strict S1
 
 
 T246 workspace-alias follow-up: Cowork accepts lexical/canonical workspace aliases (S), retains component-wise traversal/reparse rejection and syntax/secret checks (T/I/E), persists failed completions as RUNNING (R), and preserves the 2 MiB verification budget (D). `test_cowork_workspace_alias_accepts_files_but_rejects_escape` covers relative and absolute alias forms plus outside-root/traversal negative controls. The checks do not remove filesystem TOCTOU races.
+
+
+T246 combined-alias follow-up: trusted workspace spellings include the original lexical path, its `abspath` spelling (normalizing only the workspace), and the canonical root. Artifact descendant components retain traversal and reparse checks. `test_cowork_combined_lexical_and_canonical_workspace_aliases` reproduces a short-name prefix combined with a parent-component workspace alias; it accepts the four valid artifact spellings and rejects existing outside files and traversal inputs. Filesystem race residuals are unchanged.

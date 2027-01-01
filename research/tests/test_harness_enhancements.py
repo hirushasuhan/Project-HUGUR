@@ -1,5 +1,6 @@
 """Answer contracts, bounded recursive learning and Cowork completion controls."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -227,6 +228,54 @@ class HarnessEnhancementTests(unittest.TestCase):
                     )
                 )
                 self.assertEqual(task.status, "RUNNING")
+
+    def test_cowork_combined_lexical_and_canonical_workspace_aliases(self):
+        workspace = self.root / "canonical-project"
+        workspace.mkdir()
+        canonical = workspace.resolve()
+        (canonical / "result.json").write_text("{}", encoding="utf-8")
+        outside = self.root / "outside.json"
+        outside.write_text("{}", encoding="utf-8")
+        lexical = self.root / "SHORT~1" / "alias" / ".."
+        normalized = Path(os.path.abspath(lexical))
+        original_resolve = Path.resolve
+
+        def resolve_alias(path, *args, **kwargs):
+            if path in (lexical, normalized):
+                return canonical
+            return original_resolve(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "home", return_value=self.root),
+            patch.object(Path, "resolve", new=resolve_alias),
+        ):
+            orchestrator = cowork.CoworkOrchestrator(str(lexical))
+            for artifact in (
+                "result.json",
+                str(lexical / "result.json"),
+                str(normalized / "result.json"),
+                str(canonical / "result.json"),
+            ):
+                with self.subTest(artifact=artifact):
+                    task = orchestrator.start_task("Alias", "Verify file")
+                    self.assertTrue(
+                        orchestrator.complete_task(
+                            task.task_id, "done", [{"path": artifact}]
+                        )
+                    )
+            for artifact in (
+                str(outside.resolve()),
+                str(normalized / ".." / "outside.json"),
+                "../outside.json",
+            ):
+                with self.subTest(artifact=artifact):
+                    task = orchestrator.start_task("Escape", "Reject file")
+                    self.assertFalse(
+                        orchestrator.complete_task(
+                            task.task_id, "done", [{"path": artifact}]
+                        )
+                    )
+                    self.assertEqual(task.status, "RUNNING")
 
     def test_team_scopes_skills_and_uses_distinct_run_ids(self):
         from research import multi_agent
