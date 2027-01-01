@@ -251,9 +251,7 @@ def check_js_import_boundaries(
         )
 
     js_files = sorted(modules_dir.rglob("*.js"))
-    known_modules: set[str] = {
-        f.relative_to(modules_dir).as_posix() for f in js_files
-    }
+    known_modules: set[str] = {f.relative_to(modules_dir).as_posix() for f in js_files}
 
     graph: dict[str, set[str]] = defaultdict(set)
     edges: list[JsImportEdge] = []

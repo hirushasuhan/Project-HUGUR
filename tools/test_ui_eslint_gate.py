@@ -863,7 +863,9 @@ run().catch((err) => {
             "desktop/ui/modules/state/store.js",
             "window.__leakedGlobal = 1;\n",
         )
-        self.assertNotEqual(rc_win, 0, "window.* assignment must fail ESLint in modules/")
+        self.assertNotEqual(
+            rc_win, 0, "window.* assignment must fail ESLint in modules/"
+        )
         self.assertTrue(
             any(m.get("ruleId") == "no-restricted-syntax" for m in msgs_win),
             f"Expected no-restricted-syntax error for window.* assignment, got: {msgs_win}",
@@ -873,7 +875,9 @@ run().catch((err) => {
             "desktop/ui/modules/client/bridge.js",
             "globalThis.__leakedGlobal = 2;\n",
         )
-        self.assertNotEqual(rc_gt, 0, "globalThis.* assignment must fail ESLint in modules/")
+        self.assertNotEqual(
+            rc_gt, 0, "globalThis.* assignment must fail ESLint in modules/"
+        )
         self.assertTrue(
             any(m.get("ruleId") == "no-restricted-syntax" for m in msgs_gt),
             f"Expected no-restricted-syntax error for globalThis.* assignment, got: {msgs_gt}",

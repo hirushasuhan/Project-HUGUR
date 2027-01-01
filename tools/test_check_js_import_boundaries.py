@@ -111,7 +111,9 @@ class TestCheckJsImportBoundaries(unittest.TestCase):
                 "console.log(g, f);\n",
             )
             report = verifier.check_js_import_boundaries(root)
-            self.assertTrue(report.passed, f"Unexpected violations: {report.violations}")
+            self.assertTrue(
+                report.passed, f"Unexpected violations: {report.violations}"
+            )
             self.assertEqual(report.upward_edges, 0)
             self.assertEqual(report.max_scc_size, 0)
             self.assertEqual(report.tdz_circular_bindings, 0)
