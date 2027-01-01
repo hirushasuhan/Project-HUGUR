@@ -853,6 +853,7 @@
   .mcp-risk-badge.destructive { color: var(--accent-red); border-color: var(--status-danger-border); }
   .mcp-tool-card-body {
     padding: 10px 12px;
+    min-width: 0;
     border-top: 1px solid var(--border-subtle);
     display: flex;
     flex-direction: column;
@@ -875,7 +876,10 @@
   }
   .mcp-schema-pre {
     margin: 0;
-    padding: 9px 10px;
+    padding: 10px 12px;
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
     border-radius: var(--radius-xs);
     border: 1px solid var(--border-subtle);
     background: var(--bg-base);
@@ -884,6 +888,7 @@
     font-size: var(--text-xs);
     line-height: 1.45;
     overflow-x: auto;
+    overflow-y: auto;
     max-height: 180px;
   }
   .mcp-inspector-empty,

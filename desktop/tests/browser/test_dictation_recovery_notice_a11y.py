@@ -42,6 +42,8 @@ class _MockAudioBridgeState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.stt_available = False
+        self.install_status = "idle"
+        self.install_requests = 0
         self.audio_status_calls = 0
         self.status_gate: threading.Event | None = None
         self.status_started: threading.Event | None = None
@@ -57,6 +59,8 @@ class _MockAudioBridgeState:
     def reset(self) -> None:
         with self.lock:
             self.stt_available = False
+            self.install_status = "idle"
+            self.install_requests = 0
             self.audio_status_calls = 0
             self.status_gate = None
             self.status_started = None
@@ -123,6 +127,7 @@ def _make_handler_class(
                         gate.wait(timeout=5.0)
                     with state.lock:
                         stt_ready = state.stt_available
+                        install_state = state.install_status
                     self._send_json(
                         {
                             "success": True,
@@ -133,6 +138,12 @@ def _make_handler_class(
                                 "engines": ["faster-whisper"] if stt_ready else [],
                                 "models": ["tiny", "base", "small", "medium"],
                                 "default_model": "base",
+                                "install": {
+                                    "status": install_state,
+                                    "message": "mock install failure"
+                                    if install_state == "failed"
+                                    else "",
+                                },
                                 "setup_instructions": ""
                                 if stt_ready
                                 else "Install faster-whisper locally.",
@@ -161,6 +172,15 @@ def _make_handler_class(
             length = int(self.headers.get("Content-Length", "0") or "0")
             if length > 0:
                 self.rfile.read(length)
+            if path == "/api/audio/install_stt":
+                with state.lock:
+                    state.install_requests += 1
+                    install_state = state.install_status
+                    if install_state != "failed":
+                        state.install_status = "ready"
+                        state.stt_available = True
+                self._send_json({"success": True, "status": "installing"}, status=202)
+                return
             if path == "/api/audio/transcriptions":
                 with state.lock:
                     state.transcription_calls += 1
@@ -267,6 +287,27 @@ class TestDictationRecoveryNoticeA11yBrowser(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.context.close()
+
+    def test_install_button_success_and_failure_states(self) -> None:
+        self.page.evaluate("() => _showDictationPreflightNotice('No STT runtime')")
+        button = self.page.locator("#btn-audio-notice-install-stt")
+        self.assertTrue(button.is_visible())
+        button.click()
+        self.page.wait_for_function(
+            "() => document.getElementById('composer-audio-notice-text').textContent.includes('installed')"
+        )
+        self.assertEqual(self.state.install_requests, 1)
+
+        with self.state.lock:
+            self.state.install_status = "failed"
+            self.state.stt_available = False
+        self.page.evaluate("() => _showDictationPreflightNotice('No STT runtime')")
+        self.page.locator("#btn-audio-notice-install-stt").click()
+        self.page.wait_for_function(
+            "() => document.getElementById('composer-audio-notice-text').textContent.includes('mock install failure')"
+        )
+        self.assertTrue(self.page.locator("#btn-audio-notice-install-stt").is_enabled())
+        self.assertEqual(self.state.install_requests, 2)
 
     def test_live_region_routing_warn_assertive_and_info_polite(self) -> None:
         xss_warn = "Mic unavailable <img src=x onerror=alert(1)>"
