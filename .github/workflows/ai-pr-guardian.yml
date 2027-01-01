@@ -31,13 +31,21 @@ jobs:
           token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Fetch trusted bot script strictly from base branch
+        id: fetch_bot
         run: |
           git fetch origin ${{ github.base_ref }}
+          if ! git cat-file -e "origin/${{ github.base_ref }}:.github/scripts/ai_pr_bot.py" 2>/dev/null; then
+            echo "ai_pr_bot.py is not yet present on origin/${{ github.base_ref }}; skipping until merged (fail-closed)."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           mkdir -p /tmp/trusted-bot
-          git show origin/${{ github.base_ref }}:.github/scripts/ai_pr_bot.py > /tmp/trusted-bot/ai_pr_bot.py
+          git show "origin/${{ github.base_ref }}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
+          echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Resolve conflicts & sync with base branch
         id: resolve
+        if: steps.fetch_bot.outputs.available == 'true'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
@@ -95,13 +103,25 @@ jobs:
           gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
           gh pr view "${{ github.event.pull_request.number }}" --json files -q '.files[].path' > /tmp/pr_files.txt
 
+      - name: Check trusted bot script availability
+        id: check_bot
+        run: |
+          if [ ! -f .github/scripts/ai_pr_bot.py ]; then
+            echo "ai_pr_bot.py is not yet present on base branch; skipping until merged (fail-closed)."
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "available=true" >> "$GITHUB_OUTPUT"
+
       - name: Run NVIDIA NIM AI Review
+        if: steps.check_bot.outputs.available == 'true'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false
 
       - name: Post Review Comment & Enable Auto-Merge if Eligible
+        if: steps.check_bot.outputs.available == 'true'
         env:
           GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
