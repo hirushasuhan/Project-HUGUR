@@ -8,7 +8,7 @@ on:
     paths:
       - '.github/rulesets/**'
       - 'tools/check_ruleset_drift.py'
-      - 'tools/test_check_ruleset_drift.py'
+      - 'tools/tests/test_check_ruleset_drift.py'
       - 'tools/apply_ruleset.py'
       - '.github/workflows/ruleset-drift-audit.yml'
   schedule:
@@ -37,7 +37,7 @@ jobs:
           python-version: '3.12'
 
       - name: Run Ruleset Drift Auditor Unit Tests
-        run: python tools/test_check_ruleset_drift.py -v
+        run: python tools/tests/test_check_ruleset_drift.py -v
 
       - name: Validate Ruleset Spec Offline
         run: |

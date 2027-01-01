@@ -76,6 +76,12 @@ jobs:
             || [ ! -s "${BASE_FILTER_DIR}/tools/release_manifest.py" ]; then
             fail_open "failed to extract base-ref desktop CI filter scripts from ${BASE_REF}"
           fi
+          if git cat-file -e "${BASE_REF}:tools/hash_utils.py" 2>/dev/null; then
+            if ! git show "${BASE_REF}:tools/hash_utils.py" > "${BASE_FILTER_DIR}/tools/hash_utils.py" \
+              || [ ! -s "${BASE_FILTER_DIR}/tools/hash_utils.py" ]; then
+              fail_open "failed to extract base-ref tools/hash_utils.py from ${BASE_REF}"
+            fi
+          fi
 
           PYTHONPATH="$BASE_FILTER_DIR" python3 "${BASE_FILTER_DIR}/detect_desktop_ci_changes.py" \
             --repo-root "$PWD" \

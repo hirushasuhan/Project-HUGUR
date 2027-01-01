@@ -115,7 +115,7 @@ jobs:
 
       - name: Run Mypy & Ruff Typing Gate Tests
         run: |
-          python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py tools/test_s110_ratchet.py -v
+          python -m unittest tools/tests/test_mypy_ratchet.py tools/tests/test_ruff_typing_gate.py tools/tests/test_s110_ratchet.py -v
 
       - name: Win32 Subprocess Lint Guard
         run: |
@@ -200,14 +200,23 @@ jobs:
           # `pull_request` bypass supports solo maintenance.
           run_base_guard() {
             BASE_REF="$1"
-            BASE_GUARD="$(mktemp "${RUNNER_TEMP:-/tmp}/check_trust_root_base.XXXXXX.py")"
-            trap 'rm -f "$BASE_GUARD"' EXIT
+            BASE_GUARD_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/check_trust_root_base.XXXXXX")"
+            trap 'rm -rf "$BASE_GUARD_DIR"' EXIT
+            mkdir -p "${BASE_GUARD_DIR}/tools"
+            : > "${BASE_GUARD_DIR}/tools/__init__.py"
+            BASE_GUARD="${BASE_GUARD_DIR}/tools/check_trust_root.py"
             if ! git show "${BASE_REF}:tools/check_trust_root.py" > "$BASE_GUARD" || [ ! -s "$BASE_GUARD" ]; then
               echo "ERROR: Failed to extract ${BASE_REF}:tools/check_trust_root.py (failing closed)." >&2
               exit 1
             fi
+            if git cat-file -e "${BASE_REF}:tools/hash_utils.py" 2>/dev/null; then
+              if ! git show "${BASE_REF}:tools/hash_utils.py" > "${BASE_GUARD_DIR}/tools/hash_utils.py" || [ ! -s "${BASE_GUARD_DIR}/tools/hash_utils.py" ]; then
+                echo "ERROR: Failed to extract ${BASE_REF}:tools/hash_utils.py (failing closed)." >&2
+                exit 1
+              fi
+            fi
             if grep -q -- "--repo-root" "$BASE_GUARD"; then
-              python "$BASE_GUARD" --repo-root "$PWD" --pr-base-ref "$BASE_REF"
+              PYTHONPATH="$BASE_GUARD_DIR" python "$BASE_GUARD" --repo-root "$PWD" --pr-base-ref "$BASE_REF"
             else
               # Rollout compatibility when $BASE_REF predates --repo-root: still execute
               # the extracted $BASE_REF script with REPO_ROOT bound to the checkout.
@@ -403,6 +412,13 @@ jobs:
               || [ ! -s "${BASE_PARITY_DIR}/tools/check_trust_root.py" ]; then
               echo "ERROR: Failed to extract base-ref codeowners-parity scripts from ${BASE_REF} (failing closed)." >&2
               exit 1
+            fi
+            if git cat-file -e "${BASE_REF}:tools/hash_utils.py" 2>/dev/null; then
+              if ! git show "${BASE_REF}:tools/hash_utils.py" > "${BASE_PARITY_DIR}/tools/hash_utils.py" \
+                || [ ! -s "${BASE_PARITY_DIR}/tools/hash_utils.py" ]; then
+                echo "ERROR: Failed to extract ${BASE_REF}:tools/hash_utils.py (failing closed)." >&2
+                exit 1
+              fi
             fi
             PYTHONPATH="$BASE_PARITY_DIR" python "${BASE_PARITY_DIR}/tools/check_codeowners_parity.py" \
               --repo-root "$PWD"

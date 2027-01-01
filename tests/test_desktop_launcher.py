@@ -1520,15 +1520,18 @@ class TestReleaseSlotBridgeImportlibLoading(unittest.TestCase):
 
     def setUp(self) -> None:
         import sys
+        from unittest.mock import patch
 
         self._orig_sys_path = list(sys.path)
+        self._sys_path_patcher = patch.object(sys, "path", list(sys.path))
+        self._sys_path_patcher.start()
         self._orig_meta_path = list(sys.meta_path)
         self._orig_modules = set(sys.modules.keys())
 
     def tearDown(self) -> None:
         import sys
 
-        sys.path[:] = self._orig_sys_path
+        self._sys_path_patcher.stop()
         sys.meta_path[:] = self._orig_meta_path
         for key in list(sys.modules.keys()):
             if key not in self._orig_modules:
