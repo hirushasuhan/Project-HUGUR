@@ -14,6 +14,11 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..chat_pipeline_prep import run_pc_diagnostic_action
+from ..contracts import (
+    DesktopStateRequest,
+    DesktopVerifyWebappRequest,
+    validate_payload,
+)
 from ..controllers.diagnostics import handle_status
 from ..controllers.skills_runtime import (
     handle_runtime_stream,
@@ -348,8 +353,13 @@ def post_desktop_control_toggle(self: Any, ctx: RouteContext) -> None:
 
 
 def post_desktop_state(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    if not runtime_state.desktop_control_enabled and not body.get("confirm"):
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, DesktopStateRequest)
+        else validate_payload(DesktopStateRequest, ctx.body or {})
+    )
+    if not runtime_state.desktop_control_enabled and not req.confirm:
         self._send_json(
             {"success": False, "error": "PC Control Mode is disabled."},
             status=403,
@@ -359,7 +369,7 @@ def post_desktop_state(self: Any, ctx: RouteContext) -> None:
         ctrl = DesktopController(
             confirm=lambda _r: True, abort_event=_desktop_abort_event
         )
-        st = ctrl.get_state(max_nodes=int(body.get("max_nodes", 80) or 80))
+        st = ctrl.get_state(max_nodes=req.max_nodes)
         self._send_json({"success": True, "state": st})
     except Exception as exc:
         self._send_json({"success": False, "error": str(exc)}, status=500)
@@ -771,8 +781,13 @@ def post_desktop_abort(self: Any, ctx: RouteContext) -> None:
 
 
 def post_desktop_verify_webapp(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    target_url = str(body.get("url") or "").strip()
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, DesktopVerifyWebappRequest)
+        else validate_payload(DesktopVerifyWebappRequest, ctx.body or {})
+    )
+    target_url = req.url.strip()
     srv_addr = getattr(getattr(self, "server", None), "server_address", None)
     extra_blocked_verify_list: list[int] = []
     if isinstance(srv_addr, tuple) and len(srv_addr) >= 2:
@@ -802,8 +817,8 @@ def post_desktop_verify_webapp(self: Any, ctx: RouteContext) -> None:
     extra_blocked_verify: tuple[int, ...] = tuple(extra_blocked_verify_list)
     rep = webapp_verifier.verify_live_webapp(
         target_url,
-        timeout_sec=float(body.get("timeout_sec") or 8.0),
-        capture_screenshot=bool(body.get("capture_screenshot", False)),
+        timeout_sec=req.timeout_sec,
+        capture_screenshot=req.capture_screenshot,
         extra_blocked_ports=extra_blocked_verify,
     )
     status_code = 200 if rep.engine != "blocked" else 400
@@ -952,7 +967,11 @@ def register_routes(registry: RouteRegistry) -> None:
         namespace="system",
     )
     registry.register(
-        "POST", "/api/desktop/state", post_desktop_state, namespace="system"
+        "POST",
+        "/api/desktop/state",
+        post_desktop_state,
+        namespace="system",
+        request_schema=DesktopStateRequest,
     )
     registry.register(
         "POST",
@@ -983,6 +1002,7 @@ def register_routes(registry: RouteRegistry) -> None:
         "/api/desktop/verify_webapp",
         post_desktop_verify_webapp,
         namespace="system",
+        request_schema=DesktopVerifyWebappRequest,
     )
     registry.register(
         "POST",
