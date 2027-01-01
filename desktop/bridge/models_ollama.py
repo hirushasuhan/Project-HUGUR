@@ -98,6 +98,13 @@ _VALID_PRELOAD_ERROR_CODES = frozenset(
 def _classify_preload_error(exc: Any, runtime: str = "") -> tuple[str, str]:
     """Classify a preload exception into (error_code, user_friendly_message)."""
     raw = str(exc or "").strip()
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            payload = json.loads(exc.read(4096).decode("utf-8", errors="replace"))
+            if isinstance(payload, dict) and isinstance(payload.get("error"), str):
+                raw = payload["error"].strip()[:400]
+        except (OSError, ValueError, UnicodeError):
+            pass
     low = raw.lower()
     rt_label = "Ollama" if runtime == "ollama" else (runtime or "Local runtime")
 
@@ -451,7 +458,19 @@ def _resolve_local_model_runtime(
 ) -> tuple[str, Path | None]:
     """Classifies model_name as ('ollama', None), ('llama.cpp', Path), or ('non_local', None)."""
     clean = (model_name or "").strip()
-    if not clean or clean.lower() in _VIRTUAL_MODEL_PRESETS or is_cloud_model(clean):
+    image_tags = {
+        "cloudflare-flux-schnell",
+        "pollinations-flux",
+        "hf-flux-schnell",
+        "sd-turbo",
+        "flux-1-schnell-q4",
+    }
+    if (
+        not clean
+        or clean.lower() in _VIRTUAL_MODEL_PRESETS
+        or clean.lower() in image_tags
+        or is_cloud_model(clean)
+    ):
         return "non_local", None
     mgr = sidecar_mgr or _get_active_sidecar_manager()
     try:
