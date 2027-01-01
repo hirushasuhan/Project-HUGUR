@@ -21,26 +21,31 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       pushed_fix: ${{ steps.resolve.outputs.pushed_fix }}
     steps:
       - name: Checkout PR branch (with PAT so CI re-triggers on push)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.ref }}
           fetch-depth: 0
           token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Fetch trusted bot script strictly from base branch
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
-          git fetch origin ${{ github.base_ref }}
+          git fetch origin "$BASE_REF"
           mkdir -p /tmp/trusted-bot
-          git show origin/${{ github.base_ref }}:.github/scripts/ai_pr_bot.py > /tmp/trusted-bot/ai_pr_bot.py
+          git show "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
 
       - name: Resolve conflicts & sync with base branch
         id: resolve
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           LAST_MSG=$(git log -1 --pretty=%B)
           if echo "$LAST_MSG" | grep -qE '\[ai-conflict-resolved\]|\[ai-sync\]'; then
@@ -53,7 +58,7 @@ jobs:
           git config user.email "hugur-ai-bot@users.noreply.github.com"
 
           set +e
-          python3 /tmp/trusted-bot/ai_pr_bot.py resolve "${{ github.base_ref }}" > /tmp/resolve.log 2>&1
+          python3 /tmp/trusted-bot/ai_pr_bot.py resolve "$BASE_REF" > /tmp/resolve.log 2>&1
           EXIT_CODE=$?
           cat /tmp/resolve.log
           set -e
@@ -67,7 +72,7 @@ jobs:
           fi
 
           if grep -qE "RESOLVED_CONFLICTS=|MERGED_CLEANLY=" /tmp/resolve.log; then
-            git push origin HEAD:${{ github.event.pull_request.head.ref }}
+            git push origin "HEAD:${HEAD_REF}"
             echo "pushed_fix=true" >> "$GITHUB_OUTPUT"
           else
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
@@ -81,18 +86,20 @@ jobs:
       !github.event.pull_request.draft &&
       needs.resolve-conflicts.outputs.pushed_fix != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout base branch (trusted code only)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.base_ref }}
 
       - name: Fetch PR diff and changed files via GitHub API
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          gh pr diff "${{ github.event.pull_request.number }}" > /tmp/pr.diff
-          gh pr view "${{ github.event.pull_request.number }}" --json files -q '.files[].path' > /tmp/pr_files.txt
+          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
+          gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
 
       - name: Run NVIDIA NIM AI Review
         env:
