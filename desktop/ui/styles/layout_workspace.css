@@ -1177,6 +1177,10 @@
     justify-content: space-between;
     gap: 8px;
     flex-shrink: 0;
+    flex-wrap: wrap;
+    position: sticky;
+    bottom: 0;
+    z-index: var(--z-raised);
   }
 
   .model-load-footer-actions {

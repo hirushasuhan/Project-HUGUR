@@ -147,7 +147,20 @@ def post_cowork_tasks_complete(self: Any, ctx: RouteContext) -> None:
     ok_c = _cowork_orchestrator.complete_task(tid, summary=summary, deliverables=deliv)
     if ok_c:
         _publish_cowork_event(tid, action="complete")
-    self._send_json({"success": ok_c, "task_id": tid})
+    task = _cowork_orchestrator.get_task(tid) if not ok_c else None
+    reason = (
+        str(task.error_message or "").strip()
+        if task is not None
+        else "Task was not found or is not running."
+    ) or "Task could not be completed in its current state."
+    self._send_json(
+        {
+            "success": ok_c,
+            "task_id": tid,
+            **({"error": reason[:170]} if not ok_c else {}),
+        },
+        status=200 if ok_c else 409,
+    )
 
 
 def post_cowork_tasks_pause(self: Any, ctx: RouteContext) -> None:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import math
 import os
 import platform
@@ -31,6 +32,7 @@ from .lazy import (
 )
 from .logging_store import _log
 from .models_ollama import is_vision_model_installed
+from .stt_installer import install_status, installed_python
 
 
 def _get_or_compile_windows_folder_picker() -> str | None:
@@ -669,7 +671,7 @@ def _module_available(module_name: str) -> bool:
 def _detect_local_audio_capabilities() -> dict[str, Any]:
     """Probe local offline STT and TTS runtimes without making any network calls."""
     stt_engines: list[str] = []
-    if _module_available("faster_whisper"):
+    if _module_available("faster_whisper") or installed_python() is not None:
         stt_engines.append("faster-whisper")
     whisper_cpp_model = os.environ.get("HUGUR_WHISPER_CPP_MODEL", "").strip()
     has_whisper_cpp_model = bool(
@@ -758,6 +760,7 @@ def _detect_local_audio_capabilities() -> dict[str, Any]:
             "models": list(_VALID_STT_MODEL_SIZES),
             "default_model": "base",
             "setup_instructions": "" if stt_engines else stt_setup,
+            "install": install_status(),
         },
         "tts": {
             "available": len(tts_engines) > 0,
@@ -770,6 +773,53 @@ def _detect_local_audio_capabilities() -> dict[str, Any]:
             "piper_needs_model": piper_needs_model,
             "piper_note": piper_note,
         },
+    }
+
+
+def _transcribe_isolated_whisper(
+    isolated_python: Path, audio_path: str, model_name: str, language: str | None
+) -> tuple[int, dict[str, Any]]:
+    worker = Path(__file__).with_name("stt_worker.py")
+    env = dict(os.environ)
+    env["HF_HUB_OFFLINE"] = "1"
+    env["TRANSFORMERS_OFFLINE"] = "1"
+    proc = subprocess.run(
+        [
+            str(isolated_python),
+            "-I",
+            str(worker),
+            audio_path,
+            model_name,
+            language or "",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        timeout=120,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return 503, {
+            "success": False,
+            "error_code": "stt_model_not_cached",
+            "error": f"Local Whisper model '{model_name}' is not cached offline or could not start.",
+            "setup_instructions": "Cache a Whisper model locally before dictation.",
+        }
+    try:
+        result = json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        return 500, {
+            "success": False,
+            "error": "Dictation runtime returned an unreadable result.",
+        }
+    return 200, {
+        "success": True,
+        "text": str(result.get("text") or ""),
+        "engine": "faster-whisper",
+        "model": model_name,
+        "language": str(result.get("language") or ""),
     }
 
 
@@ -820,6 +870,11 @@ def _transcribe_local_audio(
             tmp_path = tmp_file.name
 
         if "faster-whisper" in caps["stt"]["engines"]:
+            isolated_python = installed_python()
+            if not _module_available("faster_whisper") and isolated_python is not None:
+                return _transcribe_isolated_whisper(
+                    isolated_python, tmp_path, norm_model, norm_lang
+                )
             from faster_whisper import WhisperModel  # type: ignore
 
             with _FASTER_WHISPER_LOCK:
