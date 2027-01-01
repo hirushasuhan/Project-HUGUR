@@ -122,6 +122,7 @@ jobs:
               exit 1
             fi
             EXTRA_ARGS=()
+            # Delimit with commas so empty PR_LABELS (",,") safely falls through and label matching is exact.
             case ",${PR_LABELS}," in
               *,trust-root-approved,*)
                 EXTRA_ARGS+=(--allow-baseline-increase)

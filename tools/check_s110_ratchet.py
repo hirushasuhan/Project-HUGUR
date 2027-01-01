@@ -163,6 +163,7 @@ def parse_baseline_json(
         raise ValueError(f"Invalid {source}: 'baseline_violations' must be a dict.")
     parsed: dict[str, int] = {}
     for k, v in counts_map.items():
+        # Reject booleans explicitly because bool is a subclass of int in Python.
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             raise ValueError(
                 f"Invalid {source}: baseline count for {k!r} must be a non-negative integer, got {v!r}."
