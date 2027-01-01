@@ -86,6 +86,7 @@ TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
         "test_check_import_boundaries.py",
         "test_check_playwright_waits.py",
         "test_check_subprocess_win32.py",
+        "test_check_test_sleep_ratchet.py",
         "test_mypy_ratchet.py",
         "test_ruff_typing_gate.py",
         "test_s110_ratchet.py",
@@ -127,6 +128,10 @@ TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
 # Strict environment overrides applied when running targeted CI profiles so
 # missing required binaries fail closed instead of skipping.
 TOOLS_PROFILE_ENV: dict[str, dict[str, str]] = {
+    "python-lint": {
+        "HUGUR_REQUIRE_MYPY_TESTS": "1",
+        "HUGUR_REQUIRE_RUFF_TESTS": "1",
+    },
     "ui-stylelint": {"HUGUR_REQUIRE_STYLELINT_TESTS": "1"},
     "packaging-linux": {"HUGUR_REQUIRE_PACKAGING_TESTS": "1"},
     "packaging-win32": {"HUGUR_REQUIRE_PACKAGING_TESTS": "1"},
