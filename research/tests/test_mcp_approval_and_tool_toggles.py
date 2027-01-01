@@ -14,9 +14,9 @@ from pathlib import Path
 from unittest import mock
 
 import _bootstrap  # noqa: F401
-import mcp_client
-import mcp_hub
-from capabilities import PermissionDenied
+
+from research import mcp_client, mcp_hub
+from research.capabilities import PermissionDenied
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

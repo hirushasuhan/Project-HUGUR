@@ -18,8 +18,8 @@ from unittest.mock import MagicMock, patch
 
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 
-from pai_setup import OllamaVerificationError  # noqa: E402
-from service_manager import (  # noqa: E402
+from research.pai_setup import OllamaVerificationError  # noqa: E402
+from research.service_manager import (  # noqa: E402
     DEFAULT_CONSENT_MODE,
     OLLAMA_MAX_RESPONSE_BYTES,
     SERVICE_OFFLINE_GUIDANCE,
@@ -155,7 +155,7 @@ class TestServiceManagerADR014(unittest.TestCase):
         )
         with patch.object(mgr, "is_running", return_value=False):
             with patch(
-                "pai_setup.verify_authenticode_publisher",
+                "research.authenticode_verifier.verify_authenticode_publisher",
                 side_effect=OllamaVerificationError(guidance_err),
             ):
                 with patch("subprocess.Popen") as mock_popen:
@@ -426,7 +426,7 @@ class TestServiceManagerADR014(unittest.TestCase):
         """
         import urllib.error
 
-        from pai import call_model_generate
+        from research.pai import call_model_generate
 
         # Simulate raw WinError 10061
         mock_err = urllib.error.URLError(
@@ -435,7 +435,7 @@ class TestServiceManagerADR014(unittest.TestCase):
 
         with patch("urllib.request.urlopen", side_effect=mock_err):
             with patch(
-                "service_manager.OllamaServiceManager.ensure_service_running",
+                "research.service_manager.OllamaServiceManager.ensure_service_running",
                 return_value=(False, SERVICE_OFFLINE_GUIDANCE),
             ):
                 with self.assertRaises(RuntimeError) as ctx:

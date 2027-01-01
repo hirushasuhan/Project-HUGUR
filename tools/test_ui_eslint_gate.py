@@ -22,7 +22,7 @@ ESLINT_CONFIG = REPO_ROOT / "eslint.config.mjs"
 DESKTOP_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 EXPECTED_FIRST_PARTY_UI_JS_COUNT = 52
-EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 82
+EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 89
 ESLINT_ALL_TARGETS = (
     "desktop/ui",
     "tests",
@@ -97,7 +97,7 @@ class TestUIEslintGate(unittest.TestCase):
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
         packages = lock.get("packages", {})
 
-        for dep_name in ("eslint", "@eslint/js", "globals"):
+        for dep_name in ("eslint", "@eslint/js", "globals", "typescript-eslint"):
             version = dev_deps.get(dep_name, "")
             self.assertRegex(
                 version,
@@ -148,9 +148,21 @@ class TestUIEslintGate(unittest.TestCase):
             "desktop-frontend-and-config must include tools/eslint/package-lock.json in cache-dependency-path",
         )
         self.assertIn(
-            "./tools/eslint/node_modules/.bin/eslint desktop/ui",
+            "./tools/eslint/node_modules/.bin/eslint desktop/ui "
+            "desktop/openui_bundle/src desktop/openui_bundle/scripts "
+            "desktop/rich_bundle/src desktop/rich_bundle/scripts",
             job_block,
-            "desktop-frontend-and-config must run the locked ESLint binary on desktop/ui",
+            "desktop-frontend-and-config must run the locked ESLint binary on desktop/ui and both bundle packages",
+        )
+        self.assertIn(
+            "npm run typecheck",
+            job_block,
+            "desktop-frontend-and-config must run npm run typecheck for desktop/openui_bundle",
+        )
+        self.assertGreaterEqual(
+            job_block.count("run: npm test"),
+            2,
+            "desktop-frontend-and-config must run npm test for both openui_bundle and rich_bundle",
         )
         self.assertIn(
             "python tools/ci_gate_runner.py tools-suite --profile ui-eslint",
@@ -178,9 +190,63 @@ class TestUIEslintGate(unittest.TestCase):
         self.assertIn("npm ci --prefix tools/eslint", hook_block)
         self.assertIn("'--max-warnings', '0'", hook_block)
         self.assertIn(
-            r"files: ^(desktop/ui/.*\.js|tests/.*\.mjs|tools/.*\.(js|cjs)|desktop/(openui|rich)_bundle/.*\.(js|mjs)|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$",
+            r"files: ^(desktop/ui/.*\.js|tests/.*\.mjs|tools/.*\.(js|cjs)|desktop/(openui|rich)_bundle/.*\.(js|mjs|tsx?)|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$",
             hook_block,
         )
+
+        for bundle_hook_id, expected_dir, expected_hint in (
+            (
+                "openui-bundle-typecheck-and-test",
+                "desktop/openui_bundle",
+                "npm ci --prefix desktop/openui_bundle",
+            ),
+            (
+                "rich-bundle-test",
+                "desktop/rich_bundle",
+                "npm ci --prefix desktop/rich_bundle",
+            ),
+        ):
+            bundle_hook = _extract_pre_commit_hook_block(
+                pre_commit_text, bundle_hook_id
+            )
+            self.assertIsNotNone(
+                bundle_hook,
+                f"{bundle_hook_id} hook missing from .pre-commit-config.yaml",
+            )
+            assert bundle_hook is not None
+            self.assertIn("language: system", bundle_hook)
+            self.assertIn("pass_filenames: false", bundle_hook)
+            self.assertIn(f"files: ^{expected_dir}/", bundle_hook)
+            self.assertIn(expected_hint, bundle_hook)
+
+            bundle_entry_match = re.search(
+                r"^\s+entry:\s*(.+)$", bundle_hook, flags=re.MULTILINE
+            )
+            self.assertIsNotNone(
+                bundle_entry_match, f"{bundle_hook_id} hook missing entry:"
+            )
+            assert bundle_entry_match is not None
+            bundle_argv = shlex.split(bundle_entry_match.group(1).strip())
+            if bundle_argv and bundle_argv[0] == "python":
+                bundle_argv[0] = sys.executable
+            with tempfile.TemporaryDirectory(prefix="bundle-missing-nm-") as tmp_dir:
+                proc = subprocess.run(
+                    bundle_argv,
+                    cwd=tmp_dir,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=False,
+                )
+                self.assertNotEqual(
+                    proc.returncode,
+                    0,
+                    f"{bundle_hook_id} must fail closed when node_modules is missing",
+                )
+                self.assertIn(
+                    expected_hint,
+                    f"{proc.stdout}\n{proc.stderr}",
+                )
 
         # Negative control: running the entry command when tools/eslint/node_modules is missing
         # must fail closed with an actionable `npm ci --prefix tools/eslint` install hint.
@@ -434,6 +500,86 @@ class TestUIEslintGate(unittest.TestCase):
                     expected_rule,
                     reported_error_rules,
                     f"Expected blocking error {expected_rule!r} for {name}, got {reported_error_rules}",
+                )
+
+    def test_positive_and_negative_controls_for_bundle_eslint_targets(self) -> None:
+        bundle_targets = (
+            REPO_ROOT / "desktop" / "openui_bundle" / "src",
+            REPO_ROOT / "desktop" / "openui_bundle" / "scripts",
+            REPO_ROOT / "desktop" / "rich_bundle" / "src",
+            REPO_ROOT / "desktop" / "rich_bundle" / "scripts",
+        )
+        for target in bundle_targets:
+            proc = self._run_eslint(target)
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"ESLint on {target.relative_to(REPO_ROOT).as_posix()} must exit 0, "
+                f"got {proc.returncode}: stdout={proc.stdout[:1000]!r} stderr={proc.stderr!r}",
+            )
+            payload = json.loads(proc.stdout)
+            self.assertGreater(
+                len(payload),
+                0,
+                f"Expected ESLint to lint at least one file under {target}",
+            )
+            error_count = sum(entry.get("errorCount", 0) for entry in payload)
+            self.assertEqual(
+                error_count,
+                0,
+                f"Expected 0 ESLint errors under {target.relative_to(REPO_ROOT).as_posix()}",
+            )
+
+        bundle_negatives = (
+            (
+                REPO_ROOT / "desktop" / "openui_bundle" / "src",
+                "bad_openui_fixture.ts",
+                "export function dead(): number { return 1; const x = 2; return x; }\n",
+                "no-unreachable",
+            ),
+            (
+                REPO_ROOT / "desktop" / "openui_bundle" / "scripts",
+                "bad_openui_script.mjs",
+                "export function bad() { return missingBundleVar + 1; }\n",
+                "no-undef",
+            ),
+            (
+                REPO_ROOT / "desktop" / "rich_bundle" / "src",
+                "bad_rich_entry.js",
+                "export const cfg = { a: 1, a: 2 };\n",
+                "no-dupe-keys",
+            ),
+            (
+                REPO_ROOT / "desktop" / "rich_bundle" / "scripts",
+                "bad_rich_script.mjs",
+                "export function bad() { return missingRichVar + 1; }\n",
+                "no-undef",
+            ),
+        )
+        for parent_dir, filename, body, expected_rule in bundle_negatives:
+            with tempfile.TemporaryDirectory(
+                prefix="eslint-bundle-neg-", dir=str(parent_dir)
+            ) as tmp_dir:
+                fixture_path = Path(tmp_dir) / filename
+                fixture_path.write_text(body, encoding="utf-8")
+                proc = self._run_eslint(fixture_path)
+                self.assertEqual(
+                    proc.returncode,
+                    1,
+                    f"Expected ESLint to fail (exit 1) for {filename}, got {proc.returncode}: "
+                    f"stdout={proc.stdout!r} stderr={proc.stderr!r}",
+                )
+                payload = json.loads(proc.stdout)
+                reported_error_rules = {
+                    msg["ruleId"]
+                    for entry in payload
+                    for msg in entry.get("messages", [])
+                    if msg.get("severity") == 2
+                }
+                self.assertIn(
+                    expected_rule,
+                    reported_error_rules,
+                    f"Expected blocking error {expected_rule!r} for {filename}, got {reported_error_rules}",
                 )
 
     def test_repaired_app_js_paths_execute_without_reference_error(self) -> None:

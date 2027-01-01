@@ -1797,7 +1797,7 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             self.assertIn(pkg, linux_block)
 
         uses_refs = re.findall(r"uses:\s+([^\s#]+)", linux_block)
-        self.assertGreaterEqual(len(uses_refs), 3)
+        self.assertGreaterEqual(len(uses_refs), 4)
         for ref in uses_refs:
             self.assertRegex(
                 ref,
@@ -1809,6 +1809,16 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
             "dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1",
             linux_block,
         )
+        self.assertIn(
+            "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+            linux_block,
+        )
+        self.assertIn("python-version: '3.12'", linux_block)
+        self.assertIn("python tools/check_unsafe_isolation.py", linux_block)
+        self.assertIn(
+            "python tools/ci_gate_runner.py tools-suite --profile unsafe-isolation",
+            linux_block,
+        )
         self.assertIn("toolchain: 1.100.1", linux_block)
         self.assertIn("clippy", linux_block)
         self.assertIn("actions/cache@", linux_block)
@@ -1816,7 +1826,10 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
         self.assertIn("${{ runner.os }}", linux_block)
         self.assertIn("working-directory: desktop/src-tauri", linux_block)
         self.assertIn("cargo fmt --all --check", linux_block)
-        self.assertIn("cargo clippy --all-targets -- -D warnings", linux_block)
+        self.assertIn(
+            "cargo clippy --all-targets -- -D warnings -D clippy::undocumented_unsafe_blocks",
+            linux_block,
+        )
         self.assertIn("cargo test", linux_block)
 
     def test_bridge_route_validator_wiring(self) -> None:
@@ -3108,6 +3121,30 @@ class TestDesktopCiPathFilter(unittest.TestCase):
                 )
                 self.assertFalse(res.fail_open)
 
+        # Direct verification that _is_deleted_browser_test_candidate recognizes deleted
+        # desktop/tests/test_*.py files (including non-browser unit tests) and rejects
+        # existing files or non-test files.
+        self.assertTrue(
+            self.helper._is_deleted_browser_test_candidate(
+                "desktop/tests/test_deleted_unit.py", REPO_ROOT
+            )
+        )
+        self.assertTrue(
+            self.helper._is_deleted_browser_test_candidate(
+                "desktop/tests/browser/test_deleted_browser.py", REPO_ROOT
+            )
+        )
+        self.assertFalse(
+            self.helper._is_deleted_browser_test_candidate(
+                "desktop/tests/test_team_para_memory_handler.py", REPO_ROOT
+            )
+        )
+        self.assertFalse(
+            self.helper._is_deleted_browser_test_candidate(
+                "desktop/tests/helper_removed.py", REPO_ROOT
+            )
+        )
+
     def test_fail_open_when_browser_test_discovery_raises(self) -> None:
         import ci_gate_runner
 
@@ -3467,7 +3504,24 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         self.assertIn('"tools/ci_gate_runner.py"', filter_text)
         self.assertIn('"tools/playwright_test_helper.py"', filter_text)
         self.assertIn("python tools/ci_gate_runner.py js-suite", frontend_block)
+        self.assertIn(
+            "python tools/ci_gate_runner.py desktop-unit-suite", frontend_block
+        )
         self.assertNotIn("discover_root_js_test_files", frontend_block)
+
+        discovered_desktop_units = {
+            path.relative_to(REPO_ROOT).as_posix()
+            for path in ci_gate_runner.discover_desktop_unit_test_files(REPO_ROOT)
+        }
+        self.assertIn(
+            "desktop/tests/test_team_para_memory_handler.py",
+            discovered_desktop_units,
+        )
+        for path_str in discovered_desktop_units:
+            self.assertFalse(
+                path_str.startswith("desktop/tests/browser/"),
+                f"desktop-unit-suite must exclude browser tests: {path_str}",
+            )
 
     def test_windows_ci_runs_root_unit_and_js_suites_on_windows_and_linux(
         self,

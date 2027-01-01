@@ -26,7 +26,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import pai
+from research import pai
 
 
 class MockModelServer:
@@ -290,7 +290,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
         """Scenario 5: Sandbox capability probe failure or router refusal returns exit 5."""
         # 5a. Sandbox behavioural probe refusal
         with mock.patch(
-            "sandbox.probe_system_boundary",
+            "research.sandbox.probe_system_boundary",
             return_value=(False, "Mock boundary compromise"),
         ):
             with self.assertRaises(SystemExit) as ctx:
@@ -310,7 +310,7 @@ class TestPaiCodeEndToEnd(unittest.TestCase):
 
         # 5b. Router refusal when no --model override is provided and RAM insufficient
         with mock.patch.object(pai.ModelRouter, "route") as mock_route:
-            from router import RouteDecision
+            from research.router import RouteDecision
 
             mock_route.return_value = RouteDecision(
                 selected_model=None,

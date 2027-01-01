@@ -6,19 +6,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import agency_registry
-import auto_memory
-import context_engine
-import cowork
-import eval_harness
-import ingest
-import multi_agent
-import plugin_manager
-import reasoning_engine
-import skill_learner
-import thinking_engine
-
-from desktop.bridge_server import ChatJobManager, PAIBridgeHandler
+from desktop.bridge_server import ChatJobManager
+from research import (
+    agency_registry,
+    auto_memory,
+    context_engine,
+    cowork,
+    eval_harness,
+    ingest,
+    multi_agent,
+    plugin_manager,
+    reasoning_engine,
+    skill_learner,
+    thinking_engine,
+)
 
 
 def _synth_secret_token() -> str:
@@ -57,8 +58,11 @@ class TestConversationalCoreferenceAndMemory(unittest.TestCase):
                 "content": "Bitcoin is trading near 95000 USD today.",
             },
         ]
-        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        aligned_q, _ctx = handler._compact_and_align_conversation_history(
+        from desktop.bridge.chat_pipeline_prep import (
+            compact_and_align_conversation_history,
+        )
+
+        aligned_q, _ctx = compact_and_align_conversation_history(
             history, "eeka ada wadi welada?"
         )
         self.assertIn("Bitcoin", aligned_q)
@@ -545,9 +549,7 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
     def test_ecc_merged_agents_skills_commands_and_pc_diagnostics(self):
         from unittest.mock import patch
 
-        import agency_registry
-        import pc_diagnostics
-        import plugin_manager
+        from research import agency_registry, pc_diagnostics, plugin_manager
 
         # 1. Agent catalog deduplication: no duplicate IDs, ECC overlaps merged with ecc_aliases
         agents = agency_registry.load_agency_catalog(force_reload=True)
@@ -834,9 +836,7 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         import os
         from unittest.mock import patch
 
-        import github_tools
-        import internet_service
-        import terminal_executor
+        from research import github_tools, internet_service, terminal_executor
 
         # 1. GitHub Singlish + English intent classification (read-only vs HITL mutation)
         self.assertEqual(
@@ -917,9 +917,7 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self,
     ) -> None:
 
-        import internet_service
-        import mcp_hub
-        import pc_diagnostics
+        from research import internet_service, mcp_hub, pc_diagnostics
 
         # 1. Standalone questions must NOT inherit prior turn entities via coreference
         hist = [
@@ -951,12 +949,15 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         self.assertNotIn("Donald", c_mod.resolved_search_query)
 
         # Bridge helper must likewise keep standalone questions isolated
-        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        q_pres, _ = handler._compact_and_align_conversation_history(
+        from desktop.bridge.chat_pipeline_prep import (
+            compact_and_align_conversation_history,
+        )
+
+        q_pres, _ = compact_and_align_conversation_history(
             hist, "who is the president of the us?"
         )
         self.assertNotIn("WPA2", q_pres)
-        q_mod, _ = handler._compact_and_align_conversation_history(
+        q_mod, _ = compact_and_align_conversation_history(
             hist_trump, "what model aye you?"
         )
         self.assertNotIn("Donald", q_mod)
@@ -1157,12 +1158,11 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
     def test_natural_image_routing_interactive_questions_and_dev_terminal_permissions(
         self,
     ) -> None:
-        import terminal_executor
-
         from desktop.bridge_server import (
             _extract_llm_image_action_json,
             _extract_natural_image_prompt,
         )
+        from research import terminal_executor
 
         # 1. Natural language & typo image intent detection + negative controls for web/code queries
         self.assertEqual(
@@ -1306,7 +1306,7 @@ class TestSelfEvolvingSkillLearnerAndAgency(unittest.TestCase):
         import copy
         from unittest import mock
 
-        import multi_agent
+        from research import multi_agent
 
         with tempfile.TemporaryDirectory() as td:
             pm = plugin_manager.PluginBundleManager(

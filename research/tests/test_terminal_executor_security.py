@@ -31,7 +31,7 @@ except ImportError:
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import terminal_executor  # noqa: E402
+from research import terminal_executor  # noqa: E402
 
 
 class TestTerminalCommandTokenizerAndClassifier(unittest.TestCase):

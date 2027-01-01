@@ -29,26 +29,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-if __package__ == "research":
-    from research import ephemeral_policy, ingest, path_security
-    from research.atomic_io import atomic_write_json
-    from research.plugin_manager import (
-        PluginBundleManager,
-        PluginScanner,
-        parse_skill_md_frontmatter,
-        sanitize_skill_slug,
-    )
-else:
-    import ephemeral_policy
-    import ingest
-    import path_security  # type: ignore[no-redef]
-    from atomic_io import atomic_write_json
-    from plugin_manager import (
-        PluginBundleManager,
-        PluginScanner,
-        parse_skill_md_frontmatter,
-        sanitize_skill_slug,
-    )
+from research import ephemeral_policy, ingest, path_security
+from research.atomic_io import atomic_write_json
+from research.plugin_manager import (
+    PluginBundleManager,
+    PluginScanner,
+    parse_skill_md_frontmatter,
+    sanitize_skill_slug,
+)
 
 
 @dataclass

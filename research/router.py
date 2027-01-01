@@ -41,25 +41,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-if __package__:
-    from .config import (
-        get_machine_profile_path,
-        get_user_config_path,
-        load_machine_profile,
-        load_user_config,
-    )
-    from .hardware_telemetry import HardwareBudget, HardwareTelemetry
-else:
-    from config import (  # type: ignore[no-redef]
-        get_machine_profile_path,
-        get_user_config_path,
-        load_machine_profile,
-        load_user_config,
-    )
-    from hardware_telemetry import (  # type: ignore[no-redef]
-        HardwareBudget,
-        HardwareTelemetry,
-    )
+from .config import (
+    get_machine_profile_path,
+    get_user_config_path,
+    load_machine_profile,
+    load_user_config,
+)
+from .hardware_telemetry import HardwareBudget, HardwareTelemetry
 
 DEFAULT_SINGLISH_THRESHOLD = 1.2
 
@@ -690,16 +678,10 @@ class ModelRouter:
         Enforces local loopback check on base_url to prevent SSRF / probing.
         Uses exact name matching and priority resolution for multiple loaded models.
         """
-        try:
-            from research.service_manager import (
-                fetch_ollama_ps,
-                validate_ollama_loopback_endpoint,
-            )
-        except ImportError:
-            from service_manager import (
-                fetch_ollama_ps,
-                validate_ollama_loopback_endpoint,
-            )
+        from research.service_manager import (
+            fetch_ollama_ps,
+            validate_ollama_loopback_endpoint,
+        )
 
         url = base_url or os.environ.get("PAI_MODEL_URL", "http://127.0.0.1:11434")
         validate_ollama_loopback_endpoint(url)

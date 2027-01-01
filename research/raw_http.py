@@ -19,10 +19,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass
 
-if __package__:
-    from .net_guard import validate_url
-else:
-    from net_guard import validate_url  # type: ignore[no-redef]
+from research.net_guard import validate_url
 
 MAX_HEADER_BYTES = 64 * 1024
 

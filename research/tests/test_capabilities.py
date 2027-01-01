@@ -7,9 +7,9 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from agent_core import StatelessAgentCore
-from benchmark import OfflineNetwork
-from capabilities import Grant, PermissionDenied, Risk, Tool, ToolBroker
+from research.agent_core import StatelessAgentCore
+from research.benchmark import OfflineNetwork
+from research.capabilities import Grant, PermissionDenied, Risk, Tool, ToolBroker
 
 LOG = []
 

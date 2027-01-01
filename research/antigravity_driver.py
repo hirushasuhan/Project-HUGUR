@@ -21,28 +21,16 @@ from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-try:
-    from research import ingest
-    from research.capabilities import (
-        Grant,
-        PermissionDenied,
-        Risk,
-        Tool,
-        ToolBroker,
-        ToolRequest,
-    )
-    from research.subprocess_win32 import no_window_kwargs
-except ModuleNotFoundError:
-    import ingest
-    from capabilities import (
-        Grant,
-        PermissionDenied,
-        Risk,
-        Tool,
-        ToolBroker,
-        ToolRequest,
-    )
-    from subprocess_win32 import no_window_kwargs
+from research import ingest
+from research.capabilities import (
+    Grant,
+    PermissionDenied,
+    Risk,
+    Tool,
+    ToolBroker,
+    ToolRequest,
+)
+from research.subprocess_win32 import no_window_kwargs
 
 
 def make_antigravity_broker(

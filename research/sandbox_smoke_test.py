@@ -19,15 +19,12 @@ import subprocess
 import sys
 import time
 
-if __package__:
-    from .sandbox_policy import (
-        SandboxSpec,
-        make_wsb,
-        read_sandbox_results,
-        validate_wsb,
-    )
-else:
-    from sandbox_policy import SandboxSpec, make_wsb, read_sandbox_results, validate_wsb  # type: ignore[no-redef]
+from research.sandbox_policy import (
+    SandboxSpec,
+    make_wsb,
+    read_sandbox_results,
+    validate_wsb,
+)
 
 SANDBOX_EXE = r"C:\Windows\System32\WindowsSandbox.exe"
 

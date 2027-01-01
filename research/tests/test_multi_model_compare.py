@@ -16,11 +16,12 @@ from unittest import mock
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import conversation_dag  # noqa: E402
-import council  # noqa: E402
-
 import desktop.bridge_server as bridge_server  # noqa: E402
 from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
+from research import (  # noqa: E402
+    conversation_dag,
+    council,
+)
 
 
 def _fake_secret_token() -> str:

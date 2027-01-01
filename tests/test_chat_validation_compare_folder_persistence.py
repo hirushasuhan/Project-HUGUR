@@ -706,6 +706,7 @@ class TestBackendComparePcControlGuard(unittest.TestCase):
         self,
     ) -> None:
         from desktop import bridge_server
+        from desktop.bridge.controllers import chat as chat_controller
 
         captured_bodies: list[dict] = []
         done_event = threading.Event()
@@ -715,17 +716,17 @@ class TestBackendComparePcControlGuard(unittest.TestCase):
             def _send_json(self, data: dict, status: int = 200) -> None:
                 sent_responses.append((status, data))
 
-            def _execute_chat_pipeline_sync(
-                self, body: dict, task_id: str | None = None
-            ) -> dict:
-                captured_bodies.append(dict(body))
-                if len(captured_bodies) >= 2:
-                    done_event.set()
-                return {
-                    "success": True,
-                    "response": f"reply from {body.get('model')}",
-                    "model": body.get("model"),
-                }
+        def _fake_execute_chat_pipeline_sync(
+            body: dict, task_id: str | None = None
+        ) -> dict:
+            captured_bodies.append(dict(body))
+            if len(captured_bodies) >= 2:
+                done_event.set()
+            return {
+                "success": True,
+                "response": f"reply from {body.get('model')}",
+                "model": body.get("model"),
+            }
 
         handler = _FakeHandler()
         body = {
@@ -742,6 +743,11 @@ class TestBackendComparePcControlGuard(unittest.TestCase):
 
         with (
             mock.patch.object(
+                chat_controller,
+                "execute_chat_pipeline_sync",
+                side_effect=_fake_execute_chat_pipeline_sync,
+            ),
+            mock.patch.object(
                 bridge_server, "is_cloud_model", side_effect=lambda _m: True
             ),
             mock.patch.object(
@@ -757,7 +763,7 @@ class TestBackendComparePcControlGuard(unittest.TestCase):
                 bridge_server._chat_job_manager, "emit_event", return_value=None
             ),
         ):
-            bridge_server.PAIBridgeHandler._handle_chat_compare_submit(
+            chat_controller.handle_chat_compare_submit(
                 handler, body, ["llama3.2:3b", "qwen2.5:7b"]
             )
             self.assertTrue(

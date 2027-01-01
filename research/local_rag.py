@@ -38,14 +38,9 @@ try:
 except ImportError:
     _np = None
 
-if __package__:
-    from . import ephemeral_policy
-    from .data_verifier import DataVerifier
-    from .ingest import wrap_untrusted_envelope
-else:
-    import ephemeral_policy  # type: ignore[no-redef]
-    from data_verifier import DataVerifier  # type: ignore[no-redef]
-    from ingest import wrap_untrusted_envelope  # type: ignore[no-redef]
+from research import ephemeral_policy
+from research.data_verifier import DataVerifier
+from research.ingest import wrap_untrusted_envelope
 
 _log = logging.getLogger(__name__)
 

@@ -14,14 +14,7 @@ from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-if __package__:
-    from .net_guard import OfflineModeRejected, UrlRejected, is_internet_enabled
-else:
-    from net_guard import (  # type: ignore[no-redef]
-        OfflineModeRejected,
-        UrlRejected,
-        is_internet_enabled,
-    )
+from research.net_guard import OfflineModeRejected, UrlRejected, is_internet_enabled
 
 DEFAULT_ALLOWED_DOMAINS = ("wikipedia.org", "duckduckgo.com")
 

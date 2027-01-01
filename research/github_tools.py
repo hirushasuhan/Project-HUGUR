@@ -27,11 +27,8 @@ if __package__ == "research":
     from research import credential_store, ingest, internet_service, net_guard
     from research.subprocess_win32 import no_window_kwargs
 else:
-    import credential_store
-    import ingest
-    import internet_service
-    import net_guard
-    from subprocess_win32 import no_window_kwargs
+    from research import credential_store, ingest, internet_service, net_guard
+    from research.subprocess_win32 import no_window_kwargs
 
 _SAFE_REPO_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _SAFE_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")

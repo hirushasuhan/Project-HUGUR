@@ -247,7 +247,10 @@ class TestBridgeLazyProxySemantics(unittest.TestCase):
             "bridge_server_lazy_mode2_test", str(BRIDGE_SERVER_PATH)
         )
         mod = importlib.util.module_from_spec(spec)
-        with patch("importlib.import_module", side_effect=fake_import):
+        with (
+            patch.object(sys, "path", [str(RESEARCH_DIR), *sys.path]),
+            patch("importlib.import_module", side_effect=fake_import),
+        ):
             spec.loader.exec_module(mod)
             # Trigger lazy resolution while in Mode 2
             self.assertIn("openai", mod.CLOUD_PROVIDERS)

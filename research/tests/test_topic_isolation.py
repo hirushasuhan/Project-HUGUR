@@ -6,12 +6,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import context_engine
-import conversation_dag
-import thinking_engine
-import topic_router
-
 from desktop.bridge_server import ChatJobManager, PAIBridgeHandler
+from research import context_engine, conversation_dag, thinking_engine, topic_router
 
 
 def _fake_github_token() -> str:
@@ -47,8 +43,11 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         self.assertEqual(len(dag.branches), 2)
 
         # Bridge compaction must also emit zero stale history for unrelated side questions
-        handler = PAIBridgeHandler.__new__(PAIBridgeHandler)
-        aligned_q, compacted_prompt = handler._compact_and_align_conversation_history(
+        from desktop.bridge.chat_pipeline_prep import (
+            compact_and_align_conversation_history,
+        )
+
+        aligned_q, compacted_prompt = compact_and_align_conversation_history(
             history, "Explain photosynthesis in simple terms"
         )
         self.assertEqual(aligned_q, "Explain photosynthesis in simple terms")
@@ -820,9 +819,8 @@ class TestConversationDAGAndTopicIsolation(unittest.TestCase):
         import os
         from unittest import mock
 
-        import graph_bridge
-
         from desktop import bridge_server
+        from research import graph_bridge
 
         class _StopAfterRouting(Exception):
             pass

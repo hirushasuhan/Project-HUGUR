@@ -12,9 +12,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import quota_engine
-from atomic_io import interprocess_lock
-from quota_engine import QuotaLedger
+from research import quota_engine
+from research.atomic_io import interprocess_lock
+from research.quota_engine import QuotaLedger
 
 PROVIDER = "groq"
 KEY = "contention-test-key"
