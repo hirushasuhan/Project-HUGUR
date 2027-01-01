@@ -1081,23 +1081,31 @@ vm.runInContext(bundle, ctx);
                         "custom-model-trigger",
                     )
                     page.keyboard.press("ArrowDown")
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => document.getElementById('custom-model-trigger')?.getAttribute('aria-expanded') === 'true'",
+                        timeout=5000,
+                    )
                     self.assertEqual(trigger_btn.get_attribute("aria-expanded"), "true")
                     page.keyboard.press("Escape")
-                    page.wait_for_timeout(100)
+                    page.wait_for_function(
+                        "() => document.getElementById('custom-model-trigger')?.getAttribute('aria-expanded') === 'false'",
+                        timeout=5000,
+                    )
                     self.assertEqual(
                         trigger_btn.get_attribute("aria-expanded"), "false"
                     )
-                    page.evaluate(
-                        """() => {
-                            const sel = document.getElementById("header-model-select");
-                            if (sel) {
-                                sel.value = "auto:fast";
-                                sel.dispatchEvent(new Event("change"));
-                            }
-                        }"""
-                    )
-                    page.wait_for_timeout(150)
+                    with page.expect_response(
+                        lambda r: "/api/models/switch" in r.url, timeout=5000
+                    ):
+                        page.evaluate(
+                            """() => {
+                                const sel = document.getElementById("header-model-select");
+                                if (sel) {
+                                    sel.value = "auto:fast";
+                                    sel.dispatchEvent(new Event("change"));
+                                }
+                            }"""
+                        )
                     self.assertIn("auto:fast", switch_requests)
 
                     # 2. #toggle-internet checkbox reachable via focus & Space key (without touching team mode)
@@ -1112,7 +1120,9 @@ vm.runInContext(bundle, ctx);
                     modal_confirm = page.locator("#btn-confirm-online-consent-modal")
                     if modal_confirm.is_visible():
                         modal_confirm.click()
-                    page.wait_for_timeout(100)
+                    page.evaluate(
+                        "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+                    )
                     if page.locator("#chat-options-popover").is_visible():
                         page.keyboard.press("Escape")
                     self.assertEqual(
@@ -1147,7 +1157,15 @@ vm.runInContext(bundle, ctx);
                     del_btn = page.locator(".btn-delete-session").first
                     session_btn.focus()
                     page.keyboard.press("Tab")
-                    page.wait_for_timeout(200)
+                    page.wait_for_function(
+                        "() => document.activeElement?.classList.contains('btn-delete-session')",
+                        timeout=5000,
+                    )
+                    page.evaluate(
+                        "() => Promise.allSettled("
+                        "document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)"
+                        ").then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"
+                    )
                     self.assertTrue(
                         page.evaluate(
                             "document.activeElement && document.activeElement.classList.contains('btn-delete-session')"

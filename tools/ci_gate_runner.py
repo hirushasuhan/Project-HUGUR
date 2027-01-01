@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across thirteen gate modes:
+structured pass (0) and fail (1) exit codes across fourteen gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -84,6 +84,7 @@ TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
     "ui-eslint": ("test_ui_eslint_gate.py",),
     "python-lint": (
         "test_check_import_boundaries.py",
+        "test_check_playwright_waits.py",
         "test_check_subprocess_win32.py",
         "test_mypy_ratchet.py",
         "test_ruff_typing_gate.py",
@@ -1980,12 +1981,34 @@ def run_packaging_suite(
     return 0 if passed else 1
 
 
+def run_playwright_waits_guard(repo_root: Path = REPO_ROOT) -> int:
+    """Runs the AST Playwright deterministic-wait lint guard across discovered browser tests."""
+    guard_path = repo_root / "tools" / "check_playwright_waits.py"
+    if not guard_path.is_file():
+        print(
+            f"FATAL: Playwright waits guard not found at {guard_path}",
+            file=sys.stderr,
+        )
+        return 1
+    spec = importlib.util.spec_from_file_location("check_playwright_waits", guard_path)
+    if spec is None or spec.loader is None:
+        print(
+            f"FATAL: Unable to load Playwright waits guard from {guard_path}",
+            file=sys.stderr,
+        )
+        return 1
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return int(mod.main(["--repo-root", str(repo_root)]))
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
-            "browser-suite, root-unit-suite, desktop-scripts, desktop-unit-suite, "
+            "browser-suite, playwright-waits, root-unit-suite, desktop-scripts, desktop-unit-suite, "
             "tools-suite, tools-unit-suite, js-suite, terminal-security-suite, "
             "packaging-suite)."
         )
@@ -1998,6 +2021,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "full-suite",
             "differential",
             "browser-suite",
+            "playwright-waits",
             "root-unit-suite",
             "desktop-scripts",
             "desktop-unit-suite",
@@ -2095,6 +2119,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             verbosity=args.verbosity,
             timeout_seconds=args.timeout_seconds,
         )
+    if args.mode == "playwright-waits":
+        return run_playwright_waits_guard()
     if args.mode == "root-unit-suite":
         return run_root_unit_suite(
             platform_name=args.platform,

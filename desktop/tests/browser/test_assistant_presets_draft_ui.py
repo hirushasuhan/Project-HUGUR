@@ -229,13 +229,21 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                             }
                         }"""
                     )
-                    page.wait_for_timeout(400)
+                    page.wait_for_function(
+                        "(presetId) => typeof openPresetEditorDrawer === 'function' && Array.isArray(assistantPresets) && assistantPresets.some((p) => p.id === presetId)",
+                        arg=existing_preset["id"],
+                        timeout=5000,
+                    )
 
                     # 1. Open saved preset "Code Reviewer" and clone an Agency role -> new draft + Revert
                     page.evaluate(
                         f"() => openPresetEditorDrawer(assistantPresets.find(p => p.id === '{existing_preset['id']}'))"
                     )
-                    page.wait_for_timeout(200)
+                    page.wait_for_function(
+                        "(presetId) => document.getElementById('preset-field-id')?.value === presetId",
+                        arg=existing_preset["id"],
+                        timeout=5000,
+                    )
 
                     self.assertEqual(
                         page.locator("#preset-field-id").input_value(),
@@ -261,7 +269,9 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                     page.click(
                         '#preset-agency-picker-list [data-agency-id="security-auditor"]'
                     )
-                    page.wait_for_timeout(200)
+                    page.wait_for_selector(
+                        "#preset-cloned-draft-banner:not(.hidden)", timeout=5000
+                    )
 
                     self.assertEqual(
                         page.locator("#preset-field-id").input_value(),
@@ -293,7 +303,11 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
 
                     # Click Revert and verify every pre-clone field & edit mode are restored
                     page.click("#btn-preset-revert-clone")
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "(presetId) => document.getElementById('preset-field-id')?.value === presetId",
+                        arg=existing_preset["id"],
+                        timeout=5000,
+                    )
                     self.assertEqual(
                         page.locator("#preset-field-id").input_value(),
                         existing_preset["id"],
@@ -330,9 +344,14 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                     page.click(
                         '#preset-agency-picker-list [data-agency-id="security-auditor"]'
                     )
-                    page.wait_for_timeout(150)
+                    page.wait_for_selector(
+                        "#preset-cloned-draft-banner:not(.hidden)", timeout=5000
+                    )
                     page.click("#btn-preset-save")
-                    page.wait_for_timeout(300)
+                    page.wait_for_function(
+                        "() => Array.isArray(assistantPresets) && assistantPresets.some((p) => p.name === 'Security Auditor')",
+                        timeout=5000,
+                    )
 
                     post_preset_calls = [
                         r
@@ -368,7 +387,9 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                     page.evaluate(
                         f"() => openPresetEditorDrawer(assistantPresets.find(p => p.id === '{existing_preset['id']}'))"
                     )
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(
+                        "#preset-collections-sync-status:not(.hidden)", timeout=5000
+                    )
                     self.assertTrue(
                         page.locator("#preset-collections-sync-status").is_visible()
                     )
@@ -392,7 +413,11 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                     page.wait_for_selector(
                         '#preset-mcp-list input[value="slack"]', timeout=5000
                     )
-                    page.wait_for_timeout(150)
+                    page.wait_for_selector(
+                        "#preset-collections-sync-status.hidden",
+                        state="attached",
+                        timeout=5000,
+                    )
 
                     self.assertFalse(
                         page.locator("#preset-collections-sync-status").is_visible()
@@ -425,17 +450,31 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                     page.evaluate(
                         f"() => openPresetEditorDrawer(assistantPresets.find(p => p.id === '{existing_preset['id']}'))"
                     )
-                    page.wait_for_timeout(80)
+                    page.wait_for_selector(
+                        "#preset-collections-sync-status:not(.hidden)", timeout=5000
+                    )
                     # Open another preset immediately with ungated fetches
                     fetch_gates["collections"] = None
                     fetch_gates["mcp"] = None
                     page.evaluate(
                         f"() => openPresetEditorDrawer(assistantPresets.find(p => p.id === '{other_preset['id']}'))"
                     )
-                    page.wait_for_timeout(200)
-                    # Release the earlier stale fetch and confirm Docs Writer checkboxes remain intact
+                    page.wait_for_function(
+                        "() => document.getElementById('preset-field-name')?.value === 'Docs Writer'",
+                        timeout=5000,
+                    )
+                    # The test owns the response gate. Release it before waiting
+                    # for the drawer's async checklist refresh to settle.
                     stale_gate.set()
-                    page.wait_for_timeout(200)
+                    page.locator("#preset-collections-sync-status").wait_for(
+                        state="hidden", timeout=5000
+                    )
+                    page.locator("#preset-mcp-sync-status").wait_for(
+                        state="hidden", timeout=5000
+                    )
+                    page.wait_for_timeout(
+                        200
+                    )  # allow-fixed-wait: negative timing check ensuring late stale fetch response does not overwrite active preset
                     self.assertEqual(
                         page.locator("#preset-field-name").input_value(),
                         "Docs Writer",
@@ -479,7 +518,10 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                     page.wait_for_selector(
                         "#preset-import-preview-panel:not(.hidden)", timeout=5000
                     )
-                    page.wait_for_timeout(150)
+                    page.wait_for_function(
+                        "() => document.querySelectorAll('#preset-import-list .preset-import-row').length === 2",
+                        timeout=5000,
+                    )
 
                     rows = page.locator("#preset-import-list .preset-import-row")
                     self.assertEqual(rows.count(), 2)
@@ -489,7 +531,10 @@ class TestAssistantPresetEditorDraftCloneAndChecklistMergeUI(unittest.TestCase):
                     self.assertNotIn("Reasoning:", second_row_text)
 
                     page.click("#btn-preset-import-confirm")
-                    page.wait_for_timeout(300)
+                    page.wait_for_function(
+                        "() => Array.isArray(assistantPresets) && assistantPresets.some((p) => p.name === 'Deep Reasoner') && assistantPresets.some((p) => p.name === 'Default Effort Preset')",
+                        timeout=5000,
+                    )
                     by_name = {p["name"]: p for p in store.list_presets()}
                     self.assertEqual(
                         by_name["Deep Reasoner"]["reasoning_effort"], "high"
