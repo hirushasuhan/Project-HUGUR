@@ -18,7 +18,6 @@ import {
   activeProjectName,
   activeProjectPath,
   appendAssistantPlaceholder,
-  copyToClipboard,
   escapeHtml,
   pathsMatch,
   renderScrollableCodeRegion,
@@ -29,7 +28,6 @@ import {
   AriaTabController,
   BridgeConnectionStore,
   SVG_ICONS,
-  chatInput,
   fetchBridgeJson,
   getInitialBridgeStatusPayload,
   messagesList,
@@ -44,7 +42,6 @@ import {
   invokeTauri,
   isAppWindowHidden,
   showToast,
-  switchTab,
 } from "../client/lifecycle.js";
 import { loadCoworkData, loadCoworkVoiceProfile } from "../cowork/cowork_controller.js";
 import { updateActiveVersionDisplay } from "../diagnostics/health_logs.js";
@@ -66,7 +63,6 @@ import {
 } from "../security/trust_drawer.js";
 import { API_BASE, sanitizeUrl } from "../state/store.js";
 import { WorkspaceContextStore } from "../state/workspace_context_store.js";
-import { CHAT_CONTENT_SURFACE_SELECTOR } from "../ui/command_palette.js";
 import { chatSessions } from "../chat/history_db.js";
 import { availableModels } from "../models/hardware_fit.js";
 
@@ -1512,433 +1508,9 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
 }
 
 
-// 12. Native Desktop Context Menu & Browser Action Interception
-
-export function formatSelectionAsBlockquote(rawText) {
-  const normalized = String(rawText || "").replace(/\r\n?/g, "\n").trim();
-  if (!normalized) return "";
-  return normalized
-    .split("\n")
-    .map((line) => (line.trim() ? `> ${line}` : ">"))
-    .join("\n");
-}
-
-export function insertQuoteIntoChatInput(selectedText, mode = "ask") {
-  const quoteBlock = formatSelectionAsBlockquote(selectedText);
-  if (!quoteBlock) return false;
-  if (typeof switchTab === "function") {
-    switchTab("chat");
-  }
-  const inputEl = chatInput || document.getElementById("chat-input");
-  if (!inputEl) return false;
-
-  const existingDraft = String(inputEl.value || "");
-  const trimmedDraft = existingDraft.trim();
-  let nextValue;
-  if (mode === "explain") {
-    nextValue = trimmedDraft
-      ? `${quoteBlock}\n\nExplain this:\n${existingDraft}`
-      : `${quoteBlock}\n\nExplain this in detail.`;
-  } else {
-    nextValue = trimmedDraft
-      ? `${quoteBlock}\n\n${existingDraft}`
-      : `${quoteBlock}\n\n`;
-  }
-
-  inputEl.value = nextValue;
-  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-  inputEl.focus();
-  if (typeof inputEl.setSelectionRange === "function") {
-    const endPos = inputEl.value.length;
-    inputEl.setSelectionRange(endPos, endPos);
-  }
-  return true;
-}
-
-export function setupMessageSelectionPopover() {
-  const popover = document.getElementById("msg-selection-popover");
-  const btnAsk = document.getElementById("btn-sel-popover-ask");
-  const btnExplain = document.getElementById("btn-sel-popover-explain");
-  if (!popover) return;
-
-  let currentSelectionText = "";
-
-  function hidePopover() {
-    if (!popover.classList.contains("hidden")) {
-      popover.classList.add("hidden");
-    }
-    currentSelectionText = "";
-  }
-
-  function isEditableOrExcludedNode(node) {
-    const el = node && node.nodeType === 1 ? node : node?.parentElement;
-    if (!el || typeof el.closest !== "function") return true;
-    if (
-      el.closest(
-        "input, textarea, [contenteditable='true'], .msg-header, .msg-footer-actions, .code-copy-btn, .btn-copy-code, .compare-col-header, .compare-col-actions, .compare-toolbar, .compare-footer-bar, .compare-council-header, summary, button, #msg-selection-popover"
-      )
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  function updatePopoverFromSelection() {
-    const sel = window.getSelection ? window.getSelection() : null;
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      hidePopover();
-      return;
-    }
-    const text = sel.toString().trim();
-    if (!text) {
-      hidePopover();
-      return;
-    }
-    const range = sel.getRangeAt(0);
-    const commonEl = range.commonAncestorContainer.nodeType === 1
-      ? range.commonAncestorContainer
-      : range.commonAncestorContainer.parentElement;
-    if (!commonEl || typeof commonEl.closest !== "function") {
-      hidePopover();
-      return;
-    }
-    const surface = commonEl.closest(CHAT_CONTENT_SURFACE_SELECTOR);
-    const startEl = range.startContainer.nodeType === 1
-      ? range.startContainer
-      : range.startContainer.parentElement;
-    const endEl = range.endContainer.nodeType === 1
-      ? range.endContainer
-      : range.endContainer.parentElement;
-    const startCol = startEl && typeof startEl.closest === "function"
-      ? startEl.closest(".compare-column")
-      : null;
-    const endCol = endEl && typeof endEl.closest === "function"
-      ? endEl.closest(".compare-column")
-      : null;
-    if (
-      !surface ||
-      !surface.closest(".message") ||
-      startCol !== endCol ||
-      isEditableOrExcludedNode(range.startContainer) ||
-      isEditableOrExcludedNode(range.endContainer)
-    ) {
-      hidePopover();
-      return;
-    }
-
-    const rect = range.getBoundingClientRect();
-    if (!rect || (rect.width === 0 && rect.height === 0)) {
-      hidePopover();
-      return;
-    }
-
-    currentSelectionText = text;
-    popover.classList.remove("hidden");
-
-    const popW = popover.offsetWidth || 152;
-    const popH = popover.offsetHeight || 36;
-    const margin = 8;
-    const viewportW = window.innerWidth || 1280;
-    const viewportH = window.innerHeight || 720;
-
-    let left = rect.left + (rect.width / 2) - (popW / 2);
-    let top = rect.top - popH - 8;
-    if (top < margin) {
-      top = rect.bottom + 8;
-    }
-    left = Math.max(margin, Math.min(left, viewportW - popW - margin));
-    top = Math.max(margin, Math.min(top, viewportH - popH - margin));
-
-    popover.style.left = `${Math.round(left)}px`;
-    popover.style.top = `${Math.round(top)}px`;
-  }
-
-  document.addEventListener("mouseup", (e) => {
-    if (popover.contains(e.target)) return;
-    setTimeout(updatePopoverFromSelection, 0);
-  });
-
-  document.addEventListener("keyup", (e) => {
-    if (e.key === "Escape") {
-      hidePopover();
-      return;
-    }
-    if (popover.contains(e.target)) return;
-    updatePopoverFromSelection();
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !popover.classList.contains("hidden")) {
-      e.preventDefault();
-      e.stopPropagation();
-      hidePopover();
-    }
-  });
-
-  document.addEventListener("mousedown", (e) => {
-    if (!popover.contains(e.target)) {
-      hidePopover();
-    }
-  });
-
-  const msgContainer = messagesList || document.getElementById("messages-list");
-  if (msgContainer) {
-    msgContainer.addEventListener("scroll", hidePopover, { passive: true });
-  }
-  window.addEventListener("scroll", hidePopover, { passive: true });
-  window.addEventListener("resize", hidePopover);
-  window.addEventListener("blur", hidePopover);
-
-  btnAsk?.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const quoted = currentSelectionText || (window.getSelection ? window.getSelection().toString().trim() : "");
-    hidePopover();
-    window.getSelection?.()?.removeAllRanges();
-    insertQuoteIntoChatInput(quoted, "ask");
-  });
-
-  btnExplain?.addEventListener("click", (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const quoted = currentSelectionText || (window.getSelection ? window.getSelection().toString().trim() : "");
-    hidePopover();
-    window.getSelection?.()?.removeAllRanges();
-    insertQuoteIntoChatInput(quoted, "explain");
-  });
-}
-
-export function setupDesktopContextMenu() {
-  const ctxMenu = document.getElementById("desktop-context-menu");
-  const ctxCopy = document.getElementById("ctx-copy");
-  const ctxCut = document.getElementById("ctx-cut");
-  const ctxPaste = document.getElementById("ctx-paste");
-  const ctxQuoteChat = document.getElementById("ctx-quote-chat");
-  const ctxExplainSelection = document.getElementById("ctx-explain-selection");
-  const ctxWebSearch = document.getElementById("ctx-web-search");
-  const ctxSearchDivider = document.getElementById("ctx-search-divider");
-  const ctxSelectAll = document.getElementById("ctx-select-all");
-
-  let activeTarget = null;
-  let activeSelectedText = "";
-
-  function getMenuItems() {
-    return ctxMenu ? Array.from(ctxMenu.querySelectorAll(".ctx-item")) : [];
-  }
-
-  function getFocusableItems() {
-    return getMenuItems().filter((btn) => btn.style.display !== "none" && !btn.disabled);
-  }
-
-  function setRovingFocus(targetBtn) {
-    getMenuItems().forEach((btn) => {
-      btn.setAttribute("tabindex", btn === targetBtn ? "0" : "-1");
-    });
-    if (targetBtn) targetBtn.focus();
-  }
-
-  function hideContextMenu(options = {}) {
-    if (!ctxMenu || ctxMenu.classList.contains("hidden")) return;
-    const { restoreFocus = false } = options || {};
-    ctxMenu.classList.add("hidden");
-    getMenuItems().forEach((btn) => btn.setAttribute("tabindex", "-1"));
-    if (restoreFocus && activeTarget && activeTarget.isConnected && typeof activeTarget.focus === "function") {
-      activeTarget.focus();
-    }
-  }
-
-  // Intercept Right-Click Globally to Eliminate Browser Devtools/Save-As Menu
-  window.addEventListener("contextmenu", (e) => {
-    e.preventDefault(); // Eliminates default browser context menu (Inspect, Save as, etc.)
-
-    activeTarget = e.target;
-    activeSelectedText = window.getSelection() ? window.getSelection().toString().trim() : "";
-
-    const isEditable = activeTarget && (
-      activeTarget.tagName === "INPUT" ||
-      activeTarget.tagName === "TEXTAREA" ||
-      activeTarget.isContentEditable
-    );
-
-    // If neither editable nor has selected text, keep clean desktop window feel (no popup)
-    if (!isEditable && !activeSelectedText) {
-      hideContextMenu({ restoreFocus: false });
-      return;
-    }
-
-    if (!ctxMenu) return;
-
-    // Toggle menu actions
-    if (ctxCut) ctxCut.style.display = isEditable ? "flex" : "none";
-    if (ctxPaste) ctxPaste.style.display = isEditable ? "flex" : "none";
-    if (ctxCopy) ctxCopy.disabled = !activeSelectedText && !isEditable;
-
-    if (activeSelectedText) {
-      if (ctxQuoteChat) ctxQuoteChat.style.display = "flex";
-      if (ctxExplainSelection) ctxExplainSelection.style.display = "flex";
-      if (ctxWebSearch) {
-        ctxWebSearch.style.display = "flex";
-        const shortQ = activeSelectedText.length > 20 ? activeSelectedText.slice(0, 18) + "..." : activeSelectedText;
-        const textSpan = document.getElementById("ctx-web-search-text");
-        if (textSpan) textSpan.textContent = `Search Web for "${shortQ}"`;
-      }
-      if (ctxSearchDivider) ctxSearchDivider.style.display = "block";
-    } else {
-      if (ctxQuoteChat) ctxQuoteChat.style.display = "none";
-      if (ctxExplainSelection) ctxExplainSelection.style.display = "none";
-      if (ctxWebSearch) ctxWebSearch.style.display = "none";
-      if (ctxSearchDivider) ctxSearchDivider.style.display = "none";
-    }
-
-    // Position context menu
-    ctxMenu.classList.remove("hidden");
-    const menuWidth = ctxMenu.offsetWidth || 200;
-    const menuHeight = ctxMenu.offsetHeight || 160;
-    let posX = e.clientX;
-    let posY = e.clientY;
-
-    // Keyboard-triggered contextmenu (Shift+F10 / ContextMenu key) reports (0, 0)
-    if (posX === 0 && posY === 0 && activeTarget && typeof activeTarget.getBoundingClientRect === "function") {
-      const rect = activeTarget.getBoundingClientRect();
-      posX = rect.left + Math.min(24, rect.width / 2);
-      posY = rect.bottom + 4;
-    }
-
-    if (posX + menuWidth > window.innerWidth) posX = window.innerWidth - menuWidth - 8;
-    if (posY + menuHeight > window.innerHeight) posY = window.innerHeight - menuHeight - 8;
-
-    ctxMenu.style.left = `${Math.max(8, posX)}px`;
-    ctxMenu.style.top = `${Math.max(8, posY)}px`;
-
-    // Move roving focus to the first visible enabled item
-    const focusable = getFocusableItems();
-    if (focusable.length > 0) {
-      setRovingFocus(focusable[0]);
-    }
-  });
-
-  // Keyboard navigation within context menu (WAI-ARIA APG Menu pattern)
-  ctxMenu?.addEventListener("keydown", (e) => {
-    if (ctxMenu.classList.contains("hidden")) return;
-
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      hideContextMenu({ restoreFocus: true });
-      return;
-    }
-
-    if (e.key === "Tab") {
-      e.preventDefault();
-      hideContextMenu({ restoreFocus: true });
-      return;
-    }
-
-    const focusable = getFocusableItems();
-    if (focusable.length === 0) return;
-
-    const currentIndex = focusable.indexOf(document.activeElement);
-
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % focusable.length;
-      setRovingFocus(focusable[nextIndex]);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      const prevIndex = currentIndex === -1 ? focusable.length - 1 : (currentIndex - 1 + focusable.length) % focusable.length;
-      setRovingFocus(focusable[prevIndex]);
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      setRovingFocus(focusable[0]);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      setRovingFocus(focusable[focusable.length - 1]);
-    }
-  });
-
-  // Hide context menu on click, blur, or resize
-  window.addEventListener("click", () => hideContextMenu({ restoreFocus: false }));
-  window.addEventListener("blur", () => hideContextMenu({ restoreFocus: false }));
-  window.addEventListener("resize", () => hideContextMenu({ restoreFocus: false }));
-
-  // Context Actions
-  ctxCopy?.addEventListener("click", () => {
-    hideContextMenu({ restoreFocus: true });
-    if (activeSelectedText) {
-      copyToClipboard(activeSelectedText);
-    } else if (activeTarget && typeof activeTarget.value === "string") {
-      copyToClipboard(activeTarget.value);
-    }
-  });
-
-  ctxCut?.addEventListener("click", () => {
-    hideContextMenu({ restoreFocus: true });
-    if (activeTarget && typeof activeTarget.value === "string") {
-      const start = activeTarget.selectionStart || 0;
-      const end = activeTarget.selectionEnd || activeTarget.value.length;
-      const sel = activeTarget.value.substring(start, end);
-      if (sel) {
-        copyToClipboard(sel);
-        activeTarget.setRangeText("", start, end, "end");
-        activeTarget.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-    }
-  });
-
-  ctxPaste?.addEventListener("click", async () => {
-    hideContextMenu({ restoreFocus: true });
-    if (activeTarget && typeof activeTarget.value === "string") {
-      try {
-        const text = await navigator.clipboard?.readText();
-        if (text) {
-          const start = activeTarget.selectionStart || activeTarget.value.length;
-          const end = activeTarget.selectionEnd || start;
-          activeTarget.setRangeText(text, start, end, "end");
-          activeTarget.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      } catch {
-        showToast("Please press Ctrl+V to paste into field", "info");
-      }
-    }
-  });
-
-  ctxQuoteChat?.addEventListener("click", () => {
-    hideContextMenu({ restoreFocus: false });
-    if (activeSelectedText) {
-      insertQuoteIntoChatInput(activeSelectedText, "ask");
-    }
-  });
-
-  ctxExplainSelection?.addEventListener("click", () => {
-    hideContextMenu({ restoreFocus: false });
-    if (activeSelectedText) {
-      insertQuoteIntoChatInput(activeSelectedText, "explain");
-    }
-  });
-
-  ctxWebSearch?.addEventListener("click", () => {
-    hideContextMenu({ restoreFocus: false });
-    if (activeSelectedText) {
-      switchTab("chat");
-      if (chatInput) {
-        chatInput.value = `/web ${activeSelectedText}`;
-        chatInput.focus();
-      }
-    }
-  });
-
-  ctxSelectAll?.addEventListener("click", () => {
-    hideContextMenu({ restoreFocus: true });
-    if (activeTarget && typeof activeTarget.select === "function") {
-      activeTarget.focus();
-      activeTarget.select();
-    } else {
-      window.getSelection()?.selectAllChildren(document.body);
-    }
-  });
-
-  // Global keyboard shortcuts & capture-phase Escape tracker live in ui/command_palette.js (core).
-
+// 12. Native Desktop Context Menu & Message Selection Popover moved to eager ui/command_palette.js.
+// Cowork subnav & run composer wiring remains lazy-loaded here.
+export function setupCoworkSubnavAndComposer() {
   // Cowork Subnav Switcher
   let coworkSubnavController = null;
   function handleCoworkSubnavSideEffects(subview) {
@@ -2401,6 +1973,13 @@ export {
   renderAccessibleTable,
   renderScrollableCodeRegion,
 } from "../chat/renderer.js";
+
+export {
+  formatSelectionAsBlockquote,
+  insertQuoteIntoChatInput,
+  setupDesktopContextMenu,
+  setupMessageSelectionPopover,
+} from "../ui/command_palette.js";
 
 // Cross-module state setters
 export function __set__isSoftwareUpdateActive(next) {

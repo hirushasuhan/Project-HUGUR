@@ -453,8 +453,7 @@ export const FEATURE_REGISTRY = Object.freeze({
     styles: [],
     init: (mod) => {
       _callModIfFn(mod, "setupUpdateSystem");
-      _callModIfFn(mod, "setupDesktopContextMenu");
-      _callModIfFn(mod, "setupMessageSelectionPopover");
+      _callModIfFn(mod, "setupCoworkSubnavAndComposer");
     },
   },
   model_hub: {
@@ -473,7 +472,9 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/prompts_presets.css?v=20261212",
       "styles/views/presets_drawer.css?v=20261212",
     ],
-    init: () => {},
+    init: (mod) => {
+      _callModIfFn(mod, "initAssistantPresets");
+    },
   },
   preflight_runtime: {
     module: "settings/preflight_runtime.js",
@@ -891,6 +892,18 @@ export function setupLazyFeatureTriggers() {
   if (typeof navigator !== "undefined" && navigator.webdriver === true) {
     for (const [fnName, featureKey] of _LAZY_ASYNC_STUBS) {
       registerLazyAsyncStub(fnName, featureKey);
+    }
+    if (!("assistantPresets" in globalThis)) {
+      try {
+        Object.defineProperty(globalThis, "assistantPresets", {
+          value: [],
+          writable: true,
+          configurable: true,
+          enumerable: true,
+        });
+      } catch {
+        globalThis.assistantPresets = [];
+      }
     }
     if (typeof globalThis.openDeveloperLogDrawer !== "function") {
       const devLogOpenStub = function (opts = {}) {

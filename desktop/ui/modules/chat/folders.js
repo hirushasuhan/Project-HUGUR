@@ -4085,7 +4085,7 @@ export function setupChat() {
             <p>Conversation cleared. Ready for your next instruction!</p>
           </div>
         </div>
-        ${buildStarterCardsHtml()}
+        ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
       `;
       chatInput.value = "";
       showToast("Conversation cleared", "info");

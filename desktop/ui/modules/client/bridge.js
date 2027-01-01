@@ -34,7 +34,11 @@ import {
 } from "../core/feature_loader.js";
 import { refreshMemoryOptimizerPill, setupMemoryOptimizer } from "../models/header_memory.js";
 import { API_BASE, initBridgeConfig } from "../state/store.js";
-import { setupCommandPaletteAndShortcuts } from "../ui/command_palette.js";
+import {
+  setupCommandPaletteAndShortcuts,
+  setupDesktopContextMenu,
+  setupMessageSelectionPopover,
+} from "../ui/command_palette.js";
 import { setupModalAccessibilityController } from "../ui/drawers.js";
 export let _ignoreProgrammaticMessagesScroll = false;
 export let _programmaticMessagesScrollToken = 0;
@@ -1492,6 +1496,12 @@ onDomReady( async () => {
   setupMemoryOptimizer();
   if (typeof setupCommandPaletteAndShortcuts === "function") {
     setupCommandPaletteAndShortcuts();
+  }
+  if (typeof setupDesktopContextMenu === "function") {
+    setupDesktopContextMenu();
+  }
+  if (typeof setupMessageSelectionPopover === "function") {
+    setupMessageSelectionPopover();
   }
   if (typeof setupModalAccessibilityController === "function") {
     setupModalAccessibilityController();

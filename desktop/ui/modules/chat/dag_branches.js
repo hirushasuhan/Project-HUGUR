@@ -1978,7 +1978,7 @@ export function createNewChatSession(render = true) {
         <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
       </div>
     </div>
-    ${buildStarterCardsHtml()}
+    ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
   `;
 
   if (currentChatTitle) {
@@ -2345,7 +2345,7 @@ export function loadSessionMessages(session) {
           <p>I can solve complex coding problems, manage project files, orchestrate an autonomous 7-role AI engineering team, verify claims against real-time web knowledge, and synthesize images.</p>
         </div>
       </div>
-      ${buildStarterCardsHtml()}
+      ${typeof buildStarterCardsHtml === "function" ? buildStarterCardsHtml() : ""}
     `;
     setSendButtonState("idle");
     updateComposerContextBar(null);
