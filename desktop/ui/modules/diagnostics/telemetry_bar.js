@@ -1,10 +1,52 @@
 // HUGUR Studio ES Module: diagnostics/telemetry_bar.js
 import { isAppWindowHidden, registerVisibilityListener, showToast } from "../client/lifecycle.js";
-import { availableModels, renderInstalledModels } from "../models/hardware_fit.js";
-import { applyMemoryStatusPayload, refreshMemoryOptimizerPill, updateModelTriggerStatusBadge } from "../models/header_memory.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
-import { API_BASE } from "../state/store.js";
+import {
+  API_BASE,
+  cloudProviders as storeCloudProviders,
+  configuredCloudModels as storeConfiguredCloudModels,
+} from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
+
+const _telemetryBarHooks = {
+  getAvailableModels: null,
+  renderInstalledModels: null,
+  applyMemoryStatusPayload: null,
+  refreshMemoryOptimizerPill: null,
+  updateModelTriggerStatusBadge: null,
+  getDisclosureOverlayController: null,
+};
+
+export function registerTelemetryBarHooks(hooks = {}) {
+  if (!hooks || typeof hooks !== "object") return;
+  if (typeof hooks.getAvailableModels === "function") {
+    _telemetryBarHooks.getAvailableModels = hooks.getAvailableModels;
+  }
+  if (typeof hooks.renderInstalledModels === "function") {
+    _telemetryBarHooks.renderInstalledModels = hooks.renderInstalledModels;
+  }
+  if (typeof hooks.applyMemoryStatusPayload === "function") {
+    _telemetryBarHooks.applyMemoryStatusPayload = hooks.applyMemoryStatusPayload;
+  }
+  if (typeof hooks.refreshMemoryOptimizerPill === "function") {
+    _telemetryBarHooks.refreshMemoryOptimizerPill = hooks.refreshMemoryOptimizerPill;
+  }
+  if (typeof hooks.updateModelTriggerStatusBadge === "function") {
+    _telemetryBarHooks.updateModelTriggerStatusBadge = hooks.updateModelTriggerStatusBadge;
+  }
+  if (typeof hooks.getDisclosureOverlayController === "function") {
+    _telemetryBarHooks.getDisclosureOverlayController = hooks.getDisclosureOverlayController;
+  } else if (hooks.DisclosureOverlayController) {
+    const ctrl = hooks.DisclosureOverlayController;
+    _telemetryBarHooks.getDisclosureOverlayController = () => ctrl;
+  }
+}
+
+function _getTelemetryDisclosureController() {
+  return typeof _telemetryBarHooks.getDisclosureOverlayController === "function"
+    ? _telemetryBarHooks.getDisclosureOverlayController()
+    : null;
+}
+
 export let _lastRuntimeSnapshot = null;
 export let _memOptTimer = null;
 export let _runtimeSseConnected = false;
@@ -56,11 +98,12 @@ export function setVramInspectorDrawerOpen(isOpen, options = {}) {
   if (open && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
     RightDrawerCoordinator.beforeOpen("vram");
   }
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("vram-inspector-drawer")) {
+  const disclosureCtrl = _getTelemetryDisclosureController();
+  if (disclosureCtrl && disclosureCtrl.has("vram-inspector-drawer")) {
     if (open) {
-      DisclosureOverlayController.open("vram-inspector-drawer", options);
+      disclosureCtrl.open("vram-inspector-drawer", options);
     } else {
-      DisclosureOverlayController.close("vram-inspector-drawer", {
+      disclosureCtrl.close("vram-inspector-drawer", {
         ...options,
         restoreFocus: options.restoreFocus !== false && (Boolean(options.restoreFocus) || hadFocusInside),
       });
@@ -112,13 +155,13 @@ export function _isLocalRuntimeModelName(modelName) {
   if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
     return false;
   }
-  const cloudProviders = window.__cloudProviders || [];
+  const cloudProviders = storeCloudProviders || [];
   for (const prov of cloudProviders) {
     if (Array.isArray(prov.models) && prov.models.some((m) => _rtModelNamesMatch(m, clean))) {
       return false;
     }
   }
-  const configuredCloud = window.__configuredCloudModels || [];
+  const configuredCloud = storeConfiguredCloudModels || [];
   if (configuredCloud.some((cm) => _rtModelNamesMatch(cm.model_name, clean))) {
     return false;
   }
@@ -477,13 +520,19 @@ export function renderRuntimeTelemetry(data) {
     evictAllBtn.disabled = state === "EVICTING" || (!hasResidentEngine && state === "IDLE");
   }
 
-  updateModelTriggerStatusBadge();
+  if (typeof _telemetryBarHooks.updateModelTriggerStatusBadge === "function") {
+    _telemetryBarHooks.updateModelTriggerStatusBadge();
+  }
 
   const nextSig = _getRuntimeResidencySignature(data);
   if (nextSig !== _lastResidencySig) {
     _lastResidencySig = nextSig;
-    if (typeof availableModels !== "undefined" && Array.isArray(availableModels) && availableModels.length > 0) {
-      renderInstalledModels(availableModels);
+    const availModels =
+      typeof _telemetryBarHooks.getAvailableModels === "function"
+        ? _telemetryBarHooks.getAvailableModels()
+        : null;
+    if (Array.isArray(availModels) && availModels.length > 0 && typeof _telemetryBarHooks.renderInstalledModels === "function") {
+      _telemetryBarHooks.renderInstalledModels(availModels);
     }
   }
 }
@@ -505,8 +554,8 @@ export async function ejectLocalEngine(engine = "all", model = "", triggerBtn = 
       throw new Error((data && data.error) || `HTTP ${res.status}`);
     }
     if (data.snapshot) {
-      if (typeof applyMemoryStatusPayload === "function") {
-        applyMemoryStatusPayload(Object.assign({ success: true }, data.snapshot));
+      if (typeof _telemetryBarHooks.applyMemoryStatusPayload === "function") {
+        _telemetryBarHooks.applyMemoryStatusPayload(Object.assign({ success: true }, data.snapshot));
       } else {
         renderRuntimeTelemetry(data.snapshot);
       }
@@ -625,13 +674,19 @@ export function startRuntimePollingFallback() {
         stopRuntimePollingFallback();
         return;
       }
-      await refreshMemoryOptimizerPill(false);
+      if (typeof _telemetryBarHooks.refreshMemoryOptimizerPill === "function") {
+        await _telemetryBarHooks.refreshMemoryOptimizerPill(false);
+      }
       if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
         scheduleNext();
       }
     }, 5000);
   };
-  refreshMemoryOptimizerPill(false).finally(() => {
+  const refreshPromise =
+    typeof _telemetryBarHooks.refreshMemoryOptimizerPill === "function"
+      ? Promise.resolve(_telemetryBarHooks.refreshMemoryOptimizerPill(false))
+      : Promise.resolve();
+  refreshPromise.finally(() => {
     if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden() && !_memOptTimer) {
       scheduleNext();
     }
@@ -688,8 +743,12 @@ export async function connectRuntimeTelemetryStream() {
         if (data && (eventName === "telemetry" || eventName === "message")) {
           try {
             const payload = JSON.parse(data);
-            if (typeof applyMemoryStatusPayload === "function") {
-              applyMemoryStatusPayload(Object.assign({ success: true }, payload));
+            const applyMem =
+              typeof _telemetryBarHooks !== "undefined" && typeof _telemetryBarHooks.applyMemoryStatusPayload === "function"
+                ? _telemetryBarHooks.applyMemoryStatusPayload
+                : (typeof globalThis.applyMemoryStatusPayload === "function" ? globalThis.applyMemoryStatusPayload : null);
+            if (applyMem) {
+              applyMem(Object.assign({ success: true }, payload));
             } else {
               renderRuntimeTelemetry(payload);
             }
@@ -726,4 +785,18 @@ export function __set__runtimeSseConnected(next) {
 export function __set__runtimeSseController(next) {
   _runtimeSseController = next;
   return _runtimeSseController;
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("vram", {
+    isOpen: () => {
+      const el = document.getElementById("vram-inspector-drawer");
+      return Boolean(el && !el.classList.contains("hidden"));
+    },
+    close: (opts = {}) => {
+      if (typeof setVramInspectorDrawerOpen === "function") {
+        setVramInspectorDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
 }

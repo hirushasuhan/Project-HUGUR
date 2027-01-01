@@ -1,32 +1,4 @@
 // HUGUR Studio ES Module: api/lifecycle.js
-import { refreshMemorySummaryCount } from "../chat/archiving.js";
-import { isSessionGenerating, saveTurnToSessionById, showSystemNotification, syncSendButtonForActiveSession } from "../chat/bulk_select.js";
-import { mergeUserPromptTemplatesIntoSlashCommands } from "../chat/compare.js";
-import { activeSessionId, isTemporarySession, loadSessionMessages } from "../chat/dag_branches.js";
-import { activeChatJobs, finalizeCompletedChatJob, finalizeFailedChatJob } from "../chat/dispatcher.js";
-import { patchSidebarGeneratingState, renderChatHistorySidebar } from "../chat/folders.js";
-import {
-  __set__agencyDirectoryRendered,
-  _agencyDirectoryRendered,
-  agencyCatalogLoaded,
-  currentChatAttachments,
-  getActiveModelContextWindow,
-  isSkillsViewActive,
-  loadAgencyCatalog,
-  renderChatAttachmentsTray,
-  serverContextWindow,
-} from "../chat/followups.js";
-import { finalizeAbortedChatJob, renderGenerationStopped, setSendButtonState } from "../chat/generation.js";
-import {
-  activateProject,
-  activeProjectPath,
-  browseAndActivateProjectFolder,
-  loadProjects,
-  pathsMatch,
-  projectsData,
-  setProjectsWorkspacesDrawerOpen,
-  updateAssistantError,
-} from "../chat/renderer.js";
 import {
   AriaTabController,
   SVG_ICONS,
@@ -47,77 +19,145 @@ import {
   toggleFactcheck,
   toggleInternet,
 } from "./bridge.js";
-import { loadCoworkData } from "../cowork/cowork_controller.js";
-import { applyRuntimeLifecyclePatch } from "../diagnostics/telemetry_bar.js";
 import {
-  __set__pendingPreloadModel,
-  __set_activeModel,
-  activeModel,
-  availableModels,
-  closeChatOptionsPopover,
-  loadInstalledModels,
-  populateModelSelectors,
-  serverVisionReady,
-  syncActiveModelAcrossViews,
-  syncChatOptionsUI,
-  updateTriggerLabel,
-  updateVirtualModelsBarActive,
-} from "../models/hardware_fit.js";
-import {
-  applyMemoryStatusPayload,
-  isLocalModelName,
-  pollHeaderMemoryStatus,
-  triggerActiveMemoryPolling,
-  updateModelTriggerStatusBadge,
-} from "../models/header_memory.js";
-import { _hubState, loadHubQueue, loadHubSearch, loadHubWatchFolders } from "../models/model_hub.js";
-import {
-  _activeOfficeSubscription,
-  _lastOfficeState,
-  _officeRenderDirty,
-  applyOfficeStatusSnapshot,
-  flushVirtualOfficeRender,
-  handleOfficePollingError,
-  invalidateSkillsCache,
-  isVirtualOfficeVisible,
-  loadMcpServers,
-  loadSkills,
-  loadTeamRoster,
-  renderAgencyDirectory,
-  renderAgencyDivisionOptions,
-  renderTeamRoster,
-} from "../office/virtual_office.js";
-import { clearActivePreset } from "../presets/presets_controller.js";
-import {
-  ZERO_KEY_CLOUD_PRESETS,
-  __set_openOnlineConsentModalFn,
-  __set_pendingZeroKeyPreset,
-  activateZeroKeyPreset,
-  latestPreflightData,
-  loadCloudModels,
-  loadDoctorTelemetry,
-  loadSupervisorRuns,
-  loadSystemCapabilities,
-  pendingZeroKeyPreset,
-  renderCloudProvidersHub,
-  updateZeroKeySetupBanner,
-} from "../projects/workspace_providers.js";
-import { onEnterDeveloperTab, onLeaveDeveloperTab } from "../settings/local_server.js";
-import {
-  applyHealthStatusPayload,
-  checkServerHealth,
-  initRuntimeDiagnosticsConsole,
-  refreshRuntimeDiagnostics,
-  switchSettingsCategoryTab,
-} from "../settings/preflight_runtime.js";
-import {
-  _isSoftwareUpdateActive,
-  applySoftwareUpdateState,
+  API_BASE,
+  _visibilityListeners,
+  cloudHealth as storeCloudHealth,
+  cloudProviders as storeCloudProviders,
+  configuredCloudModels as storeConfiguredCloudModels,
   escapeHtml,
-  pollSoftwareUpdateProgress,
-} from "../settings/updater_controller.js";
-import { API_BASE, _visibilityListeners, invokeTauri } from "../state/store.js";
-import { chatSessions } from "../chat/history_db.js";
+  invokeTauri,
+  lastTeamRosterState as storeLastTeamRosterState,
+  uiActionHandlers,
+} from "../state/store.js";
+
+const _lifecycleHooks = {
+  // chat/archiving
+  refreshMemorySummaryCount: null,
+  // chat/bulk_select
+  isSessionGenerating: null,
+  saveTurnToSessionById: null,
+  showSystemNotification: null,
+  syncSendButtonForActiveSession: null,
+  // chat/compare
+  mergeUserPromptTemplatesIntoSlashCommands: null,
+  // chat/dag_branches
+  getActiveSessionId: null,
+  isTemporarySession: null,
+  loadSessionMessages: null,
+  // chat/dispatcher
+  getActiveChatJobs: null,
+  finalizeCompletedChatJob: null,
+  finalizeFailedChatJob: null,
+  // chat/folders
+  patchSidebarGeneratingState: null,
+  renderChatHistorySidebar: null,
+  // chat/followups
+  setAgencyDirectoryRendered: null,
+  getAgencyDirectoryRendered: null,
+  getAgencyCatalogLoaded: null,
+  getCurrentChatAttachments: null,
+  getActiveModelContextWindow: null,
+  isSkillsViewActive: null,
+  loadAgencyCatalog: null,
+  renderChatAttachmentsTray: null,
+  getServerContextWindow: null,
+  // chat/generation
+  finalizeAbortedChatJob: null,
+  renderGenerationStopped: null,
+  setSendButtonState: null,
+  // chat/history_db
+  getChatSessions: null,
+  // chat/renderer
+  activateProject: null,
+  getActiveProjectPath: null,
+  browseAndActivateProjectFolder: null,
+  loadProjects: null,
+  pathsMatch: null,
+  getProjectsData: null,
+  setProjectsWorkspacesDrawerOpen: null,
+  updateAssistantError: null,
+  // cowork
+  loadCoworkData: null,
+  // diagnostics/telemetry_bar
+  applyRuntimeLifecyclePatch: null,
+  // models/hardware_fit
+  setPendingPreloadModel: null,
+  setActiveModel: null,
+  getActiveModel: null,
+  getAvailableModels: null,
+  closeChatOptionsPopover: null,
+  loadInstalledModels: null,
+  populateModelSelectors: null,
+  getServerVisionReady: null,
+  syncActiveModelAcrossViews: null,
+  syncChatOptionsUI: null,
+  updateTriggerLabel: null,
+  updateVirtualModelsBarActive: null,
+  // models/header_memory
+  applyMemoryStatusPayload: null,
+  isLocalModelName: null,
+  pollHeaderMemoryStatus: null,
+  triggerActiveMemoryPolling: null,
+  updateModelTriggerStatusBadge: null,
+  // models/model_hub
+  getHubState: null,
+  loadHubQueue: null,
+  loadHubSearch: null,
+  loadHubWatchFolders: null,
+  // office/virtual_office
+  getActiveOfficeSubscription: null,
+  getLastOfficeState: null,
+  getOfficeRenderDirty: null,
+  applyOfficeStatusSnapshot: null,
+  flushVirtualOfficeRender: null,
+  handleOfficePollingError: null,
+  invalidateSkillsCache: null,
+  isVirtualOfficeVisible: null,
+  loadMcpServers: null,
+  loadSkills: null,
+  loadTeamRoster: null,
+  renderAgencyDirectory: null,
+  renderAgencyDivisionOptions: null,
+  renderTeamRoster: null,
+  // presets
+  clearActivePreset: null,
+  // projects/workspace_providers
+  getZeroKeyCloudPresets: null,
+  setOpenOnlineConsentModalFn: null,
+  setPendingZeroKeyPreset: null,
+  activateZeroKeyPreset: null,
+  getLatestPreflightData: null,
+  loadCloudModels: null,
+  loadDoctorTelemetry: null,
+  loadSupervisorRuns: null,
+  loadSystemCapabilities: null,
+  getPendingZeroKeyPreset: null,
+  renderCloudProvidersHub: null,
+  updateZeroKeySetupBanner: null,
+  // settings/local_server
+  onEnterDeveloperTab: null,
+  onLeaveDeveloperTab: null,
+  // settings/preflight_runtime
+  applyHealthStatusPayload: null,
+  checkServerHealth: null,
+  initRuntimeDiagnosticsConsole: null,
+  refreshRuntimeDiagnostics: null,
+  switchSettingsCategoryTab: null,
+  // settings/updater_controller
+  isSoftwareUpdateActive: null,
+  applySoftwareUpdateState: null,
+  pollSoftwareUpdateProgress: null,
+};
+
+export function registerLifecycleHooks(hooks = {}) {
+  if (!hooks || typeof hooks !== "object") return;
+  for (const [key, val] of Object.entries(hooks)) {
+    if (key in _lifecycleHooks && typeof val === "function") {
+      _lifecycleHooks[key] = val;
+    }
+  }
+}
 
 export let _sseConnected = false;
 export let chatDrafts = {};
@@ -138,23 +178,29 @@ let _sseReconnectTimer = null;
 let _sseBackoffMs = 1000;
 let _lastStatusSnapshotAt = 0;
 let _lifecycleInitialized = false;
+let _lifecycleBrowserHooksInitialized = false;
 export const _trackedSoloCoworkTasks = new Map();
 
 
 export function isAppWindowHidden() {
-  return Boolean(_tauriWindowHidden || document.hidden);
+  return Boolean(_tauriWindowHidden || (typeof document !== "undefined" && document.hidden));
 }
 
-if (window.HugurPoller && typeof window.HugurPoller.configureVisibility === "function") {
-  window.HugurPoller.configureVisibility({
-    isHidden: isAppWindowHidden,
-    useDocumentListeners: false,
-  });
+export function initLifecycleBrowserHooks() {
+  if (_lifecycleBrowserHooksInitialized) return;
+  _lifecycleBrowserHooksInitialized = true;
+  if (typeof window !== "undefined" && window.HugurPoller && typeof window.HugurPoller.configureVisibility === "function") {
+    window.HugurPoller.configureVisibility({
+      isHidden: isAppWindowHidden,
+      useDocumentListeners: false,
+    });
+  }
 }
 
 export function hasPendingBackgroundTasks() {
   const hasSoloCowork = _trackedSoloCoworkTasks.size > 0;
-  const hasChatJobs = typeof activeChatJobs !== "undefined" && activeChatJobs && activeChatJobs.size > 0;
+  const jobs = typeof _lifecycleHooks.getActiveChatJobs === "function" ? _lifecycleHooks.getActiveChatJobs() : null;
+  const hasChatJobs = Boolean(jobs && jobs.size > 0);
   return hasSoloCowork || hasChatJobs;
 }
 
@@ -182,48 +228,68 @@ export function createSingleFlightPoller(fn, intervalMs, opts = {}) {
   const hiddenIntervalMs = allowWhileHidden
     ? (opts.hiddenIntervalMs || Math.max(intervalMs, 5000))
     : null;
-  const managed = createManagedPoller({
-    name: opts.name || "singleFlightPoller",
-    intervalMs,
-    hiddenIntervalMs,
-    autoStart: false,
-    refreshOnVisible: false,
-    run: async (ctx) => {
-      if (!allowWhileHidden && isAppWindowHidden()) return;
-      await fn(ctx);
-    },
-  });
+  let managed = null;
+
+  const ensureManaged = () => {
+    if (managed) return managed;
+    if (typeof createManagedPoller !== "function") return null;
+    managed = createManagedPoller({
+      name: opts.name || "singleFlightPoller",
+      intervalMs,
+      hiddenIntervalMs,
+      autoStart: false,
+      refreshOnVisible: false,
+      run: async (ctx) => {
+        if (!allowWhileHidden && isAppWindowHidden()) return;
+        await fn(ctx);
+      },
+    });
+    return managed;
+  };
 
   return {
     start(immediate = false) {
-      if (managed.isRunning()) return;
+      const m = ensureManaged();
+      if (!m || m.isRunning()) return;
       if (!allowWhileHidden && isAppWindowHidden()) return;
-      managed.start();
+      m.start();
       if (immediate) {
-        managed.triggerNow();
+        m.triggerNow();
       }
     },
     stop() {
-      managed.stop();
+      if (managed) managed.stop();
     },
     isRunning() {
-      return managed.isRunning();
+      return Boolean(managed && managed.isRunning());
     },
     isInFlight() {
-      return managed.isInFlight();
+      return Boolean(managed && managed.isInFlight());
     },
   };
 }
 
-export const _healthFallbackPoller = createSingleFlightPoller(() => checkServerHealth(), 5000);
-export const _memoryFallbackPoller = createSingleFlightPoller(() => pollHeaderMemoryStatus(), 20000);
+export const _healthFallbackPoller = createSingleFlightPoller(
+  () => (typeof _lifecycleHooks.checkServerHealth === "function" ? _lifecycleHooks.checkServerHealth() : undefined),
+  5000
+);
+export const _memoryFallbackPoller = createSingleFlightPoller(
+  () => (typeof _lifecycleHooks.pollHeaderMemoryStatus === "function" ? _lifecycleHooks.pollHeaderMemoryStatus() : undefined),
+  20000
+);
 export const _officeFallbackPoller = (() => {
   let _poller = null;
+  const getSub = () => (
+    typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.getActiveOfficeSubscription === "function"
+      ? _lifecycleHooks.getActiveOfficeSubscription()
+      : (globalThis._activeOfficeSubscription ?? null)
+  );
   return {
     start() {
       if (_poller && _poller.isRunning()) return;
-      if (!_activeOfficeSubscription || isAppWindowHidden()) return;
-      const { runId = "", taskId = "" } = _activeOfficeSubscription;
+      const sub = getSub();
+      if (!sub || isAppWindowHidden()) return;
+      const { runId = "", taskId = "" } = sub;
       let statusPath = "/api/team/status";
       if (runId) statusPath += `?run_id=${encodeURIComponent(runId)}`;
       else if (taskId) statusPath += `?task_id=${encodeURIComponent(taskId)}`;
@@ -233,19 +299,29 @@ export const _officeFallbackPoller = (() => {
         maxConsecutiveFailures: 5,
         timeoutMs: 8000,
         stopWhenHidden: true,
-        shouldRun: () => Boolean(_activeOfficeSubscription && !isAppWindowHidden()),
+        shouldRun: () => Boolean(getSub() && !isAppWindowHidden()),
         onTick: (data) => {
-          if (!_activeOfficeSubscription || isAppWindowHidden()) {
+          if (!getSub() || isAppWindowHidden()) {
             return true;
           }
-          if (data && data.success) {
-            applyOfficeStatusSnapshot(data, { fromFullFetch: true });
+          const applySnap =
+            typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function"
+              ? _lifecycleHooks.applyOfficeStatusSnapshot
+              : (typeof globalThis.applyOfficeStatusSnapshot === "function" ? globalThis.applyOfficeStatusSnapshot : null);
+          if (data && data.success && applySnap) {
+            applySnap(data, { fromFullFetch: true });
           }
-          return !_activeOfficeSubscription;
+          return !getSub();
         },
         onError: (errInfo) => {
           _poller = null;
-          handleOfficePollingError(errInfo, runId, taskId);
+          const handleErr =
+            typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.handleOfficePollingError === "function"
+              ? _lifecycleHooks.handleOfficePollingError
+              : (typeof globalThis.handleOfficePollingError === "function" ? globalThis.handleOfficePollingError : null);
+          if (handleErr) {
+            handleErr(errInfo, runId, taskId);
+          }
         },
       });
     },
@@ -261,11 +337,14 @@ export const _officeFallbackPoller = (() => {
   };
 })();
 export const _updateFallbackPoller = createSingleFlightPoller(async () => {
-  if (!_isSoftwareUpdateActive) {
+  const active = typeof _lifecycleHooks.isSoftwareUpdateActive === "function" && Boolean(_lifecycleHooks.isSoftwareUpdateActive());
+  if (!active) {
     _updateFallbackPoller.stop();
     return;
   }
-  await pollSoftwareUpdateProgress();
+  if (typeof _lifecycleHooks.pollSoftwareUpdateProgress === "function") {
+    await _lifecycleHooks.pollSoftwareUpdateProgress();
+  }
 }, 1000);
 export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
   if (_trackedSoloCoworkTasks.size === 0) {
@@ -291,7 +370,9 @@ export const _coworkFallbackPoller = createSingleFlightPoller(async () => {
   } catch { /* ignore */ }
 }, 2000, { allowWhileHidden: true });
 export const _supervisorPoller = createSingleFlightPoller(async () => {
-  await loadSupervisorRuns({ fromPoller: true });
+  if (typeof _lifecycleHooks.loadSupervisorRuns === "function") {
+    await _lifecycleHooks.loadSupervisorRuns({ fromPoller: true });
+  }
 }, 1500);
 
 export function stopForegroundFallbackPollers() {
@@ -323,12 +404,20 @@ export function syncFallbackPollers() {
   // Visible and SSE unavailable -> run single-flight fallback pollers
   _healthFallbackPoller.start(false);
   _memoryFallbackPoller.start(false);
-  if (_activeOfficeSubscription) {
+  const activeSub =
+    typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.getActiveOfficeSubscription === "function"
+      ? _lifecycleHooks.getActiveOfficeSubscription()
+      : (globalThis._activeOfficeSubscription ?? null);
+  if (activeSub) {
     _officeFallbackPoller.start(false);
   } else {
     _officeFallbackPoller.stop();
   }
-  if (_isSoftwareUpdateActive) {
+  const updateActive =
+    typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.isSoftwareUpdateActive === "function"
+      ? Boolean(_lifecycleHooks.isSoftwareUpdateActive())
+      : (typeof globalThis.isSoftwareUpdateActive === "function" && Boolean(globalThis.isSoftwareUpdateActive()));
+  if (updateActive) {
     _updateFallbackPoller.start(false);
   } else {
     _updateFallbackPoller.stop();
@@ -352,13 +441,14 @@ export function handleMultiplexedSseEvent(evName, rawData) {
 
   if (evName === "snapshot") {
     _lastStatusSnapshotAt = Date.now();
-    if (payload.health) applyHealthStatusPayload(payload.health);
-    if (payload.memory) applyMemoryStatusPayload(payload.memory);
-    if (payload.office) applyOfficeStatusSnapshot(payload.office);
+    if (payload.health && typeof _lifecycleHooks.applyHealthStatusPayload === "function") _lifecycleHooks.applyHealthStatusPayload(payload.health);
+    if (payload.memory && typeof _lifecycleHooks.applyMemoryStatusPayload === "function") _lifecycleHooks.applyMemoryStatusPayload(payload.memory);
+    if (payload.office && typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function") _lifecycleHooks.applyOfficeStatusSnapshot(payload.office);
     if (payload.update && payload.update.download_state) {
       const ds = payload.update.download_state;
-      if (_isSoftwareUpdateActive || (ds.status && ds.status !== "idle")) {
-        applySoftwareUpdateState(ds);
+      const updateActive = typeof _lifecycleHooks.isSoftwareUpdateActive === "function" && Boolean(_lifecycleHooks.isSoftwareUpdateActive());
+      if ((updateActive || (ds.status && ds.status !== "idle")) && typeof _lifecycleHooks.applySoftwareUpdateState === "function") {
+        _lifecycleHooks.applySoftwareUpdateState(ds);
       }
     }
     if (payload.cowork && Array.isArray(payload.cowork.tasks)) {
@@ -372,15 +462,15 @@ export function handleMultiplexedSseEvent(evName, rawData) {
   }
 
   if (evName === "health") {
-    applyHealthStatusPayload(payload);
+    if (typeof _lifecycleHooks.applyHealthStatusPayload === "function") _lifecycleHooks.applyHealthStatusPayload(payload);
   } else if (evName === "memory") {
-    applyMemoryStatusPayload(payload);
+    if (typeof _lifecycleHooks.applyMemoryStatusPayload === "function") _lifecycleHooks.applyMemoryStatusPayload(payload);
   } else if (evName === "office") {
-    applyOfficeStatusSnapshot(payload);
+    if (typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function") _lifecycleHooks.applyOfficeStatusSnapshot(payload);
   } else if (evName === "update") {
     const ds = payload.download_state || payload;
-    if (ds && typeof ds === "object") {
-      applySoftwareUpdateState(ds);
+    if (ds && typeof ds === "object" && typeof _lifecycleHooks.applySoftwareUpdateState === "function") {
+      _lifecycleHooks.applySoftwareUpdateState(ds);
     }
   } else if (evName === "cowork") {
     applyCoworkTaskEvent(payload);
@@ -530,15 +620,49 @@ export function onAppWindowShown(source = "unknown") {
     try { fn(false, source); } catch { /* ignore */ }
   }
   _sseBackoffMs = 1000;
-  if (_officeRenderDirty && _lastOfficeState && typeof isVirtualOfficeVisible === "function" && isVirtualOfficeVisible() && typeof flushVirtualOfficeRender === "function") {
-    flushVirtualOfficeRender({ forceWires: true });
+  const officeDirty = typeof _lifecycleHooks.getOfficeRenderDirty === "function" && Boolean(_lifecycleHooks.getOfficeRenderDirty());
+  const lastOffice = typeof _lifecycleHooks.getLastOfficeState === "function" ? _lifecycleHooks.getLastOfficeState() : null;
+  if (
+    officeDirty &&
+    lastOffice &&
+    typeof _lifecycleHooks.isVirtualOfficeVisible === "function" &&
+    _lifecycleHooks.isVirtualOfficeVisible() &&
+    typeof _lifecycleHooks.flushVirtualOfficeRender === "function"
+  ) {
+    _lifecycleHooks.flushVirtualOfficeRender({ forceWires: true });
   }
   connectStatusStream("foreground", { forceReconnect: true });
 }
 
+// Read-only lifecycle telemetry & synthetic test dispatch (no secrets exposed)
+export const __HUGUR_LIFECYCLE__ = Object.freeze({
+  getState() {
+    return {
+      hidden: isAppWindowHidden(),
+      tauriHidden: _tauriWindowHidden,
+      sseConnected: _sseConnected,
+      sseMode: _sseMode,
+      lastSnapshotAt: _lastStatusSnapshotAt,
+      fallbackHealthActive: _healthFallbackPoller.isRunning(),
+      fallbackMemoryActive: _memoryFallbackPoller.isRunning(),
+      fallbackOfficeActive: _officeFallbackPoller.isRunning(),
+      fallbackUpdateActive: _updateFallbackPoller.isRunning(),
+      fallbackCoworkActive: _coworkFallbackPoller.isRunning(),
+      trackedSoloCoworkCount: _trackedSoloCoworkTasks.size,
+    };
+  },
+  emitHidden(source = "tauri") {
+    onAppWindowHidden(source);
+  },
+  emitShown(source = "tauri") {
+    onAppWindowShown(source);
+  },
+});
+
 export function setupWindowLifecycleCoordinator() {
   if (_lifecycleInitialized) return;
   _lifecycleInitialized = true;
+  initLifecycleBrowserHooks();
 
   // Tauri native window hide/show events (authoritative in tray mode)
   try {
@@ -560,31 +684,6 @@ export function setupWindowLifecycleCoordinator() {
     }
   });
 
-  // Read-only lifecycle telemetry & synthetic test dispatch (no secrets exposed)
-  window.__HUGUR_LIFECYCLE__ = Object.freeze({
-    getState() {
-      return {
-        hidden: isAppWindowHidden(),
-        tauriHidden: _tauriWindowHidden,
-        sseConnected: _sseConnected,
-        sseMode: _sseMode,
-        lastSnapshotAt: _lastStatusSnapshotAt,
-        fallbackHealthActive: _healthFallbackPoller.isRunning(),
-        fallbackMemoryActive: _memoryFallbackPoller.isRunning(),
-        fallbackOfficeActive: _officeFallbackPoller.isRunning(),
-        fallbackUpdateActive: _updateFallbackPoller.isRunning(),
-        fallbackCoworkActive: _coworkFallbackPoller.isRunning(),
-        trackedSoloCoworkCount: _trackedSoloCoworkTasks.size,
-      };
-    },
-    emitHidden(source = "tauri") {
-      onAppWindowHidden(source);
-    },
-    emitShown(source = "tauri") {
-      onAppWindowShown(source);
-    },
-  });
-
   if (isAppWindowHidden()) {
     onAppWindowHidden("startup");
   } else {
@@ -600,7 +699,8 @@ export async function applyChatJobLifecycleEvent(payload) {
     return;
   }
 
-  const jobInfo = typeof activeChatJobs !== "undefined" ? activeChatJobs.get(taskId) : null;
+  const chatJobs = typeof _lifecycleHooks.getActiveChatJobs === "function" ? _lifecycleHooks.getActiveChatJobs() : null;
+  const jobInfo = chatJobs ? chatJobs.get(taskId) : null;
   if (!jobInfo) {
     if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
       connectStatusStream("disconnected");
@@ -616,8 +716,8 @@ export async function applyChatJobLifecycleEvent(payload) {
       const res = await fetch(`${API_BASE}/api/chat/status?task_id=${encodeURIComponent(taskId)}`);
       if (res.ok) {
         const data = await res.json();
-        if (data && data.success && data.task && activeChatJobs.has(taskId)) {
-          finalizeCompletedChatJob(taskId, jobInfo, data.task.result || {});
+        if (data && data.success && data.task && chatJobs && chatJobs.has(taskId) && typeof _lifecycleHooks.finalizeCompletedChatJob === "function") {
+          _lifecycleHooks.finalizeCompletedChatJob(taskId, jobInfo, data.task.result || {});
         }
       }
     } catch { /* ignore */ } finally {
@@ -625,10 +725,10 @@ export async function applyChatJobLifecycleEvent(payload) {
     }
   } else if (status === "error") {
     const errText = payload.error || "Execution error in background engine";
-    if (typeof finalizeFailedChatJob === "function") {
-      finalizeFailedChatJob(taskId, jobInfo, errText);
+    if (typeof _lifecycleHooks.finalizeFailedChatJob === "function") {
+      _lifecycleHooks.finalizeFailedChatJob(taskId, jobInfo, errText);
     } else {
-      activeChatJobs.delete(taskId);
+      chatJobs?.delete(taskId);
       const errorRecord = {
         role: "assistant",
         status: "error",
@@ -637,54 +737,57 @@ export async function applyChatJobLifecycleEvent(payload) {
         userPrompt: jobInfo.promptToSend,
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
-      if (typeof saveTurnToSessionById === "function") {
-        saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
+      if (typeof _lifecycleHooks.saveTurnToSessionById === "function") {
+        _lifecycleHooks.saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, errorRecord);
       }
-      if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
+      const curActiveId = typeof _lifecycleHooks.getActiveSessionId === "function" ? _lifecycleHooks.getActiveSessionId() : null;
+      if (curActiveId && curActiveId === jobInfo.targetSessionId) {
         const botMsgEl = document.getElementById(jobInfo.botMsgId);
         if (!botMsgEl) {
-          const curSes = typeof chatSessions !== "undefined" ? chatSessions.find((s) => s.id === activeSessionId) : null;
-          if (curSes && typeof loadSessionMessages === "function") loadSessionMessages(curSes);
-        } else if (typeof updateAssistantError === "function") {
-          updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
+          const sessions = typeof _lifecycleHooks.getChatSessions === "function" ? _lifecycleHooks.getChatSessions() : null;
+          const curSes = Array.isArray(sessions) ? sessions.find((s) => s.id === curActiveId) : null;
+          if (curSes && typeof _lifecycleHooks.loadSessionMessages === "function") _lifecycleHooks.loadSessionMessages(curSes);
+        } else if (typeof _lifecycleHooks.updateAssistantError === "function") {
+          _lifecycleHooks.updateAssistantError(jobInfo.botMsgId, errText, jobInfo.promptToSend);
         }
       }
-      if (typeof syncSendButtonForActiveSession === "function") {
-        syncSendButtonForActiveSession();
-      } else if (typeof setSendButtonState === "function") {
-        setSendButtonState("idle");
+      if (typeof _lifecycleHooks.syncSendButtonForActiveSession === "function") {
+        _lifecycleHooks.syncSendButtonForActiveSession();
+      } else if (typeof _lifecycleHooks.setSendButtonState === "function") {
+        _lifecycleHooks.setSendButtonState("idle");
       }
-      if (typeof patchSidebarGeneratingState === "function") {
-        patchSidebarGeneratingState(
+      if (typeof _lifecycleHooks.patchSidebarGeneratingState === "function") {
+        _lifecycleHooks.patchSidebarGeneratingState(
           jobInfo.targetSessionId,
-          typeof isSessionGenerating === "function" ? isSessionGenerating(jobInfo.targetSessionId) : false
+          typeof _lifecycleHooks.isSessionGenerating === "function" ? _lifecycleHooks.isSessionGenerating(jobInfo.targetSessionId) : false
         );
-      } else if (typeof renderChatHistorySidebar === "function") {
-        renderChatHistorySidebar();
+      } else if (typeof _lifecycleHooks.renderChatHistorySidebar === "function") {
+        _lifecycleHooks.renderChatHistorySidebar();
       }
     }
   } else if (status === "aborted") {
-    if (typeof finalizeAbortedChatJob === "function") {
-      finalizeAbortedChatJob(jobInfo, payload);
+    if (typeof _lifecycleHooks.finalizeAbortedChatJob === "function") {
+      _lifecycleHooks.finalizeAbortedChatJob(jobInfo, payload);
     } else {
-      activeChatJobs.delete(taskId);
-      if (typeof activeSessionId !== "undefined" && activeSessionId === jobInfo.targetSessionId) {
-        if (typeof renderGenerationStopped === "function") {
-          renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, { sessionMsgRef: jobInfo.targetMsgRef || null });
+      chatJobs?.delete(taskId);
+      const curActiveId = typeof _lifecycleHooks.getActiveSessionId === "function" ? _lifecycleHooks.getActiveSessionId() : null;
+      if (curActiveId && curActiveId === jobInfo.targetSessionId) {
+        if (typeof _lifecycleHooks.renderGenerationStopped === "function") {
+          _lifecycleHooks.renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, { sessionMsgRef: jobInfo.targetMsgRef || null });
         }
       }
-      if (typeof syncSendButtonForActiveSession === "function") {
-        syncSendButtonForActiveSession();
-      } else if (typeof setSendButtonState === "function") {
-        setSendButtonState("idle");
+      if (typeof _lifecycleHooks.syncSendButtonForActiveSession === "function") {
+        _lifecycleHooks.syncSendButtonForActiveSession();
+      } else if (typeof _lifecycleHooks.setSendButtonState === "function") {
+        _lifecycleHooks.setSendButtonState("idle");
       }
-      if (typeof patchSidebarGeneratingState === "function") {
-        patchSidebarGeneratingState(
+      if (typeof _lifecycleHooks.patchSidebarGeneratingState === "function") {
+        _lifecycleHooks.patchSidebarGeneratingState(
           jobInfo.targetSessionId,
-          typeof isSessionGenerating === "function" ? isSessionGenerating(jobInfo.targetSessionId) : false
+          typeof _lifecycleHooks.isSessionGenerating === "function" ? _lifecycleHooks.isSessionGenerating(jobInfo.targetSessionId) : false
         );
-      } else if (typeof renderChatHistorySidebar === "function") {
-        renderChatHistorySidebar();
+      } else if (typeof _lifecycleHooks.renderChatHistorySidebar === "function") {
+        _lifecycleHooks.renderChatHistorySidebar();
       }
     }
   }
@@ -707,15 +810,17 @@ export function applyCoworkTaskEvent(payload) {
     if (_trackedSoloCoworkTasks.size === 0) {
       _coworkFallbackPoller.stop();
     }
-    if (typeof loadCoworkData === "function") {
-      loadCoworkData();
+    if (typeof _lifecycleHooks.loadCoworkData === "function") {
+      _lifecycleHooks.loadCoworkData();
     }
     if (status === "COMPLETED") {
       showToast(`Task #${taskId} completed!`, "success", "Cowork Complete");
-      showSystemNotification(
-        "HUGUR Cowork: Task Completed",
-        `Task #${taskId}: "${tracked.title || payload.title || taskId}" finished successfully.`
-      );
+      if (typeof _lifecycleHooks.showSystemNotification === "function") {
+        _lifecycleHooks.showSystemNotification(
+          "HUGUR Cowork: Task Completed",
+          `Task #${taskId}: "${tracked.title || payload.title || taskId}" finished successfully.`
+        );
+      }
     }
     if (isAppWindowHidden() && !hasPendingBackgroundTasks()) {
       connectStatusStream("disconnected");
@@ -879,7 +984,7 @@ export function createLabeledField(opts) {
   return { labelEl, controlEl };
 }
 
-window.HugurDomHelpers = {
+export const HugurDomHelpers = {
   createAccessibleIconButton,
   renderAccessibleIconButtonHtml,
   createLabeledField,
@@ -1174,27 +1279,46 @@ export function setupNavigation() {
 
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
-    if (typeof clearActivePreset === "function") {
-      clearActivePreset({ skipRepopulate: true });
+    const clearPreset =
+      typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.clearActivePreset === "function"
+        ? _lifecycleHooks.clearActivePreset
+        : (typeof globalThis.clearActivePreset === "function" ? globalThis.clearActivePreset : null);
+    if (clearPreset) {
+      clearPreset({ skipRepopulate: true });
     }
     const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
     const selectedOpt = Array.from(headerModelSelect.options || []).find((opt) => opt.value === selected);
-    const cloudProviders = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
-    const configuredCloud = (typeof window !== "undefined" && Array.isArray(window.__configuredCloudModels)) ? window.__configuredCloudModels : [];
+    const cloudProviders =
+      typeof storeCloudProviders !== "undefined" && Array.isArray(storeCloudProviders)
+        ? storeCloudProviders
+        : (typeof window !== "undefined" && Array.isArray(window.__cloudProviders) ? window.__cloudProviders : []);
+    const configuredCloud =
+      (typeof window !== "undefined" && Array.isArray(window.__configuredCloudModels) && window.__configuredCloudModels.length > 0)
+        ? window.__configuredCloudModels
+        : (typeof storeConfiguredCloudModels !== "undefined" && Array.isArray(storeConfiguredCloudModels) ? storeConfiguredCloudModels : []);
     const isCloudModel = cloudProviders.some((p) => Array.isArray(p.models) && p.models.includes(selected))
       || configuredCloud.some((cm) => cm && cm.model_name === selected);
     if (isOffline && (isCloudModel || Boolean(selectedOpt && selectedOpt.disabled))) {
-      headerModelSelect.value = activeModel || "auto";
+      const curActiveModel =
+        typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.getActiveModel === "function"
+          ? _lifecycleHooks.getActiveModel()
+          : (globalThis.activeModel || "");
+      headerModelSelect.value = curActiveModel || "auto";
       showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
       return;
     }
-    const shouldPreload = typeof isLocalModelName === "function" ? isLocalModelName(selected) : false;
+    const shouldPreload =
+      typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.isLocalModelName === "function"
+        ? _lifecycleHooks.isLocalModelName(selected)
+        : (typeof globalThis.isLocalModelName === "function" ? globalThis.isLocalModelName(selected) : false);
     try {
       if (shouldPreload) {
-        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(selected) : (globalThis._pendingPreloadModel = (selected)));
-        if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
-      } else {
-        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
+        if (typeof _lifecycleHooks !== "undefined") {
+          _lifecycleHooks.setPendingPreloadModel?.(selected);
+          _lifecycleHooks.updateModelTriggerStatusBadge?.();
+        }
+      } else if (typeof _lifecycleHooks !== "undefined") {
+        _lifecycleHooks.setPendingPreloadModel?.(null);
       }
       const res = await fetch(`${API_BASE}/api/models/switch`, {
         method: "POST",
@@ -1203,42 +1327,54 @@ export function setupNavigation() {
       });
       const data = await res.json();
       if (data.success) {
-        if (typeof clearActivePreset === "function") {
-          clearActivePreset({ skipRepopulate: true });
+        if (clearPreset) {
+          clearPreset({ skipRepopulate: true });
         }
-        if (typeof syncActiveModelAcrossViews === "function") {
-          syncActiveModelAcrossViews(selected);
+        const syncActive =
+          typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.syncActiveModelAcrossViews === "function"
+            ? _lifecycleHooks.syncActiveModelAcrossViews
+            : (typeof globalThis.syncActiveModelAcrossViews === "function" ? globalThis.syncActiveModelAcrossViews : null);
+        if (syncActive) {
+          syncActive(selected);
         } else {
-          (typeof __set_activeModel === "function" ? __set_activeModel(selected) : (globalThis.activeModel = (selected)));
+          const setModel =
+            typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.setActiveModel === "function"
+              ? _lifecycleHooks.setActiveModel
+              : (typeof globalThis.__set_activeModel === "function" ? globalThis.__set_activeModel : null);
+          if (setModel) setModel(selected);
           document.querySelectorAll(".phub-model-pill").forEach((pill) => {
             const isMatch = pill.getAttribute("data-model") === selected;
             pill.classList.toggle("active", isMatch);
             pill.setAttribute("aria-pressed", isMatch ? "true" : "false");
           });
         }
-        if (typeof updateTriggerLabel === "function") updateTriggerLabel(selected);
+        if (typeof _lifecycleHooks !== "undefined") _lifecycleHooks.updateTriggerLabel?.(selected);
         updateChatPlaceholderForActiveModel();
-        updateVirtualModelsBarActive(selected);
-        if (data.lifecycle && typeof applyRuntimeLifecyclePatch === "function") {
-          applyRuntimeLifecyclePatch(data.lifecycle);
+        if (typeof _lifecycleHooks !== "undefined") _lifecycleHooks.updateVirtualModelsBarActive?.(selected);
+        if (data.lifecycle && typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.applyRuntimeLifecyclePatch === "function") {
+          _lifecycleHooks.applyRuntimeLifecyclePatch(data.lifecycle);
         }
         if (data.preloading) {
-          (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(data.loading_model || selected) : (globalThis._pendingPreloadModel = (data.loading_model || selected)));
-          if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
-          if (typeof triggerActiveMemoryPolling === "function") triggerActiveMemoryPolling(true);
+          if (typeof _lifecycleHooks !== "undefined") {
+            _lifecycleHooks.setPendingPreloadModel?.(data.loading_model || selected);
+            _lifecycleHooks.updateModelTriggerStatusBadge?.();
+            _lifecycleHooks.triggerActiveMemoryPolling?.(true);
+          }
           showToast(`Loading ${selected} into GPU memory...`, "info", "Preloading Model");
         } else {
-          (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
-          if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
+          if (typeof _lifecycleHooks !== "undefined") {
+            _lifecycleHooks.setPendingPreloadModel?.(null);
+            _lifecycleHooks.updateModelTriggerStatusBadge?.();
+          }
           showToast(`Switched active model to ${selected}`, "success", "Model Changed");
         }
       } else {
-        (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
-        if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
+        _lifecycleHooks.setPendingPreloadModel?.(null);
+        _lifecycleHooks.updateModelTriggerStatusBadge?.();
       }
     } catch (err) {
-      (typeof __set__pendingPreloadModel === "function" ? __set__pendingPreloadModel(null) : (globalThis._pendingPreloadModel = (null)));
-      if (typeof updateModelTriggerStatusBadge === "function") updateModelTriggerStatusBadge();
+      _lifecycleHooks.setPendingPreloadModel?.(null);
+      _lifecycleHooks.updateModelTriggerStatusBadge?.();
       console.error("Failed to switch model:", err);
       showToast(`Failed to switch model: ${err.message}`, "error");
     }
@@ -1246,9 +1382,11 @@ export function setupNavigation() {
 
   headerProjectSelect.addEventListener("change", async (e) => {
     const selectedPath = e.target.value;
+    const matchPaths = (a, b) => (typeof _lifecycleHooks.pathsMatch === "function" ? _lifecycleHooks.pathsMatch(a, b) : a === b);
+    const getCurProjPath = () => (typeof _lifecycleHooks.getActiveProjectPath === "function" ? _lifecycleHooks.getActiveProjectPath() : "");
     const syncHeaderProjectSelection = () => {
       for (let i = 0; i < headerProjectSelect.options.length; i++) {
-        if (pathsMatch(headerProjectSelect.options[i].value, activeProjectPath)) {
+        if (matchPaths(headerProjectSelect.options[i].value, getCurProjPath())) {
           headerProjectSelect.selectedIndex = i;
           break;
         }
@@ -1256,13 +1394,17 @@ export function setupNavigation() {
     };
     if (selectedPath === "__NEW_PROJECT__") {
       syncHeaderProjectSelection();
-      await browseAndActivateProjectFolder();
+      if (typeof _lifecycleHooks.browseAndActivateProjectFolder === "function") {
+        await _lifecycleHooks.browseAndActivateProjectFolder();
+      }
       return;
     }
-    if (pathsMatch(selectedPath, activeProjectPath)) {
+    if (matchPaths(selectedPath, getCurProjPath())) {
       return;
     }
-    const activated = await activateProject(selectedPath);
+    const activated = typeof _lifecycleHooks.activateProject === "function"
+      ? await _lifecycleHooks.activateProject(selectedPath)
+      : false;
     if (!activated) {
       syncHeaderProjectSelection();
     }
@@ -1273,7 +1415,9 @@ export function setupNavigation() {
     btnHeaderClearProj.addEventListener("click", async () => {
       btnHeaderClearProj.disabled = true;
       try {
-        await activateProject("");
+        if (typeof _lifecycleHooks.activateProject === "function") {
+          await _lifecycleHooks.activateProject("");
+        }
       } finally {
         btnHeaderClearProj.disabled = false;
       }
@@ -1283,7 +1427,9 @@ export function setupNavigation() {
   btnHeaderBrowseFolder.addEventListener("click", async () => {
     btnHeaderBrowseFolder.disabled = true;
     try {
-      await browseAndActivateProjectFolder();
+      if (typeof _lifecycleHooks.browseAndActivateProjectFolder === "function") {
+        await _lifecycleHooks.browseAndActivateProjectFolder();
+      }
     } finally {
       btnHeaderBrowseFolder.disabled = false;
     }
@@ -1313,7 +1459,7 @@ export function setupNavigation() {
     // Opting in to Online mode: require explicit outbound consent disclosure first
     e.preventDefault();
     toggleInternet.checked = false;
-    syncChatOptionsUI();
+    _lifecycleHooks.syncChatOptionsUI?.();
     openOnlineConsentModal("internet");
   });
 
@@ -1323,7 +1469,7 @@ export function setupNavigation() {
       // Opting in to Fact-Check: require explicit outbound consent disclosure first
       e.preventDefault();
       toggleFactcheck.checked = false;
-      syncChatOptionsUI();
+      _lifecycleHooks.syncChatOptionsUI?.();
       if (!isInternetOnline()) {
         openOnlineConsentModal("factcheck_and_internet");
       } else {
@@ -1350,11 +1496,17 @@ export function isInternetOnline() {
 
 export function isCloudModelName(modelName) {
   if (!modelName) return false;
-  const cloudProviders = window.__cloudProviders || [];
+  const cloudProviders =
+    (typeof window !== "undefined" && Array.isArray(window.__cloudProviders) && window.__cloudProviders.length > 0)
+      ? window.__cloudProviders
+      : (typeof storeCloudProviders !== "undefined" && Array.isArray(storeCloudProviders) ? storeCloudProviders : []);
   for (const p of cloudProviders) {
     if (Array.isArray(p.models) && p.models.includes(modelName)) return true;
   }
-  const configured = window.__configuredCloudModels || [];
+  const configured =
+    (typeof window !== "undefined" && Array.isArray(window.__configuredCloudModels) && window.__configuredCloudModels.length > 0)
+      ? window.__configuredCloudModels
+      : (typeof storeConfiguredCloudModels !== "undefined" && Array.isArray(storeConfiguredCloudModels) ? storeConfiguredCloudModels : []);
   for (const cm of configured) {
     if (cm && cm.model_name === modelName) return true;
   }
@@ -1366,7 +1518,7 @@ export function closeOnlineConsentModal() {
   if (onlineConsentModal) onlineConsentModal.classList.add("hidden");
   pendingOnlineConsentMode = null;
   pendingOnlineConsentOptions = null;
-  (typeof __set_pendingZeroKeyPreset === "function" ? __set_pendingZeroKeyPreset(null) : (globalThis.pendingZeroKeyPreset = (null)));
+  _lifecycleHooks.setPendingZeroKeyPreset?.(null);
 }
 
 export function openOnlineConsentModal(mode, options) {
@@ -1378,15 +1530,12 @@ export function openOnlineConsentModal(mode, options) {
 
   pendingOnlineConsentMode = mode || "internet";
   pendingOnlineConsentOptions = options && typeof options === "object" ? options : null;
-  (typeof __set_pendingZeroKeyPreset === "function" ? __set_pendingZeroKeyPreset(pendingOnlineConsentMode === "zero_key_cloud"
+  const zeroKeyPresets = typeof _lifecycleHooks.getZeroKeyCloudPresets === "function" ? _lifecycleHooks.getZeroKeyCloudPresets() : [];
+  _lifecycleHooks.setPendingZeroKeyPreset?.(pendingOnlineConsentMode === "zero_key_cloud"
       ? ((options && options.preset) ||
           (options && options.model_name ? options : null) ||
-          ZERO_KEY_CLOUD_PRESETS[0])
-      : null) : (globalThis.pendingZeroKeyPreset = (pendingOnlineConsentMode === "zero_key_cloud"
-      ? ((options && options.preset) ||
-          (options && options.model_name ? options : null) ||
-          ZERO_KEY_CLOUD_PRESETS[0])
-      : null)));
+          (Array.isArray(zeroKeyPresets) ? zeroKeyPresets[0] : null))
+      : null);
 
   if (onlineConsentTitle && onlineConsentLead && btnConfirmOnlineConsent && btnCancelOnlineConsent) {
     if (pendingOnlineConsentMode === "factcheck") {
@@ -1402,7 +1551,8 @@ export function openOnlineConsentModal(mode, options) {
       btnCancelOnlineConsent.textContent = "Stay Offline";
       btnConfirmOnlineConsent.textContent = "Enable Online & Fact-Check";
     } else if (pendingOnlineConsentMode === "zero_key_cloud") {
-      const providerLabel = (pendingZeroKeyPreset && pendingZeroKeyPreset.name) || "Zero-Key Cloud";
+      const curZeroKeyPreset = typeof _lifecycleHooks.getPendingZeroKeyPreset === "function" ? _lifecycleHooks.getPendingZeroKeyPreset() : null;
+      const providerLabel = (curZeroKeyPreset && curZeroKeyPreset.name) || "Zero-Key Cloud";
       onlineConsentTitle.textContent = "Enable Online Mode for Zero-Key Cloud?";
       onlineConsentLead.textContent =
         `Enabling Online mode allows HUGUR Studio to send chat prompts to external zero-key cloud providers (such as ${providerLabel}) until local Ollama is installed.`;
@@ -1435,10 +1585,8 @@ export function handleOnlineConsentCancel() {
     Boolean(toggleInternet && toggleInternet.checked),
     Boolean(toggleFactcheck && toggleFactcheck.checked)
   );
-  if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
-  if (typeof updateZeroKeySetupBanner === "function") {
-    updateZeroKeySetupBanner();
-  }
+  _lifecycleHooks.syncChatOptionsUI?.();
+  _lifecycleHooks.updateZeroKeySetupBanner?.();
   if (opts && typeof opts.onCancel === "function") {
     opts.onCancel();
   }
@@ -1447,7 +1595,7 @@ export function handleOnlineConsentCancel() {
 export async function handleOnlineConsentConfirm() {
   const mode = pendingOnlineConsentMode;
   const opts = pendingOnlineConsentOptions;
-  const presetToActivate = pendingZeroKeyPreset;
+  const presetToActivate = typeof _lifecycleHooks.getPendingZeroKeyPreset === "function" ? _lifecycleHooks.getPendingZeroKeyPreset() : null;
   closeOnlineConsentModal();
   let confirmedOk = false;
   if (mode === "internet") {
@@ -1461,8 +1609,8 @@ export async function handleOnlineConsentConfirm() {
     }
   } else if (mode === "zero_key_cloud") {
     confirmedOk = await applyInternetState(true);
-    if (confirmedOk && presetToActivate) {
-      await activateZeroKeyPreset(presetToActivate, { silent: false });
+    if (confirmedOk && presetToActivate && typeof _lifecycleHooks.activateZeroKeyPreset === "function") {
+      await _lifecycleHooks.activateZeroKeyPreset(presetToActivate, { silent: false });
     }
   }
   if (confirmedOk && opts && typeof opts.onConfirm === "function") {
@@ -1473,7 +1621,7 @@ export async function handleOnlineConsentConfirm() {
 export function initOnlineConsentModal() {
   if (_onlineConsentModalBound) return;
   _onlineConsentModalBound = true;
-  (typeof __set_openOnlineConsentModalFn === "function" ? __set_openOnlineConsentModalFn(openOnlineConsentModal) : (globalThis.openOnlineConsentModalFn = (openOnlineConsentModal)));
+  _lifecycleHooks.setOpenOnlineConsentModalFn?.(openOnlineConsentModal);
   const btnCancelOnlineConsent = document.getElementById("btn-cancel-online-consent-modal");
   const btnCloseOnlineConsent = document.getElementById("btn-close-online-consent-modal");
   const btnConfirmOnlineConsent = document.getElementById("btn-confirm-online-consent-modal");
@@ -1505,10 +1653,10 @@ export async function applyFactcheckState(val) {
     if (toggleFactcheck) toggleFactcheck.checked = isFactcheckNow;
     const isOnlineNow = Boolean(toggleInternet && toggleInternet.checked);
     updateComposerPrivacyBar(isOnlineNow, isFactcheckNow);
-    if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
+    _lifecycleHooks.syncChatOptionsUI?.();
     if (data.success) {
       showToast(`Live Fact-Checking engine ${isFactcheckNow ? "enabled" : "disabled"}`, "info");
-      if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
+      _lifecycleHooks.invalidateSkillsCache?.();
     } else if (data.error) {
       showToast(data.error, "warning", "Offline Mode");
     }
@@ -1533,7 +1681,7 @@ export async function applyInternetState(val) {
     if (toggleInternet) toggleInternet.checked = isNowOnline;
 
     updateInternetUIState(isNowOnline, data.active_model, isFactcheckNow);
-    if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
+    _lifecycleHooks.syncChatOptionsUI?.();
 
     if (isNowOnline) {
       showToast("Real-Time Internet grounding and cloud models enabled.", "info", "Internet Online");
@@ -1543,7 +1691,7 @@ export async function applyInternetState(val) {
         showToast(`Switched active model to local "${data.active_model}" for offline operation.`, "info", "Local Model Active");
       }
     }
-    if (typeof invalidateSkillsCache === "function") invalidateSkillsCache();
+    _lifecycleHooks.invalidateSkillsCache?.();
     return isNowOnline;
   } catch (err) {
     console.error("Internet toggle error:", err);
@@ -1615,7 +1763,7 @@ export function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
       }
     }
   }
-  if (typeof syncChatOptionsUI === "function") syncChatOptionsUI();
+  _lifecycleHooks.syncChatOptionsUI?.();
 
   // 1b. Composer outbound privacy status strip
   updateComposerPrivacyBar(isOnline, effectiveFactcheck);
@@ -1627,38 +1775,40 @@ export function updateInternetUIState(isOnline, switchedModel, isFactcheck) {
   }
 
   // 2. Update Model dropdown and switch away from cloud models if offline
+  const availModels = typeof _lifecycleHooks.getAvailableModels === "function" ? _lifecycleHooks.getAvailableModels() : null;
   if (switchedModel) {
-    (typeof __set_activeModel === "function" ? __set_activeModel(switchedModel) : (globalThis.activeModel = (switchedModel)));
+    _lifecycleHooks.setActiveModel?.(switchedModel);
   } else if (!isOnline) {
-    const cloudProviders = window.__cloudProviders || [];
+    const cloudProviders = storeCloudProviders || [];
     const allCloudModels = [];
     cloudProviders.forEach(p => (p.models || []).forEach(m => allCloudModels.push(m)));
-    (window.__configuredCloudModels || []).forEach(cm => allCloudModels.push(cm.model_name));
+    (storeConfiguredCloudModels || []).forEach(cm => allCloudModels.push(cm.model_name));
 
-    if (allCloudModels.includes(activeModel)) {
-      const local = (availableModels || []).find(m => m.name && !allCloudModels.includes(m.name));
+    const curActiveModel = typeof _lifecycleHooks.getActiveModel === "function" ? _lifecycleHooks.getActiveModel() : "";
+    if (allCloudModels.includes(curActiveModel)) {
+      const local = (availModels || []).find(m => m.name && !allCloudModels.includes(m.name));
       if (local) {
-        (typeof __set_activeModel === "function" ? __set_activeModel(local.name) : (globalThis.activeModel = (local.name)));
+        _lifecycleHooks.setActiveModel?.(local.name);
       } else {
-        (typeof __set_activeModel === "function" ? __set_activeModel("auto") : (globalThis.activeModel = ("auto")));
+        _lifecycleHooks.setActiveModel?.("auto");
       }
     }
   }
 
-  if (typeof populateModelSelectors === "function" && Array.isArray(availableModels)) {
-    populateModelSelectors(availableModels);
+  if (typeof _lifecycleHooks.populateModelSelectors === "function" && Array.isArray(availModels)) {
+    _lifecycleHooks.populateModelSelectors(availModels);
   }
-  if (typeof latestPreflightData !== "undefined" && latestPreflightData && latestPreflightData.cloud) {
-    latestPreflightData.cloud.internet_enabled = Boolean(isOnline);
+  const preflight = typeof _lifecycleHooks.getLatestPreflightData === "function" ? _lifecycleHooks.getLatestPreflightData() : null;
+  if (preflight && preflight.cloud) {
+    preflight.cloud.internet_enabled = Boolean(isOnline);
   }
-  if (typeof updateZeroKeySetupBanner === "function") {
-    updateZeroKeySetupBanner();
+  _lifecycleHooks.updateZeroKeySetupBanner?.();
+  if (storeLastTeamRosterState && typeof _lifecycleHooks.renderTeamRoster === "function") {
+    _lifecycleHooks.renderTeamRoster(storeLastTeamRosterState.roster, storeLastTeamRosterState.availableModels);
   }
-  if (window.__lastTeamRosterState && typeof renderTeamRoster === "function") {
-    renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
-  }
-  if (Array.isArray(window.__cloudProviders) && window.__cloudProviders.length > 0 && typeof renderCloudProvidersHub === "function") {
-    renderCloudProvidersHub(window.__cloudProviders, activeModel, window.__cloudHealth);
+  if (Array.isArray(storeCloudProviders) && storeCloudProviders.length > 0 && typeof _lifecycleHooks.renderCloudProvidersHub === "function") {
+    const curActiveModel = typeof _lifecycleHooks.getActiveModel === "function" ? _lifecycleHooks.getActiveModel() : "";
+    _lifecycleHooks.renderCloudProvidersHub(storeCloudProviders, curActiveModel, storeCloudHealth);
   }
 }
 
@@ -1667,6 +1817,7 @@ export function isLabEnabled(labKey) {
 }
 
 export function switchTab(tab) {
+  const closeChatOptionsPopover = () => _lifecycleHooks.closeChatOptionsPopover?.();
   closeChatOptionsPopover();
   let requestedSupervisorMode = false;
   if (tab === "search") {
@@ -1675,9 +1826,7 @@ export function switchTab(tab) {
   } else if (tab === "humanizer" || tab === "tools") {
     if (!isLabEnabled("humanizer")) {
       tab = "settings";
-      if (typeof switchSettingsCategoryTab === "function") {
-        switchSettingsCategoryTab("integrations");
-      }
+      _lifecycleHooks.switchSettingsCategoryTab?.("integrations");
       showToast("Enable Humanizer & AI Detector under Settings → Labs & Optional Modules.", "info", "Labs Module");
     } else {
       tab = "tools";
@@ -1726,79 +1875,85 @@ export function switchTab(tab) {
   });
 
   if (tab === "models") {
-    loadInstalledModels({ forceFit: false });
-    const activeHubTab = (typeof _hubState !== "undefined" && _hubState && _hubState.activeTab) || "discover";
+    _lifecycleHooks.loadInstalledModels?.({ forceFit: false });
+    const hubState = typeof _lifecycleHooks.getHubState === "function" ? _lifecycleHooks.getHubState() : null;
+    const activeHubTab = (hubState && hubState.activeTab) || "discover";
     if (activeHubTab === "local") {
-      if (typeof loadHubWatchFolders === "function") loadHubWatchFolders();
+      _lifecycleHooks.loadHubWatchFolders?.();
     } else if (activeHubTab === "queue") {
-      if (typeof loadHubQueue === "function") loadHubQueue();
+      _lifecycleHooks.loadHubQueue?.();
     } else {
-      if (typeof loadHubSearch === "function") loadHubSearch();
+      _lifecycleHooks.loadHubSearch?.();
     }
   }
-  if (tab === "cloud") loadCloudModels();
-  if (tab !== "projects" && typeof setProjectsWorkspacesDrawerOpen === "function") {
-    setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+  if (tab === "cloud") _lifecycleHooks.loadCloudModels?.();
+  if (tab !== "projects" && typeof _lifecycleHooks.setProjectsWorkspacesDrawerOpen === "function") {
+    _lifecycleHooks.setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
   }
-  if (tab === "projects") {
-    loadProjects().then(() => {
+  if (tab === "projects" && typeof _lifecycleHooks.loadProjects === "function") {
+    _lifecycleHooks.loadProjects().then(() => {
       const viewProjects = document.getElementById("view-projects");
       if (!viewProjects || !viewProjects.classList.contains("active")) return;
-      const savedList = Array.isArray(projectsData.projects) ? projectsData.projects : [];
-      if (!activeProjectPath && savedList.length === 0) {
-        if (typeof setProjectsWorkspacesDrawerOpen === "function") {
-          setProjectsWorkspacesDrawerOpen(true, { focus: false, inertBackground: false });
-        }
+      const pData = typeof _lifecycleHooks.getProjectsData === "function" ? _lifecycleHooks.getProjectsData() : null;
+      const savedList = Array.isArray(pData?.projects) ? pData.projects : [];
+      const curProjPath = typeof _lifecycleHooks.getActiveProjectPath === "function" ? _lifecycleHooks.getActiveProjectPath() : "";
+      if (!curProjPath && savedList.length === 0) {
+        _lifecycleHooks.setProjectsWorkspacesDrawerOpen?.(true, { focus: false, inertBackground: false });
         showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
       }
     });
   }
   if (tab === "team" || tab === "cowork") {
-    loadCoworkData();
-    loadTeamRoster();
-    if (typeof window.populateCoworkRunComposerSelectors === "function") {
-      window.populateCoworkRunComposerSelectors();
+    _lifecycleHooks.loadCoworkData?.();
+    _lifecycleHooks.loadTeamRoster?.();
+    if (typeof uiActionHandlers.populateCoworkRunComposerSelectors === "function") {
+      uiActionHandlers.populateCoworkRunComposerSelectors();
     }
-    if (requestedSupervisorMode && typeof window.setCoworkRunMode === "function") {
-      window.switchCoworkSubnav?.("sessions");
-      window.setCoworkRunMode("supervisor");
+    if (requestedSupervisorMode && typeof uiActionHandlers.setCoworkRunMode === "function") {
+      uiActionHandlers.switchCoworkSubnav?.("sessions");
+      uiActionHandlers.setCoworkRunMode("supervisor");
     }
-    if (_officeRenderDirty && _lastOfficeState && isVirtualOfficeVisible()) {
-      flushVirtualOfficeRender({ forceWires: true });
+    const officeDirty = typeof _lifecycleHooks.getOfficeRenderDirty === "function" && Boolean(_lifecycleHooks.getOfficeRenderDirty());
+    const lastOffice = typeof _lifecycleHooks.getLastOfficeState === "function" ? _lifecycleHooks.getLastOfficeState() : null;
+    if (officeDirty && lastOffice && typeof _lifecycleHooks.isVirtualOfficeVisible === "function" && _lifecycleHooks.isVirtualOfficeVisible()) {
+      _lifecycleHooks.flushVirtualOfficeRender?.({ forceWires: true });
     }
   }
   if (tab === "skills") {
-    loadSkills(false);
-    loadAgencyCatalog(false).then(() => {
-      if (agencyCatalogLoaded && isSkillsViewActive() && !_agencyDirectoryRendered) {
-        renderAgencyDivisionOptions();
-        renderAgencyDirectory();
-        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(true) : (globalThis._agencyDirectoryRendered = (true)));
-      }
-    });
-    loadMcpServers();
+    _lifecycleHooks.loadSkills?.(false);
+    if (typeof _lifecycleHooks.loadAgencyCatalog === "function") {
+      _lifecycleHooks.loadAgencyCatalog(false).then(() => {
+        const loaded = typeof _lifecycleHooks.getAgencyCatalogLoaded === "function" && Boolean(_lifecycleHooks.getAgencyCatalogLoaded());
+        const skillsActive = typeof _lifecycleHooks.isSkillsViewActive === "function" && Boolean(_lifecycleHooks.isSkillsViewActive());
+        const rendered = typeof _lifecycleHooks.getAgencyDirectoryRendered === "function" && Boolean(_lifecycleHooks.getAgencyDirectoryRendered());
+        if (loaded && skillsActive && !rendered) {
+          _lifecycleHooks.renderAgencyDivisionOptions?.();
+          _lifecycleHooks.renderAgencyDirectory?.();
+          _lifecycleHooks.setAgencyDirectoryRendered?.(true);
+        }
+      });
+    }
+    _lifecycleHooks.loadMcpServers?.();
   }
   if (tab === "tools") {
-    if (typeof window._refreshHumanizerStatus === "function") {
-      window._refreshHumanizerStatus();
+    if (typeof uiActionHandlers.refreshHumanizerStatus === "function") {
+      uiActionHandlers.refreshHumanizerStatus();
     }
     setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
   }
   if (tab === "settings") {
-    loadSystemCapabilities();
-    loadDoctorTelemetry();
-    if (typeof refreshMemorySummaryCount === "function") {
-      refreshMemorySummaryCount();
-    }
-    if (typeof initRuntimeDiagnosticsConsole === "function") {
-      initRuntimeDiagnosticsConsole();
-      refreshRuntimeDiagnostics({ includeCounts: true });
+    _lifecycleHooks.loadSystemCapabilities?.();
+    _lifecycleHooks.loadDoctorTelemetry?.();
+    _lifecycleHooks.refreshMemorySummaryCount?.();
+    if (typeof _lifecycleHooks.initRuntimeDiagnosticsConsole === "function") {
+      _lifecycleHooks.initRuntimeDiagnosticsConsole();
+      _lifecycleHooks.refreshRuntimeDiagnostics?.({ includeCounts: true });
     }
   }
   if (tab === "developer") {
-    if (typeof onEnterDeveloperTab === "function") onEnterDeveloperTab();
+    _lifecycleHooks.onEnterDeveloperTab?.();
   } else {
-    if (typeof onLeaveDeveloperTab === "function") onLeaveDeveloperTab();
+    _lifecycleHooks.onLeaveDeveloperTab?.();
   }
 }
 
@@ -1855,19 +2010,22 @@ export function modelSupportsVision(modelEntry) {
 
 export function hasVisionModelInstalled() {
   const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
-  if (Array.isArray(availableModels) && availableModels.some((m) => modelSupportsVision(m))) {
+  const availModels = typeof _lifecycleHooks.getAvailableModels === "function" ? _lifecycleHooks.getAvailableModels() : null;
+  if (Array.isArray(availModels) && availModels.some((m) => modelSupportsVision(m))) {
     return true;
   }
-  if (typeof activeModel === "string" && activeModel && isVisionModelName(activeModel)) {
-    if (!isOffline || !isCloudVisionModelName(activeModel)) {
+  const curActiveModel = typeof _lifecycleHooks.getActiveModel === "function" ? _lifecycleHooks.getActiveModel() : "";
+  if (typeof curActiveModel === "string" && curActiveModel && isVisionModelName(curActiveModel)) {
+    if (!isOffline || !isCloudVisionModelName(curActiveModel)) {
       return true;
     }
   }
   if (!isOffline) {
-    if (typeof serverVisionReady === "boolean" && serverVisionReady) {
+    const visionReady = typeof _lifecycleHooks.getServerVisionReady === "function" ? _lifecycleHooks.getServerVisionReady() : false;
+    if (typeof visionReady === "boolean" && visionReady) {
       return true;
     }
-    const providers = (typeof window !== "undefined" && Array.isArray(window.__cloudProviders)) ? window.__cloudProviders : [];
+    const providers = Array.isArray(storeCloudProviders) ? storeCloudProviders : [];
     for (const prov of providers) {
       const hasAccess = Boolean((prov.key_count && prov.key_count > 0) || prov.zero_key || prov.has_key);
       if (!hasAccess) continue;
@@ -1875,7 +2033,7 @@ export function hasVisionModelInstalled() {
         return true;
       }
     }
-    const configured = (typeof window !== "undefined" && Array.isArray(window.__configuredCloudModels)) ? window.__configuredCloudModels : [];
+    const configured = Array.isArray(storeConfiguredCloudModels) ? storeConfiguredCloudModels : [];
     if (configured.some((cm) => isVisionModelName(cm.model_name || cm.name || ""))) {
       return true;
     }
@@ -1890,11 +2048,12 @@ export function hasVisionModelInstalled() {
 }
 
 export function getActiveContextWindowTokens() {
-  if (typeof serverContextWindow === "number" && serverContextWindow >= 2048) {
-    return Number(serverContextWindow);
+  const srvCtx = typeof _lifecycleHooks.getServerContextWindow === "function" ? _lifecycleHooks.getServerContextWindow() : null;
+  if (typeof srvCtx === "number" && srvCtx >= 2048) {
+    return Number(srvCtx);
   }
-  if (typeof getActiveModelContextWindow === "function") {
-    return getActiveModelContextWindow();
+  if (typeof _lifecycleHooks.getActiveModelContextWindow === "function") {
+    return _lifecycleHooks.getActiveModelContextWindow();
   }
   return 16384;
 }
@@ -1914,8 +2073,9 @@ export function updateAttachmentCapabilities() {
       }
     }
   }
-  if (typeof renderChatAttachmentsTray === "function" && Array.isArray(currentChatAttachments) && currentChatAttachments.length > 0) {
-    renderChatAttachmentsTray();
+  const attachments = typeof _lifecycleHooks.getCurrentChatAttachments === "function" ? _lifecycleHooks.getCurrentChatAttachments() : null;
+  if (typeof _lifecycleHooks.renderChatAttachmentsTray === "function" && Array.isArray(attachments) && attachments.length > 0) {
+    _lifecycleHooks.renderChatAttachmentsTray();
   }
 }
 
@@ -1938,14 +2098,15 @@ export function switchToBestChatModel() {
 
 export function updateChatPlaceholderForActiveModel() {
   if (!chatInput) return;
-  const m = (activeModel || "").toLowerCase();
+  const curActiveModel = typeof _lifecycleHooks.getActiveModel === "function" ? _lifecycleHooks.getActiveModel() : "";
+  const m = (curActiveModel || "").toLowerCase();
   const imgBanner = document.getElementById("image-mode-banner");
   const imgBannerTxt = document.getElementById("image-mode-banner-text");
   const btnSwitchChat = document.getElementById("btn-switch-chat-model");
   if (isImageModelName(m)) {
-    chatInput.placeholder = `Image Mode (${activeModel}): Describe the image to create...`;
+    chatInput.placeholder = `Image Mode (${curActiveModel}): Describe the image to create...`;
     if (imgBanner && imgBannerTxt) {
-      imgBannerTxt.textContent = `Image Model Active (${activeModel}) — Only generates images. For text/code Q&A, switch to a Chat model.`;
+      imgBannerTxt.textContent = `Image Model Active (${curActiveModel}) — Only generates images. For text/code Q&A, switch to a Chat model.`;
       imgBanner.classList.remove("hidden");
     }
     if (btnSwitchChat && !btnSwitchChat._wired) {
@@ -2110,7 +2271,7 @@ export function hasChatDraft(sessionId) {
 
 export function setChatDraft(sessionId, text) {
   if (!sessionId) return;
-  if (typeof isTemporarySession === "function" && isTemporarySession(sessionId)) return;
+  if (typeof _lifecycleHooks.isTemporarySession === "function" && _lifecycleHooks.isTemporarySession(sessionId)) return;
   const str = typeof text === "string" ? text : "";
   if (str.trim().length > 0) {
     if (chatDrafts[sessionId] === str) return;
@@ -2190,8 +2351,8 @@ export function refreshSkillSlashCommands(pluginCommands = [], mcpPrompts = []) 
       existingSet.add(cmdStr.toLowerCase());
     }
   });
-  if (typeof mergeUserPromptTemplatesIntoSlashCommands === "function") {
-    mergeUserPromptTemplatesIntoSlashCommands();
+  if (typeof _lifecycleHooks.mergeUserPromptTemplatesIntoSlashCommands === "function") {
+    _lifecycleHooks.mergeUserPromptTemplatesIntoSlashCommands();
   }
 }
 

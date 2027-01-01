@@ -741,7 +741,7 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
         </div>
       `;
     }
-    (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
+    __set_chatHistory([]);
     setSendButtonState("idle");
     updateComposerContextBar(null);
     return;
@@ -945,7 +945,7 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
     messagesList.appendChild(frag);
   }
 
-  (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
+  __set_chatHistory([]);
   for (let i = 0; i < activePath.length; i++) {
     const node = activePath[i];
     if (node.role === "user" || node.role === "assistant") {
@@ -1590,7 +1590,7 @@ export function clearChatHistorySearch(rerender = true) {
     chatHistoryStore.unsubscribeSearchBackfill(handleSidebarSearchBackfillUpdate);
   }
   const hadActiveQuery = Boolean((chatHistorySearchQuery || "").trim());
-  (typeof __set_chatHistorySearchQuery === "function" ? __set_chatHistorySearchQuery("") : (globalThis.chatHistorySearchQuery = ("")));
+  __set_chatHistorySearchQuery("");
   if (chatHistorySearchInput) {
     chatHistorySearchInput.value = "";
   }
@@ -1953,7 +1953,7 @@ export function createNewChatSession(render = true) {
     }
   }
 
-  (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
+  __set_chatHistory([]);
   if (window.HugurOpenUIHost && typeof window.HugurOpenUIHost.unmountContainer === "function") {
     window.HugurOpenUIHost.unmountContainer(messagesList);
   }
@@ -2143,10 +2143,10 @@ export function buildCleanHistoryFromMessages(messages, stopBeforeIndex = null) 
 
 export function rebuildChatHistoryFromSession(session) {
   if (!session || !Array.isArray(session.messages)) {
-    (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
+    __set_chatHistory([]);
     return chatHistory;
   }
-  (typeof __set_chatHistory === "function" ? __set_chatHistory(buildCleanHistoryFromMessages(session.messages)) : (globalThis.chatHistory = (buildCleanHistoryFromMessages(session.messages))));
+  __set_chatHistory(buildCleanHistoryFromMessages(session.messages));
   return chatHistory;
 }
 
@@ -2287,7 +2287,7 @@ export function loadSessionMessages(session) {
   if (typeof _invalidateStreamingMarkdownAll === "function") {
     _invalidateStreamingMarkdownAll();
   }
-  (typeof __set_isMessagesListSticky === "function" ? __set_isMessagesListSticky(true) : (globalThis.isMessagesListSticky = (true)));
+  __set_isMessagesListSticky(true);
   if (currentChatTitle) {
     currentChatTitle.textContent = session.title || "New Conversation";
   }
@@ -2311,9 +2311,9 @@ export function loadSessionMessages(session) {
     syncSplitOriginUi(session);
   }
   messagesList.setAttribute("data-session-id", session.id || "");
-  (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(true) : (globalThis._ignoreProgrammaticMessagesScroll = (true)));
+  __set__ignoreProgrammaticMessagesScroll(true);
   messagesList.innerHTML = "";
-  (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
+  __set_chatHistory([]);
 
   if (activeDagState.sessionId !== session.id) {
     resetActiveDagState(session.id);
@@ -2538,17 +2538,17 @@ function _anchorMessagesScrollAfterHeightChange(prevScrollHeight, prevScrollTop,
   const nextScrollHeight = messagesList.scrollHeight || 0;
   const heightDelta = nextScrollHeight - prevScrollHeight;
   if (heightDelta !== 0) {
-    (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(true) : (globalThis._ignoreProgrammaticMessagesScroll = (true)));
+    __set__ignoreProgrammaticMessagesScroll(true);
     messagesList.scrollTop = Math.max(0, prevScrollTop + heightDelta);
     if (typeof requestAnimationFrame === "function") {
-      const token = (typeof __set__programmaticMessagesScrollToken === "function" ? __set__programmaticMessagesScrollToken(_programmaticMessagesScrollToken + 1) : (globalThis._programmaticMessagesScrollToken = _programmaticMessagesScrollToken + 1));
+      const token = __set__programmaticMessagesScrollToken(_programmaticMessagesScrollToken + 1);
       requestAnimationFrame(() => {
         if (_programmaticMessagesScrollToken === token) {
-          (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(false) : (globalThis._ignoreProgrammaticMessagesScroll = (false)));
+          __set__ignoreProgrammaticMessagesScroll(false);
         }
       });
     } else {
-      (typeof __set__ignoreProgrammaticMessagesScroll === "function" ? __set__ignoreProgrammaticMessagesScroll(false) : (globalThis._ignoreProgrammaticMessagesScroll = (false)));
+      __set__ignoreProgrammaticMessagesScroll(false);
     }
   }
 }
@@ -2864,15 +2864,15 @@ export async function deleteChatSession(id, e) {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
-    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    __set_editingSessionId(null);
     if (typeof editingSessionReturnSelector !== "undefined") {
-      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
+      __set_editingSessionReturnSelector(null);
     }
   }
   if (typeof clearChatDraft === "function") {
     clearChatDraft(id);
   }
-  (typeof __set_chatSessions === "function" ? __set_chatSessions(chatSessions.filter(s => s.id !== id)) : (globalThis.chatSessions = (chatSessions.filter(s => s.id !== id))));
+  __set_chatSessions(chatSessions.filter(s => s.id !== id));
   if (typeof invalidateSavedChatTagsCache === "function") {
     invalidateSavedChatTagsCache();
   }
@@ -2880,7 +2880,7 @@ export async function deleteChatSession(id, e) {
     selectedSessionIds.delete(id);
   }
   if (typeof selectionAnchorId !== "undefined" && selectionAnchorId === id) {
-    (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(null) : (globalThis.selectionAnchorId = (null)));
+    __set_selectionAnchorId(null);
   }
   await chatHistoryStore.deleteSession(id);
   if (id) {
@@ -2909,9 +2909,9 @@ export async function clearAllChatSessions() {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined") {
-    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    __set_editingSessionId(null);
     if (typeof editingSessionReturnSelector !== "undefined") {
-      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
+      __set_editingSessionReturnSelector(null);
     }
   }
   if (typeof clearChatHistorySearch === "function") {
@@ -2920,7 +2920,7 @@ export async function clearAllChatSessions() {
   if (typeof clearAllChatDrafts === "function") {
     clearAllChatDrafts();
   }
-  (typeof __set_chatSessions === "function" ? __set_chatSessions([]) : (globalThis.chatSessions = ([])));
+  __set_chatSessions([]);
   if (typeof invalidateSavedChatTagsCache === "function") {
     invalidateSavedChatTagsCache();
   }
@@ -2963,4 +2963,19 @@ export function __set_activeSessionId(next) {
 export function __set_lastSentPrompt(next) {
   lastSentPrompt = next;
   return lastSentPrompt;
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("branches", {
+    autoCollapseHistory: true,
+    isOpen: () => {
+      const el = document.getElementById("branches-drawer");
+      return Boolean(el && !el.classList.contains("collapsed"));
+    },
+    close: (opts = {}) => {
+      if (typeof toggleBranchesDrawer === "function") {
+        toggleBranchesDrawer(false, { restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
 }

@@ -1,9 +1,39 @@
 // HUGUR Studio ES Module: diagnostics/health_logs.js
 import { AriaTabController } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { DisclosureOverlayController, shouldBlockGlobalShortcutForModal } from "../models/model_hub.js";
-import { HUGUR_REPORT_ISSUE_URL, navigateToSettingsDiagnostics } from "../settings/preflight_runtime.js";
 import { API_BASE, hugurOpenExternalUrl } from "../state/store.js";
+
+const _healthLogsHooks = {
+  getDisclosureOverlayController: null,
+  shouldBlockGlobalShortcutForModal: null,
+  navigateToSettingsDiagnostics: null,
+  reportIssueUrl: "https://github.com/hirushasuhan/Project-HUGUR/issues/new/choose",
+};
+
+export function registerHealthLogsHooks(hooks = {}) {
+  if (!hooks || typeof hooks !== "object") return;
+  if (typeof hooks.getDisclosureOverlayController === "function") {
+    _healthLogsHooks.getDisclosureOverlayController = hooks.getDisclosureOverlayController;
+  } else if (hooks.DisclosureOverlayController) {
+    const ctrl = hooks.DisclosureOverlayController;
+    _healthLogsHooks.getDisclosureOverlayController = () => ctrl;
+  }
+  if (typeof hooks.shouldBlockGlobalShortcutForModal === "function") {
+    _healthLogsHooks.shouldBlockGlobalShortcutForModal = hooks.shouldBlockGlobalShortcutForModal;
+  }
+  if (typeof hooks.navigateToSettingsDiagnostics === "function") {
+    _healthLogsHooks.navigateToSettingsDiagnostics = hooks.navigateToSettingsDiagnostics;
+  }
+  if (typeof hooks.reportIssueUrl === "string" && hooks.reportIssueUrl) {
+    _healthLogsHooks.reportIssueUrl = hooks.reportIssueUrl;
+  }
+}
+
+function _getDisclosureOverlayController() {
+  return typeof _healthLogsHooks.getDisclosureOverlayController === "function"
+    ? _healthLogsHooks.getDisclosureOverlayController()
+    : null;
+}
 
 
 // ==========================================================================
@@ -21,7 +51,7 @@ let devLogStreamAbort = null;
 let devLogReconnectTimer = null;
 
 export function openReportIssuePage() {
-  hugurOpenExternalUrl(HUGUR_REPORT_ISSUE_URL);
+  hugurOpenExternalUrl(_healthLogsHooks.reportIssueUrl);
 }
 
 export function updateEngineHealthPopoverState(state) {
@@ -405,8 +435,9 @@ export function openDeveloperLogDrawer(opts = {}) {
         : null;
   }
   devLogDrawerOpen = true;
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("developer-log-drawer")) {
-    DisclosureOverlayController.open("developer-log-drawer", {
+  const disclosureCtrl = _getDisclosureOverlayController();
+  if (disclosureCtrl && disclosureCtrl.has("developer-log-drawer")) {
+    disclosureCtrl.open("developer-log-drawer", {
       ...opts,
       trigger: opts.trigger || devLogPreviousFocus || undefined,
     });
@@ -431,8 +462,9 @@ export function closeDeveloperLogDrawer(options = {}) {
   const hadFocusInside = Boolean(drawer && drawer.contains(document.activeElement));
   devLogDrawerOpen = false;
   stopDeveloperLogStream();
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("developer-log-drawer")) {
-    DisclosureOverlayController.close("developer-log-drawer", {
+  const disclosureCtrl = _getDisclosureOverlayController();
+  if (disclosureCtrl && disclosureCtrl.has("developer-log-drawer")) {
+    disclosureCtrl.close("developer-log-drawer", {
       restoreFocus: options.restoreFocus !== false && (Boolean(options.restoreFocus) || hadFocusInside),
       _fromDevLogClose: true,
     });
@@ -466,8 +498,9 @@ export function setupDeveloperLogsAndHealth() {
   const engineBtn = document.getElementById("engine-ready-btn");
   const popover = document.getElementById("engine-health-popover");
 
-  if (typeof DisclosureOverlayController !== "undefined") {
-    DisclosureOverlayController.register("engine-health-popover", {
+  const disclosureCtrl = _getDisclosureOverlayController();
+  if (disclosureCtrl) {
+    disclosureCtrl.register("engine-health-popover", {
       panel: "#engine-health-popover",
       triggers: ["#engine-ready-btn"],
       hiddenClass: "hidden",
@@ -478,7 +511,7 @@ export function setupDeveloperLogsAndHealth() {
         refreshRuntimeDiagnosticsSummary();
       },
     });
-    DisclosureOverlayController.register("developer-log-drawer", {
+    disclosureCtrl.register("developer-log-drawer", {
       panel: "#developer-log-drawer",
       triggers: [],
       hiddenClass: "hidden",
@@ -496,8 +529,9 @@ export function setupDeveloperLogsAndHealth() {
   }
 
   const closePopover = (opts = {}) => {
-    if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("engine-health-popover")) {
-      DisclosureOverlayController.close("engine-health-popover", {
+    const ctrl = _getDisclosureOverlayController();
+    if (ctrl && ctrl.has("engine-health-popover")) {
+      ctrl.close("engine-health-popover", {
         restoreFocus: Boolean(opts.restoreFocus),
       });
       return;
@@ -509,8 +543,9 @@ export function setupDeveloperLogsAndHealth() {
   if (engineBtn && popover) {
     engineBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("engine-health-popover")) {
-        DisclosureOverlayController.toggle("engine-health-popover", { trigger: engineBtn });
+      const ctrl = _getDisclosureOverlayController();
+      if (ctrl && ctrl.has("engine-health-popover")) {
+        ctrl.toggle("engine-health-popover", { trigger: engineBtn });
         return;
       }
       const willOpen = popover.classList.contains("hidden");
@@ -524,7 +559,9 @@ export function setupDeveloperLogsAndHealth() {
 
   document.getElementById("popover-open-diagnostics-btn")?.addEventListener("click", () => {
     closePopover();
-    navigateToSettingsDiagnostics();
+    if (typeof _healthLogsHooks.navigateToSettingsDiagnostics === "function") {
+      _healthLogsHooks.navigateToSettingsDiagnostics();
+    }
   });
 
   document.getElementById("popover-view-logs-btn")?.addEventListener("click", () => {
@@ -636,7 +673,7 @@ export function setupDeveloperLogsAndHealth() {
 
   // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS); Escape handled by DisclosureOverlayController
   document.addEventListener("keydown", (e) => {
-    if (shouldBlockGlobalShortcutForModal(e)) return;
+    if (typeof _healthLogsHooks.shouldBlockGlobalShortcutForModal === "function" && _healthLogsHooks.shouldBlockGlobalShortcutForModal(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
       e.preventDefault();
       closePopover({ restoreFocus: false });

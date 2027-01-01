@@ -309,17 +309,17 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
     }
   });
 
-  it("bridge.js onDomReady starts ensureChatHistoryReady before initBridgeConfig and scopes initial a11y scan", async () => {
+  it("main.js onDomReady starts ensureChatHistoryReady before initBridgeConfig and scopes initial a11y scan", async () => {
     const fs = await import("node:fs");
-    const bridgeSrc = fs.readFileSync(new URL("../desktop/ui/modules/client/bridge.js", import.meta.url), "utf8");
-    const domReadyIdx = bridgeSrc.indexOf("onDomReady(");
+    const mainSrc = fs.readFileSync(new URL("../desktop/ui/modules/main.js", import.meta.url), "utf8");
+    const domReadyIdx = mainSrc.indexOf("onDomReady(");
     assert.ok(domReadyIdx > 0);
-    const startupBody = bridgeSrc.slice(domReadyIdx);
+    const startupBody = mainSrc.slice(domReadyIdx);
 
     const a11yInitIdx = startupBody.indexOf("initAccessibilityEnhancer({ deferHidden: true })");
     const chatHydrateIdx = startupBody.indexOf("ensureChatHistoryReady(");
-    const bridgeCfgIdx = startupBody.indexOf("await initBridgeConfig()");
-    const bridgeReadyIdx = startupBody.indexOf("await waitForBridgeReady(");
+    const bridgeCfgIdx = startupBody.indexOf("initBridgeConfig()");
+    const bridgeReadyIdx = startupBody.indexOf("waitForBridgeReady(");
     const reuseHealthIdx = startupBody.indexOf("checkServerHealth({ statusPayload: bridgeStatus })");
 
     assert.ok(a11yInitIdx >= 0, "startup must scope initAccessibilityEnhancer with deferHidden: true");
@@ -327,5 +327,31 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
     assert.ok(chatHydrateIdx >= 0 && chatHydrateIdx < bridgeCfgIdx, "ensureChatHistoryReady must start before initBridgeConfig");
     assert.ok(bridgeCfgIdx < bridgeReadyIdx, "initBridgeConfig must precede waitForBridgeReady");
     assert.ok(reuseHealthIdx > bridgeReadyIdx, "startup must pass bridgeStatus into checkServerHealth");
+  });
+
+  it("lower-layer modules (compat, state, client) import cleanly in bare Node.js without browser shims", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repoRoot = new URL("..", import.meta.url);
+    const script = `
+      for (const spec of [
+        "./desktop/ui/modules/compat/globals.js",
+        "./desktop/ui/modules/state/store.js",
+        "./desktop/ui/modules/state/workspace_context_store.js",
+        "./desktop/ui/modules/client/bridge.js",
+        "./desktop/ui/modules/client/lifecycle.js",
+      ]) {
+        const mod = await import(spec);
+        if (!mod || Object.keys(mod).length === 0) {
+          throw new Error("Expected exports from " + spec);
+        }
+      }
+      if (typeof window !== "undefined" || typeof document !== "undefined") {
+        throw new Error("Bare Node.js test must not rely on browser globals");
+      }
+    `;
+    execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: repoRoot,
+      stdio: "pipe",
+    });
   });
 });

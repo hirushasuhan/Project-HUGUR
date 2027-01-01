@@ -627,6 +627,7 @@ const ctx = {
   },
 };
 ctx.window = ctx.window || {};
+ctx.__set_activeModel = (v) => { ctx.activeModel = v; };
 vm.createContext(ctx);
 vm.runInContext(markdownCoreSrc, ctx);
 vm.runInContext(`${bundle}\n\n${navChangeSnippet}`, ctx);
@@ -894,6 +895,7 @@ const ctx = {
   },
 };
 ctx.window = ctx.window || {};
+ctx.setCurrentOpenFile = (v) => { ctx.currentOpenFile = v; };
 vm.createContext(ctx);
 vm.runInContext(markdownCoreSrc, ctx);
 vm.runInContext(bundle, ctx);

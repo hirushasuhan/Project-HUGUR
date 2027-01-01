@@ -75,7 +75,7 @@ import * as uiCommandPaletteMod from "./ui/command_palette.js";
 import * as settingsLocalServerMod from "./settings/local_server.js";
 import * as modelsLoadSettingsDrawerMod from "./models/load_settings_drawer.js";
 import * as chatCompareMod from "./chat/compare.js";
-import { registerLegacyScriptGlobals } from "./compat/globals.js";
+import { onDomReady, registerLegacyScriptGlobals } from "./compat/globals.js";
 
 export const LOADED_UI_MODULES = Object.freeze([
   "state/store.js",
@@ -153,6 +153,168 @@ const DOMAIN_MODULE_NAMESPACES = [
   chatCompareMod,
 ];
 
+// Composition-root dependency inversion wiring (strict downward layer order)
+stateStoreMod.initStoreBrowserHooks();
+clientLifecycleMod.initLifecycleBrowserHooks();
+
+stateStoreMod.registerUiActionHandlers({
+  setChatHistoryCollapsed: chatHistoryDbMod.setChatHistoryCollapsed,
+  syncChatHeaderCompactMode: modelsHardwareFitMod.syncChatHeaderCompactMode,
+});
+
+stateWorkspaceContextStoreMod.configureWorkspaceContextBridge({
+  fetchBridgeJson: clientBridgeMod.fetchBridgeJson,
+  runBridgeAction: clientBridgeMod.runBridgeAction,
+});
+
+clientBridgeMod.registerBridgeHooks({
+  updateEngineHealthPopoverState: diagnosticsHealthLogsMod.updateEngineHealthPopoverState,
+  checkServerHealth: settingsPreflightRuntimeMod.checkServerHealth,
+  maybePrependHistoryOnScroll: chatDagBranchesMod._maybePrependHistoryOnScroll,
+});
+
+diagnosticsHealthLogsMod.registerHealthLogsHooks({
+  getDisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+  shouldBlockGlobalShortcutForModal: modelsModelHubMod.shouldBlockGlobalShortcutForModal,
+  navigateToSettingsDiagnostics: settingsPreflightRuntimeMod.navigateToSettingsDiagnostics,
+  reportIssueUrl: settingsPreflightRuntimeMod.HUGUR_REPORT_ISSUE_URL,
+});
+
+diagnosticsTelemetryBarMod.registerTelemetryBarHooks({
+  getAvailableModels: () => modelsHardwareFitMod.availableModels,
+  renderInstalledModels: modelsHardwareFitMod.renderInstalledModels,
+  applyMemoryStatusPayload: modelsHeaderMemoryMod.applyMemoryStatusPayload,
+  refreshMemoryOptimizerPill: modelsHeaderMemoryMod.refreshMemoryOptimizerPill,
+  updateModelTriggerStatusBadge: modelsHeaderMemoryMod.updateModelTriggerStatusBadge,
+  getDisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+});
+
+uiCommandPaletteMod.registerCommandPaletteHooks({
+  archiveAllChatSessions: chatArchivingMod.archiveAllChatSessions,
+  archiveChatSession: chatArchivingMod.archiveChatSession,
+  openArchivedChatsModal: chatArchivingMod.openArchivedChatsModal,
+  getChatSearchSnippet: chatBulkSelectMod.getChatSearchSnippet,
+  isSessionGenerating: chatBulkSelectMod.isSessionGenerating,
+  matchChatSearchWithSnippet: chatBulkSelectMod.matchChatSearchWithSnippet,
+  matchesChatSearch: chatBulkSelectMod.matchesChatSearch,
+  getActiveSessionId: () => chatDagBranchesMod.activeSessionId,
+  confirmLeaveTemporaryChatIfNeeded: chatDagBranchesMod.confirmLeaveTemporaryChatIfNeeded,
+  createNewChatSession: chatDagBranchesMod.createNewChatSession,
+  createNewTemporaryChatSession: chatDagBranchesMod.createNewTemporaryChatSession,
+  discardTemporarySession: chatDagBranchesMod.discardTemporarySession,
+  flushPendingHistoryRender: chatDagBranchesMod.flushPendingHistoryRender,
+  switchChatSession: chatDagBranchesMod.switchChatSession,
+  getZeroArgSlashCommands: () => chatFollowupsMod.ZERO_ARG_SLASH_COMMANDS,
+  stopCurrentChatGeneration: chatGenerationMod.stopCurrentChatGeneration,
+  getChatSearchDebounceMs: () => chatHistoryDbMod.CHAT_SEARCH_DEBOUNCE_MS,
+  getChatHistoryStore: () => chatHistoryDbMod.chatHistoryStore,
+  getChatSessions: () => chatHistoryDbMod.chatSessions,
+  setChatHistoryCollapsed: chatHistoryDbMod.setChatHistoryCollapsed,
+  getDisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+  getModalA11yController: () => modelsModelHubMod._modalA11yController,
+  getCurrentColorMode: () => settingsPreflightRuntimeMod.currentColorMode,
+  setColorMode: settingsPreflightRuntimeMod.setColorMode,
+  getActiveModel: () => modelsHardwareFitMod.activeModel,
+});
+
+clientLifecycleMod.registerLifecycleHooks({
+  refreshMemorySummaryCount: chatArchivingMod.refreshMemorySummaryCount,
+  isSessionGenerating: chatBulkSelectMod.isSessionGenerating,
+  saveTurnToSessionById: chatBulkSelectMod.saveTurnToSessionById,
+  showSystemNotification: chatBulkSelectMod.showSystemNotification,
+  syncSendButtonForActiveSession: chatBulkSelectMod.syncSendButtonForActiveSession,
+  mergeUserPromptTemplatesIntoSlashCommands: chatCompareMod.mergeUserPromptTemplatesIntoSlashCommands,
+  getActiveSessionId: () => chatDagBranchesMod.activeSessionId,
+  isTemporarySession: chatDagBranchesMod.isTemporarySession,
+  loadSessionMessages: chatDagBranchesMod.loadSessionMessages,
+  getActiveChatJobs: () => chatDispatcherMod.activeChatJobs,
+  finalizeCompletedChatJob: chatDispatcherMod.finalizeCompletedChatJob,
+  finalizeFailedChatJob: chatDispatcherMod.finalizeFailedChatJob,
+  patchSidebarGeneratingState: chatFoldersMod.patchSidebarGeneratingState,
+  renderChatHistorySidebar: chatFoldersMod.renderChatHistorySidebar,
+  setAgencyDirectoryRendered: chatFollowupsMod.__set__agencyDirectoryRendered,
+  getAgencyDirectoryRendered: () => chatFollowupsMod._agencyDirectoryRendered,
+  getAgencyCatalogLoaded: () => chatFollowupsMod.agencyCatalogLoaded,
+  getCurrentChatAttachments: () => chatFollowupsMod.currentChatAttachments,
+  getActiveModelContextWindow: chatFollowupsMod.getActiveModelContextWindow,
+  isSkillsViewActive: chatFollowupsMod.isSkillsViewActive,
+  loadAgencyCatalog: chatFollowupsMod.loadAgencyCatalog,
+  renderChatAttachmentsTray: chatFollowupsMod.renderChatAttachmentsTray,
+  getServerContextWindow: () => chatFollowupsMod.serverContextWindow,
+  finalizeAbortedChatJob: chatGenerationMod.finalizeAbortedChatJob,
+  renderGenerationStopped: chatGenerationMod.renderGenerationStopped,
+  setSendButtonState: chatGenerationMod.setSendButtonState,
+  getChatSessions: () => chatHistoryDbMod.chatSessions,
+  activateProject: chatRendererMod.activateProject,
+  getActiveProjectPath: () => chatRendererMod.activeProjectPath,
+  browseAndActivateProjectFolder: chatRendererMod.browseAndActivateProjectFolder,
+  loadProjects: chatRendererMod.loadProjects,
+  pathsMatch: chatRendererMod.pathsMatch,
+  getProjectsData: () => chatRendererMod.projectsData,
+  setProjectsWorkspacesDrawerOpen: chatRendererMod.setProjectsWorkspacesDrawerOpen,
+  updateAssistantError: chatRendererMod.updateAssistantError,
+  loadCoworkData: coworkControllerMod.loadCoworkData,
+  applyRuntimeLifecyclePatch: diagnosticsTelemetryBarMod.applyRuntimeLifecyclePatch,
+  setPendingPreloadModel: modelsHardwareFitMod.__set__pendingPreloadModel,
+  setActiveModel: modelsHardwareFitMod.__set_activeModel,
+  getActiveModel: () => modelsHardwareFitMod.activeModel,
+  getAvailableModels: () => modelsHardwareFitMod.availableModels,
+  closeChatOptionsPopover: modelsHardwareFitMod.closeChatOptionsPopover,
+  loadInstalledModels: modelsHardwareFitMod.loadInstalledModels,
+  populateModelSelectors: modelsHardwareFitMod.populateModelSelectors,
+  getServerVisionReady: () => modelsHardwareFitMod.serverVisionReady,
+  syncActiveModelAcrossViews: modelsHardwareFitMod.syncActiveModelAcrossViews,
+  syncChatOptionsUI: modelsHardwareFitMod.syncChatOptionsUI,
+  updateTriggerLabel: modelsHardwareFitMod.updateTriggerLabel,
+  updateVirtualModelsBarActive: modelsHardwareFitMod.updateVirtualModelsBarActive,
+  applyMemoryStatusPayload: modelsHeaderMemoryMod.applyMemoryStatusPayload,
+  isLocalModelName: modelsHeaderMemoryMod.isLocalModelName,
+  pollHeaderMemoryStatus: modelsHeaderMemoryMod.pollHeaderMemoryStatus,
+  triggerActiveMemoryPolling: modelsHeaderMemoryMod.triggerActiveMemoryPolling,
+  updateModelTriggerStatusBadge: modelsHeaderMemoryMod.updateModelTriggerStatusBadge,
+  getHubState: () => modelsModelHubMod._hubState,
+  loadHubQueue: modelsModelHubMod.loadHubQueue,
+  loadHubSearch: modelsModelHubMod.loadHubSearch,
+  loadHubWatchFolders: modelsModelHubMod.loadHubWatchFolders,
+  getActiveOfficeSubscription: () => officeVirtualOfficeMod._activeOfficeSubscription,
+  getLastOfficeState: () => officeVirtualOfficeMod._lastOfficeState,
+  getOfficeRenderDirty: () => officeVirtualOfficeMod._officeRenderDirty,
+  applyOfficeStatusSnapshot: officeVirtualOfficeMod.applyOfficeStatusSnapshot,
+  flushVirtualOfficeRender: officeVirtualOfficeMod.flushVirtualOfficeRender,
+  handleOfficePollingError: officeVirtualOfficeMod.handleOfficePollingError,
+  invalidateSkillsCache: officeVirtualOfficeMod.invalidateSkillsCache,
+  isVirtualOfficeVisible: officeVirtualOfficeMod.isVirtualOfficeVisible,
+  loadMcpServers: officeVirtualOfficeMod.loadMcpServers,
+  loadSkills: officeVirtualOfficeMod.loadSkills,
+  loadTeamRoster: officeVirtualOfficeMod.loadTeamRoster,
+  renderAgencyDirectory: officeVirtualOfficeMod.renderAgencyDirectory,
+  renderAgencyDivisionOptions: officeVirtualOfficeMod.renderAgencyDivisionOptions,
+  renderTeamRoster: officeVirtualOfficeMod.renderTeamRoster,
+  clearActivePreset: presetsControllerMod.clearActivePreset,
+  getZeroKeyCloudPresets: () => projectsWorkspaceProvidersMod.ZERO_KEY_CLOUD_PRESETS,
+  setOpenOnlineConsentModalFn: projectsWorkspaceProvidersMod.__set_openOnlineConsentModalFn,
+  setPendingZeroKeyPreset: projectsWorkspaceProvidersMod.__set_pendingZeroKeyPreset,
+  activateZeroKeyPreset: projectsWorkspaceProvidersMod.activateZeroKeyPreset,
+  getLatestPreflightData: () => projectsWorkspaceProvidersMod.latestPreflightData,
+  loadCloudModels: projectsWorkspaceProvidersMod.loadCloudModels,
+  loadDoctorTelemetry: projectsWorkspaceProvidersMod.loadDoctorTelemetry,
+  loadSupervisorRuns: projectsWorkspaceProvidersMod.loadSupervisorRuns,
+  loadSystemCapabilities: projectsWorkspaceProvidersMod.loadSystemCapabilities,
+  getPendingZeroKeyPreset: () => projectsWorkspaceProvidersMod.pendingZeroKeyPreset,
+  renderCloudProvidersHub: projectsWorkspaceProvidersMod.renderCloudProvidersHub,
+  updateZeroKeySetupBanner: projectsWorkspaceProvidersMod.updateZeroKeySetupBanner,
+  onEnterDeveloperTab: settingsLocalServerMod.onEnterDeveloperTab,
+  onLeaveDeveloperTab: settingsLocalServerMod.onLeaveDeveloperTab,
+  applyHealthStatusPayload: settingsPreflightRuntimeMod.applyHealthStatusPayload,
+  checkServerHealth: settingsPreflightRuntimeMod.checkServerHealth,
+  initRuntimeDiagnosticsConsole: settingsPreflightRuntimeMod.initRuntimeDiagnosticsConsole,
+  refreshRuntimeDiagnostics: settingsPreflightRuntimeMod.refreshRuntimeDiagnostics,
+  switchSettingsCategoryTab: settingsPreflightRuntimeMod.switchSettingsCategoryTab,
+  isSoftwareUpdateActive: () => settingsUpdaterControllerMod._isSoftwareUpdateActive,
+  applySoftwareUpdateState: settingsUpdaterControllerMod.applySoftwareUpdateState,
+  pollSoftwareUpdateProgress: settingsUpdaterControllerMod.pollSoftwareUpdateProgress,
+});
+
 // Expose ONLY the verified legacy-script symbols required by classic <script> helpers.
 registerLegacyScriptGlobals({
   API_BASE: {
@@ -209,3 +371,135 @@ if (typeof navigator !== "undefined" && navigator.webdriver === true) {
     }
   }
 }
+
+export function hydrateDeferredStartupCatalogs() {
+  Promise.allSettled([
+    officeVirtualOfficeMod.loadModelStoragePath(),
+    modelsHeaderMemoryMod.refreshMemoryOptimizerPill(false),
+    chatRendererMod.loadProjects(),
+    officeVirtualOfficeMod.loadTeamRoster(),
+    securityTrustDrawerMod.TrustStateStore.syncFromServer(),
+  ]);
+}
+
+// Initial Setup: Reveal main window immediately after bridge readiness & minimal model checks
+onDomReady(async () => {
+  clientBridgeMod._markStartupPerf("hugur:startup:dom-ready");
+  clientBridgeMod._markStartupPerf("hugur:startup:a11y-visible-start");
+  clientBridgeMod.initAccessibilityEnhancer({ deferHidden: true });
+  clientBridgeMod._markStartupPerf("hugur:startup:a11y-visible-end");
+
+  const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  const browserOverlay = document.getElementById("startup-resource-overlay");
+  if (!isTauri && browserOverlay) {
+    browserOverlay.style.display = "flex";
+  }
+
+  // Start local IndexedDB chat history hydration immediately so it overlaps with bridge config & readiness
+  clientBridgeMod._markStartupPerf("hugur:startup:chat-history-start");
+  const chatHistoryPromise = typeof chatHistoryDbMod.ensureChatHistoryReady === "function"
+    ? chatHistoryDbMod.ensureChatHistoryReady({ deferBackendReconcile: true })
+    : Promise.resolve();
+  chatHistoryPromise.then(
+    () => clientBridgeMod._markStartupPerf("hugur:startup:chat-history-end"),
+    () => clientBridgeMod._markStartupPerf("hugur:startup:chat-history-end")
+  );
+
+  await clientBridgeMod.reportStartupProgress("Connecting local HUGUR bridge server...", 24);
+  await stateStoreMod.initBridgeConfig();
+
+  const btnBridgeReconnect = document.getElementById("btn-bridge-reconnect");
+  if (btnBridgeReconnect && !btnBridgeReconnect._wired) {
+    btnBridgeReconnect._wired = true;
+    btnBridgeReconnect.addEventListener("click", () => {
+      clientBridgeMod.BridgeConnectionStore.reconnect();
+    });
+  }
+
+  clientBridgeMod._markStartupPerf("hugur:startup:bridge-ready-start");
+  const bridgeStatus = await clientBridgeMod.waitForBridgeReady(12, 220);
+  clientBridgeMod._markStartupPerf("hugur:startup:bridge-ready-end");
+  const bridgeReady = Boolean(bridgeStatus);
+  if (!bridgeReady) {
+    clientBridgeMod.BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
+  }
+
+  clientLifecycleMod.setupDesktopTitlebar();
+  settingsPreflightRuntimeMod.applyStoredSettings();
+  settingsPreflightRuntimeMod.setupSettings();
+  diagnosticsHealthLogsMod.setupDeveloperLogsAndHealth();
+  clientLifecycleMod.setupNavigation();
+  modelsHardwareFitMod.setupCustomModelDropdown();
+  chatFoldersMod.setupChat();
+  modelsHardwareFitMod.setupChatToolsMenu();
+  modelsHardwareFitMod.setupChatOptionsPopover();
+  projectsWorkspaceProvidersMod.setupZeroKeySetupBanner();
+  chatRendererMod.setupProjects();
+  securityTrustDrawerMod.setupTeam();
+  officeVirtualOfficeMod.setupSkills();
+  officeVirtualOfficeMod.setupModels();
+  modelsHardwareFitMod.setupHardwareReadinessControls();
+  officeVirtualOfficeMod.setupFineTuneLab();
+  modelsHardwareFitMod.setupCloudKeys();
+  projectsWorkspaceProvidersMod.setupHumanizerTool();
+  settingsUpdaterControllerMod.setupUpdateSystem();
+  modelsHeaderMemoryMod.setupMemoryOptimizer();
+  modelsModelHubMod.setupModalAccessibilityController();
+  settingsLocalServerMod.setupDeveloperLocalServer();
+  settingsUpdaterControllerMod.setupDesktopContextMenu();
+  settingsUpdaterControllerMod.setupMessageSelectionPopover();
+  uiCommandPaletteMod.setupCommandPaletteAndShortcuts();
+
+  if (bridgeStatus && typeof bridgeStatus === "object") {
+    await settingsPreflightRuntimeMod.checkServerHealth({ statusPayload: bridgeStatus });
+  } else if (bridgeReady) {
+    await settingsPreflightRuntimeMod.checkServerHealth();
+  } else {
+    clientBridgeMod.BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
+  }
+
+  await clientBridgeMod.reportStartupProgress(
+    bridgeReady ? "Checking AI engine & cloud readiness..." : "Bridge offline — rendering recovery actions...",
+    62
+  );
+  let startupPreflight = null;
+  const minimalModelTasks = Promise.allSettled([
+    chatHistoryPromise,
+    settingsPreflightRuntimeMod.checkStartupPreflight(true).then((pf) => {
+      startupPreflight = pf;
+    }),
+    projectsWorkspaceProvidersMod.loadCloudModels(),
+  ]).then(async () => {
+    await projectsWorkspaceProvidersMod.ensureZeroKeyFallbackOnStartup(startupPreflight);
+    projectsWorkspaceProvidersMod.updateZeroKeySetupBanner();
+  });
+
+  if (bridgeReady && typeof chatBulkSelectMod.reconcileBackendChatJobs === "function") {
+    chatHistoryPromise.then(() => {
+      chatBulkSelectMod.reconcileBackendChatJobs();
+    });
+  }
+
+  // Never block window reveal beyond 3000ms after bridge readiness (non-blocking preflight finishes in <200ms)
+  await Promise.race([minimalModelTasks, new Promise((r) => setTimeout(r, 3000))]);
+
+  securityTrustDrawerMod.initSecurityDrawer();
+  await clientBridgeMod.reportStartupProgress(bridgeReady ? "Workstation ready." : "Workstation opened (bridge offline).", 100);
+
+  // Allow browser/WebView one paint frame so chat & banner render cleanly before window reveal
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  if (browserOverlay) {
+    browserOverlay.style.display = "none";
+  }
+  clientBridgeMod._markStartupPerf("hugur:startup:window-ready");
+  await clientLifecycleMod.invokeTauri("app_window_ready");
+
+  // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state, prompt sync & hidden view a11y) until after reveal
+  setTimeout(() => {
+    clientBridgeMod.scheduleDeferredAccessibilityEnhancement();
+    hydrateDeferredStartupCatalogs();
+    officeVirtualOfficeMod.loadMcpServers().then(() => officeVirtualOfficeMod.syncDynamicMcpPromptsToSlashCommands());
+  }, 0);
+
+  clientLifecycleMod.setupWindowLifecycleCoordinator();
+});

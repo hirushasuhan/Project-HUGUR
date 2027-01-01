@@ -280,6 +280,11 @@ jobs:
       - name: Run Desktop UI ESLint Gate
         run: ./tools/eslint/node_modules/.bin/eslint desktop/ui desktop/openui_bundle/src desktop/openui_bundle/scripts desktop/rich_bundle/src desktop/rich_bundle/scripts
 
+      - name: Run Desktop UI ES Module Boundary & Cycle Gate
+        run: |
+          python tools/check_js_import_boundaries.py
+          python -m unittest tools/test_check_js_import_boundaries.py -v
+
       - name: Run UI ESLint Gate Unit Tests
         run: python tools/ci_gate_runner.py tools-suite --profile ui-eslint
 
