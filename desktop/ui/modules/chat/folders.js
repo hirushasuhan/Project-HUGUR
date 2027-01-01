@@ -2772,6 +2772,7 @@ export function clearPendingDictationRecovery() {
 }
 
 let _audioNoticeRefreshInFlight = false;
+let _audioInstallInFlight = false;
 
 export function openAudioSettings() {
   if (typeof switchTab === "function") {
@@ -3312,6 +3313,41 @@ export function _showDictationRecoveryNotice(reasonText, recovery) {
   });
 }
 
+export async function _installOfflineDictation() {
+  if (_audioInstallInFlight) return;
+  _audioInstallInFlight = true;
+  _showDictationPreflightNotice("Installing offline dictation runtime...");
+  try {
+    const response = await fetch(`${API_BASE}/api/audio/install_stt`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const result = await response.json();
+    if (!response.ok || result.success !== true) {
+      throw new Error(result.error || `Install failed (HTTP ${response.status}).`);
+    }
+    for (let attempt = 0; attempt < 400; attempt++) {
+      const status = await loadAudioRuntimeStatus();
+      const install = status?.stt?.install;
+      if (install?.status === "ready") {
+        showComposerAudioNotice(install.message || "Offline dictation runtime installed.", "info");
+        return;
+      }
+      if (install?.status === "failed") {
+        throw new Error(install.message || "Offline dictation installation failed.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    throw new Error("Dictation installation timed out. Refresh status to check the result.");
+  } catch (err) {
+    _audioInstallInFlight = false;
+    _showDictationPreflightNotice(`Offline dictation install failed: ${err?.message || "Unknown error"}`);
+  } finally {
+    _audioInstallInFlight = false;
+  }
+}
+
 export function _showDictationPreflightNotice(reasonText) {
   const message = String(
     reasonText ||
@@ -3320,9 +3356,16 @@ export function _showDictationPreflightNotice(reasonText) {
   showComposerAudioNotice(message, "warn", {
     actions: [
       {
+        id: "btn-audio-notice-install-stt",
+        label: _audioInstallInFlight ? "Installing..." : "Install Offline Dictation",
+        variant: "primary",
+        disabled: _audioInstallInFlight,
+        onClick: () => _installOfflineDictation(),
+      },
+      {
         id: "btn-audio-notice-settings",
         label: "Open Audio Settings",
-        variant: "primary",
+        variant: "secondary",
         onClick: () => openAudioSettings(),
       },
       {

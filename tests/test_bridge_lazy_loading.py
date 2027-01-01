@@ -336,6 +336,15 @@ print(json.dumps({
         self.assertTrue(data["restored_in_models"])
         self.assertTrue(data["restored_in_sibling"])
 
+    def test_lazy_module_importing_patched_proxy_recovers_original(self) -> None:
+        from desktop import bridge as bridge_pkg
+
+        patched = object()
+        self.assertIs(
+            bridge_pkg._resolve_unpatched_original("is_internet_enabled", patched, []),
+            bridge_pkg.lazy.is_internet_enabled,
+        )
+
     def test_all_lazy_module_exports_resolve_on_owning_module(self) -> None:
         script = """
 import json

@@ -381,6 +381,7 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/chat/execute-python/stop"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/transcriptions"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/audio/speech"): _WORKSPACE_FREE_POLICY,
+    ("POST", "/api/audio/install_stt"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/delete"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/recommended/refresh"): _WORKSPACE_FREE_POLICY,
     ("POST", "/api/models/import_gguf"): _WORKSPACE_FREE_POLICY,

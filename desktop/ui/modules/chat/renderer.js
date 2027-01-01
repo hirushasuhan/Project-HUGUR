@@ -1049,6 +1049,15 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const numCtxStr = Number.isFinite(numCtxRaw) && numCtxRaw > 0 ? Math.round(numCtxRaw).toLocaleString() : "";
   const totalTokRaw = Number(ctxTelemetry.total_tokens_est);
   const totalTokStr = Number.isFinite(totalTokRaw) && totalTokRaw > 0 ? Math.round(totalTokRaw).toLocaleString() : "";
+  const inputBudgetRaw = Number(ctxTelemetry.available_input_tokens);
+  const outputReserveRaw = Number(ctxTelemetry.reserved_output_tokens);
+  const headroomRaw = Number(ctxTelemetry.context_headroom_tokens);
+  const inputBudgetStr = Number.isFinite(inputBudgetRaw) && inputBudgetRaw > 0 ? Math.round(inputBudgetRaw).toLocaleString() : "";
+  const outputReserveStr = Number.isFinite(outputReserveRaw) && outputReserveRaw > 0 ? Math.round(outputReserveRaw).toLocaleString() : "";
+  const headroomStr = Number.isFinite(headroomRaw) && headroomRaw >= 0 ? Math.round(headroomRaw).toLocaleString() : "";
+  const budgetDetail = inputBudgetStr && outputReserveStr && headroomStr
+    ? `${totalTokStr || numCtxStr} > ${inputBudgetStr} input budget (${outputReserveStr} output + ${headroomStr} headroom reserved)`
+    : "";
 
   if (!exceeded && compacted <= 0 && dropped <= 0) {
     hideOverflowBanner();
@@ -1056,7 +1065,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
     return;
   }
 
-  const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
+  const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}:${inputBudgetStr}`;
   banner.dataset.overflowSig = sig;
   if (_dismissedOverflowBannerSig && _dismissedOverflowBannerSig === sig) {
     hideOverflowBanner();
@@ -1073,7 +1082,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
     nextPolicy = "truncate_middle";
     nextPolicyLabel = "Switch to Truncate middle";
     message = numCtxStr
-      ? `Stopped at context limit (${totalTokStr || numCtxStr} / ${numCtxStr} tokens). Increase Context Length or switch policy to continue.`
+      ? `Stopped at context limit (${budgetDetail || `${totalTokStr || numCtxStr} / ${numCtxStr} tokens`}). Increase Context Length or switch policy to continue.`
       : "Stopped at context limit. Increase Context Length or switch policy to continue.";
   } else if (policy === "rolling_window" && dropped > 0) {
     const turnWord = dropped === 1 ? "turn" : "turns";
@@ -1094,7 +1103,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   } else if (exceeded) {
     severity = "danger";
     message = numCtxStr
-      ? `Context budget exceeded (${totalTokStr || numCtxStr} / ${numCtxStr} tokens).`
+      ? `Context budget exceeded (${budgetDetail || `${totalTokStr || numCtxStr} / ${numCtxStr} tokens`}).`
       : "Context budget exceeded.";
   }
 
@@ -1943,7 +1952,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         pre.setAttribute("tabindex", "0");
         pre.setAttribute("role", "region");
         pre.setAttribute("aria-label", "OpenUI source");
-        pre.textContent = String(text || "");
+        pre.textContent = String(text || "").replace(/<\/?openui_generative_ui_spec\b[^>]*>/gi, "");
         srcDetails.appendChild(sum);
         srcDetails.appendChild(pre);
         hybridHost.appendChild(srcDetails);
