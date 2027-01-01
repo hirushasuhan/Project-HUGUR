@@ -25,6 +25,7 @@ _OPENUI_FENCE_RE = re.compile(
 )
 _BARE_ROOT_RE = re.compile(r"(?m)^\s*root\s*=\s*(?:Card|Stack)\s*\(")
 _SCRIPTS_MARKER_RE = re.compile(r"(?m)^\]\]>openui:scripts\b[\s\S]*$")
+_ECHOED_SPEC_TAG_RE = re.compile(r"</?openui_generative_ui_spec\b[^>]*>", re.IGNORECASE)
 _DSL_ASSIGN_RE = re.compile(r"^\s*(?:\$?[A-Za-z_][A-Za-z0-9_]*)\s*=\s*.+$")
 
 _INTERACTIVE_INTENT_RE = re.compile(
@@ -222,10 +223,11 @@ def select_openui_profile(
 
 
 def sanitize_openui_response(text: str) -> str:
-    """Strip disallowed `]]>openui:scripts` blocks and defang untrusted markers."""
+    """Strip echoed prompt wrappers and disallowed script blocks."""
     if not text:
         return ""
     cleaned = _SCRIPTS_MARKER_RE.sub("", text)
+    cleaned = _ECHOED_SPEC_TAG_RE.sub("", cleaned)
     cleaned = ingest.defang_envelope_markers(cleaned)
     return cleaned
 
