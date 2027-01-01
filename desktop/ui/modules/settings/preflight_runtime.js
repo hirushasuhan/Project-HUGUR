@@ -36,6 +36,7 @@ import {
   isLabEnabled,
   showToast,
   switchTab,
+  syncSettingsCategoryTabDom,
   updateAttachmentCapabilities,
 } from "../client/lifecycle.js";
 import {
@@ -1068,16 +1069,7 @@ export function switchSettingsCategoryTab(categoryKey, opts = {}) {
   if (_settingsTabsController) {
     _settingsTabsController.sync(normalized);
   } else {
-    document.querySelectorAll(".settings-category-tab").forEach((btn) => {
-      const isSelected = btn.getAttribute("data-settings-tab") === normalized;
-      btn.classList.toggle("active", isSelected);
-      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
-      btn.setAttribute("tabindex", isSelected ? "0" : "-1");
-    });
-    document.querySelectorAll(".settings-tab-panel").forEach((panel) => {
-      const isSelected = panel.getAttribute("data-settings-panel") === normalized;
-      panel.classList.toggle("hidden", !isSelected);
-    });
+    syncSettingsCategoryTabDom(normalized);
   }
 
   if (opts.focus) {

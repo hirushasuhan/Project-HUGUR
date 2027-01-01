@@ -514,5 +514,33 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     assert.deepEqual(Array.from(api._splitTableCells("| a | b |")), []);
     assert.equal(api._buildCodeBlockHtml("js", "<x>"), "<pre><code>&lt;x&gt;</code></pre>");
   });
+
+  it("desktop/ui/index.html loads csp_sanitizer.js before openui_host.js and mcp_app_host.js", () => {
+    const html = fs.readFileSync(path.join(uiDir, "index.html"), "utf8");
+    const sanitizerIdx = html.indexOf('src="csp_sanitizer.js');
+    const openuiIdx = html.indexOf('src="openui_host.js');
+    const mcpIdx = html.indexOf('src="mcp_app_host.js');
+    assert.ok(sanitizerIdx >= 0 && openuiIdx >= 0 && mcpIdx >= 0, "Expected csp_sanitizer.js, openui_host.js, and mcp_app_host.js script tags");
+    assert.ok(sanitizerIdx < openuiIdx, "csp_sanitizer.js must load before openui_host.js");
+    assert.ok(sanitizerIdx < mcpIdx, "csp_sanitizer.js must load before mcp_app_host.js");
+  });
+
+  it("invokeLazyFeature honors non-stub globalThis test overrides uniformly", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    const orig = globalThis.__testOverrideFn;
+    let calledWith = null;
+    globalThis.__testOverrideFn = async (payload) => {
+      calledWith = payload;
+      return "override-ok";
+    };
+    try {
+      const res = await loaderMod.invokeLazyFeature("trust_drawer", "__testOverrideFn", { a: 1 });
+      assert.equal(res, "override-ok");
+      assert.deepEqual(calledWith, { a: 1 });
+    } finally {
+      if (orig === undefined) delete globalThis.__testOverrideFn;
+      else globalThis.__testOverrideFn = orig;
+    }
+  });
 });
 

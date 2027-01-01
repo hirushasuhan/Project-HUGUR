@@ -386,10 +386,16 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 
   const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
   if (btnRegen && promptForRetry) {
-    btnRegen.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
-      botMsgId: id,
-      sessionMsgRef: opts?.sessionMsgRef || null,
-      sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",
-    }));
+    btnRegen.addEventListener("click", () => {
+      Promise.resolve(
+        invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
+          botMsgId: id,
+          sessionMsgRef: opts?.sessionMsgRef || null,
+          sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",
+        })
+      ).catch((err) => {
+        console.warn("[generation] Failed to invoke regeneratePrompt:", err);
+      });
+    });
   }
 }

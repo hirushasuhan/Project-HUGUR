@@ -1529,10 +1529,14 @@ export function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
   }
   const parentUserTurnId = msgEl?.getAttribute("data-parent-turn-id") || "";
   if (!parentUserTurnId) {
-    invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
-      botMsgId: msgEl?.id || "",
-      sessionMsgRef: opts?.sessionMsgRef || null,
-      sessionMsgId: msgEl?.dataset?.sessionMsgId || "",
+    Promise.resolve(
+      invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
+        botMsgId: msgEl?.id || "",
+        sessionMsgRef: opts?.sessionMsgRef || null,
+        sessionMsgId: msgEl?.dataset?.sessionMsgId || "",
+      })
+    ).catch((err) => {
+      console.warn("[dag_branches] Failed to invoke regeneratePrompt:", err);
     });
     return;
   }
@@ -1786,16 +1790,12 @@ export async function confirmLeaveTemporaryChatIfNeeded() {
     cancelText: "Stay",
     danger: true,
   };
-  const hasCustomGlobalConfirm =
-    typeof globalThis.showPaiConfirm === "function" &&
-    !globalThis.showPaiConfirm.__hugurLazyStub;
   try {
-    if (hasCustomGlobalConfirm) {
-      return Boolean(await globalThis.showPaiConfirm(confirmOpts));
-    }
     if (typeof invokeLazyFeature === "function") {
       const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
       if (typeof result === "boolean") return result;
+    } else if (typeof globalThis.showPaiConfirm === "function") {
+      return Boolean(await globalThis.showPaiConfirm(confirmOpts));
     }
   } catch (err) {
     console.warn("[dag_branches] Failed to load leave-temporary-chat confirmation dialog:", err);

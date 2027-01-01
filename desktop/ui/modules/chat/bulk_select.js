@@ -533,15 +533,12 @@ export async function deleteSelectedChatSessions() {
     cancelText: "Cancel",
     danger: true,
   };
-  const hasCustomGlobalConfirm =
-    typeof globalThis.showPaiConfirm === "function" &&
-    !globalThis.showPaiConfirm.__hugurLazyStub;
   let ok;
   try {
-    if (hasCustomGlobalConfirm) {
-      ok = Boolean(await globalThis.showPaiConfirm(confirmOpts));
-    } else if (typeof invokeLazyFeature === "function") {
+    if (typeof invokeLazyFeature === "function") {
       ok = (await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts)) === true;
+    } else if (typeof globalThis.showPaiConfirm === "function") {
+      ok = Boolean(await globalThis.showPaiConfirm(confirmOpts));
     } else {
       throw new Error("showPaiConfirm is unavailable");
     }

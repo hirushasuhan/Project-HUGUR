@@ -787,7 +787,11 @@ export function renderUnifiedMemoryPane(data) {
             btn.addEventListener("click", (ev) => {
               ev.stopPropagation();
               callIfLoaded("hardware_fit", "closeCustomModelMenu", { restoreFocus: false });
-              invokeLazyFeature("load_settings_drawer", "openModelLoadSettingsDrawer", errModel);
+              Promise.resolve(
+                invokeLazyFeature("load_settings_drawer", "openModelLoadSettingsDrawer", errModel)
+              ).catch((err) => {
+                console.warn("[header_memory] Failed to open model load settings drawer:", err);
+              });
             });
           }
           actionsRow.appendChild(btn);

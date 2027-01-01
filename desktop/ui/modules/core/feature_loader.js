@@ -298,6 +298,17 @@ export function callIfLoaded(featureKey, fnName, ...args) {
  * @returns {Promise<unknown>}
  */
 export async function invokeLazyFeature(featureKey, fnName, ...args) {
+  const loadedMod = getLoadedFeatureModule(featureKey);
+  const globalOverride =
+    typeof globalThis !== "undefined" &&
+    typeof globalThis[fnName] === "function" &&
+    !globalThis[fnName].__hugurLazyStub &&
+    (!loadedMod || globalThis[fnName] !== loadedMod[fnName])
+      ? globalThis[fnName]
+      : null;
+  if (globalOverride) {
+    return globalOverride(...args);
+  }
   const mod = await ensureFeature(featureKey);
   if (mod && typeof mod[fnName] === "function") {
     return mod[fnName](...args);

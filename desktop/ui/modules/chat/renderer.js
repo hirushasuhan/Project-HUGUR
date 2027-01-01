@@ -2294,10 +2294,14 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
           if (chkPc) chkPc.checked = true;
           if (btnAbort) btnAbort.classList.remove("hidden");
           callIfLoaded("hardware_fit", "syncChatOptionsUI");
-          invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
-            botMsgId: id,
-            sessionMsgRef: (extra && extra.sessionMsgRef) || null,
-            sessionMsgId: msg.dataset.sessionMsgId || "",
+          Promise.resolve(
+            invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
+              botMsgId: id,
+              sessionMsgRef: (extra && extra.sessionMsgRef) || null,
+              sessionMsgId: msg.dataset.sessionMsgId || "",
+            })
+          ).catch((err) => {
+            console.warn("[renderer] Failed to invoke regeneratePrompt:", err);
           });
         } else {
           btnEnablePc.disabled = false;
@@ -2386,12 +2390,16 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
     btnSaveSkill.addEventListener("click", () => {
-      invokeLazyFeature("virtual_office", "openSkillDistillModal", {
-        prompt: promptForRetry,
-        response: text,
-        session_id: activeSessionId || "",
-        project_path: activeProjectPath || "",
-        sourceBtn: btnSaveSkill,
+      Promise.resolve(
+        invokeLazyFeature("virtual_office", "openSkillDistillModal", {
+          prompt: promptForRetry,
+          response: text,
+          session_id: activeSessionId || "",
+          project_path: activeProjectPath || "",
+          sourceBtn: btnSaveSkill,
+        })
+      ).catch((err) => {
+        console.warn("[renderer] Failed to open skill distill modal:", err);
       });
     });
   }
@@ -2512,24 +2520,34 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
-      botMsgId: id,
-      sessionMsgRef: (options && options.sessionMsgRef) || null,
-      sessionMsgId: msg.dataset.sessionMsgId || "",
-      isTeam: true,
-    }));
+    btnRegen.addEventListener("click", () => {
+      Promise.resolve(
+        invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
+          botMsgId: id,
+          sessionMsgRef: (options && options.sessionMsgRef) || null,
+          sessionMsgId: msg.dataset.sessionMsgId || "",
+          isTeam: true,
+        })
+      ).catch((err) => {
+        console.warn("[renderer] Failed to invoke team regeneratePrompt:", err);
+      });
+    });
   }
   bindVersionSwitcher(body, turnMeta);
 
   const btnSaveSkill = body.querySelector(".btn-save-chat-skill");
   if (btnSaveSkill && promptForRetry) {
     btnSaveSkill.addEventListener("click", () => {
-      invokeLazyFeature("virtual_office", "openSkillDistillModal", {
-        prompt: promptForRetry,
-        response: data.response || "",
-        session_id: activeSessionId || "",
-        project_path: activeProjectPath || "",
-        sourceBtn: btnSaveSkill,
+      Promise.resolve(
+        invokeLazyFeature("virtual_office", "openSkillDistillModal", {
+          prompt: promptForRetry,
+          response: data.response || "",
+          session_id: activeSessionId || "",
+          project_path: activeProjectPath || "",
+          sourceBtn: btnSaveSkill,
+        })
+      ).catch((err) => {
+        console.warn("[renderer] Failed to open team skill distill modal:", err);
       });
     });
   }
@@ -2677,11 +2695,17 @@ export function updateAssistantMessageImage(id, dataUrl, prompt, model, filename
   }
   const btnRegen = body.querySelector(".btn-regenerate-msg");
   if (btnRegen) {
-    btnRegen.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", `/image ${prompt}`, {
-      botMsgId: id,
-      sessionMsgRef: (options && options.sessionMsgRef) || null,
-      sessionMsgId: msg.dataset.sessionMsgId || "",
-    }));
+    btnRegen.addEventListener("click", () => {
+      Promise.resolve(
+        invokeLazyFeature("updater_controller", "regeneratePrompt", `/image ${prompt}`, {
+          botMsgId: id,
+          sessionMsgRef: (options && options.sessionMsgRef) || null,
+          sessionMsgId: msg.dataset.sessionMsgId || "",
+        })
+      ).catch((err) => {
+        console.warn("[renderer] Failed to invoke image regeneratePrompt:", err);
+      });
+    });
   }
   if (typeof bindVersionSwitcher === "function") {
     bindVersionSwitcher(body, turnMeta);
@@ -2797,11 +2821,17 @@ export function updateAssistantError(id, errText, promptForRetry = "", opts = {}
   `;
   const btnRetry = body.querySelector(".btn-error-retry");
   if (btnRetry && p) {
-    btnRetry.addEventListener("click", () => invokeLazyFeature("updater_controller", "regeneratePrompt", p, {
-      botMsgId: id,
-      sessionMsgRef: (opts && opts.sessionMsgRef) || null,
-      sessionMsgId: msg.dataset.sessionMsgId || "",
-    }));
+    btnRetry.addEventListener("click", () => {
+      Promise.resolve(
+        invokeLazyFeature("updater_controller", "regeneratePrompt", p, {
+          botMsgId: id,
+          sessionMsgRef: (opts && opts.sessionMsgRef) || null,
+          sessionMsgId: msg.dataset.sessionMsgId || "",
+        })
+      ).catch((err) => {
+        console.warn("[renderer] Failed to invoke error retry regeneratePrompt:", err);
+      });
+    });
   }
   const btnDismiss = body.querySelector(".btn-error-dismiss");
   if (btnDismiss) {
@@ -3095,7 +3125,11 @@ document.addEventListener("click", (e) => {
   if (teamFilePill) {
     const projectPath = teamFilePill.dataset.projectPath || "";
     const filePath = teamFilePill.dataset.filePath || "";
-    invokeLazyFeature("trust_drawer", "openDeliverableProjectFile", projectPath, filePath);
+    Promise.resolve(
+      invokeLazyFeature("trust_drawer", "openDeliverableProjectFile", projectPath, filePath)
+    ).catch((err) => {
+      console.warn("[renderer] Failed to open deliverable project file:", err);
+    });
     return;
   }
 

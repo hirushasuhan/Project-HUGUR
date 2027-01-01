@@ -144,6 +144,7 @@ import {
   setChatDraft,
   showToast,
   switchTab,
+  syncSettingsCategoryTabDom,
   updateAttachmentCapabilities,
   updateChatPlaceholderForActiveModel,
 } from "../client/lifecycle.js";
@@ -2792,27 +2793,11 @@ export function openAudioSettings() {
   }
   if (typeof isFeatureLoaded === "function" && isFeatureLoaded("preflight_runtime")) {
     callIfLoaded("preflight_runtime", "switchSettingsCategoryTab", "voice");
-  } else {
-    // Synchronously reveal the voice panel so scrollIntoView/focus below succeed immediately;
-    // pai_settings_active_tab is already persisted to "voice" above so preflight_runtime
-    // initializes on the same canonical tab when loaded.
-    if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
-      document.querySelectorAll(".settings-category-tab").forEach((btn) => {
-        const isSelected = btn.getAttribute("data-settings-tab") === "voice";
-        btn.classList.toggle("active", isSelected);
-        btn.setAttribute("aria-selected", isSelected ? "true" : "false");
-        btn.setAttribute("tabindex", isSelected ? "0" : "-1");
-      });
-      document.querySelectorAll(".settings-tab-panel").forEach((panel) => {
-        const isSelected = panel.getAttribute("data-settings-panel") === "voice";
-        panel.classList.toggle("hidden", !isSelected);
-      });
-    }
-    if (typeof invokeLazyFeature === "function") {
-      Promise.resolve(invokeLazyFeature("preflight_runtime", "switchSettingsCategoryTab", "voice")).catch((err) => {
-        console.warn("[folders] Failed to load preflight_runtime for audio settings:", err);
-      });
-    }
+  } else if (typeof syncSettingsCategoryTabDom === "function") {
+    // Synchronously reveal the voice panel using the shared DOM helper so
+    // scrollIntoView/focus below succeed immediately while switchTab("settings")
+    // loads preflight_runtime (which reads pai_settings_active_tab === "voice").
+    syncSettingsCategoryTabDom("voice");
   }
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");
@@ -3925,10 +3910,14 @@ export function setupChat() {
         showToast("Have at least one completed workflow turn in this chat before distilling a session skill.", "info", "Nothing to Distill");
         return;
       }
-      invokeLazyFeature("virtual_office", "openSkillDistillModal", {
-        history: chatHistory,
-        session_id: activeSessionId || "",
-        project_path: activeProjectPath || "",
+      Promise.resolve(
+        invokeLazyFeature("virtual_office", "openSkillDistillModal", {
+          history: chatHistory,
+          session_id: activeSessionId || "",
+          project_path: activeProjectPath || "",
+        })
+      ).catch((err) => {
+        console.warn("[folders] Failed to open skill distill modal:", err);
       });
     });
   }
@@ -4428,7 +4417,9 @@ export function setupChat() {
 
   if (btnClearChatProj) {
     btnClearChatProj.addEventListener("click", () => {
-      invokeLazyFeature("workspace_providers", "activateProject", "");
+      Promise.resolve(invokeLazyFeature("workspace_providers", "activateProject", "")).catch((err) => {
+        console.warn("[folders] Failed to clear active project:", err);
+      });
     });
   }
 }

@@ -813,7 +813,14 @@ export function setupSlashCommands() {
     );
     if (matchedEntry && matchedEntry._isPromptTemplate && matchedEntry._template) {
       chatAutocompleteController.close("slash", { restoreFocus: false });
-      invokeLazyFeature("compare", "invokePromptTemplate", matchedEntry._template, { fromSlash: true });
+      Promise.resolve(
+        invokeLazyFeature("compare", "invokePromptTemplate", matchedEntry._template, { fromSlash: true })
+      ).catch((err) => {
+        console.warn("[followups] Failed to invoke prompt template:", err);
+        if (typeof showToast === "function") {
+          showToast("Failed to load prompt template feature.", "error");
+        }
+      });
       return;
     }
     const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(lowerCmd);
