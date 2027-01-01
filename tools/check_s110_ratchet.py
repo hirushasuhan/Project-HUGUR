@@ -586,7 +586,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         baseline_payload = load_baseline_payload(baseline_path)
-        assert baseline is not None
+        if baseline is None:
+            raise RuntimeError("Baseline was not loaded before ratchet evaluation.")
         passed, report_lines = evaluate_ratchet(
             research_files,
             violations_by_file,
