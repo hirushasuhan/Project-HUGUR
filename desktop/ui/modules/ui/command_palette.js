@@ -70,6 +70,19 @@ export function registerCommandPaletteHooks(hooks = {}) {
   }
 }
 
+export function getMissingCommandPaletteHooks() {
+  return Object.entries(_paletteHooks)
+    .filter(([, fn]) => typeof fn !== "function")
+    .map(([key]) => key);
+}
+
+export function assertCommandPaletteHooksRegistered() {
+  const missing = getMissingCommandPaletteHooks();
+  if (missing.length > 0) {
+    throw new Error(`[ui/command_palette] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 function _getActiveSessionId() {
   return typeof _paletteHooks.getActiveSessionId === "function"
     ? _paletteHooks.getActiveSessionId()

@@ -7,6 +7,7 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 // Minimal host globals so browser-targeted ES modules can be imported in Node
@@ -353,5 +354,77 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
       cwd: repoRoot,
       stdio: "pipe",
     });
+  });
+
+  it("hook registries enforce fail-fast assertions when unregistered and main.js wires 100% of declared hooks", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repoRoot = new URL("..", import.meta.url);
+    const script = `
+      const bridge = await import("./desktop/ui/modules/client/bridge.js");
+      const lifecycle = await import("./desktop/ui/modules/client/lifecycle.js");
+
+      // Negative control: calling assert* before registration must throw
+      let bridgeThrew = false;
+      try {
+        bridge.assertBridgeHooksRegistered();
+      } catch (err) {
+        bridgeThrew = /Missing required bridge hooks/.test(String(err));
+      }
+      if (!bridgeThrew) {
+        throw new Error("Expected assertBridgeHooksRegistered() to throw before hooks are registered");
+      }
+
+      let lifecycleThrew = false;
+      try {
+        lifecycle.assertLifecycleHooksRegistered();
+      } catch (err) {
+        lifecycleThrew = /Missing required lifecycle hooks/.test(String(err));
+      }
+      if (!lifecycleThrew) {
+        throw new Error("Expected assertLifecycleHooksRegistered() to throw before hooks are registered");
+      }
+
+      // Positive control: registering all missing hooks makes assertions pass
+      const bridgeStubs = Object.fromEntries(bridge.getMissingBridgeHooks().map((k) => [k, () => {}]));
+      bridge.registerBridgeHooks(bridgeStubs);
+      bridge.assertBridgeHooksRegistered();
+
+      const lifecycleStubs = Object.fromEntries(lifecycle.getMissingLifecycleHooks().map((k) => [k, () => {}]));
+      lifecycle.registerLifecycleHooks(lifecycleStubs);
+      lifecycle.assertLifecycleHooksRegistered();
+    `;
+    execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: repoRoot,
+      stdio: "pipe",
+    });
+
+    const mainSrc = readFileSync(new URL("../desktop/ui/modules/main.js", import.meta.url), "utf8");
+    const domReadyIdx = mainSrc.indexOf("onDomReady(");
+    assert.ok(domReadyIdx > 0, "main.js must invoke onDomReady");
+
+    const registries = [
+      ["desktop/ui/modules/client/bridge.js", "_bridgeHooks", "registerBridgeHooks", "assertBridgeHooksRegistered"],
+      ["desktop/ui/modules/client/lifecycle.js", "_lifecycleHooks", "registerLifecycleHooks", "assertLifecycleHooksRegistered"],
+      ["desktop/ui/modules/diagnostics/health_logs.js", "_healthLogsHooks", "registerHealthLogsHooks", "assertHealthLogsHooksRegistered"],
+      ["desktop/ui/modules/diagnostics/telemetry_bar.js", "_telemetryBarHooks", "registerTelemetryBarHooks", "assertTelemetryBarHooksRegistered"],
+      ["desktop/ui/modules/ui/command_palette.js", "_paletteHooks", "registerCommandPaletteHooks", "assertCommandPaletteHooksRegistered"],
+    ];
+
+    for (const [relPath, objName, regFn, assertFn] of registries) {
+      const modSrc = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8");
+      const declMatch = modSrc.match(new RegExp(`const\\s+${objName}\\s*=\\s*\\{([\\s\\S]*?)\\n\\};`));
+      assert.ok(declMatch, `${relPath} must declare ${objName}`);
+      const declaredKeys = [...declMatch[1].matchAll(/^\s*([A-Za-z0-9_]+)\s*:/gm)].map((m) => m[1]);
+      assert.ok(declaredKeys.length > 0, `${relPath} must declare at least one hook in ${objName}`);
+
+      const wireMatch = mainSrc.match(new RegExp(`${regFn}\\(\\{([\\s\\S]*?)\\n\\}\\);`));
+      assert.ok(wireMatch, `main.js must call ${regFn}({...})`);
+      const wiredKeys = new Set([...wireMatch[1].matchAll(/^\s*([A-Za-z0-9_]+)\s*:/gm)].map((m) => m[1]));
+      const missing = declaredKeys.filter((k) => !wiredKeys.has(k));
+      assert.deepEqual(missing, [], `main.js ${regFn} is missing declared hooks from ${relPath}`);
+
+      const assertIdx = mainSrc.indexOf(`${assertFn}()`);
+      assert.ok(assertIdx > 0 && assertIdx < domReadyIdx, `main.js must call ${assertFn}() before onDomReady()`);
+    }
   });
 });

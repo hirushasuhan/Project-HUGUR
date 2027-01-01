@@ -29,6 +29,21 @@ export function registerHealthLogsHooks(hooks = {}) {
   }
 }
 
+export function getMissingHealthLogsHooks() {
+  const missing = [];
+  if (typeof _healthLogsHooks.getDisclosureOverlayController !== "function") missing.push("getDisclosureOverlayController");
+  if (typeof _healthLogsHooks.shouldBlockGlobalShortcutForModal !== "function") missing.push("shouldBlockGlobalShortcutForModal");
+  if (typeof _healthLogsHooks.navigateToSettingsDiagnostics !== "function") missing.push("navigateToSettingsDiagnostics");
+  return missing;
+}
+
+export function assertHealthLogsHooksRegistered() {
+  const missing = getMissingHealthLogsHooks();
+  if (missing.length > 0) {
+    throw new Error(`[diagnostics/health_logs] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 function _getDisclosureOverlayController() {
   return typeof _healthLogsHooks.getDisclosureOverlayController === "function"
     ? _healthLogsHooks.getDisclosureOverlayController()

@@ -159,6 +159,19 @@ export function registerLifecycleHooks(hooks = {}) {
   }
 }
 
+export function getMissingLifecycleHooks() {
+  return Object.entries(_lifecycleHooks)
+    .filter(([, fn]) => typeof fn !== "function")
+    .map(([key]) => key);
+}
+
+export function assertLifecycleHooksRegistered() {
+  const missing = getMissingLifecycleHooks();
+  if (missing.length > 0) {
+    throw new Error(`[client/lifecycle] Missing required lifecycle hooks: ${missing.join(", ")}`);
+  }
+}
+
 export let _sseConnected = false;
 export let chatDrafts = {};
 export let currentTab = "chat";
@@ -280,9 +293,9 @@ export const _memoryFallbackPoller = createSingleFlightPoller(
 export const _officeFallbackPoller = (() => {
   let _poller = null;
   const getSub = () => (
-    typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.getActiveOfficeSubscription === "function"
+    typeof _lifecycleHooks.getActiveOfficeSubscription === "function"
       ? _lifecycleHooks.getActiveOfficeSubscription()
-      : (globalThis._activeOfficeSubscription ?? null)
+      : null
   );
   return {
     start() {
@@ -305,9 +318,9 @@ export const _officeFallbackPoller = (() => {
             return true;
           }
           const applySnap =
-            typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function"
+            typeof _lifecycleHooks.applyOfficeStatusSnapshot === "function"
               ? _lifecycleHooks.applyOfficeStatusSnapshot
-              : (typeof globalThis.applyOfficeStatusSnapshot === "function" ? globalThis.applyOfficeStatusSnapshot : null);
+              : null;
           if (data && data.success && applySnap) {
             applySnap(data, { fromFullFetch: true });
           }
@@ -316,9 +329,9 @@ export const _officeFallbackPoller = (() => {
         onError: (errInfo) => {
           _poller = null;
           const handleErr =
-            typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.handleOfficePollingError === "function"
+            typeof _lifecycleHooks.handleOfficePollingError === "function"
               ? _lifecycleHooks.handleOfficePollingError
-              : (typeof globalThis.handleOfficePollingError === "function" ? globalThis.handleOfficePollingError : null);
+              : null;
           if (handleErr) {
             handleErr(errInfo, runId, taskId);
           }
@@ -405,18 +418,18 @@ export function syncFallbackPollers() {
   _healthFallbackPoller.start(false);
   _memoryFallbackPoller.start(false);
   const activeSub =
-    typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.getActiveOfficeSubscription === "function"
+    typeof _lifecycleHooks.getActiveOfficeSubscription === "function"
       ? _lifecycleHooks.getActiveOfficeSubscription()
-      : (globalThis._activeOfficeSubscription ?? null);
+      : null;
   if (activeSub) {
     _officeFallbackPoller.start(false);
   } else {
     _officeFallbackPoller.stop();
   }
   const updateActive =
-    typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.isSoftwareUpdateActive === "function"
+    typeof _lifecycleHooks.isSoftwareUpdateActive === "function"
       ? Boolean(_lifecycleHooks.isSoftwareUpdateActive())
-      : (typeof globalThis.isSoftwareUpdateActive === "function" && Boolean(globalThis.isSoftwareUpdateActive()));
+      : false;
   if (updateActive) {
     _updateFallbackPoller.start(false);
   } else {
@@ -1280,9 +1293,9 @@ export function setupNavigation() {
   headerModelSelect.addEventListener("change", async (e) => {
     const selected = e.target.value;
     const clearPreset =
-      typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.clearActivePreset === "function"
+      typeof _lifecycleHooks.clearActivePreset === "function"
         ? _lifecycleHooks.clearActivePreset
-        : (typeof globalThis.clearActivePreset === "function" ? globalThis.clearActivePreset : null);
+        : null;
     if (clearPreset) {
       clearPreset({ skipRepopulate: true });
     }
@@ -1300,17 +1313,17 @@ export function setupNavigation() {
       || configuredCloud.some((cm) => cm && cm.model_name === selected);
     if (isOffline && (isCloudModel || Boolean(selectedOpt && selectedOpt.disabled))) {
       const curActiveModel =
-        typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.getActiveModel === "function"
+        typeof _lifecycleHooks.getActiveModel === "function"
           ? _lifecycleHooks.getActiveModel()
-          : (globalThis.activeModel || "");
+          : "";
       headerModelSelect.value = curActiveModel || "auto";
       showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
       return;
     }
     const shouldPreload =
-      typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.isLocalModelName === "function"
+      typeof _lifecycleHooks.isLocalModelName === "function"
         ? _lifecycleHooks.isLocalModelName(selected)
-        : (typeof globalThis.isLocalModelName === "function" ? globalThis.isLocalModelName(selected) : false);
+        : false;
     try {
       if (shouldPreload) {
         if (typeof _lifecycleHooks !== "undefined") {
@@ -1331,16 +1344,16 @@ export function setupNavigation() {
           clearPreset({ skipRepopulate: true });
         }
         const syncActive =
-          typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.syncActiveModelAcrossViews === "function"
+          typeof _lifecycleHooks.syncActiveModelAcrossViews === "function"
             ? _lifecycleHooks.syncActiveModelAcrossViews
-            : (typeof globalThis.syncActiveModelAcrossViews === "function" ? globalThis.syncActiveModelAcrossViews : null);
+            : null;
         if (syncActive) {
           syncActive(selected);
         } else {
           const setModel =
-            typeof _lifecycleHooks !== "undefined" && typeof _lifecycleHooks.setActiveModel === "function"
+            typeof _lifecycleHooks.setActiveModel === "function"
               ? _lifecycleHooks.setActiveModel
-              : (typeof globalThis.__set_activeModel === "function" ? globalThis.__set_activeModel : null);
+              : null;
           if (setModel) setModel(selected);
           document.querySelectorAll(".phub-model-pill").forEach((pill) => {
             const isMatch = pill.getAttribute("data-model") === selected;

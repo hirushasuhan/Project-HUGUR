@@ -21,6 +21,19 @@ export function registerBridgeHooks(hooks = {}) {
   }
 }
 
+export function getMissingBridgeHooks() {
+  return Object.entries(_bridgeHooks)
+    .filter(([, fn]) => typeof fn !== "function")
+    .map(([key]) => key);
+}
+
+export function assertBridgeHooksRegistered() {
+  const missing = getMissingBridgeHooks();
+  if (missing.length > 0) {
+    throw new Error(`[client/bridge] Missing required bridge hooks: ${missing.join(", ")}`);
+  }
+}
+
 const _elById = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 const _qsAll = (selector) => (typeof document !== "undefined" ? document.querySelectorAll(selector) : []);
 
@@ -85,9 +98,7 @@ export const BridgeConnectionStore = {
     const updatePopoverFn =
       typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.updateEngineHealthPopoverState === "function"
         ? _bridgeHooks.updateEngineHealthPopoverState
-        : (typeof globalThis !== "undefined" && typeof globalThis.updateEngineHealthPopoverState === "function"
-          ? globalThis.updateEngineHealthPopoverState
-          : null);
+        : null;
     if (updatePopoverFn) {
       const popoverState =
         this.state === "ready"
@@ -155,9 +166,7 @@ export const BridgeConnectionStore = {
       const checkHealthFn =
         typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.checkServerHealth === "function"
           ? _bridgeHooks.checkServerHealth
-          : (typeof globalThis !== "undefined" && typeof globalThis.checkServerHealth === "function"
-            ? globalThis.checkServerHealth
-            : null);
+          : null;
       const ok = checkHealthFn ? await checkHealthFn({ manual: true }) : false;
       if (ok) {
         await this.reloadFailedPanelsOnce();
@@ -265,9 +274,7 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
       const checkHealthFn =
         typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.checkServerHealth === "function"
           ? _bridgeHooks.checkServerHealth
-          : (typeof globalThis !== "undefined" && typeof globalThis.checkServerHealth === "function"
-            ? globalThis.checkServerHealth
-            : null);
+          : null;
       if (checkHealthFn) {
         setTimeout(() => { checkHealthFn(); }, 0);
       }

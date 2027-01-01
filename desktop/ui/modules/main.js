@@ -315,6 +315,13 @@ clientLifecycleMod.registerLifecycleHooks({
   pollSoftwareUpdateProgress: settingsUpdaterControllerMod.pollSoftwareUpdateProgress,
 });
 
+// Fail-fast verification that every dependency-inversion hook registry is 100% wired before onDomReady or pollers execute.
+clientBridgeMod.assertBridgeHooksRegistered();
+diagnosticsHealthLogsMod.assertHealthLogsHooksRegistered();
+diagnosticsTelemetryBarMod.assertTelemetryBarHooksRegistered();
+uiCommandPaletteMod.assertCommandPaletteHooksRegistered();
+clientLifecycleMod.assertLifecycleHooksRegistered();
+
 // Expose ONLY the verified legacy-script symbols required by classic <script> helpers.
 registerLegacyScriptGlobals({
   API_BASE: {

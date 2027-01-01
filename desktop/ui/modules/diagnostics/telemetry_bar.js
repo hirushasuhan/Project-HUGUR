@@ -41,6 +41,19 @@ export function registerTelemetryBarHooks(hooks = {}) {
   }
 }
 
+export function getMissingTelemetryBarHooks() {
+  return Object.entries(_telemetryBarHooks)
+    .filter(([, fn]) => typeof fn !== "function")
+    .map(([key]) => key);
+}
+
+export function assertTelemetryBarHooksRegistered() {
+  const missing = getMissingTelemetryBarHooks();
+  if (missing.length > 0) {
+    throw new Error(`[diagnostics/telemetry_bar] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 function _getTelemetryDisclosureController() {
   return typeof _telemetryBarHooks.getDisclosureOverlayController === "function"
     ? _telemetryBarHooks.getDisclosureOverlayController()
