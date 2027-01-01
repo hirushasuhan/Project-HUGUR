@@ -1800,6 +1800,9 @@ export async function confirmLeaveTemporaryChatIfNeeded() {
   } catch (err) {
     console.warn("[dag_branches] Failed to load leave-temporary-chat confirmation dialog:", err);
   }
+  // Intentionally fail closed: returning false protects unsaved temporary chat
+  // messages from silent data loss if trust_drawer fails to load (users can
+  // still click Save Chat to persist messages or retry leaving).
   if (typeof showToast === "function") {
     showToast("Could not open leave confirmation dialog. Stayed in temporary chat to protect unsaved messages.", "error");
   }

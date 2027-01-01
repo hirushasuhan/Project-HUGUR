@@ -533,23 +533,28 @@ export async function deleteSelectedChatSessions() {
     cancelText: "Cancel",
     danger: true,
   };
-  let ok;
+  // Fail closed on destructive bulk deletion: distinguish explicit cancellation
+  // (false) from dialog load/unavailability failures (null) so failures always
+  // surface an error toast instead of failing silently.
+  let confirmed = null;
   try {
     if (typeof invokeLazyFeature === "function") {
-      ok = (await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts)) === true;
+      const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
+      if (typeof result === "boolean") confirmed = result;
     } else if (typeof globalThis.showPaiConfirm === "function") {
-      ok = Boolean(await globalThis.showPaiConfirm(confirmOpts));
-    } else {
-      throw new Error("showPaiConfirm is unavailable");
+      confirmed = Boolean(await globalThis.showPaiConfirm(confirmOpts));
     }
   } catch (err) {
     console.warn("[bulk_select] Failed to open bulk-delete confirmation dialog:", err);
+  }
+  if (confirmed === null) {
+    console.warn("[bulk_select] Bulk-delete confirmation dialog is unavailable; aborting deletion.");
     if (typeof showToast === "function") {
       showToast("Could not open delete confirmation dialog. No conversations were deleted.", "error");
     }
     return;
   }
-  if (!ok) return;
+  if (!confirmed) return;
 
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus();

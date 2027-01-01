@@ -1573,7 +1573,9 @@ async function submitMemoryManagerForm({
       }
       savedKey = String(saveRes.data.slug || trimmedKey);
       memoryManagerState.teamEntries = flattenTeamParaResponse(saveRes.data);
-      Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch(() => {});
+      Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch((err) => {
+        console.warn("[archiving] Failed to refresh office control plane after saving team memory:", err);
+      });
     } else {
       const saveRes = await fetchBridgeJson("/api/cowork/memory/save", {
         method: "POST",
@@ -1706,7 +1708,9 @@ async function deleteMemoryManagerEntry(cat, key, options = {}) {
   showToast(`Deleted memory entry '${key}'.`, "success", "Memory Deleted");
   await fetchMemoryManagerEntries();
   if (scope === "team") {
-    Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch(() => {});
+    Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch((err) => {
+      console.warn("[archiving] Failed to refresh office control plane after deleting team memory:", err);
+    });
   }
   focusAdjacentMemoryManagerControl(deletedIdx >= 0 ? deletedIdx : 0, ".btn-memory-delete");
 }

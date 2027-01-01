@@ -28,6 +28,25 @@ function _normalizeAssetPath(rawPath) {
     .split("#")[0];
 }
 
+function _isSafeLocalAssetPath(rawPath, extRe) {
+  const raw = String(rawPath || "").trim();
+  if (!raw || raw.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.includes("\\")) {
+    return false;
+  }
+  const norm = _normalizeAssetPath(raw);
+  if (!norm || norm.includes("..") || !extRe.test(norm)) {
+    return false;
+  }
+  return /^[a-z0-9_./-]+$/i.test(norm);
+}
+
+function _hasRegistryEntry(featureKey) {
+  return (
+    typeof featureKey === "string" &&
+    Object.prototype.hasOwnProperty.call(FEATURE_REGISTRY, featureKey)
+  );
+}
+
 function _isBrowserDomAvailable() {
   return (
     typeof document !== "undefined" &&
@@ -42,6 +61,9 @@ function _isBrowserDomAvailable() {
  * @returns {Promise<void>}
  */
 export function ensureStylesheet(href) {
+  if (!_isSafeLocalAssetPath(href, /\.css$/i)) {
+    return Promise.reject(new Error(`Invalid stylesheet path: ${String(href)}`));
+  }
   const norm = _normalizeAssetPath(href);
   if (!norm) return Promise.resolve();
   if (_loadedStylesheets.has(norm)) return Promise.resolve();
@@ -132,6 +154,9 @@ export function ensureStylesheets(hrefs) {
  * @returns {Promise<void>}
  */
 export function ensureClassicScript(src) {
+  if (!_isSafeLocalAssetPath(src, /\.js$/i)) {
+    return Promise.reject(new Error(`Invalid script path: ${String(src)}`));
+  }
   const norm = _normalizeAssetPath(src);
   if (!norm) return Promise.resolve();
   if (_loadedScripts.has(norm)) return Promise.resolve();
@@ -227,8 +252,13 @@ function _exposeModuleForWebdriver(modNs) {
  * @returns {Promise<Record<string, unknown>>}
  */
 export function ensureModule(relPath) {
+  if (!_isSafeLocalAssetPath(relPath, /\.js$/i)) {
+    return Promise.reject(new Error(`Invalid module path: ${String(relPath)}`));
+  }
   const norm = _normalizeAssetPath(relPath);
-  if (!norm) return Promise.resolve({});
+  if (!norm || !_ALLOWED_MODULE_PATHS.has(norm)) {
+    return Promise.reject(new Error(`Unregistered lazy module path: ${String(relPath)}`));
+  }
   if (_loadedModules.has(norm)) return Promise.resolve(_loadedModules.get(norm));
   if (_inFlightModules.has(norm)) return _inFlightModules.get(norm);
 
@@ -264,8 +294,8 @@ export function getLoadedModule(relPath) {
  * @returns {Record<string, unknown> | null}
  */
 export function getLoadedFeatureModule(featureKey) {
+  if (!_hasRegistryEntry(featureKey)) return null;
   const entry = FEATURE_REGISTRY[featureKey];
-  if (!entry) return null;
   return _loadedModules.get(entry.module) || null;
 }
 
@@ -277,7 +307,7 @@ export function getLoadedFeatureModule(featureKey) {
  * @param {...unknown} args
  */
 export function callIfLoaded(featureKey, fnName, ...args) {
-  if (!FEATURE_REGISTRY[featureKey]) {
+  if (!_hasRegistryEntry(featureKey)) {
     console.warn(`[feature_loader] callIfLoaded called with unknown feature key "${featureKey}".`);
     return undefined;
   }
@@ -498,6 +528,11 @@ export const FEATURE_REGISTRY = Object.freeze({
   },
 });
 
+const _ALLOWED_MODULE_PATHS = new Set([
+  ...LAZY_FEATURE_MODULES,
+  ...Object.values(FEATURE_REGISTRY).map((entry) => entry.module),
+]);
+
 export const TAB_FEATURE_MAP = Object.freeze({
   chat: { features: [], styles: [] },
   projects: {
@@ -598,8 +633,8 @@ export const PREVIEW_HOSTS = Object.freeze({
  * @returns {Promise<Record<string, unknown>>}
  */
 export function ensureFeature(featureKey) {
+  if (!_hasRegistryEntry(featureKey)) return Promise.resolve({});
   const entry = FEATURE_REGISTRY[featureKey];
-  if (!entry) return Promise.resolve({});
   if (_initializedFeatures.has(featureKey)) {
     return ensureStylesheets(entry.styles).then(
       () => _loadedModules.get(entry.module) || {}
@@ -733,25 +768,10 @@ export function scheduleIdleFeaturePrefetch(featureKeys = Object.keys(FEATURE_RE
   ];
 
   const loadOne = (key) => {
-    const entry = FEATURE_REGISTRY[key];
-    if (!entry || _initializedFeatures.has(key)) return Promise.resolve();
-    return Promise.all([
-      ensureStylesheets(entry.styles),
-      ensureModule(entry.module),
-    ])
-      .then(([, mod]) => {
-        if (!_initializedFeatures.has(key)) {
-          _initializedFeatures.add(key);
-          if (typeof entry.init === "function") {
-            try {
-              entry.init(mod);
-            } catch (err) {
-              console.warn(`[feature_loader] idle init failed for ${key}:`, err);
-            }
-          }
-        }
-      })
-      .catch(() => {});
+    if (!_hasRegistryEntry(key) || _initializedFeatures.has(key)) return Promise.resolve();
+    return ensureFeature(key).catch((err) => {
+      console.warn(`[feature_loader] idle prefetch failed for ${key}:`, err);
+    });
   };
 
   const runBatch = () => {

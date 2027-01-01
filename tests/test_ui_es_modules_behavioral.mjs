@@ -508,11 +508,40 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
       sandbox
     );
     const api = sandbox.__exports;
-    assert.equal(api.escapeHtml("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
+    assert.equal(api.escapeHtml("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#039;");
+    assert.equal(api.escapeHtml(null), "");
+    assert.equal(api.escapeHtml(undefined), "");
+    assert.equal(api.escapeHtml(""), "");
+    // Verify fallback matches HugurMarkdownCore.escapeHtml byte-for-byte
+    const mdCoreSrc = fs.readFileSync(path.join(uiDir, "markdown_core.js"), "utf8");
+    const mdSandbox = { window: {}, globalThis: {} };
+    mdSandbox.window = mdSandbox;
+    mdSandbox.globalThis = mdSandbox;
+    vm.runInNewContext(mdCoreSrc, mdSandbox);
+    for (const sample of [null, undefined, "", "<script>&\"'test", "plain text"]) {
+      assert.equal(
+        api.escapeHtml(sample),
+        mdSandbox.HugurMarkdownCore.escapeHtml(sample),
+        `Fallback escapeHtml must match HugurMarkdownCore.escapeHtml for ${JSON.stringify(sample)}`
+      );
+    }
     assert.equal(api.formatMarkdown("<b>hi</b>"), "&lt;b&gt;hi&lt;/b&gt;");
     assert.equal(api._isMdTableRow("| a | b |"), false);
     assert.deepEqual(Array.from(api._splitTableCells("| a | b |")), []);
     assert.equal(api._buildCodeBlockHtml("js", "<x>"), "<pre><code>&lt;x&gt;</code></pre>");
+  });
+
+  it("feature_loader rejects path traversal, external URLs, and unregistered module paths", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    await assert.rejects(() => loaderMod.ensureModule("../evil.js"), /Invalid module path/);
+    await assert.rejects(() => loaderMod.ensureModule("https://evil.example/a.js"), /Invalid module path/);
+    await assert.rejects(() => loaderMod.ensureModule("chat/not_registered.js"), /Unregistered lazy module path/);
+    await assert.rejects(() => loaderMod.ensureStylesheet("../secrets.css"), /Invalid stylesheet path/);
+    await assert.rejects(() => loaderMod.ensureStylesheet("https://evil.example/a.css"), /Invalid stylesheet path/);
+    await assert.rejects(() => loaderMod.ensureClassicScript("../evil.js"), /Invalid script path/);
+    await assert.rejects(() => loaderMod.ensureClassicScript("javascript:alert(1)"), /Invalid script path/);
+    assert.equal(loaderMod.getLoadedFeatureModule("constructor"), null);
+    assert.equal(loaderMod.getLoadedFeatureModule("toString"), null);
   });
 
   it("desktop/ui/index.html loads csp_sanitizer.js before openui_host.js and mcp_app_host.js", () => {
