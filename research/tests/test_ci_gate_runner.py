@@ -27,6 +27,26 @@ import _bootstrap  # noqa: E402, F401
 from tools import ci_gate_runner, detect_desktop_ci_changes  # noqa: E402
 
 
+class _CountedSuite(unittest.TestSuite):
+    def __init__(self, count: int) -> None:
+        super().__init__()
+        self._count = count
+
+    def countTestCases(self) -> int:
+        return self._count
+
+
+def _counted_suite_loader(total: int):
+    remaining = [total]
+
+    def _load(*_args, **_kwargs) -> unittest.TestSuite:
+        count = remaining[0]
+        remaining[0] = 0
+        return _CountedSuite(count)
+
+    return _load
+
+
 def _make_result(
     *,
     tests_run: int = 10,
@@ -390,8 +410,9 @@ class TestCIGateRunnerModes(unittest.TestCase):
 
     def test_full_suite_allows_playwright_unavailable_skip(self):
         for platform in ("win32", "linux"):
+            total = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"][platform] + 50
             fake_res = _make_result(
-                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"][platform] + 50,
+                tests_run=total,
                 skipped=[
                     ("test_browser", "playwright is not installed in this environment"),
                     ("test_chromium", "Chromium unavailable for Playwright"),
@@ -399,7 +420,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
             )
             with (
                 mock.patch.object(
-                    unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                    unittest.TestLoader, "discover", return_value=_CountedSuite(total)
                 ),
                 mock.patch.object(
                     unittest.TextTestRunner, "run", return_value=fake_res
@@ -440,12 +461,19 @@ class TestCIGateRunnerModes(unittest.TestCase):
 
     def test_differential_passes_both_flag_values_when_valid(self):
         seen_flags: list[str | None] = []
+        total = ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"] + 10
+        mod_count = len(ci_gate_runner.DIFFERENTIAL_MODULES)
+        call_idx = [0]
+
+        def _load_diff(_self, _name):
+            idx = call_idx[0] % mod_count
+            call_idx[0] += 1
+            return _CountedSuite(total if idx == 0 else 0)
 
         def fake_run(_self, _suite):
             seen_flags.append(os.environ.get("PAI_USE_RUST_CORE"))
             return _make_result(
-                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"]
-                + 10,
+                tests_run=total,
                 skipped=[("test_junction", "Directory junctions are Windows-specific")],
             )
 
@@ -453,7 +481,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromName",
-                return_value=unittest.TestSuite(),
+                new=_load_diff,
             ),
             mock.patch.object(unittest.TextTestRunner, "run", new=fake_run),
         ):
@@ -470,11 +498,11 @@ class TestCIGateRunnerModes(unittest.TestCase):
         ci_gate_runner.ensure_research_paths()
         import pai_core_bridge
 
+        total = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"] + 50
+
         def mutating_run(_self, _suite):
             pai_core_bridge.PAI_USE_RUST_CORE = False
-            return _make_result(
-                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"] + 50
-            )
+            return _make_result(tests_run=total)
 
         stderr_buf = io.StringIO()
         with pai_core_bridge.scoped_bridge_flags(
@@ -482,7 +510,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
         ):
             with (
                 mock.patch.object(
-                    unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                    unittest.TestLoader, "discover", return_value=_CountedSuite(total)
                 ),
                 mock.patch.object(unittest.TextTestRunner, "run", new=mutating_run),
                 redirect_stderr(stderr_buf),
@@ -502,12 +530,19 @@ class TestCIGateRunnerModes(unittest.TestCase):
         ci_gate_runner.ensure_research_paths()
         import pai_core_bridge
 
+        total = ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"] + 10
+        mod_count = len(ci_gate_runner.DIFFERENTIAL_MODULES)
+        call_idx = [0]
+
+        def _load_diff(_self, _name):
+            idx = call_idx[0] % mod_count
+            call_idx[0] += 1
+            return _CountedSuite(total if idx == 0 else 0)
+
         def mutating_run(_self, _suite):
             if os.environ.get("PAI_USE_RUST_CORE") == "1":
                 pai_core_bridge.PAI_USE_RUST_CORE = False
-            return _make_result(
-                tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"] + 10
-            )
+            return _make_result(tests_run=total)
 
         stderr_buf = io.StringIO()
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
@@ -515,7 +550,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
                 mock.patch.object(
                     unittest.TestLoader,
                     "loadTestsFromName",
-                    return_value=unittest.TestSuite(),
+                    new=_load_diff,
                 ),
                 mock.patch.object(unittest.TextTestRunner, "run", new=mutating_run),
                 redirect_stderr(stderr_buf),
@@ -725,7 +760,7 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(passing_count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", new=fake_run),
         ):
@@ -745,7 +780,7 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(sub_floor_count),
             ),
             mock.patch.object(
                 unittest.TextTestRunner,
@@ -768,7 +803,7 @@ class TestBrowserSuiteAndPlaywrightHelper(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(passing_count),
             ),
             mock.patch.object(
                 unittest.TextTestRunner,
@@ -926,6 +961,13 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             for test_file in root_unit_files:
                 mod = ci_gate_runner._load_root_unit_test_module(test_file)
                 root_unit_count += loader.loadTestsFromModule(mod).countTestCases()
+            desktop_scripts_files = ci_gate_runner.discover_desktop_scripts_test_files()
+            desktop_scripts_count = 0
+            for test_file in desktop_scripts_files:
+                mod = ci_gate_runner._load_desktop_scripts_test_module(test_file)
+                desktop_scripts_count += loader.loadTestsFromModule(
+                    mod
+                ).countTestCases()
             desktop_unit_files = ci_gate_runner.discover_desktop_unit_test_files()
             desktop_unit_count = 0
             for test_file in desktop_unit_files:
@@ -965,6 +1007,10 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
                 "win32": root_unit_count,
                 "linux": root_unit_count,
             },
+            "desktop-scripts": {
+                "win32": desktop_scripts_count,
+                "linux": desktop_scripts_count,
+            },
             "desktop-unit-suite": {
                 "win32": desktop_unit_count,
                 "linux": desktop_unit_count,
@@ -983,6 +1029,10 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             set(ci_gate_runner.DEFAULT_MIN_TESTS.keys()),
             set(discovered_by_mode.keys()),
         )
+        self.assertEqual(
+            ci_gate_runner.DESKTOP_SCRIPTS_MIN_TESTS,
+            ci_gate_runner.DEFAULT_MIN_TESTS["desktop-scripts"]["linux"],
+        )
 
         for mode, platform_floors in ci_gate_runner.DEFAULT_MIN_TESTS.items():
             for platform, floor in platform_floors.items():
@@ -995,8 +1045,8 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
                 ratio = floor / discovered
                 self.assertGreaterEqual(
                     floor * 100,
-                    discovered * 75,
-                    f"DEFAULT_MIN_TESTS[{mode!r}][{platform!r}]={floor} drifted below 75% "
+                    discovered * 95,
+                    f"DEFAULT_MIN_TESTS[{mode!r}][{platform!r}]={floor} drifted below 95% "
                     f"of discovered count {discovered} ({ratio:.1%})",
                 )
                 self.assertLessEqual(
@@ -1030,6 +1080,136 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
                 root_browser_count,
                 f"browser-suite ({platform}) floor {floor} must exceed tests/ count "
                 f"({root_browser_count}) so losing research/tests/ fails CI",
+            )
+
+    def test_docstring_has_no_hardcoded_floor_literals_and_references_manifest(self):
+        import re
+
+        doc = ci_gate_runner.__doc__ or ""
+        self.assertIn("tools/ci_gate_floors.json", doc)
+        hardcoded = re.findall(r">=\s*\d+", doc)
+        self.assertEqual(
+            hardcoded,
+            [],
+            f"tools/ci_gate_runner.py docstring must not hardcode floor literals: {hardcoded}",
+        )
+        runner_source = (TOOLS_DIR / "ci_gate_runner.py").read_text(encoding="utf-8")
+        self.assertNotIn(
+            'DEFAULT_MIN_TESTS["tools-unit-suite"].get(plat, 200)',
+            runner_source,
+            "Stale hardcoded 200 fallback must be removed from run_tools_unit_suite",
+        )
+
+    def test_execution_parity_enforced_and_fixture_skips_accounted(self):
+        # 1. Exact execution parity passes.
+        ok, msg = ci_gate_runner.validate_test_result(
+            _make_result(tests_run=10),
+            gate_label="Parity test",
+            min_tests=10,
+            allow_any_skips=False,
+            discovered_tests=10,
+        )
+        self.assertTrue(ok, msg)
+
+        # 2. Fewer tests executed than discovered fails closed.
+        ok_short, msg_short = ci_gate_runner.validate_test_result(
+            _make_result(tests_run=9),
+            gate_label="Parity test",
+            min_tests=8,
+            allow_any_skips=False,
+            discovered_tests=10,
+        )
+        self.assertFalse(ok_short)
+        self.assertIn("execution parity mismatch", msg_short)
+
+        # 3. Discovered count below floor fails closed.
+        ok_floor, msg_floor = ci_gate_runner.validate_test_result(
+            _make_result(tests_run=9),
+            gate_label="Parity test",
+            min_tests=10,
+            allow_any_skips=False,
+            discovered_tests=9,
+        )
+        self.assertFalse(ok_floor)
+        self.assertIn("below required minimum floor of 10", msg_floor)
+
+        # 4. Live setUpClass allowlisted skip accounts for all methods in that class.
+        class _PassingCase(unittest.TestCase):
+            def test_one(self):
+                pass
+
+            def test_two(self):
+                pass
+
+        class _SkippedClassCase(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                raise unittest.SkipTest(
+                    "playwright is not installed in this environment"
+                )
+
+            def test_browser_a(self):
+                pass
+
+            def test_browser_b(self):
+                pass
+
+            def test_browser_c(self):
+                pass
+
+        loader = unittest.TestLoader()
+        live_suite = unittest.TestSuite(
+            [
+                loader.loadTestsFromTestCase(_PassingCase),
+                loader.loadTestsFromTestCase(_SkippedClassCase),
+            ]
+        )
+        rc_live = ci_gate_runner._execute_and_validate_suite(
+            live_suite,
+            gate_label="Live fixture skip parity test",
+            min_tests=5,
+            verbosity=0,
+            timeout_seconds=0,
+            allowed_skips=ci_gate_runner.FULL_SUITE_ALLOWED_SKIPS["linux"],
+            allow_any_skips=True,
+        )
+        self.assertEqual(rc_live, 0)
+
+    def test_floor_manifest_refresh_and_min_tests_override(self):
+        import json
+        import tempfile
+
+        self.assertEqual(
+            ci_gate_runner.get_min_tests_floor(
+                "tools-unit-suite", "linux", min_tests=7
+            ),
+            7,
+        )
+        self.assertEqual(
+            ci_gate_runner.get_min_tests_floor("desktop-scripts", "win32"),
+            ci_gate_runner.DEFAULT_MIN_TESTS["desktop-scripts"]["win32"],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_manifest = Path(tmp) / "ci_gate_floors.json"
+            fake_counts = {
+                mode: {"win32": 10 + i, "linux": 10 + i}
+                for i, mode in enumerate(ci_gate_runner.FLOORED_MODES)
+            }
+            with mock.patch.object(
+                ci_gate_runner,
+                "discover_all_floored_counts",
+                return_value=fake_counts,
+            ):
+                written = ci_gate_runner.refresh_floors_manifest(
+                    manifest_path=out_manifest
+                )
+            self.assertEqual(written, fake_counts)
+            loaded = ci_gate_runner.load_gate_floors(out_manifest)
+            self.assertEqual(loaded, fake_counts)
+            raw = json.loads(out_manifest.read_text(encoding="utf-8"))
+            self.assertEqual(
+                raw["schema_version"], ci_gate_runner.FLOORS_SCHEMA_VERSION
             )
 
 
@@ -1180,7 +1360,7 @@ class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(root_floor),
             ),
             mock.patch.object(
                 unittest.TextTestRunner,
@@ -1203,7 +1383,7 @@ class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(sub_floor),
             ),
             mock.patch.object(
                 unittest.TextTestRunner,
@@ -1226,7 +1406,7 @@ class TestRootUnitSuiteAndParityGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(root_floor),
             ),
             mock.patch.object(
                 unittest.TextTestRunner,
@@ -1395,9 +1575,15 @@ class TestJsSuiteDiscoveryAndParityGuard(unittest.TestCase):
     def test_js_suite_enforces_floor_zero_skips_and_failures(self):
         import subprocess
 
-        fake_mjs = [ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(6)]
+        js_floor = ci_gate_runner.DEFAULT_MIN_TESTS["js-suite"]["linux"]
+        mjs_count = 6
+        tools_count = max(1, js_floor - mjs_count)
+        fake_mjs = [
+            ci_gate_runner.REPO_ROOT / f"tests/test_m{i}.mjs" for i in range(mjs_count)
+        ]
         fake_tools = [
-            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js" for i in range(14)
+            ci_gate_runner.REPO_ROOT / f"tools/test_t{i}_js.js"
+            for i in range(tools_count)
         ]
         ok_tap = (
             "# tests 10\n# pass 10\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n"

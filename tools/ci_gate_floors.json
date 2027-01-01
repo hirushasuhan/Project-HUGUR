@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "floors": {
+    "sandbox-suite": {
+      "win32": 36,
+      "linux": 28
+    },
+    "full-suite": {
+      "win32": 2598,
+      "linux": 2598
+    },
+    "differential": {
+      "win32": 116,
+      "linux": 116
+    },
+    "browser-suite": {
+      "win32": 498,
+      "linux": 498
+    },
+    "root-unit-suite": {
+      "win32": 377,
+      "linux": 377
+    },
+    "desktop-scripts": {
+      "win32": 53,
+      "linux": 53
+    },
+    "desktop-unit-suite": {
+      "win32": 4,
+      "linux": 4
+    },
+    "tools-unit-suite": {
+      "win32": 300,
+      "linux": 300
+    },
+    "js-suite": {
+      "win32": 25,
+      "linux": 25
+    }
+  }
+}

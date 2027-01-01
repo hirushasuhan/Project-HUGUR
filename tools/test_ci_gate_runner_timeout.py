@@ -30,6 +30,26 @@ def _make_result(tests_run: int = 100) -> unittest.TestResult:
     return res
 
 
+class _CountedSuite(unittest.TestSuite):
+    def __init__(self, count: int) -> None:
+        super().__init__()
+        self._count = count
+
+    def countTestCases(self) -> int:
+        return self._count
+
+
+def _counted_suite_loader(total: int):
+    remaining = [total]
+
+    def _load(*_args, **_kwargs) -> unittest.TestSuite:
+        count = remaining[0]
+        remaining[0] = 0
+        return _CountedSuite(count)
+
+    return _load
+
+
 class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
     def test_default_timeout_constants(self) -> None:
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["sandbox-suite"], 600)
@@ -48,14 +68,13 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(ci_gate_runner.DEFAULT_TIMEOUT_SECONDS["tools-suite"], 600)
 
     def test_sandbox_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
+        fake_res = _make_result(tests_run=count)
         with (
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromName",
-                return_value=unittest.TestSuite(),
+                return_value=_CountedSuite(count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -74,12 +93,11 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_full_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        fake_res = _make_result(tests_run=count)
         with (
             mock.patch.object(
-                unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                unittest.TestLoader, "discover", return_value=_CountedSuite(count)
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -98,14 +116,21 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_differential_arms_and_cancels_each_pass_with_default_timeout(self) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["differential"]["linux"]
+        fake_res = _make_result(tests_run=count)
+        mod_count = len(ci_gate_runner.DIFFERENTIAL_MODULES)
+        call_idx = [0]
+
+        def _load_diff(_self, _name):
+            idx = call_idx[0] % mod_count
+            call_idx[0] += 1
+            return _CountedSuite(count if idx == 0 else 0)
+
         with (
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromName",
-                return_value=unittest.TestSuite(),
+                new=_load_diff,
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -127,14 +152,13 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(mock_cancel.call_count, 2)
 
     def test_custom_timeout_override_is_passed_to_faulthandler(self) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["sandbox-suite"]["linux"]
+        fake_res = _make_result(tests_run=count)
         with (
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromName",
-                return_value=unittest.TestSuite(),
+                return_value=_CountedSuite(count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -161,12 +185,11 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_cancel.assert_called_once_with()
 
     def test_timeout_zero_disables_faulthandler_guard(self) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["full-suite"]["linux"]
+        fake_res = _make_result(tests_run=count)
         with (
             mock.patch.object(
-                unittest.TestLoader, "discover", return_value=unittest.TestSuite()
+                unittest.TestLoader, "discover", return_value=_CountedSuite(count)
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -263,9 +286,8 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         mock_arm.assert_not_called()
 
     def test_browser_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["browser-suite"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["browser-suite"]["linux"]
+        fake_res = _make_result(tests_run=count)
         orig_cwd = os.getcwd()
         orig_require = os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS")
         with (
@@ -277,7 +299,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -299,9 +321,8 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(os.environ.get("HUGUR_REQUIRE_BROWSER_TESTS"), orig_require)
 
     def test_root_unit_suite_uses_default_timeout_and_cancels(self) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["root-unit-suite"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["root-unit-suite"]["linux"]
+        fake_res = _make_result(tests_run=count)
         orig_cwd = os.getcwd()
         with (
             mock.patch.object(
@@ -312,7 +333,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -487,7 +508,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             redirect_stderr(stderr_buf),
         ):
             rc = ci_gate_runner._execute_and_validate_suite(
-                unittest.TestSuite(),
+                _CountedSuite(5),
                 gate_label="Helper drift test",
                 min_tests=5,
                 verbosity=0,
@@ -506,7 +527,8 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
     def test_desktop_scripts_suite_uses_default_timeout_floor_and_zero_skips(
         self,
     ) -> None:
-        fake_res = _make_result(tests_run=ci_gate_runner.DESKTOP_SCRIPTS_MIN_TESTS)
+        count = ci_gate_runner.DESKTOP_SCRIPTS_MIN_TESTS
+        fake_res = _make_result(tests_run=count)
         orig_cwd = os.getcwd()
         with (
             mock.patch.object(
@@ -517,7 +539,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -538,7 +560,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(os.getcwd(), orig_cwd)
 
         # Negative control: skipped test must fail closed.
-        skipped_res = _make_result(tests_run=ci_gate_runner.DESKTOP_SCRIPTS_MIN_TESTS)
+        skipped_res = _make_result(tests_run=count)
         skipped_res.skipped.append((unittest.TestCase(), "unexpected skip"))
         stderr_buf = io.StringIO()
         with (
@@ -550,7 +572,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=skipped_res),
             redirect_stderr(stderr_buf),
@@ -559,14 +581,13 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
                 platform_name="linux", verbosity=0, timeout_seconds=0
             )
         self.assertEqual(rc_skip, 1)
-        self.assertIn("below required minimum floor", stderr_buf.getvalue())
+        self.assertIn("zero skips are allowed", stderr_buf.getvalue())
 
     def test_desktop_unit_suite_uses_default_timeout_floor_and_zero_skips(
         self,
     ) -> None:
-        fake_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["desktop-unit-suite"]["linux"]
-        )
+        count = ci_gate_runner.DEFAULT_MIN_TESTS["desktop-unit-suite"]["linux"]
+        fake_res = _make_result(tests_run=count)
         orig_cwd = os.getcwd()
         with (
             mock.patch.object(
@@ -577,7 +598,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(count),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=fake_res),
             mock.patch.object(
@@ -598,10 +619,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
         self.assertEqual(os.getcwd(), orig_cwd)
 
         # Negative control: skipped test must fail closed.
-        skipped_res = _make_result(
-            tests_run=ci_gate_runner.DEFAULT_MIN_TESTS["desktop-unit-suite"]["linux"]
-            + 1
-        )
+        skipped_res = _make_result(tests_run=count + 1)
         skipped_res.skipped.append((unittest.TestCase(), "unexpected skip"))
         stderr_buf = io.StringIO()
         with (
@@ -613,7 +631,7 @@ class TestCIGateRunnerTimeoutGuard(unittest.TestCase):
             mock.patch.object(
                 unittest.TestLoader,
                 "loadTestsFromModule",
-                return_value=unittest.TestSuite(),
+                side_effect=_counted_suite_loader(count + 1),
             ),
             mock.patch.object(unittest.TextTestRunner, "run", return_value=skipped_res),
             redirect_stderr(stderr_buf),

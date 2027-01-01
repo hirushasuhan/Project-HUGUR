@@ -9,36 +9,42 @@ structured pass (0) and fail (1) exit codes across fourteen gate modes:
   Linux Bubblewrap) and fails closed if host isolation is broken.
 - sandbox-suite: Executes platform sandbox adversarial test suite
   (`tests.test_sandbox_win32` on Windows, `tests.test_sandbox_linux` on Linux)
-  and requires zero skips with per-platform minimum test floors
-  (`>= 25` on Windows, `>= 22` on Linux).
+  and requires zero skips with per-platform discovery floors from
+  `tools/ci_gate_floors.json` and runtime execution parity.
 - full-suite: Runs the full `research/tests` unittest discovery with per-platform
-  minimum test floors (`>= 2200`) and narrowly scoped OS-specific skip allowlists.
+  discovery floors from `tools/ci_gate_floors.json`, runtime execution parity,
+  and narrowly scoped OS-specific skip allowlists.
 - differential: Runs Rust-vs-Python differential suites under both
-  `PAI_USE_RUST_CORE=0` and `PAI_USE_RUST_CORE=1` with minimum test floors
-  (`>= 105`) and explicit skip allowlists.
+  `PAI_USE_RUST_CORE=0` and `PAI_USE_RUST_CORE=1` with discovery floors from
+  `tools/ci_gate_floors.json`, runtime execution parity, and explicit skip
+  allowlists.
 - browser-suite: Discovers all Playwright browser test modules directly from
   `desktop/tests/browser/` and `research/tests/`, sets
-  `HUGUR_REQUIRE_BROWSER_TESTS=1`, enforces zero skips, and enforces a minimum
-  test floor (`>= 400`).
+  `HUGUR_REQUIRE_BROWSER_TESTS=1`, enforces zero skips, runtime execution parity,
+  and the discovery floor from `tools/ci_gate_floors.json`.
 - root-unit-suite: Discovers all Python unit test modules under root `tests/`
-  (excluding `tests/e2e_security/`), enforces zero skips, and enforces a minimum
-  test floor (`>= 180`).
+  (excluding `tests/e2e_security/`), enforces zero skips, runtime execution
+  parity, and the discovery floor from `tools/ci_gate_floors.json`.
 - desktop-scripts: Discovers all Python unit test modules under
-  `desktop/scripts/test_*.py`, enforces strict zero skips, a minimum test floor
-  (`>= 25`), and a suite timeout guard.
+  `desktop/scripts/test_*.py`, enforces strict zero skips, runtime execution
+  parity, the discovery floor from `tools/ci_gate_floors.json`, and a suite
+  timeout guard.
 - desktop-unit-suite: Discovers all non-browser Python unit test modules under
   `desktop/tests/` (excluding `desktop/tests/browser/`), enforces strict zero
-  skips, a minimum test floor (`>= 4`), and a suite timeout guard.
+  skips, runtime execution parity, the discovery floor from
+  `tools/ci_gate_floors.json`, and a suite timeout guard.
 - tools-suite: Discovers all `tools/test_*.py` suites, verifies every file is
   assigned to a CI profile (failing closed on unassigned or missing files), and
   runs the selected profile with zero-skip or allowlisted-skip enforcement.
 - tools-unit-suite: Discovers `tools/test_*.py` suites (excluding dedicated-job
   packaging/OS-specific suites) plus `tests/e2e_security/test_harness_smoke.py`,
-  enforces zero skips, and enforces a minimum test floor (`>= 200`).
+  enforces zero skips, runtime execution parity, and the discovery floor from
+  `tools/ci_gate_floors.json`.
 - js-suite: Discovers all Node.js `test_*.mjs` suites under `tests/` and
   `research/tests/` and all standalone `tools/test_*_js.js` scripts, runs `.mjs`
   suites via `node --test --test-reporter=tap` and standalone scripts via `node`,
-  enforcing a minimum suite floor (`>= 17`), timeout guard, and zero skips.
+  enforcing the suite floor from `tools/ci_gate_floors.json`, timeout guard, and
+  zero skips.
 - terminal-security-suite: Runs `test_security_and_bug_fixes` and
   `test_desktop_security` under `research/` with zero-skip enforcement.
 - packaging-suite: Runs a named packaging test module under `tools/`
@@ -51,6 +57,7 @@ import argparse
 import ast
 import faulthandler
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -71,7 +78,19 @@ DESKTOP_TESTS_DIR = REPO_ROOT / "desktop" / "tests"
 DESKTOP_BROWSER_TESTS_DIR = REPO_ROOT / "desktop" / "tests" / "browser"
 DESKTOP_SCRIPTS_DIR = REPO_ROOT / "desktop" / "scripts"
 TOOLS_DIR = REPO_ROOT / "tools"
-DESKTOP_SCRIPTS_MIN_TESTS = 25
+FLOORS_MANIFEST_PATH = TOOLS_DIR / "ci_gate_floors.json"
+FLOORS_SCHEMA_VERSION = 1
+FLOORED_MODES: tuple[str, ...] = (
+    "sandbox-suite",
+    "full-suite",
+    "differential",
+    "browser-suite",
+    "root-unit-suite",
+    "desktop-scripts",
+    "desktop-unit-suite",
+    "tools-unit-suite",
+    "js-suite",
+)
 
 # Exhaustive CI profile assignment for every tools/test_*.py suite.
 # tools-suite fails closed if any tools/test_*.py file on disk is unassigned
@@ -147,41 +166,100 @@ TOOLS_PROFILE_ALLOWED_SKIPS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Default minimum test floors per gate mode and platform.
-DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
-    "sandbox-suite": {
-        "win32": 30,
-        "linux": 22,
-    },
-    "full-suite": {
-        "win32": 2200,
-        "linux": 2200,
-    },
-    "differential": {
-        "win32": 105,
-        "linux": 105,
-    },
-    "browser-suite": {
-        "win32": 420,
-        "linux": 420,
-    },
-    "root-unit-suite": {
-        "win32": 285,
-        "linux": 285,
-    },
-    "desktop-unit-suite": {
-        "win32": 4,
-        "linux": 4,
-    },
-    "tools-unit-suite": {
-        "win32": 230,
-        "linux": 230,
-    },
-    "js-suite": {
-        "win32": 20,
-        "linux": 20,
-    },
-}
+
+def load_gate_floors(
+    manifest_path: Path = FLOORS_MANIFEST_PATH,
+) -> dict[str, dict[str, int]]:
+    """Loads and validates per-mode, per-platform discovery floors from ci_gate_floors.json."""
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"CI gate floor manifest not found at {manifest_path}")
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(
+            f"Invalid floor manifest {manifest_path}: top-level JSON must be an object."
+        )
+    floors_obj = raw.get("floors")
+    if not isinstance(floors_obj, dict) or not floors_obj:
+        raise ValueError(
+            f"Invalid floor manifest {manifest_path}: missing non-empty 'floors' mapping."
+        )
+    parsed: dict[str, dict[str, int]] = {}
+    for mode, platform_map in floors_obj.items():
+        if not isinstance(mode, str) or not mode.strip():
+            raise ValueError(
+                f"Invalid floor manifest {manifest_path}: mode key must be a non-empty string."
+            )
+        if not isinstance(platform_map, dict) or not platform_map:
+            raise ValueError(
+                f"Invalid floor manifest {manifest_path}: mode {mode!r} must map platforms to positive ints."
+            )
+        parsed_platforms: dict[str, int] = {}
+        for plat, count in platform_map.items():
+            if not isinstance(plat, str) or not plat.strip():
+                raise ValueError(
+                    f"Invalid floor manifest {manifest_path}: platform key in {mode!r} must be a non-empty string."
+                )
+            if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+                raise ValueError(
+                    f"Invalid floor manifest {manifest_path}: floor for {mode!r}[{plat!r}] "
+                    f"must be a positive integer, got {count!r}."
+                )
+            parsed_platforms[plat] = count
+        parsed[mode] = parsed_platforms
+    return parsed
+
+
+def _load_default_min_tests() -> dict[str, dict[str, int]]:
+    """Loads DEFAULT_MIN_TESTS from FLOORS_MANIFEST_PATH when available on disk.
+
+    When ci_gate_runner.py is extracted standalone to a temporary directory by
+    desktop-ci.yml's change detector (which only imports discovery helpers),
+    returns an empty mapping so import succeeds; gate execution still fails
+    closed via get_min_tests_floor().
+    """
+    if not FLOORS_MANIFEST_PATH.is_file():
+        return {}
+    return load_gate_floors(FLOORS_MANIFEST_PATH)
+
+
+# Default minimum discovery floors per gate mode and platform (loaded from tools/ci_gate_floors.json).
+DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = _load_default_min_tests()
+
+# Read-only alias retained for backward compatibility with existing tests.
+DESKTOP_SCRIPTS_MIN_TESTS: int = DEFAULT_MIN_TESTS.get("desktop-scripts", {}).get(
+    "linux", 0
+)
+
+
+def get_min_tests_floor(
+    mode: str,
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    manifest_path: Path | None = None,
+) -> int:
+    """Resolves the effective discovery floor for a gate mode and platform.
+
+    Preserves explicit --min-tests CLI overrides and otherwise reads from
+    tools/ci_gate_floors.json (failing closed if the manifest or mode is missing).
+    """
+    if min_tests is not None:
+        return max(1, min_tests)
+    plat = normalize_platform(platform_name)
+    floors = (
+        load_gate_floors(manifest_path)
+        if manifest_path is not None
+        else (DEFAULT_MIN_TESTS if DEFAULT_MIN_TESTS else load_gate_floors())
+    )
+    platform_floors = floors.get(mode)
+    if not platform_floors:
+        raise KeyError(
+            f"No discovery floor configured for gate mode {mode!r} in {manifest_path or FLOORS_MANIFEST_PATH}"
+        )
+    if plat in platform_floors:
+        return platform_floors[plat]
+    return min(platform_floors.values())
+
 
 # Narrowly scoped OS-specific skip allowlists for full-suite mode.
 # Any skip reason not matching an allowlisted substring fails the build.
@@ -740,6 +818,28 @@ def _load_tools_test_module(test_file: Path, repo_root: Path = REPO_ROOT) -> Mod
     return module
 
 
+_FIXTURE_SKIP_RE = re.compile(r"^(setUpClass|setUpModule) \((.+)\)$")
+
+
+def _collect_suite_fixture_skip_counts(suite: unittest.TestSuite) -> dict[str, int]:
+    """Maps unittest setUpClass/setUpModule _ErrorHolder descriptions to discovered test counts."""
+    counts: dict[str, int] = {}
+
+    def _walk(node: object) -> None:
+        if isinstance(node, unittest.TestSuite):
+            for child in node:
+                _walk(child)
+        elif isinstance(node, unittest.TestCase):
+            cls = type(node)
+            cls_key = f"setUpClass ({cls.__module__}.{cls.__qualname__})"
+            mod_key = f"setUpModule ({cls.__module__})"
+            counts[cls_key] = counts.get(cls_key, 0) + 1
+            counts[mod_key] = counts.get(mod_key, 0) + 1
+
+    _walk(suite)
+    return counts
+
+
 def validate_test_result(
     result: unittest.TestResult,
     *,
@@ -747,29 +847,59 @@ def validate_test_result(
     min_tests: int,
     allowed_skips: Sequence[str] | None = None,
     allow_any_skips: bool = True,
+    discovered_tests: int | None = None,
+    fixture_skip_counts: dict[str, int] | None = None,
 ) -> tuple[bool, str]:
     """
-    Validates a unittest.TestResult against failure/error, test floor, and skip policies.
+    Validates a unittest.TestResult against failure/error, discovery floor,
+    skip policies, and (when discovered_tests is provided) runtime execution parity.
     Returns (passed, summary_message).
     """
     skipped = list(getattr(result, "skipped", []))
-    executed = max(0, result.testsRun - len(skipped))
+    fixture_counts = fixture_skip_counts or {}
+    method_skips = 0
+    fixture_skipped_cases = 0
+    for test_case, _reason in skipped:
+        desc = str(test_case)
+        if type(test_case).__name__ == "_ErrorHolder" and _FIXTURE_SKIP_RE.match(desc):
+            fixture_skipped_cases += fixture_counts.get(desc, 1)
+        else:
+            method_skips += 1
+
+    executed = max(0, result.testsRun - method_skips)
+    accounted_skips = method_skips + fixture_skipped_cases
 
     if not result.wasSuccessful():
         return (
             False,
             f"FATAL: {gate_label} failed "
             f"(failures={len(result.failures)}, errors={len(result.errors)}, "
-            f"executed={executed}, total={result.testsRun}, skipped={len(skipped)})",
+            f"executed={executed}, total={result.testsRun}, skipped={accounted_skips})",
         )
 
-    if executed == 0 or executed < min_tests:
-        return (
-            False,
-            f"FATAL: {gate_label} executed {executed} test(s) "
-            f"(total={result.testsRun}, skipped={len(skipped)}), "
-            f"below required minimum floor of {min_tests}",
-        )
+    if discovered_tests is not None:
+        if discovered_tests == 0 or discovered_tests < min_tests:
+            return (
+                False,
+                f"FATAL: {gate_label} discovered {discovered_tests} test(s) "
+                f"(executed={executed}, total={result.testsRun}, skipped={accounted_skips}), "
+                f"below required minimum floor of {min_tests}",
+            )
+        if executed == 0:
+            return (
+                False,
+                f"FATAL: {gate_label} executed 0 test(s) "
+                f"(discovered={discovered_tests}, total={result.testsRun}, skipped={accounted_skips}), "
+                f"below required minimum floor of {min_tests}",
+            )
+    else:
+        if executed == 0 or executed < min_tests:
+            return (
+                False,
+                f"FATAL: {gate_label} executed {executed} test(s) "
+                f"(total={result.testsRun}, skipped={accounted_skips}), "
+                f"below required minimum floor of {min_tests}",
+            )
 
     if not allow_any_skips:
         if skipped:
@@ -778,8 +908,8 @@ def validate_test_result(
             )
             return (
                 False,
-                f"FATAL: {gate_label} recorded {len(skipped)} skipped test(s) "
-                f"(executed={executed}, total={result.testsRun}, skipped={len(skipped)}), "
+                f"FATAL: {gate_label} recorded {accounted_skips} skipped test(s) "
+                f"(executed={executed}, total={result.testsRun}, skipped={accounted_skips}), "
                 f"but zero skips are allowed: {details}",
             )
     else:
@@ -793,14 +923,30 @@ def validate_test_result(
             return (
                 False,
                 f"FATAL: {gate_label} recorded {len(unauthorized)} unauthorized skip(s) "
-                f"(executed={executed}, total={result.testsRun}, skipped={len(skipped)}): "
+                f"(executed={executed}, total={result.testsRun}, skipped={accounted_skips}): "
                 + "; ".join(unauthorized),
             )
+
+    if discovered_tests is not None:
+        accounted = executed + accounted_skips
+        if accounted != discovered_tests:
+            return (
+                False,
+                f"FATAL: {gate_label} execution parity mismatch "
+                f"(executed={executed}, skipped={accounted_skips}, "
+                f"accounted={accounted}, discovered={discovered_tests})",
+            )
+        return (
+            True,
+            f"SUCCESS: {gate_label} passed "
+            f"({executed} executed, {discovered_tests} discovered, "
+            f"{result.testsRun} total tests run, {accounted_skips} allowed skips).",
+        )
 
     return (
         True,
         f"SUCCESS: {gate_label} passed "
-        f"({executed} executed, {result.testsRun} total tests run, {len(skipped)} allowed skips).",
+        f"({executed} executed, {result.testsRun} total tests run, {accounted_skips} allowed skips).",
     )
 
 
@@ -953,7 +1099,9 @@ def _execute_and_validate_suite(
     allow_any_skips: bool = True,
     check_bridge_drift: bool = False,
 ) -> int:
-    """Runs a unittest suite under the timeout guard, validates results, and optionally checks bridge drift."""
+    """Runs a unittest suite under the timeout guard, validates execution parity & results, and optionally checks bridge drift."""
+    discovered_tests = suite.countTestCases()
+    fixture_skip_counts = _collect_suite_fixture_skip_counts(suite)
     before_bridge_state = snapshot_bridge_state() if check_bridge_drift else {}
     runner = unittest.TextTestRunner(verbosity=verbosity)
     with _suite_timeout_guard(timeout_seconds):
@@ -966,6 +1114,8 @@ def _execute_and_validate_suite(
         min_tests=min_tests,
         allowed_skips=allowed_skips,
         allow_any_skips=allow_any_skips,
+        discovered_tests=discovered_tests,
+        fixture_skip_counts=fixture_skip_counts,
     )
     print(msg, file=sys.stdout if passed else sys.stderr)
     if check_bridge_drift:
@@ -1002,11 +1152,7 @@ def _run_file_based_suite(
     if effective_timeout is None:
         return 1
 
-    floor = (
-        min_tests
-        if min_tests is not None
-        else DEFAULT_MIN_TESTS[mode].get(plat, min(DEFAULT_MIN_TESTS[mode].values()))
-    )
+    floor = get_min_tests_floor(mode, plat, min_tests=min_tests)
     test_files = discover_fn(repo_root=repo_root)
     if not test_files:
         print(empty_discovery_msg, file=sys.stderr)
@@ -1091,9 +1237,7 @@ def run_sandbox_suite(
     if effective_timeout is None:
         return 1
 
-    floor = (
-        min_tests if min_tests is not None else DEFAULT_MIN_TESTS["sandbox-suite"][plat]
-    )
+    floor = get_min_tests_floor("sandbox-suite", plat, min_tests=min_tests)
     orig_cwd = os.getcwd()
     try:
         os.chdir(str(RESEARCH_DIR))
@@ -1136,9 +1280,7 @@ def run_full_suite(
         return 1
 
     ensure_research_paths()
-    floor = (
-        min_tests if min_tests is not None else DEFAULT_MIN_TESTS["full-suite"][plat]
-    )
+    floor = get_min_tests_floor("full-suite", plat, min_tests=min_tests)
     allowlist = list(FULL_SUITE_ALLOWED_SKIPS[plat])
     if extra_allowed_skips:
         allowlist.extend(extra_allowed_skips)
@@ -1190,9 +1332,7 @@ def run_differential(
         return 1
 
     ensure_research_paths()
-    floor = (
-        min_tests if min_tests is not None else DEFAULT_MIN_TESTS["differential"][plat]
-    )
+    floor = get_min_tests_floor("differential", plat, min_tests=min_tests)
     allowlist = list(DIFFERENTIAL_ALLOWED_SKIPS[plat])
     if extra_allowed_skips:
         allowlist.extend(extra_allowed_skips)
@@ -1336,7 +1476,7 @@ def run_desktop_scripts_suite(
     return _run_file_based_suite(
         mode="desktop-scripts",
         platform_name=platform_name,
-        min_tests=(min_tests if min_tests is not None else DESKTOP_SCRIPTS_MIN_TESTS),
+        min_tests=min_tests,
         verbosity=verbosity,
         timeout_seconds=timeout_seconds,
         repo_root=repo_root,
@@ -1521,75 +1661,22 @@ def run_tools_unit_suite(
     repo_root: Path = REPO_ROOT,
 ) -> int:
     """Discovers and runs tools/test_*.py suites plus e2e_security smoke tests with zero skips."""
-    plat = normalize_platform(platform_name)
-    effective_timeout = (
-        DEFAULT_TIMEOUT_SECONDS["tools-unit-suite"]
-        if timeout_seconds is None
-        else timeout_seconds
+    return _run_file_based_suite(
+        mode="tools-unit-suite",
+        platform_name=platform_name,
+        min_tests=min_tests,
+        verbosity=verbosity,
+        timeout_seconds=timeout_seconds,
+        repo_root=repo_root,
+        discover_fn=discover_tools_unit_test_files,
+        load_module_fn=_load_root_unit_test_module,
+        empty_discovery_msg=(
+            "FATAL: tools-unit-suite discovered 0 Python test modules under tools/"
+        ),
+        discovered_heading="TOOLS UNIT TEST MODULE(S)",
+        failure_context="tools unit test suite",
+        gate_label_prefix="Tools unit test suite",
     )
-    if effective_timeout < 0:
-        print(
-            f"FATAL: timeout_seconds must be >= 0 (got {effective_timeout})",
-            file=sys.stderr,
-        )
-        return 1
-
-    floor = (
-        min_tests
-        if min_tests is not None
-        else DEFAULT_MIN_TESTS["tools-unit-suite"].get(plat, 200)
-    )
-    test_files = discover_tools_unit_test_files(repo_root=repo_root)
-    if not test_files:
-        print(
-            "FATAL: tools-unit-suite discovered 0 Python test modules under tools/",
-            file=sys.stderr,
-        )
-        return 1
-
-    ensure_research_paths()
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-
-    orig_cwd = os.getcwd()
-    try:
-        os.chdir(str(repo_root))
-        print(f"=== DISCOVERED {len(test_files)} TOOLS UNIT TEST MODULE(S) ===")
-        for tf in test_files:
-            try:
-                rel_display = tf.relative_to(repo_root).as_posix()
-            except ValueError:
-                rel_display = str(tf)
-            print(f"  - {rel_display}")
-
-        loader = unittest.TestLoader()
-        suites: list[unittest.TestSuite] = []
-        for tf in test_files:
-            mod = _load_root_unit_test_module(tf, repo_root=repo_root)
-            suites.append(loader.loadTestsFromModule(mod))
-
-        all_suite = unittest.TestSuite(suites)
-        runner = unittest.TextTestRunner(verbosity=verbosity)
-        with _suite_timeout_guard(effective_timeout):
-            result = runner.run(all_suite)
-    except Exception as exc:
-        print(
-            f"FATAL: Failed to discover or execute tools unit test suite: {exc}",
-            file=sys.stderr,
-        )
-        return 1
-    finally:
-        os.chdir(orig_cwd)
-
-    gate_label = f"Tools unit test suite ({plat})"
-    passed, msg = validate_test_result(
-        result,
-        gate_label=gate_label,
-        min_tests=max(1, floor),
-        allow_any_skips=False,
-    )
-    print(msg, file=sys.stdout if passed else sys.stderr)
-    return 0 if passed else 1
 
 
 _NODE_TAP_COUNTER_RE = re.compile(
@@ -1634,13 +1721,7 @@ def run_js_suite(
         )
         return 1
 
-    floor = (
-        min_tests
-        if min_tests is not None
-        else DEFAULT_MIN_TESTS["js-suite"].get(
-            plat, min(DEFAULT_MIN_TESTS["js-suite"].values())
-        )
-    )
+    floor = get_min_tests_floor("js-suite", plat, min_tests=min_tests)
 
     mjs_files = discover_mjs_test_files(repo_root=repo_root)
     tools_js_files = discover_tools_js_test_files(repo_root=repo_root)
@@ -2003,6 +2084,108 @@ def run_playwright_waits_guard(repo_root: Path = REPO_ROOT) -> int:
     return int(mod.main(["--repo-root", str(repo_root)]))
 
 
+def discover_all_floored_counts(
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, dict[str, int]]:
+    """Discovers live test counts for every floored gate mode across win32 and linux."""
+    ensure_research_paths()
+    orig_cwd = os.getcwd()
+    orig_modules = dict(sys.modules)
+    loader = unittest.TestLoader()
+    research_dir = repo_root / "research"
+    try:
+        os.chdir(str(research_dir))
+        full_count = loader.discover("tests").countTestCases()
+        differential_count = unittest.TestSuite(
+            [loader.loadTestsFromName(mod) for mod in DIFFERENTIAL_MODULES]
+        ).countTestCases()
+        sandbox_counts = {
+            "win32": loader.loadTestsFromName(
+                "tests.test_sandbox_win32"
+            ).countTestCases(),
+            "linux": loader.loadTestsFromName(
+                "tests.test_sandbox_linux"
+            ).countTestCases(),
+        }
+
+        os.chdir(str(repo_root))
+        browser_count = sum(
+            loader.loadTestsFromModule(
+                _load_browser_test_module(tf, repo_root=repo_root)
+            ).countTestCases()
+            for tf in discover_browser_test_files(repo_root=repo_root)
+        )
+        root_unit_count = sum(
+            loader.loadTestsFromModule(
+                _load_root_unit_test_module(tf, repo_root=repo_root)
+            ).countTestCases()
+            for tf in discover_root_unit_test_files(repo_root=repo_root)
+        )
+        desktop_scripts_count = sum(
+            loader.loadTestsFromModule(
+                _load_desktop_scripts_test_module(tf, repo_root=repo_root)
+            ).countTestCases()
+            for tf in discover_desktop_scripts_test_files(repo_root=repo_root)
+        )
+        desktop_unit_count = sum(
+            loader.loadTestsFromModule(
+                _load_desktop_unit_test_module(tf, repo_root=repo_root)
+            ).countTestCases()
+            for tf in discover_desktop_unit_test_files(repo_root=repo_root)
+        )
+        tools_unit_count = sum(
+            loader.loadTestsFromModule(
+                _load_root_unit_test_module(tf, repo_root=repo_root)
+            ).countTestCases()
+            for tf in discover_tools_unit_test_files(repo_root=repo_root)
+        )
+    finally:
+        os.chdir(orig_cwd)
+        for mod_name in list(sys.modules):
+            if mod_name not in orig_modules:
+                sys.modules.pop(mod_name, None)
+        for mod_name, mod_obj in orig_modules.items():
+            if sys.modules.get(mod_name) is not mod_obj:
+                sys.modules[mod_name] = mod_obj
+
+    js_suite_count = len(discover_js_test_files(repo_root=repo_root))
+    return {
+        "sandbox-suite": sandbox_counts,
+        "full-suite": {"win32": full_count, "linux": full_count},
+        "differential": {"win32": differential_count, "linux": differential_count},
+        "browser-suite": {"win32": browser_count, "linux": browser_count},
+        "root-unit-suite": {"win32": root_unit_count, "linux": root_unit_count},
+        "desktop-scripts": {
+            "win32": desktop_scripts_count,
+            "linux": desktop_scripts_count,
+        },
+        "desktop-unit-suite": {
+            "win32": desktop_unit_count,
+            "linux": desktop_unit_count,
+        },
+        "tools-unit-suite": {"win32": tools_unit_count, "linux": tools_unit_count},
+        "js-suite": {"win32": js_suite_count, "linux": js_suite_count},
+    }
+
+
+def refresh_floors_manifest(
+    manifest_path: Path = FLOORS_MANIFEST_PATH,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, dict[str, int]]:
+    """Refreshes tools/ci_gate_floors.json from current live discovered counts."""
+    discovered = discover_all_floored_counts(repo_root=repo_root)
+    payload = {
+        "schema_version": FLOORS_SCHEMA_VERSION,
+        "floors": discovered,
+    }
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(
+        json.dumps(payload, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return discovered
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
@@ -2015,6 +2198,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "mode",
+        nargs="?",
         choices=(
             "sandbox-probe",
             "sandbox-suite",
@@ -2031,7 +2215,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "terminal-security-suite",
             "packaging-suite",
         ),
-        help="CI gate mode to execute.",
+        help="CI gate mode to execute (optional when --refresh-floors is set).",
+    )
+    parser.add_argument(
+        "--refresh-floors",
+        action="store_true",
+        help="Discover live test counts for all floored modes and write tools/ci_gate_floors.json.",
     )
     parser.add_argument(
         "--module",
@@ -2086,6 +2275,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.refresh_floors:
+        try:
+            refreshed = refresh_floors_manifest()
+        except Exception as exc:
+            print(f"FATAL: Failed to refresh floor manifest: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"SUCCESS: Refreshed {FLOORS_MANIFEST_PATH.relative_to(REPO_ROOT).as_posix()} "
+            f"for {len(refreshed)} gate modes."
+        )
+        return 0
+
+    if not args.mode:
+        parser.error("the following arguments are required: mode (or --refresh-floors)")
 
     if args.mode == "sandbox-probe":
         return run_sandbox_probe(platform_name=args.platform)
