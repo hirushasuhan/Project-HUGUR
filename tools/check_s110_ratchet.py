@@ -428,9 +428,9 @@ def evaluate_ratchet(
                     f"  - {key}: baseline={raw_val!r}, live={expected_val}"
                 )
 
-    headroom_points = sum(
-        old_cnt - new_cnt for _, old_cnt, new_cnt in improvements
-    ) + sum(cnt for _, cnt in stale_entries)
+    # Track headroom on surviving files separately from baseline debt removed via deleted/moved files.
+    headroom_points = sum(old_cnt - new_cnt for _, old_cnt, new_cnt in improvements)
+    stale_entry_points = sum(cnt for _, cnt in stale_entries)
 
     lines: list[str] = [
         "=" * 80,
@@ -456,7 +456,8 @@ def evaluate_ratchet(
     if stale_entries:
         lines.append("")
         lines.append(
-            f"STALE BASELINE ENTRIES ({len(stale_entries)} file(s) no longer in discovered research files; "
+            f"STALE BASELINE ENTRIES ({len(stale_entries)} file(s), {stale_entry_points} removed baseline violation(s) "
+            "no longer in discovered research files; "
             "run `python tools/check_s110_ratchet.py --update-baseline` to prune):"
         )
         for rel_path, old_cnt in stale_entries:

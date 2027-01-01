@@ -121,6 +121,22 @@ class TestS110RatchetGate(unittest.TestCase):
         )
         self.assertFalse(ok_stale_entry, "\n".join(stale_entry_lines))
         self.assertIn("STALE BASELINE ENTRIES", "\n".join(stale_entry_lines))
+        self.assertIn("1 removed baseline violation(s)", "\n".join(stale_entry_lines))
+
+        # Combined improvement + stale entry keeps headroom points separate from removed file debt
+        ok_combo, combo_lines = check_s110_ratchet.evaluate_ratchet(
+            files,
+            {
+                "research/legacy_mod.py": [
+                    "research/legacy_mod.py:4:5: S110 try-except-pass",
+                ]
+            },
+            {"research/legacy_mod.py": 2, "research/deleted_mod.py": 3},
+        )
+        combo_text = "\n".join(combo_lines)
+        self.assertFalse(ok_combo, combo_text)
+        self.assertIn("1 file(s), 1 headroom point(s) below baseline", combo_text)
+        self.assertIn("1 file(s), 3 removed baseline violation(s)", combo_text)
 
         # Synthetic violation in strict 0-violation clean module -> FAIL
         ok_clean_reg, clean_reg_lines = check_s110_ratchet.evaluate_ratchet(
