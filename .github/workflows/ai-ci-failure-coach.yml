@@ -22,10 +22,9 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - name: Checkout trusted base branch
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: actions/checkout@v4
         with:
           ref: master
 
@@ -33,7 +32,9 @@ jobs:
         id: inspect
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BOT_PAT: ${{ secrets.BOT_PAT }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           REPO: ${{ github.repository }}
@@ -95,6 +96,7 @@ jobs:
           head_branch = os.environ["HEAD_BRANCH"]
           head_sha = os.environ["HEAD_SHA"]
           run_id = os.environ["RUN_ID"]
+          run_attempt = int(os.environ.get("RUN_ATTEMPT", "1") or "1")
 
           # 1. Find matching open PR for this branch & exact head commit SHA
           pr_raw = subprocess.check_output([
@@ -102,7 +104,7 @@ jobs:
               "--repo", repo,
               "--head", head_branch,
               "--state", "open",
-              "--json", "number,author,isDraft,headRefOid,comments",
+              "--json", "number,author,isDraft,headRefOid,comments,labels",
           ], text=True)
           prs = json.loads(pr_raw)
           pr = next((p for p in prs if p.get("headRefOid") == head_sha), None)
@@ -114,6 +116,7 @@ jobs:
 
           pr_num = str(pr["number"])
           comments = pr.get("comments") or []
+          pr_labels = {lbl.get("name", "") for lbl in (pr.get("labels") or []) if isinstance(lbl, dict)}
           author = (pr.get("author") or {}).get("login", "")
           is_stitch = (author in ("google-labs-stitch", "google-labs-stitch[bot]")) or head_branch.startswith("stitch/")
 
@@ -139,9 +142,22 @@ jobs:
               set_out("should_coach", "false")
               raise SystemExit(0)
 
-          # 3. Skip if ONLY human-only trust-root-guard failed
+          # 3. Handle trust-root-guard failures (auto-rerun once if trust-root-approved label arrived late)
           if all("trust-root-guard" in name for name in failed_jobs):
-              print("Only trust-root-guard failed (requires human trust-root-approved label). Skipping Stitch coach.")
+              if "trust-root-approved" in pr_labels and run_attempt == 1:
+                  print(f"PR #{pr_num} now has trust-root-approved label; auto-rerunning failed trust-root-guard once.")
+                  pat_env = os.environ.copy()
+                  pat_env["GH_TOKEN"] = os.environ.get("BOT_PAT") or os.environ["GH_TOKEN"]
+                  rerun = subprocess.run(
+                      ["gh", "run", "rerun", run_id, "--repo", repo, "--failed"],
+                      env=pat_env,
+                      capture_output=True,
+                      text=True,
+                  )
+                  if rerun.returncode != 0:
+                      print("Auto-rerun note:", rerun.stderr)
+              else:
+                  print("Only trust-root-guard failed (requires human trust-root-approved label). Skipping Stitch coach.")
               set_out("should_coach", "false")
               raise SystemExit(0)
 
@@ -208,10 +224,9 @@ jobs:
         if: steps.inspect.outputs.should_coach == 'true'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
         run: |
           python3 .github/scripts/ai_pr_bot.py diagnose \
-            "$WORKFLOW_NAME" \
+            "${{ github.event.workflow_run.name }}" \
             /tmp/failed_jobs.txt \
             /tmp/failed.log \
             /tmp/ci_fix.md
@@ -235,7 +250,6 @@ jobs:
           gh_env = os.environ.copy()
           gh_env["GH_TOKEN"] = os.environ["GITHUB_TOKEN"]
 
-          # Tag PR with ci-coaching via GITHUB_TOKEN
           subprocess.run(
               ["gh", "label", "create", "ci-coaching", "--color", "1d76db", "--description", "AI CI Coach is guiding Stitch Loop to fix CI failures", "--force"],
               env=gh_env,
@@ -244,7 +258,6 @@ jobs:
           )
           subprocess.run(["gh", "pr", "edit", pr, "--add-label", "ci-coaching"], env=gh_env, check=False)
 
-          # Post coaching comment via BOT_PAT so Stitch Loop picks it up
           fix_path = Path("/tmp/ci_fix.md")
           body = fix_path.read_text(encoding="utf-8")
           sig = os.environ["JOB_SIG"]
