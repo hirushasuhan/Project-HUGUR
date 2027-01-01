@@ -2782,14 +2782,20 @@ let _audioNoticeRefreshInFlight = false;
 let _audioInstallInFlight = false;
 
 export function openAudioSettings() {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem("pai_settings_active_tab", "voice");
+    }
+  } catch { /* ignore */ }
   if (typeof switchTab === "function") {
     switchTab("settings");
   }
   if (typeof isFeatureLoaded === "function" && isFeatureLoaded("preflight_runtime")) {
     callIfLoaded("preflight_runtime", "switchSettingsCategoryTab", "voice");
   } else {
-    // Synchronously reveal the voice panel so scrollIntoView/focus below succeed immediately,
-    // then delegate to the canonical switchSettingsCategoryTab("voice") once preflight_runtime loads.
+    // Synchronously reveal the voice panel so scrollIntoView/focus below succeed immediately;
+    // pai_settings_active_tab is already persisted to "voice" above so preflight_runtime
+    // initializes on the same canonical tab when loaded.
     if (typeof document !== "undefined" && typeof document.querySelectorAll === "function") {
       document.querySelectorAll(".settings-category-tab").forEach((btn) => {
         const isSelected = btn.getAttribute("data-settings-tab") === "voice";

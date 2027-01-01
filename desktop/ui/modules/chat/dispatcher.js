@@ -34,7 +34,7 @@ import {
 } from "./renderer.js";
 import { _scrollMessagesListToBottom, chatForm, chatInput, isMessagesListSticky, messagesList } from "../client/bridge.js";
 import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
-import { callIfLoaded, ensurePreviewHost, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { callIfLoaded, ensureFeature, ensurePreviewHost, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
 import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
 import { API_BASE } from "../state/store.js";
 import { chatSessions } from "./history_db.js";
@@ -175,11 +175,21 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
     const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
     const _getMod = (name) => (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule(name) : null);
+    if (typeof ensureFeature === "function") {
+      const _neededFeatures = ["hardware_fit", "presets", "compare", "documents_drawer"].filter((name) => !_getMod(name));
+      if (_neededFeatures.length > 0) {
+        await Promise.allSettled(_neededFeatures.map((name) => ensureFeature(name)));
+      }
+    }
     const _compareMod = _getMod("compare");
     const _hwMod = _getMod("hardware_fit");
     const _presetsMod = _getMod("presets");
     const _ragMod = _getMod("documents_drawer");
-    const _activeModel = (_hwMod ? _hwMod.activeModel : globalThis.activeModel) || "";
+    const _headerModelSelect = typeof document !== "undefined" ? document.getElementById("header-model-select") : null;
+    const _activeModel =
+      (_hwMod ? _hwMod.activeModel : globalThis.activeModel) ||
+      (_headerModelSelect && _headerModelSelect.value) ||
+      "";
     const _activePresetId = (_presetsMod ? _presetsMod.activePresetId : globalThis.activePresetId) ?? null;
     const _ragSettings = _ragMod ? _ragMod.ragSettings : globalThis.ragSettings;
     const _buildChatSubmitPayload = _compareMod

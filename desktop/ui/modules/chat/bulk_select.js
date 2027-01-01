@@ -524,25 +524,27 @@ export async function deleteSelectedChatSessions() {
   if (idsToDelete.length === 0) return;
 
   const count = idsToDelete.length;
-  const _confirmFn =
-    typeof navigator !== "undefined" &&
-    navigator.webdriver === true &&
-    typeof globalThis.showPaiConfirm === "function"
-      ? globalThis.showPaiConfirm
-      : ((opts) => invokeLazyFeature("trust_drawer", "showPaiConfirm", opts));
+  const confirmOpts = {
+    title: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
+    badge: "Destructive",
+    badgeTone: "danger",
+    message: `Are you sure you want to permanently delete ${count} selected conversation${count === 1 ? "" : "s"} and their saved attachment vaults?`,
+    confirmText: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
+    cancelText: "Cancel",
+    danger: true,
+  };
+  const hasCustomGlobalConfirm =
+    typeof globalThis.showPaiConfirm === "function" &&
+    !globalThis.showPaiConfirm.__hugurLazyStub;
   let ok;
   try {
-    ok = Boolean(
-      await _confirmFn({
-        title: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
-        badge: "Destructive",
-        badgeTone: "danger",
-        message: `Are you sure you want to permanently delete ${count} selected conversation${count === 1 ? "" : "s"} and their saved attachment vaults?`,
-        confirmText: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
-        cancelText: "Cancel",
-        danger: true,
-      })
-    );
+    if (hasCustomGlobalConfirm) {
+      ok = Boolean(await globalThis.showPaiConfirm(confirmOpts));
+    } else if (typeof invokeLazyFeature === "function") {
+      ok = (await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts)) === true;
+    } else {
+      throw new Error("showPaiConfirm is unavailable");
+    }
   } catch (err) {
     console.warn("[bulk_select] Failed to open bulk-delete confirmation dialog:", err);
     if (typeof showToast === "function") {

@@ -417,7 +417,7 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     assert.deepEqual(errors, [], `Lazy feature contract violations:\n${errors.join("\n")}`);
   });
 
-  it("desktop/ui/markdown_core.js exposes every window.HugurMarkdownCore method called by chat/renderer.js", () => {
+  it("desktop/ui/markdown_core.js exposes every HugurMarkdownCore method delegated by chat/renderer.js", () => {
     const rendererSrc = fs.readFileSync(path.join(modulesDir, "chat/renderer.js"), "utf8");
     const mdCoreSrc = fs.readFileSync(path.join(uiDir, "markdown_core.js"), "utf8");
     const sandbox = { window: {}, globalThis: {} };
@@ -426,7 +426,7 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     const api = sandbox.window.HugurMarkdownCore || {};
 
     const called = new Set();
-    for (const match of rendererSrc.matchAll(/HugurMarkdownCore\.([A-Za-z0-9_]+)/g)) {
+    for (const match of rendererSrc.matchAll(/(?:HugurMarkdownCore|core)\.([A-Za-z0-9_]+)\s*\(/g)) {
       called.add(match[1]);
     }
     assert.ok(called.size >= 10, "Expected renderer.js to delegate markdown helpers to HugurMarkdownCore");
@@ -450,6 +450,69 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
       }
     }
     assert.deepEqual(missing, [], `Deferred stylesheets missing from feature_loader.js: ${missing.join(", ")}`);
+  });
+
+  it("ensureStylesheet promotes existing media=\"not all\" link elements to media=\"all\"", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    const fakeLink = {
+      media: "not all",
+      sheet: {},
+      getAttribute(attr) {
+        if (attr === "href") return "styles/views/test_lazy_promote.css?v=1";
+        if (attr === "media") return this.media;
+        return null;
+      },
+      setAttribute(attr, val) {
+        if (attr === "media") this.media = val;
+      },
+    };
+    const origDocument = globalThis.document;
+    globalThis.document = {
+      head: {},
+      createElement: () => ({}),
+      querySelectorAll: (sel) => (sel === 'link[rel="stylesheet"]' ? [fakeLink] : []),
+    };
+    try {
+      await loaderMod.ensureStylesheet("styles/views/test_lazy_promote.css?v=1");
+      assert.equal(fakeLink.media, "all", "ensureStylesheet must promote media='not all' to media='all'");
+    } finally {
+      if (origDocument === undefined) delete globalThis.document;
+      else globalThis.document = origDocument;
+    }
+  });
+
+  it("confirmLeaveTemporaryChatIfNeeded fails closed when trust_drawer fails to load", () => {
+    const dagSrc = fs.readFileSync(path.join(modulesDir, "chat/dag_branches.js"), "utf8");
+    const startIdx = dagSrc.indexOf("export async function confirmLeaveTemporaryChatIfNeeded()");
+    assert.ok(startIdx >= 0, "confirmLeaveTemporaryChatIfNeeded must exist");
+    const endIdx = dagSrc.indexOf("export function createNewTemporaryChatSession", startIdx);
+    const fnBody = dagSrc.slice(startIdx, endIdx);
+    assert.match(fnBody, /return false;\s*\}/, "confirmLeaveTemporaryChatIfNeeded must fail closed (return false) on confirmation failure");
+    assert.doesNotMatch(fnBody, /window\.confirm\s*\(/, "confirmLeaveTemporaryChatIfNeeded must not use native window.confirm()");
+  });
+
+  it("renderer.js markdown wrappers guard missing HugurMarkdownCore without throwing", () => {
+    const rendererSrc = fs.readFileSync(path.join(modulesDir, "chat/renderer.js"), "utf8");
+    const startIdx = rendererSrc.indexOf("// Markdown Formatting & Copy Utilities");
+    const endIdx = rendererSrc.indexOf("// Clipboard & Regenerate Utilities", startIdx);
+    assert.ok(startIdx >= 0 && endIdx > startIdx);
+    const block = rendererSrc.slice(startIdx, endIdx).replace(/\bexport\s+/g, "");
+    const sandbox = {
+      window: {},
+      globalThis: {},
+      console: { warn: () => {} },
+    };
+    sandbox.globalThis = sandbox;
+    vm.runInNewContext(
+      `${block}\nglobalThis.__exports = { escapeHtml, formatMarkdown, _isMdTableRow, _splitTableCells, _buildCodeBlockHtml };`,
+      sandbox
+    );
+    const api = sandbox.__exports;
+    assert.equal(api.escapeHtml("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
+    assert.equal(api.formatMarkdown("<b>hi</b>"), "&lt;b&gt;hi&lt;/b&gt;");
+    assert.equal(api._isMdTableRow("| a | b |"), false);
+    assert.deepEqual(Array.from(api._splitTableCells("| a | b |")), []);
+    assert.equal(api._buildCodeBlockHtml("js", "<x>"), "<pre><code>&lt;x&gt;</code></pre>");
   });
 });
 

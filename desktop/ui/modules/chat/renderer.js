@@ -2818,56 +2818,112 @@ export function updateAssistantError(id, errText, promptForRetry = "", opts = {}
 
 // Markdown Formatting & Copy Utilities (core chat renderer helpers)
 export function escapeHtml(text) {
-  return window.HugurMarkdownCore.escapeHtml(text);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core.escapeHtml === "function") {
+    return core.escapeHtml(text);
+  }
+  return String(text ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 export function renderScrollableCodeRegion(contentHtml, options = {}) {
-  return window.HugurMarkdownCore.renderScrollableCodeRegion(contentHtml, options);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core.renderScrollableCodeRegion === "function") {
+    return core.renderScrollableCodeRegion(contentHtml, options);
+  }
+  return `<div class="code-scroll-region">${String(contentHtml ?? "")}</div>`;
 }
 
 export function renderAccessibleTable(headersHtml, rowsHtml, options = {}) {
-  return window.HugurMarkdownCore.renderAccessibleTable(headersHtml, rowsHtml, options);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core.renderAccessibleTable === "function") {
+    return core.renderAccessibleTable(headersHtml, rowsHtml, options);
+  }
+  return `<div class="table-scroll-region"><table><thead>${String(headersHtml ?? "")}</thead><tbody>${String(rowsHtml ?? "")}</tbody></table></div>`;
 }
 
-
 export function _renderColorProgressBar(pct, inverse = false, note = "") {
-  return window.HugurMarkdownCore._renderColorProgressBar(pct, inverse, note);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._renderColorProgressBar === "function") {
+    return core._renderColorProgressBar(pct, inverse, note);
+  }
+  return "";
 }
 
 export function _applyInlineMd(rawEscaped) {
-  return window.HugurMarkdownCore._applyInlineMd(rawEscaped);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._applyInlineMd === "function") {
+    return core._applyInlineMd(rawEscaped);
+  }
+  return String(rawEscaped ?? "");
 }
 
 export function _isMdTableRow(line) {
-  return window.HugurMarkdownCore._isMdTableRow(line);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._isMdTableRow === "function") {
+    return core._isMdTableRow(line);
+  }
+  return false;
 }
 
 export function _isMdTableSep(line) {
-  return window.HugurMarkdownCore._isMdTableSep(line);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._isMdTableSep === "function") {
+    return core._isMdTableSep(line);
+  }
+  return false;
 }
 
 export function _splitTableCells(line) {
-  return window.HugurMarkdownCore._splitTableCells(line);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._splitTableCells === "function") {
+    return core._splitTableCells(line);
+  }
+  return [];
 }
 
 export function _buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython) {
-  return window.HugurMarkdownCore._buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._buildCodeBlockHeaderInnerHtml === "function") {
+    return core._buildCodeBlockHeaderInnerHtml(language, previewLang, isRunnablePython);
+  }
+  return `<span class="code-lang-label">${escapeHtml(language || "text")}</span>`;
 }
 
 export function _buildCodeBlockHtml(lang, code) {
-  return window.HugurMarkdownCore._buildCodeBlockHtml(lang, code);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._buildCodeBlockHtml === "function") {
+    return core._buildCodeBlockHtml(lang, code);
+  }
+  return `<pre><code>${escapeHtml(code)}</code></pre>`;
 }
 
 export function _buildMdTableHeaderMeta(headers) {
-  return window.HugurMarkdownCore._buildMdTableHeaderMeta(headers);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._buildMdTableHeaderMeta === "function") {
+    return core._buildMdTableHeaderMeta(headers);
+  }
+  return [];
 }
 
 export function _renderMdTableRowCellsHtml(escapedLine, headerMeta) {
-  return window.HugurMarkdownCore._renderMdTableRowCellsHtml(escapedLine, headerMeta);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core._renderMdTableRowCellsHtml === "function") {
+    return core._renderMdTableRowCellsHtml(escapedLine, headerMeta);
+  }
+  return "";
 }
 
 export function formatMarkdown(text) {
-  return window.HugurMarkdownCore.formatMarkdown(text);
+  const core = (typeof window !== "undefined" && window.HugurMarkdownCore) || globalThis.HugurMarkdownCore;
+  if (core && typeof core.formatMarkdown === "function") {
+    return core.formatMarkdown(text);
+  }
+  return escapeHtml(text);
 }
 
 // Clipboard & Regenerate Utilities
