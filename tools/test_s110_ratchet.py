@@ -574,6 +574,13 @@ class TestS110RatchetGate(unittest.TestCase):
                 1,
             )
 
+            # Negative control 7: invalid UTF-8 baseline committed at base ref fails closed
+            baseline_path.write_bytes(b"\xff\xfe{invalid utf-8")
+            _git(root, "add", "tools/s110_baseline.json")
+            _git(root, "commit", "-m", "corrupt utf-8 baseline")
+            with self.assertRaises(UnicodeDecodeError):
+                check_s110_ratchet.load_baseline_from_git_ref("HEAD", repo_root=root)
+
     @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
     def test_live_repository_passes_and_hardened_modules_are_strict_zero(self) -> None:
         baseline = check_s110_ratchet.load_baseline()

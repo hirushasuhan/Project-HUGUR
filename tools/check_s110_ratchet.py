@@ -202,7 +202,7 @@ def load_baseline_from_git_ref(
         capture_output=True,
         text=True,
         encoding="utf-8",
-        errors="replace",
+        errors="strict",
         check=False,
     )
     if proc.returncode != 0:
