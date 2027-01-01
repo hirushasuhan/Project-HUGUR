@@ -514,8 +514,11 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
             # Verify Download JSON Snapshot calls /api/diagnostics/bundle?format=json
             self.mock_state.requests.clear()
             page.click("#btn-export-diagnostics-menu")
-            page.click("#btn-export-diagnostics-json")
-            page.wait_for_timeout(150)
+            with page.expect_response(
+                lambda resp: "/api/diagnostics/bundle?format=json" in resp.url,
+                timeout=5000,
+            ):
+                page.click("#btn-export-diagnostics-json")
             with self.mock_state.lock:
                 reqs = list(self.mock_state.requests)
             self.assertIn("/api/diagnostics/bundle?format=json", reqs)
@@ -562,7 +565,16 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
 
             for vw, vh in ((320, 800), (390, 844), (1024, 768), (1280, 768)):
                 page.set_viewport_size({"width": vw, "height": vh})
-                page.wait_for_timeout(120)
+                page.wait_for_function(
+                    "(w) => window.innerWidth === w", arg=vw, timeout=5000
+                )
+                page.evaluate(
+                    """() => Promise.all(
+                        document.getAnimations()
+                            .filter((a) => a instanceof CSSTransition)
+                            .map((a) => a.finished.catch(() => {}))
+                    ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+                )
                 metrics = page.evaluate(
                     """() => {
                         const header = document.querySelector('#settings-system-health-card .settings-health-header');
@@ -622,13 +634,21 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
             # At 320px and 390px, opening both dropdowns keeps them inside viewport width
             for vw, vh in ((320, 800), (390, 844)):
                 page.set_viewport_size({"width": vw, "height": vh})
-                page.wait_for_timeout(120)
+                page.wait_for_function(
+                    "(w) => window.innerWidth === w", arg=vw, timeout=5000
+                )
+                page.evaluate(
+                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
                 for trigger_id, menu_id in (
                     ("btn-export-diagnostics-menu", "settings-export-diagnostics-menu"),
                     ("btn-health-tools-menu", "settings-health-tools-menu"),
                 ):
                     page.click(f"#{trigger_id}")
-                    page.wait_for_timeout(100)
+                    page.wait_for_selector(f"#{menu_id}:not(.hidden)", timeout=5000)
+                    page.evaluate(
+                        "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                    )
                     menu_metrics = page.evaluate(
                         """(menuId) => {
                             const menu = document.getElementById(menuId);
@@ -655,7 +675,9 @@ class TestDiagnosticsAndPopoverBrowser(unittest.TestCase):
                         f"vw={vw} {menu_id}: {menu_metrics}",
                     )
                     page.keyboard.press("Escape")
-                    page.wait_for_timeout(80)
+                    page.wait_for_selector(
+                        f"#{menu_id}.hidden", state="attached", timeout=5000
+                    )
         finally:
             context.close()
 

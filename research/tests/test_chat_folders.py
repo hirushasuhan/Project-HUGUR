@@ -558,7 +558,9 @@ def _start_bridge(tmp_home: Path, token: str):
         if not line:
             if proc.poll() is not None:
                 break
-            time.sleep(0.05)
+            time.sleep(
+                0.05
+            )  # allow-fixed-wait: bounded polling backoff waiting for bridge subprocess startup
             continue
         if "PAI_BRIDGE_READY" in line:
             payload = json.loads(line.split("PAI_BRIDGE_READY", 1)[1].strip())
@@ -1052,12 +1054,20 @@ class TestChatFoldersBrowserE2E(unittest.TestCase):
                         page.wait_for_selector(
                             "#folder-settings-drawer:not(.collapsed)", timeout=5000
                         )
-                        page.wait_for_timeout(250)
+                        page.evaluate(
+                            "() => Promise.allSettled("
+                            "document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)"
+                            ").then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"
+                        )
                         page.screenshot(path="/tmp/hugur-folders-dark.png")
                         page.evaluate(
                             "() => document.documentElement.setAttribute('data-theme', 'light')"
                         )
-                        page.wait_for_timeout(200)
+                        page.evaluate(
+                            "() => Promise.allSettled("
+                            "document.getAnimations().filter((a) => a instanceof CSSTransition).map((a) => a.finished)"
+                            ").then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"
+                        )
                         page.screenshot(path="/tmp/hugur-folders-light.png")
                         page.evaluate(
                             "() => document.documentElement.setAttribute('data-theme', 'dark')"

@@ -603,13 +603,19 @@ class TestOfficeCatalogPickerBehavior(unittest.TestCase):
 
         # 8. Filter search announces politely via HugurA11y & empty state hides listbox
         self.page.fill("#hire-catalog-search", "security")
-        self.page.wait_for_timeout(100)
+        self.page.wait_for_function(
+            "() => (document.getElementById('hugur-a11y-live-polite')?.textContent || '').trim().length > 0",
+            timeout=5000,
+        )
         live_announcement = self.page.evaluate(
             "() => document.getElementById('hugur-a11y-live-polite')?.textContent?.trim() || ''"
         )
 
         self.page.fill("#hire-catalog-search", "zzz-nonexistent-specialist-role")
-        self.page.wait_for_timeout(500)
+        self.page.wait_for_function(
+            "() => Boolean(document.getElementById('hire-catalog-results')?.classList.contains('hidden')) && (document.getElementById('hugur-a11y-live-polite')?.textContent || '').includes('0 matching catalog roles')",
+            timeout=5000,
+        )
         empty_invalid = self._invalid_listbox_children()
         empty_listbox_hidden = self.page.evaluate(
             "() => document.getElementById('hire-catalog-results').classList.contains('hidden')"
@@ -622,7 +628,10 @@ class TestOfficeCatalogPickerBehavior(unittest.TestCase):
         # 9. 320px viewport reflow check (zero horizontal overflow)
         self.page.fill("#hire-catalog-search", "")
         self.page.set_viewport_size({"width": 320, "height": 640})
-        self.page.wait_for_timeout(100)
+        self.page.wait_for_function("() => window.innerWidth === 320", timeout=5000)
+        self.page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
         reflow_320 = self.page.evaluate(
             """() => {
                 const drawer = document.getElementById('office-hire-drawer');
