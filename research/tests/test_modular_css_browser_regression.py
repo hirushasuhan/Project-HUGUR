@@ -74,7 +74,9 @@ def _start_ephemeral_bridge(temp_home: str, token: str) -> tuple[subprocess.Pope
         if not line:
             if proc.poll() is not None:
                 break
-            time.sleep(0.05)
+            time.sleep(
+                0.05
+            )  # allow-fixed-wait: bounded polling backoff waiting for bridge subprocess startup
             continue
         if "PAI_BRIDGE_READY" in line:
             payload_str = line.split("PAI_BRIDGE_READY", 1)[1].strip()

@@ -459,11 +459,9 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
                 }"""
             )
             # Wait for async script inside iframe to finish writing JSON result
-            for _ in range(40):
-                txt = frame.locator("#out").text_content() or ""
-                if txt.startswith("{"):
-                    break
-                page.wait_for_timeout(50)
+            from playwright.sync_api import expect
+
+            expect(frame.locator("#out")).to_contain_text("{", timeout=5000)
             result = json.loads(frame.locator("#out").text_content())
             self.assertEqual(result["parentDoc"], "BLOCKED")
             self.assertEqual(result["parentTauri"], "BLOCKED")
@@ -586,7 +584,9 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
             )
             frame = page.frame_locator("#artifact-preview-iframe")
             frame.locator("#clean").wait_for(state="visible")
-            page.wait_for_timeout(150)
+            page.wait_for_timeout(
+                150
+            )  # allow-fixed-wait: negative timing check ensuring clean iframe emits no diagnostics
             self.assertTrue(page.locator("#artifact-preview-diagnostics").is_hidden())
         finally:
             ctx.close()
@@ -657,7 +657,9 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
                   }, '*');
                 }"""
             )
-            page.wait_for_timeout(150)
+            page.wait_for_timeout(
+                150
+            )  # allow-fixed-wait: negative timing check ensuring spoofed postMessage diagnostics are rejected
             page.click("#btn-preview-diagnostics-toggle")
             items = page.locator(
                 "#artifact-preview-diagnostics-list li"
@@ -761,10 +763,14 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
             self.assertEqual(dark_colors["fg"], "rgb(229, 229, 229)")
 
             # Switch host to light theme -> iframe updates in place without losing input state
+            from playwright.sync_api import expect
+
             page.evaluate(
                 "() => document.documentElement.setAttribute('data-theme', 'light')"
             )
-            page.wait_for_timeout(120)
+            expect(frame.locator("body")).to_have_css(
+                "background-color", "rgb(255, 255, 255)", timeout=5000
+            )
             light_colors = frame.locator("body").evaluate(
                 "el => ({ bg: getComputedStyle(el).backgroundColor, fg: getComputedStyle(el).color })"
             )
@@ -793,7 +799,9 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
             page.evaluate(
                 "() => document.documentElement.setAttribute('data-theme', 'dark')"
             )
-            page.wait_for_timeout(120)
+            expect(frame.locator("body")).to_have_css(
+                "background-color", "rgb(10, 10, 10)", timeout=5000
+            )
             svg_dark_bg = frame.locator("body").evaluate(
                 "el => getComputedStyle(el).backgroundColor"
             )
@@ -952,7 +960,9 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
             frame.locator("#iframe-focus-btn").evaluate(
                 "() => window.parent.postMessage({ type: 'hugur-preview-escape', token: 'wrong-token' }, '*')"
             )
-            page.wait_for_timeout(120)
+            page.wait_for_timeout(
+                120
+            )  # allow-fixed-wait: negative timing check ensuring forged escape postMessage is ignored
             self.assertTrue(
                 page.evaluate(
                     "() => document.getElementById('artifact-preview-drawer').classList.contains('fullscreen')"
@@ -1082,7 +1092,12 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
             # Narrow viewport wrapping check (540px and 380px)
             for vw in (540, 380):
                 page.set_viewport_size({"width": vw, "height": 700})
-                page.wait_for_timeout(80)
+                page.wait_for_function(
+                    "(w) => window.innerWidth === w", arg=vw, timeout=5000
+                )
+                page.evaluate(
+                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
                 overflow_info = page.evaluate(
                     """() => {
                       const drawer = document.getElementById('artifact-preview-drawer');
@@ -1204,7 +1219,9 @@ class TestArtifactPreviewDrawerBrowser(unittest.TestCase):
                       document.getAnimations().forEach((a) => a.finish());
                     }}"""
                 )
-                page.wait_for_timeout(80)
+                page.evaluate(
+                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
                 ratios = page.evaluate(
                     """() => {
                       function parseRgb(str) {

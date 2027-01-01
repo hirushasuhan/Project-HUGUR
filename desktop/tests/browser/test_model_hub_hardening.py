@@ -701,7 +701,9 @@ class TestModelHubHardening(unittest.TestCase):
         self.mock_state.switch_mode = "ok"
         use_btn.click()
         self.page.wait_for_selector(".toast-success", timeout=10000)
-        self.page.wait_for_timeout(150)
+        self.page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
         self.assertEqual(self.page.locator(".toast-success").count(), 1)
 
     def test_kv_profile_selectors_display_q4_0_kv(self):
@@ -857,7 +859,9 @@ class TestModelHubHardening(unittest.TestCase):
             '.hub-model-card[data-model-id="fresh/fast-model-gguf"]', timeout=10000
         )
         # Wait longer than the slow query delay to confirm stale response does not overwrite list
-        self.page.wait_for_timeout(600)
+        self.page.wait_for_timeout(
+            600
+        )  # allow-fixed-wait: negative timing check confirming stale slow search response does not overwrite fresh results
         self.assertEqual(
             self.page.locator(
                 '.hub-model-card[data-model-id="fresh/fast-model-gguf"]'
@@ -881,7 +885,9 @@ class TestModelHubHardening(unittest.TestCase):
             }""",
             timeout=10000,
         )
-        self.page.wait_for_timeout(600)
+        self.page.wait_for_timeout(
+            600
+        )  # allow-fixed-wait: negative timing check confirming stale inspector response does not overwrite second model detail
         self.assertEqual(
             self.page.locator("#hub-model-inspector .hub-inspector-title")
             .inner_text()
@@ -925,7 +931,9 @@ class TestModelHubHardening(unittest.TestCase):
         with self.mock_state.lock:
             count_after_err = self.mock_state.queue_get_count
         # Wait > 1 poller interval (1200ms) to confirm polling is paused while failed
-        self.page.wait_for_timeout(1500)
+        self.page.wait_for_timeout(
+            1500
+        )  # allow-fixed-wait: negative timing check confirming queue poller stays paused across a full poll interval
         with self.mock_state.lock:
             self.assertEqual(self.mock_state.queue_get_count, count_after_err)
 
@@ -935,7 +943,11 @@ class TestModelHubHardening(unittest.TestCase):
         self.page.wait_for_selector("#hub-queue-list .hub-queue-card", timeout=10000)
         with self.mock_state.lock:
             count_after_retry = self.mock_state.queue_get_count
-        self.page.wait_for_timeout(1500)
+        self.page.wait_for_event(
+            "response",
+            predicate=lambda r: "queue" in r.url and r.request.method == "GET",
+            timeout=5000,
+        )
         with self.mock_state.lock:
             self.assertGreater(self.mock_state.queue_get_count, count_after_retry)
 
@@ -1054,8 +1066,7 @@ class TestModelHubHardening(unittest.TestCase):
         self.assertIn("Open Chat", toast_text)
 
         # Polling again does NOT trigger redundant disk scans for the already-completed job
-        self.page.evaluate("() => loadHubQueue()")
-        self.page.wait_for_timeout(150)
+        self.page.evaluate("async () => { await loadHubQueue(); }")
         with self.mock_state.lock:
             self.assertEqual(self.mock_state.watch_folders_get_count, wf_after)
             self.assertEqual(self.mock_state.preflight_get_count, pf_after)
