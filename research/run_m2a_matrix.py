@@ -18,16 +18,18 @@ import time
 import uuid
 from typing import Any
 
-ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
+if __name__ == "__main__" and not __package__:
+    _repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _repo_root not in sys.path:
+        sys.path = [_repo_root, *sys.path]
 
-if __package__:
-    from .sandbox import get_sandbox, is_sandbox_supported, probe_system_boundary
-else:
-    from sandbox import (  # type: ignore[no-redef]
-        get_sandbox,
-        is_sandbox_supported,
-        probe_system_boundary,
-    )
+from research.sandbox import (  # noqa: E402
+    get_sandbox,
+    is_sandbox_supported,
+    probe_system_boundary,
+)
+
+ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
 def get_platform_metadata() -> dict[str, Any]:

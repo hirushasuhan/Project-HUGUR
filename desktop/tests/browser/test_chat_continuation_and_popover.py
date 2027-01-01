@@ -97,8 +97,10 @@ class TestChatContinuationBackend(unittest.TestCase):
         session_id = "session_cont_test_01"
         captured_prompts: list[str] = []
 
+        from desktop.bridge.controllers import chat as chat_controller
+
         def fake_pipeline(
-            _handler_self: Any, body: dict[str, Any], task_id: str | None = None
+            body: dict[str, Any], task_id: str | None = None
         ) -> dict[str, Any]:
             prompt = str(body.get("prompt") or "")
             captured_prompts.append(prompt)
@@ -127,7 +129,7 @@ class TestChatContinuationBackend(unittest.TestCase):
             }
 
         with mock.patch.object(
-            PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_pipeline
+            chat_controller, "execute_chat_pipeline_sync", new=fake_pipeline
         ):
             # 1. Submit initial turn that truncates with finish_reason="length"
             code1, submit1 = _api_request(
@@ -200,9 +202,11 @@ class TestChatContinuationBackend(unittest.TestCase):
         )
         self.assertEqual(code_missing, 404)
 
+        from desktop.bridge.controllers import chat as chat_controller
+
         # 3. Seed a valid user + assistant turn, then verify non-assistant turn fails with 400
         def fake_seed(
-            _handler_self: Any, _body: dict[str, Any], task_id: str | None = None
+            _body: dict[str, Any], task_id: str | None = None
         ) -> dict[str, Any]:
             return {
                 "success": True,
@@ -213,7 +217,7 @@ class TestChatContinuationBackend(unittest.TestCase):
             }
 
         with mock.patch.object(
-            PAIBridgeHandler, "_execute_chat_pipeline_sync", new=fake_seed
+            chat_controller, "execute_chat_pipeline_sync", new=fake_seed
         ):
             _, sub = _api_request(
                 self._port,

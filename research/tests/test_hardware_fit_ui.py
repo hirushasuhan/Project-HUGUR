@@ -30,8 +30,10 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESEARCH_DIR = REPO_ROOT / "research"
 
-import hardware_deep_probe  # noqa: E402
-import model_resource_manager  # noqa: E402
+from research import (  # noqa: E402
+    hardware_deep_probe,
+    model_resource_manager,
+)
 
 INDEX_HTML = REPO_ROOT / "desktop" / "ui" / "index.html"
 APP_JS = get_combined_ui_js_path()

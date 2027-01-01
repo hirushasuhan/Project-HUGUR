@@ -47,8 +47,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import pai_core_bridge  # noqa: E402
-from pai import main  # noqa: E402
+from research import pai_core_bridge  # noqa: E402
+from research.pai import main  # noqa: E402
 
 
 def _compute_file_sha256(path: Path) -> str:

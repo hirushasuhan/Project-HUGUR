@@ -5,11 +5,13 @@ import unittest
 
 RESEARCH_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-import code_extraction  # noqa: E402
-import eval_m1  # noqa: E402
-import pai  # noqa: E402
-import run_bakeoff  # noqa: E402
-from code_extraction import extract_python_code  # noqa: E402
+from research import (  # noqa: E402
+    code_extraction,
+    eval_m1,
+    pai,
+    run_bakeoff,
+)
+from research.code_extraction import extract_python_code  # noqa: E402
 
 
 class TestCodeExtraction(unittest.TestCase):

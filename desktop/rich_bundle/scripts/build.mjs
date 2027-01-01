@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSy
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { rewriteKatexFontFaceToWoff2Only } from "./fontRewrite.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bundleDir = path.resolve(__dirname, "..");
@@ -66,10 +67,7 @@ for (const fname of readdirSync(katexFontsSrc)) {
 
 // Keep only woff2 src entries in @font-face declarations so no missing .woff/.ttf requests occur
 const rawKatexCss = readFileSync(katexCssPath, "utf8");
-const woff2OnlyCss = rawKatexCss.replace(
-  /src:url\((fonts\/[^)]+\.woff2)\) format\("woff2"\)(?:,url\([^)]+\) format\("[^"]+"\))*/g,
-  'src:url($1) format("woff2")'
-);
+const woff2OnlyCss = rewriteKatexFontFaceToWoff2Only(rawKatexCss);
 writeFileSync(path.join(outVendorDir, "katex.min.css"), woff2OnlyCss, "utf8");
 console.log(`Built katex.min.css (${woff2OnlyCss.length.toLocaleString()} bytes) + ${woff2Count} .woff2 fonts`);
 

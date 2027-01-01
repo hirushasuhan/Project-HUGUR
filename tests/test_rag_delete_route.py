@@ -1,4 +1,4 @@
-"""Unit tests for DELETE /api/rag/collections (`_delete_route_238`)."""
+"""Unit tests for DELETE /api/rag/collections (`delete_rag_collections`)."""
 
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ class _RecordingRequestHandler:
 
 
 class TestRagDeleteCollectionRoute(unittest.TestCase):
-    """Tests for `_delete_route_238` directly and through `RouteRegistry.dispatch`."""
+    """Tests for `delete_rag_collections` directly and through `RouteRegistry.dispatch`."""
 
     def setUp(self) -> None:
         self.registry = RouteRegistry()
@@ -61,7 +61,7 @@ class TestRagDeleteCollectionRoute(unittest.TestCase):
         fake_store.delete_collection.return_value = True
 
         with mock.patch.object(rag_routes, "_local_rag_store", fake_store, create=True):
-            rag_routes._delete_route_238(handler, ctx)
+            rag_routes.delete_rag_collections(handler, ctx)
 
         fake_store.delete_collection.assert_called_once_with("col-123")
         self.assertEqual(
@@ -88,7 +88,7 @@ class TestRagDeleteCollectionRoute(unittest.TestCase):
                 with mock.patch.object(
                     rag_routes, "_local_rag_store", fake_store, create=True
                 ):
-                    rag_routes._delete_route_238(handler, ctx)
+                    rag_routes.delete_rag_collections(handler, ctx)
 
                 fake_store.delete_collection.assert_not_called()
                 self.assertEqual(
@@ -107,7 +107,7 @@ class TestRagDeleteCollectionRoute(unittest.TestCase):
         fake_store.delete_collection.return_value = False
 
         with mock.patch.object(rag_routes, "_local_rag_store", fake_store, create=True):
-            rag_routes._delete_route_238(handler, ctx)
+            rag_routes.delete_rag_collections(handler, ctx)
 
         fake_store.delete_collection.assert_called_once_with("missing-col")
         self.assertEqual(

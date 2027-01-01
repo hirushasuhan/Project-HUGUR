@@ -16,10 +16,7 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any
 
-try:
-    from research.data_verifier import DataVerifier, VerifiedPayload
-except ImportError:
-    from data_verifier import DataVerifier, VerifiedPayload
+from research.data_verifier import DataVerifier, VerifiedPayload
 
 
 class LocalKnowledge:

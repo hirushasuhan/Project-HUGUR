@@ -23,10 +23,7 @@ import os
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-try:
-    from research.safe_xml import UnsafeXMLError, safe_fromstring
-except ImportError:
-    from safe_xml import UnsafeXMLError, safe_fromstring  # type: ignore[no-redef]
+from research.safe_xml import UnsafeXMLError, safe_fromstring
 
 MAX_WSB_BYTES = 64 * 1024
 MAX_MEMORY_MB = 2048  # RSI spec Tier 2: at most 2 GB

@@ -33,10 +33,9 @@ from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-import cloud_ai  # noqa: E402
-
 import desktop.attachment_vault as attachment_vault  # noqa: E402
 import desktop.bridge_server as bridge_server  # noqa: E402
+from research import cloud_ai  # noqa: E402
 
 
 def _extract_js_function(source: str, func_name: str) -> str:

@@ -229,7 +229,9 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
 PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "docs/CONSTITUTION.md",
     "research/trust.json",
+    "research/__init__.py",
     "research/updater.py",
+    "research/updater_errors.py",
     "research/ed25519_ref.py",
     "research/atomic_io.py",
     "research/hash_utils.py",

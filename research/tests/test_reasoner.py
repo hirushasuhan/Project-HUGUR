@@ -8,8 +8,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from hardware_telemetry import HardwareTelemetry
-from reasoner import (
+from research.hardware_telemetry import HardwareTelemetry
+from research.reasoner import (
     SYSTEM_PROMPT,
     UNTRUSTED_CLOSE,
     UNTRUSTED_OPEN,
@@ -160,8 +160,8 @@ class LocalModel(unittest.TestCase):
             )
 
     def test_agent_degrades_to_error_status_and_still_purges(self):
-        from agent_core import StatelessAgentCore
-        from benchmark import OfflineNetwork
+        from research.agent_core import StatelessAgentCore
+        from research.benchmark import OfflineNetwork
 
         a = StatelessAgentCore(
             network=OfflineNetwork(16),

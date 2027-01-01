@@ -10,10 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 # Add research directory to Python path
-from auto_memory import AutoMemoryManager, detect_memory_intent
-from cowork import ConnectedFoldersManager, CoworkOrchestrator
-from stylometry import StylometryAnalyzer, scrub_pii
-from thinking_engine import (
+from research.auto_memory import AutoMemoryManager, detect_memory_intent
+from research.cowork import ConnectedFoldersManager, CoworkOrchestrator
+from research.stylometry import StylometryAnalyzer, scrub_pii
+from research.thinking_engine import (
     assess_temporal_stability,
     detect_puzzle_or_constraints,
     enforce_commonmark_compliance,
@@ -288,7 +288,8 @@ class TestCoworkEngine(unittest.TestCase):
 
         # Negative control: os.replace failure must clean up temporary file
         with mock.patch(
-            "cowork.os.replace", side_effect=OSError("simulated replace failure")
+            "research.cowork.os.replace",
+            side_effect=OSError("simulated replace failure"),
         ):
             with self.assertRaises(OSError):
                 orch._save_task(task)
@@ -310,7 +311,7 @@ class TestCoworkEngine(unittest.TestCase):
         self.assertTrue(resolved.is_file())
 
     def test_clarification_vs_assumption_evaluator(self):
-        from thinking_engine import evaluate_clarification_vs_assumption
+        from research.thinking_engine import evaluate_clarification_vs_assumption
 
         # 1. Broad ambiguous query -> clarify
         res_broad = evaluate_clarification_vs_assumption("build a game")
@@ -330,7 +331,7 @@ class TestCoworkEngine(unittest.TestCase):
         self.assertEqual(len(res_proceed.questions), 0)
 
     def test_untrusted_input_quarantine_and_injection_sanitization(self):
-        from thinking_engine import quarantine_untrusted_input
+        from research.thinking_engine import quarantine_untrusted_input
 
         # 1. Benign input
         wrapped_benign, detected_benign = quarantine_untrusted_input(
@@ -381,7 +382,7 @@ class TestCoworkEngine(unittest.TestCase):
         )
 
     def test_model_council_runner_and_synthesis(self):
-        from council import ModelCouncilRunner
+        from research.council import ModelCouncilRunner
 
         runner = ModelCouncilRunner()
 

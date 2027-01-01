@@ -20,7 +20,7 @@ import unittest
 _DIR = os.path.dirname(os.path.abspath(__file__))
 _PARENT = os.path.dirname(_DIR)
 
-from forecast_engine import (  # noqa: E402
+from research.forecast_engine import (  # noqa: E402
     InsufficientDataError,
     MalformedDataError,
     run_forecast_pipeline,
@@ -133,7 +133,7 @@ class TestForecastEngine(unittest.TestCase):
             tf_path = tf.name
 
         try:
-            from forecast_engine import parse_csv_series
+            from research.forecast_engine import parse_csv_series
 
             dates, vals, _, is_dt, _ = parse_csv_series(tf_path)
             self.assertFalse(is_dt)

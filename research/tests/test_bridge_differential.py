@@ -23,12 +23,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import ingest
-import pai
-import pai_core_bridge
-import value_codec
-import verify_loop
-from pai_core_bridge import (
+from research import ingest, pai, pai_core_bridge, value_codec, verify_loop
+from research.pai_core_bridge import (
     call_core_bridge,
     decode_envelope_json,
     extract_example_assertions,
@@ -332,8 +328,8 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_tier_policy_differential_negative_controls(self):
         """Verifies Rust vs Python tier policy parity on non-finite telemetry and zero-core inputs."""
-        import conformance
-        from hardware_telemetry import HardwareTelemetry
+        from research import conformance
+        from research.hardware_telemetry import HardwareTelemetry
 
         bin_path = find_core_binary()
         telemetry = HardwareTelemetry(cpu_sample_ms=0)
@@ -496,7 +492,7 @@ class TestBridgeDifferential(unittest.TestCase):
                 from unittest import mock
 
                 with mock.patch(
-                    "sandbox.probe_system_boundary", return_value=(True, "OK")
+                    "research.sandbox.probe_system_boundary", return_value=(True, "OK")
                 ):
                     rc = pai.main(
                         [
@@ -561,7 +557,7 @@ class TestBridgeDifferential(unittest.TestCase):
 
     def test_verify_verdict_frame_matching_and_mismatching_test_hash(self):
         """Exercises verify_verdict_frame with matching and mismatching expected_test_hash on both paths."""
-        from verify_loop import format_authenticated_verdict_frame
+        from research.verify_loop import format_authenticated_verdict_frame
 
         nonce = "test_nonce_hash_123"
         key = "test_key_hash_456"
@@ -629,7 +625,7 @@ class TestBridgeDifferential(unittest.TestCase):
             with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
                 # Mock bridge returning a divergent assertion
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge",
+                    "research.pai_core_bridge.call_core_bridge",
                     return_value=["assert solve(1) == 999"],
                 ):
                     prompt = "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n"
@@ -656,7 +652,7 @@ class TestBridgeDifferential(unittest.TestCase):
 
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
             with mock.patch(
-                "pai_core_bridge.find_core_binary",
+                "research.pai_core_bridge.find_core_binary",
                 side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing"),
             ):
                 # Extractor refuses
@@ -687,7 +683,7 @@ class TestBridgeDifferential(unittest.TestCase):
             pai_core_bridge.PAI_USE_RUST_CORE = True
             pai_core_bridge.HUGUR_USE_RUST_CORE = True
             with mock.patch(
-                "pai_core_bridge.is_core_binary_available", return_value=True
+                "research.pai_core_bridge.is_core_binary_available", return_value=True
             ):
                 self.assertTrue(pai_core_bridge.is_rust_core_enabled())
                 self.assertEqual(pai_core_bridge.get_bridge_mode(), "default-on")
@@ -711,7 +707,7 @@ class TestBridgeDifferential(unittest.TestCase):
             pai_core_bridge.HUGUR_USE_RUST_CORE = True
             pai_core_bridge.reset_fallback_warning()
             with mock.patch(
-                "pai_core_bridge.find_core_binary",
+                "research.pai_core_bridge.find_core_binary",
                 side_effect=pai_core_bridge.CoreBridgeUnavailableError("missing"),
             ):
                 self.assertFalse(pai_core_bridge.is_rust_core_enabled())
@@ -744,7 +740,7 @@ class TestBridgeDifferential(unittest.TestCase):
                     pai_core_bridge.HUGUR_USE_RUST_CORE = True
                     os.environ[strict_var] = "1"
                     with mock.patch(
-                        "pai_core_bridge.find_core_binary",
+                        "research.pai_core_bridge.find_core_binary",
                         side_effect=pai_core_bridge.CoreBridgeUnavailableError(
                             "missing"
                         ),
@@ -779,7 +775,7 @@ class TestBridgeDifferential(unittest.TestCase):
         try:
             with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge",
+                    "research.pai_core_bridge.call_core_bridge",
                     side_effect=RuntimeError("simulated IPC failure"),
                 ):
                     prompt = "Write `solve(x)`.\nExample:\n  solve(1) -> 2\n"
@@ -967,7 +963,7 @@ class TestBridgeDifferential(unittest.TestCase):
         import hashlib
         from pathlib import Path
 
-        from verify_loop import format_authenticated_verdict_frame
+        from research.verify_loop import format_authenticated_verdict_frame
 
         with tempfile.TemporaryDirectory() as td:
             shadow_log = Path(td) / "verify_shadow.jsonl"
@@ -1042,7 +1038,7 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that on shadow discrepancy in ingest_file, Python reference result is returned and discrepancy is logged."""
         from unittest import mock
 
-        from ingest import IngestionRejection
+        from research.ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
@@ -1063,7 +1059,8 @@ class TestBridgeDifferential(unittest.TestCase):
                         message="Mock secret rejection",
                     )
                     with mock.patch(
-                        "pai_core_bridge.py_ingest_file", return_value=(None, mock_rej)
+                        "research.pai_core_bridge.py_ingest_file",
+                        return_value=(None, mock_rej),
                     ):
                         item, rej = pai_core_bridge.ingest_file(tf_path)
 
@@ -1091,7 +1088,7 @@ class TestBridgeDifferential(unittest.TestCase):
         from pathlib import Path
         from unittest import mock
 
-        from ingest import IngestionReport
+        from research.ingest import IngestionReport
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
@@ -1113,7 +1110,8 @@ class TestBridgeDifferential(unittest.TestCase):
                         rejections_capped=False,
                     )
                     with mock.patch(
-                        "pai_core_bridge.py_ingest_folder", return_value=mock_report
+                        "research.pai_core_bridge.py_ingest_folder",
+                        return_value=mock_report,
                     ):
                         rep = pai_core_bridge.ingest_folder(td)
 
@@ -1129,7 +1127,7 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that for accept/deny ops (verify_ed25519, verify_verdict_frame), deny wins on mismatch."""
         from unittest import mock
 
-        from verify_loop import format_authenticated_verdict_frame
+        from research.verify_loop import format_authenticated_verdict_frame
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
@@ -1138,8 +1136,10 @@ class TestBridgeDifferential(unittest.TestCase):
             ):
                 # 1. verify_ed25519: Python denies (returns False), Rust accepts (returns True) -> deny wins (False)
                 with (
-                    mock.patch("ed25519_ref.verify", return_value=False),
-                    mock.patch("pai_core_bridge.call_core_bridge", return_value=True),
+                    mock.patch("research.ed25519_ref.verify", return_value=False),
+                    mock.patch(
+                        "research.pai_core_bridge.call_core_bridge", return_value=True
+                    ),
                 ):
                     res = pai_core_bridge.verify_ed25519(
                         b"\x00" * 32, b"msg", b"\x00" * 64
@@ -1187,11 +1187,12 @@ class TestBridgeDifferential(unittest.TestCase):
                 }
                 with (
                     mock.patch(
-                        "pai_core_bridge.py_verify_verdict_frame",
+                        "research.pai_core_bridge.py_verify_verdict_frame",
                         return_value=mock_py_res,
                     ),
                     mock.patch(
-                        "pai_core_bridge.call_core_bridge", return_value=mock_rust_res
+                        "research.pai_core_bridge.call_core_bridge",
+                        return_value=mock_rust_res,
                     ),
                 ):
                     res_vf = pai_core_bridge.verify_verdict_frame(
@@ -1237,7 +1238,7 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies that when PAI_SHADOW_COMPARE=0, no shadow comparison occurs and Rust result is returned."""
         from unittest import mock
 
-        from ingest import IngestionRejection
+        from research.ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
         try:
@@ -1256,7 +1257,8 @@ class TestBridgeDifferential(unittest.TestCase):
                         path=tf_path, reason_code="SECRET_FILE", message="Mock secret"
                     )
                     with mock.patch(
-                        "pai_core_bridge.py_ingest_file", return_value=(None, mock_rej)
+                        "research.pai_core_bridge.py_ingest_file",
+                        return_value=(None, mock_rej),
                     ):
                         item, rej = pai_core_bridge.ingest_file(tf_path)
 
@@ -1303,7 +1305,7 @@ class TestBridgeDifferential(unittest.TestCase):
                         pai_core_bridge.reset_core_binary_cache()
                         os.environ["PAI_CORE_ALLOW_PATH"] = "1"
                         with mock.patch(
-                            "pai_core_bridge.check_handshake",
+                            "research.pai_core_bridge.check_handshake",
                             return_value={"status": "ok"},
                         ):
                             found = pai_core_bridge.find_core_binary()
@@ -1379,8 +1381,8 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies Finding BF: verify_release raises UpdateRejected when metadata mismatches."""
         from unittest import mock
 
-        import ed25519_ref
-        from updater import Updater, UpdateRejected, VerifiedRelease
+        from research import ed25519_ref
+        from research.updater import Updater, UpdateRejected, VerifiedRelease
 
         pub_hex = ed25519_ref.secret_to_public(bytes(range(32))).hex()
         with tempfile.TemporaryDirectory() as td:
@@ -1409,15 +1411,18 @@ class TestBridgeDifferential(unittest.TestCase):
                 "manifest": {},
             }
 
-            with mock.patch("pai_core_bridge.verify_release", return_value=mock_rust):
+            with mock.patch(
+                "research.pai_core_bridge.verify_release", return_value=mock_rust
+            ):
                 with mock.patch.object(
                     updater, "_verify_release_py", return_value=mock_py
                 ):
                     with mock.patch(
-                        "pai_core_bridge.is_rust_core_enabled", return_value=True
+                        "research.pai_core_bridge.is_rust_core_enabled",
+                        return_value=True,
                     ):
                         with mock.patch(
-                            "pai_core_bridge.is_shadow_compare_enabled",
+                            "research.pai_core_bridge.is_shadow_compare_enabled",
                             return_value=True,
                         ):
                             with tempfile.TemporaryDirectory() as rel_dir:
@@ -1438,9 +1443,11 @@ class TestBridgeDifferential(unittest.TestCase):
                 use_rust_core=True, shadow_compare=True
             ):
                 # Case 1: Python detects secret, Rust does not -> Python secret returned
-                with mock.patch("pai_core_bridge.call_core_bridge", return_value=None):
+                with mock.patch(
+                    "research.pai_core_bridge.call_core_bridge", return_value=None
+                ):
                     with mock.patch(
-                        "pai_core_bridge.py_scan_secret_content",
+                        "research.pai_core_bridge.py_scan_secret_content",
                         return_value="AWS Secret Access Key",
                     ):
                         res = pai_core_bridge.scan_secret_content("some content")
@@ -1452,10 +1459,12 @@ class TestBridgeDifferential(unittest.TestCase):
                 # Case 2: Rust detects secret, Python does not -> Rust secret returned
                 pai_core_bridge.reset_shadow_discrepancies()
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge", return_value="Private Key"
+                    "research.pai_core_bridge.call_core_bridge",
+                    return_value="Private Key",
                 ):
                     with mock.patch(
-                        "pai_core_bridge.py_scan_secret_content", return_value=None
+                        "research.pai_core_bridge.py_scan_secret_content",
+                        return_value=None,
                     ):
                         res = pai_core_bridge.scan_secret_content("some content")
                         self.assertEqual(res, "Private Key")
@@ -1469,7 +1478,7 @@ class TestBridgeDifferential(unittest.TestCase):
         """Verifies Recommended: when one side rejects a file and the other accepts, rejection wins."""
         from unittest import mock
 
-        from ingest import IngestionRejection
+        from research.ingest import IngestionRejection
 
         pai_core_bridge.reset_shadow_discrepancies()
 
@@ -1498,10 +1507,11 @@ class TestBridgeDifferential(unittest.TestCase):
                 )
 
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge", return_value=mock_rust_res
+                    "research.pai_core_bridge.call_core_bridge",
+                    return_value=mock_rust_res,
                 ):
                     with mock.patch(
-                        "pai_core_bridge.py_ingest_file",
+                        "research.pai_core_bridge.py_ingest_file",
                         return_value=(None, mock_py_rej),
                     ):
                         item, rej = pai_core_bridge.ingest_file(tf_path)
@@ -1528,11 +1538,11 @@ class TestBridgeDifferential(unittest.TestCase):
                 use_rust_core=True, shadow_compare=True
             ):
                 with mock.patch(
-                    "pai_core_bridge.call_core_bridge",
+                    "research.pai_core_bridge.call_core_bridge",
                     return_value=["assert solve(1) == 999"],
                 ):
                     with mock.patch(
-                        "pai_core_bridge.py_extract_example_assertions",
+                        "research.pai_core_bridge.py_extract_example_assertions",
                         return_value=["assert solve(1) == 2"],
                     ):
                         res = pai_core_bridge.extract_example_assertions(

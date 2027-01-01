@@ -3,7 +3,7 @@
 Unified CI Gate Runner for Project HUGUR (PAI).
 
 Centralizes Windows and Linux CI test gates into one stdlib-only runner with
-structured pass (0) and fail (1) exit codes across twelve gate modes:
+structured pass (0) and fail (1) exit codes across fourteen gate modes:
 
 - sandbox-probe: Verifies live OS containment boundaries (Win32 AppContainer /
   Linux Bubblewrap) and fails closed if host isolation is broken.
@@ -26,6 +26,9 @@ structured pass (0) and fail (1) exit codes across twelve gate modes:
 - desktop-scripts: Discovers all Python unit test modules under
   `desktop/scripts/test_*.py`, enforces strict zero skips, a minimum test floor
   (`>= 25`), and a suite timeout guard.
+- desktop-unit-suite: Discovers all non-browser Python unit test modules under
+  `desktop/tests/` (excluding `desktop/tests/browser/`), enforces strict zero
+  skips, a minimum test floor (`>= 4`), and a suite timeout guard.
 - tools-suite: Discovers all `tools/test_*.py` suites, verifies every file is
   assigned to a CI profile (failing closed on unassigned or missing files), and
   runs the selected profile with zero-skip or allowlisted-skip enforcement.
@@ -64,6 +67,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RESEARCH_DIR = REPO_ROOT / "research"
 TESTS_DIR = RESEARCH_DIR / "tests"
 ROOT_TESTS_DIR = REPO_ROOT / "tests"
+DESKTOP_TESTS_DIR = REPO_ROOT / "desktop" / "tests"
 DESKTOP_BROWSER_TESTS_DIR = REPO_ROOT / "desktop" / "tests" / "browser"
 DESKTOP_SCRIPTS_DIR = REPO_ROOT / "desktop" / "scripts"
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -162,12 +166,16 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "linux": 420,
     },
     "root-unit-suite": {
-        "win32": 280,
-        "linux": 280,
+        "win32": 285,
+        "linux": 285,
+    },
+    "desktop-unit-suite": {
+        "win32": 4,
+        "linux": 4,
     },
     "tools-unit-suite": {
-        "win32": 220,
-        "linux": 220,
+        "win32": 230,
+        "linux": 230,
     },
     "js-suite": {
         "win32": 20,
@@ -235,9 +243,10 @@ DEFAULT_TIMEOUT_SECONDS: dict[str, int] = {
     "sandbox-suite": 600,
     "full-suite": 1200,
     "differential": 600,
-    "browser-suite": 600,
+    "browser-suite": 1500,
     "root-unit-suite": 600,
     "desktop-scripts": 300,
+    "desktop-unit-suite": 300,
     "tools-suite": 600,
     "tools-unit-suite": 600,
     "js-suite": 300,
@@ -454,6 +463,22 @@ def discover_desktop_scripts_test_files(repo_root: Path = REPO_ROOT) -> list[Pat
         for candidate in scripts_dir.glob("test_*.py")
         if candidate.is_file() and "__pycache__" not in candidate.parts
     )
+
+
+def discover_desktop_unit_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
+    """Discover all non-browser Python unit test modules under desktop/tests/, excluding desktop/tests/browser/."""
+    desktop_tests_dir = repo_root / "desktop" / "tests"
+    if not desktop_tests_dir.is_dir():
+        return []
+    discovered: list[Path] = []
+    for candidate in sorted(desktop_tests_dir.rglob("test_*.py")):
+        if not candidate.is_file():
+            continue
+        rel_parts = candidate.relative_to(desktop_tests_dir).parts
+        if "__pycache__" in rel_parts or "browser" in rel_parts:
+            continue
+        discovered.append(candidate)
+    return discovered
 
 
 def discover_tools_test_files(repo_root: Path = REPO_ROOT) -> list[Path]:
@@ -688,6 +713,15 @@ def _load_desktop_scripts_test_module(
     test_file: Path, repo_root: Path = REPO_ROOT
 ) -> ModuleType:
     """Load a discovered desktop/scripts/test_*.py module by file path."""
+    rel = test_file.relative_to(repo_root)
+    mod_name = ".".join(rel.with_suffix("").parts)
+    return _load_test_module_from_file(mod_name, test_file)
+
+
+def _load_desktop_unit_test_module(
+    test_file: Path, repo_root: Path = REPO_ROOT
+) -> ModuleType:
+    """Load a discovered desktop/tests/test_*.py module by file path."""
     rel = test_file.relative_to(repo_root)
     mod_name = ".".join(rel.with_suffix("").parts)
     return _load_test_module_from_file(mod_name, test_file)
@@ -1314,6 +1348,33 @@ def run_desktop_scripts_suite(
         discovered_heading="DESKTOP SCRIPTS TEST MODULE(S)",
         failure_context="desktop scripts test suite",
         gate_label_prefix="Desktop scripts test suite",
+    )
+
+
+def run_desktop_unit_suite(
+    platform_name: str | None = None,
+    *,
+    min_tests: int | None = None,
+    verbosity: int = 2,
+    timeout_seconds: int | None = None,
+    repo_root: Path = REPO_ROOT,
+) -> int:
+    """Discovers and runs non-browser desktop/tests/test_*.py suites with zero skips and a minimum floor."""
+    return _run_file_based_suite(
+        mode="desktop-unit-suite",
+        platform_name=platform_name,
+        min_tests=min_tests,
+        verbosity=verbosity,
+        timeout_seconds=timeout_seconds,
+        repo_root=repo_root,
+        discover_fn=discover_desktop_unit_test_files,
+        load_module_fn=_load_desktop_unit_test_module,
+        empty_discovery_msg=(
+            "FATAL: desktop-unit-suite discovered 0 Python test modules under desktop/tests/"
+        ),
+        discovered_heading="DESKTOP UNIT TEST MODULE(S)",
+        failure_context="desktop unit test suite",
+        gate_label_prefix="Desktop unit test suite",
     )
 
 
@@ -1947,7 +2008,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
-            "browser-suite, playwright-waits, root-unit-suite, desktop-scripts, "
+            "browser-suite, playwright-waits, root-unit-suite, desktop-scripts, desktop-unit-suite, "
             "tools-suite, tools-unit-suite, js-suite, terminal-security-suite, "
             "packaging-suite)."
         )
@@ -1963,6 +2024,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "playwright-waits",
             "root-unit-suite",
             "desktop-scripts",
+            "desktop-unit-suite",
             "tools-suite",
             "tools-unit-suite",
             "js-suite",
@@ -2013,9 +2075,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Optional suite timeout in seconds (0 disables the timeout guard; "
             "defaults: sandbox-suite=600, full-suite=1200, differential=600, "
-            "browser-suite=600, root-unit-suite=600, desktop-scripts=300, "
-            "tools-suite=600, tools-unit-suite=600, js-suite=300, "
-            "terminal-security-suite=600, packaging-suite=600)."
+            "browser-suite=1500, root-unit-suite=600, desktop-scripts=300, "
+            "desktop-unit-suite=300, tools-suite=600, tools-unit-suite=600, "
+            "js-suite=300, terminal-security-suite=600, packaging-suite=600)."
         ),
     )
     return parser
@@ -2068,6 +2130,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.mode == "desktop-scripts":
         return run_desktop_scripts_suite(
+            platform_name=args.platform,
+            min_tests=args.min_tests,
+            verbosity=args.verbosity,
+            timeout_seconds=args.timeout_seconds,
+        )
+    if args.mode == "desktop-unit-suite":
+        return run_desktop_unit_suite(
             platform_name=args.platform,
             min_tests=args.min_tests,
             verbosity=args.verbosity,

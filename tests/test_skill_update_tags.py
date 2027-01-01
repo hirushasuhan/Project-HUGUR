@@ -56,7 +56,7 @@ class TestSkillUpdateTags(unittest.TestCase):
             mock.patch.object(agents_routes, "_skill_learner", sl),
             mock.patch.object(agents_routes, "load_plugins_list", return_value=[]),
         ):
-            agents_routes._post_route_181(handler, ctx)
+            agents_routes.post_skills_update(handler, ctx)
         self.assertEqual(len(handler.responses), 1)
         return handler.responses[0]
 

@@ -17,7 +17,7 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-from ingest import (
+from research.ingest import (
     DEFAULT_SECRET_DENY_PATTERNS,
     _lossy_utf8,
     assemble_untrusted_context,

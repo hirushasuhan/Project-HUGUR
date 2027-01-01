@@ -21,14 +21,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import ingest, mcp_client, net_guard, path_security
-except ModuleNotFoundError:
-    import ingest
-    import mcp_client
-    import net_guard
-    import path_security
-
+from research import ingest, mcp_client, net_guard, path_security
 
 _PLUGIN_INJECTION_PATTERNS = (
     re.compile(r"(?i)\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b"),

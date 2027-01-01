@@ -26,25 +26,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .capabilities import PermissionDenied, ToolRequest
+from .desktop_control import DesktopControlError, DesktopController
+from .mcp_stdio_server import (
+    DEFAULT_MCP_PROTOCOL_VERSION,
+    dispatch_jsonrpc_request,
+    run_jsonrpc_stdio_loop,
+)
+
 RESEARCH_DIR = Path(__file__).resolve().parent
-
-if __package__:
-    from .capabilities import PermissionDenied, ToolRequest
-    from .desktop_control import DesktopControlError, DesktopController
-    from .mcp_stdio_server import (
-        DEFAULT_MCP_PROTOCOL_VERSION,
-        dispatch_jsonrpc_request,
-        run_jsonrpc_stdio_loop,
-    )
-else:
-    from capabilities import PermissionDenied, ToolRequest
-    from desktop_control import DesktopControlError, DesktopController
-    from mcp_stdio_server import (
-        DEFAULT_MCP_PROTOCOL_VERSION,
-        dispatch_jsonrpc_request,
-        run_jsonrpc_stdio_loop,
-    )
-
 
 MCP_PROTOCOL_VERSION = DEFAULT_MCP_PROTOCOL_VERSION
 SERVER_INFO = {"name": "pai-windows-mcp", "version": "1.0.0"}

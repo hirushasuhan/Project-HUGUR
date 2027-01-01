@@ -36,23 +36,11 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-if TYPE_CHECKING:
-    from research import ingest, path_security
-    from research.atomic_io import atomic_write_bytes
-    from research.memory_reflector import ReflectionStore
-else:
-    if __package__ == "research":
-        from research import ingest, path_security
-        from research.atomic_io import atomic_write_bytes
-        from research.memory_reflector import ReflectionStore
-    else:
-        import ingest
-        import path_security
-        from atomic_io import atomic_write_bytes
-        from memory_reflector import ReflectionStore
-
+from research import ingest, path_security
+from research.atomic_io import atomic_write_bytes
+from research.memory_reflector import ReflectionStore
 
 try:
     import networkx as _nx  # type: ignore[import-not-found]

@@ -530,7 +530,7 @@ class TestCIGateRunnerModes(unittest.TestCase):
 
     def test_differential_restores_bridge_flags_after_early_failure(self):
         ci_gate_runner.ensure_research_paths()
-        import pai_core_bridge
+        from research import pai_core_bridge
 
         fake_res = _make_result(tests_run=10)
         with pai_core_bridge.scoped_bridge_flags(use_rust_core=True):
@@ -926,6 +926,11 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             for test_file in root_unit_files:
                 mod = ci_gate_runner._load_root_unit_test_module(test_file)
                 root_unit_count += loader.loadTestsFromModule(mod).countTestCases()
+            desktop_unit_files = ci_gate_runner.discover_desktop_unit_test_files()
+            desktop_unit_count = 0
+            for test_file in desktop_unit_files:
+                mod = ci_gate_runner._load_desktop_unit_test_module(test_file)
+                desktop_unit_count += loader.loadTestsFromModule(mod).countTestCases()
             tools_unit_files = ci_gate_runner.discover_tools_unit_test_files()
             tools_unit_count = 0
             for test_file in tools_unit_files:
@@ -959,6 +964,10 @@ class TestCIGateRunnerFloorDrift(unittest.TestCase):
             "root-unit-suite": {
                 "win32": root_unit_count,
                 "linux": root_unit_count,
+            },
+            "desktop-unit-suite": {
+                "win32": desktop_unit_count,
+                "linux": desktop_unit_count,
             },
             "tools-unit-suite": {
                 "win32": tools_unit_count,

@@ -179,7 +179,7 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
             reduced_motion=reduced_motion,
         )
         page = context.new_page()
-        page.goto(f"{self.base_url}/index.html", wait_until="load")
+        page.goto(f"{self.base_url}/index.html", wait_until="networkidle")
         page.wait_for_function(
             "typeof updateUnifiedHeaderTrigger === 'function' && typeof renderRuntimeTelemetry === 'function'"
         )
@@ -211,6 +211,21 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                                 .filter((a) => a instanceof CSSTransition)
                                 .map((a) => a.finished.catch(() => {}))
                         ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+                    )
+                    page.evaluate(
+                        """() => {
+                            const badge = document.getElementById('cmd-model-status-badge');
+                            badge.textContent = 'Loading';
+                            badge.classList.remove('hidden', 'is-loaded', 'is-standby');
+                            badge.classList.add('is-loading');
+                        }"""
+                    )
+                    page.wait_for_function(
+                        """() => {
+                            const badge = document.getElementById('cmd-model-status-badge');
+                            return Boolean(badge) && getComputedStyle(badge, '::before').animationName === 'cmd-status-pulse';
+                        }""",
+                        timeout=5000,
                     )
                     metrics = page.evaluate(
                         """() => {

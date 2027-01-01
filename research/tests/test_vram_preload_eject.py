@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import local_sidecars
+from research import local_sidecars
 
 
 class _FakeHTTPResp:
@@ -1105,18 +1105,18 @@ class TestAsyncLocalModelPreload(unittest.TestCase):
                 )
 
                 # Verify /api/events/stream keeps allow_blocking_ollama_probe=False (nonblocking)
+                from desktop.bridge.controllers import diagnostics as diag_ctrl
+
                 probe_flags = []
-                orig_status_payload = (
-                    bridge_server.PAIBridgeHandler._build_status_payload
-                )
+                orig_status_payload = diag_ctrl.build_status_payload
 
                 def _spy_status_payload(handler_self, allow_blocking_ollama_probe=True):
                     probe_flags.append(allow_blocking_ollama_probe)
                     return {"ok": True, "ollama_running": False}
 
                 with patch.object(
-                    bridge_server.PAIBridgeHandler,
-                    "_build_status_payload",
+                    diag_ctrl,
+                    "build_status_payload",
                     new=_spy_status_payload,
                 ):
                     ev_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)

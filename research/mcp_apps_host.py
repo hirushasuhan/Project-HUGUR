@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 if __package__ == "research":
     from research import ingest
 else:
-    import ingest
+    from research import ingest
 
 
 MCP_APP_MIME = "text/html;profile=mcp-app"

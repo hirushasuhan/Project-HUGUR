@@ -14,6 +14,29 @@ sys.dont_write_bytecode = True
 
 from ..chat_jobs import _chat_job_manager
 from ..chat_pipeline import _execute_local_ollama_query, _is_ephemeral_request
+from ..controllers.skills_runtime import (
+    handle_antigravity_run,
+    handle_antigravity_status,
+    handle_antigravity_stop,
+    handle_skill_toggle,
+    handle_skills_list,
+)
+from ..controllers.team import (
+    handle_team_assign,
+    handle_team_budget,
+    handle_team_cancel,
+    handle_team_debug,
+    handle_team_explore,
+    handle_team_hire,
+    handle_team_office_control,
+    handle_team_plan,
+    handle_team_roster,
+    handle_team_routine,
+    handle_team_run,
+    handle_team_status,
+    handle_team_ticket,
+)
+from ..controllers.team_para import handle_team_para_memory
 from ..lazy import (
     AGENCY_SPECIALIST_SKILLS,
     NEXUS_RUNBOOKS,
@@ -42,27 +65,27 @@ from ..router import RouteContext, RouteRegistry
 from ..system_service import _can_route_model_via_cloud
 
 
-def _get_route_11(self: Any, ctx: RouteContext) -> None:
-    self._handle_team_roster()
+def get_team_roster(self: Any, ctx: RouteContext) -> None:
+    handle_team_roster(self)
 
 
-def _get_route_12(self: Any, ctx: RouteContext) -> None:
+def get_team_status(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_team_status(query_params)
+    handle_team_status(self, query_params)
 
 
-def _get_route_13(self: Any, ctx: RouteContext) -> None:
+def get_team_office_control(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
-    self._handle_team_office_control(query_params)
+    handle_team_office_control(self, query_params)
 
 
-def _get_route_17(self: Any, ctx: RouteContext) -> None:
+def get_skills(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     _ensure_agency_presets_seeded_once()
-    self._handle_skills_list(query_params)
+    handle_skills_list(self, query_params)
 
 
-def _get_route_18(self: Any, ctx: RouteContext) -> None:
+def get_skills_read(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     _ensure_agency_presets_seeded_once()
     sid = query_params.get("id", [""])[0].strip()
@@ -82,12 +105,12 @@ def _get_route_18(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "skill": detail})
 
 
-def _get_route_33(self: Any, ctx: RouteContext) -> None:
+def get_plugins_list(self: Any, ctx: RouteContext) -> None:
     plugins = load_plugins_list()
     self._send_json({"success": True, "plugins": plugins})
 
 
-def _get_route_34(self: Any, ctx: RouteContext) -> None:
+def get_skills_learned(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     _ensure_agency_presets_seeded_once()
     proj_q = query_params.get("project_path", [""])[0]
@@ -102,7 +125,7 @@ def _get_route_34(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_35(self: Any, ctx: RouteContext) -> None:
+def get_agents_catalog(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     agent_id = query_params.get("id", [""])[0].strip()
     if agent_id:
@@ -152,73 +175,73 @@ def _get_route_35(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_129(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_assign(body)
+def post_team_assign(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_assign(self, body)
 
 
-def _post_route_130(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_run(body)
+def post_team_run(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_run(self, body)
 
 
-def _post_route_131(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_cancel(body)
+def post_team_cancel(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_cancel(self, body)
 
 
-def _post_route_132(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_explore(body)
+def post_team_explore(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_explore(self, body)
 
 
-def _post_route_133(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_plan(body)
+def post_team_plan(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_plan(self, body)
 
 
-def _post_route_134(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_debug(body)
+def post_team_debug(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_debug(self, body)
 
 
-def _post_route_135(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_ticket(body)
+def post_team_ticket(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_ticket(self, body)
 
 
-def _post_route_136(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_hire(body)
+def post_team_hire(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_hire(self, body)
 
 
-def _post_route_137(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_budget(body)
+def post_team_budget(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_budget(self, body)
 
 
-def _post_route_138(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_routine(body)
+def post_team_routine(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_routine(self, body)
 
 
-def _post_route_139(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_team_para_memory(body)
+def post_team_para_memory(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_team_para_memory(self, body)
 
 
-def _post_route_143(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+def post_skills_toggle(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
-    self._handle_skill_toggle(body)
+    handle_skill_toggle(self, body)
 
 
-def _post_route_146(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    self._handle_antigravity_run(body)
+def post_antigravity_run(self: Any, ctx: RouteContext) -> None:
+    body = ctx.body or {}
+    handle_antigravity_run(self, body)
 
 
-def _post_route_176(self: Any, ctx: RouteContext) -> None:
+def post_skills_optimize(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     skill_id = str(body.get("skill_id") or "").strip()
@@ -258,7 +281,7 @@ def _post_route_176(self: Any, ctx: RouteContext) -> None:
     self._send_json(opt_res, status=200 if opt_res.get("success") else 400)
 
 
-def _post_route_177(self: Any, ctx: RouteContext) -> None:
+def post_plugins_save(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     p_name = body.get("name", "").strip()
     p_desc = body.get("description", "").strip()
@@ -310,7 +333,7 @@ def _post_route_177(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_178(self: Any, ctx: RouteContext) -> None:
+def post_plugins_delete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     p_id = body.get("id", "").strip()
     proj_p = str(body.get("project_path") or "").strip()
@@ -351,7 +374,7 @@ def _post_route_178(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": False, "error": str(e)}, status=500)
 
 
-def _post_route_179(self: Any, ctx: RouteContext) -> None:
+def post_skills_preview_distill(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
@@ -419,7 +442,7 @@ def _post_route_179(self: Any, ctx: RouteContext) -> None:
     self._send_json(draft_res, status=200 if draft_res.get("success") else 400)
 
 
-def _post_route_180(self: Any, ctx: RouteContext) -> None:
+def post_skills_save_distilled(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     proj_p = str(body.get("project_path") or "").strip()
@@ -446,7 +469,7 @@ def _post_route_180(self: Any, ctx: RouteContext) -> None:
     self._send_json(res_save, status=200 if res_save.get("success") else 400)
 
 
-def _post_route_181(self: Any, ctx: RouteContext) -> None:
+def post_skills_update(self: Any, ctx: RouteContext) -> None:
     body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     sid = str(body.get("id") or "").strip()
@@ -513,7 +536,7 @@ def _post_route_181(self: Any, ctx: RouteContext) -> None:
         self._send_json(upd_res, status=200 if upd_res.get("success") else 400)
 
 
-def _post_route_182(self: Any, ctx: RouteContext) -> None:
+def post_skills_learn_from_chat(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
@@ -564,7 +587,7 @@ def _post_route_182(self: Any, ctx: RouteContext) -> None:
             )
 
 
-def _post_route_183(self: Any, ctx: RouteContext) -> None:
+def post_agents_activate(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     agent_id = body.get("id", "").strip()
     enabled_flag = bool(body.get("enabled", True))
@@ -585,17 +608,17 @@ def _post_route_183(self: Any, ctx: RouteContext) -> None:
 
 
 def _get_route_supervisor_status(self: Any, ctx: RouteContext) -> None:
-    self._handle_antigravity_status(ctx.query_params)
+    handle_antigravity_status(self, ctx.query_params)
 
 
 def _post_route_supervisor_stop(self: Any, ctx: RouteContext) -> None:
-    self._handle_antigravity_stop(ctx.body)
+    handle_antigravity_stop(self, ctx.body or {})
 
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `agents` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/team/roster", _get_route_11, namespace="agents")
-    registry.register("GET", "/api/team/status", _get_route_12, namespace="agents")
+    registry.register("GET", "/api/team/roster", get_team_roster, namespace="agents")
+    registry.register("GET", "/api/team/status", get_team_status, namespace="agents")
     registry.register(
         "GET",
         "/api/cowork/supervisor/status",
@@ -603,29 +626,39 @@ def register_routes(registry: RouteRegistry) -> None:
         namespace="agents",
     )
     registry.register(
-        "GET", "/api/team/office_control", _get_route_13, namespace="agents"
+        "GET", "/api/team/office_control", get_team_office_control, namespace="agents"
     )
-    registry.register("GET", "/api/skills", _get_route_17, namespace="agents")
-    registry.register("GET", "/api/skills/read", _get_route_18, namespace="agents")
-    registry.register("GET", "/api/plugins/list", _get_route_33, namespace="agents")
-    registry.register("GET", "/api/skills/learned", _get_route_34, namespace="agents")
-    registry.register("GET", "/api/agents/catalog", _get_route_35, namespace="agents")
-    registry.register("POST", "/api/team/assign", _post_route_129, namespace="agents")
-    registry.register("POST", "/api/team/run", _post_route_130, namespace="agents")
-    registry.register("POST", "/api/team/cancel", _post_route_131, namespace="agents")
-    registry.register("POST", "/api/team/explore", _post_route_132, namespace="agents")
-    registry.register("POST", "/api/team/plan", _post_route_133, namespace="agents")
-    registry.register("POST", "/api/team/debug", _post_route_134, namespace="agents")
-    registry.register("POST", "/api/team/ticket", _post_route_135, namespace="agents")
-    registry.register("POST", "/api/team/hire", _post_route_136, namespace="agents")
-    registry.register("POST", "/api/team/budget", _post_route_137, namespace="agents")
-    registry.register("POST", "/api/team/routine", _post_route_138, namespace="agents")
+    registry.register("GET", "/api/skills", get_skills, namespace="agents")
+    registry.register("GET", "/api/skills/read", get_skills_read, namespace="agents")
+    registry.register("GET", "/api/plugins/list", get_plugins_list, namespace="agents")
     registry.register(
-        "POST", "/api/team/para_memory", _post_route_139, namespace="agents"
+        "GET", "/api/skills/learned", get_skills_learned, namespace="agents"
     )
-    registry.register("POST", "/api/skills/toggle", _post_route_143, namespace="agents")
     registry.register(
-        "POST", "/api/antigravity/run", _post_route_146, namespace="agents"
+        "GET", "/api/agents/catalog", get_agents_catalog, namespace="agents"
+    )
+    registry.register("POST", "/api/team/assign", post_team_assign, namespace="agents")
+    registry.register("POST", "/api/team/run", post_team_run, namespace="agents")
+    registry.register("POST", "/api/team/cancel", post_team_cancel, namespace="agents")
+    registry.register(
+        "POST", "/api/team/explore", post_team_explore, namespace="agents"
+    )
+    registry.register("POST", "/api/team/plan", post_team_plan, namespace="agents")
+    registry.register("POST", "/api/team/debug", post_team_debug, namespace="agents")
+    registry.register("POST", "/api/team/ticket", post_team_ticket, namespace="agents")
+    registry.register("POST", "/api/team/hire", post_team_hire, namespace="agents")
+    registry.register("POST", "/api/team/budget", post_team_budget, namespace="agents")
+    registry.register(
+        "POST", "/api/team/routine", post_team_routine, namespace="agents"
+    )
+    registry.register(
+        "POST", "/api/team/para_memory", post_team_para_memory, namespace="agents"
+    )
+    registry.register(
+        "POST", "/api/skills/toggle", post_skills_toggle, namespace="agents"
+    )
+    registry.register(
+        "POST", "/api/antigravity/run", post_antigravity_run, namespace="agents"
     )
     registry.register(
         "POST",
@@ -634,22 +667,35 @@ def register_routes(registry: RouteRegistry) -> None:
         namespace="agents",
     )
     registry.register(
-        "POST", "/api/skills/optimize", _post_route_176, namespace="agents"
-    )
-    registry.register("POST", "/api/plugins/save", _post_route_177, namespace="agents")
-    registry.register(
-        "POST", "/api/plugins/delete", _post_route_178, namespace="agents"
+        "POST", "/api/skills/optimize", post_skills_optimize, namespace="agents"
     )
     registry.register(
-        "POST", "/api/skills/preview_distill", _post_route_179, namespace="agents"
+        "POST", "/api/plugins/save", post_plugins_save, namespace="agents"
     )
     registry.register(
-        "POST", "/api/skills/save_distilled", _post_route_180, namespace="agents"
-    )
-    registry.register("POST", "/api/skills/update", _post_route_181, namespace="agents")
-    registry.register(
-        "POST", "/api/skills/learn_from_chat", _post_route_182, namespace="agents"
+        "POST", "/api/plugins/delete", post_plugins_delete, namespace="agents"
     )
     registry.register(
-        "POST", "/api/agents/activate", _post_route_183, namespace="agents"
+        "POST",
+        "/api/skills/preview_distill",
+        post_skills_preview_distill,
+        namespace="agents",
+    )
+    registry.register(
+        "POST",
+        "/api/skills/save_distilled",
+        post_skills_save_distilled,
+        namespace="agents",
+    )
+    registry.register(
+        "POST", "/api/skills/update", post_skills_update, namespace="agents"
+    )
+    registry.register(
+        "POST",
+        "/api/skills/learn_from_chat",
+        post_skills_learn_from_chat,
+        namespace="agents",
+    )
+    registry.register(
+        "POST", "/api/agents/activate", post_agents_activate, namespace="agents"
     )

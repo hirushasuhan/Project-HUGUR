@@ -10,17 +10,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import context_engine
-import council
-import finetune_studio
-import github_tools
-import local_knowledge
-import mcp_client
-import mcp_hub
-import plugin_manager
-import prompt_optimizer
-import skill_learner
-import thinking_engine
+from research import (
+    context_engine,
+    council,
+    finetune_studio,
+    github_tools,
+    local_knowledge,
+    mcp_client,
+    mcp_hub,
+    plugin_manager,
+    prompt_optimizer,
+    skill_learner,
+    thinking_engine,
+)
 
 
 def _synth_secret_token() -> str:

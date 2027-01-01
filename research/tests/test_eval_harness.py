@@ -35,8 +35,8 @@ try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
     from research.tests import _bootstrap  # noqa: E402, F401
-import eval_harness
-from eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
+from research import eval_harness
+from research.eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 
 
 class MockModelServer:
@@ -160,7 +160,7 @@ class TestEvalHarness(unittest.TestCase):
         """
         import ast
 
-        from verify_loop import extract_example_assertions
+        from research.verify_loop import extract_example_assertions
 
         # 1. Read all task prompts and extract each task's permitted Example assertions
         root = eval_harness.find_project_root()
@@ -843,7 +843,7 @@ class TestEvalHarness(unittest.TestCase):
         import contextlib
         import io
 
-        import pai
+        from research import pai
 
         # Mock model: generates a valid non-vacuous test suite that expects wrong output (999),
         # while the candidate solution is actually a correct implementation of parse_simple_csv.

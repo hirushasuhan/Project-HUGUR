@@ -23,8 +23,9 @@ except ImportError:
 RESEARCH_DIR = Path(__file__).resolve().parent.parent
 REPO_ROOT = RESEARCH_DIR.parent
 
-import humanizer_engine  # noqa: E402
-from humanizer_engine import (  # noqa: E402
+from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
+from research import humanizer_engine  # noqa: E402
+from research.humanizer_engine import (  # noqa: E402
     AIDetector,
     GrammarChecker,
     PlagiarismChecker,
@@ -34,8 +35,6 @@ from humanizer_engine import (  # noqa: E402
     scrub_watermarks,
     strip_llm_artifacts,
 )
-
-from desktop.bridge_server import PAI_BRIDGE_TOKEN, PAIBridgeHandler  # noqa: E402
 
 AI_SAMPLE_PROSE = (
     "It is worth noting that modern neural architectures are not just statistical predictors, "

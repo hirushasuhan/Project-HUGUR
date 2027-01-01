@@ -10,8 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import context_engine
-import ingest
+from research import context_engine, ingest
 
 _NONCE_RE = re.compile(r"--- UNTRUSTED DATA (BEGIN|END) \[([0-9a-fA-F]+)\] ---")
 
@@ -482,7 +481,7 @@ class TestWorkspaceCandidateIndexCache(unittest.TestCase):
         import stat as stat_mod
         from types import SimpleNamespace
 
-        import plugin_manager
+        from research import plugin_manager
 
         reparse_flag = getattr(stat_mod, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
         for helper in (

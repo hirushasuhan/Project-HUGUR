@@ -24,15 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-if __package__:
-    from .atomic_io import interprocess_lock
-    from .credential_store import harden_secret_file, write_secret_file
-else:
-    from atomic_io import interprocess_lock  # type: ignore[no-redef]
-    from credential_store import (  # type: ignore[no-redef]
-        harden_secret_file,
-        write_secret_file,
-    )
+from research.atomic_io import interprocess_lock
+from research.credential_store import harden_secret_file, write_secret_file
 
 COOLDOWN_LADDER_SECONDS = [30.0, 60.0, 300.0, 900.0, 1800.0]
 MAX_LEASE_AGE_SECONDS = 120.0
