@@ -47,10 +47,10 @@ import {
   currentChatTitle,
   toggleInternet,
 } from "../client/bridge.js";
-import { clearChatDraft, invokeTauri, showToast } from "../client/lifecycle.js";
+import { clearChatDraft, showToast } from "../client/lifecycle.js";
 import { showPaiConfirm } from "../security/trust_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE, __configuredCloudModels } from "../state/store.js";
+import { API_BASE, __configuredCloudModels, invokeTauri } from "../state/store.js";
 import { activeModel, availableModels } from "../models/hardware_fit.js";
 
 export let activeTagPopover = null;

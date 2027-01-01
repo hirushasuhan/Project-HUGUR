@@ -55,7 +55,6 @@ import {
   _sseConnected,
   _updateFallbackPoller,
   currentTab,
-  invokeTauri,
   isAppWindowHidden,
   showToast,
   switchTab,
@@ -86,6 +85,7 @@ import { currentColorMode, setColorMode } from "./preflight_runtime.js";
 import {
   API_BASE,
   getSharedUiAction,
+  invokeTauri,
   registerSharedUiAction,
   sanitizeImageDataUrl,
   sanitizeUrl,

@@ -32,7 +32,6 @@ import {
   toggleInternet,
 } from "../client/bridge.js";
 import {
-  invokeTauri,
   isLabEnabled,
   showToast,
   switchTab,
@@ -68,7 +67,7 @@ import {
   updateZeroKeySetupBanner,
 } from "../projects/workspace_providers.js";
 import { escapeHtml } from "./updater_controller.js";
-import { API_BASE, invokeSharedUiAction, registerSharedUiAction, sanitizeUrl } from "../state/store.js";
+import { API_BASE, invokeSharedUiAction, invokeTauri, registerSharedUiAction, sanitizeUrl } from "../state/store.js";
 import { _modalA11yController } from "../models/model_hub.js";
 
 export let currentColorMode = "dark";

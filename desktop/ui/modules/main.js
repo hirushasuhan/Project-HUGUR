@@ -326,11 +326,11 @@ uiCommandPaletteMod.registerCommandPaletteHandlers({
   get switchChatSession() { return chatDagBranchesMod.switchChatSession; },
 });
 
-const { RightDrawerCoordinator } = uiDrawersMod;
-RightDrawerCoordinator.setLayoutSyncHandler(modelsHardwareFitMod.syncChatHeaderCompactMode);
-RightDrawerCoordinator.setHistoryCollapseHandler(chatHistoryDbMod.setChatHistoryCollapsed);
+const _rightDrawerCoordinator = uiDrawersMod.RightDrawerCoordinator;
+_rightDrawerCoordinator.setLayoutSyncHandler(modelsHardwareFitMod.syncChatHeaderCompactMode);
+_rightDrawerCoordinator.setHistoryCollapseHandler(chatHistoryDbMod.setChatHistoryCollapsed);
 
-RightDrawerCoordinator.register("security", {
+_rightDrawerCoordinator.register("security", {
   isOpen: () => {
     const el = document.getElementById("security-verification-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -342,7 +342,7 @@ RightDrawerCoordinator.register("security", {
   },
 });
 
-RightDrawerCoordinator.register("branches", {
+_rightDrawerCoordinator.register("branches", {
   autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("branches-drawer");
@@ -355,7 +355,7 @@ RightDrawerCoordinator.register("branches", {
   },
 });
 
-RightDrawerCoordinator.register("documents", {
+_rightDrawerCoordinator.register("documents", {
   autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("documents-drawer");
@@ -368,7 +368,7 @@ RightDrawerCoordinator.register("documents", {
   },
 });
 
-RightDrawerCoordinator.register("vram", {
+_rightDrawerCoordinator.register("vram", {
   isOpen: () => {
     const el = document.getElementById("vram-inspector-drawer");
     return Boolean(el && !el.classList.contains("hidden"));
@@ -380,7 +380,7 @@ RightDrawerCoordinator.register("vram", {
   },
 });
 
-RightDrawerCoordinator.register("prompts", {
+_rightDrawerCoordinator.register("prompts", {
   autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("prompts-drawer");
@@ -389,7 +389,7 @@ RightDrawerCoordinator.register("prompts", {
   close: (opts = {}) => chatCompareMod.setPromptsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false }),
 });
 
-RightDrawerCoordinator.register("folder-settings", {
+_rightDrawerCoordinator.register("folder-settings", {
   isOpen: () => {
     const el = document.getElementById("folder-settings-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));
@@ -401,7 +401,7 @@ RightDrawerCoordinator.register("folder-settings", {
   },
 });
 
-RightDrawerCoordinator.register("model-load-settings", {
+_rightDrawerCoordinator.register("model-load-settings", {
   isOpen: () => {
     const el = document.getElementById("model-load-settings-drawer");
     return Boolean(el && !el.classList.contains("hidden"));
@@ -409,7 +409,7 @@ RightDrawerCoordinator.register("model-load-settings", {
   close: (opts = {}) => modelsLoadSettingsDrawerMod.closeModelLoadSettingsDrawer({ restoreFocus: opts.restoreFocus !== false }),
 });
 
-RightDrawerCoordinator.register("preset-editor", {
+_rightDrawerCoordinator.register("preset-editor", {
   autoCollapseHistory: true,
   isOpen: () => {
     const el = document.getElementById("preset-editor-drawer");
@@ -422,7 +422,7 @@ RightDrawerCoordinator.register("preset-editor", {
   },
 });
 
-RightDrawerCoordinator.register("dev-request-inspector", {
+_rightDrawerCoordinator.register("dev-request-inspector", {
   isOpen: () => {
     const el = document.getElementById("dev-request-inspector");
     return Boolean(el && !el.classList.contains("hidden"));
@@ -434,7 +434,7 @@ RightDrawerCoordinator.register("dev-request-inspector", {
   },
 });
 
-RightDrawerCoordinator.register("projects-workspaces", {
+_rightDrawerCoordinator.register("projects-workspaces", {
   isOpen: () => {
     const el = document.getElementById("projects-workspaces-drawer");
     return Boolean(el && !el.classList.contains("collapsed"));

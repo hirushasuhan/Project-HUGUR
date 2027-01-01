@@ -92,8 +92,6 @@ export let _sseConnected = false;
 export let chatDrafts = {};
 export let currentTab = "chat";
 
-export { invokeTauri };
-
 
 // ============================================================================
 // Tauri Window Lifecycle Coordinator & Multiplexed SSE Status Stream

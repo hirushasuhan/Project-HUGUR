@@ -19,7 +19,6 @@ import {
   _sseConnected,
   _supervisorPoller,
   createVisibilityDomTimer,
-  invokeTauri,
   isAppWindowHidden,
   isInternetOnline,
   openOnlineConsentModal,
@@ -91,6 +90,7 @@ import {
   __set___cloudProviders,
   __set___configuredCloudModels,
   __set___trustedLoopbackPorts,
+  invokeTauri,
   registerSharedUiAction,
   sanitizeUrl,
 } from "../state/store.js";
