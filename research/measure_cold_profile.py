@@ -10,15 +10,8 @@ import time
 import urllib.error
 import urllib.request
 
-if __package__:
-    from .hardware_telemetry import HardwareTelemetry
-else:
-    from hardware_telemetry import HardwareTelemetry  # type: ignore[no-redef]
-
-try:
-    from research.service_manager import evict_ollama_model, fetch_ollama_ps
-except ImportError:
-    from service_manager import evict_ollama_model, fetch_ollama_ps
+from research.hardware_telemetry import HardwareTelemetry
+from research.service_manager import evict_ollama_model, fetch_ollama_ps
 
 
 def unload_model(model_name: str, base_url: str = "http://127.0.0.1:11434"):

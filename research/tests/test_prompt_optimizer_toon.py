@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import unittest
 
-import prompt_optimizer
+from research import prompt_optimizer
 
 
 def _compact_json(data):

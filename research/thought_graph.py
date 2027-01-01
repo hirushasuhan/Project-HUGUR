@@ -26,13 +26,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import ingest
-    from research.atomic_io import atomic_write_json
-except ModuleNotFoundError:
-    import ingest
-    from atomic_io import atomic_write_json
-
+from research import ingest
+from research.atomic_io import atomic_write_json
 
 _TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
 _VALID_VERDICTS = frozenset(

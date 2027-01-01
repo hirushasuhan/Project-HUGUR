@@ -38,7 +38,7 @@ btns = Buttons([Button("Apply Config", @ToAssistant("Apply deployment config"), 
 \`\`\``,
 ];
 
-const MICRO_COMPONENT_NAMES = [
+export const MICRO_COMPONENT_NAMES = [
   "Card",
   "CardHeader",
   "TextContent",
@@ -62,6 +62,49 @@ const MICRO_COMPONENT_NAMES = [
   "FollowUpItem",
 ] as const;
 
+export interface OpenUISpecShape {
+  root?: string;
+  components: Record<string, { signature: string; description?: string }>;
+  componentGroups?: Array<{ name: string; components: string[]; notes?: string[] }>;
+}
+
+export function buildSubsetPrompt(
+  fullSpec: OpenUISpecShape,
+  names: readonly string[],
+  examples: string[],
+): string {
+  const subset = new Set<string>(names);
+  const subComponents: Record<string, { signature: string; description?: string }> = {};
+  const missing: string[] = [];
+  for (const name of names) {
+    const specEntry = fullSpec.components[name];
+    if (!specEntry) {
+      missing.push(name);
+      continue;
+    }
+    subComponents[name] = specEntry;
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `buildSubsetPrompt: unknown component(s) absent from fullSpec.components: ${missing.join(", ")}`,
+    );
+  }
+  const subGroups = (fullSpec.componentGroups ?? [])
+    .map((g) => ({
+      ...g,
+      components: g.components.filter((c) => subset.has(c)),
+    }))
+    .filter((g) => g.components.length > 0);
+  return generatePrompt({
+    root: "Card",
+    components: subComponents,
+    componentGroups: subGroups,
+    inlineMode: true,
+    examples,
+    additionalRules: HUGUR_COMMON_RULES,
+  });
+}
+
 export default function buildSpec() {
   const fullSpec = hugurFullLibrary.toSpec();
   const fullPrompt = hugurFullLibrary.prompt({
@@ -70,32 +113,8 @@ export default function buildSpec() {
     additionalRules: HUGUR_COMMON_RULES,
   });
 
-  const buildSubsetPrompt = (names: readonly string[], examples: string[]) => {
-    const subset = new Set<string>(names);
-    const subComponents: Record<string, { signature: string; description?: string }> = {};
-    for (const name of names) {
-      if (fullSpec.components[name]) {
-        subComponents[name] = fullSpec.components[name];
-      }
-    }
-    const subGroups = (fullSpec.componentGroups ?? [])
-      .map((g) => ({
-        ...g,
-        components: g.components.filter((c) => subset.has(c)),
-      }))
-      .filter((g) => g.components.length > 0);
-    return generatePrompt({
-      root: "Card",
-      components: subComponents,
-      componentGroups: subGroups,
-      inlineMode: true,
-      examples,
-      additionalRules: HUGUR_COMMON_RULES,
-    });
-  };
-
-  const compactPrompt = buildSubsetPrompt(COMPACT_COMPONENT_NAMES, COMPACT_EXAMPLES);
-  const microPrompt = buildSubsetPrompt(MICRO_COMPONENT_NAMES, COMPACT_EXAMPLES.slice(0, 3));
+  const compactPrompt = buildSubsetPrompt(fullSpec, COMPACT_COMPONENT_NAMES, COMPACT_EXAMPLES);
+  const microPrompt = buildSubsetPrompt(fullSpec, MICRO_COMPONENT_NAMES, COMPACT_EXAMPLES.slice(0, 3));
 
   return {
     version: "1.0.0",

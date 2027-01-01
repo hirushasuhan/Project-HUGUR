@@ -9,8 +9,8 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
-from ..chat_jobs import (
-    _agent_executor,
+from ..chat_jobs import _agent_executor
+from ..events import (
     _extract_cowork_str,
     _extract_cowork_str_list,
     _publish_cowork_event,
@@ -30,16 +30,16 @@ from ..router import RouteContext, RouteRegistry
 from ..system_service import _run_cowork_background_loop
 
 
-def _get_route_42(self: Any, ctx: RouteContext) -> None:
+def get_cowork_runbooks(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "runbooks": list(NEXUS_RUNBOOKS.values())})
 
 
-def _get_route_69(self: Any, ctx: RouteContext) -> None:
+def get_cowork_tasks(self: Any, ctx: RouteContext) -> None:
     tasks = _cowork_orchestrator.list_tasks(limit=30)
     self._send_json({"success": True, "tasks": [asdict(t) for t in tasks]})
 
 
-def _get_route_70(self: Any, ctx: RouteContext) -> None:
+def get_cowork_tasks_graph(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     tid = query_params.get("task_id", [""])[0].strip()
     task = _cowork_orchestrator.get_task(tid)
@@ -64,12 +64,12 @@ def _get_route_70(self: Any, ctx: RouteContext) -> None:
         self._send_json({"success": True, "task_id": tid, "graph": None, "mermaid": ""})
 
 
-def _get_route_71(self: Any, ctx: RouteContext) -> None:
+def get_cowork_folders(self: Any, ctx: RouteContext) -> None:
     folders = _connected_folders_mgr.list_folders()
     self._send_json({"success": True, "folders": [asdict(f) for f in folders]})
 
 
-def _get_route_72(self: Any, ctx: RouteContext) -> None:
+def get_cowork_memory(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     m_type = query_params.get("type", [None])[0]
     mems = _auto_memory_mgr.list_all(mem_type=m_type)
@@ -83,7 +83,7 @@ def _get_route_72(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _get_route_73(self: Any, ctx: RouteContext) -> None:
+def get_cowork_voice(self: Any, ctx: RouteContext) -> None:
     profile = _stylometry_analyzer.load_profile()
     self._send_json(
         {
@@ -93,7 +93,7 @@ def _get_route_73(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_185(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_create(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     title = body.get("title", "Cowork Task").strip()
     goal = body.get("goal", "").strip()
@@ -118,7 +118,7 @@ def _post_route_185(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "task": asdict(task)})
 
 
-def _post_route_186(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_run_auto(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tid = body.get("task_id", "").strip()
     mode = body.get("mode", "team")
@@ -126,7 +126,7 @@ def _post_route_186(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": True, "task_id": tid, "status": "running"})
 
 
-def _post_route_187(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_progress(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tid = body.get("task_id", "").strip()
     msg = body.get("message", "").strip()
@@ -139,7 +139,7 @@ def _post_route_187(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": ok_p, "task_id": tid})
 
 
-def _post_route_188(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_complete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tid = body.get("task_id", "").strip()
     summary = body.get("summary", "").strip()
@@ -150,7 +150,7 @@ def _post_route_188(self: Any, ctx: RouteContext) -> None:
     self._send_json({"success": ok_c, "task_id": tid})
 
 
-def _post_route_189(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_pause(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tid = body.get("task_id", "").strip()
     reason = body.get("reason", "Paused by user.").strip()
@@ -166,7 +166,7 @@ def _post_route_189(self: Any, ctx: RouteContext) -> None:
     )
 
 
-def _post_route_190(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_resume(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tid = body.get("task_id", "").strip()
     resumed = _cowork_orchestrator.resume_task(tid)
@@ -188,7 +188,7 @@ def _post_route_190(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_191(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_cancel(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tid, tid_err = _extract_cowork_str(body, "task_id", required=True)
     reason, reason_err = _extract_cowork_str(
@@ -220,7 +220,7 @@ def _post_route_191(self: Any, ctx: RouteContext) -> None:
             )
 
 
-def _post_route_192(self: Any, ctx: RouteContext) -> None:
+def post_cowork_folders_connect(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     host_p, path_err = _extract_cowork_str(body, "path", required=True)
     name, name_err = _extract_cowork_str(body, "name", required=False, default="")
@@ -236,7 +236,7 @@ def _post_route_192(self: Any, ctx: RouteContext) -> None:
             self._send_json({"success": False, "error": str(e)}, status=400)
 
 
-def _post_route_193(self: Any, ctx: RouteContext) -> None:
+def post_cowork_folders_disconnect(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     fid, fid_err = _extract_cowork_str(body, "folder_id", required=True)
     if fid_err:
@@ -255,7 +255,7 @@ def _post_route_193(self: Any, ctx: RouteContext) -> None:
             )
 
 
-def _post_route_194(self: Any, ctx: RouteContext) -> None:
+def post_cowork_memory_save(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     mt, mt_err = _extract_cowork_str(
         body, "mem_type", required=False, default="user", allow_null=False
@@ -284,7 +284,7 @@ def _post_route_194(self: Any, ctx: RouteContext) -> None:
             )
 
 
-def _post_route_195(self: Any, ctx: RouteContext) -> None:
+def post_cowork_memory_delete(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     mt, mt_err = _extract_cowork_str(
         body, "mem_type", required=False, default="user", allow_null=False
@@ -306,7 +306,7 @@ def _post_route_195(self: Any, ctx: RouteContext) -> None:
             )
 
 
-def _post_route_196(self: Any, ctx: RouteContext) -> None:
+def post_cowork_memory_clear(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     mt, mt_err = _extract_cowork_str(
         body, "mem_type", required=False, default="", allow_null=True
@@ -334,7 +334,7 @@ def _post_route_196(self: Any, ctx: RouteContext) -> None:
             )
 
 
-def _post_route_197(self: Any, ctx: RouteContext) -> None:
+def post_cowork_voice_analyze(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     samples = body.get("samples", [])
     tone = body.get("tone")
@@ -351,7 +351,7 @@ def _post_route_197(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_198(self: Any, ctx: RouteContext) -> None:
+def post_cowork_voice_delete(self: Any, ctx: RouteContext) -> None:
     ok_del = _stylometry_analyzer.delete_profile()
     if ok_del:
         self._send_json({"success": True})
@@ -364,7 +364,7 @@ def _post_route_198(self: Any, ctx: RouteContext) -> None:
         )
 
 
-def _post_route_199(self: Any, ctx: RouteContext) -> None:
+def post_cowork_council(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     c_prompt = body.get("prompt", "").strip()
     c_models = body.get("models")
@@ -380,7 +380,7 @@ def _post_route_199(self: Any, ctx: RouteContext) -> None:
             self._send_json({"success": False, "error": str(e)}, status=500)
 
 
-def _post_route_200(self: Any, ctx: RouteContext) -> None:
+def post_cowork_tasks_handoff(self: Any, ctx: RouteContext) -> None:
     body = ctx.body
     tid, tid_err = _extract_cowork_str(body, "task_id", required=True)
     decisions, dec_err = _extract_cowork_str_list(body, "decisions")
@@ -407,59 +407,89 @@ def _post_route_200(self: Any, ctx: RouteContext) -> None:
 
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `cowork` routes on the central RouteRegistry."""
-    registry.register("GET", "/api/cowork/runbooks", _get_route_42, namespace="cowork")
-    registry.register("GET", "/api/cowork/tasks", _get_route_69, namespace="cowork")
     registry.register(
-        "GET", "/api/cowork/tasks/graph", _get_route_70, namespace="cowork"
+        "GET", "/api/cowork/runbooks", get_cowork_runbooks, namespace="cowork"
     )
-    registry.register("GET", "/api/cowork/folders", _get_route_71, namespace="cowork")
-    registry.register("GET", "/api/cowork/memory", _get_route_72, namespace="cowork")
-    registry.register("GET", "/api/cowork/voice", _get_route_73, namespace="cowork")
+    registry.register("GET", "/api/cowork/tasks", get_cowork_tasks, namespace="cowork")
     registry.register(
-        "POST", "/api/cowork/tasks/create", _post_route_185, namespace="cowork"
+        "GET", "/api/cowork/tasks/graph", get_cowork_tasks_graph, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/tasks/run_auto", _post_route_186, namespace="cowork"
+        "GET", "/api/cowork/folders", get_cowork_folders, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/tasks/progress", _post_route_187, namespace="cowork"
+        "GET", "/api/cowork/memory", get_cowork_memory, namespace="cowork"
+    )
+    registry.register("GET", "/api/cowork/voice", get_cowork_voice, namespace="cowork")
+    registry.register(
+        "POST", "/api/cowork/tasks/create", post_cowork_tasks_create, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/tasks/complete", _post_route_188, namespace="cowork"
+        "POST",
+        "/api/cowork/tasks/run_auto",
+        post_cowork_tasks_run_auto,
+        namespace="cowork",
     )
     registry.register(
-        "POST", "/api/cowork/tasks/pause", _post_route_189, namespace="cowork"
+        "POST",
+        "/api/cowork/tasks/progress",
+        post_cowork_tasks_progress,
+        namespace="cowork",
     )
     registry.register(
-        "POST", "/api/cowork/tasks/resume", _post_route_190, namespace="cowork"
+        "POST",
+        "/api/cowork/tasks/complete",
+        post_cowork_tasks_complete,
+        namespace="cowork",
     )
     registry.register(
-        "POST", "/api/cowork/tasks/cancel", _post_route_191, namespace="cowork"
+        "POST", "/api/cowork/tasks/pause", post_cowork_tasks_pause, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/folders/connect", _post_route_192, namespace="cowork"
+        "POST", "/api/cowork/tasks/resume", post_cowork_tasks_resume, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/folders/disconnect", _post_route_193, namespace="cowork"
+        "POST", "/api/cowork/tasks/cancel", post_cowork_tasks_cancel, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/memory/save", _post_route_194, namespace="cowork"
+        "POST",
+        "/api/cowork/folders/connect",
+        post_cowork_folders_connect,
+        namespace="cowork",
     )
     registry.register(
-        "POST", "/api/cowork/memory/delete", _post_route_195, namespace="cowork"
+        "POST",
+        "/api/cowork/folders/disconnect",
+        post_cowork_folders_disconnect,
+        namespace="cowork",
     )
     registry.register(
-        "POST", "/api/cowork/memory/clear", _post_route_196, namespace="cowork"
+        "POST", "/api/cowork/memory/save", post_cowork_memory_save, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/voice/analyze", _post_route_197, namespace="cowork"
+        "POST",
+        "/api/cowork/memory/delete",
+        post_cowork_memory_delete,
+        namespace="cowork",
     )
     registry.register(
-        "POST", "/api/cowork/voice/delete", _post_route_198, namespace="cowork"
+        "POST", "/api/cowork/memory/clear", post_cowork_memory_clear, namespace="cowork"
     )
     registry.register(
-        "POST", "/api/cowork/council", _post_route_199, namespace="cowork"
+        "POST",
+        "/api/cowork/voice/analyze",
+        post_cowork_voice_analyze,
+        namespace="cowork",
     )
     registry.register(
-        "POST", "/api/cowork/tasks/handoff", _post_route_200, namespace="cowork"
+        "POST", "/api/cowork/voice/delete", post_cowork_voice_delete, namespace="cowork"
+    )
+    registry.register(
+        "POST", "/api/cowork/council", post_cowork_council, namespace="cowork"
+    )
+    registry.register(
+        "POST",
+        "/api/cowork/tasks/handoff",
+        post_cowork_tasks_handoff,
+        namespace="cowork",
     )

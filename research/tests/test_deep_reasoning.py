@@ -15,22 +15,25 @@ from unittest import mock
 
 RESEARCH_DIR = Path(__file__).resolve().parents[1]
 
-from crash_reasoning_mcp import (  # noqa: E402
+from research.crash_reasoning_mcp import (  # noqa: E402
     CRASH_SERVER_INFO,
     MCP_PROTOCOL_VERSION,
     CrashMCPServer,
     CRASHTracker,
     run_stdio_server,
 )
-from mcp_stdio_server import DEFAULT_MCP_PROTOCOL_VERSION, run_jsonrpc_stdio_loop  # noqa: E402
-from reasoning_engine import (  # noqa: E402
+from research.mcp_stdio_server import (  # noqa: E402
+    DEFAULT_MCP_PROTOCOL_VERSION,
+    run_jsonrpc_stdio_loop,
+)
+from research.reasoning_engine import (  # noqa: E402
     InferenceScaler,
     RadialExplorer,
     ThinkToolsPipeline,
     TreeOfThoughtsEngine,
 )
-from thinking_engine import compute_adaptive_context_budget  # noqa: E402
-from thought_graph import SubconsciousBlackboard, ThoughtGraph  # noqa: E402
+from research.thinking_engine import compute_adaptive_context_budget  # noqa: E402
+from research.thought_graph import SubconsciousBlackboard, ThoughtGraph  # noqa: E402
 
 
 class TestThoughtGraphAndContextBudget(unittest.TestCase):
@@ -223,7 +226,7 @@ class TestThoughtGraphAndContextBudget(unittest.TestCase):
 
             # Negative control: os.replace failure must clean up temporary file
             with mock.patch(
-                "thought_graph.os.replace",
+                "research.thought_graph.os.replace",
                 side_effect=OSError("simulated replace failure"),
             ):
                 with self.assertRaises(OSError):

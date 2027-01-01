@@ -31,12 +31,14 @@ if __package__ == "research":
     from research.atomic_io import atomic_write_text
     from research.subprocess_win32 import no_window_kwargs
 else:
-    import hardware_telemetry
-    import ingest
-    import model_family_spec
-    import model_resource_manager
-    from atomic_io import atomic_write_text
-    from subprocess_win32 import no_window_kwargs
+    from research import (
+        hardware_telemetry,
+        ingest,
+        model_family_spec,
+        model_resource_manager,
+    )
+    from research.atomic_io import atomic_write_text
+    from research.subprocess_win32 import no_window_kwargs
 
 
 CURATED_FINETUNE_RECIPES: dict[str, dict[str, Any]] = {

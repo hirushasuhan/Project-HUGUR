@@ -16,21 +16,39 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import deque
+from collections.abc import Callable
 from typing import Any
 
 sys.dont_write_bytecode = True
 
+_LOADING_MODEL_PROVIDER: Callable[[], str | None] | None = None
+_PRELOAD_ERROR_PROVIDER: Callable[[], dict[str, Any] | None] | None = None
+
+
+def register_preload_state_providers(
+    loading_provider: Callable[[], str | None],
+    error_provider: Callable[[], dict[str, Any] | None],
+) -> None:
+    """Register preload status readers from models_ollama without circular imports."""
+    global _LOADING_MODEL_PROVIDER, _PRELOAD_ERROR_PROVIDER
+    _LOADING_MODEL_PROVIDER = loading_provider
+    _PRELOAD_ERROR_PROVIDER = error_provider
+
+
 from .lazy import (
     WorkspaceGraphBridge,
+    _cowork_orchestrator,
     _LazyModuleProxy,
     _LazySingletonProxy,
     _open_ollama_loopback,
+    asdict,
     ephemeral_policy,
     hardware_deep_probe,
     list_available_cloud_models,
     memory_optimizer,
 )
 from .logging_store import _log
+from .singletons import _get_active_sidecar_manager
 
 _MAX_STATUS_SSE_CLIENTS = 16
 
@@ -438,10 +456,8 @@ class RuntimeTelemetryBroadcaster:
                         if self._should_stop_locked(gen):
                             break
 
-                from . import models_service as _models_service
-
                 try:
-                    sc_mgr = _models_service._get_active_sidecar_manager()
+                    sc_mgr = _get_active_sidecar_manager()
                     snap = _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=sc_mgr)
                 except Exception:
                     _log.debug(
@@ -451,8 +467,16 @@ class RuntimeTelemetryBroadcaster:
                     time.sleep(0.25)
                     continue
 
-                snap["loading_model"] = _models_service._get_loading_model()
-                snap["preload_error"] = _models_service._get_preload_error()
+                snap["loading_model"] = (
+                    _LOADING_MODEL_PROVIDER()
+                    if _LOADING_MODEL_PROVIDER is not None
+                    else None
+                )
+                snap["preload_error"] = (
+                    _PRELOAD_ERROR_PROVIDER()
+                    if _PRELOAD_ERROR_PROVIDER is not None
+                    else None
+                )
                 preload_err = snap.get("preload_error")
                 preload_err_ts = (
                     preload_err.get("timestamp")
@@ -594,11 +618,7 @@ def _trigger_local_model_load_lifecycle(model_name: str, preload: bool = True) -
 
     if _is_cloud_or_auto_model_name(model_name):
         # Do not attempt Ollama preload for Auto or cloud models; reconcile existing local state
-        from . import models_service as _models_service
-
-        _runtime_lifecycle_mgr.get_snapshot(
-            sidecar_mgr=_models_service._get_active_sidecar_manager()
-        )
+        _runtime_lifecycle_mgr.get_snapshot(sidecar_mgr=_get_active_sidecar_manager())
         return
 
     low = model_name.lower()
@@ -768,3 +788,79 @@ def _get_shared_deep_hardware_snapshot(
     cpu_sample_ms: int = 15, fresh: bool = False
 ) -> dict[str, Any]:
     return _DEEP_HW_SNAPSHOT_COORDINATOR.get(cpu_sample_ms=cpu_sample_ms, fresh=fresh)
+
+
+def _extract_cowork_str(
+    body: Any,
+    field: str,
+    *,
+    required: bool = False,
+    allow_null: bool = False,
+    default: str = "",
+) -> tuple[str, str | None]:
+    """Safely extract and trim a string field from a Cowork JSON body."""
+    if not isinstance(body, dict) or field not in body:
+        if required:
+            return "", f"Missing required field '{field}'."
+        return default, None
+
+    raw = body.get(field)
+    if raw is None:
+        if required or not allow_null:
+            return "", f"Field '{field}' must be a non-empty string."
+        return default, None
+
+    if not isinstance(raw, str):
+        return "", f"Field '{field}' must be a string."
+
+    trimmed = raw.strip()
+    if not trimmed:
+        if required or not allow_null:
+            return "", f"Field '{field}' must be a non-empty string."
+        return default, None
+
+    return trimmed, None
+
+
+def _extract_cowork_str_list(body: Any, field: str) -> tuple[list[str], str | None]:
+    """Safely extract an optional list of non-empty trimmed strings from a JSON body."""
+    if not isinstance(body, dict) or field not in body or body.get(field) is None:
+        return [], None
+
+    raw = body.get(field)
+    if not isinstance(raw, list):
+        return [], f"Field '{field}' must be a list of strings."
+
+    result: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            return [], f"All items in '{field}' must be strings."
+        trimmed = item.strip()
+        if trimmed:
+            result.append(trimmed)
+    return result, None
+
+
+def _publish_cowork_event(task_id: str, action: str = "update") -> None:
+    """Publish a Cowork task state transition over the multiplexed SSE bus."""
+    try:
+        task_obj = _cowork_orchestrator.get_task(task_id) if task_id else None
+        if task_obj is None:
+            return
+        task_dict = asdict(task_obj)
+        st = str(task_dict.get("status") or "").upper()
+        is_terminal = st in ("COMPLETED", "FAILED", "CANCELLED")
+        _bridge_event_bus.publish(
+            "cowork",
+            {
+                "action": action,
+                "task_id": task_dict.get("task_id", task_id),
+                "status": st,
+                "title": task_dict.get("title", ""),
+                "mode": task_dict.get("mode", ""),
+                "task": task_dict,
+            },
+            background_eligible=is_terminal,
+        )
+    except Exception:
+        _log.debug("_publish_cowork_event failed", exc_info=True)

@@ -1,4 +1,4 @@
-"""Makes repo root and research/ importable when tests run via `cd research && python -m unittest`."""
+"""Makes repo root importable so tests enforce canonical `research.*` package imports."""
 
 import atexit
 import os
@@ -8,9 +8,8 @@ from pathlib import Path
 
 _RESEARCH_DIR = Path(__file__).resolve().parent.parent
 _REPO_ROOT = _RESEARCH_DIR.parent
-for _path in (str(_REPO_ROOT), str(_RESEARCH_DIR)):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 # Isolate all tests from the persistent default shadow log
 if (

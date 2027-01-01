@@ -279,14 +279,18 @@ class TestFollowupHttpHandler(unittest.TestCase):
         return handler, responses
 
     def test_handler_rejects_missing_turn_fields(self):
+        from desktop.bridge.controllers.chat import handle_chat_followups
+
         handler, responses = self._make_handler()
-        handler._handle_chat_followups({"user_prompt": "", "assistant_response": "hi"})
+        handle_chat_followups(handler, {"user_prompt": "", "assistant_response": "hi"})
         self.assertEqual(len(responses), 1)
         payload, status = responses[0]
         self.assertEqual(status, 400)
         self.assertFalse(payload["success"])
 
     def test_handler_returns_generated_followups(self):
+        from desktop.bridge.controllers.chat import handle_chat_followups
+
         handler, responses = self._make_handler()
         expected = {
             "success": True,
@@ -296,12 +300,13 @@ class TestFollowupHttpHandler(unittest.TestCase):
         with patch.object(
             bridge_server, "_generate_chat_followups", return_value=expected
         ) as mock_gen:
-            handler._handle_chat_followups(
+            handle_chat_followups(
+                handler,
                 {
                     "user_prompt": "How do I index SQLite?",
                     "assistant_response": "Use CREATE INDEX.",
                     "model": "llama3.2:3b",
-                }
+                },
             )
         mock_gen.assert_called_once()
         self.assertEqual(responses, [(expected, 200)])

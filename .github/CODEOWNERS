@@ -37,6 +37,17 @@
 /pyproject.toml @hirushasuhan
 /.stylelintrc.json @hirushasuhan
 /eslint.config.mjs @hirushasuhan
+/.pre-commit-config.yaml @hirushasuhan
+/tools/requirements-ruff.txt @hirushasuhan
+/tools/requirements-mypy.txt @hirushasuhan
+/research/requirements-ci.txt @hirushasuhan
+/desktop/requirements-playwright.txt @hirushasuhan
+/tools/stylelint/package.json @hirushasuhan
+/tools/stylelint/package-lock.json @hirushasuhan
+/tools/axe/package.json @hirushasuhan
+/tools/axe/package-lock.json @hirushasuhan
+/tools/eslint/package.json @hirushasuhan
+/tools/eslint/package-lock.json @hirushasuhan
 
 # --- Domain 1: Win32 & Linux Sandboxing and Execution Guards ---
 /research/sandbox.py @hirushasuhan
@@ -56,6 +67,8 @@
 # --- Domain 2: Ed25519 Verification, Updater & Release Packaging ---
 /research/ed25519_ref.py @hirushasuhan
 /research/updater.py @hirushasuhan
+/research/atomic_io.py @hirushasuhan
+/research/hash_utils.py @hirushasuhan
 /research/sign_release.py @hirushasuhan
 /research/pai_setup.py @hirushasuhan
 /desktop/apply_pending_update.py @hirushasuhan
@@ -77,8 +90,10 @@
 /research/outbound_policy.py @hirushasuhan
 /research/raw_http.py @hirushasuhan
 /research/internet_service.py @hirushasuhan
+/research/search_providers.py @hirushasuhan
 /research/network_pipeline.py @hirushasuhan
 /research/cloud_ai.py @hirushasuhan
+/research/reasoning_effort.py @hirushasuhan
 /research/data_verifier.py @hirushasuhan
 /research/ingest.py @hirushasuhan
 /research/safe_xml.py @hirushasuhan
@@ -89,11 +104,11 @@
 
 # --- Domain 4: GGUF KV-Cache Memory Sizing & Local Sidecar Lifecycle ---
 /research/model_resource_manager.py @hirushasuhan
+/research/model_hub.py @hirushasuhan
 /research/memory_optimizer.py @hirushasuhan
 /research/memory_probe.py @hirushasuhan
 /research/model_family_spec.py @hirushasuhan
 /research/model_profiles.json @hirushasuhan
-/research/model_hub.py @hirushasuhan
 /research/service_manager.py @hirushasuhan
 /research/linux_binary_resolver.py @hirushasuhan
 /research/local_sidecars.py @hirushasuhan
@@ -103,19 +118,23 @@
 
 # --- Domain 5: Rust Policy Core, pai_core_ext & Cross-Language Conformance ---
 /core/ @hirushasuhan
+/research/__init__.py @hirushasuhan
 /research/pai_core_bridge.py @hirushasuhan
 /research/pai_core_ext.py @hirushasuhan
+/research/value_codec.py @hirushasuhan
 /research/conformance.py @hirushasuhan
 /research/conformance/ @hirushasuhan
 
 # --- Domain 6: Tauri Desktop Shell, Capabilities, Security-Critical UI & Bridge Package ---
+/desktop/__init__.py @hirushasuhan
 /desktop/bridge_server.py @hirushasuhan
 /desktop/bridge/ @hirushasuhan
 /desktop/workspace_guard.py @hirushasuhan
-/desktop/desktop_launcher.py @hirushasuhan
 /desktop/attachment_vault.py @hirushasuhan
 /desktop/linux_portal.py @hirushasuhan
 /desktop/platform_ops.py @hirushasuhan
+/desktop/desktop_launcher.py @hirushasuhan
+/research/path_security.py @hirushasuhan
 /desktop/src-tauri/ @hirushasuhan
 /desktop/src-tauri/tauri.conf.json @hirushasuhan
 /desktop/src-tauri/gen/schemas/capabilities.json @hirushasuhan
@@ -145,6 +164,7 @@
 # --- Threat-Model Triggered Surfaces: CLI & Agent Commands ---
 /research/hugur.py @hirushasuhan
 /research/pai.py @hirushasuhan
+/research/cli_server.py @hirushasuhan
 /research/shell.py @hirushasuhan
 /research/main.py @hirushasuhan
 /research/agent_core.py @hirushasuhan
@@ -194,3 +214,38 @@
 /research/memory_reflector.py @hirushasuhan
 /research/finetune_studio.py @hirushasuhan
 /research/ephemeral_policy.py @hirushasuhan
+
+# --- Transitive imports extracted by research monolith splits (#731/#767) ---
+/research/_bridge_pkg/__init__.py @hirushasuhan
+/research/_bridge_pkg/telemetry.py @hirushasuhan
+/research/_bridge_pkg/worker.py @hirushasuhan
+/research/_facade_utils.py @hirushasuhan
+/research/_multi_agent_pkg/__init__.py @hirushasuhan
+/research/_multi_agent_pkg/collaborative.py @hirushasuhan
+/research/_multi_agent_pkg/office.py @hirushasuhan
+/research/_multi_agent_pkg/policy.py @hirushasuhan
+/research/_multi_agent_pkg/workflows.py @hirushasuhan
+/research/_pai_pkg/__init__.py @hirushasuhan
+/research/_pai_pkg/cmd_chat.py @hirushasuhan
+/research/_pai_pkg/cmd_code.py @hirushasuhan
+/research/_pai_pkg/cmd_docs.py @hirushasuhan
+/research/_pai_pkg/dispatch.py @hirushasuhan
+/research/_pai_pkg/doctor.py @hirushasuhan
+/research/_pai_pkg/parser.py @hirushasuhan
+/research/_pai_pkg/runtime.py @hirushasuhan
+/research/_shell_pkg/__init__.py @hirushasuhan
+/research/_shell_pkg/dispatch.py @hirushasuhan
+/research/_shell_pkg/model_state.py @hirushasuhan
+/research/_shell_pkg/parser.py @hirushasuhan
+/research/_shell_pkg/project_ops.py @hirushasuhan
+/research/_shell_pkg/repl.py @hirushasuhan
+/research/_shell_pkg/scaffold.py @hirushasuhan
+/research/_shell_pkg/skills.py @hirushasuhan
+/research/_shell_pkg/terminal.py @hirushasuhan
+/research/_verify_loop_pkg/__init__.py @hirushasuhan
+/research/_verify_loop_pkg/contracts.py @hirushasuhan
+/research/_verify_loop_pkg/models.py @hirushasuhan
+/research/authenticode_verifier.py @hirushasuhan
+/research/gguf_utils.py @hirushasuhan
+/research/sidecar_memory_hooks.py @hirushasuhan
+/research/updater_errors.py @hirushasuhan

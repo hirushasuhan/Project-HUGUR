@@ -32,20 +32,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import ingest, local_sidecars, net_guard
-    from research.subprocess_win32 import no_window_kwargs
-except ModuleNotFoundError:
-    import ingest
-    import local_sidecars
-    import net_guard
-    from subprocess_win32 import no_window_kwargs
+from research import ingest, local_sidecars, net_guard
+from research.subprocess_win32 import no_window_kwargs
 
-if __package__:
-    from .hash_utils import sha256_file
-else:
-    from hash_utils import sha256_file
-
+from .hash_utils import sha256_file
 
 ALLOWED_PROVISION_HOSTS = (
     "github.com",

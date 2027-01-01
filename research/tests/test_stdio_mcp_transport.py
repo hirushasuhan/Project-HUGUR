@@ -12,9 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-import capabilities
-import mcp_client
-import mcp_hub
+from research import capabilities, mcp_client, mcp_hub
 
 
 def _synth_token() -> str:
@@ -401,7 +399,8 @@ while True:
                 os.environ, {"OPENAI_API_KEY": "sk-" + ("X" * 32)}, clear=False
             ):
                 with patch(
-                    "mcp_client.no_window_kwargs", wraps=mcp_client.no_window_kwargs
+                    "research.mcp_client.no_window_kwargs",
+                    wraps=mcp_client.no_window_kwargs,
                 ) as spy_no_win:
                     info = hub.connect_server_config(cfg, confirm_fn=lambda _req: True)
                     try:

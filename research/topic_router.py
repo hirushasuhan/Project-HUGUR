@@ -29,9 +29,9 @@ if __package__ == "research":
         resolve_conversational_coreference,
     )
 else:
-    import ingest
-    from conversation_dag import ConversationDAG, TopicBranch
-    from thinking_engine import (
+    from research import ingest
+    from research.conversation_dag import ConversationDAG, TopicBranch
+    from research.thinking_engine import (
         _CONTINUATION_PHRASE_RE,
         _COREF_FILLER,
         _STRONG_PRONOUN_RE,

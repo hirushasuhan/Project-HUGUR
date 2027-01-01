@@ -20,11 +20,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-try:
-    from research import ingest
-except ModuleNotFoundError:
-    import ingest
-
+from research import ingest
 
 _TRACE_WRITE_LOCK = threading.Lock()
 _EXPECT_KINDS = frozenset({"contains", "regex", "schema", "constraint", "checkpoints"})

@@ -10,12 +10,8 @@ from __future__ import annotations
 
 import re
 
-if __package__:
-    from .ast_guard import check_source
-    from .symbolic_core import EvidenceAtom, GroundingValidator, IntentKind
-else:
-    from ast_guard import check_source  # type: ignore[no-redef]
-    from symbolic_core import EvidenceAtom, GroundingValidator, IntentKind  # type: ignore[no-redef]
+from research.ast_guard import check_source
+from research.symbolic_core import EvidenceAtom, GroundingValidator, IntentKind
 
 
 class CodeSynthesizer:

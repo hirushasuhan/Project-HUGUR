@@ -24,10 +24,7 @@ import threading
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-try:
-    from research import path_security
-except ImportError:
-    import path_security  # type: ignore[no-redef]
+from research import path_security
 
 # AI cliché words to track and avoid
 AI_CLICHE_WORDS = {

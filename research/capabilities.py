@@ -239,10 +239,7 @@ def create_agent_capability_broker(
     """
     Constructs a ToolBroker pre-configured with agent tools (GraphQL, MCP, safe I/O).
     """
-    try:
-        from research.graphql_agent import execute_graphql_tool, introspect_graphql_tool
-    except ModuleNotFoundError:
-        from graphql_agent import execute_graphql_tool, introspect_graphql_tool
+    from research.graphql_agent import execute_graphql_tool, introspect_graphql_tool
 
     base_tools = [
         Tool("execute_graphql", Risk.NETWORK_OUT, execute_graphql_tool),

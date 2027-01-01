@@ -10,7 +10,7 @@ try:
 except ImportError:
     from research.tests import _bootstrap  # noqa: F401
 
-import model_family_spec as mfs
+from research import model_family_spec as mfs
 
 
 class TestModelFamilySpec(unittest.TestCase):
