@@ -179,7 +179,9 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
         page.wait_for_function(
             "typeof updateUnifiedHeaderTrigger === 'function' && typeof renderRuntimeTelemetry === 'function'"
         )
-        page.wait_for_timeout(150)
+        page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
         return browser, context, page
 
     def test_loading_badge_contrast_dark_and_light_themes(self) -> None:
@@ -199,7 +201,13 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                         "(t) => document.documentElement.setAttribute('data-theme', t)",
                         theme,
                     )
-                    page.wait_for_timeout(220)
+                    page.evaluate(
+                        """() => Promise.all(
+                            document.getAnimations()
+                                .filter((a) => a instanceof CSSTransition)
+                                .map((a) => a.finished.catch(() => {}))
+                        ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+                    )
                     metrics = page.evaluate(
                         """() => {
                             const parseRgba = (str) => {
