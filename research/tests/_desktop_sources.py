@@ -117,6 +117,47 @@ def read_desktop_views_css(repo_root: Path | None = None) -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in ordered)
 
 
+def read_desktop_components_css(repo_root: Path | None = None) -> str:
+    """Read and concatenate desktop/ui/styles/components*.css in cascade order."""
+    root = repo_root or _DEFAULT_REPO_ROOT
+    styles_dir = root / "desktop" / "ui" / "styles"
+    ordered: list[Path] = []
+    seen: set[Path] = set()
+    for name in (
+        "components_popups.css",
+        "components.css",
+        "components_overlays.css",
+        "components_dock_compare.css",
+    ):
+        cand = styles_dir / name
+        if cand.is_file():
+            ordered.append(cand)
+            seen.add(cand.resolve())
+    for cand in sorted(styles_dir.glob("components*.css")):
+        if cand.resolve() not in seen:
+            ordered.append(cand)
+            seen.add(cand.resolve())
+    return "\n".join(p.read_text(encoding="utf-8") for p in ordered)
+
+
+def read_desktop_layout_css(repo_root: Path | None = None) -> str:
+    """Read and concatenate desktop/ui/styles/layout*.css in cascade order."""
+    root = repo_root or _DEFAULT_REPO_ROOT
+    styles_dir = root / "desktop" / "ui" / "styles"
+    ordered: list[Path] = []
+    seen: set[Path] = set()
+    for name in ("layout.css", "layout_workspace.css"):
+        cand = styles_dir / name
+        if cand.is_file():
+            ordered.append(cand)
+            seen.add(cand.resolve())
+    for cand in sorted(styles_dir.glob("layout*.css")):
+        if cand.resolve() not in seen:
+            ordered.append(cand)
+            seen.add(cand.resolve())
+    return "\n".join(p.read_text(encoding="utf-8") for p in ordered)
+
+
 def read_desktop_bridge_py(repo_root: Path | None = None) -> str:
     """Read and concatenate desktop/bridge_server.py and desktop/bridge/**/*.py."""
     root = repo_root or _DEFAULT_REPO_ROOT

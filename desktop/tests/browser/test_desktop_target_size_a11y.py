@@ -144,7 +144,9 @@ class TestDesktopTargetSizeStatic(unittest.TestCase):
         )
 
     def test_interactive_target_min_utility_defined_in_components_layer(self) -> None:
-        css = COMPONENTS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_components_css_source
+
+        css = read_all_components_css_source()
         self.assertIn("@layer components", css)
         self.assertIn(".interactive-target-min", css)
         self.assertRegex(
