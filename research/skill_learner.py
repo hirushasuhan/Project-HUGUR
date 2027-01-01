@@ -65,6 +65,7 @@ class InstinctRecord:
     project_ids: list[str] = field(default_factory=list)
     evidence_count: int = 1
     updated_at: float = 0.0
+    source_events: list[str] = field(default_factory=list)
 
 
 def compute_project_scope_id(project_path: str = "") -> str:
@@ -1177,6 +1178,9 @@ class SkillDistiller:
             return None
 
         combined = f"{u_txt}\n{a_txt}"
+        source_event_id = hashlib.sha256(
+            f"{session_id}\n{combined}".encode()
+        ).hexdigest()
         has_code_or_build = "```" in a_txt or bool(
             re.search(
                 r"\b(build|create|make|implement|design|refactor|fix|debug|hadanna|hadamu|liyamu)\b",
@@ -1273,6 +1277,7 @@ class SkillDistiller:
                     domain="code-style",
                     project_path=project_path,
                     confidence_delta=0.2,
+                    source_event_id=source_event_id,
                 )
             if style_res and first_learned is None:
                 first_learned = style_res
@@ -1286,6 +1291,7 @@ class SkillDistiller:
                 domain=dom,
                 project_path=project_path,
                 confidence_delta=0.15,
+                source_event_id=source_event_id,
             )
 
         # 3. Fallback custom workflow capture if user explicitly requested save
@@ -1739,6 +1745,8 @@ class SkillDistiller:
             copied = dict(x)
             if "project_ids" in copied and isinstance(copied["project_ids"], list):
                 copied["project_ids"] = list(copied["project_ids"])
+            if "source_events" in copied and isinstance(copied["source_events"], list):
+                copied["source_events"] = list(copied["source_events"])
             out.append(copied)
         return out
 
@@ -1820,6 +1828,30 @@ class SkillDistiller:
         domain: str = "workflow",
         project_path: str = "",
         confidence_delta: float = 0.15,
+        source_event_id: str = "",
+    ) -> InstinctRecord | None:
+        """Serialize recursive evidence updates and suppress ephemeral persistence."""
+        if ephemeral_policy.is_ephemeral_active():
+            return None
+        if ingest.scan_secret_content(source_event_id) is not None:
+            raise ValueError("Source event identifier contains credential material")
+        if source_event_id and not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,80}", source_event_id
+        ):
+            raise ValueError("Invalid source event identifier")
+        with self._instincts_lock:
+            return self._record_instinct(
+                trigger, action, domain, project_path, confidence_delta, source_event_id
+            )
+
+    def _record_instinct(
+        self,
+        trigger: str,
+        action: str,
+        domain: str = "workflow",
+        project_path: str = "",
+        confidence_delta: float = 0.15,
+        source_event_id: str = "",
     ) -> InstinctRecord | None:
         """Records an atomic instinct, isolated by project hash until proven across >= 2 projects."""
         t_clean = re.sub(r"[\r\n]+", " ", str(trigger or "")).strip()[:140]
@@ -1845,6 +1877,15 @@ class SkillDistiller:
 
         items = self._load_instincts()
         existing = next((x for x in items if x.get("id") == iid), None)
+        event_key = f"{proj_id}:{source_event_id}" if source_event_id else ""
+        if existing is not None and event_key in existing.get("source_events", []):
+            return InstinctRecord(
+                **{
+                    k: existing[k]
+                    for k in InstinctRecord.__dataclass_fields__
+                    if k in existing
+                }
+            )
         if existing is None:
             rec = InstinctRecord(
                 id=iid,
@@ -1856,6 +1897,7 @@ class SkillDistiller:
                 project_ids=[proj_id],
                 evidence_count=1,
                 updated_at=time.time(),
+                source_events=[event_key] if event_key else [],
             )
             items.append(asdict(rec))
             self._save_instincts(items)
@@ -1886,6 +1928,10 @@ class SkillDistiller:
         existing["evidence_count"] = ev_cnt
         existing["scope"] = "global" if promoted_global else "project"
         existing["updated_at"] = time.time()
+        if event_key:
+            existing["source_events"] = (
+                existing.get("source_events", []) + [event_key]
+            )[-100:]
         self._save_instincts(items)
         return InstinctRecord(
             **{
@@ -1982,6 +2028,14 @@ class SkillDistiller:
                 "auto_learned": s["auto_learned"],
                 "usage_count": s["usage_count"],
                 "forced": bool(s.get("forced", False)),
+                **(
+                    {
+                        "import_digest": s["import_digest"],
+                        "source_revision": s.get("source_revision", ""),
+                    }
+                    if s.get("import_digest")
+                    else {}
+                ),
             }
             for s in selected[:6]
             if s.get("id") and s["id"] != "_core_capabilities"
@@ -2026,6 +2080,9 @@ class SkillDistiller:
         criteria: Sequence[str] | None = None,
         max_rounds: int = 3,
         project_path: str = "",
+        held_out_scenarios: Sequence[str] | None = None,
+        max_model_calls: int = 64,
+        apply_changes: bool = True,
     ) -> dict[str, Any]:
         """Karpathy-style Executor -> Analyst -> Mutator self-improvement loop with security gates.
 
@@ -2033,192 +2090,17 @@ class SkillDistiller:
         mutation per round, screens every candidate through PluginScanner + secret scanner fail-closed,
         and keeps only mutations that strictly beat the baseline pass rate.
         """
-        existing = next(
-            (
-                p
-                for p in self.plugin_mgr.load_all_custom_plugins(
-                    project_path=project_path
-                )
-                if p.get("id") == skill_id
-            ),
-            None,
+        from research.skill_optimization import optimize_skill_with_autoresearch
+
+        return optimize_skill_with_autoresearch(
+            self,
+            skill_id,
+            llm_fn,
+            scenarios,
+            criteria,
+            max_rounds,
+            project_path,
+            held_out_scenarios,
+            max_model_calls,
+            apply_changes,
         )
-        if not existing:
-            return {
-                "success": False,
-                "error": f"Custom or learned skill '{skill_id}' not found.",
-            }
-
-        orig_prompt = str(
-            existing.get("raw_skill_md")
-            or existing.get("skill_prompt")
-            or existing.get("description")
-            or ""
-        ).strip()
-        if not orig_prompt:
-            return {"success": False, "error": "Skill prompt body is empty."}
-
-        test_scenarios = list(
-            scenarios
-            or [
-                f"Apply '{existing.get('name', skill_id)}' cleanly to a minimal production task and note edge cases.",
-                f"Handle an incomplete or noisy user request while enforcing all guardrails of '{existing.get('name', skill_id)}'.",
-            ]
-        )[:4]
-        eval_criteria = list(
-            criteria
-            or [
-                "Follows explicit workflow constraints without inventing ungrounded facts or placeholders",
-                "Handles edge cases and error states cleanly with runnable concrete steps",
-                "Maintains concise direct formatting matching user language register",
-            ]
-        )[:6]
-
-        def _evaluate_prompt(candidate_text: str) -> tuple[float, list[dict[str, Any]]]:
-            total_checks = 0
-            passed_checks = 0
-            failures: list[dict[str, Any]] = []
-            for idx, sc in enumerate(test_scenarios):
-                ok_exec, out_exec = llm_fn(
-                    f"<skill_under_test>\n{candidate_text}\n</skill_under_test>", sc
-                )
-                if not ok_exec or not (out_exec or "").strip():
-                    total_checks += len(eval_criteria)
-                    failures.append(
-                        {
-                            "scenario_index": idx,
-                            "scenario": sc,
-                            "failed_criteria": list(eval_criteria),
-                            "output": "",
-                        }
-                    )
-                    continue
-                judge_sys = "You are a strict binary skill evaluator. Reply ONLY as JSON lines or PASS/FAIL list for each numbered criterion."
-                crit_list = "\n".join(
-                    f"{ci + 1}. {c}" for ci, c in enumerate(eval_criteria)
-                )
-                judge_usr = f"Scenario: {sc}\nOutput:\n{out_exec[:1500]}\nCriteria:\n{crit_list}"
-                ok_j, out_j = llm_fn(judge_sys, judge_usr)
-                verdicts = (
-                    re.findall(
-                        r"\b(PASS|YES|TRUE|FAIL|NO|FALSE)\b", (out_j or "").upper()
-                    )
-                    if ok_j
-                    else []
-                )
-                sc_failed: list[str] = []
-                for ci, crit in enumerate(eval_criteria):
-                    total_checks += 1
-                    v = verdicts[ci] if ci < len(verdicts) else "FAIL"
-                    if v in ("PASS", "YES", "TRUE"):
-                        passed_checks += 1
-                    else:
-                        sc_failed.append(crit)
-                if sc_failed:
-                    failures.append(
-                        {
-                            "scenario_index": idx,
-                            "scenario": sc,
-                            "failed_criteria": sc_failed,
-                            "output": out_exec[:400],
-                        }
-                    )
-            score = round(passed_checks / max(1, total_checks), 3)
-            return score, failures
-
-        baseline_score, cur_failures = _evaluate_prompt(orig_prompt)
-        best_prompt = orig_prompt
-        best_score = baseline_score
-        changelog: list[dict[str, Any]] = []
-
-        for rnd in range(1, max(1, min(int(max_rounds), 5)) + 1):
-            if not cur_failures or best_score >= 1.0:
-                break
-            diag_sys = "You are the Analyst agent. Diagnose why these skill checks failed and pick ONE strategy: add_constraint, add_example, add_edge_case, or restructure."
-            diag_usr = json.dumps(cur_failures[:2], ensure_ascii=False)[:1400]
-            ok_d, diagnosis = llm_fn(diag_sys, diag_usr)
-            if not ok_d or not (diagnosis or "").strip():
-                break
-
-            mut_sys = (
-                "You are the Mutator agent. Apply ONE surgical addition or refinement to fix the diagnosed gap. "
-                "Output the complete improved SKILL.md markdown without changing core safety guardrails."
-            )
-            mut_usr = (
-                f"Diagnosis:\n{diagnosis[:600]}\n\nCurrent SKILL.md:\n{best_prompt}"
-            )
-            ok_m, cand_prompt = llm_fn(mut_sys, mut_usr)
-            cand_clean = (cand_prompt or "").strip()
-            if not ok_m or len(cand_clean) < 20 or cand_clean == best_prompt:
-                continue
-
-            # Security Gate (B6/T39): reject any candidate containing secrets or prompt overrides
-            if ingest.scan_secret_content(cand_clean) is not None:
-                changelog.append(
-                    {
-                        "round": rnd,
-                        "kept": False,
-                        "reason": "Blocked: secret pattern detected in mutation",
-                    }
-                )
-                continue
-            scan = PluginScanner.scan(
-                {
-                    "id": skill_id,
-                    "name": existing.get("name", skill_id),
-                    "description": existing.get("description", ""),
-                },
-                skill_text=cand_clean,
-            )
-            if scan.blocked:
-                changelog.append(
-                    {
-                        "round": rnd,
-                        "kept": False,
-                        "reason": f"Blocked by PluginScanner: {'; '.join(scan.findings)}",
-                    }
-                )
-                continue
-
-            cand_score, cand_failures = _evaluate_prompt(cand_clean)
-            if cand_score > best_score:
-                changelog.append(
-                    {
-                        "round": rnd,
-                        "kept": True,
-                        "score_before": best_score,
-                        "score_after": cand_score,
-                        "diagnosis": diagnosis[:180],
-                    }
-                )
-                best_score = cand_score
-                best_prompt = cand_clean
-                cur_failures = cand_failures
-            else:
-                changelog.append(
-                    {
-                        "round": rnd,
-                        "kept": False,
-                        "score_before": best_score,
-                        "score_after": cand_score,
-                        "reason": "Did not exceed best score; reverted",
-                    }
-                )
-
-        if best_prompt != orig_prompt and best_score > baseline_score:
-            updated_item = dict(existing)
-            updated_item["skill_prompt"] = best_prompt
-            updated_item["raw_skill_md"] = best_prompt
-            if updated_item.get("scope") == "project" and project_path:
-                self.plugin_mgr.save_workspace_skill(project_path, updated_item)
-            else:
-                self.plugin_mgr.save_plugin(updated_item, save_bundle_dir=True)
-
-        return {
-            "success": True,
-            "skill_id": skill_id,
-            "baseline_score": baseline_score,
-            "final_score": best_score,
-            "improved": best_score > baseline_score,
-            "changelog": changelog,
-        }

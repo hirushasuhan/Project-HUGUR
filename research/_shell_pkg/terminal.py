@@ -7,6 +7,7 @@ import collections
 import datetime
 import io
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -15,6 +16,8 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+_diagnostic_log = logging.getLogger(__name__)
 
 CANONICAL_SLASH_COMMANDS = {
     "analyze",
@@ -196,7 +199,9 @@ def restore_windows_console_mode() -> None:
         if hOut and hOut != INVALID_HANDLE:
             kernel32.SetConsoleMode(hOut, _original_console_mode)
     except Exception:
-        pass
+        _diagnostic_log.debug(
+            "Optional operation unavailable in restore_windows_console_mode"
+        )
     finally:
         _original_console_mode = None
 
@@ -268,7 +273,9 @@ def get_resident_model_name() -> str:
         if resident:
             return resident
     except Exception:
-        pass
+        _diagnostic_log.debug(
+            "Optional operation unavailable in get_resident_model_name"
+        )
     return "no model loaded yet"
 
 
@@ -328,7 +335,9 @@ def get_install_root_version(install_root: Path | None = None) -> str:
                 if isinstance(ver, str) and ver.strip():
                     return ver.strip()
     except Exception:
-        pass
+        _diagnostic_log.debug(
+            "Optional operation unavailable in get_install_root_version"
+        )
     return "dev"
 
 
@@ -483,7 +492,7 @@ def cleanup_pinned_layout(stream=sys.stdout) -> None:
                 stream.write("\033[0m\033[?25h")
                 stream.flush()
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in cleanup_pinned_layout")
     finally:
         restore_windows_console_mode()
 
@@ -544,13 +553,13 @@ class ThinkingSpinner:
         try:
             self._thread.join(timeout=1.0)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in stop")
         self._thread = None
         try:
             self.stream.write("\r\033[2K")
             self.stream.flush()
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in stop")
 
 
 # In-Memory Session History
@@ -643,7 +652,7 @@ class CaptureStream:
             try:
                 self.on_first_write()
             except Exception:
-                pass
+                _diagnostic_log.debug("Optional operation unavailable in write")
         self._buffer.write(s)
         try:
             return self.underlying_stream.write(s)
@@ -654,7 +663,7 @@ class CaptureStream:
         try:
             self.underlying_stream.flush()
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in flush")
 
     def getvalue(self) -> str:
         return self._buffer.getvalue()
@@ -826,7 +835,9 @@ def format_wifi_report(
         try:
             sig_val = int(sig_str.replace("%", "").strip())
         except Exception:
-            pass
+            _diagnostic_log.debug(
+                "Optional operation unavailable in format_wifi_report"
+            )
 
         bar_len = min(5, max(1, sig_val // 20))
         if use_blocks:
@@ -854,7 +865,7 @@ def set_terminal_title(title: str, stream=sys.stdout) -> None:
             stream.write(f"\033]0;{title}\007")
             stream.flush()
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in set_terminal_title")
 
 
 def get_compact_prompt_header(

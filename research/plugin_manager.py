@@ -22,6 +22,12 @@ from pathlib import Path
 from typing import Any
 
 from research import ingest, mcp_client, net_guard, path_security
+from research.plugin_search_terms import (
+    _SEMANTIC_SYNONYM_MAP,
+    _SHORT_TECH_TOKENS,
+    _SKILL_QUERY_STOPWORDS,
+    _TOKEN_RE,
+)
 
 _PLUGIN_INJECTION_PATTERNS = (
     re.compile(r"(?i)\bignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions\b"),
@@ -32,122 +38,7 @@ _PLUGIN_INJECTION_PATTERNS = (
     re.compile(r"\[\[SRC:"),
 )
 
-_SKILL_QUERY_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "that",
-        "this",
-        "from",
-        "into",
-        "about",
-        "what",
-        "who",
-        "whom",
-        "whose",
-        "when",
-        "where",
-        "which",
-        "why",
-        "how",
-        "are",
-        "was",
-        "were",
-        "been",
-        "being",
-        "aye",
-        "you",
-        "your",
-        "yours",
-        "can",
-        "could",
-        "would",
-        "should",
-        "will",
-        "shall",
-        "may",
-        "might",
-        "must",
-        "does",
-        "did",
-        "done",
-        "has",
-        "have",
-        "had",
-        "not",
-        "but",
-        "yet",
-        "also",
-        "very",
-        "just",
-        "only",
-        "more",
-        "most",
-        "some",
-        "any",
-        "all",
-        "one",
-        "two",
-        "its",
-        "it's",
-        "hey",
-        "hello",
-        "hi",
-        "thanks",
-        "thank",
-        "please",
-        "tell",
-        "give",
-        "show",
-        "explain",
-        "mean",
-        # Singlish grammatical / conversational stopwords
-        "meka",
-        "meya",
-        "eeka",
-        "eka",
-        "ekak",
-        "oyaa",
-        "oyage",
-        "oya",
-        "mage",
-        "api",
-        "apita",
-        "mokakda",
-        "mokadda",
-        "kawda",
-        "kauda",
-        "kohomada",
-        "koheda",
-        "kiyanna",
-        "denna",
-        "balanna",
-        "thiyena",
-        "thiyenawa",
-        "inna",
-        "wela",
-        "wage",
-        "nisa",
-        "nathuwa",
-        "hari",
-        "poddak",
-        "tikak",
-        "hodai",
-        "hoda",
-        "karanna",
-        "pulwanda",
-        "puluwan",
-        "wenna",
-        "oni",
-    }
-)
 
-_SHORT_TECH_TOKENS = frozenset(
-    {"ui", "ux", "js", "ts", "py", "rs", "go", "ci", "cd", "pr", "qa", "db", "ai", "ml"}
-)
-_TOKEN_RE = re.compile(r"[a-zA-Z0-9_]{2,}")
 _TAG_SPLIT_RE = re.compile(r"[-_\s]+")
 _PINNED_BUILD_TOKENS = frozenset(
     {
@@ -163,25 +54,6 @@ _PINNED_BUILD_TOKENS = frozenset(
         "project",
     }
 )
-_SEMANTIC_SYNONYM_MAP: dict[str, frozenset[str]] = {
-    "webapp": frozenset(
-        {"web", "html", "css", "javascript", "frontend", "ui", "website", "app"}
-    ),
-    "website": frozenset({"web", "html", "css", "javascript", "frontend", "ui"}),
-    "html": frozenset({"web", "webapp", "css", "javascript", "frontend", "dom"}),
-    "hadanna": frozenset({"build", "create", "develop", "app", "web", "workflow"}),
-    "hadamu": frozenset({"build", "create", "develop", "app", "web", "workflow"}),
-    "api": frozenset(
-        {"backend", "fastapi", "rest", "endpoint", "server", "database", "sql"}
-    ),
-    "game": frozenset({"canvas", "threejs", "animation", "loop", "audio", "physics"}),
-    "security": frozenset(
-        {"audit", "auth", "secret", "xss", "sqli", "hardening", "owasp"}
-    ),
-    "bug": frozenset({"debug", "fix", "error", "trace", "qa", "test"}),
-    "error": frozenset({"debug", "fix", "bug", "qa"}),
-    "ui": frozenset({"ux", "css", "design", "frontend", "responsive", "accessibility"}),
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -808,6 +680,10 @@ class PluginBundleManager:
         workspace_source: str = "",
     ) -> dict[str, Any] | None:
         """Returns a stat-validated cached bundle or re-hydrates & scans it fail-closed on any disk change."""
+        if (sub / "versions").exists():
+            return self._hydrate_bundle_from_dir(
+                sub, root_boundary, default_scope, workspace_source
+            )
         cache_key = (str(sub), str(root_boundary), default_scope, workspace_source)
         with self._cache_lock:
             cached = self._bundle_dir_cache.get(cache_key)
@@ -1045,6 +921,12 @@ class PluginBundleManager:
                 if not isinstance(raw_m, dict):
                     return None
                 manifest = dict(raw_m)
+            resource_dir = sub_real
+            if manifest.get("import_digest"):
+                from research.plugin_paths import verify_installed_import
+
+                resource_dir = verify_installed_import(sub_real, manifest)
+                skill_md_path = resource_dir / "SKILL.md"
             raw_skill_text = (
                 skill_md_path.read_text(encoding="utf-8", errors="replace")
                 if skill_md_path.is_file()
@@ -1058,7 +940,11 @@ class PluginBundleManager:
             )
 
             slug = sanitize_skill_slug(
-                fm.get("name")
+                (
+                    manifest.get("slug")
+                    if manifest.get("import_digest")
+                    else fm.get("name")
+                )
                 or manifest.get("slug")
                 or sub.name.replace("learned_", "").replace("_", "-")
             )
@@ -1099,9 +985,9 @@ class PluginBundleManager:
                 manifest["workspace_source"] = workspace_source
                 if default_scope == "project" and workspace_source != ".hugur/skills":
                     manifest["external_discovered"] = True
-            manifest["skill_dir"] = str(sub_real)
+            manifest["skill_dir"] = str(resource_dir)
             manifest["level3_files"] = self._list_bundle_resources(
-                sub_real, root_boundary=root_real
+                resource_dir, root_boundary=root_real
             )
 
             scan_manifest = dict(manifest)
@@ -1208,6 +1094,13 @@ class PluginBundleManager:
             self._prune_bundle_cache_for_parent(
                 skills_root, ws_root, "project", src_label, active_subs
             )
+        if (ws_root / ".hugur/plugins").is_dir():
+            from research.plugin_runtime import registered_skills
+
+            for item in registered_skills(ws_root, self):
+                if item["slug"] not in seen_slugs:
+                    seen_slugs.add(item["slug"])
+                    out.append(item)
         return out
 
     def load_all_custom_plugins(
@@ -1316,6 +1209,22 @@ class PluginBundleManager:
                 blocked=True,
                 findings=["CRITICAL: Workspace skill path escaped workspace boundary."],
             )
+
+        existing_manifest = target_dir / "pai-plugin.json"
+        if existing_manifest.is_file():
+            try:
+                managed = json.loads(existing_manifest.read_text(encoding="utf-8")).get(
+                    "import_digest"
+                )
+            except (OSError, ValueError, AttributeError):
+                managed = True
+            if managed:
+                return False, PluginScanResult(
+                    trust_score=0,
+                    trust_badge="BLOCKED",
+                    blocked=True,
+                    findings=["Use the catalog update workflow for imported skills."],
+                )
 
         clean_item = dict(plugin)
         clean_item["id"] = normalize_skill_id(
@@ -1606,6 +1515,10 @@ class PluginBundleManager:
                     "usage_count": usage_count,
                     "body": idx.clean_body[:body_limit],
                     "level3_files": list(p.get("level3_files") or []),
+                    "import_digest": str(p.get("import_digest") or ""),
+                    "source_revision": str(p["import_provenance"]["revision"])
+                    if p.get("import_digest")
+                    else "",
                 }
             )
 

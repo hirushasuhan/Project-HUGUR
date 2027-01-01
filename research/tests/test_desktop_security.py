@@ -55,7 +55,7 @@ try:
     import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        import tests._bootstrap  # noqa: F401
+        from . import _bootstrap  # noqa: F401
     except ImportError:
         pass
 

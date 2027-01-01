@@ -17,7 +17,7 @@ from unittest.mock import patch
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

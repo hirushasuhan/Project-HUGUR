@@ -321,6 +321,11 @@ BRIDGE_API_WORKSPACE_POLICIES: dict[tuple[str, str], WorkspaceRoutePolicy] = {
     ("POST", "/api/skills/optimize"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),
+    ("POST", "/api/plugins/runtime"): WorkspaceRoutePolicy(
+        mode="workspace",
+        param_names=("project_path",),
+        required_param_names=("project_path",),
+    ),
     ("POST", "/api/plugins/delete"): WorkspaceRoutePolicy(
         mode="workspace", param_names=("project_path",)
     ),

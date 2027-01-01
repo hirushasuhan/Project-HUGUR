@@ -6,7 +6,7 @@ import unittest
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import conformance, ed25519_ref
 from research.hardware_telemetry import HardwareTelemetry
 from research.ingest import (

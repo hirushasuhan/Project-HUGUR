@@ -22,7 +22,7 @@ from unittest import mock
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import (
     ed25519_ref,
     ingest,
