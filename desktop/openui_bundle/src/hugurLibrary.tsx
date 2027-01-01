@@ -74,9 +74,64 @@ export function hugurSanitizeImageSrc(rawSrc: unknown): string {
 
 const origComps = openuiChatLibrary.components;
 
+const SELECT_SIZE_MAP = {
+  small: "sm",
+  medium: "md",
+  large: "lg",
+} as const;
+
+export type OpenUISelectSize = (typeof SELECT_SIZE_MAP)[keyof typeof SELECT_SIZE_MAP];
+
+export function resolveSelectSize(size: unknown): OpenUISelectSize {
+  if (typeof size === "string" && size in SELECT_SIZE_MAP) {
+    return SELECT_SIZE_MAP[size as keyof typeof SELECT_SIZE_MAP];
+  }
+  return "md";
+}
+
+interface GalleryImageInput {
+  src?: unknown;
+  alt?: unknown;
+  details?: unknown;
+  [key: string]: unknown;
+}
+
+interface SafeGalleryImage extends GalleryImageInput {
+  src: string;
+  alt: string;
+}
+
+interface BlockedImageTextProps {
+  title?: unknown;
+  subtitle?: unknown;
+  alt?: unknown;
+}
+
+interface VisualCardItemLike {
+  props?: {
+    bgImageSrc?: unknown;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+}
+
+interface RawCardSource {
+  url?: unknown;
+  title?: unknown;
+  sourceName?: unknown;
+}
+
+interface FormControlInputNode {
+  type?: unknown;
+  props?: {
+    name?: string | { name?: string };
+    rules?: { required?: boolean };
+  };
+}
+
 const SafeMarkDownRenderer = defineComponent({
   name: "MarkDownRenderer",
-  props: origComps.MarkDownRenderer.props as any,
+  props: origComps.MarkDownRenderer.props,
   description: origComps.MarkDownRenderer.description,
   component: ({ props }) => (
     <OpenUIMarkDownRenderer
@@ -84,7 +139,7 @@ const SafeMarkDownRenderer = defineComponent({
       variant={props.variant as "clear" | "card" | "sunk" | undefined}
       options={{
         components: {
-          a({ href, children, ...rest }: any) {
+          a({ href, children, ...rest }: React.ComponentPropsWithoutRef<"a">) {
             const safeHref = hugurSanitizeHref(href);
             if (!safeHref) {
               return (
@@ -115,7 +170,7 @@ const SafeMarkDownRenderer = defineComponent({
 
 const SafeImage = defineComponent({
   name: "Image",
-  props: origComps.Image.props as any,
+  props: origComps.Image.props,
   description: origComps.Image.description,
   component: ({ props }) => {
     const safeSrc = hugurSanitizeImageSrc(props.src);
@@ -132,7 +187,7 @@ const SafeImage = defineComponent({
 
 const SafeImageBlock = defineComponent({
   name: "ImageBlock",
-  props: origComps.ImageBlock.props as any,
+  props: origComps.ImageBlock.props,
   description: origComps.ImageBlock.description,
   component: ({ props }) => {
     const safeSrc = hugurSanitizeImageSrc(props.src);
@@ -150,11 +205,13 @@ const SafeImageBlock = defineComponent({
 const OrigImageGalleryComp = origComps.ImageGallery.component;
 const SafeImageGallery = defineComponent({
   name: "ImageGallery",
-  props: origComps.ImageGallery.props as any,
+  props: origComps.ImageGallery.props,
   description: origComps.ImageGallery.description,
   component: (renderProps) => {
-    const rawImages = Array.isArray(renderProps.props?.images) ? renderProps.props.images : [];
-    const safeImages: any[] = [];
+    const rawImages: GalleryImageInput[] = Array.isArray(renderProps.props?.images)
+      ? (renderProps.props.images as GalleryImageInput[])
+      : [];
+    const safeImages: SafeGalleryImage[] = [];
     const blockedAlts: string[] = [];
     let blockedCount = 0;
 
@@ -196,7 +253,7 @@ const SafeImageGallery = defineComponent({
   },
 });
 
-function renderBlockedImageTextFallback(props: any, large: boolean) {
+function renderBlockedImageTextFallback(props: BlockedImageTextProps | undefined, large: boolean) {
   const title = props?.title != null ? String(props.title).trim() : "";
   const subtitle = props?.subtitle != null ? String(props.subtitle).trim() : "";
   const altLabel = String(props?.alt || title || "image");
@@ -219,7 +276,7 @@ function renderBlockedImageTextFallback(props: any, large: boolean) {
 const OrigImageTextComp = origComps.ImageText.component;
 const SafeImageText = defineComponent({
   name: "ImageText",
-  props: origComps.ImageText.props as any,
+  props: origComps.ImageText.props,
   description: origComps.ImageText.description,
   component: (renderProps) => {
     const safeSrc = hugurSanitizeImageSrc(renderProps.props?.src);
@@ -234,7 +291,7 @@ const SafeImageText = defineComponent({
 const OrigImageTextLargeComp = origComps.ImageTextLarge.component;
 const SafeImageTextLarge = defineComponent({
   name: "ImageTextLarge",
-  props: origComps.ImageTextLarge.props as any,
+  props: origComps.ImageTextLarge.props,
   description: origComps.ImageTextLarge.description,
   component: (renderProps) => {
     const safeSrc = hugurSanitizeImageSrc(renderProps.props?.src);
@@ -249,11 +306,13 @@ const SafeImageTextLarge = defineComponent({
 const OrigVisualCardBlockComp = origComps.VisualCardBlock.component;
 const SafeVisualCardBlock = defineComponent({
   name: "VisualCardBlock",
-  props: origComps.VisualCardBlock.props as any,
+  props: origComps.VisualCardBlock.props,
   description: origComps.VisualCardBlock.description,
   component: (renderProps) => {
-    const items = Array.isArray(renderProps.props?.items) ? renderProps.props.items : [];
-    const safeItems = items.map((item: any) =>
+    const items: VisualCardItemLike[] = Array.isArray(renderProps.props?.items)
+      ? (renderProps.props.items as VisualCardItemLike[])
+      : [];
+    const safeItems = items.map((item) =>
       item && item.props
         ? { ...item, props: { ...item.props, bgImageSrc: hugurSanitizeImageSrc(item.props.bgImageSrc) } }
         : item
@@ -264,11 +323,13 @@ const SafeVisualCardBlock = defineComponent({
 
 const SafeCard = defineComponent({
   name: "Card",
-  props: origComps.Card.props as any,
+  props: origComps.Card.props,
   description: origComps.Card.description,
   component: ({ props, renderNode }) => {
-    const rawSources = Array.isArray(props.sources) ? props.sources : [];
-    const safeSources = rawSources.map((s: any) => {
+    const rawSources: RawCardSource[] = Array.isArray(props.sources)
+      ? (props.sources as RawCardSource[])
+      : [];
+    const safeSources = rawSources.map((s) => {
       const cleaned = s?.url ? hugurSanitizeHref(s.url) : "";
       const titleStr = String(s?.title ?? "").trim();
       const sourceStr = String(s?.sourceName ?? "").trim();
@@ -315,12 +376,12 @@ const HugurFormControlLabelContext =
 
 const AccessibleFormControl = defineComponent({
   name: "FormControl",
-  props: origComps.FormControl.props as any,
+  props: origComps.FormControl.props,
   description: origComps.FormControl.description,
   component: ({ props, renderNode }) => {
     const formValidation = useFormValidation();
     const labelId = React.useId();
-    const inputObj = props.input as any;
+    const inputObj = props.input as FormControlInputNode | undefined;
     const rawName = inputObj?.type === "element" ? inputObj.props?.name : undefined;
     const fieldName =
       typeof rawName === "object" && rawName?.name ? rawName.name : (rawName as string | undefined);
@@ -375,7 +436,7 @@ const AccessibleFormControl = defineComponent({
 
 const AccessibleSelect = defineComponent({
   name: "Select",
-  props: origComps.Select.props as any,
+  props: origComps.Select.props,
   description: origComps.Select.description,
   component: ({ props }) => {
     const isStreaming = useIsStreaming();
@@ -423,7 +484,7 @@ const AccessibleSelect = defineComponent({
         value={value}
         onValueChange={handleChange}
         disabled={isStreaming}
-        size={({ small: "sm", medium: "md", large: "lg" } as const)[props.size as string] ?? "md"}
+        size={resolveSelectSize(props.size)}
       >
         <OpenUISelectTrigger
           aria-labelledby={hasContextLabel ? labelCtx!.labelId : undefined}
