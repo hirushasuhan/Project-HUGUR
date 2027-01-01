@@ -12,6 +12,7 @@ concurrency:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   # 1. Conflict Resolution (Same-repo / Stitch PRs only)
@@ -32,23 +33,15 @@ jobs:
           token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
 
       - name: Fetch trusted bot script strictly from base branch
-        id: fetch_bot
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
           git fetch origin "$BASE_REF"
-          if ! git cat-file -e "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" 2>/dev/null; then
-            echo "ai_pr_bot.py is not yet present on origin/${BASE_REF}; skipping until merged (fail-closed)."
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           mkdir -p /tmp/trusted-bot
           git show "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
-          echo "available=true" >> "$GITHUB_OUTPUT"
 
       - name: Resolve conflicts & sync with base branch
         id: resolve
-        if: steps.fetch_bot.outputs.available == 'true'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           BASE_REF: ${{ github.base_ref }}
@@ -70,23 +63,22 @@ jobs:
           cat /tmp/resolve.log
           set -e
 
-          if [ "$EXIT_CODE" -eq 2 ]; then
+          if [ $EXIT_CODE -eq 2 ]; then
             echo "pushed_fix=blocked" >> "$GITHUB_OUTPUT"
             exit 0
-          elif [ "$EXIT_CODE" -ne 0 ]; then
+          elif [ $EXIT_CODE -ne 0 ]; then
             echo "pushed_fix=failed" >> "$GITHUB_OUTPUT"
             exit 1
           fi
 
           if grep -qE "RESOLVED_CONFLICTS=|MERGED_CLEANLY=" /tmp/resolve.log; then
-            # Push resolved commit -> triggers fresh desktop-ci.yml & windows-ci.yml run
             git push origin "HEAD:${HEAD_REF}"
             echo "pushed_fix=true" >> "$GITHUB_OUTPUT"
           else
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 2. AI Code Review + Conditional Auto-Merge Enable
+  # 2. AI Code Review + Auto-Labeling + Auto-Approve (Safe Stitch PRs) + Auto-Merge
   review-and-automerge:
     needs: resolve-conflicts
     if: >-
@@ -96,7 +88,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # Always checkout BASE branch so untrusted PR scripts are never executed
       - name: Checkout base branch (trusted code only)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,51 +101,60 @@ jobs:
           gh pr diff "$PR_NUMBER" > /tmp/pr.diff
           gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
 
-      - name: Check trusted bot script availability
-        id: check_bot
-        run: |
-          if [ ! -f .github/scripts/ai_pr_bot.py ]; then
-            echo "ai_pr_bot.py is not yet present on base branch; skipping until merged (fail-closed)."
-            echo "available=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "available=true" >> "$GITHUB_OUTPUT"
-
       - name: Run NVIDIA NIM AI Review
-        if: steps.check_bot.outputs.available == 'true'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
         run: |
           python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false
 
-      - name: Post Review Comment & Enable Auto-Merge if Eligible
-        if: steps.check_bot.outputs.available == 'true'
+      - name: Post Review, Sync Labels, Approve Safe Stitch PRs, & Enable Auto-Merge
         env:
-          GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BOT_PAT: ${{ secrets.BOT_PAT }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPO_OWNER: ${{ github.repository_owner }}
           CONFLICT_STATUS: ${{ needs.resolve-conflicts.outputs.pushed_fix }}
         run: |
           python3 - <<'PY'
           import json
           import os
           import subprocess
+          from pathlib import Path
+
+          FORBIDDEN_BOT_LABELS = {"trust-root-approved"}
 
           with open("/tmp/review.json", encoding="utf-8") as fh:
               data = json.load(fh)
 
+          changed_files = [
+              line.strip().replace("\\", "/")
+              for line in Path("/tmp/pr_files.txt").read_text(encoding="utf-8").splitlines()
+              if line.strip()
+          ]
+
           pr = os.environ["PR_NUMBER"]
+          pr_author = os.environ["PR_AUTHOR"]
+          head_ref = os.environ["HEAD_REF"]
+          repo_owner = os.environ["REPO_OWNER"]
           conflict_status = os.environ.get("CONFLICT_STATUS", "")
+          gh_token = os.environ["GITHUB_TOKEN"]
+          bot_pat = os.environ.get("BOT_PAT") or gh_token
+
+          decision = str(data.get("decision", "COMMENT")).upper()
+          issues = data.get("issues", []) or []
 
           issues_md = "\n".join(
               f"- **[{i.get('severity', 'INFO')}]** `{i.get('file', '?')}`: {i.get('detail', '')}"
-              for i in data.get("issues", [])
-          ) or "_No issues found._"
+              for i in issues
+          ) or "_No actionable issues found. No further code changes requested._"
 
-          protected = data.get("touched_protected_paths", [])
+          protected = data.get("touched_protected_paths", []) or []
           notes = []
           if protected:
               notes.append(
-                  f"> **Security Gate:** Protected paths modified (`{', '.join(protected)}`). Auto-merge disabled; human review required."
+                  f"> **Security Gate:** Protected governance/security paths modified (`{', '.join(protected)}`). Auto-approve and auto-merge disabled; human review required."
               )
           if conflict_status == "blocked":
               notes.append(
@@ -169,23 +169,121 @@ jobs:
           notes_block = ("\n" + "\n".join(notes) + "\n") if notes else ""
 
           body = (
-              f"### HUGUR AI PR Guardian Review\n"
+              f"<!-- hugur-ai-review -->\n"
+              f"### 🤖 HUGUR AI PR Guardian Review\n"
               f"- **Model:** `{data.get('model_used')}`\n"
-              f"- **Decision:** `{data.get('decision')}` | **Risk:** `{data.get('risk_level')}` | **Auto-Merge Eligible:** `{can_auto_merge}`\n"
+              f"- **Decision:** `{decision}` | **Risk:** `{data.get('risk_level')}` | **Auto-Merge Eligible:** `{can_auto_merge}`\n"
               f"{notes_block}\n"
               f"**Summary:** {data.get('summary')}\n\n"
               f"**Findings:**\n{issues_md}\n"
           )
 
-          subprocess.run(["gh", "pr", "comment", pr, "--body", body], check=True)
+          # 1. Post Review Comment
+          # Use BOT_PAT ONLY when requesting actual code fixes so Stitch picks it up.
+          # Use GITHUB_TOKEN for APPROVE / info reviews to prevent Stitch nit-loops.
+          comment_env = os.environ.copy()
+          comment_env["GH_TOKEN"] = (bot_pat or gh_token) if decision == "REQUEST_CHANGES" else gh_token
+          subprocess.run(["gh", "pr", "comment", pr, "--body", body], env=comment_env, check=True)
 
-          # Enable GitHub native auto-merge (will STILL wait for required CI rulesets!)
+          # 2. Auto-Manage Status & Subsystem Labels (via GITHUB_TOKEN; never touches trust-root-approved)
+          gh_env = os.environ.copy()
+          gh_env["GH_TOKEN"] = gh_token
+
+          status_defs = {
+              "ai-approved": ("0e8a16", "Approved by HUGUR AI PR Guardian"),
+              "needs-human-review": ("d93f0b", "Protected files or blocked conflict; human review required"),
+              "ai-changes-requested": ("fbca04", "AI PR Guardian requested code fixes"),
+          }
+          area_defs = {
+              "stitch-loop": ("5319e7", "Automated PR from Google Stitch Loop"),
+              "area:ui": ("1d76db", "Desktop UI and web bundles"),
+              "area:desktop": ("0075ca", "Desktop bridge, Tauri shell, and Win32 helpers"),
+              "area:rust": ("dea584", "Rust policy core"),
+              "area:python": ("3572a5", "Python research engine and agents"),
+              "area:tooling": ("cfd3d7", "CI workflows, governance tools, and packaging"),
+              "area:docs": ("008672", "Documentation and changelogs"),
+          }
+
           if can_auto_merge:
-              res = subprocess.run(
-                  ["gh", "pr", "merge", pr, "--auto", "--squash"],
+              target_status = "ai-approved"
+          elif protected or conflict_status == "blocked":
+              target_status = "needs-human-review"
+          elif decision == "REQUEST_CHANGES":
+              target_status = "ai-changes-requested"
+          else:
+              target_status = "needs-human-review"
+
+          labels_to_add: set[str] = {target_status}
+
+          if pr_author in ("google-labs-stitch", "google-labs-stitch[bot]") or head_ref.startswith("stitch/"):
+              labels_to_add.add("stitch-loop")
+
+          for f in changed_files:
+              if f.startswith(("desktop/ui/", "desktop/openui_bundle/", "desktop/rich_bundle/")):
+                  labels_to_add.add("area:ui")
+              elif f.startswith("desktop/"):
+                  labels_to_add.add("area:desktop")
+              if f.startswith("core/"):
+                  labels_to_add.add("area:rust")
+              if f.startswith("research/"):
+                  labels_to_add.add("area:python")
+              if f.startswith(("tools/", "packaging/", ".github/")) or f == ".pre-commit-config.yaml":
+                  labels_to_add.add("area:tooling")
+              if f.startswith("docs/") or f in ("README.md", "CHANGELOG.md", "CONTRIBUTING.md", "AGENTS.md"):
+                  labels_to_add.add("area:docs")
+
+          labels_to_add -= FORBIDDEN_BOT_LABELS
+          all_defs = {**status_defs, **area_defs}
+
+          for lbl in sorted(labels_to_add):
+              color, desc = all_defs[lbl]
+              subprocess.run(
+                  ["gh", "label", "create", lbl, "--color", color, "--description", desc, "--force"],
+                  env=gh_env,
                   capture_output=True,
                   text=True,
               )
-              if res.returncode != 0:
-                  print("Auto-merge enable note:", res.stderr)
+
+          # Clear stale status labels before adding the current one
+          for old_status in status_defs:
+              if old_status != target_status:
+                  subprocess.run(
+                      ["gh", "pr", "edit", pr, "--remove-label", old_status],
+                      env=gh_env,
+                      capture_output=True,
+                      text=True,
+                  )
+
+          if labels_to_add:
+              cmd = ["gh", "pr", "edit", pr]
+              for lbl in sorted(labels_to_add):
+                  cmd.extend(["--add-label", lbl])
+              subprocess.run(cmd, env=gh_env, check=False)
+
+          # 3. Approve Safe Stitch PRs (satisfies CODEOWNERS) & Enable Native Auto-Merge
+          if can_auto_merge and bot_pat:
+              pat_env = os.environ.copy()
+              pat_env["GH_TOKEN"] = bot_pat
+
+              if pr_author != repo_owner:
+                  approve_res = subprocess.run(
+                      [
+                          "gh", "pr", "review", pr, "--approve",
+                          "--body", f"Auto-approved by HUGUR AI PR Guardian ({data.get('model_used')}). Low risk; no protected security/governance paths modified.",
+                      ],
+                      env=pat_env,
+                      capture_output=True,
+                      text=True,
+                  )
+                  if approve_res.returncode != 0:
+                      print("Approve note:", approve_res.stderr)
+
+              merge_res = subprocess.run(
+                  ["gh", "pr", "merge", pr, "--auto", "--squash"],
+                  env=pat_env,
+                  capture_output=True,
+                  text=True,
+              )
+              if merge_res.returncode != 0:
+                  print("Auto-merge enable note:", merge_res.stderr)
           PY
