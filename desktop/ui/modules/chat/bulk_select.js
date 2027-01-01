@@ -550,7 +550,7 @@ export async function deleteSelectedChatSessions() {
   if (confirmed === null) {
     console.warn("[bulk_select] Bulk-delete confirmation dialog is unavailable; aborting deletion.");
     if (typeof showToast === "function") {
-      showToast("Could not open delete confirmation dialog. No conversations were deleted.", "error");
+      showToast("Could not open delete confirmation dialog. No conversations were deleted. Please try again.", "error");
     }
     return;
   }

@@ -103,7 +103,14 @@ export function ensureStylesheet(href) {
             resolve();
           };
           link.addEventListener("load", () => done(true), { once: true });
-          link.addEventListener("error", () => done(false), { once: true });
+          link.addEventListener(
+            "error",
+            () => {
+              console.warn(`[feature_loader] Failed to load stylesheet: ${href}`);
+              done(false);
+            },
+            { once: true }
+          );
           setTimeout(() => done(true), 4000);
         });
         _inFlightStylesheets.set(norm, pendingPromise);
@@ -128,7 +135,14 @@ export function ensureStylesheet(href) {
       resolve();
     };
     link.addEventListener("load", () => done(true), { once: true });
-    link.addEventListener("error", () => done(false), { once: true });
+    link.addEventListener(
+      "error",
+      () => {
+        console.warn(`[feature_loader] Failed to load stylesheet: ${href}`);
+        done(false);
+      },
+      { once: true }
+    );
     // Safety timeout so broken/offline CSS never blocks feature rendering
     setTimeout(() => done(true), 4000);
     document.head.appendChild(link);

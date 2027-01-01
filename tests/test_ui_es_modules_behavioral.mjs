@@ -571,5 +571,71 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
       else globalThis.__testOverrideFn = orig;
     }
   });
+
+  it("ensureStylesheet logs load errors, clears in-flight state, and allows retry on subsequent calls", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    const listenersByAttempt = [];
+    let attemptCount = 0;
+    const appendedLinks = [];
+    const warnings = [];
+    const origDocument = globalThis.document;
+    const origWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(" "));
+    globalThis.document = {
+      head: {
+        appendChild(link) {
+          appendedLinks.push(link);
+          const idx = attemptCount++;
+          const handlers = listenersByAttempt[idx];
+          if (idx === 0 && handlers && handlers.error) {
+            queueMicrotask(() => handlers.error());
+          } else if (handlers && handlers.load) {
+            queueMicrotask(() => handlers.load());
+          }
+        },
+      },
+      createElement() {
+        const handlers = {};
+        listenersByAttempt.push(handlers);
+        return {
+          dataset: {},
+          addEventListener(type, fn) {
+            handlers[type] = fn;
+          },
+        };
+      },
+      querySelectorAll: () => [],
+    };
+    try {
+      await loaderMod.ensureStylesheet("styles/views/test_retry_error.css?v=1");
+      assert.equal(appendedLinks.length, 1, "First attempt should append link element");
+      assert.ok(
+        warnings.some((w) => w.includes("Failed to load stylesheet")),
+        "Stylesheet error should log a console.warn diagnostic"
+      );
+      // Because the first attempt errored, it must not be cached as loaded and a retry must append again.
+      await loaderMod.ensureStylesheet("styles/views/test_retry_error.css?v=1");
+      assert.equal(appendedLinks.length, 2, "Second attempt should retry after a prior load error");
+      // Third attempt after a successful load must be deduplicated (cached).
+      await loaderMod.ensureStylesheet("styles/views/test_retry_error.css?v=1");
+      assert.equal(appendedLinks.length, 2, "Loaded stylesheet must be cached after succeeding");
+    } finally {
+      console.warn = origWarn;
+      if (origDocument === undefined) delete globalThis.document;
+      else globalThis.document = origDocument;
+    }
+  });
+
+  it("ensureFeature resolves only after ES module evaluation and feature initialization complete", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    const mod = await loaderMod.ensureFeature("python_runner");
+    assert.ok(mod && typeof mod === "object", "ensureFeature must resolve to the evaluated module namespace");
+    assert.equal(
+      loaderMod.getLoadedFeatureModule("python_runner"),
+      mod,
+      "getLoadedFeatureModule must synchronously return the initialized module immediately after ensureFeature resolves"
+    );
+    assert.equal(loaderMod.isFeatureLoaded("python_runner"), true);
+  });
 });
 
