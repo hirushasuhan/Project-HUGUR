@@ -1592,9 +1592,6 @@ export function setChatHistoryCollapsed(collapsed, options = {}) {
 }
 
 export function initChatHistory({ deferBackendReconcile = false } = {}) {
-  if (typeof uiState === "undefined") {
-    globalThis.uiState = globalThis;
-  }
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
   if (typeof loadChatDrafts === "function") {
@@ -1619,10 +1616,6 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
         }
       }
     });
-  }
-
-  if (typeof window !== "undefined") {
-    window.setChatHistoryCollapsed = setChatHistoryCollapsed;
   }
 
   const shouldAutoCollapseNarrow = window.innerWidth <= 900;
@@ -2095,7 +2088,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
       if (!targetSession) {
         createNewChatSession(false, { ephemeral: false });
       } else {
-        (typeof __set_activeSessionId === "function" ? __set_activeSessionId(targetSession.id) : (globalThis.activeSessionId = (targetSession.id)));
+        __set_activeSessionId(targetSession.id);
         try {
           localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
         } catch { /* ignore */ }

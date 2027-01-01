@@ -240,11 +240,19 @@ function createHarness(options = {}) {
     compareModels: options.compareModels || ["model-a", "model-b"],
     chatSessions: options.chatSessions || [],
     chatHistory: options.chatHistory || [],
+    __set_chatHistory(next) {
+      sandbox.chatHistory = next;
+      return next;
+    },
     activeDagState: options.activeDagState || {
       sessionId: options.activeSessionId || "session-A",
       activeTopicId: "topic-init",
       branches: [{ id: "branch-init" }],
       activePath: [],
+    },
+    __set_activeDagState(next) {
+      sandbox.activeDagState = next;
+      return next;
     },
     activeChatJobs,
     localStorage: {

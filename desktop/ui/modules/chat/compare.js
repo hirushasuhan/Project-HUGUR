@@ -53,7 +53,7 @@ import { activePresetId, getActivePresetObject } from "../presets/presets_contro
 import { ragSettings } from "../rag/documents_drawer.js";
 import { showPaiConfirm } from "../security/trust_drawer.js";
 import { escapeHtml, formatMarkdown } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, __cloudProviders, __configuredCloudModels } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 import { activeRagCollectionIds } from "./followups.js";
 import { chatSessions } from "./history_db.js";
@@ -87,11 +87,11 @@ export function _collectConcreteAvailableModels() {
   (availableModels || []).forEach((m) => add(m && m.name ? m.name : m));
   const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
   if (!isOffline) {
-    (window.__cloudProviders || []).forEach((p) => {
+    (__cloudProviders || []).forEach((p) => {
       const hasKeys = (p.key_count && p.key_count > 0) || Boolean(p.zero_key) || Boolean(p.has_key);
       if (hasKeys) (p.models || []).forEach(add);
     });
-    (window.__configuredCloudModels || []).forEach((cm) => add(cm && cm.model_name));
+    (__configuredCloudModels || []).forEach((cm) => add(cm && cm.model_name));
   }
   return out;
 }
@@ -599,7 +599,7 @@ export function setupCompareModeToggle() {
     compareMode = !compareMode;
     if (compareMode) {
       const concrete = _collectConcreteAvailableModels();
-      (typeof __set_compareModels === "function" ? __set_compareModels(compareModels.filter((m) => concrete.includes(m))) : (globalThis.compareModels = (compareModels.filter((m) => concrete.includes(m)))));
+      __set_compareModels(compareModels.filter((m) => concrete.includes(m)));
       if (compareModels.length < COMPARE_MIN_MODELS) {
         for (const cand of concrete) {
           if (!compareModels.includes(cand)) {
@@ -1465,26 +1465,18 @@ export async function streamCompareColumnJob(taskId, cardEl, colIdx) {
             syncLocalSessionFromDagPath(jobInfo.targetSessionId, r.dag_active_path, { forceSave: true });
           }
           if (isTargetActive) {
-            (typeof __set_activeDagState === "function" ? __set_activeDagState({
+            __set_activeDagState({
               ...activeDagState,
               sessionId: jobInfo.targetSessionId,
               activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
               branches: r.topic_routing.branches,
               activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
-            }) : (globalThis.activeDagState = ({
-              ...activeDagState,
-              sessionId: jobInfo.targetSessionId,
-              activeTopicId: r.topic_routing.topic_id || activeDagState.activeTopicId,
-              branches: r.topic_routing.branches,
-              activePath: Array.isArray(r.dag_active_path) ? r.dag_active_path : activeDagState.activePath,
-            })));
+            });
             renderBranchesDrawer();
             if (Array.isArray(r.dag_active_path) && r.dag_active_path.length > 0) {
-              (typeof __set_chatHistory === "function" ? __set_chatHistory(r.dag_active_path
+              __set_chatHistory(r.dag_active_path
                 .filter((n) => n && (n.role === "user" || n.role === "assistant"))
-                .map((n) => ({ role: n.role, content: n.content || "" }))) : (globalThis.chatHistory = (r.dag_active_path
-                .filter((n) => n && (n.role === "user" || n.role === "assistant"))
-                .map((n) => ({ role: n.role, content: n.content || "" })))));
+                .map((n) => ({ role: n.role, content: n.content || "" })));
             }
           }
         }

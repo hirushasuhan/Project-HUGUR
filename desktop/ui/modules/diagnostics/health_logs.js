@@ -1,9 +1,25 @@
 // HUGUR Studio ES Module: diagnostics/health_logs.js
 import { AriaTabController } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { DisclosureOverlayController, shouldBlockGlobalShortcutForModal } from "../models/model_hub.js";
-import { HUGUR_REPORT_ISSUE_URL, navigateToSettingsDiagnostics } from "../settings/preflight_runtime.js";
 import { API_BASE, hugurOpenExternalUrl } from "../state/store.js";
+
+const _healthLogsHandlers = {
+  getDisclosureOverlayController: null,
+  shouldBlockGlobalShortcutForModal: null,
+  getReportIssueUrl: null,
+  navigateToSettingsDiagnostics: null,
+};
+
+export function registerHealthLogsHandlers(handlers = {}) {
+  if (!handlers || typeof handlers !== "object") return;
+  Object.defineProperties(_healthLogsHandlers, Object.getOwnPropertyDescriptors(handlers));
+}
+
+function _getOverlayController() {
+  return typeof _healthLogsHandlers.getDisclosureOverlayController === "function"
+    ? _healthLogsHandlers.getDisclosureOverlayController()
+    : null;
+}
 
 
 // ==========================================================================
@@ -21,7 +37,11 @@ let devLogStreamAbort = null;
 let devLogReconnectTimer = null;
 
 export function openReportIssuePage() {
-  hugurOpenExternalUrl(HUGUR_REPORT_ISSUE_URL);
+  const url =
+    typeof _healthLogsHandlers.getReportIssueUrl === "function"
+      ? _healthLogsHandlers.getReportIssueUrl()
+      : "https://github.com/hirushasuhan/Project-HUGUR/issues/new/choose";
+  hugurOpenExternalUrl(url);
 }
 
 export function updateEngineHealthPopoverState(state) {
@@ -405,8 +425,9 @@ export function openDeveloperLogDrawer(opts = {}) {
         : null;
   }
   devLogDrawerOpen = true;
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("developer-log-drawer")) {
-    DisclosureOverlayController.open("developer-log-drawer", {
+  const overlayCtrl = _getOverlayController();
+  if (overlayCtrl && overlayCtrl.has("developer-log-drawer")) {
+    overlayCtrl.open("developer-log-drawer", {
       ...opts,
       trigger: opts.trigger || devLogPreviousFocus || undefined,
     });
@@ -431,8 +452,9 @@ export function closeDeveloperLogDrawer(options = {}) {
   const hadFocusInside = Boolean(drawer && drawer.contains(document.activeElement));
   devLogDrawerOpen = false;
   stopDeveloperLogStream();
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("developer-log-drawer")) {
-    DisclosureOverlayController.close("developer-log-drawer", {
+  const overlayCtrl = _getOverlayController();
+  if (overlayCtrl && overlayCtrl.has("developer-log-drawer")) {
+    overlayCtrl.close("developer-log-drawer", {
       restoreFocus: options.restoreFocus !== false && (Boolean(options.restoreFocus) || hadFocusInside),
       _fromDevLogClose: true,
     });
@@ -466,8 +488,9 @@ export function setupDeveloperLogsAndHealth() {
   const engineBtn = document.getElementById("engine-ready-btn");
   const popover = document.getElementById("engine-health-popover");
 
-  if (typeof DisclosureOverlayController !== "undefined") {
-    DisclosureOverlayController.register("engine-health-popover", {
+  const overlayCtrl = _getOverlayController();
+  if (overlayCtrl) {
+    overlayCtrl.register("engine-health-popover", {
       panel: "#engine-health-popover",
       triggers: ["#engine-ready-btn"],
       hiddenClass: "hidden",
@@ -478,7 +501,7 @@ export function setupDeveloperLogsAndHealth() {
         refreshRuntimeDiagnosticsSummary();
       },
     });
-    DisclosureOverlayController.register("developer-log-drawer", {
+    overlayCtrl.register("developer-log-drawer", {
       panel: "#developer-log-drawer",
       triggers: [],
       hiddenClass: "hidden",
@@ -496,8 +519,9 @@ export function setupDeveloperLogsAndHealth() {
   }
 
   const closePopover = (opts = {}) => {
-    if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("engine-health-popover")) {
-      DisclosureOverlayController.close("engine-health-popover", {
+    const popOverlay = _getOverlayController();
+    if (popOverlay && popOverlay.has("engine-health-popover")) {
+      popOverlay.close("engine-health-popover", {
         restoreFocus: Boolean(opts.restoreFocus),
       });
       return;
@@ -509,8 +533,9 @@ export function setupDeveloperLogsAndHealth() {
   if (engineBtn && popover) {
     engineBtn.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("engine-health-popover")) {
-        DisclosureOverlayController.toggle("engine-health-popover", { trigger: engineBtn });
+      const toggleOverlay = _getOverlayController();
+      if (toggleOverlay && toggleOverlay.has("engine-health-popover")) {
+        toggleOverlay.toggle("engine-health-popover", { trigger: engineBtn });
         return;
       }
       const willOpen = popover.classList.contains("hidden");
@@ -524,7 +549,9 @@ export function setupDeveloperLogsAndHealth() {
 
   document.getElementById("popover-open-diagnostics-btn")?.addEventListener("click", () => {
     closePopover();
-    navigateToSettingsDiagnostics();
+    if (typeof _healthLogsHandlers.navigateToSettingsDiagnostics === "function") {
+      _healthLogsHandlers.navigateToSettingsDiagnostics();
+    }
   });
 
   document.getElementById("popover-view-logs-btn")?.addEventListener("click", () => {
@@ -636,7 +663,12 @@ export function setupDeveloperLogsAndHealth() {
 
   // Global keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS); Escape handled by DisclosureOverlayController
   document.addEventListener("keydown", (e) => {
-    if (shouldBlockGlobalShortcutForModal(e)) return;
+    if (
+      typeof _healthLogsHandlers.shouldBlockGlobalShortcutForModal === "function" &&
+      _healthLogsHandlers.shouldBlockGlobalShortcutForModal(e)
+    ) {
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && String(e.key || "").toLowerCase() === "l") {
       e.preventDefault();
       closePopover({ restoreFocus: false });

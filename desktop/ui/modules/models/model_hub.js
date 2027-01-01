@@ -4,7 +4,7 @@ import { closeAttachmentPreviewModal } from "../chat/followups.js";
 import { closeChatImportModal } from "../chat/import_modal.js";
 import { hideChatInteractiveDock, openNativeFolderDialog } from "../chat/renderer.js";
 import { ensureContainerAccessibilityEnhanced } from "../client/bridge.js";
-import { createSingleFlightPoller, showToast, switchTab } from "../client/lifecycle.js";
+import { createSingleFlightPoller, registerLifecycleHandlers, showToast, switchTab } from "../client/lifecycle.js";
 import {
   closeApiKeyModal,
   closeDeleteModelModal,
@@ -19,7 +19,7 @@ import { closeMcpSecretModal } from "../office/virtual_office.js";
 import { dismissPreflightModal } from "../projects/workspace_providers.js";
 import { showPaiPrompt } from "../security/trust_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, getSharedUiAction, invokeSharedUiAction } from "../state/store.js";
 import { closeCommandPalette, closeShortcutsHelpModal, isElementVisibleOverlay } from "../ui/command_palette.js";
 export let _modalA11yController = null;
 export let _modalA11yInitialized = false;
@@ -183,9 +183,7 @@ export function initModelHub() {
   const btnImportLocalModel = document.getElementById("btn-hub-import-local-model");
   if (btnImportLocalModel) {
     btnImportLocalModel.addEventListener("click", () => {
-      if (typeof window.openHubImportDrawer === "function") {
-        window.openHubImportDrawer("single", btnImportLocalModel);
-      }
+      invokeSharedUiAction("openHubImportDrawer", "single", btnImportLocalModel);
     });
   }
 
@@ -2212,9 +2210,6 @@ export const DisclosureOverlayController = (() => {
     recoverFocus,
   };
 
-  if (typeof window !== "undefined") {
-    window.DisclosureOverlayController = api;
-  }
   return api;
 })();
 
@@ -2578,9 +2573,7 @@ export function setupModalAccessibilityController() {
         }
         return;
       case "settings-reset-confirm-modal":
-        if (typeof window._closeSettingsResetModal === "function") {
-          window._closeSettingsResetModal();
-        }
+        invokeSharedUiAction("_closeSettingsResetModal");
         return;
       case "model-install-modal": {
         const btn = document.getElementById("btn-close-install-modal");
@@ -2599,8 +2592,8 @@ export function setupModalAccessibilityController() {
         break;
       }
       case "cowork-handoff-modal":
-        if (typeof window.closeCoworkHandoffModal === "function") {
-          window.closeCoworkHandoffModal();
+        if (typeof getSharedUiAction("closeCoworkHandoffModal") === "function") {
+          invokeSharedUiAction("closeCoworkHandoffModal");
           return;
         }
         break;
@@ -2700,8 +2693,8 @@ export function setupModalAccessibilityController() {
         }
         break;
       case "hub-import-drawer":
-        if (typeof window.closeHubImportDrawer === "function") {
-          window.closeHubImportDrawer();
+        if (typeof getSharedUiAction("closeHubImportDrawer") === "function") {
+          invokeSharedUiAction("closeHubImportDrawer");
           return;
         }
         break;
@@ -2922,3 +2915,10 @@ export function __set__modalA11yInitialized(next) {
   _modalA11yInitialized = next;
   return _modalA11yInitialized;
 }
+
+registerLifecycleHandlers({
+  get _hubState() { return _hubState; },
+  loadHubQueue,
+  loadHubSearch,
+  loadHubWatchFolders,
+});

@@ -17,7 +17,7 @@ import {
 import { fetchRagCollections, ragCollections, setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
 import { showPaiConfirm } from "../security/trust_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, __cloudProviders, __configuredCloudModels, __modelsHydratedOnce } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 export let activePresetId = "";
 export let assistantPresets = [];
@@ -187,14 +187,14 @@ export function isModelAvailableForPreset(modelName) {
   }
   const isOffline = Boolean(toggleInternet && !toggleInternet.checked);
   if (!isOffline) {
-    const cloudProviders = window.__cloudProviders || [];
+    const cloudProviders = __cloudProviders || [];
     for (const prov of cloudProviders) {
       const hasKeys = (prov.key_count && prov.key_count > 0) || Boolean(prov.zero_key) || Boolean(prov.has_key);
       if (hasKeys && Array.isArray(prov.models) && prov.models.some((cm) => String(cm).toLowerCase() === low)) {
         return true;
       }
     }
-    const customCloud = window.__configuredCloudModels || [];
+    const customCloud = __configuredCloudModels || [];
     if (customCloud.some((cm) => cm && String(cm.model_name || "").toLowerCase() === low)) {
       return true;
     }
@@ -224,11 +224,11 @@ export function validateActivePresetResources() {
 
   const warnings = [];
   const boundModel = String(preset.base_model || "auto").trim() || "auto";
-  const modelsLoaded = Array.isArray(availableModels) && (availableModels.length > 0 || window.__modelsHydratedOnce);
+  const modelsLoaded = Array.isArray(availableModels) && (availableModels.length > 0 || __modelsHydratedOnce);
   if (modelsLoaded && !isModelAvailableForPreset(boundModel)) {
     warnings.push(`Bound model "${boundModel}" is not installed or available — falling back to Auto routing.`);
     if (activeModel !== "auto") {
-      (typeof __set_activeModel === "function" ? __set_activeModel("auto") : (globalThis.activeModel = ("auto")));
+      __set_activeModel("auto");
       if (headerModelSelect) headerModelSelect.value = "auto";
     }
   }
@@ -285,7 +285,7 @@ export function syncPresetFromSession(session, options = {}) {
   } catch { /* ignore */ }
   if (validPreset) {
     const resolvedModel = getResolvedModelForPreset(validPreset);
-    (typeof __set_activeModel === "function" ? __set_activeModel(resolvedModel) : (globalThis.activeModel = (resolvedModel)));
+    __set_activeModel(resolvedModel);
     if (headerModelSelect) {
       const hasOpt = Array.from(headerModelSelect.options).some((o) => o.value === resolvedModel);
       if (hasOpt) {
@@ -344,7 +344,7 @@ export function selectAssistantPreset(presetId, options = {}) {
   } catch { /* ignore */ }
 
   const resolvedModel = getResolvedModelForPreset(preset);
-  (typeof __set_activeModel === "function" ? __set_activeModel(resolvedModel) : (globalThis.activeModel = (resolvedModel)));
+  __set_activeModel(resolvedModel);
   if (headerModelSelect) {
     const hasOpt = Array.from(headerModelSelect.options).some((o) => o.value === resolvedModel);
     if (hasOpt) {
@@ -386,7 +386,7 @@ export async function fetchAssistantPresets() {
     } else if (activePresetId) {
       const activePreset = getActivePresetObject();
       if (activePreset) {
-        (typeof __set_activeModel === "function" ? __set_activeModel(getResolvedModelForPreset(activePreset)) : (globalThis.activeModel = (getResolvedModelForPreset(activePreset))));
+        __set_activeModel(getResolvedModelForPreset(activePreset));
       }
     }
     updateActivePresetBadge();
@@ -442,7 +442,7 @@ export function populatePresetModelSelect(selectedModel) {
     sel.appendChild(grpLocal);
   }
 
-  const cloudProviders = window.__cloudProviders || [];
+  const cloudProviders = __cloudProviders || [];
   const cloudOpts = [];
   cloudProviders.forEach((prov) => {
     const hasKeys = (prov.key_count && prov.key_count > 0) || Boolean(prov.zero_key) || Boolean(prov.has_key);
@@ -452,7 +452,7 @@ export function populatePresetModelSelect(selectedModel) {
       });
     }
   });
-  (window.__configuredCloudModels || []).forEach((cm) => {
+  (__configuredCloudModels || []).forEach((cm) => {
     if (cm && cm.model_name) {
       cloudOpts.push({ value: cm.model_name, label: `${cm.model_name} (Custom Cloud)` });
     }
@@ -1220,7 +1220,7 @@ export function _computePresetImportWarnings(item) {
   }
 
   const boundModel = String(item.base_model || "auto").trim() || "auto";
-  const modelsLoaded = Array.isArray(availableModels) && (availableModels.length > 0 || window.__modelsHydratedOnce);
+  const modelsLoaded = Array.isArray(availableModels) && (availableModels.length > 0 || __modelsHydratedOnce);
   if (boundModel.toLowerCase() !== "auto" && modelsLoaded && !isModelAvailableForPreset(boundModel)) {
     warnings.push(`Model ${boundModel} not installed, will use Auto`);
   }

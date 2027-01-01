@@ -1,5 +1,5 @@
 // HUGUR Studio ES Module: state/workspace_context_store.js
-import { fetchBridgeJson, runBridgeAction } from "../client/bridge.js";
+import { invokeSharedUiAction } from "./store.js";
 
 /**
  * Shared reactive store for Cowork mounted workspace folders and active run target.
@@ -14,6 +14,29 @@ export const WorkspaceContextStore = (() => {
     lastError: "",
     activeRunFolder: "",
   };
+  let _bridgeFetchJson = null;
+  let _bridgeRunAction = null;
+  let _onFoldersUpdated = null;
+
+  function configureBridge({ fetchBridgeJson, runBridgeAction, onFoldersUpdated } = {}) {
+    if (typeof fetchBridgeJson === "function") {
+      _bridgeFetchJson = fetchBridgeJson;
+    }
+    if (typeof runBridgeAction === "function") {
+      _bridgeRunAction = runBridgeAction;
+    }
+    if (typeof onFoldersUpdated === "function") {
+      _onFoldersUpdated = onFoldersUpdated;
+    }
+  }
+
+  function _notifyComposerSelectors() {
+    if (typeof _onFoldersUpdated === "function") {
+      _onFoldersUpdated({ folders: _state.folders });
+      return;
+    }
+    invokeSharedUiAction("populateCoworkRunComposerSelectors", { folders: _state.folders });
+  }
 
   function getSnapshot() {
     return {
@@ -70,7 +93,10 @@ export const WorkspaceContextStore = (() => {
   }
 
   async function refreshFolders() {
-    const res = await fetchBridgeJson("/api/cowork/folders");
+    if (typeof _bridgeFetchJson !== "function") {
+      return { ok: false, res: null, folders: _state.folders.slice() };
+    }
+    const res = await _bridgeFetchJson("/api/cowork/folders");
     if (!res.ok || !res.data || res.data.success === false) {
       return { ok: false, res, folders: _state.folders.slice() };
     }
@@ -81,16 +107,16 @@ export const WorkspaceContextStore = (() => {
 
   async function connectFolder({ path, name, button = null, busyLabel = "Mounting..." }) {
     let result;
-    if (button && typeof runBridgeAction === "function") {
-      result = await runBridgeAction("/api/cowork/folders/connect", {
+    if (button && typeof _bridgeRunAction === "function") {
+      result = await _bridgeRunAction("/api/cowork/folders/connect", {
         body: { path, name },
         button,
         busyLabel,
         errorTitle: "Mount Failed",
         errorMessage: "Could not mount folder into Cowork.",
       });
-    } else {
-      const res = await fetchBridgeJson("/api/cowork/folders/connect", {
+    } else if (typeof _bridgeFetchJson === "function") {
+      const res = await _bridgeFetchJson("/api/cowork/folders/connect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ path, name }),
@@ -100,6 +126,8 @@ export const WorkspaceContextStore = (() => {
         ? ""
         : (res.data && res.data.error) || res.message || "Could not mount folder into Cowork.";
       result = { ok, data: res.data || null, error, res };
+    } else {
+      result = { ok: false, data: null, error: "Workspace bridge is not configured.", res: null };
     }
 
     if (!result.ok) {
@@ -113,24 +141,22 @@ export const WorkspaceContextStore = (() => {
 
     clearError();
     const refreshed = await refreshFolders();
-    if (typeof window.populateCoworkRunComposerSelectors === "function") {
-      window.populateCoworkRunComposerSelectors({ folders: _state.folders });
-    }
+    _notifyComposerSelectors();
     return { ok: true, error: "", data: result.data || null, folders: refreshed.folders };
   }
 
   async function disconnectFolder(folderId, { button = null, busyLabel = "Disconnecting..." } = {}) {
     let result;
-    if (button && typeof runBridgeAction === "function") {
-      result = await runBridgeAction("/api/cowork/folders/disconnect", {
+    if (button && typeof _bridgeRunAction === "function") {
+      result = await _bridgeRunAction("/api/cowork/folders/disconnect", {
         body: { folder_id: folderId },
         button,
         busyLabel,
         errorTitle: "Disconnect Failed",
         errorMessage: "Could not disconnect folder.",
       });
-    } else {
-      const res = await fetchBridgeJson("/api/cowork/folders/disconnect", {
+    } else if (typeof _bridgeFetchJson === "function") {
+      const res = await _bridgeFetchJson("/api/cowork/folders/disconnect", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ folder_id: folderId }),
@@ -140,6 +166,8 @@ export const WorkspaceContextStore = (() => {
         ? ""
         : (res.data && res.data.error) || res.message || "Could not disconnect folder.";
       result = { ok, data: res.data || null, error, res };
+    } else {
+      result = { ok: false, data: null, error: "Workspace bridge is not configured.", res: null };
     }
 
     if (!result.ok) {
@@ -153,13 +181,12 @@ export const WorkspaceContextStore = (() => {
 
     clearError();
     const refreshed = await refreshFolders();
-    if (typeof window.populateCoworkRunComposerSelectors === "function") {
-      window.populateCoworkRunComposerSelectors({ folders: _state.folders });
-    }
+    _notifyComposerSelectors();
     return { ok: true, error: "", data: result.data || null, folders: refreshed.folders };
   }
 
   return Object.freeze({
+    configureBridge,
     getSnapshot,
     subscribe,
     setFolders,

@@ -129,7 +129,16 @@ import {
   updateTeamRosterHeadingCount,
 } from "../security/trust_drawer.js";
 import { escapeHtml, renderAccessibleTable, renderScrollableCodeRegion } from "../settings/updater_controller.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
+import {
+  API_BASE,
+  __HUGUR_CAPABILITIES__,
+  __cloudProviders,
+  __configuredCloudModels,
+  __set___lastTeamRosterState,
+  invokeSharedUiAction,
+  registerSharedUiAction,
+  sanitizeUrl,
+} from "../state/store.js";
 export let _activeOfficeRunId = "";
 export let _activeOfficeSubscription = null;
 export let _lastOfficeControlSnapshot = null;
@@ -470,7 +479,7 @@ export function renderOfficeRoleInspector(state) {
   const pendingRemove = typeof _pendingRemoveOfficeRole !== "undefined" ? _pendingRemoveOfficeRole : null;
   if (!isCustomRole || pendingRemove !== roleId) {
     if (typeof _pendingRemoveOfficeRole !== "undefined" && _pendingRemoveOfficeRole !== null && _pendingRemoveOfficeRole !== roleId) {
-      (typeof __set__pendingRemoveOfficeRole === "function" ? __set__pendingRemoveOfficeRole(null) : (globalThis._pendingRemoveOfficeRole = (null)));
+      __set__pendingRemoveOfficeRole(null);
     }
     if (removeConfirmBar) {
       removeConfirmBar.classList.add("hidden");
@@ -1264,7 +1273,7 @@ export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstat
     html += `</optgroup>`;
   }
 
-  (window.__cloudProviders || []).forEach((prov) => {
+  (__cloudProviders || []).forEach((prov) => {
     const isZeroKey = Boolean(prov.zero_key);
     const isUsable = (prov.key_count && prov.key_count > 0) || isZeroKey || Boolean(prov.has_key);
     const modelsList = prov.models || [];
@@ -1280,7 +1289,7 @@ export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstat
     }
   });
 
-  const customList = window.__configuredCloudModels || [];
+  const customList = __configuredCloudModels || [];
   if (customList.length > 0) {
     html += `<optgroup label="Custom Cloud Endpoints${isOffline ? " (Offline)" : ""}">`;
     customList.forEach((cm) => {
@@ -1294,7 +1303,7 @@ export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstat
 }
 
 export function renderTeamRoster(roster, rosterAvailableModels) {
-  window.__lastTeamRosterState = { roster, availableModels: rosterAvailableModels };
+  __set___lastTeamRosterState({ roster, availableModels: rosterAvailableModels });
   if (Array.isArray(roster)) {
     updateTeamRosterHeadingCount(roster.length);
   }
@@ -5433,7 +5442,7 @@ export function setupFineTuneLab() {
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
-  window._refreshFineTuneStatus = refreshFtStatus;
+  registerSharedUiAction("_refreshFineTuneStatus", refreshFtStatus);
   if (isLabEnabled("finetune")) {
     refreshFtStatus();
   }
@@ -5669,7 +5678,7 @@ export function setupModels() {
     updateHubImportFooterActions(targetMode);
   }
 
-  function openHubImportDrawer(mode = "single", triggerEl = null) {
+  function _openHubImportDrawerImpl(mode = "single", triggerEl = null) {
     if (
       triggerEl &&
       triggerEl !== document.activeElement &&
@@ -5691,7 +5700,7 @@ export function setupModels() {
     }
   }
 
-  function closeHubImportDrawer() {
+  function _closeHubImportDrawerImpl() {
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.add("hidden");
     if (hubImportDrawer) {
       if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
@@ -5702,8 +5711,8 @@ export function setupModels() {
     }
   }
 
-  window.openHubImportDrawer = openHubImportDrawer;
-  window.closeHubImportDrawer = closeHubImportDrawer;
+  registerSharedUiAction("openHubImportDrawer", _openHubImportDrawerImpl);
+  registerSharedUiAction("closeHubImportDrawer", _closeHubImportDrawerImpl);
 
   if (btnCloseHubImportDrawer) btnCloseHubImportDrawer.addEventListener("click", () => closeHubImportDrawer());
   if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.addEventListener("click", () => closeHubImportDrawer());
@@ -6184,7 +6193,7 @@ export function setupModels() {
         const initPath = currentInstallTargetPath || "";
         const picked = await openNativeFolderDialog("Select Global Model Storage Directory", initPath);
         if (picked && picked.path) {
-          (typeof __set_currentInstallTargetPath === "function" ? __set_currentInstallTargetPath(picked.path) : (globalThis.currentInstallTargetPath = (picked.path)));
+          __set_currentInstallTargetPath(picked.path);
           try {
             const res = await fetch(`${API_BASE}/api/models/storage`, {
               method: "POST",
@@ -6233,7 +6242,7 @@ export function setupModels() {
             installModalPathInput.value = picked.path;
             checkInstallPathStorage(picked.path);
           }
-          (typeof __set_currentInstallTargetPath === "function" ? __set_currentInstallTargetPath(picked.path) : (globalThis.currentInstallTargetPath = (picked.path)));
+          __set_currentInstallTargetPath(picked.path);
         }
       } catch (err) {
         console.error("Browse error:", err);
@@ -6260,7 +6269,7 @@ export function setupModels() {
           checkInstallPathStorage(data.path);
         }
       } catch {
-        const fallbackPath = window.__HUGUR_CAPABILITIES__?.default_model_storage_path || "";
+        const fallbackPath = __HUGUR_CAPABILITIES__?.default_model_storage_path || "";
         if (installModalPathInput && fallbackPath) {
           installModalPathInput.value = fallbackPath;
           checkInstallPathStorage(fallbackPath);
@@ -6469,6 +6478,14 @@ export function __set_recommendedSearchQuery(next) {
   recommendedSearchQuery = next;
   return recommendedSearchQuery;
 }
+export function openHubImportDrawer(mode = "single", triggerEl = null) {
+  return invokeSharedUiAction("openHubImportDrawer", mode, triggerEl);
+}
+
+export function closeHubImportDrawer() {
+  return invokeSharedUiAction("closeHubImportDrawer");
+}
+
 export function __set_teamRosterData(next) {
   teamRosterData = next;
   return teamRosterData;

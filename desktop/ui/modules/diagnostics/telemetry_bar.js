@@ -1,14 +1,25 @@
 // HUGUR Studio ES Module: diagnostics/telemetry_bar.js
 import { isAppWindowHidden, registerVisibilityListener, showToast } from "../client/lifecycle.js";
-import { availableModels, renderInstalledModels } from "../models/hardware_fit.js";
-import { applyMemoryStatusPayload, refreshMemoryOptimizerPill, updateModelTriggerStatusBadge } from "../models/header_memory.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, __cloudProviders, __configuredCloudModels } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 export let _lastRuntimeSnapshot = null;
 export let _memOptTimer = null;
 export let _runtimeSseConnected = false;
 export let _runtimeSseController = null;
+
+const _telemetryHandlers = {
+  getDisclosureOverlayController: null,
+  getAvailableModels: null,
+  renderInstalledModels: null,
+  applyMemoryStatusPayload: null,
+  refreshMemoryOptimizerPill: null,
+  updateModelTriggerStatusBadge: null,
+};
+
+export function registerTelemetryBarHandlers(handlers = {}) {
+  if (!handlers || typeof handlers !== "object") return;
+  Object.defineProperties(_telemetryHandlers, Object.getOwnPropertyDescriptors(handlers));
+}
 
 
 // =========================================================================
@@ -56,11 +67,15 @@ export function setVramInspectorDrawerOpen(isOpen, options = {}) {
   if (open && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
     RightDrawerCoordinator.beforeOpen("vram");
   }
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("vram-inspector-drawer")) {
+  const overlayCtrl =
+    typeof _telemetryHandlers.getDisclosureOverlayController === "function"
+      ? _telemetryHandlers.getDisclosureOverlayController()
+      : null;
+  if (overlayCtrl && overlayCtrl.has("vram-inspector-drawer")) {
     if (open) {
-      DisclosureOverlayController.open("vram-inspector-drawer", options);
+      overlayCtrl.open("vram-inspector-drawer", options);
     } else {
-      DisclosureOverlayController.close("vram-inspector-drawer", {
+      overlayCtrl.close("vram-inspector-drawer", {
         ...options,
         restoreFocus: options.restoreFocus !== false && (Boolean(options.restoreFocus) || hadFocusInside),
       });
@@ -112,13 +127,13 @@ export function _isLocalRuntimeModelName(modelName) {
   if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
     return false;
   }
-  const cloudProviders = window.__cloudProviders || [];
+  const cloudProviders = __cloudProviders || [];
   for (const prov of cloudProviders) {
     if (Array.isArray(prov.models) && prov.models.some((m) => _rtModelNamesMatch(m, clean))) {
       return false;
     }
   }
-  const configuredCloud = window.__configuredCloudModels || [];
+  const configuredCloud = __configuredCloudModels || [];
   if (configuredCloud.some((cm) => _rtModelNamesMatch(cm.model_name, clean))) {
     return false;
   }
@@ -477,13 +492,19 @@ export function renderRuntimeTelemetry(data) {
     evictAllBtn.disabled = state === "EVICTING" || (!hasResidentEngine && state === "IDLE");
   }
 
-  updateModelTriggerStatusBadge();
+  if (typeof _telemetryHandlers.updateModelTriggerStatusBadge === "function") {
+    _telemetryHandlers.updateModelTriggerStatusBadge();
+  }
 
   const nextSig = _getRuntimeResidencySignature(data);
   if (nextSig !== _lastResidencySig) {
     _lastResidencySig = nextSig;
-    if (typeof availableModels !== "undefined" && Array.isArray(availableModels) && availableModels.length > 0) {
-      renderInstalledModels(availableModels);
+    const availModels =
+      typeof _telemetryHandlers.getAvailableModels === "function"
+        ? _telemetryHandlers.getAvailableModels()
+        : null;
+    if (Array.isArray(availModels) && availModels.length > 0 && typeof _telemetryHandlers.renderInstalledModels === "function") {
+      _telemetryHandlers.renderInstalledModels(availModels);
     }
   }
 }
@@ -505,8 +526,8 @@ export async function ejectLocalEngine(engine = "all", model = "", triggerBtn = 
       throw new Error((data && data.error) || `HTTP ${res.status}`);
     }
     if (data.snapshot) {
-      if (typeof applyMemoryStatusPayload === "function") {
-        applyMemoryStatusPayload(Object.assign({ success: true }, data.snapshot));
+      if (typeof _telemetryHandlers.applyMemoryStatusPayload === "function") {
+        _telemetryHandlers.applyMemoryStatusPayload(Object.assign({ success: true }, data.snapshot));
       } else {
         renderRuntimeTelemetry(data.snapshot);
       }
@@ -625,13 +646,19 @@ export function startRuntimePollingFallback() {
         stopRuntimePollingFallback();
         return;
       }
-      await refreshMemoryOptimizerPill(false);
+      if (typeof _telemetryHandlers.refreshMemoryOptimizerPill === "function") {
+        await _telemetryHandlers.refreshMemoryOptimizerPill(false);
+      }
       if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden()) {
         scheduleNext();
       }
     }, 5000);
   };
-  refreshMemoryOptimizerPill(false).finally(() => {
+  const refreshPromise =
+    typeof _telemetryHandlers.refreshMemoryOptimizerPill === "function"
+      ? _telemetryHandlers.refreshMemoryOptimizerPill(false)
+      : Promise.resolve();
+  refreshPromise.finally(() => {
     if (!_runtimeSseConnected && !_runtimeSsePaused && !_isRuntimeWindowHidden() && !_memOptTimer) {
       scheduleNext();
     }
@@ -688,8 +715,10 @@ export async function connectRuntimeTelemetryStream() {
         if (data && (eventName === "telemetry" || eventName === "message")) {
           try {
             const payload = JSON.parse(data);
-            if (typeof applyMemoryStatusPayload === "function") {
-              applyMemoryStatusPayload(Object.assign({ success: true }, payload));
+            if (typeof _telemetryHandlers !== "undefined" && typeof _telemetryHandlers.applyMemoryStatusPayload === "function") {
+              _telemetryHandlers.applyMemoryStatusPayload(Object.assign({ success: true }, payload));
+            } else if (typeof globalThis.applyMemoryStatusPayload === "function") {
+              globalThis.applyMemoryStatusPayload(Object.assign({ success: true }, payload));
             } else {
               renderRuntimeTelemetry(payload);
             }

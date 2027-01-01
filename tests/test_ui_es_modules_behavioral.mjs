@@ -309,17 +309,17 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
     }
   });
 
-  it("bridge.js onDomReady starts ensureChatHistoryReady before initBridgeConfig and scopes initial a11y scan", async () => {
+  it("main.js onDomReady starts ensureChatHistoryReady before initBridgeConfig and scopes initial a11y scan", async () => {
     const fs = await import("node:fs");
-    const bridgeSrc = fs.readFileSync(new URL("../desktop/ui/modules/client/bridge.js", import.meta.url), "utf8");
-    const domReadyIdx = bridgeSrc.indexOf("onDomReady(");
+    const mainSrc = fs.readFileSync(new URL("../desktop/ui/modules/main.js", import.meta.url), "utf8");
+    const domReadyIdx = mainSrc.indexOf("onDomReady(");
     assert.ok(domReadyIdx > 0);
-    const startupBody = bridgeSrc.slice(domReadyIdx);
+    const startupBody = mainSrc.slice(domReadyIdx);
 
     const a11yInitIdx = startupBody.indexOf("initAccessibilityEnhancer({ deferHidden: true })");
     const chatHydrateIdx = startupBody.indexOf("ensureChatHistoryReady(");
-    const bridgeCfgIdx = startupBody.indexOf("await initBridgeConfig()");
-    const bridgeReadyIdx = startupBody.indexOf("await waitForBridgeReady(");
+    const bridgeCfgIdx = startupBody.indexOf("initBridgeConfig()");
+    const bridgeReadyIdx = startupBody.indexOf("waitForBridgeReady(");
     const reuseHealthIdx = startupBody.indexOf("checkServerHealth({ statusPayload: bridgeStatus })");
 
     assert.ok(a11yInitIdx >= 0, "startup must scope initAccessibilityEnhancer with deferHidden: true");
@@ -327,5 +327,38 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
     assert.ok(chatHydrateIdx >= 0 && chatHydrateIdx < bridgeCfgIdx, "ensureChatHistoryReady must start before initBridgeConfig");
     assert.ok(bridgeCfgIdx < bridgeReadyIdx, "initBridgeConfig must precede waitForBridgeReady");
     assert.ok(reuseHealthIdx > bridgeReadyIdx, "startup must pass bridgeStatus into checkServerHealth");
+  });
+});
+
+describe("13. Bare Node.js isolated importability of lower layers (compat, state, client)", () => {
+  it("imports compat/globals.js, state/store.js, state/workspace_context_store.js, client/bridge.js, and client/lifecycle.js without browser shims", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const modulesRoot = fileURLToPath(new URL("../desktop/ui/modules/", import.meta.url));
+    const lowerLayerModules = [
+      "compat/globals.js",
+      "state/store.js",
+      "state/workspace_context_store.js",
+      "client/bridge.js",
+      "client/lifecycle.js",
+    ];
+    for (const rel of lowerLayerModules) {
+      const fullPath = path.join(modulesRoot, rel);
+      const out = execFileSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "-e",
+          `const m = await import(${JSON.stringify("file://" + fullPath.replace(/\\/g, "/"))}); console.log(Object.keys(m).length);`,
+        ],
+        { encoding: "utf8", timeout: 15000 }
+      );
+      const exportCount = Number(out.trim());
+      assert.ok(
+        Number.isFinite(exportCount) && exportCount > 0,
+        `${rel} must import cleanly in bare Node.js and expose exports (got ${out.trim()})`
+      );
+    }
   });
 });

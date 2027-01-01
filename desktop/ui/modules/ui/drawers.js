@@ -1,17 +1,4 @@
 // HUGUR Studio ES Module: ui/drawers.js
-import { setPromptsDrawerOpen } from "../chat/compare.js";
-import { toggleBranchesDrawer } from "../chat/dag_branches.js";
-import { closeFolderSettingsDrawer } from "../chat/folders.js";
-import { setParamsInspectorOpen } from "../chat/inference_params.js";
-import { setProjectsWorkspacesDrawerOpen } from "../chat/renderer.js";
-import { setVramInspectorDrawerOpen } from "../diagnostics/telemetry_bar.js";
-import { syncChatHeaderCompactMode } from "../models/hardware_fit.js";
-import { closeModelLoadSettingsDrawer } from "../models/load_settings_drawer.js";
-import { closePresetEditorDrawer } from "../presets/presets_controller.js";
-import { setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
-import { TrustStateStore } from "../security/trust_drawer.js";
-import { closeDeveloperLogInspector } from "../settings/local_server.js";
-
 
 // ==========================================================================
 // Unified Right-Side Drawer Coordinator & Modal-Aware Escape Helper
@@ -40,6 +27,16 @@ export const RightDrawerCoordinator = {
   _switchingToId: null,
   _activeDrawerId: null,
   _splitHistoryMaxWidth: 1440,
+  _onLayoutSync: null,
+  _onHistoryCollapse: null,
+
+  setLayoutSyncHandler(fn) {
+    this._onLayoutSync = typeof fn === "function" ? fn : null;
+  },
+
+  setHistoryCollapseHandler(fn) {
+    this._onHistoryCollapse = typeof fn === "function" ? fn : null;
+  },
 
   register(id, descriptor) {
     if (!id || !descriptor || typeof descriptor.close !== "function") return;
@@ -62,8 +59,8 @@ export const RightDrawerCoordinator = {
   },
 
   _setHistoryCollapsed(collapsed) {
-    if (typeof window !== "undefined" && typeof window.setChatHistoryCollapsed === "function") {
-      window.setChatHistoryCollapsed(collapsed, { persist: false, restoreFocus: false });
+    if (typeof this._onHistoryCollapse === "function") {
+      this._onHistoryCollapse(collapsed, { persist: false, restoreFocus: false });
       return;
     }
     const sidebar = document.getElementById("chat-history-sidebar");
@@ -113,8 +110,8 @@ export const RightDrawerCoordinator = {
       this.afterClose(target);
     }
 
-    if (typeof syncChatHeaderCompactMode === "function") {
-      syncChatHeaderCompactMode();
+    if (typeof this._onLayoutSync === "function") {
+      this._onLayoutSync();
     }
   },
 
@@ -128,8 +125,8 @@ export const RightDrawerCoordinator = {
       this._activeDrawerId = null;
     }
     if (!this._autoCollapsedHistory) {
-      if (typeof syncChatHeaderCompactMode === "function") {
-        syncChatHeaderCompactMode();
+      if (typeof this._onLayoutSync === "function") {
+        this._onLayoutSync();
       }
       return;
     }
@@ -145,78 +142,11 @@ export const RightDrawerCoordinator = {
     ) {
       this._setHistoryCollapsed(false);
     }
-    if (typeof syncChatHeaderCompactMode === "function") {
-      syncChatHeaderCompactMode();
+    if (typeof this._onLayoutSync === "function") {
+      this._onLayoutSync();
     }
   },
 };
-
-if (typeof window !== "undefined") {
-  window.RightDrawerCoordinator = RightDrawerCoordinator;
-}
-
-RightDrawerCoordinator.register("params", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("chat-params-inspector");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof setParamsInspectorOpen === "function") {
-      setParamsInspectorOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("security", {
-  isOpen: () => {
-    const el = document.getElementById("security-verification-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
-      TrustStateStore.setDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("branches", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("branches-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof toggleBranchesDrawer === "function") {
-      toggleBranchesDrawer(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("documents", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("documents-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("vram", {
-  isOpen: () => {
-    const el = document.getElementById("vram-inspector-drawer");
-    return Boolean(el && !el.classList.contains("hidden"));
-  },
-  close: (opts = {}) => {
-    if (typeof setVramInspectorDrawerOpen === "function") {
-      setVramInspectorDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
 
 RightDrawerCoordinator.register("mcp-app", {
   isOpen: () => {
@@ -243,72 +173,6 @@ RightDrawerCoordinator.register("artifact-preview", {
   close: (opts = {}) => {
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("prompts", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("prompts-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => setPromptsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false }),
-});
-
-RightDrawerCoordinator.register("folder-settings", {
-  isOpen: () => {
-    const el = document.getElementById("folder-settings-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof closeFolderSettingsDrawer === "function") {
-      closeFolderSettingsDrawer({ restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("model-load-settings", {
-  isOpen: () => {
-    const el = document.getElementById("model-load-settings-drawer");
-    return Boolean(el && !el.classList.contains("hidden"));
-  },
-  close: (opts = {}) => closeModelLoadSettingsDrawer({ restoreFocus: opts.restoreFocus !== false }),
-});
-
-RightDrawerCoordinator.register("preset-editor", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("preset-editor-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof closePresetEditorDrawer === "function") {
-      closePresetEditorDrawer({ restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("dev-request-inspector", {
-  isOpen: () => {
-    const el = document.getElementById("dev-request-inspector");
-    return Boolean(el && !el.classList.contains("hidden"));
-  },
-  close: (opts = {}) => {
-    if (typeof closeDeveloperLogInspector === "function") {
-      closeDeveloperLogInspector({ restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("projects-workspaces", {
-  isOpen: () => {
-    const el = document.getElementById("projects-workspaces-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof setProjectsWorkspacesDrawerOpen === "function") {
-      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
     }
   },
 });

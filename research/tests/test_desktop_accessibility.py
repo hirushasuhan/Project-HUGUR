@@ -847,6 +847,7 @@ const ctx = {
   SVG_ICONS: { file: "<svg/>" },
   activeSessionId: "sess-1",
   currentOpenFile: "a.py",
+  __set_currentOpenFile: (next) => { ctx.currentOpenFile = next; return ctx.currentOpenFile; },
   chatHistoryList: historyList,
   fileTreeContainer,
   currentOpenFilename,

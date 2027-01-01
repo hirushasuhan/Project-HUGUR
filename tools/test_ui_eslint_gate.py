@@ -832,6 +832,130 @@ run().catch((err) => {
             f"stdout={proc.stdout!r} stderr={proc.stderr!r}",
         )
 
+    def test_eslint_bans_direct_window_and_globalthis_assignments_in_modules(
+        self,
+    ) -> None:
+        modules_dir = REPO_ROOT / "desktop" / "ui" / "modules"
+        with tempfile.TemporaryDirectory(
+            prefix="eslint-global-ban-", dir=str(modules_dir)
+        ) as tmp_dir:
+            for label, code in (
+                ("window-dot", "export const x = 1;\nwindow.__forbidden = x;\n"),
+                ("globalthis-dot", "export const y = 2;\nglobalThis.__forbidden = y;\n"),
+                ("window-bracket", "export const z = 3;\nwindow['__forbidden'] = z;\n"),
+            ):
+                fixture = Path(tmp_dir) / f"{label}.js"
+                fixture.write_text(code, encoding="utf-8")
+                proc = self._run_eslint(fixture)
+                self.assertNotEqual(
+                    proc.returncode,
+                    0,
+                    f"ESLint must reject {label} assignment in desktop/ui/modules/",
+                )
+                payload = json.loads(proc.stdout)
+                rule_ids = [
+                    msg.get("ruleId")
+                    for entry in payload
+                    for msg in entry.get("messages", [])
+                ]
+                self.assertIn(
+                    "no-restricted-syntax",
+                    rule_ids,
+                    f"Expected no-restricted-syntax violation for {label}, got {rule_ids}",
+                )
+
+        # Positive control: compat/globals.js remains explicitly allowlisted.
+        compat_proc = self._run_eslint(modules_dir / "compat" / "globals.js")
+        self.assertEqual(
+            compat_proc.returncode,
+            0,
+            f"compat/globals.js must pass ESLint: {compat_proc.stdout} {compat_proc.stderr}",
+        )
+
+    def test_js_import_boundaries_verifier_positive_and_negative_controls(
+        self,
+    ) -> None:
+        verifier = REPO_ROOT / "tools" / "check_js_import_boundaries.py"
+        self.assertTrue(verifier.is_file(), "tools/check_js_import_boundaries.py must exist")
+
+        # 1. Positive control: real desktop/ui/modules/ passes with 0 upward edges.
+        proc_ok = subprocess.run(
+            [sys.executable, str(verifier)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        self.assertEqual(
+            proc_ok.returncode,
+            0,
+            f"JS boundary verifier must pass on repo: stdout={proc_ok.stdout!r} stderr={proc_ok.stderr!r}",
+        )
+        self.assertIn("0 upward-layer edges", proc_ok.stdout)
+
+        # 2. Negative control: upward import (state -> client) must fail.
+        with tempfile.TemporaryDirectory(prefix="js-bounds-upward-") as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "state").mkdir()
+            (root / "client").mkdir()
+            (root / "client" / "bridge.js").write_text(
+                "export function fetchJson() { return null; }\n", encoding="utf-8"
+            )
+            (root / "state" / "store.js").write_text(
+                'import { fetchJson } from "../client/bridge.js";\nexport const x = fetchJson;\n',
+                encoding="utf-8",
+            )
+            proc_up = subprocess.run(
+                [sys.executable, str(verifier), "--modules-dir", str(root)],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertNotEqual(proc_up.returncode, 0)
+            self.assertIn("NO_UPWARD_LAYER_IMPORT", proc_up.stderr)
+
+        # 3. Negative control: SCC growth and TDZ circular binding growth must fail.
+        with tempfile.TemporaryDirectory(prefix="js-bounds-ratchet-") as tmp_dir:
+            root = Path(tmp_dir)
+            (root / "chat").mkdir()
+            (root / "chat" / "a.js").write_text(
+                'import { bVal } from "./b.js";\nexport let aVal = 1;\nexport const useB = () => bVal;\n',
+                encoding="utf-8",
+            )
+            (root / "chat" / "b.js").write_text(
+                'import { aVal } from "./a.js";\nexport const bVal = 2;\nexport const useA = () => aVal;\n',
+                encoding="utf-8",
+            )
+            proc_scc = subprocess.run(
+                [
+                    sys.executable,
+                    str(verifier),
+                    "--modules-dir",
+                    str(root),
+                    "--max-scc-size",
+                    "1",
+                    "--max-tdz-bindings",
+                    "1",
+                ],
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            self.assertNotEqual(proc_scc.returncode, 0)
+            self.assertIn("MAX_SCC_SIZE_RATCHET", proc_scc.stderr)
+            self.assertIn("MAX_TDZ_CIRCULAR_BINDINGS_RATCHET", proc_scc.stderr)
+
+        # 4. CI workflow wiring: desktop-ci.yml must invoke tools/check_js_import_boundaries.py.
+        desktop_ci = (REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("python tools/check_js_import_boundaries.py", desktop_ci)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,53 +1,40 @@
 // HUGUR Studio ES Module: api/bridge.js
-import { reconcileBackendChatJobs } from "../chat/bulk_select.js";
-import { _maybePrependHistoryOnScroll } from "../chat/dag_branches.js";
-import { setupChat } from "../chat/folders.js";
-import { ensureChatHistoryReady } from "../chat/history_db.js";
-import { loadProjects, setupProjects } from "../chat/renderer.js";
-import {
-  invokeTauri,
-  isAppWindowHidden,
-  setupDesktopTitlebar,
-  setupNavigation,
-  setupWindowLifecycleCoordinator,
-  showToast,
-} from "./lifecycle.js";
-import { onDomReady } from "../compat/globals.js";
-import { setupDeveloperLogsAndHealth, updateEngineHealthPopoverState } from "../diagnostics/health_logs.js";
-import {
-  setupChatOptionsPopover,
-  setupChatToolsMenu,
-  setupCloudKeys,
-  setupCustomModelDropdown,
-  setupHardwareReadinessControls,
-} from "../models/hardware_fit.js";
-import { refreshMemoryOptimizerPill, setupMemoryOptimizer } from "../models/header_memory.js";
-import { setupModalAccessibilityController } from "../models/model_hub.js";
-import {
-  loadMcpServers,
-  loadModelStoragePath,
-  loadTeamRoster,
-  setupFineTuneLab,
-  setupModels,
-  setupSkills,
-  syncDynamicMcpPromptsToSlashCommands,
-} from "../office/virtual_office.js";
-import {
-  ensureZeroKeyFallbackOnStartup,
-  loadCloudModels,
-  setupHumanizerTool,
-  setupZeroKeySetupBanner,
-  updateZeroKeySetupBanner,
-} from "../projects/workspace_providers.js";
-import { TrustStateStore, initSecurityDrawer, setupTeam } from "../security/trust_drawer.js";
-import { setupDeveloperLocalServer } from "../settings/local_server.js";
-import { applyStoredSettings, checkServerHealth, checkStartupPreflight, setupSettings } from "../settings/preflight_runtime.js";
-import { setupDesktopContextMenu, setupMessageSelectionPopover, setupUpdateSystem } from "../settings/updater_controller.js";
-import { API_BASE, initBridgeConfig } from "../state/store.js";
-import { setupCommandPaletteAndShortcuts } from "../ui/command_palette.js";
+import { isAppWindowHidden, showToast } from "./lifecycle.js";
+import { API_BASE, invokeTauri } from "../state/store.js";
 export let _ignoreProgrammaticMessagesScroll = false;
 export let _programmaticMessagesScrollToken = 0;
 export let isMessagesListSticky = true;
+
+const _bridgeHooks = {
+  onEngineHealthStateChange: null,
+  onMessagesScrollNearTop: null,
+  onHydrateDeferredStartupCatalogs: null,
+  checkServerHealth: null,
+};
+
+export function registerBridgeHooks(hooks = {}) {
+  if (!hooks || typeof hooks !== "object") return;
+  if (typeof hooks.onEngineHealthStateChange === "function") {
+    _bridgeHooks.onEngineHealthStateChange = hooks.onEngineHealthStateChange;
+  }
+  if (typeof hooks.onMessagesScrollNearTop === "function") {
+    _bridgeHooks.onMessagesScrollNearTop = hooks.onMessagesScrollNearTop;
+  }
+  if (typeof hooks.onHydrateDeferredStartupCatalogs === "function") {
+    _bridgeHooks.onHydrateDeferredStartupCatalogs = hooks.onHydrateDeferredStartupCatalogs;
+  }
+  if (typeof hooks.checkServerHealth === "function") {
+    _bridgeHooks.checkServerHealth = hooks.checkServerHealth;
+  }
+}
+
+function _getById(id) {
+  return typeof document !== "undefined" ? document.getElementById(id) : null;
+}
+
+function _queryAll(selector) {
+  return typeof document !== "undefined" ? document.querySelectorAll(selector) : [];
+}
 
 
 // ==========================================================================
@@ -103,14 +90,20 @@ export const BridgeConnectionStore = {
         reconnectBtn.textContent = "Retry";
       }
     }
-    if (typeof updateEngineHealthPopoverState === "function") {
+    const enginePopoverFn =
+      typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.onEngineHealthStateChange === "function"
+        ? _bridgeHooks.onEngineHealthStateChange
+        : typeof globalThis.updateEngineHealthPopoverState === "function"
+          ? globalThis.updateEngineHealthPopoverState
+          : null;
+    if (enginePopoverFn) {
       const popoverState =
         this.state === "ready"
           ? "online"
           : this.state === "degraded"
             ? "degraded"
             : "offline";
-      updateEngineHealthPopoverState(popoverState);
+      enginePopoverFn(popoverState);
     }
   },
 
@@ -167,7 +160,13 @@ export const BridgeConnectionStore = {
       reconnectBtn.textContent = "Checking...";
     }
     try {
-      const ok = await checkServerHealth({ manual: true });
+      const healthFn =
+        typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.checkServerHealth === "function"
+          ? _bridgeHooks.checkServerHealth
+          : typeof globalThis.checkServerHealth === "function"
+            ? globalThis.checkServerHealth
+            : null;
+      const ok = healthFn ? await healthFn({ manual: true }) : false;
       if (ok) {
         await this.reloadFailedPanelsOnce();
       }
@@ -179,7 +178,6 @@ export const BridgeConnectionStore = {
     }
   },
 };
-window.BridgeConnectionStore = BridgeConnectionStore;
 
 export async function fetchBridgeJson(pathOrUrl, options = {}) {
   const {
@@ -272,7 +270,17 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
     }
 
     if (!skipHealthSync && BridgeConnectionStore.state === "offline") {
-      setTimeout(() => { checkServerHealth(); }, 0);
+      setTimeout(() => {
+        const healthFn =
+          typeof _bridgeHooks !== "undefined" && typeof _bridgeHooks.checkServerHealth === "function"
+            ? _bridgeHooks.checkServerHealth
+            : typeof globalThis.checkServerHealth === "function"
+              ? globalThis.checkServerHealth
+              : null;
+        if (healthFn) {
+          healthFn();
+        }
+      }, 0);
     }
 
     return { ok: true, status: res.status, data };
@@ -297,7 +305,6 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
     };
   }
 }
-window.fetchBridgeJson = fetchBridgeJson;
 
 export async function runBridgeAction(pathOrUrl, options = {}) {
   const {
@@ -364,7 +371,6 @@ export async function runBridgeAction(pathOrUrl, options = {}) {
     }
   }
 }
-window.runBridgeAction = runBridgeAction;
 
 export const FIPA_PERFORMATIVE_LABELS = Object.freeze({
   HANDOFF: "Handed off",
@@ -384,7 +390,6 @@ export function formatPerformativeLabel(rawPerformative) {
   const readable = key.replace(/_/g, " ").toLowerCase();
   return readable ? readable.charAt(0).toUpperCase() + readable.slice(1) : "Update";
 }
-window.formatPerformativeLabel = formatPerformativeLabel;
 
 export function formatPanelErrorMessage(subject, resultOrMsg) {
   const detail = (resultOrMsg && typeof resultOrMsg === "object" && resultOrMsg.message)
@@ -443,7 +448,6 @@ export function renderPanelErrorState(container, { message, onRetry, panelKey = 
 
   container.appendChild(row);
 }
-window.renderPanelErrorState = renderPanelErrorState;
 
 export function createBoundedPoller({
   url,
@@ -598,7 +602,6 @@ export function createBoundedPoller({
     isInFlight: () => inFlight,
   };
 }
-window.createBoundedPoller = createBoundedPoller;
 
 // State
 export const COMPARE_MIN_MODELS = 2;
@@ -639,20 +642,20 @@ export const SVG_ICONS = {
 };
 
 // DOM Elements
-export const navItems = document.querySelectorAll(".nav-item");
-export const tabViews = document.querySelectorAll(".tab-view");
-export const serverStatusDot = document.getElementById("server-status-dot");
-export const serverStatusText = document.getElementById("server-status-text");
-export const headerModelSelect = document.getElementById("header-model-select");
-export const headerProjectControl = document.getElementById("header-project-control");
-export const headerProjectSelect = document.getElementById("header-project-select");
-export const btnHeaderClearProject = document.getElementById("btn-header-clear-project");
-export const btnHeaderBrowseFolder = document.getElementById("btn-header-browse-folder");
-export const toggleInternet = document.getElementById("toggle-internet");
-export const toggleFactcheck = document.getElementById("toggle-factcheck");
+export const navItems = _queryAll(".nav-item");
+export const tabViews = _queryAll(".tab-view");
+export const serverStatusDot = _getById("server-status-dot");
+export const serverStatusText = _getById("server-status-text");
+export const headerModelSelect = _getById("header-model-select");
+export const headerProjectControl = _getById("header-project-control");
+export const headerProjectSelect = _getById("header-project-select");
+export const btnHeaderClearProject = _getById("btn-header-clear-project");
+export const btnHeaderBrowseFolder = _getById("btn-header-browse-folder");
+export const toggleInternet = _getById("toggle-internet");
+export const toggleFactcheck = _getById("toggle-factcheck");
 
 // Chat DOM
-export const messagesList = document.getElementById("messages-list");
+export const messagesList = _getById("messages-list");
 
 
 export function _scrollMessagesListToBottom() {
@@ -681,41 +684,41 @@ if (messagesList) {
       }
       const distFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
       isMessagesListSticky = distFromBottom < 220;
-      if (messagesList.scrollTop < 300 && typeof _maybePrependHistoryOnScroll === "function") {
-        _maybePrependHistoryOnScroll();
+      if (messagesList.scrollTop < 300 && typeof _bridgeHooks.onMessagesScrollNearTop === "function") {
+        _bridgeHooks.onMessagesScrollNearTop();
       }
     },
     { passive: true }
   );
 }
-export const chatForm = document.getElementById("chat-form");
-export const chatInput = document.getElementById("chat-input");
-export const btnSend = document.getElementById("btn-send");
-export const chatProjectBanner = document.getElementById("chat-project-banner");
-export const chatProjectName = document.getElementById("chat-project-name");
-export const chatProjectPath = document.getElementById("chat-project-path");
-export const btnClearChatProj = document.getElementById("btn-clear-chat-proj");
-export const btnAttachFile = document.getElementById("btn-attach-file");
-export const chatFileInput = document.getElementById("chat-file-input");
-export const chatAttachmentsTray = document.getElementById("chat-attachments-tray");
-export const chatDropOverlay = document.getElementById("chat-drop-overlay");
+export const chatForm = _getById("chat-form");
+export const chatInput = _getById("chat-input");
+export const btnSend = _getById("btn-send");
+export const chatProjectBanner = _getById("chat-project-banner");
+export const chatProjectName = _getById("chat-project-name");
+export const chatProjectPath = _getById("chat-project-path");
+export const btnClearChatProj = _getById("btn-clear-chat-proj");
+export const btnAttachFile = _getById("btn-attach-file");
+export const chatFileInput = _getById("chat-file-input");
+export const chatAttachmentsTray = _getById("chat-attachments-tray");
+export const chatDropOverlay = _getById("chat-drop-overlay");
 
 // Chat History & Saved Sessions DOM
-export const chatHistorySidebar = document.getElementById("chat-history-sidebar");
-export const btnNewChat = document.getElementById("btn-new-chat");
-export const chatHistorySearchInput = document.getElementById("chat-history-search");
-export const btnClearChatSearch = document.getElementById("btn-clear-chat-search");
-export const chatTagFilterBar = document.getElementById("chat-history-tag-filter-bar");
-export const chatHistoryList = document.getElementById("chat-history-list");
-export const btnExportAllHistory = document.getElementById("btn-export-all-history");
-export const btnClearAllHistory = document.getElementById("btn-clear-all-history");
-export const btnToggleChatHistory = document.getElementById("btn-toggle-chat-history");
-export const chatSessionIndicator = document.getElementById("chat-session-indicator");
-export const currentChatTitle = document.getElementById("current-chat-title");
-export const btnChatHeaderTags = document.getElementById("btn-chat-header-tags");
-export const chatHeaderTagsLabel = document.getElementById("chat-header-tags-label");
-export const btnExportCurrentChat = document.getElementById("btn-export-current-chat");
-export const chatHeaderExportMenu = document.getElementById("chat-header-export-menu");
+export const chatHistorySidebar = _getById("chat-history-sidebar");
+export const btnNewChat = _getById("btn-new-chat");
+export const chatHistorySearchInput = _getById("chat-history-search");
+export const btnClearChatSearch = _getById("btn-clear-chat-search");
+export const chatTagFilterBar = _getById("chat-history-tag-filter-bar");
+export const chatHistoryList = _getById("chat-history-list");
+export const btnExportAllHistory = _getById("btn-export-all-history");
+export const btnClearAllHistory = _getById("btn-clear-all-history");
+export const btnToggleChatHistory = _getById("btn-toggle-chat-history");
+export const chatSessionIndicator = _getById("chat-session-indicator");
+export const currentChatTitle = _getById("current-chat-title");
+export const btnChatHeaderTags = _getById("btn-chat-header-tags");
+export const chatHeaderTagsLabel = _getById("chat-header-tags-label");
+export const btnExportCurrentChat = _getById("btn-export-current-chat");
+export const chatHeaderExportMenu = _getById("chat-header-export-menu");
 
 export const CHAT_TAG_MAX_LEN = 32;
 export const CHAT_TAGS_MAX_PER_SESSION = 20;
@@ -724,44 +727,44 @@ export const activeChatTagFilters = new Set();
 
 
 // Projects DOM
-export const createProjectForm = document.getElementById("create-project-form");
-export const projNameInput = document.getElementById("proj-name-input");
-export const projPathInput = document.getElementById("proj-path-input");
-export const btnBrowseProjFolder = document.getElementById("btn-browse-proj-folder");
-export const btnEmptyBrowseFolder = document.getElementById("btn-empty-browse-folder");
-export const projectsListContainer = document.getElementById("projects-list-container");
-export const savedProjectsCount = document.getElementById("saved-projects-count");
-export const projectsWorkspacesDrawer = document.getElementById("projects-workspaces-drawer");
-export const projectsWorkspacesDrawerBackdrop = document.getElementById("projects-workspaces-drawer-backdrop");
-export const btnToggleProjectsWorkspacesDrawer = document.getElementById("btn-toggle-projects-workspaces-drawer");
-export const btnToggleProjectsWorkspacesLabel = document.getElementById("btn-toggle-projects-workspaces-label");
-export const btnCloseProjectsWorkspacesDrawer = document.getElementById("btn-close-projects-workspaces-drawer");
-export const btnToggleFileTree = document.getElementById("btn-toggle-file-tree");
-export const editorSplitBody = document.getElementById("editor-split-body");
-export const currentOpenFilename = document.getElementById("current-open-filename");
-export const editorDirtyBadge = document.getElementById("editor-dirty-badge");
-export const editorStatusLive = document.getElementById("editor-status-live");
-export const btnRefreshFiles = document.getElementById("btn-refresh-files");
-export const btnNewFile = document.getElementById("btn-new-file");
-export const btnSaveFile = document.getElementById("btn-save-file");
-export const btnSaveFileLabel = document.getElementById("btn-save-file-label");
-export const fileTreeContainer = document.getElementById("file-tree-container");
-export const editorLoadErrorBanner = document.getElementById("editor-load-error-banner");
-export const editorLoadErrorText = document.getElementById("editor-load-error-text");
-export const btnRetryOpenFile = document.getElementById("btn-retry-open-file");
-export const codeEditorTextarea = document.getElementById("code-editor-textarea");
+export const createProjectForm = _getById("create-project-form");
+export const projNameInput = _getById("proj-name-input");
+export const projPathInput = _getById("proj-path-input");
+export const btnBrowseProjFolder = _getById("btn-browse-proj-folder");
+export const btnEmptyBrowseFolder = _getById("btn-empty-browse-folder");
+export const projectsListContainer = _getById("projects-list-container");
+export const savedProjectsCount = _getById("saved-projects-count");
+export const projectsWorkspacesDrawer = _getById("projects-workspaces-drawer");
+export const projectsWorkspacesDrawerBackdrop = _getById("projects-workspaces-drawer-backdrop");
+export const btnToggleProjectsWorkspacesDrawer = _getById("btn-toggle-projects-workspaces-drawer");
+export const btnToggleProjectsWorkspacesLabel = _getById("btn-toggle-projects-workspaces-label");
+export const btnCloseProjectsWorkspacesDrawer = _getById("btn-close-projects-workspaces-drawer");
+export const btnToggleFileTree = _getById("btn-toggle-file-tree");
+export const editorSplitBody = _getById("editor-split-body");
+export const currentOpenFilename = _getById("current-open-filename");
+export const editorDirtyBadge = _getById("editor-dirty-badge");
+export const editorStatusLive = _getById("editor-status-live");
+export const btnRefreshFiles = _getById("btn-refresh-files");
+export const btnNewFile = _getById("btn-new-file");
+export const btnSaveFile = _getById("btn-save-file");
+export const btnSaveFileLabel = _getById("btn-save-file-label");
+export const fileTreeContainer = _getById("file-tree-container");
+export const editorLoadErrorBanner = _getById("editor-load-error-banner");
+export const editorLoadErrorText = _getById("editor-load-error-text");
+export const btnRetryOpenFile = _getById("btn-retry-open-file");
+export const codeEditorTextarea = _getById("code-editor-textarea");
 
 // Team DOM
-export const teamRosterCards = document.getElementById("team-roster-cards");
-export const teamSprintForm = document.getElementById("team-sprint-form");
-export const teamTaskInput = document.getElementById("team-task-input");
-export const btnRunTeam = document.getElementById("btn-run-team");
-export const teamTargetProjNote = document.getElementById("team-target-proj-note");
-export const teamActivityFeed = document.getElementById("team-activity-feed");
-export const teamDeliverableView = document.getElementById("team-deliverable-view");
-export const delivTabBtns = document.querySelectorAll(".deliverables-tab-bar .deliv-tab-btn");
+export const teamRosterCards = _getById("team-roster-cards");
+export const teamSprintForm = _getById("team-sprint-form");
+export const teamTaskInput = _getById("team-task-input");
+export const btnRunTeam = _getById("btn-run-team");
+export const teamTargetProjNote = _getById("team-target-proj-note");
+export const teamActivityFeed = _getById("team-activity-feed");
+export const teamDeliverableView = _getById("team-deliverable-view");
+export const delivTabBtns = typeof document !== "undefined" ? document.querySelectorAll(".deliverables-tab-bar .deliv-tab-btn") : [];
 
-export const btnCopyDeliverable = document.getElementById("btn-copy-deliverable");
+export const btnCopyDeliverable = _getById("btn-copy-deliverable");
 
 /**
  * Shared ARIA tablist, navigation current-page, and toggle-group controller
@@ -931,90 +934,90 @@ export const AriaTabController = (() => {
 })();
 
 // Skills DOM
-export const skillsCatalogGrid = document.getElementById("skills-catalog-grid");
+export const skillsCatalogGrid = _getById("skills-catalog-grid");
 
 // Models DOM
-export const installedModelsList = document.getElementById("installed-models-list");
-export const recommendedModelsGrid = document.getElementById("recommended-models-grid");
-export const btnRefreshModels = document.getElementById("btn-refresh-models");
-export const pullModelNameInput = document.getElementById("pull-model-name");
-export const btnPullModel = document.getElementById("btn-pull-model");
-export const pullProgressContainer = document.getElementById("pull-progress-container");
-export const pullProgressBar = document.getElementById("pull-progress-bar");
-export const pullStatusText = document.getElementById("pull-status-text");
-export const pullPercentText = document.getElementById("pull-percent-text");
+export const installedModelsList = _getById("installed-models-list");
+export const recommendedModelsGrid = _getById("recommended-models-grid");
+export const btnRefreshModels = _getById("btn-refresh-models");
+export const pullModelNameInput = _getById("pull-model-name");
+export const btnPullModel = _getById("btn-pull-model");
+export const pullProgressContainer = _getById("pull-progress-container");
+export const pullProgressBar = _getById("pull-progress-bar");
+export const pullStatusText = _getById("pull-status-text");
+export const pullPercentText = _getById("pull-percent-text");
 
 // Cloud DOM
-export const cloudForm = document.getElementById("cloud-model-form");
-export const cfgModelName = document.getElementById("cfg-model-name");
-export const cfgProviderUrl = document.getElementById("cfg-provider-url");
-export const cfgApiKey = document.getElementById("cfg-api-key");
-export const btnToggleKeyVis = document.getElementById("btn-toggle-key-visibility");
+export const cloudForm = _getById("cloud-model-form");
+export const cfgModelName = _getById("cfg-model-name");
+export const cfgProviderUrl = _getById("cfg-provider-url");
+export const cfgApiKey = _getById("cfg-api-key");
+export const btnToggleKeyVis = _getById("btn-toggle-key-visibility");
 
 // Antigravity Supervisor Log & Toggle (inside Unified Run Composer)
-export const antigravityLog = document.getElementById("antigravity-log");
-export const toggleAgTeamMode = document.getElementById("toggle-ag-team-mode");
+export const antigravityLog = _getById("antigravity-log");
+export const toggleAgTeamMode = _getById("toggle-ag-team-mode");
 
 // Toast Container & Modals
-export const toastContainer = document.getElementById("toast-container");
-export const btnResetSettings = document.getElementById("btn-reset-settings");
-export const settingFontFamily = document.getElementById("setting-font-family");
-export const settingFontSize = document.getElementById("setting-font-size");
+export const toastContainer = _getById("toast-container");
+export const btnResetSettings = _getById("btn-reset-settings");
+export const settingFontFamily = _getById("setting-font-family");
+export const settingFontSize = _getById("setting-font-size");
 
 // Slash Commands & @Agent Mentions DOM
-export const slashCommandsPopup = document.getElementById("slash-commands-popup");
-export const slashCommandsList = document.getElementById("slash-commands-list");
-export const mentionAgentsPopup = document.getElementById("mention-agents-popup");
-export const mentionAgentsList = document.getElementById("mention-agents-list");
-export const mentionDivisionPills = document.getElementById("mention-division-pills");
-export const mentionPopupTitle = document.getElementById("mention-popup-title");
-export const contextMentionsPopup = document.getElementById("context-mentions-popup");
-export const contextMentionsList = document.getElementById("context-mentions-list");
-export const contextPopupTitle = document.getElementById("context-popup-title");
-export const chatAutocompleteStatus = document.getElementById("chat-autocomplete-status");
+export const slashCommandsPopup = _getById("slash-commands-popup");
+export const slashCommandsList = _getById("slash-commands-list");
+export const mentionAgentsPopup = _getById("mention-agents-popup");
+export const mentionAgentsList = _getById("mention-agents-list");
+export const mentionDivisionPills = _getById("mention-division-pills");
+export const mentionPopupTitle = _getById("mention-popup-title");
+export const contextMentionsPopup = _getById("context-mentions-popup");
+export const contextMentionsList = _getById("context-mentions-list");
+export const contextPopupTitle = _getById("context-popup-title");
+export const chatAutocompleteStatus = _getById("chat-autocomplete-status");
 
 // MCP & Plugins DOM
-export const mcpStudioSplit = document.getElementById("mcp-studio-split");
-export const mcpJsonEditor = document.getElementById("mcp-json-editor");
-export const mcpJsonStatusBadge = document.getElementById("mcp-json-status-badge");
-export const mcpJsonErrorBar = document.getElementById("mcp-json-error-bar");
-export const mcpSecretWarningBanner = document.getElementById("mcp-secret-warning-banner");
-export const mcpSecretWarningText = document.getElementById("mcp-secret-warning-text");
-export const btnMcpMoveToVault = document.getElementById("btn-mcp-move-to-vault");
-export const mcpSyncBanner = document.getElementById("mcp-sync-banner");
-export const mcpSyncBannerText = document.getElementById("mcp-sync-banner-text");
-export const btnMcpReloadLatest = document.getElementById("btn-mcp-reload-latest");
-export const btnMcpKeepDraft = document.getElementById("btn-mcp-keep-draft");
-export const btnMcpImportFile = document.getElementById("btn-mcp-import-file");
-export const mcpJsonFileInput = document.getElementById("mcp-json-file-input");
-export const btnMcpFormatJson = document.getElementById("btn-mcp-format-json");
-export const btnMcpVaultSecret = document.getElementById("btn-mcp-vault-secret");
-export const btnMcpProbeChanges = document.getElementById("btn-mcp-probe-changes");
-export const btnMcpValidateApply = document.getElementById("btn-mcp-validate-apply");
-export const mcpInspectorSummary = document.getElementById("mcp-inspector-summary");
-export const mcpInspectorServerStrip = document.getElementById("mcp-inspector-server-strip");
-export const mcpInspectorServerBar = document.getElementById("mcp-inspector-server-bar");
-export const mcpInspectorServerBadges = document.getElementById("mcp-inspector-server-badges");
-export const btnMcpInspectorConnect = document.getElementById("btn-mcp-inspector-connect");
-export const mcpProbeStatusBanner = document.getElementById("mcp-probe-status-banner");
-export const mcpProbeStatusContent = document.getElementById("mcp-probe-status-content");
-export const btnMcpDismissProbe = document.getElementById("btn-mcp-dismiss-probe");
-export const mcpToolFilterInput = document.getElementById("mcp-tool-filter-input");
-export const mcpInspectorToolsList = document.getElementById("mcp-inspector-tools-list");
-export const mcpServersCount = document.getElementById("mcp-servers-count");
+export const mcpStudioSplit = _getById("mcp-studio-split");
+export const mcpJsonEditor = _getById("mcp-json-editor");
+export const mcpJsonStatusBadge = _getById("mcp-json-status-badge");
+export const mcpJsonErrorBar = _getById("mcp-json-error-bar");
+export const mcpSecretWarningBanner = _getById("mcp-secret-warning-banner");
+export const mcpSecretWarningText = _getById("mcp-secret-warning-text");
+export const btnMcpMoveToVault = _getById("btn-mcp-move-to-vault");
+export const mcpSyncBanner = _getById("mcp-sync-banner");
+export const mcpSyncBannerText = _getById("mcp-sync-banner-text");
+export const btnMcpReloadLatest = _getById("btn-mcp-reload-latest");
+export const btnMcpKeepDraft = _getById("btn-mcp-keep-draft");
+export const btnMcpImportFile = _getById("btn-mcp-import-file");
+export const mcpJsonFileInput = _getById("mcp-json-file-input");
+export const btnMcpFormatJson = _getById("btn-mcp-format-json");
+export const btnMcpVaultSecret = _getById("btn-mcp-vault-secret");
+export const btnMcpProbeChanges = _getById("btn-mcp-probe-changes");
+export const btnMcpValidateApply = _getById("btn-mcp-validate-apply");
+export const mcpInspectorSummary = _getById("mcp-inspector-summary");
+export const mcpInspectorServerStrip = _getById("mcp-inspector-server-strip");
+export const mcpInspectorServerBar = _getById("mcp-inspector-server-bar");
+export const mcpInspectorServerBadges = _getById("mcp-inspector-server-badges");
+export const btnMcpInspectorConnect = _getById("btn-mcp-inspector-connect");
+export const mcpProbeStatusBanner = _getById("mcp-probe-status-banner");
+export const mcpProbeStatusContent = _getById("mcp-probe-status-content");
+export const btnMcpDismissProbe = _getById("btn-mcp-dismiss-probe");
+export const mcpToolFilterInput = _getById("mcp-tool-filter-input");
+export const mcpInspectorToolsList = _getById("mcp-inspector-tools-list");
+export const mcpServersCount = _getById("mcp-servers-count");
 
-export const formAddPlugin = document.getElementById("form-add-plugin");
-export const pluginNameInput = document.getElementById("plugin-name-input");
-export const pluginCatInput = document.getElementById("plugin-cat-input");
-export const pluginDescInput = document.getElementById("plugin-desc-input");
+export const formAddPlugin = _getById("form-add-plugin");
+export const pluginNameInput = _getById("plugin-name-input");
+export const pluginCatInput = _getById("plugin-cat-input");
+export const pluginDescInput = _getById("plugin-desc-input");
 
-export const preflightModal = document.getElementById("preflight-modal");
-export const btnClosePreflight = document.getElementById("btn-close-preflight");
-export const btnDismissPreflight = document.getElementById("btn-dismiss-preflight");
-export const preflightStatusItems = document.getElementById("preflight-status-items");
-export const preflightActionBox = document.getElementById("preflight-action-box");
-export const preflightActionText = document.getElementById("preflight-action-text");
-export const preflightActionButtons = document.getElementById("preflight-action-buttons");
+export const preflightModal = _getById("preflight-modal");
+export const btnClosePreflight = _getById("btn-close-preflight");
+export const btnDismissPreflight = _getById("btn-dismiss-preflight");
+export const preflightStatusItems = _getById("preflight-status-items");
+export const preflightActionBox = _getById("preflight-action-box");
+export const preflightActionText = _getById("preflight-action-text");
+export const preflightActionButtons = _getById("preflight-action-buttons");
 
 export async function reportStartupProgress(stage, percent) {
   try {
@@ -1452,138 +1455,11 @@ export function initAccessibilityEnhancer({ deferHidden = true } = {}) {
   });
 }
 
-window.enhanceControlAccessibility = enhanceControlAccessibility;
-
-// Initial Setup: Reveal main window immediately after bridge readiness & minimal model checks
-onDomReady( async () => {
-  _markStartupPerf("hugur:startup:dom-ready");
-  _markStartupPerf("hugur:startup:a11y-visible-start");
-  initAccessibilityEnhancer({ deferHidden: true });
-  _markStartupPerf("hugur:startup:a11y-visible-end");
-
-  const isTauri = Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
-  const browserOverlay = document.getElementById("startup-resource-overlay");
-  if (!isTauri && browserOverlay) {
-    browserOverlay.style.display = "flex";
-  }
-
-  // Start local IndexedDB chat history hydration immediately so it overlaps with bridge config & readiness
-  _markStartupPerf("hugur:startup:chat-history-start");
-  const chatHistoryPromise = typeof ensureChatHistoryReady === "function"
-    ? ensureChatHistoryReady({ deferBackendReconcile: true })
-    : Promise.resolve();
-  chatHistoryPromise.then(
-    () => _markStartupPerf("hugur:startup:chat-history-end"),
-    () => _markStartupPerf("hugur:startup:chat-history-end")
-  );
-
-  await reportStartupProgress("Connecting local HUGUR bridge server...", 24);
-  await initBridgeConfig();
-
-  const btnBridgeReconnect = document.getElementById("btn-bridge-reconnect");
-  if (btnBridgeReconnect && !btnBridgeReconnect._wired) {
-    btnBridgeReconnect._wired = true;
-    btnBridgeReconnect.addEventListener("click", () => {
-      BridgeConnectionStore.reconnect();
-    });
-  }
-
-  _markStartupPerf("hugur:startup:bridge-ready-start");
-  const bridgeStatus = await waitForBridgeReady(12, 220);
-  _markStartupPerf("hugur:startup:bridge-ready-end");
-  const bridgeReady = Boolean(bridgeStatus);
-  if (!bridgeReady) {
-    BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
-  }
-
-  setupDesktopTitlebar();
-  applyStoredSettings();
-  setupSettings();
-  setupDeveloperLogsAndHealth();
-  setupNavigation();
-  setupCustomModelDropdown();
-  setupChat();
-  setupChatToolsMenu();
-  setupChatOptionsPopover();
-  setupZeroKeySetupBanner();
-  setupProjects();
-  setupTeam();
-  setupSkills();
-  setupModels();
-  setupHardwareReadinessControls();
-  setupFineTuneLab();
-  setupCloudKeys();
-  setupHumanizerTool();
-  setupUpdateSystem();
-  setupMemoryOptimizer();
-  setupModalAccessibilityController();
-  setupDeveloperLocalServer();
-  setupDesktopContextMenu();
-  setupMessageSelectionPopover();
-  setupCommandPaletteAndShortcuts();
-
-  if (bridgeStatus && typeof bridgeStatus === "object") {
-    await checkServerHealth({ statusPayload: bridgeStatus });
-  } else if (bridgeReady) {
-    await checkServerHealth();
-  } else {
-    BridgeConnectionStore.markOffline("The local HUGUR bridge is unreachable.");
-  }
-
-  await reportStartupProgress(
-    bridgeReady ? "Checking AI engine & cloud readiness..." : "Bridge offline — rendering recovery actions...",
-    62
-  );
-  let startupPreflight = null;
-  const minimalModelTasks = Promise.allSettled([
-    chatHistoryPromise,
-    checkStartupPreflight(true).then((pf) => {
-      startupPreflight = pf;
-    }),
-    loadCloudModels(),
-  ]).then(async () => {
-    await ensureZeroKeyFallbackOnStartup(startupPreflight);
-    updateZeroKeySetupBanner();
-  });
-
-  if (bridgeReady && typeof reconcileBackendChatJobs === "function") {
-    chatHistoryPromise.then(() => {
-      reconcileBackendChatJobs();
-    });
-  }
-
-  // Never block window reveal beyond 3000ms after bridge readiness (non-blocking preflight finishes in <200ms)
-  await Promise.race([minimalModelTasks, new Promise((r) => setTimeout(r, 3000))]);
-
-  initSecurityDrawer();
-  await reportStartupProgress(bridgeReady ? "Workstation ready." : "Workstation opened (bridge offline).", 100);
-
-  // Allow browser/WebView one paint frame so chat & banner render cleanly before window reveal
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-  if (browserOverlay) {
-    browserOverlay.style.display = "none";
-  }
-  _markStartupPerf("hugur:startup:window-ready");
-  await invokeTauri("app_window_ready");
-
-  // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state, prompt sync & hidden view a11y) until after reveal
-  setTimeout(() => {
-    scheduleDeferredAccessibilityEnhancement();
-    hydrateDeferredStartupCatalogs();
-    loadMcpServers().then(() => syncDynamicMcpPromptsToSlashCommands());
-  }, 0);
-
-  setupWindowLifecycleCoordinator();
-});
-
 export function hydrateDeferredStartupCatalogs() {
-  Promise.allSettled([
-    loadModelStoragePath(),
-    refreshMemoryOptimizerPill(false),
-    loadProjects(),
-    loadTeamRoster(),
-    TrustStateStore.syncFromServer(),
-  ]);
+  if (typeof _bridgeHooks.onHydrateDeferredStartupCatalogs === "function") {
+    return _bridgeHooks.onHydrateDeferredStartupCatalogs();
+  }
+  return undefined;
 }
 
 // Cross-module state setters

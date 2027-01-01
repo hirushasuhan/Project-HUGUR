@@ -226,7 +226,7 @@ class TestDisclosureOverlayStaticContract(unittest.TestCase):
 
     def test_controller_symbols_present_in_app_js(self):
         self.assertIn("const DisclosureOverlayController = (() => {", self.app_js_text)
-        self.assertIn("window.DisclosureOverlayController = api;", self.app_js_text)
+        self.assertIn("return api;", self.app_js_text)
         self.assertIn("recoverFocus(", self.app_js_text)
         self.assertIn("AriaTabController.syncAriaPressed", self.app_js_text)
 

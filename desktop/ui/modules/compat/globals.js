@@ -81,3 +81,38 @@ export function onDomReady(fn) {
     queueMicrotask(fn);
   }
 }
+
+/**
+ * Wrap `window.fetch` safely when running in a browser/WebView host.
+ * No-ops cleanly in bare Node.js where `window` is undefined.
+ * @param {(originalFetch: typeof fetch) => typeof fetch} createWrapper
+ * @returns {boolean}
+ */
+export function installFetchInterceptor(createWrapper) {
+  if (typeof window === "undefined" || typeof window.fetch !== "function" || typeof createWrapper !== "function") {
+    return false;
+  }
+  const originalFetch = window.fetch;
+  const wrapped = createWrapper(originalFetch);
+  if (typeof wrapped !== "function") return false;
+  window.fetch = wrapped;
+  return true;
+}
+
+/**
+ * Wrap `window.open` safely when running in a browser/WebView host.
+ * Returns the bound original `window.open` function (or null in bare Node.js).
+ * @param {(originalOpen: typeof window.open | null) => typeof window.open | null} createWrapper
+ * @returns {typeof window.open | null}
+ */
+export function installWindowOpenInterceptor(createWrapper) {
+  if (typeof window === "undefined") return null;
+  const originalOpen = typeof window.open === "function" ? window.open.bind(window) : null;
+  if (typeof createWrapper === "function") {
+    const wrapped = createWrapper(originalOpen);
+    if (typeof wrapped === "function") {
+      window.open = wrapped;
+    }
+  }
+  return originalOpen;
+}

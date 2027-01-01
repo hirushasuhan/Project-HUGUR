@@ -1,5 +1,6 @@
 // HUGUR Studio ES Module: cowork/cowork_controller.js
 import { onDomReady } from "../compat/globals.js";
+import { invokeSharedUiAction } from "../state/store.js";
 import { fetchMemoryManagerEntries, initCoworkMemoryHub } from "../chat/archiving.js";
 import {
   BridgeConnectionStore,
@@ -177,9 +178,7 @@ export async function loadCoworkFolders() {
     hubFoldersList.textContent = "";
   }
   renderCoworkFoldersFromStore({ ...WorkspaceContextStore.getSnapshot(), folders });
-  if (typeof window.populateCoworkRunComposerSelectors === "function") {
-    window.populateCoworkRunComposerSelectors({ folders });
-  }
+  invokeSharedUiAction("populateCoworkRunComposerSelectors", { folders });
 }
 
 export async function loadCoworkMemory() {
@@ -568,7 +567,9 @@ function _bindCoworkTasksDelegatedEvents(tasksTable) {
 
     if (btn.classList.contains("btn-handoff-task")) {
       const taskObj = _coworkTasksById.get(String(tid)) || { task_id: tid, title: `Task #${tid}` };
-      if (typeof window.openCoworkHandoffModal === "function") {
+      if (typeof invokeSharedUiAction === "function") {
+        invokeSharedUiAction("openCoworkHandoffModal", taskObj);
+      } else if (typeof window !== "undefined" && typeof window.openCoworkHandoffModal === "function") {
         window.openCoworkHandoffModal(taskObj);
       }
       return;

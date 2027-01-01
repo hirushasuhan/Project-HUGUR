@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: chat/python_runner.js
+import { registerSharedUiAction } from "../state/store.js";
 // Inline OS-sandboxed Python code block execution controller for Chat Studio.
 import { fetchBridgeJson } from "../client/bridge.js";
 
@@ -531,6 +532,4 @@ export const HugurPythonRunner = {
   },
 };
 
-if (typeof window !== "undefined") {
-  window.HugurPythonRunner = HugurPythonRunner;
-}
+registerSharedUiAction("HugurPythonRunner", HugurPythonRunner);

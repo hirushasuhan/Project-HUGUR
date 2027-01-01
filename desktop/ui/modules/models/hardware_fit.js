@@ -36,6 +36,7 @@ import {
   isCloudModelName,
   isInternetOnline,
   openOnlineConsentModal,
+  registerLifecycleHandlers,
   showToast,
   switchTab,
   updateAttachmentCapabilities,
@@ -86,7 +87,15 @@ import {
 } from "../projects/workspace_providers.js";
 import { fetchRagCollections } from "../rag/documents_drawer.js";
 import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import {
+  API_BASE,
+  __allowedLoopbackPorts,
+  __cloudProviders,
+  __configuredCloudModels,
+  __set___modelsHydratedOnce,
+  __set___trustedLoopbackPorts,
+  __trustedLoopbackPorts,
+} from "../state/store.js";
 export let _activeTriggerLabel = "Auto (Balanced Routing)";
 export let _pendingPreloadModel = null;
 export let activeDownloadBytes = "0 MB / 0 MB";
@@ -350,7 +359,6 @@ export function setupHardwareReadinessControls() {
   if (btnOpenHw && !btnOpenHw._boundHw) {
     btnOpenHw._boundHw = true;
     btnOpenHw.addEventListener("click", async () => {
-      window.__HUGUR_API_BASE__ = API_BASE;
       if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
         try {
           const profSelEl = document.getElementById("setting-hw-profile");
@@ -393,9 +401,9 @@ export async function loadInstalledModels(options = {}) {
     availableModels = data.models.installed || [];
     serverVisionReady = Boolean(data.models.vision_ready);
     if (typeof data.models.active_context_window === "number" && data.models.active_context_window >= 2048) {
-      (typeof __set_serverContextWindow === "function" ? __set_serverContextWindow(data.models.active_context_window) : (globalThis.serverContextWindow = (data.models.active_context_window)));
+      __set_serverContextWindow(data.models.active_context_window);
     } else if (data.models.active_context_window) {
-      (typeof __set_serverContextWindow === "function" ? __set_serverContextWindow(Number(data.models.active_context_window) || serverContextWindow) : (globalThis.serverContextWindow = (Number(data.models.active_context_window) || serverContextWindow)));
+      __set_serverContextWindow(Number(data.models.active_context_window) || serverContextWindow);
     }
     const ollamaOffline = Boolean(data.ollama && data.ollama.running === false);
 
@@ -1598,10 +1606,10 @@ export function selectCustomModel(modelValue, options = {}) {
   if (!headerModelSelect) return;
   const isOffline = (toggleInternet && !toggleInternet.checked);
   if (isOffline) {
-    const cloudProviders = window.__cloudProviders || [];
+    const cloudProviders = __cloudProviders || [];
     const allCloudModels = [];
     cloudProviders.forEach(p => (p.models || []).forEach(m => allCloudModels.push(m)));
-    (window.__configuredCloudModels || []).forEach(cm => allCloudModels.push(cm.model_name));
+    (__configuredCloudModels || []).forEach(cm => allCloudModels.push(cm.model_name));
     if (allCloudModels.includes(modelValue)) {
       showToast("Cloud models are disabled while Offline Air-Gap Mode is active.", "warning", "Offline Mode");
       return;
@@ -1618,20 +1626,27 @@ export function selectCustomModel(modelValue, options = {}) {
 }
 
 export function populateModelSelectors(models) {
-  if (typeof uiState === "undefined") {
-    globalThis.uiState = globalThis;
+  if (typeof __set___modelsHydratedOnce === "function") {
+    __set___modelsHydratedOnce(true);
   }
-  window.__modelsHydratedOnce = true;
   if (typeof populateFollowUpModelSelector === "function") {
     populateFollowUpModelSelector(models);
   }
   const isOffline = (toggleInternet && !toggleInternet.checked);
   let currentVal = activeModel || (headerModelSelect ? headerModelSelect.value : "auto");
+  const resolvedCloudProviders =
+    typeof __cloudProviders !== "undefined" && Array.isArray(__cloudProviders) && __cloudProviders.length > 0
+      ? __cloudProviders
+      : (typeof window !== "undefined" && Array.isArray(window.__cloudProviders) ? window.__cloudProviders : []);
+  const resolvedConfiguredCloud =
+    typeof __configuredCloudModels !== "undefined" && Array.isArray(__configuredCloudModels) && __configuredCloudModels.length > 0
+      ? __configuredCloudModels
+      : (typeof window !== "undefined" && Array.isArray(window.__configuredCloudModels) ? window.__configuredCloudModels : []);
   if (isOffline) {
-    const cloudProviders = window.__cloudProviders || [];
+    const cloudProviders = resolvedCloudProviders;
     const allCloudModels = [];
     cloudProviders.forEach(p => (p.models || []).forEach(m => allCloudModels.push(m)));
-    (window.__configuredCloudModels || []).forEach(cm => allCloudModels.push(cm.model_name));
+    resolvedConfiguredCloud.forEach(cm => allCloudModels.push(cm.model_name));
     if (allCloudModels.includes(currentVal)) {
       const local = (models || []).find(m => m.name && !allCloudModels.includes(m.name));
       currentVal = local ? local.name : "auto";
@@ -1703,7 +1718,7 @@ export function populateModelSelectors(models) {
   headerModelSelect.appendChild(grpStrategies);
 
   // 2. Active Cloud Models (Cascading Hover Submenus by Provider Company!)
-  const cloudProviders = window.__cloudProviders || [];
+  const cloudProviders = resolvedCloudProviders;
   let cloudHtml = "";
 
   cloudProviders.forEach((prov) => {
@@ -1789,7 +1804,7 @@ export function populateModelSelectors(models) {
   });
 
   // 3. Configured Custom Cloud Endpoints
-  const cloudList = window.__configuredCloudModels || [];
+  const cloudList = resolvedConfiguredCloud;
   if (cloudList.length > 0) {
     const grpCloud = document.createElement("optgroup");
     grpCloud.label = `Custom Cloud Endpoints${isOffline ? ' (Offline)' : ''}`;
@@ -2821,11 +2836,11 @@ export function setupCloudKeys() {
   };
 
   const getAllowedLocalLoopbackPorts = () => {
-    const fromServer = Array.isArray(window.__allowedLoopbackPorts)
-      ? window.__allowedLoopbackPorts
+    const fromServer = Array.isArray(__allowedLoopbackPorts)
+      ? __allowedLoopbackPorts
       : DEFAULT_LOCAL_LOOPBACK_PORTS;
-    const trusted = Array.isArray(window.__trustedLoopbackPorts)
-      ? window.__trustedLoopbackPorts
+    const trusted = Array.isArray(__trustedLoopbackPorts)
+      ? __trustedLoopbackPorts
       : [];
     return new Set([...DEFAULT_LOCAL_LOOPBACK_PORTS, ...fromServer, ...trusted]);
   };
@@ -3057,11 +3072,11 @@ export function setupCloudKeys() {
       if (data.success) {
         discoveredCloudModels = Array.isArray(data.models) ? data.models : [];
         if (typeof data.trusted_port === "number") {
-          const prev = Array.isArray(window.__trustedLoopbackPorts)
-            ? window.__trustedLoopbackPorts
+          const prev = Array.isArray(__trustedLoopbackPorts)
+            ? __trustedLoopbackPorts
             : [];
           if (!prev.includes(data.trusted_port)) {
-            window.__trustedLoopbackPorts = [...prev, data.trusted_port];
+            __set___trustedLoopbackPorts([...prev, data.trusted_port]);
           }
           syncCustomPortTrustVisibility(false, false);
         }
@@ -3648,11 +3663,7 @@ export function setupChatToolsMenu() {
   const trigger = document.getElementById("btn-chat-tools");
   const menu = document.getElementById("chat-tools-menu");
 
-  if (typeof window !== "undefined") {
-    window.syncChatToolsBadge = syncChatToolsBadge;
-    window.closeChatToolsMenu = closeChatToolsMenu;
-    window.syncChatHeaderCompactMode = syncChatHeaderCompactMode;
-  }
+  // Chat tools helpers are exported directly from this module.
 
   if (trigger && menu) {
     if (typeof DisclosureOverlayController !== "undefined") {
@@ -4018,3 +4029,16 @@ export function __set_serverVisionReady(next) {
   serverVisionReady = next;
   return serverVisionReady;
 }
+
+registerLifecycleHandlers({
+  get activeModel() { return activeModel; },
+  get availableModels() { return availableModels; },
+  closeChatOptionsPopover,
+  loadInstalledModels,
+  populateModelSelectors,
+  get serverVisionReady() { return serverVisionReady; },
+  syncActiveModelAcrossViews,
+  syncChatOptionsUI,
+  updateTriggerLabel,
+  updateVirtualModelsBarActive,
+});
