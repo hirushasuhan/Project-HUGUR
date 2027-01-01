@@ -70,7 +70,13 @@ REQUIRED_OWNER = "@hirushasuhan"
 DEFAULT_CODEOWNERS_REL = ".github/CODEOWNERS"
 DEFAULT_WORKFLOWS_REL = ".github/workflows"
 DEFAULT_PRE_COMMIT_REL = ".pre-commit-config.yaml"
+DEFAULT_TRUST_ROOT_REL = "tools/check_trust_root.py"
 PRE_COMMIT_TRUST_ROOT_HOOK_ID = "check-trust-root"
+REQUIRED_APPROVAL_LABEL = check_trust_root.REQUIRED_APPROVAL_LABEL
+_TRUST_ROOT_PATH_CONSTANTS: Tuple[str, ...] = (
+    "PROTECTED_TRUST_ROOT_FILES",
+    "REQUIRED_CODEOWNERS_PATHS",
+)
 
 # Explicit allowlist for non-gate scripts invoked in `.github/workflows/*.yml`.
 # Unit test runners under tools/test_* are test suites rather than merge-gate scripts.
@@ -352,14 +358,25 @@ def _dedupe_paths(paths: Iterable[str]) -> Tuple[str, ...]:
     return tuple(ordered)
 
 
+def build_required_governance_paths(
+    required_codeowners_paths: Sequence[str],
+    protected_trust_root_files: Sequence[str],
+) -> Tuple[str, ...]:
+    """Derive deduplicated merge-gate governance paths from trust-root constants."""
+    return _dedupe_paths(
+        (
+            DEFAULT_PRE_COMMIT_REL,
+            *required_codeowners_paths,
+            *protected_trust_root_files,
+        )
+    )
+
+
 # Derived directly from tools/check_trust_root.py so merge-gate governance
 # paths cannot drift between trust-root-guard and codeowners-parity.
-REQUIRED_GOVERNANCE_PATHS: Tuple[str, ...] = _dedupe_paths(
-    (
-        DEFAULT_PRE_COMMIT_REL,
-        *check_trust_root.REQUIRED_CODEOWNERS_PATHS,
-        *check_trust_root.PROTECTED_TRUST_ROOT_FILES,
-    )
+REQUIRED_GOVERNANCE_PATHS: Tuple[str, ...] = build_required_governance_paths(
+    check_trust_root.REQUIRED_CODEOWNERS_PATHS,
+    check_trust_root.PROTECTED_TRUST_ROOT_FILES,
 )
 
 _DOMAINS_1_TO_6_FILES: set[str] = {
@@ -368,30 +385,331 @@ _DOMAINS_1_TO_6_FILES: set[str] = {
     for path in domain_paths
 }
 
-_DOMAIN_7_GOVERNANCE_FILES: Tuple[str, ...] = _dedupe_paths(
-    (
-        "docs/CONSTITUTION.md",
-        "docs/TRUST_BOUNDARY_DIAGRAM.md",
-        "docs/STRIDE_THREAT_MODEL.md",
-        "docs/THREAT_MODEL.md",
-        ".github/CODEOWNERS",
-        ".github/workflows/windows-ci.yml",
-        *(
-            path
-            for path in REQUIRED_GOVERNANCE_PATHS
-            if not path.endswith("/") and path not in _DOMAINS_1_TO_6_FILES
+
+def build_core_security_boundary_domains(
+    required_governance_paths: Sequence[str],
+) -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
+    """Build all 7 core security-boundary domains using the active governance path list."""
+    domain_7_governance_files: Tuple[str, ...] = _dedupe_paths(
+        (
+            "docs/CONSTITUTION.md",
+            "docs/TRUST_BOUNDARY_DIAGRAM.md",
+            "docs/STRIDE_THREAT_MODEL.md",
+            "docs/THREAT_MODEL.md",
+            ".github/CODEOWNERS",
+            ".github/workflows/windows-ci.yml",
+            *(
+                path
+                for path in required_governance_paths
+                if not path.endswith("/") and path not in _DOMAINS_1_TO_6_FILES
+            ),
+        )
+    )
+    return (
+        *_CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6,
+        (
+            "Threat-model docs and merge-gate governance",
+            domain_7_governance_files,
         ),
     )
-)
+
 
 # Verified core security-boundary files across all 7 architectural domains.
 CORE_SECURITY_BOUNDARY_DOMAINS: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
-    *_CORE_SECURITY_BOUNDARY_DOMAINS_1_TO_6,
-    (
-        "Threat-model docs and merge-gate governance",
-        _DOMAIN_7_GOVERNANCE_FILES,
-    ),
+    build_core_security_boundary_domains(REQUIRED_GOVERNANCE_PATHS)
 )
+_DOMAIN_7_GOVERNANCE_FILES: Tuple[str, ...] = CORE_SECURITY_BOUNDARY_DOMAINS[-1][1]
+
+
+def _iter_assigned_names(target: ast.AST) -> List[str]:
+    """Return all identifier names bound by an assignment or delete target."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: List[str] = []
+        for elt in target.elts:
+            names.extend(_iter_assigned_names(elt))
+        return names
+    if isinstance(target, ast.Starred):
+        return _iter_assigned_names(target.value)
+    return []
+
+
+def _extract_static_str_sequence(
+    value_node: ast.expr,
+    target_name: str,
+    str_constants: Dict[str, str],
+    filename: str,
+) -> Tuple[str, ...]:
+    """Extract a static tuple/list of string literals or module-level string constants."""
+    lineno = getattr(value_node, "lineno", "?")
+    if not isinstance(value_node, (ast.Tuple, ast.List)):
+        raise ValueError(
+            f"{filename}:{lineno}: {target_name} must be a static tuple or list literal, "
+            f"got {type(value_node).__name__} (failing closed)."
+        )
+
+    items: List[str] = []
+    for elt in value_node.elts:
+        elt_line = getattr(elt, "lineno", lineno)
+        if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+            raw_value = elt.value
+        elif isinstance(elt, ast.Name):
+            if elt.id not in str_constants:
+                raise ValueError(
+                    f"{filename}:{elt_line}: {target_name} references unknown or non-constant "
+                    f"name '{elt.id}' (failing closed)."
+                )
+            raw_value = str_constants[elt.id]
+        else:
+            raise ValueError(
+                f"{filename}:{elt_line}: {target_name} contains disallowed non-literal AST "
+                f"node {type(elt).__name__} (failing closed)."
+            )
+
+        norm = normalize_repo_path(raw_value)
+        if not norm:
+            raise ValueError(
+                f"{filename}:{elt_line}: {target_name} contains an empty path entry (failing closed)."
+            )
+        items.append(norm)
+
+    deduped = _dedupe_paths(items)
+    if not deduped:
+        raise ValueError(
+            f"{filename}:{lineno}: {target_name} must not be empty (failing closed)."
+        )
+    return deduped
+
+
+def _check_nested_module_mutations(
+    stmts: Sequence[ast.stmt],
+    filename: str,
+) -> None:
+    """Reject module-level conditional/nested mutations of trust-root path constants."""
+    for stmt in stmts:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                for name in _iter_assigned_names(target):
+                    if name in _TRUST_ROOT_PATH_CONSTANTS:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: conditional or nested assignment to "
+                            f"{name} is not allowed (failing closed)."
+                        )
+        elif isinstance(stmt, ast.AnnAssign):
+            for name in _iter_assigned_names(stmt.target):
+                if name in _TRUST_ROOT_PATH_CONSTANTS:
+                    raise ValueError(
+                        f"{filename}:{stmt.lineno}: conditional or nested annotated assignment "
+                        f"to {name} is not allowed (failing closed)."
+                    )
+        elif isinstance(stmt, ast.AugAssign):
+            for name in _iter_assigned_names(stmt.target):
+                if name in _TRUST_ROOT_PATH_CONSTANTS:
+                    raise ValueError(
+                        f"{filename}:{stmt.lineno}: conditional or nested augmented assignment "
+                        f"to {name} is not allowed (failing closed)."
+                    )
+        elif isinstance(stmt, ast.Delete):
+            for target in stmt.targets:
+                for name in _iter_assigned_names(target):
+                    if name in _TRUST_ROOT_PATH_CONSTANTS:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: conditional or nested deletion of "
+                            f"{name} is not allowed (failing closed)."
+                        )
+        for child in ast.iter_child_nodes(stmt):
+            if isinstance(child, ast.stmt):
+                _check_nested_module_mutations([child], filename)
+
+
+def parse_trust_root_protected_paths_ast(
+    source_text: str,
+    *,
+    filename: str = DEFAULT_TRUST_ROOT_REL,
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """Statically parse PROTECTED_TRUST_ROOT_FILES and REQUIRED_CODEOWNERS_PATHS via AST.
+
+    Never imports or executes PR HEAD Python code. Resolves simple module-level string
+    literal assignments (such as CODEOWNERS_REL_PATH) and fails closed on any call,
+    attribute, comprehension, unknown name, syntax error, duplicate/nested mutation,
+    or empty path list.
+    """
+    try:
+        tree = ast.parse(source_text, filename=filename)
+    except (SyntaxError, ValueError) as exc:
+        raise ValueError(
+            f"Failed to parse {filename} via AST (failing closed): {exc}"
+        ) from exc
+
+    str_constants: Dict[str, str] = {}
+    parsed_targets: Dict[str, Tuple[str, ...]] = {}
+
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    name = target.id
+                    if name in _TRUST_ROOT_PATH_CONSTANTS:
+                        if name in parsed_targets:
+                            raise ValueError(
+                                f"{filename}:{stmt.lineno}: duplicate assignment to {name} "
+                                "(failing closed)."
+                            )
+                        parsed_targets[name] = _extract_static_str_sequence(
+                            stmt.value, name, str_constants, filename
+                        )
+                        str_constants.pop(name, None)
+                    elif isinstance(stmt.value, ast.Constant) and isinstance(
+                        stmt.value.value, str
+                    ):
+                        str_constants[name] = stmt.value.value
+                    else:
+                        str_constants.pop(name, None)
+                else:
+                    for name in _iter_assigned_names(target):
+                        if name in _TRUST_ROOT_PATH_CONSTANTS:
+                            raise ValueError(
+                                f"{filename}:{stmt.lineno}: unpacking assignment to {name} "
+                                "is not allowed (failing closed)."
+                            )
+                        str_constants.pop(name, None)
+        elif isinstance(stmt, ast.AnnAssign):
+            if isinstance(stmt.target, ast.Name):
+                name = stmt.target.id
+                if name in _TRUST_ROOT_PATH_CONSTANTS:
+                    if stmt.value is None:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: {name} annotation without value "
+                            "is not allowed (failing closed)."
+                        )
+                    if name in parsed_targets:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: duplicate assignment to {name} "
+                            "(failing closed)."
+                        )
+                    parsed_targets[name] = _extract_static_str_sequence(
+                        stmt.value, name, str_constants, filename
+                    )
+                    str_constants.pop(name, None)
+                elif (
+                    stmt.value is not None
+                    and isinstance(stmt.value, ast.Constant)
+                    and isinstance(stmt.value.value, str)
+                ):
+                    str_constants[name] = stmt.value.value
+                elif stmt.value is not None:
+                    str_constants.pop(name, None)
+        elif isinstance(stmt, ast.AugAssign):
+            for name in _iter_assigned_names(stmt.target):
+                if name in _TRUST_ROOT_PATH_CONSTANTS:
+                    raise ValueError(
+                        f"{filename}:{stmt.lineno}: augmented assignment to {name} "
+                        "is not allowed (failing closed)."
+                    )
+                str_constants.pop(name, None)
+        elif isinstance(stmt, ast.Delete):
+            for target in stmt.targets:
+                for name in _iter_assigned_names(target):
+                    if name in _TRUST_ROOT_PATH_CONSTANTS:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: deleting {name} is not allowed "
+                            "(failing closed)."
+                        )
+                    str_constants.pop(name, None)
+        elif not isinstance(
+            stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+        ):
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    _check_nested_module_mutations([child], filename)
+
+    for required_name in _TRUST_ROOT_PATH_CONSTANTS:
+        if required_name not in parsed_targets:
+            raise ValueError(
+                f"{filename}: missing required module-level constant {required_name} "
+                "(failing closed)."
+            )
+
+    return (
+        parsed_targets["PROTECTED_TRUST_ROOT_FILES"],
+        parsed_targets["REQUIRED_CODEOWNERS_PATHS"],
+    )
+
+
+def load_head_trust_root_paths(
+    repo_root: Path,
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """Read and statically parse PR HEAD protected path tuples from --repo-root."""
+    trust_root_path = repo_root / DEFAULT_TRUST_ROOT_REL
+    if not trust_root_path.is_file():
+        raise RuntimeError(
+            f"Trust-root guard file not found (failing closed): {trust_root_path}"
+        )
+    source_text = trust_root_path.read_text(encoding="utf-8")
+    return parse_trust_root_protected_paths_ast(
+        source_text, filename=str(trust_root_path)
+    )
+
+
+def validate_monotonic_trust_root_paths(
+    head_protected_files: Sequence[str],
+    head_required_codeowners_paths: Sequence[str],
+    *,
+    base_protected_files: Sequence[str] = check_trust_root.PROTECTED_TRUST_ROOT_FILES,
+    base_required_codeowners_paths: Sequence[
+        str
+    ] = check_trust_root.REQUIRED_CODEOWNERS_PATHS,
+    pr_labels: Iterable[str] = (),
+    approval_label: str = REQUIRED_APPROVAL_LABEL,
+) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
+    """Verify PR HEAD protected path tuples are a monotonic superset of BASE_REF.
+
+    Fails closed if any BASE_REF entry is missing from PR HEAD unless `approval_label`
+    (`trust-root-approved`) is present in `pr_labels`.
+    """
+    norm_base_protected = _dedupe_paths(base_protected_files)
+    norm_base_required = _dedupe_paths(base_required_codeowners_paths)
+    norm_head_protected = _dedupe_paths(head_protected_files)
+    norm_head_required = _dedupe_paths(head_required_codeowners_paths)
+
+    if not norm_base_protected:
+        raise ValueError(
+            "BASE_REF PROTECTED_TRUST_ROOT_FILES is empty (failing closed)."
+        )
+    if not norm_base_required:
+        raise ValueError(
+            "BASE_REF REQUIRED_CODEOWNERS_PATHS is empty (failing closed)."
+        )
+    if not norm_head_protected:
+        raise ValueError(
+            "PR HEAD PROTECTED_TRUST_ROOT_FILES is empty (failing closed)."
+        )
+    if not norm_head_required:
+        raise ValueError("PR HEAD REQUIRED_CODEOWNERS_PATHS is empty (failing closed).")
+
+    removed_protected = sorted(set(norm_base_protected) - set(norm_head_protected))
+    removed_required = sorted(set(norm_base_required) - set(norm_head_required))
+
+    labels_set = {label.strip() for label in pr_labels if label.strip()}
+    if (removed_protected or removed_required) and approval_label not in labels_set:
+        details: List[str] = []
+        if removed_protected:
+            details.append(
+                "PROTECTED_TRUST_ROOT_FILES removed: " + ", ".join(removed_protected)
+            )
+        if removed_required:
+            details.append(
+                "REQUIRED_CODEOWNERS_PATHS removed: " + ", ".join(removed_required)
+            )
+        raise ValueError(
+            "PR HEAD tools/check_trust_root.py removes BASE_REF protected path(s) "
+            f"without '{approval_label}' label (failing closed): " + "; ".join(details)
+        )
+
+    return norm_head_protected, norm_head_required
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1635,6 +1953,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional Markdown summary file (defaults to $GITHUB_STEP_SUMMARY).",
     )
+    parser.add_argument(
+        "--pr-labels",
+        default=None,
+        help=(
+            "Comma-separated PR label names (overrides PR_LABELS env var; "
+            f"used to check '{REQUIRED_APPROVAL_LABEL}' for authorized base-ref path removals)."
+        ),
+    )
     return parser
 
 
@@ -1660,11 +1986,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         tracked_files = list_tracked_files(repo_root)
         workflow_contents = load_workflow_files(repo_root / DEFAULT_WORKFLOWS_REL)
         pre_commit_text = load_pre_commit_config(repo_root / DEFAULT_PRE_COMMIT_REL)
+        head_protected_files, head_required_codeowners_paths = (
+            load_head_trust_root_paths(repo_root)
+        )
+        pr_labels = check_trust_root.parse_pr_labels(pr_labels_arg=args.pr_labels)
+        validated_protected_files, validated_required_codeowners_paths = (
+            validate_monotonic_trust_root_paths(
+                head_protected_files,
+                head_required_codeowners_paths,
+                pr_labels=pr_labels,
+            )
+        )
+        required_governance_paths = build_required_governance_paths(
+            validated_required_codeowners_paths,
+            validated_protected_files,
+        )
+        core_domains = build_core_security_boundary_domains(required_governance_paths)
         report = evaluate_parity(
             codeowners_text,
             tracked_files,
             required_owner=args.owner,
+            core_domains=core_domains,
+            required_governance_paths=required_governance_paths,
             workflow_contents=workflow_contents,
+            protected_trust_root_files=validated_protected_files,
             pre_commit_text=pre_commit_text,
             repo_root=repo_root,
         )
