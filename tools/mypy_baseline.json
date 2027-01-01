@@ -2,8 +2,8 @@
   "schema_version": 1,
   "mypy_version": "2.5.0",
   "python_version": "3.12",
-  "production_file_count": 195,
-  "clean_file_count": 147,
+  "production_file_count": 230,
+  "clean_file_count": 185,
   "legacy_file_count": 45,
   "total_legacy_errors": 512,
   "baseline_errors": {
