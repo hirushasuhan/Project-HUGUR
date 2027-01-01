@@ -574,7 +574,20 @@ class TestS110RatchetGate(unittest.TestCase):
                 1,
             )
 
-            # Negative control 7: invalid UTF-8 baseline committed at base ref fails closed
+            # Negative control 7: traversal or empty path segments fail closed
+            for bad_path in (
+                "",
+                "../tools/s110_baseline.json",
+                "tools/../tools/s110_baseline.json",
+                "tools/./s110_baseline.json",
+                "tools//s110_baseline.json",
+            ):
+                with self.assertRaises(RuntimeError):
+                    check_s110_ratchet.load_baseline_from_git_ref(
+                        "HEAD", baseline_rel_path=bad_path, repo_root=root
+                    )
+
+            # Negative control 8: invalid UTF-8 baseline committed at base ref fails closed
             baseline_path.write_bytes(b"\xff\xfe{invalid utf-8")
             _git(root, "add", "tools/s110_baseline.json")
             _git(root, "commit", "-m", "corrupt utf-8 baseline")

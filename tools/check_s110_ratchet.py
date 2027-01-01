@@ -207,8 +207,10 @@ def load_baseline_from_git_ref(
     if not base_ref or not base_ref.strip():
         raise RuntimeError("Base git ref must be non-empty.")
     norm_rel = baseline_rel_path.strip().replace("\\", "/").lstrip("/")
-    if not norm_rel:
-        raise RuntimeError("Baseline relative path must be non-empty.")
+    if not norm_rel or any(part in ("", ".", "..") for part in norm_rel.split("/")):
+        raise RuntimeError(
+            "Baseline relative path must be a non-empty repo-relative path without traversal segments."
+        )
     git_spec = f"{base_ref.strip()}:{norm_rel}"
     proc = subprocess.run(
         ["git", "show", git_spec],
