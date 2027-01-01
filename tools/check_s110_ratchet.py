@@ -126,19 +126,186 @@ def parse_ruff_json(output: str, repo_root: Path = REPO_ROOT) -> dict[str, list[
     return dict(violations_by_file)
 
 
-def load_baseline(baseline_path: Path = DEFAULT_BASELINE_PATH) -> dict[str, int]:
-    """Load committed per-file S110/S112 baseline counts."""
+def load_baseline_payload(
+    baseline_path: Path = DEFAULT_BASELINE_PATH,
+) -> dict[str, object]:
+    """Load the raw JSON payload from s110_baseline.json."""
     if not baseline_path.is_file():
         raise FileNotFoundError(f"S110/S112 baseline file not found: {baseline_path}")
     raw = json.loads(baseline_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError(
+            "Invalid s110_baseline.json: top-level JSON must be an object."
+        )
     counts_map = raw.get("baseline_violations", {})
     if not isinstance(counts_map, dict):
         raise ValueError(
             "Invalid s110_baseline.json: 'baseline_violations' must be a dict."
         )
-    return {
-        str(k).replace("\\", "/"): int(v) for k, v in counts_map.items() if int(v) > 0
-    }
+    return raw
+
+
+def parse_baseline_json(
+    raw_text: str,
+    *,
+    source: str = "s110_baseline.json",
+) -> dict[str, int]:
+    """Parse and validate an S110/S112 baseline JSON payload (fail-closed)."""
+    raw = json.loads(raw_text)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid {source}: top-level JSON must be an object.")
+    if "baseline_violations" not in raw:
+        raise ValueError(
+            f"Invalid {source}: missing required 'baseline_violations' mapping."
+        )
+    counts_map = raw["baseline_violations"]
+    if not isinstance(counts_map, dict):
+        raise ValueError(f"Invalid {source}: 'baseline_violations' must be a dict.")
+    parsed: dict[str, int] = {}
+    for k, v in counts_map.items():
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            raise ValueError(
+                f"Invalid {source}: baseline count for {k!r} must be a non-negative integer, got {v!r}."
+            )
+        if v > 0:
+            parsed[str(k).replace("\\", "/")] = v
+    return parsed
+
+
+def load_baseline(baseline_path: Path = DEFAULT_BASELINE_PATH) -> dict[str, int]:
+    """Load committed per-file S110/S112 baseline counts."""
+    if not baseline_path.is_file():
+        raise FileNotFoundError(f"S110/S112 baseline file not found: {baseline_path}")
+    return parse_baseline_json(
+        baseline_path.read_text(encoding="utf-8"),
+        source=str(baseline_path),
+    )
+
+
+def load_baseline_from_git_ref(
+    base_ref: str,
+    baseline_rel_path: str = "tools/s110_baseline.json",
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, int]:
+    """Load S110/S112 baseline JSON from a git reference (fails closed on git/JSON error)."""
+    if not base_ref or not base_ref.strip():
+        raise RuntimeError("Base git ref must be non-empty.")
+    norm_rel = baseline_rel_path.strip().replace("\\", "/").lstrip("/")
+    if not norm_rel:
+        raise RuntimeError("Baseline relative path must be non-empty.")
+    git_spec = f"{base_ref.strip()}:{norm_rel}"
+    proc = subprocess.run(
+        ["git", "show", git_spec],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (
+            proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        )
+        raise RuntimeError(
+            f"Failed to load {norm_rel} from git ref '{base_ref}' (failing closed): {detail}"
+        )
+    return parse_baseline_json(proc.stdout, source=git_spec)
+
+
+def evaluate_baseline_monotonicity(
+    base_baseline: dict[str, int],
+    head_baseline: dict[str, int],
+    *,
+    base_ref: str = "",
+    allow_baseline_increase: bool = False,
+) -> tuple[bool, list[str]]:
+    """Verify head_baseline does not increase any per-file cap or add legacy files vs base_baseline."""
+    increased_caps: list[tuple[str, int, int]] = []
+    added_legacy_files: list[tuple[str, int]] = []
+    reduced_caps: list[tuple[str, int, int]] = []
+    removed_files: list[tuple[str, int]] = []
+
+    for rel_path, head_count in sorted(head_baseline.items()):
+        if rel_path not in base_baseline:
+            added_legacy_files.append((rel_path, head_count))
+        else:
+            base_count = base_baseline[rel_path]
+            if head_count > base_count:
+                increased_caps.append((rel_path, base_count, head_count))
+            elif head_count < base_count:
+                reduced_caps.append((rel_path, base_count, head_count))
+
+    for rel_path, base_count in sorted(base_baseline.items()):
+        if rel_path not in head_baseline:
+            removed_files.append((rel_path, base_count))
+
+    ref_label = base_ref.strip() if base_ref and base_ref.strip() else "base ref"
+    lines: list[str] = [
+        "=" * 80,
+        f"S110/S112 BASELINE MONOTONICITY CHECK (vs {ref_label})",
+        "=" * 80,
+        f"Base legacy files / violations : {len(base_baseline)} / {sum(base_baseline.values())}",
+        f"Head legacy files / violations : {len(head_baseline)} / {sum(head_baseline.values())}",
+    ]
+
+    if removed_files or reduced_caps:
+        lines.append(
+            f"Baseline reductions            : {len(reduced_caps)} reduced cap(s), "
+            f"{len(removed_files)} file(s) promoted to strict 0-violation"
+        )
+
+    has_violations = bool(increased_caps or added_legacy_files)
+    if not has_violations:
+        lines.append("=" * 80)
+        lines.append("BASELINE MONOTONICITY VERDICT: PASS")
+        lines.append("=" * 80)
+        return True, lines
+
+    if allow_baseline_increase:
+        lines.append("")
+        lines.append(
+            "AUTHORIZED BASELINE INCREASES (--allow-baseline-increase / trust-root-approved):"
+        )
+        for rel_path, base_cnt, head_cnt in increased_caps:
+            lines.append(f"  [AUTH] {rel_path}: {base_cnt} -> {head_cnt}")
+        for rel_path, head_cnt in added_legacy_files:
+            lines.append(
+                f"  [AUTH] {rel_path}: 0 -> {head_cnt} (newly added legacy file)"
+            )
+        lines.append("=" * 80)
+        lines.append("BASELINE MONOTONICITY VERDICT: PASS (AUTHORIZED OVERRIDE)")
+        lines.append("=" * 80)
+        return True, lines
+
+    lines.append("")
+    if increased_caps:
+        lines.append(
+            f"INFLATED CAPS ({len(increased_caps)} file(s) raised baseline violation cap):"
+        )
+        for rel_path, base_cnt, head_cnt in increased_caps:
+            lines.append(
+                f"  [FAIL] {rel_path}: {base_cnt} -> {head_cnt} (cap increased by +{head_cnt - base_cnt})"
+            )
+    if added_legacy_files:
+        lines.append(
+            f"NEW LEGACY FILES ({len(added_legacy_files)} file(s) added to baseline):"
+        )
+        for rel_path, head_cnt in added_legacy_files:
+            lines.append(
+                f"  [FAIL] {rel_path}: 0 -> {head_cnt} (new legacy file forbidden)"
+            )
+    lines.append("")
+    lines.append(
+        "POLICY VIOLATION: tools/s110_baseline.json must be monotonically non-increasing. "
+        "Fix the newly introduced S110/S112 violations instead of raising baseline caps. "
+        "For planned Ruff toolchain upgrades, obtain owner review with the "
+        "'trust-root-approved' label (or pass --allow-baseline-increase explicitly)."
+    )
+    lines.append("=" * 80)
+    lines.append("BASELINE MONOTONICITY VERDICT: FAIL")
+    lines.append("=" * 80)
+    return False, lines
 
 
 def save_baseline(
@@ -174,11 +341,16 @@ def evaluate_ratchet(
     research_files: list[str],
     violations_by_file: dict[str, list[str]],
     baseline: dict[str, int],
+    *,
+    strict_headroom: bool = True,
+    baseline_metadata: dict[str, object] | None = None,
 ) -> tuple[bool, list[str]]:
     """Compare live S110/S112 violations against committed baseline counts."""
     prod_set = set(research_files)
     regressions: list[tuple[str, int, int, list[str]]] = []
     improvements: list[tuple[str, int, int]] = []
+    stale_entries: list[tuple[str, int]] = []
+    header_mismatches: list[str] = []
     clean_count = 0
     total_actual = 0
 
@@ -194,6 +366,11 @@ def evaluate_ratchet(
         elif actual_count < expected_max:
             improvements.append((rel_path, expected_max, actual_count))
 
+    # Catch stale baseline entries whose files were removed or renamed
+    for rel_path, expected_max in sorted(baseline.items()):
+        if rel_path not in prod_set:
+            stale_entries.append((rel_path, expected_max))
+
     for rel_path, actual_lines in sorted(violations_by_file.items()):
         if rel_path not in prod_set and rel_path.startswith("research/"):
             if rel_path.startswith(("research/eval_sets/", "research/tests/")):
@@ -205,6 +382,28 @@ def evaluate_ratchet(
                         (rel_path, expected_max, len(actual_lines), actual_lines)
                     )
 
+    if baseline_metadata is not None:
+        expected_headers: dict[str, int] = {
+            "research_file_count": len(research_files),
+            "clean_file_count": clean_count,
+            "legacy_file_count": len(research_files) - clean_count,
+            "total_legacy_violations": total_actual,
+        }
+        for key, expected_val in expected_headers.items():
+            raw_val = baseline_metadata.get(key)
+            if (
+                not isinstance(raw_val, int)
+                or isinstance(raw_val, bool)
+                or raw_val != expected_val
+            ):
+                header_mismatches.append(
+                    f"  - {key}: baseline={raw_val!r}, live={expected_val}"
+                )
+
+    headroom_points = sum(
+        old_cnt - new_cnt for _, old_cnt, new_cnt in improvements
+    ) + sum(cnt for _, cnt in stale_entries)
+
     lines: list[str] = [
         "=" * 80,
         f"RUFF S110/S112 SILENT-EXCEPTION RATCHET GATE (ruff=={PINNED_RUFF_VERSION})",
@@ -212,17 +411,36 @@ def evaluate_ratchet(
         f"Research modules checked     : {len(research_files)}",
         f"Strict 0-violation clean     : {clean_count}",
         f"Total legacy S110/S112 count : {total_actual} (baseline cap: {sum(baseline.values())})",
+        f"Strict headroom mode         : {'ENABLED' if strict_headroom else 'DISABLED'}",
     ]
 
     if improvements:
         lines.append("")
+        status_label = "STALE HEADROOM" if strict_headroom else "IMPROVEMENTS"
         lines.append(
-            f"IMPROVEMENTS ({len(improvements)} file(s) reduced S110/S112 violations; "
+            f"{status_label} ({len(improvements)} file(s), {headroom_points} headroom point(s) below baseline; "
             "run `python tools/check_s110_ratchet.py --update-baseline` to lock in):"
         )
         for rel_path, old_cnt, new_cnt in improvements:
             promo = " [PROMOTED TO STRICT 0-VIOLATION]" if new_cnt == 0 else ""
             lines.append(f"  - {rel_path}: {old_cnt} -> {new_cnt}{promo}")
+
+    if stale_entries:
+        lines.append("")
+        lines.append(
+            f"STALE BASELINE ENTRIES ({len(stale_entries)} file(s) no longer in discovered research files; "
+            "run `python tools/check_s110_ratchet.py --update-baseline` to prune):"
+        )
+        for rel_path, old_cnt in stale_entries:
+            lines.append(f"  - {rel_path}: baseline {old_cnt} (file absent)")
+
+    if header_mismatches:
+        lines.append("")
+        lines.append(
+            "STALE BASELINE HEADER (header counts drifted from discovered research files; "
+            "run `python tools/check_s110_ratchet.py --update-baseline` to refresh):"
+        )
+        lines.extend(header_mismatches)
 
     if regressions:
         lines.append("")
@@ -238,6 +456,11 @@ def evaluate_ratchet(
                 lines.append(
                     f"         ... and {len(err_lines) - 20} more violation(s)"
                 )
+
+    has_headroom_failure = strict_headroom and bool(
+        improvements or stale_entries or header_mismatches
+    )
+    if regressions or has_headroom_failure:
         lines.append("=" * 80)
         lines.append("S110/S112 RATCHET VERDICT: FAIL")
         lines.append("=" * 80)
@@ -273,6 +496,28 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Regenerate tools/s110_baseline.json from current Ruff S110/S112 output.",
     )
+    parser.add_argument(
+        "--allow-headroom",
+        action="store_true",
+        help="Allow live violations below baseline caps and stale header counts without failing.",
+    )
+    parser.add_argument(
+        "--base-ref",
+        default=None,
+        help=(
+            "Git base reference (e.g. origin/master or PR base SHA) to verify "
+            "that tools/s110_baseline.json did not raise any per-file cap or "
+            "add new legacy files."
+        ),
+    )
+    parser.add_argument(
+        "--allow-baseline-increase",
+        action="store_true",
+        help=(
+            "Explicitly authorize baseline cap increases during a planned Ruff "
+            "toolchain upgrade (used in CI when 'trust-root-approved' is applied)."
+        ),
+    )
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
@@ -283,6 +528,29 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
+        baseline: dict[str, int] | None = None
+        if not args.update_baseline:
+            baseline = load_baseline(baseline_path)
+            if args.base_ref is not None:
+                try:
+                    baseline_rel_path = baseline_path.relative_to(repo_root).as_posix()
+                except ValueError:
+                    baseline_rel_path = "tools/s110_baseline.json"
+                base_baseline = load_baseline_from_git_ref(
+                    args.base_ref,
+                    baseline_rel_path=baseline_rel_path,
+                    repo_root=repo_root,
+                )
+                mono_ok, mono_lines = evaluate_baseline_monotonicity(
+                    base_baseline,
+                    baseline,
+                    base_ref=args.base_ref,
+                    allow_baseline_increase=args.allow_baseline_increase,
+                )
+                print("\n".join(mono_lines))
+                if not mono_ok:
+                    return 1
+
         research_files = discover_research_files(repo_root)
         if not research_files:
             print(
@@ -316,9 +584,14 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-        baseline = load_baseline(baseline_path)
+        baseline_payload = load_baseline_payload(baseline_path)
+        assert baseline is not None
         passed, report_lines = evaluate_ratchet(
-            research_files, violations_by_file, baseline
+            research_files,
+            violations_by_file,
+            baseline,
+            strict_headroom=not args.allow_headroom,
+            baseline_metadata=baseline_payload,
         )
         print("\n".join(report_lines))
         return 0 if passed else 1

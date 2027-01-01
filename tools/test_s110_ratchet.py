@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -25,10 +28,19 @@ HARDENED_MODULES: tuple[str, ...] = (
 
 
 class TestS110RatchetGate(unittest.TestCase):
-    def test_evaluate_ratchet_passes_at_baseline_and_fails_on_regression(self) -> None:
+    def test_evaluate_ratchet_passes_at_baseline_and_fails_on_regression_or_headroom(
+        self,
+    ) -> None:
         files = ["research/clean_mod.py", "research/legacy_mod.py"]
         baseline = {"research/legacy_mod.py": 2}
+        valid_meta: dict[str, object] = {
+            "research_file_count": 2,
+            "clean_file_count": 1,
+            "legacy_file_count": 1,
+            "total_legacy_violations": 2,
+        }
 
+        # Exact baseline -> PASS
         ok, lines = check_s110_ratchet.evaluate_ratchet(
             files,
             {
@@ -38,11 +50,13 @@ class TestS110RatchetGate(unittest.TestCase):
                 ]
             },
             baseline,
+            baseline_metadata=valid_meta,
         )
         self.assertTrue(ok, "\n".join(lines))
         self.assertIn("S110/S112 RATCHET VERDICT: PASS", "\n".join(lines))
 
-        ok_imp, imp_lines = check_s110_ratchet.evaluate_ratchet(
+        # Legacy violation removed -> FAIL in default strict headroom mode
+        ok_imp_strict, imp_strict_lines = check_s110_ratchet.evaluate_ratchet(
             files,
             {
                 "research/legacy_mod.py": [
@@ -50,10 +64,63 @@ class TestS110RatchetGate(unittest.TestCase):
                 ]
             },
             baseline,
+            baseline_metadata=valid_meta,
         )
-        self.assertTrue(ok_imp, "\n".join(imp_lines))
-        self.assertIn("IMPROVEMENTS", "\n".join(imp_lines))
+        self.assertFalse(ok_imp_strict, "\n".join(imp_strict_lines))
+        self.assertIn("STALE HEADROOM", "\n".join(imp_strict_lines))
+        self.assertIn("S110/S112 RATCHET VERDICT: FAIL", "\n".join(imp_strict_lines))
 
+        # Legacy violation removed -> PASS when strict_headroom=False
+        ok_imp_allow, imp_allow_lines = check_s110_ratchet.evaluate_ratchet(
+            files,
+            {
+                "research/legacy_mod.py": [
+                    "research/legacy_mod.py:4:5: S110 try-except-pass",
+                ]
+            },
+            baseline,
+            strict_headroom=False,
+            baseline_metadata=valid_meta,
+        )
+        self.assertTrue(ok_imp_allow, "\n".join(imp_allow_lines))
+        self.assertIn("IMPROVEMENTS", "\n".join(imp_allow_lines))
+
+        # Stale header count drift -> FAIL in strict mode
+        stale_meta: dict[str, object] = {
+            "research_file_count": 1,
+            "clean_file_count": 0,
+            "legacy_file_count": 1,
+            "total_legacy_violations": 2,
+        }
+        ok_hdr, hdr_lines = check_s110_ratchet.evaluate_ratchet(
+            files,
+            {
+                "research/legacy_mod.py": [
+                    "research/legacy_mod.py:4:5: S110 try-except-pass",
+                    "research/legacy_mod.py:10:5: S112 try-except-continue",
+                ]
+            },
+            baseline,
+            baseline_metadata=stale_meta,
+        )
+        self.assertFalse(ok_hdr, "\n".join(hdr_lines))
+        self.assertIn("STALE BASELINE HEADER", "\n".join(hdr_lines))
+
+        # Stale baseline entry for deleted file -> FAIL in strict mode
+        ok_stale_entry, stale_entry_lines = check_s110_ratchet.evaluate_ratchet(
+            files,
+            {
+                "research/legacy_mod.py": [
+                    "research/legacy_mod.py:4:5: S110 try-except-pass",
+                    "research/legacy_mod.py:10:5: S112 try-except-continue",
+                ]
+            },
+            {"research/legacy_mod.py": 2, "research/deleted_mod.py": 1},
+        )
+        self.assertFalse(ok_stale_entry, "\n".join(stale_entry_lines))
+        self.assertIn("STALE BASELINE ENTRIES", "\n".join(stale_entry_lines))
+
+        # Synthetic violation in strict 0-violation clean module -> FAIL
         ok_clean_reg, clean_reg_lines = check_s110_ratchet.evaluate_ratchet(
             files,
             {
@@ -71,6 +138,7 @@ class TestS110RatchetGate(unittest.TestCase):
         self.assertIn("STRICT 0-VIOLATION", "\n".join(clean_reg_lines))
         self.assertIn("S110/S112 RATCHET VERDICT: FAIL", "\n".join(clean_reg_lines))
 
+        # Synthetic extra violation in legacy module -> FAIL
         ok_leg_reg, leg_reg_lines = check_s110_ratchet.evaluate_ratchet(
             files,
             {
@@ -84,6 +152,86 @@ class TestS110RatchetGate(unittest.TestCase):
         )
         self.assertFalse(ok_leg_reg)
         self.assertIn("S110/S112 RATCHET VERDICT: FAIL", "\n".join(leg_reg_lines))
+
+    def test_parse_baseline_json_fail_closed_validation(self) -> None:
+        self.assertEqual(
+            check_s110_ratchet.parse_baseline_json(
+                json.dumps(
+                    {
+                        "baseline_violations": {
+                            "research\\legacy_mod.py": 2,
+                            "research/zero_mod.py": 0,
+                        }
+                    }
+                )
+            ),
+            {"research/legacy_mod.py": 2},
+        )
+        for bad_payload in (
+            "[]",
+            "{}",
+            json.dumps({"baseline_violations": []}),
+            json.dumps({"baseline_violations": {"research/a.py": -1}}),
+            json.dumps({"baseline_violations": {"research/a.py": True}}),
+            json.dumps({"baseline_violations": {"research/a.py": "1"}}),
+        ):
+            with self.subTest(bad_payload=bad_payload):
+                with self.assertRaises(ValueError):
+                    check_s110_ratchet.parse_baseline_json(bad_payload)
+
+    def test_evaluate_baseline_monotonicity_unit_controls(self) -> None:
+        base = {"research/legacy_a.py": 3, "research/legacy_b.py": 1}
+
+        # Unchanged -> PASS
+        ok_same, lines_same = check_s110_ratchet.evaluate_baseline_monotonicity(
+            base, dict(base), base_ref="origin/master"
+        )
+        self.assertTrue(ok_same, "\n".join(lines_same))
+        self.assertIn("BASELINE MONOTONICITY VERDICT: PASS", "\n".join(lines_same))
+
+        # Reduced cap + removed 0-violation file -> PASS
+        ok_dec, lines_dec = check_s110_ratchet.evaluate_baseline_monotonicity(
+            base, {"research/legacy_a.py": 2}, base_ref="origin/master"
+        )
+        self.assertTrue(ok_dec, "\n".join(lines_dec))
+        self.assertIn("promoted to strict 0-violation", "\n".join(lines_dec))
+
+        # Raised per-file cap -> FAIL
+        ok_inc, lines_inc = check_s110_ratchet.evaluate_baseline_monotonicity(
+            base,
+            {"research/legacy_a.py": 4, "research/legacy_b.py": 1},
+            base_ref="origin/master",
+        )
+        self.assertFalse(ok_inc)
+        self.assertIn("INFLATED CAPS", "\n".join(lines_inc))
+        self.assertIn("BASELINE MONOTONICITY VERDICT: FAIL", "\n".join(lines_inc))
+
+        # Newly added legacy file -> FAIL
+        ok_new, lines_new = check_s110_ratchet.evaluate_baseline_monotonicity(
+            base,
+            {
+                "research/legacy_a.py": 3,
+                "research/legacy_b.py": 1,
+                "research/new_legacy.py": 1,
+            },
+            base_ref="origin/master",
+        )
+        self.assertFalse(ok_new)
+        self.assertIn("NEW LEGACY FILES", "\n".join(lines_new))
+
+        # Explicit toolchain upgrade override -> PASS
+        ok_auth, lines_auth = check_s110_ratchet.evaluate_baseline_monotonicity(
+            base,
+            {
+                "research/legacy_a.py": 4,
+                "research/legacy_b.py": 1,
+                "research/new_legacy.py": 1,
+            },
+            base_ref="origin/master",
+            allow_baseline_increase=True,
+        )
+        self.assertTrue(ok_auth, "\n".join(lines_auth))
+        self.assertIn("AUTHORIZED OVERRIDE", "\n".join(lines_auth))
 
     def test_discover_excludes_frozen_eval_sets_and_tests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,7 +327,7 @@ class TestS110RatchetGate(unittest.TestCase):
                 1,
             )
 
-            # Fix legacy module -> PASS
+            # Fix legacy module -> strict headroom gap fails default check
             legacy_mod.write_text(
                 "def old() -> None:\n    return None\n", encoding="utf-8"
             )
@@ -187,7 +335,241 @@ class TestS110RatchetGate(unittest.TestCase):
                 check_s110_ratchet.main(
                     ["--repo-root", str(root), "--baseline", str(baseline_path)]
                 ),
+                1,
+            )
+
+            # Passes with --allow-headroom
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--allow-headroom",
+                    ]
+                ),
                 0,
+            )
+
+            # Updating baseline locks in the improvement and passes strict check again
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--update-baseline",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--baseline", str(baseline_path)]
+                ),
+                0,
+            )
+
+            # Drifted header count fails strict check
+            tampered = json.loads(baseline_path.read_text(encoding="utf-8"))
+            tampered["research_file_count"] = 999
+            baseline_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--baseline", str(baseline_path)]
+                ),
+                1,
+            )
+
+    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    def test_base_ref_monotonicity_end_to_end_git_repo(self) -> None:
+        git_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_CONFIG_")
+        }
+        env_patch = patch.dict(os.environ, git_env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
+        def _git(cwd: Path, *args: str) -> None:
+            proc = subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"git {' '.join(args)} failed:\n{proc.stdout}\n{proc.stderr}",
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "research").mkdir()
+            (root / "tools").mkdir()
+
+            clean_mod = root / "research" / "clean_mod.py"
+            legacy_a = root / "research" / "legacy_a.py"
+            legacy_b = root / "research" / "legacy_b.py"
+            clean_mod.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            legacy_a.write_text(
+                "def a() -> None:\n"
+                "    try:\n"
+                "        int('x')\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "    try:\n"
+                "        int('y')\n"
+                "    except Exception:\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            legacy_b.write_text(
+                "def b() -> None:\n"
+                "    try:\n"
+                "        int('z')\n"
+                "    except Exception:\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+
+            baseline_path = root / "tools" / "s110_baseline.json"
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--update-baseline",
+                    ]
+                ),
+                0,
+            )
+
+            _git(root, "init")
+            _git(root, "config", "user.email", "test@example.com")
+            _git(root, "config", "user.name", "Test User")
+            _git(root, "add", ".")
+            _git(root, "commit", "-m", "initial baseline")
+
+            # Positive control: unchanged baseline passes --base-ref HEAD
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                0,
+            )
+
+            # Negative control 1: raising a per-file cap fails with exit code 1
+            data = json.loads(baseline_path.read_text(encoding="utf-8"))
+            data["baseline_violations"]["research/legacy_a.py"] = 3
+            baseline_path.write_text(
+                json.dumps(data, indent=2) + "\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
+            )
+
+            # Positive control: explicit override (--allow-baseline-increase) passes
+            # (pass --allow-headroom since live legacy_a.py still has 2 violations vs cap 3)
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--base-ref",
+                        "HEAD",
+                        "--allow-baseline-increase",
+                        "--allow-headroom",
+                    ]
+                ),
+                0,
+            )
+
+            # Negative control 2: adding a new legacy file fails with exit code 1
+            data["baseline_violations"]["research/legacy_a.py"] = 2
+            data["baseline_violations"]["research/clean_mod.py"] = 1
+            baseline_path.write_text(
+                json.dumps(data, indent=2) + "\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
+            )
+
+            # Positive control: reducing a per-file cap & removing a 0-violation file passes
+            legacy_a.write_text(
+                "def a() -> None:\n"
+                "    try:\n"
+                "        int('x')\n"
+                "    except Exception:\n"
+                "        pass\n",
+                encoding="utf-8",
+            )
+            legacy_b.write_text("def b() -> int:\n    return 1\n", encoding="utf-8")
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--update-baseline",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                0,
+            )
+
+            # Negative control 3: invalid git ref fails closed with exit code 1
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "nonexistent-ref-xyz"]
+                ),
+                1,
+            )
+
+            # Negative control 4: empty git ref fails closed with exit code 1
+            self.assertEqual(
+                check_s110_ratchet.main(["--repo-root", str(root), "--base-ref", ""]),
+                1,
+            )
+
+            # Negative control 5: malformed baseline JSON fails closed with exit code 1
+            baseline_path.write_text("{not valid json", encoding="utf-8")
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
+            )
+
+            # Negative control 6: negative or non-int cap fails closed with exit code 1
+            baseline_path.write_text(
+                json.dumps({"baseline_violations": {"research/legacy_a.py": -1}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    ["--repo-root", str(root), "--base-ref", "HEAD"]
+                ),
+                1,
             )
 
     @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
