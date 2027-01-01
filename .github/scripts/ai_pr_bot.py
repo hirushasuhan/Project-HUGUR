@@ -364,7 +364,6 @@ Respond ONLY with valid JSON matching this schema:
     return 0
 
 
-
 def detect_known_ci_patterns(raw_log: str) -> list[str]:
     """Deterministically detect known Project-HUGUR CI failure signatures."""
     hints: list[str] = []
