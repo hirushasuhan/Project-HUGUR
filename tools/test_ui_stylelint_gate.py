@@ -14,6 +14,21 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 STYLELINT_DIR = REPO_ROOT / "tools" / "stylelint"
 STYLELINT_CONFIG = REPO_ROOT / ".stylelintrc.json"
 WINDOWS_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
+STYLES_DIR = REPO_ROOT / "desktop" / "ui" / "styles"
+MAX_STYLESHEET_LINES = 1500
+
+
+def find_oversized_stylesheets(
+    styles_dir: Path, max_lines: int = MAX_STYLESHEET_LINES
+) -> list[tuple[str, int]]:
+    """Return sorted (relative_path, line_count) pairs exceeding max_lines."""
+    violations: list[tuple[str, int]] = []
+    for css_path in sorted(styles_dir.rglob("*.css")):
+        line_count = len(css_path.read_text(encoding="utf-8").splitlines())
+        if line_count > max_lines:
+            rel = css_path.relative_to(styles_dir).as_posix()
+            violations.append((rel, line_count))
+    return violations
 
 
 def _resolve_stylelint_bin() -> Path:
@@ -43,20 +58,28 @@ class TestUIStylelintGate(unittest.TestCase):
         )
 
         pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
-        version = pkg.get("devDependencies", {}).get("stylelint", "")
-        self.assertRegex(
-            version,
-            r"^\d+\.\d+\.\d+$",
-            f"stylelint must be pinned to an exact semver without ^/~, got {version!r}",
-        )
+        dev_deps = pkg.get("devDependencies", {})
+        for required_pkg in ("stylelint", "stylelint-config-recommended"):
+            self.assertIn(
+                required_pkg,
+                dev_deps,
+                f"tools/stylelint/package.json must pin {required_pkg}",
+            )
 
         lock = json.loads(lock_path.read_text(encoding="utf-8"))
-        locked_entry = lock.get("packages", {}).get("node_modules/stylelint", {})
-        self.assertEqual(
-            locked_entry.get("version"),
-            version,
-            "package-lock.json stylelint version must match package.json",
-        )
+        packages = lock.get("packages", {})
+        for dep_name, version in dev_deps.items():
+            self.assertRegex(
+                version,
+                r"^\d+\.\d+\.\d+$",
+                f"{dep_name} must be pinned to an exact semver without ^/~, got {version!r}",
+            )
+            locked_entry = packages.get(f"node_modules/{dep_name}", {})
+            self.assertEqual(
+                locked_entry.get("version"),
+                version,
+                f"package-lock.json {dep_name} version must match package.json",
+            )
 
     def test_windows_ci_ui_stylelint_job_is_sha_pinned_and_uses_lockfile(self) -> None:
         workflow_text = WINDOWS_CI_WORKFLOW.read_text(encoding="utf-8")
@@ -135,6 +158,56 @@ class TestUIStylelintGate(unittest.TestCase):
                 {"declaration-property-value-disallowed-list"},
             ),
             (
+                "raw-rgba-background-shorthand",
+                ".bad-bg-shorthand { background: rgba(34, 197, 94, 0.12); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-rgba-border-shorthand",
+                ".bad-border-shorthand { border: 1px solid rgba(59, 130, 246, 0.35); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-hsl-border-left",
+                ".bad-border-left { border-left: 2px solid hsl(210, 90%, 50%); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-rgba-box-shadow",
+                ".bad-shadow { box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-oklch-outline",
+                ".bad-outline { outline: 2px solid oklch(0.7 0.15 240); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-rgb-fill",
+                ".bad-fill { fill: rgb(255, 255, 255); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-hsla-stroke",
+                ".bad-stroke { stroke: hsla(0, 0%, 100%, 0.5); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-z-index-99999",
+                ".bad-z-huge { z-index: 99999; }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-z-index-1200",
+                ".bad-z-mid { z-index: 1200; }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
+                "raw-z-index-calc-untokenized",
+                ".bad-z-calc { z-index: calc(10 + 1); }\n",
+                {"declaration-property-value-disallowed-list"},
+            ),
+            (
                 "disallowed-important",
                 ".bad-important { display: none !important; }\n",
                 {"declaration-no-important"},
@@ -189,9 +262,16 @@ class TestUIStylelintGate(unittest.TestCase):
             valid_fixture.write_text(
                 ".valid-card {\n"
                 "  color: var(--text-main);\n"
+                "  background: var(--bg-surface);\n"
                 "  background-color: var(--bg-surface);\n"
+                "  border: 1px solid var(--border-subtle);\n"
                 "  border-color: var(--border-subtle);\n"
+                "  box-shadow: var(--shadow-md);\n"
                 "  font-size: var(--text-sm);\n"
+                "  z-index: var(--z-modal);\n"
+                "}\n"
+                ".valid-card-top {\n"
+                "  z-index: calc(var(--z-modal) + 1);\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -222,6 +302,35 @@ class TestUIStylelintGate(unittest.TestCase):
             2,
             "declaration-no-important must still fail even inside tokens.css",
         )
+
+    def test_stylesheets_respect_per_file_line_count_budget(self) -> None:
+        violations = find_oversized_stylesheets(STYLES_DIR, MAX_STYLESHEET_LINES)
+        self.assertEqual(
+            violations,
+            [],
+            f"Stylesheets under desktop/ui/styles/ must stay <= {MAX_STYLESHEET_LINES} LOC; "
+            f"oversized: {violations}",
+        )
+
+        # Negative control: an oversized temporary stylesheet must be caught.
+        with tempfile.TemporaryDirectory(prefix="stylelint-size-") as tmp_dir:
+            oversized = Path(tmp_dir) / "monolith.css"
+            oversized.write_text(
+                "\n".join(
+                    f".c-{i} {{ color: var(--text-main); }}"
+                    for i in range(MAX_STYLESHEET_LINES + 5)
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            neg_violations = find_oversized_stylesheets(
+                Path(tmp_dir), MAX_STYLESHEET_LINES
+            )
+            self.assertEqual(
+                neg_violations,
+                [("monolith.css", MAX_STYLESHEET_LINES + 5)],
+                "Size-cap helper must report stylesheets exceeding MAX_STYLESHEET_LINES",
+            )
 
 
 if __name__ == "__main__":

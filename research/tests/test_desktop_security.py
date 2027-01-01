@@ -799,13 +799,15 @@ class TestUpdaterSecurity(unittest.TestCase):
             )
 
     def test_tauri_main_defers_bridge_spawn_and_passes_host_metadata(self):
-        main_rs = (REPO_ROOT / "desktop" / "src-tauri" / "src" / "main.rs").read_text(
-            encoding="utf-8"
+        tauri_src_dir = REPO_ROOT / "desktop" / "src-tauri" / "src"
+        all_rs = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted(tauri_src_dir.rglob("*.rs"))
         )
+        main_rs = (tauri_src_dir / "main.rs").read_text(encoding="utf-8")
         self.assertIn(
-            'cmd.env("HUGUR_APP_PID", std::process::id().to_string())', main_rs
+            'cmd.env("HUGUR_APP_PID", std::process::id().to_string())', all_rs
         )
-        self.assertIn('cmd.env("HUGUR_APP_EXE", exe)', main_rs)
+        self.assertIn('cmd.env("HUGUR_APP_EXE", exe)', all_rs)
 
         main_fn_idx = main_rs.index("fn main()")
         main_body = main_rs[main_fn_idx:]
@@ -1826,8 +1828,9 @@ function closeServer(server) {
         ui_dir = REPO_ROOT / "desktop" / "ui"
         app_js = read_desktop_ui_js()
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
-        components_css = (ui_dir / "styles" / "components.css").read_text(
-            encoding="utf-8"
+        components_css = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((ui_dir / "styles").glob("components*.css"))
         )
 
         native_dialog_re = re.compile(
@@ -1870,14 +1873,8 @@ function closeServer(server) {
         index_html = (ui_dir / "index.html").read_text(encoding="utf-8")
         tokens_css = (ui_dir / "styles" / "tokens.css").read_text(encoding="utf-8")
         modular_css = "\n".join(
-            (ui_dir / "styles" / name).read_text(encoding="utf-8")
-            for name in (
-                "tokens.css",
-                "reset.css",
-                "layout.css",
-                "components.css",
-                "views.css",
-            )
+            p.read_text(encoding="utf-8")
+            for p in sorted((ui_dir / "styles").rglob("*.css"))
         )
 
         token_re = re.compile(r"(--z-[a-z-]+)\s*:\s*(\d+)\s*;")

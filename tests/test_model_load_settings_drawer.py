@@ -361,7 +361,9 @@ class TestModelLoadSettingsDrawerMarkup(unittest.TestCase):
     def test_switch_contrast_tokens_meet_wcag_aa_in_dark_and_light_themes(
         self,
     ) -> None:
-        layout_css = LAYOUT_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_layout_css_source
+
+        layout_css = read_all_layout_css_source()
         switch_block = re.search(
             r"\.model-load-switch\s*\{([^}]*)\}", layout_css, flags=re.DOTALL
         )

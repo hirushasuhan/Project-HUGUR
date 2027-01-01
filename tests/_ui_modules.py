@@ -75,3 +75,42 @@ def read_all_views_css_source() -> str:
         for css_path in sorted(views_dir.glob("*.css")):
             parts.append(css_path.read_text(encoding="utf-8"))
     return "\n".join(parts)
+
+
+def read_all_components_css_source() -> str:
+    """Return combined CSS source of all components*.css modules in cascade order."""
+    styles_dir = REPO_ROOT / "desktop" / "ui" / "styles"
+    ordered_names = (
+        "components_popups.css",
+        "components.css",
+        "components_overlays.css",
+        "components_dock_compare.css",
+    )
+    parts: list[str] = []
+    seen: set[Path] = set()
+    for name in ordered_names:
+        cand = styles_dir / name
+        if cand.is_file():
+            parts.append(cand.read_text(encoding="utf-8"))
+            seen.add(cand.resolve())
+    for cand in sorted(styles_dir.glob("components*.css")):
+        if cand.resolve() not in seen:
+            parts.append(cand.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def read_all_layout_css_source() -> str:
+    """Return combined CSS source of all layout*.css modules in cascade order."""
+    styles_dir = REPO_ROOT / "desktop" / "ui" / "styles"
+    ordered_names = ("layout.css", "layout_workspace.css")
+    parts: list[str] = []
+    seen: set[Path] = set()
+    for name in ordered_names:
+        cand = styles_dir / name
+        if cand.is_file():
+            parts.append(cand.read_text(encoding="utf-8"))
+            seen.add(cand.resolve())
+    for cand in sorted(styles_dir.glob("layout*.css")):
+        if cand.resolve() not in seen:
+            parts.append(cand.read_text(encoding="utf-8"))
+    return "\n".join(parts)

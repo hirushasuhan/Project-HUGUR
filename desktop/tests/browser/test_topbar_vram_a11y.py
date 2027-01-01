@@ -103,14 +103,18 @@ class TestTopbarVramA11yStatic(unittest.TestCase):
     """Static CSS and HTML contract checks."""
 
     def test_loading_badge_does_not_pulse_opacity_045(self) -> None:
-        css = COMPONENTS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_components_css_source
+
+        css = read_all_components_css_source()
         match = re.search(r"@keyframes\s+cmd-status-pulse\s*\{[^}]*\}", css, re.DOTALL)
         self.assertIsNotNone(match, "@keyframes cmd-status-pulse should exist")
         self.assertNotIn("0.45", match.group(0))
         self.assertIn(".cmd-status-badge.is-loading::before", css)
 
     def test_reduced_motion_disables_badge_and_rt_dot_animations(self) -> None:
-        css = COMPONENTS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_components_css_source
+
+        css = read_all_components_css_source()
         rm_idx = css.index("@media (prefers-reduced-motion: reduce)")
         rm_block = css[rm_idx:]
         self.assertIn(".cmd-status-badge.is-loading::before", rm_block)
@@ -179,7 +183,9 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
         page.wait_for_function(
             "typeof updateUnifiedHeaderTrigger === 'function' && typeof renderRuntimeTelemetry === 'function'"
         )
-        page.wait_for_timeout(150)
+        page.evaluate(
+            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+        )
         return browser, context, page
 
     def test_loading_badge_contrast_dark_and_light_themes(self) -> None:
@@ -199,7 +205,13 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
                         "(t) => document.documentElement.setAttribute('data-theme', t)",
                         theme,
                     )
-                    page.wait_for_timeout(220)
+                    page.evaluate(
+                        """() => Promise.all(
+                            document.getAnimations()
+                                .filter((a) => a instanceof CSSTransition)
+                                .map((a) => a.finished.catch(() => {}))
+                        ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+                    )
                     metrics = page.evaluate(
                         """() => {
                             const parseRgba = (str) => {

@@ -210,7 +210,7 @@
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     color: var(--text-main);
-    word-break: break-word;
+    overflow-wrap: break-word;
     white-space: pre-wrap;
     max-height: 140px;
     overflow-y: auto;
@@ -905,7 +905,7 @@
 
   .runtime-diag-table .col-msg {
     color: var(--text-primary);
-    word-break: break-word;
+    overflow-wrap: break-word;
   }
 
   .runtime-diag-table tbody td.diag-level-info {

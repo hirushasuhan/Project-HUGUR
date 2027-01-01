@@ -376,7 +376,10 @@ export const FEATURE_REGISTRY = Object.freeze({
   },
   compare: {
     module: "chat/compare.js",
-    styles: ["styles/views/prompts_presets.css?v=20261212"],
+    styles: [
+      "styles/views/prompts_presets.css?v=20261212",
+      "styles/views/presets_drawer.css?v=20261212",
+    ],
     init: (mod) => {
       _callModIfFn(mod, "setupPromptsDrawer");
     },
@@ -402,7 +405,10 @@ export const FEATURE_REGISTRY = Object.freeze({
   },
   presets: {
     module: "presets/presets_controller.js",
-    styles: ["styles/views/prompts_presets.css?v=20261212"],
+    styles: [
+      "styles/views/prompts_presets.css?v=20261212",
+      "styles/views/presets_drawer.css?v=20261212",
+    ],
     init: () => {},
   },
   preflight_runtime: {
@@ -411,6 +417,7 @@ export const FEATURE_REGISTRY = Object.freeze({
       "styles/views/diagnostics_shell.css?v=20261212",
       "styles/views/onboarding.css?v=20261212",
       "styles/views/security_diagnostics.css?v=20261212",
+      "styles/views/settings_panel.css?v=20261212",
     ],
     init: (mod) => {
       _callModIfFn(mod, "setupSettings");
@@ -464,7 +471,7 @@ export const FEATURE_REGISTRY = Object.freeze({
   },
   web_search: {
     module: "settings/web_search.js",
-    styles: [],
+    styles: ["styles/views/settings_panel.css?v=20261212"],
     init: (mod) => {
       _callModIfFn(mod, "setupWebSearchSettings");
     },
@@ -498,6 +505,7 @@ export const TAB_FEATURE_MAP = Object.freeze({
     styles: [
       "styles/views/tools.css?v=20261212",
       "styles/views/prompts_presets.css?v=20261212",
+      "styles/views/presets_drawer.css?v=20261212",
     ],
   },
   models: {
@@ -532,6 +540,7 @@ export const TAB_FEATURE_MAP = Object.freeze({
       "styles/views/diagnostics_shell.css?v=20261212",
       "styles/views/security_diagnostics.css?v=20261212",
       "styles/views/onboarding.css?v=20261212",
+      "styles/views/settings_panel.css?v=20261212",
     ],
   },
 });

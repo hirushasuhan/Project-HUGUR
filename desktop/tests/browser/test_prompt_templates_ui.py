@@ -328,7 +328,9 @@ class TestPromptTemplatesUI(unittest.TestCase):
                 page.evaluate(
                     "const tc = document.getElementById('toast-container'); if (tc) tc.textContent = '';"
                 )
-                page.wait_for_timeout(100)
+                page.evaluate(
+                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                )
 
             # 5. Type "/" in #chat-input and verify /review appears with Prompt category
             page.focus("#chat-input")

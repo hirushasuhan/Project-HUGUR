@@ -105,7 +105,9 @@ class TestCompareCardsA11yStatic(unittest.TestCase):
     """Static CSS specificity and JS contract checks for compare cards."""
 
     def test_mobile_media_query_overrides_multi_scroll_and_wraps_actions(self) -> None:
-        css = COMPONENTS_CSS.read_text(encoding="utf-8")
+        from tests._ui_modules import read_all_components_css_source
+
+        css = read_all_components_css_source()
         marker = "@media (max-width: 900px)"
         idx = css.rfind(marker)
         self.assertNotEqual(

@@ -166,8 +166,23 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
             }""",
             {"historyCollapsed": history_collapsed, "showBanner": show_offline_banner},
         )
-        page.wait_for_timeout(260)
+        self._settle_layout(page, expected_width=width)
         return page
+
+    def _settle_layout(self, page, expected_width: int | None = None) -> None:
+        if expected_width is not None:
+            page.wait_for_function(
+                "(w) => window.innerWidth === w",
+                arg=expected_width,
+                timeout=5000,
+            )
+        page.evaluate(
+            """() => Promise.all(
+                document.getAnimations()
+                    .filter((a) => a instanceof CSSTransition)
+                    .map((a) => a.finished.catch(() => {}))
+            ).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))"""
+        )
 
     def _measure_layout(self, page) -> dict:
         return page.evaluate(
@@ -256,7 +271,11 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
         try:
             # Open Artifact Preview drawer
             page.evaluate("() => window.HugurArtifactPreviewHost.openDrawer()")
-            page.wait_for_timeout(280)
+            page.wait_for_function(
+                "() => document.getElementById('chat-history-sidebar')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             m = self._measure_layout(page)
             self.assertTrue(m["historyCollapsed"], m)
             self.assertEqual(m["historyAriaHidden"], "true", m)
@@ -280,7 +299,11 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
 
             # Switch directly to Preset Editor drawer: History stays collapsed
             page.evaluate("() => openPresetEditorDrawer(null)")
-            page.wait_for_timeout(280)
+            page.wait_for_function(
+                "() => !document.getElementById('preset-editor-drawer')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             m_preset = self._measure_layout(page)
             self.assertTrue(m_preset["historyCollapsed"], m_preset)
             self.assertGreaterEqual(m_preset["mainColWidth"], 540, m_preset)
@@ -291,7 +314,11 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
 
             # Close Preset Editor drawer: History is restored because coordinator auto-collapsed it
             page.evaluate("() => closePresetEditorDrawer({ restoreFocus: true })")
-            page.wait_for_timeout(280)
+            page.wait_for_function(
+                "() => !document.getElementById('chat-history-sidebar')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             m_after = self._measure_layout(page)
             self.assertFalse(m_after["historyCollapsed"], m_after)
             self.assertEqual(m_after["historyToggleExpanded"], "true", m_after)
@@ -304,12 +331,20 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
         page = self._open_page(1280, 800, history_collapsed=False)
         try:
             page.evaluate("() => window.HugurArtifactPreviewHost.openDrawer()")
-            page.wait_for_timeout(260)
+            page.wait_for_function(
+                "() => document.getElementById('chat-history-sidebar')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             self.assertTrue(self._measure_layout(page)["historyCollapsed"])
 
             # User manually clicks History toggle to re-open History during split view
             page.click("#btn-toggle-chat-history")
-            page.wait_for_timeout(280)
+            page.wait_for_function(
+                "() => !document.getElementById('chat-history-sidebar')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             m = self._measure_layout(page)
             self.assertFalse(m["historyCollapsed"], m)
             self.assertEqual(m["bannerFlexDirection"], "column", m)
@@ -328,7 +363,11 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
             page.evaluate(
                 "() => window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: true })"
             )
-            page.wait_for_timeout(260)
+            page.wait_for_function(
+                "() => document.getElementById('artifact-preview-drawer')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             self.assertFalse(self._measure_layout(page)["historyCollapsed"])
         finally:
             page.close()
@@ -341,13 +380,21 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
             self.assertTrue(self._measure_layout(page)["historyCollapsed"])
 
             page.evaluate("() => window.HugurArtifactPreviewHost.openDrawer()")
-            page.wait_for_timeout(240)
+            page.wait_for_function(
+                "() => !document.getElementById('artifact-preview-drawer')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             self.assertTrue(self._measure_layout(page)["historyCollapsed"])
 
             page.evaluate(
                 "() => window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: true })"
             )
-            page.wait_for_timeout(240)
+            page.wait_for_function(
+                "() => document.getElementById('artifact-preview-drawer')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             # Negative control: History was already collapsed beforehand so it MUST stay collapsed
             self.assertTrue(self._measure_layout(page)["historyCollapsed"])
         finally:
@@ -383,7 +430,11 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
                     window.HugurArtifactPreviewHost.setFullscreen(true);
                 }"""
             )
-            page.wait_for_timeout(160)
+            page.wait_for_function(
+                "() => document.getElementById('artifact-preview-drawer')?.classList.contains('fullscreen')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             is_fs = page.evaluate(
                 "() => document.getElementById('artifact-preview-drawer').classList.contains('fullscreen')"
             )
@@ -393,7 +444,11 @@ class TestChatSplitBannerHeaderLayout(unittest.TestCase):
             page.evaluate(
                 "() => window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: true })"
             )
-            page.wait_for_timeout(240)
+            page.wait_for_function(
+                "() => document.getElementById('artifact-preview-drawer')?.classList.contains('collapsed') && !document.getElementById('chat-history-sidebar')?.classList.contains('collapsed')",
+                timeout=5000,
+            )
+            self._settle_layout(page)
             state = page.evaluate(
                 """() => ({
                     activeId: document.activeElement ? document.activeElement.id : '',
