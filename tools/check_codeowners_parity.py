@@ -514,8 +514,12 @@ def _iter_nested_stmt_blocks(stmt: ast.stmt) -> Iterable[Sequence[ast.stmt]]:
 def _check_nested_module_mutations(
     stmts: Sequence[ast.stmt],
     filename: str,
+    tainted_names: set[str],
+    str_constants: Dict[str, str],
 ) -> None:
-    """Reject module-level conditional/nested mutations of trust-root path constants."""
+    """Reject module-level conditional/nested mutations of trust-root path constants
+    and taint any other module-level names mutated inside nested blocks.
+    """
     stack: List[Sequence[ast.stmt]] = [stmts]
     while stack:
         current_block = stack.pop()
@@ -530,6 +534,8 @@ def _check_nested_module_mutations(
                                 f"{filename}:{stmt.lineno}: conditional or nested assignment to "
                                 f"{name} is not allowed (failing closed)."
                             )
+                        tainted_names.add(name)
+                        str_constants.pop(name, None)
             elif isinstance(stmt, ast.AnnAssign):
                 for name in _iter_assigned_names(stmt.target):
                     if name in _TRUST_ROOT_PATH_CONSTANTS:
@@ -537,6 +543,8 @@ def _check_nested_module_mutations(
                             f"{filename}:{stmt.lineno}: conditional or nested annotated assignment "
                             f"to {name} is not allowed (failing closed)."
                         )
+                    tainted_names.add(name)
+                    str_constants.pop(name, None)
             elif isinstance(stmt, ast.AugAssign):
                 for name in _iter_assigned_names(stmt.target):
                     if name in _TRUST_ROOT_PATH_CONSTANTS:
@@ -544,6 +552,8 @@ def _check_nested_module_mutations(
                             f"{filename}:{stmt.lineno}: conditional or nested augmented assignment "
                             f"to {name} is not allowed (failing closed)."
                         )
+                    tainted_names.add(name)
+                    str_constants.pop(name, None)
             elif isinstance(stmt, ast.Delete):
                 for target in stmt.targets:
                     for name in _iter_assigned_names(target):
@@ -552,6 +562,8 @@ def _check_nested_module_mutations(
                                 f"{filename}:{stmt.lineno}: conditional or nested deletion of "
                                 f"{name} is not allowed (failing closed)."
                             )
+                        tainted_names.add(name)
+                        str_constants.pop(name, None)
             else:
                 for nested_block in _iter_nested_stmt_blocks(stmt):
                     stack.append(nested_block)
@@ -564,10 +576,10 @@ def parse_trust_root_protected_paths_ast(
 ) -> Tuple[Tuple[str, ...], Tuple[str, ...]]:
     """Statically parse PROTECTED_TRUST_ROOT_FILES and REQUIRED_CODEOWNERS_PATHS via AST.
 
-    Never imports or executes PR HEAD Python code. Resolves simple module-level string
-    literal assignments (such as CODEOWNERS_REL_PATH) and fails closed on any call,
-    attribute, comprehension, unknown name, syntax error, duplicate/nested mutation,
-    or empty path list.
+    Never imports or executes PR HEAD Python code. Resolves single-assignment
+    module-level string literal constants (such as CODEOWNERS_REL_PATH) and fails
+    closed on any call, attribute, comprehension, unknown/reassigned name, syntax
+    error, duplicate/nested mutation, or empty path list.
     """
     try:
         tree = ast.parse(source_text, filename=filename)
@@ -577,7 +589,18 @@ def parse_trust_root_protected_paths_ast(
         ) from exc
 
     str_constants: Dict[str, str] = {}
+    tainted_names: set[str] = set()
     parsed_targets: Dict[str, Tuple[str, ...]] = {}
+
+    def _taint_name(name: str) -> None:
+        tainted_names.add(name)
+        str_constants.pop(name, None)
+
+    def _record_str_constant(name: str, value: str) -> None:
+        if name in tainted_names or name in str_constants:
+            _taint_name(name)
+        else:
+            str_constants[name] = value
 
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign):
@@ -593,13 +616,13 @@ def parse_trust_root_protected_paths_ast(
                         parsed_targets[name] = _extract_static_str_sequence(
                             stmt.value, name, str_constants, filename
                         )
-                        str_constants.pop(name, None)
+                        _taint_name(name)
                     elif isinstance(stmt.value, ast.Constant) and isinstance(
                         stmt.value.value, str
                     ):
-                        str_constants[name] = stmt.value.value
+                        _record_str_constant(name, stmt.value.value)
                     else:
-                        str_constants.pop(name, None)
+                        _taint_name(name)
                 else:
                     for name in _iter_assigned_names(target):
                         if name in _TRUST_ROOT_PATH_CONSTANTS:
@@ -607,7 +630,7 @@ def parse_trust_root_protected_paths_ast(
                                 f"{filename}:{stmt.lineno}: unpacking assignment to {name} "
                                 "is not allowed (failing closed)."
                             )
-                        str_constants.pop(name, None)
+                        _taint_name(name)
         elif isinstance(stmt, ast.AnnAssign):
             if isinstance(stmt.target, ast.Name):
                 name = stmt.target.id
@@ -625,15 +648,15 @@ def parse_trust_root_protected_paths_ast(
                     parsed_targets[name] = _extract_static_str_sequence(
                         stmt.value, name, str_constants, filename
                     )
-                    str_constants.pop(name, None)
+                    _taint_name(name)
                 elif (
                     stmt.value is not None
                     and isinstance(stmt.value, ast.Constant)
                     and isinstance(stmt.value.value, str)
                 ):
-                    str_constants[name] = stmt.value.value
+                    _record_str_constant(name, stmt.value.value)
                 elif stmt.value is not None:
-                    str_constants.pop(name, None)
+                    _taint_name(name)
         elif isinstance(stmt, ast.AugAssign):
             for name in _iter_assigned_names(stmt.target):
                 if name in _TRUST_ROOT_PATH_CONSTANTS:
@@ -641,7 +664,7 @@ def parse_trust_root_protected_paths_ast(
                         f"{filename}:{stmt.lineno}: augmented assignment to {name} "
                         "is not allowed (failing closed)."
                     )
-                str_constants.pop(name, None)
+                _taint_name(name)
         elif isinstance(stmt, ast.Delete):
             for target in stmt.targets:
                 for name in _iter_assigned_names(target):
@@ -650,12 +673,14 @@ def parse_trust_root_protected_paths_ast(
                             f"{filename}:{stmt.lineno}: deleting {name} is not allowed "
                             "(failing closed)."
                         )
-                    str_constants.pop(name, None)
+                    _taint_name(name)
         elif not isinstance(
             stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
         ):
             for nested_block in _iter_nested_stmt_blocks(stmt):
-                _check_nested_module_mutations(nested_block, filename)
+                _check_nested_module_mutations(
+                    nested_block, filename, tainted_names, str_constants
+                )
 
     for required_name in _TRUST_ROOT_PATH_CONSTANTS:
         if required_name not in parsed_targets:

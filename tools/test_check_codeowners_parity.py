@@ -1079,6 +1079,43 @@ class TestAstTrustRootProtectedPathsLoader(unittest.TestCase):
                 "CODEOWNERS_REL_PATH",
             ),
             (
+                "non_string_then_string_reassigned_name",
+                "\n".join(
+                    [
+                        "CODEOWNERS_REL_PATH = compute_path()",
+                        'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (CODEOWNERS_REL_PATH,)",
+                    ]
+                ),
+                "CODEOWNERS_REL_PATH",
+            ),
+            (
+                "duplicate_string_constant_reassignment",
+                "\n".join(
+                    [
+                        'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                        'CODEOWNERS_REL_PATH = "docs/CONSTITUTION.md"',
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (CODEOWNERS_REL_PATH,)",
+                    ]
+                ),
+                "CODEOWNERS_REL_PATH",
+            ),
+            (
+                "nested_string_constant_mutation",
+                "\n".join(
+                    [
+                        'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                        "if True:",
+                        '    CODEOWNERS_REL_PATH = "docs/CONSTITUTION.md"',
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (CODEOWNERS_REL_PATH,)",
+                    ]
+                ),
+                "CODEOWNERS_REL_PATH",
+            ),
+            (
                 "syntax_error",
                 "PROTECTED_TRUST_ROOT_FILES = (\n",
                 "AST",
