@@ -892,7 +892,15 @@ export function initChatParamsInspector() {
 
   ctxSelect?.addEventListener("change", () => {
     const raw = (ctxSelect.value || "").trim();
-    persistActiveSessionInferenceParams({ num_ctx: raw ? parseInt(raw, 10) : null });
+    const nextCtx = raw ? parseInt(raw, 10) : null;
+    persistActiveSessionInferenceParams({ num_ctx: nextCtx });
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      if (Number.isFinite(nextCtx) && nextCtx > 0) {
+        window.dispatchEvent(new CustomEvent("hugur:model-ctx-updated", {
+          detail: { ctxSize: nextCtx, source: "params", exact: true },
+        }));
+      }
+    }
   });
 
   const overflowPolicyGroup = document.getElementById("chat-param-overflow-policy");

@@ -3401,7 +3401,7 @@ export function _showDictationPreflightNotice(reasonText) {
   });
 }
 
-export async function _submitPendingDictation(recovery) {
+export async function _submitPendingDictation(recovery, options = {}) {
   if (!recovery || !recovery.blob) return;
   const settings = getAudioSettings();
   try {
@@ -3445,6 +3445,25 @@ export async function _submitPendingDictation(recovery) {
       chatInput.focus();
       chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
     }
+    const shouldAutoSend = Boolean(
+      options && options.autoSend && chatInput && chatInput.value.trim()
+    );
+    if (shouldAutoSend) {
+      const formEl = document.getElementById("chat-form");
+      const btnSendEl = document.getElementById("btn-send");
+      const canSubmit = Boolean(
+        formEl && (!btnSendEl || !btnSendEl.disabled) && !btnSendEl?.classList.contains("generating")
+      );
+      if (canSubmit) {
+        _announceComposerAudioStatus("Dictation inserted and sent.");
+        if (typeof formEl.requestSubmit === "function") {
+          formEl.requestSubmit();
+        } else if (btnSendEl && typeof btnSendEl.click === "function") {
+          btnSendEl.click();
+        }
+        return;
+      }
+    }
     _announceComposerAudioStatus("Dictation inserted into message input.");
   } catch (err) {
     recovery.retrying = false;
@@ -3465,7 +3484,7 @@ export async function retryPendingDictation() {
     retryBtn.setAttribute("aria-disabled", "true");
     retryBtn.textContent = "Retrying...";
   }
-  await _submitPendingDictation(recovery);
+  await _submitPendingDictation(recovery, { autoSend: false });
 }
 
 export async function confirmLocalDictation() {
@@ -3523,7 +3542,7 @@ export async function confirmLocalDictation() {
 
     const shouldRestoreFocus = _isFocusInDictationOrLost();
     _resetDictationUi();
-    await _submitPendingDictation(recovery);
+    await _submitPendingDictation(recovery, { autoSend: true });
     if (shouldRestoreFocus && _isFocusInDictationOrLost()) _restoreDictationFocus();
   } catch (err) {
     const shouldRestoreFocus = _isFocusInDictationOrLost();

@@ -875,12 +875,13 @@ let _lastComposerCtxTelemetry = null;
 export function _applyModelCtxUpdateToComposerBar(detail) {
   const nextCtx = Number(detail && detail.ctxSize);
   if (!Number.isFinite(nextCtx) || nextCtx <= 0) return;
+  const fromParams = Boolean(detail && (detail.source === "params" || detail.exact));
   const targetModel = String((detail && detail.model) || "").trim().toLowerCase();
   const curModel = String(activeModel || "").trim().toLowerCase();
-  if (targetModel && curModel && targetModel !== curModel) return;
+  if (!fromParams && targetModel && curModel && targetModel !== curModel) return;
   const roundedCtx = Math.round(nextCtx);
   const ctxSelect = document.getElementById("chat-param-num-ctx");
-  if (ctxSelect && Array.from(ctxSelect.options || []).some((o) => Number(o.value) === roundedCtx)) {
+  if (!fromParams && ctxSelect && Array.from(ctxSelect.options || []).some((o) => Number(o.value) === roundedCtx)) {
     const prevVal = ctxSelect.value;
     if (prevVal !== "" && Number(prevVal) < roundedCtx) {
       ctxSelect.value = String(roundedCtx);

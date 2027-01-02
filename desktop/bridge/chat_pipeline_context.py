@@ -844,6 +844,104 @@ def _resolve_model_and_inference_params(
     }
 
 
+def _extract_compact_turn_point(role: str, content: str, max_chars: int = 180) -> str:
+    """Distill a turn into a short extractive bullet keeping paths, IDs, and decisions."""
+    cleaned = " ".join(str(content or "").split()).strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) <= max_chars:
+        return f"- {role.capitalize()}: {cleaned}"
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    lead = sentences[0] if sentences else cleaned
+    key_hints = [
+        s
+        for s in sentences[1:]
+        if re.search(
+            r"(/|\\|\.py\b|\.js\b|\.ts\b|\.rs\b|\.json\b|error|fix|must|never|always|decid|use |prefer )",
+            s,
+            flags=re.IGNORECASE,
+        )
+    ]
+    combined = lead
+    for hint in key_hints:
+        if len(combined) + len(hint) + 1 <= max_chars:
+            combined = f"{combined} {hint}"
+        else:
+            break
+    if len(combined) > max_chars:
+        combined = combined[: max_chars - 3].rstrip() + "..."
+    return f"- {role.capitalize()}: {combined}"
+
+
+def _auto_compact_history_for_budget(
+    history_turns: list[dict[str, Any]],
+    available_input_tokens: int,
+    keep_recent: int = 4,
+) -> tuple[list[dict[str, Any]], int]:
+    """Compact older middle turns into an extractive summary when context fills up.
+
+    Preserves the first user turn (original goal), summarizes middle turns into a
+    compact ``<auto_compacted_context>`` block, and keeps the most recent turns verbatim.
+    """
+    if not history_turns or available_input_tokens <= 0:
+        return history_turns, 0
+    total_chars = sum(len(str(t.get("content") or "")) for t in history_turns)
+    trigger_chars = max(2400, int(available_input_tokens * 4 * 0.55))
+    if total_chars <= trigger_chars or len(history_turns) <= keep_recent + 1:
+        return history_turns, 0
+
+    first_user_idx = next(
+        (
+            i
+            for i, t in enumerate(history_turns)
+            if str(t.get("role") or "").strip().lower() == "user"
+        ),
+        0,
+    )
+    recent_start = max(first_user_idx + 1, len(history_turns) - max(2, keep_recent))
+    middle_turns = [
+        t
+        for i, t in enumerate(history_turns)
+        if i != first_user_idx and i < recent_start
+    ]
+    if not middle_turns:
+        return history_turns, 0
+
+    max_summary_chars = max(600, min(2400, int(available_input_tokens * 4 * 0.15)))
+    bullets: list[str] = []
+    used_chars = 0
+    for turn in middle_turns:
+        role = str(turn.get("role") or "user").strip().lower()
+        point = _extract_compact_turn_point(role, str(turn.get("content") or ""))
+        if not point:
+            continue
+        if used_chars + len(point) + 1 > max_summary_chars:
+            if bullets:
+                bullets.pop(0)
+            else:
+                bullets.append(point[: max_summary_chars - 3] + "...")
+                break
+        bullets.append(point)
+        used_chars = sum(len(b) + 1 for b in bullets)
+
+    if not bullets:
+        return history_turns, 0
+
+    summary_msg: dict[str, Any] = {
+        "role": "system",
+        "content": (
+            "<auto_compacted_context>\n"
+            f"Summary of {len(middle_turns)} earlier conversation turns to stay within context budget:\n"
+            + "\n".join(bullets)
+            + "\n</auto_compacted_context>"
+        ),
+    }
+    compacted = [history_turns[first_user_idx], summary_msg] + list(
+        history_turns[recent_start:]
+    )
+    return compacted, len(middle_turns)
+
+
 def _build_context_overflow_halt_response(
     ctx_budget: Any,
     ctx_telemetry: Any,
@@ -1061,6 +1159,22 @@ def assemble_system_and_rag_context(
             topic_scope_note += f"{topic_routing.soft_anchor_text}\n"
 
     overflow_policy = inf_params["context_overflow_policy"]
+    effective_history = list(mem_ctx["effective_history"] or [])
+    auto_compacted_count = 0
+    if overflow_policy == "truncate_middle":
+        avail_budget_tok = int(
+            getattr(ctx_budget, "available_input_tokens", 0)
+            or getattr(ctx_budget, "max_input_tokens", 0)
+            or max(1024, int(ctx_size) - 1024)
+        )
+        effective_history, auto_compacted_count = _auto_compact_history_for_budget(
+            effective_history, avail_budget_tok
+        )
+        if auto_compacted_count > 0:
+            append_log(
+                f"[ContextCompaction] Auto-compacted {auto_compacted_count} middle turn(s) "
+                f"into key-context summary (budget={avail_budget_tok} tok)."
+            )
     prompt, ctx_telemetry = ContextWindowAssembler.assemble(
         budget=ctx_budget,
         cognitive_system_prompt=cognitive_system_prompt,
@@ -1069,13 +1183,21 @@ def assemble_system_and_rag_context(
         grounding_context=ground_ctx["grounding_context"],
         project_context=proj_context,
         extra_guidance=f"{topic_scope_note}{coref_guidance}{puzzle_guidance}\n{clarification_guidance}{openui_guidance}",
-        history_turns=mem_ctx["effective_history"],
+        history_turns=effective_history,
         budget_shares=context_mode_eval.budget_shares,
         context_mode=context_mode_eval.mode,
         topic_decision=topic_routing.decision if topic_routing else "same_topic",
         topic_id=topic_routing.target_topic_id if topic_routing else "main",
         overflow_policy=overflow_policy,
     )
+    if auto_compacted_count > 0 and ctx_telemetry is not None:
+        prev_compacted = int(getattr(ctx_telemetry, "compacted_turns", 0) or 0)
+        try:
+            ctx_telemetry = _dc_replace(
+                ctx_telemetry, compacted_turns=prev_compacted + auto_compacted_count
+            )
+        except Exception:
+            pass
 
     if (
         overflow_policy == "stop_at_limit"

@@ -381,5 +381,74 @@ class TestPullOllamaBogusSuccessGuard(unittest.TestCase):
         self.assertIn("without downloading model weights", combined)
 
 
+class TestChatUxFlowContracts(unittest.TestCase):
+    def test_auto_compact_history_keeps_goal_summary_and_recent_turns(self) -> None:
+        from desktop.bridge import chat_pipeline_context as cpc
+
+        turns = [
+            {
+                "role": "user",
+                "content": "Goal: refactor desktop/bridge/audio.py cleanly.",
+            },
+            {"role": "assistant", "content": "Okay, starting audit. " + ("x" * 1800)},
+            {
+                "role": "user",
+                "content": "Important constraint: never break offline air-gap mode. "
+                + ("y" * 1800),
+            },
+            {
+                "role": "assistant",
+                "content": "Fixed error in desktop/bridge/stt_worker.py. "
+                + ("z" * 1800),
+            },
+            {"role": "user", "content": "Turn 5 recent question"},
+            {"role": "assistant", "content": "Turn 6 recent answer"},
+            {"role": "user", "content": "Turn 7 recent question"},
+            {"role": "assistant", "content": "Turn 8 latest answer"},
+        ]
+        compacted, count = cpc._auto_compact_history_for_budget(
+            turns, available_input_tokens=1600, keep_recent=4
+        )
+        self.assertEqual(count, 3)
+        self.assertEqual(len(compacted), 6)
+        self.assertIn("Goal: refactor desktop/bridge/audio.py", compacted[0]["content"])
+        self.assertEqual(compacted[1]["role"], "system")
+        self.assertIn("<auto_compacted_context>", compacted[1]["content"])
+        self.assertIn("never break offline air-gap mode", compacted[1]["content"])
+        self.assertIn("stt_worker.py", compacted[1]["content"])
+        self.assertEqual(compacted[-1]["content"], "Turn 8 latest answer")
+
+        # Negative control: short conversation stays untouched
+        short = turns[:2]
+        untouched, short_count = cpc._auto_compact_history_for_budget(
+            short, available_input_tokens=8192, keep_recent=4
+        )
+        self.assertEqual(short_count, 0)
+        self.assertEqual(untouched, short)
+
+    def test_dictation_autosend_params_sync_and_new_chat_reset_wired(self) -> None:
+        folders_js = (UI_DIR / "modules" / "chat" / "folders.js").read_text(
+            encoding="utf-8"
+        )
+        params_js = (UI_DIR / "modules" / "chat" / "inference_params.js").read_text(
+            encoding="utf-8"
+        )
+        dag_js = (UI_DIR / "modules" / "chat" / "dag_branches.js").read_text(
+            encoding="utf-8"
+        )
+        renderer_js = (UI_DIR / "modules" / "chat" / "renderer.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("autoSend: true", folders_js)
+        self.assertIn("autoSend: false", folders_js)
+        self.assertIn("Dictation inserted and sent.", folders_js)
+        self.assertIn('source: "params", exact: true', params_js)
+        self.assertIn("fromParams", renderer_js)
+        self.assertIn(
+            'resetActiveDagState(newId);\n  if (typeof updateComposerContextBar === "function")',
+            dag_js,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
