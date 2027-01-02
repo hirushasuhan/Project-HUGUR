@@ -88,10 +88,10 @@ class TestLogRedactionCloudConfigSharing(unittest.TestCase):
                     f"Missing configured key for provider {prov_id}",
                 )
 
-    def test_bridge_log_store_record_loads_cloud_config_once_per_entry_and_redacts(
+    def test_bridge_log_store_record_reuses_cached_secrets_and_redacts(
         self,
     ) -> None:
-        """_BridgeLogStore.record must load cloud config once per entry and redact all secrets."""
+        """_BridgeLogStore.record must reuse cached secrets across calls and redact all secrets."""
         provider_keys = self._write_populated_cloud_config()
         sample_provider = next(iter(provider_keys))
         provider_secret = provider_keys[sample_provider][0]
@@ -132,8 +132,8 @@ class TestLogRedactionCloudConfigSharing(unittest.TestCase):
 
         self.assertEqual(
             counts["load_calls"],
-            num_records,
-            f"Expected {num_records} load_cloud_config calls for {num_records} records, "
+            1,
+            f"Expected 1 cached load_cloud_config call across {num_records} records, "
             f"got {counts['load_calls']}",
         )
         entries, total = store.query(limit=50)
@@ -147,6 +147,114 @@ class TestLogRedactionCloudConfigSharing(unittest.TestCase):
         self.assertNotIn(provider_secret, disk_text)
         self.assertNotIn(env_secret, disk_text)
         self.assertIn("[REDACTED_TOKEN]", disk_text)
+
+    def test_runtime_secrets_cache_invalidates_on_save_invalidate_env_and_ttl(
+        self,
+    ) -> None:
+        """Cache invalidates immediately on save_cloud_config, cache invalidation, env changes, and TTL expiry."""
+        provider_keys = self._write_populated_cloud_config()
+        first_secret = provider_keys["openai"][0]
+        saved_secret = "".join(["hugur_inert_", "saved_key_", "223344556677"])
+        external_secret = "".join(["hugur_inert_", "external_edit_", "667788990011"])
+        env_secret = "".join(["hugur_inert_", "dynamic_env_", "778899001122"])
+
+        bridge_cloud = bridge_server._cloud_ai_mod
+        from desktop.bridge import logging_store
+
+        store = bridge_server._BridgeLogStore(max_entries=100)
+        store.configure_file(self._log_path)
+        fake_now = [1000.0]
+
+        with (
+            patch.dict(
+                os.environ,
+                {"PAI_CONFIG_DIR": str(self._cfg_dir)},
+                clear=False,
+            ),
+            patch.object(
+                logging_store.time, "monotonic", side_effect=lambda: fake_now[0]
+            ),
+        ):
+            bridge_cloud._invalidate_cloud_config_cache()
+            e1 = store.record(
+                f"initial={first_secret}", level="INFO", source="bridge-server"
+            )
+            self.assertNotIn(first_secret, e1["message"])
+            self.assertEqual(e1["source"], "bridge-server")
+
+            # 1. Immediate invalidation on save_cloud_config()
+            cfg = bridge_cloud.load_cloud_config()
+            cfg["keys"]["openai"] = [first_secret, saved_secret]
+            bridge_cloud.save_cloud_config(cfg)
+            e2 = store.record(
+                f"after-save={saved_secret}",
+                level="INFO",
+                source=f"svc-{saved_secret}",
+            )
+            self.assertNotIn(saved_secret, e2["message"])
+            self.assertNotIn(saved_secret, e2["source"])
+            self.assertIn("[REDACTED_TOKEN]", e2["source"])
+
+            # 2. Immediate invalidation on environment variable change
+            with patch.dict(os.environ, {"GROQ_API_KEY": env_secret}, clear=False):
+                e3 = store.record(
+                    f"after-env={env_secret}", level="INFO", source="bridge-server"
+                )
+            self.assertNotIn(env_secret, e3["message"])
+            self.assertIn("[REDACTED_TOKEN]", e3["message"])
+
+            # 3. External file edit is picked up immediately on _invalidate_cloud_config_cache()
+            raw_disk = json.loads(
+                (self._cfg_dir / "cloud_ai.json").read_text(encoding="utf-8")
+            )
+            raw_disk["keys"]["openai"] = [first_secret, saved_secret, external_secret]
+            (self._cfg_dir / "cloud_ai.json").write_text(
+                json.dumps(raw_disk), encoding="utf-8"
+            )
+            bridge_cloud._invalidate_cloud_config_cache()
+            e4 = store.record(
+                f"after-invalidate={external_secret}",
+                level="INFO",
+                source="bridge-server",
+            )
+            self.assertNotIn(external_secret, e4["message"])
+            self.assertIn("[REDACTED_TOKEN]", e4["message"])
+
+            # 4. External file edit without explicit invalidation is picked up after TTL expiry
+            ttl_secret = "".join(["hugur_inert_", "ttl_edit_", "889900112233"])
+            raw_disk["keys"]["openai"].append(ttl_secret)
+            (self._cfg_dir / "cloud_ai.json").write_text(
+                json.dumps(raw_disk), encoding="utf-8"
+            )
+            fake_now[0] += logging_store._RUNTIME_SECRETS_CACHE_TTL_SEC + 0.5
+            e5 = store.record(
+                f"after-ttl={ttl_secret}", level="INFO", source="bridge-server"
+            )
+            self.assertNotIn(ttl_secret, e5["message"])
+            self.assertIn("[REDACTED_TOKEN]", e5["message"])
+
+    def test_load_cloud_config_readonly_skips_deepcopy_on_cache_hit(self) -> None:
+        """load_cloud_config_readonly must avoid copy.deepcopy on cache hits."""
+        self._write_populated_cloud_config()
+        bridge_cloud = bridge_server._cloud_ai_mod
+        with patch.dict(
+            os.environ, {"PAI_CONFIG_DIR": str(self._cfg_dir)}, clear=False
+        ):
+            bridge_cloud._invalidate_cloud_config_cache()
+            gen1, cfg1 = bridge_cloud.load_cloud_config_readonly()
+            with patch.object(
+                bridge_cloud.copy,
+                "deepcopy",
+                side_effect=AssertionError(
+                    "deepcopy should not be called on cache hit"
+                ),
+            ):
+                gen2, cfg2 = bridge_cloud.load_cloud_config_readonly()
+            self.assertEqual(gen1, gen2)
+            self.assertIs(cfg1, cfg2)
+            # Mutating callers using load_cloud_config() still receive isolated copies.
+            copy_cfg = bridge_cloud.load_cloud_config()
+            self.assertIsNot(copy_cfg, cfg1)
 
     def test_single_arg_get_provider_keys_mock_fallback(self) -> None:
         """Single-argument get_provider_keys test doubles must keep working via TypeError fallback."""

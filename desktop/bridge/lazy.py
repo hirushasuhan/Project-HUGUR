@@ -1071,6 +1071,51 @@ def _parse_preset_id_from_path(path: str) -> str | None:
     return decoded
 
 
+_DEFAULT_LOAD_CLOUD_CONFIG_PROXY = load_cloud_config
+
+_PROVIDER_SECRET_ENV_VARS: tuple[str, ...] = (
+    "PAI_CONFIG_DIR",
+    "CEREBRAS_API_KEY",
+    "CLOUDFLARE_API_KEY",
+    "POLLINATIONS_API_KEY",
+    "KILO_API_KEY",
+    "OVH_AI_KEY",
+    "LLM7_API_KEY",
+    "AIHORDE_API_KEY",
+    "NVIDIA_API_KEY",
+    "COHERE_API_KEY",
+    "ZHIPU_API_KEY",
+    "SILICONFLOW_API_KEY",
+    "OLLAMA_CLOUD_API_KEY",
+    "PAI_API_KEY",
+)
+
+
+def _cloud_provider_secrets_cache_key() -> tuple[Any, ...]:
+    """Return a cheap invalidation key for cached cloud provider API keys."""
+    providers = globals().get("CLOUD_PROVIDERS")
+    get_keys_fn = globals().get("get_provider_keys")
+    load_cfg_fn = globals().get("load_cloud_config")
+    cloud_mod = object.__getattribute__(_cloud_ai_mod, "_resolved")
+    if cloud_mod is _UNRESOLVED:
+        cloud_meta: tuple[Any, ...] = (None, None, None, None)
+    else:
+        cloud_meta = (
+            getattr(cloud_mod, "_CLOUD_CONFIG_CACHE_GENERATION", None),
+            id(getattr(cloud_mod, "load_cloud_config", None)),
+            id(getattr(cloud_mod, "get_provider_keys", None)),
+            id(getattr(cloud_mod, "CLOUD_PROVIDERS", None)),
+        )
+    env_vals = tuple(os.environ.get(k, "") for k in _PROVIDER_SECRET_ENV_VARS)
+    return (
+        id(providers),
+        id(get_keys_fn),
+        id(load_cfg_fn),
+        cloud_meta,
+        env_vals,
+    )
+
+
 def _provide_bridge_tokens() -> list[str]:
     tokens: list[str] = []
     for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
@@ -1089,7 +1134,20 @@ def _provide_cloud_provider_secrets() -> list[str]:
         load_cfg_fn = globals().get("load_cloud_config")
         if callable(load_cfg_fn):
             try:
-                cfg = load_cfg_fn()
+                use_readonly = False
+                if load_cfg_fn is _DEFAULT_LOAD_CLOUD_CONFIG_PROXY:
+                    cloud_mod = _cloud_ai_mod._lazy_resolve()
+                    orig_load = getattr(cloud_mod, "_ORIG_LOAD_CLOUD_CONFIG", None)
+                    readonly_fn = getattr(cloud_mod, "load_cloud_config_readonly", None)
+                    if (
+                        orig_load is not None
+                        and getattr(cloud_mod, "load_cloud_config", None) is orig_load
+                        and callable(readonly_fn)
+                    ):
+                        _, cfg = readonly_fn()
+                        use_readonly = True
+                if not use_readonly:
+                    cfg = load_cfg_fn()
             except Exception:
                 _log.debug(
                     "_provide_cloud_provider_secrets: load_cloud_config failed",
@@ -1119,7 +1177,10 @@ def _provide_cloud_provider_secrets() -> list[str]:
 
 
 register_token_provider(_provide_bridge_tokens)
-register_runtime_secret_provider(_provide_cloud_provider_secrets)
+register_runtime_secret_provider(
+    _provide_cloud_provider_secrets,
+    cache_key_provider=_cloud_provider_secrets_cache_key,
+)
 
 
 def __getattr__(name: str) -> Any:
