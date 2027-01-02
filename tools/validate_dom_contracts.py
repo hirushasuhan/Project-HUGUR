@@ -63,6 +63,21 @@ ALLOWED_DYNAMIC_IDS: dict[str, str] = {
         "(desktop/ui/modules/models/header_memory.js) verified by "
         "tools/tests/test_ui_eslint_gate.py"
     ),
+    "header-memory-pill": (
+        "Legacy coexistence hook in setupMemoryOptimizer() "
+        "(desktop/ui/modules/models/header_memory.js) verified by "
+        "research/tests/test_hardware_fit_ui.py"
+    ),
+    "btn-models-optimize-ram": (
+        "Legacy coexistence hook in setupMemoryOptimizer() "
+        "(desktop/ui/modules/models/header_memory.js) verified by "
+        "research/tests/test_hardware_fit_ui.py"
+    ),
+    "btn-change-model-storage": (
+        "Legacy model storage picker hook in setupModels() "
+        "(desktop/ui/modules/office/virtual_office.js) verified by "
+        "research/tests/test_desktop_security.py"
+    ),
 }
 
 _JS_ID_ATTR_RE = re.compile(

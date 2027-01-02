@@ -1378,6 +1378,8 @@ export function closeMemoryOptimizerModal() {
 }
 
 export function setupMemoryOptimizer() {
+  const pill = document.getElementById("header-memory-pill");
+  const btnModelsOpt = document.getElementById("btn-models-optimize-ram");
   const btnSettingsOpt = document.getElementById("btn-settings-optimize-mem");
   const ejectBtn = document.getElementById("btn-header-eject-model");
   const popProfileSel = document.getElementById("popover-hw-profile");
@@ -1391,6 +1393,21 @@ export function setupMemoryOptimizer() {
     });
   }
 
+  if (pill && !pill._boundMemOpt) {
+    pill._boundMemOpt = true;
+    pill.addEventListener("click", () => {
+      openMemoryOptimizerModal({ triggerBtn: pill });
+    });
+  }
+  if (btnModelsOpt && !btnModelsOpt._boundMemOpt) {
+    btnModelsOpt._boundMemOpt = true;
+    btnModelsOpt.addEventListener("click", () => {
+      openMemoryOptimizerModal({
+        triggerBtn: btnModelsOpt,
+        idleLabel: btnModelsOpt.textContent.trim() || "Optimize RAM / VRAM",
+      });
+    });
+  }
   if (btnSettingsOpt && !btnSettingsOpt._boundMemOpt) {
     btnSettingsOpt._boundMemOpt = true;
     btnSettingsOpt.addEventListener("click", () => {

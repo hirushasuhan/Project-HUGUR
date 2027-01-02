@@ -6129,6 +6129,52 @@ export function setupModels() {
     });
   }
 
+  const btnChangeStorage = document.getElementById("btn-change-model-storage");
+  if (btnChangeStorage) {
+    btnChangeStorage.addEventListener("click", async () => {
+      const origHtml = btnChangeStorage.innerHTML;
+      btnChangeStorage.disabled = true;
+      btnChangeStorage.textContent = "Browsing...";
+      try {
+        const initPath = currentInstallTargetPath || "";
+        const picked = await openNativeFolderDialog("Select Global Model Storage Directory", initPath);
+        if (picked && picked.path) {
+          __set_currentInstallTargetPath(picked.path);
+          try {
+            const res = await fetch(`${API_BASE}/api/models/storage`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ path: picked.path, confirm: true }),
+            });
+            const data = await res.json();
+            if (data.success) {
+              if (data.remediation && data.remediation.requires_manual_remediation) {
+                showToast(
+                  `${data.remediation.summary} Drop-in: ${data.remediation.dropin_path || "systemd override"}`,
+                  "warning",
+                  "Systemd Service Remediation Required"
+                );
+              } else {
+                showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Updated");
+              }
+              loadModelStoragePath();
+              loadInstalledModels({ forceFit: true });
+            } else {
+              showToast(`Failed to update storage: ${data.error || "Unknown error"}`, "error");
+            }
+          } catch (e) {
+            showToast(`Error updating storage: ${e.message}`, "error");
+          }
+        }
+      } catch (err) {
+        console.error("Browse error:", err);
+      } finally {
+        btnChangeStorage.disabled = false;
+        btnChangeStorage.innerHTML = origHtml;
+      }
+    });
+  }
+
   if (btnBrowseInstallPath) {
     btnBrowseInstallPath.addEventListener("click", async () => {
       const origHtml = btnBrowseInstallPath.innerHTML;
