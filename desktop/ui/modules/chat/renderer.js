@@ -3009,7 +3009,12 @@ document.addEventListener("click", (e) => {
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.openFromCodeBlockButton === "function") {
       openPreview();
     } else if (typeof ensurePreviewHost === "function") {
-      ensurePreviewHost("artifact_preview").then(openPreview).catch(() => {});
+      ensurePreviewHost("artifact_preview").then(openPreview).catch((err) => {
+        console.warn("[renderer] Failed to load artifact preview host:", err);
+        if (typeof showToast === "function") {
+          showToast("Could not load artifact preview. Please try again.", "error");
+        }
+      });
     }
     return;
   }
@@ -3026,7 +3031,12 @@ document.addEventListener("click", (e) => {
     if (runner && typeof runner[methodName] === "function") {
       run();
     } else if (typeof ensureFeature === "function") {
-      ensureFeature("python_runner").then(run).catch(() => {});
+      ensureFeature("python_runner").then(run).catch((err) => {
+        console.warn("[renderer] Failed to load Python runner:", err);
+        if (typeof showToast === "function") {
+          showToast("Could not load Python code runner. Please try again.", "error");
+        }
+      });
     }
   };
 
@@ -3133,6 +3143,9 @@ document.addEventListener("click", (e) => {
       invokeLazyFeature("trust_drawer", "openDeliverableProjectFile", projectPath, filePath)
     ).catch((err) => {
       console.warn("[renderer] Failed to open deliverable project file:", err);
+      if (typeof showToast === "function") {
+        showToast("Could not open deliverable file. Please try again.", "error");
+      }
     });
     return;
   }

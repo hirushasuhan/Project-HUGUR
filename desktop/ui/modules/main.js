@@ -446,15 +446,31 @@ if (typeof navigator !== "undefined" && navigator.webdriver === true) {
   }
 }
 
-export function hydrateDeferredStartupCatalogs() {
+const _hydratedDeferredCatalogs = new Set();
+
+export function hydrateDeferredStartupCatalogs(options = {}) {
+  const includeMemoryPill = options?.includeMemoryPill !== false;
   const tasks = [];
-  if (typeof modelsHeaderMemoryMod.refreshMemoryOptimizerPill === "function") {
+  if (
+    includeMemoryPill &&
+    !_hydratedDeferredCatalogs.has("memory_pill") &&
+    typeof modelsHeaderMemoryMod.refreshMemoryOptimizerPill === "function"
+  ) {
+    _hydratedDeferredCatalogs.add("memory_pill");
     tasks.push(modelsHeaderMemoryMod.refreshMemoryOptimizerPill(false));
   }
-  if (featureLoaderMod.isFeatureLoaded("workspace_providers")) {
+  if (
+    !_hydratedDeferredCatalogs.has("workspace_providers") &&
+    featureLoaderMod.isFeatureLoaded("workspace_providers")
+  ) {
+    _hydratedDeferredCatalogs.add("workspace_providers");
     tasks.push(featureLoaderMod.getLoadedFeatureModule("workspace_providers")?.loadProjects());
   }
-  if (featureLoaderMod.isFeatureLoaded("virtual_office")) {
+  if (
+    !_hydratedDeferredCatalogs.has("virtual_office") &&
+    featureLoaderMod.isFeatureLoaded("virtual_office")
+  ) {
+    _hydratedDeferredCatalogs.add("virtual_office");
     const voMod = featureLoaderMod.getLoadedFeatureModule("virtual_office");
     tasks.push(voMod?.loadModelStoragePath());
     tasks.push(voMod?.loadTeamRoster());
@@ -465,7 +481,12 @@ export function hydrateDeferredStartupCatalogs() {
     );
   }
   const trustStore = featureLoaderMod.getLoadedFeatureModule("trust_drawer")?.TrustStateStore;
-  if (trustStore && typeof trustStore.syncFromServer === "function") {
+  if (
+    !_hydratedDeferredCatalogs.has("trust_drawer") &&
+    trustStore &&
+    typeof trustStore.syncFromServer === "function"
+  ) {
+    _hydratedDeferredCatalogs.add("trust_drawer");
     tasks.push(trustStore.syncFromServer());
   }
   return Promise.allSettled(tasks);
@@ -591,8 +612,15 @@ onDomReady(async () => {
         .then(() => featureLoaderMod.callIfLoaded("workspace_providers", "updateZeroKeySetupBanner"))
         .catch(() => {});
       Promise.resolve(prefetchPromise)
-        .then(() => featureLoaderMod.ensureFeature("virtual_office"))
-        .then((mod) => mod?.syncDynamicMcpPromptsToSlashCommands())
+        .then(() => hydrateDeferredStartupCatalogs({ includeMemoryPill: false }))
+        .then((results) => {
+          if (!Array.isArray(results)) return;
+          for (const res of results) {
+            if (res && res.status === "rejected") {
+              console.warn("[startup] Post-prefetch deferred catalog hydration task failed:", res.reason);
+            }
+          }
+        })
         .catch(() => {});
     }
   }, 0);

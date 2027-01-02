@@ -827,6 +827,8 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     const origDocument = globalThis.document;
     console.warn = (...args) => warnings.push(args.join(" "));
     let linkHandlers = {};
+    let attachCount = 0;
+    let shouldSucceed = false;
     const existingLink = {
       media: "not all",
       sheet: null,
@@ -840,8 +842,15 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
       },
       addEventListener(type, fn) {
         linkHandlers[type] = fn;
-        if (type === "error") {
+        if (!shouldSucceed && type === "error") {
+          attachCount += 1;
           queueMicrotask(() => fn());
+        } else if (shouldSucceed && type === "load") {
+          attachCount += 1;
+          queueMicrotask(() => {
+            this.sheet = {};
+            fn();
+          });
         }
       },
     };
@@ -853,11 +862,47 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     try {
       await loaderMod.ensureStylesheet("styles/views/test_existing_error_fallback.css?v=1");
       assert.equal(existingLink.media, "all", "Existing deferred link must remain media='all' after load error");
+      assert.equal(attachCount, 1, "Initial load attempt must attach listener once");
       assert.ok(warnings.some((w) => w.includes("Failed to load stylesheet")));
+
+      shouldSucceed = true;
+      await loaderMod.ensureStylesheet("styles/views/test_existing_error_fallback.css?v=1");
+      assert.equal(
+        attachCount,
+        2,
+        "Subsequent ensureStylesheet call must retry after a previous error (done(false) must not cache)"
+      );
     } finally {
       console.warn = origWarn;
       if (origDocument === undefined) delete globalThis.document;
       else globalThis.document = origDocument;
+    }
+  });
+
+  it("no UI module calls globalThis.showPaiConfirm/Prompt/Modal without awaiting", () => {
+    const walkJs = (dir) => {
+      const out = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkJs(full));
+        else if (entry.isFile() && entry.name.endsWith(".js")) out.push(full);
+      }
+      return out;
+    };
+    for (const filePath of walkJs(modulesDir)) {
+      if (filePath.endsWith(path.join("core", "feature_loader.js"))) continue;
+      const src = fs.readFileSync(filePath, "utf8");
+      const lines = src.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (/globalThis\.showPai(?:Confirm|Prompt|Modal)\s*\(/.test(line)) {
+          assert.match(
+            line,
+            /\bawait\s+globalThis\.showPai(?:Confirm|Prompt|Modal)\s*\(/,
+            `${path.relative(uiDir, filePath)}:${i + 1} must await globalThis.showPai* fallback calls`
+          );
+        }
+      }
     }
   });
 

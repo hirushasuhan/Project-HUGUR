@@ -232,10 +232,21 @@ class TestDisclosureOverlayStaticContract(unittest.TestCase):
         drawers_src = (UI_DIR / "modules" / "ui" / "drawers.js").read_text(
             encoding="utf-8"
         )
+        model_hub_src = (UI_DIR / "modules" / "models" / "model_hub.js").read_text(
+            encoding="utf-8"
+        )
         main_src = (UI_DIR / "modules" / "main.js").read_text(encoding="utf-8")
         self.assertIn(
             "export const DisclosureOverlayController = (() => {",
             drawers_src,
+        )
+        self.assertIn(
+            'from "../ui/drawers.js";',
+            model_hub_src,
+        )
+        self.assertIn(
+            "DisclosureOverlayController,",
+            model_hub_src,
         )
         self.assertIn(
             "DisclosureOverlayController: uiDrawersMod.DisclosureOverlayController",

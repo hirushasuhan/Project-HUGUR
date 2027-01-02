@@ -1913,24 +1913,6 @@ export async function promoteTemporaryChatSession() {
   }
 }
 
-function syncSessionActivePreset(session) {
-  const presetsMod =
-    typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("presets") : null;
-  if (presetsMod && typeof presetsMod.syncPresetFromSession === "function") {
-    presetsMod.syncPresetFromSession(session);
-    return;
-  }
-  if (typeof globalThis.syncPresetFromSession === "function") {
-    globalThis.syncPresetFromSession(session);
-    return;
-  }
-  const boundPresetId =
-    session && typeof session.presetId === "string" ? session.presetId.trim() : "";
-  if (typeof setStoredActivePresetId === "function") {
-    setStoredActivePresetId(boundPresetId);
-  }
-}
-
 export function createNewChatSession(render = true) {
   const opts = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
   const isEphemeral = typeof opts.ephemeral === "boolean"
@@ -1983,7 +1965,18 @@ export function createNewChatSession(render = true) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(newSession);
   }
-  syncSessionActivePreset(newSession);
+  if (typeof getLoadedFeatureModule === "function") {
+    const presetsMod = getLoadedFeatureModule("presets");
+    if (presetsMod && typeof presetsMod.syncPresetFromSession === "function") {
+      presetsMod.syncPresetFromSession(newSession);
+    } else if (typeof setStoredActivePresetId === "function") {
+      setStoredActivePresetId(
+        newSession && typeof newSession.presetId === "string" ? newSession.presetId.trim() : ""
+      );
+    }
+  } else if (typeof globalThis.syncPresetFromSession === "function") {
+    globalThis.syncPresetFromSession(newSession);
+  }
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(newSession);
   }
@@ -2855,7 +2848,18 @@ export function activateChatSession(session) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
-  syncSessionActivePreset(session);
+  if (typeof getLoadedFeatureModule === "function") {
+    const presetsMod = getLoadedFeatureModule("presets");
+    if (presetsMod && typeof presetsMod.syncPresetFromSession === "function") {
+      presetsMod.syncPresetFromSession(session);
+    } else if (typeof setStoredActivePresetId === "function") {
+      setStoredActivePresetId(
+        session && typeof session.presetId === "string" ? session.presetId.trim() : ""
+      );
+    }
+  } else if (typeof globalThis.syncPresetFromSession === "function") {
+    globalThis.syncPresetFromSession(session);
+  }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(session.id);
   }
