@@ -336,6 +336,65 @@ class TestImportBoundariesVerifier(unittest.TestCase):
             self.assertTrue(passed_ok, violations_ok)
             self.assertEqual(violations_ok, [])
 
+    def test_negative_control_rejects_desktop_and_packaging_size_and_cycle_violations(
+        self,
+    ) -> None:
+        self.assertEqual(
+            check_import_boundaries.LEGACY_MODULE_SIZE_RATCHET.get(
+                "desktop/attachment_vault.py"
+            ),
+            3013,
+        )
+
+        oversized = "\n".join(f"v_{i} = {i}" for i in range(1505)) + "\n"
+        with self._make_repo(
+            {
+                "desktop/too_big.py": oversized,
+                "packaging/too_big.py": oversized,
+                "desktop/tests/test_huge.py": oversized,
+                "desktop/scripts/validate_huge.py": oversized,
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            size_files = [
+                v.rel_path for v in violations if v.rule == "MODULE_SIZE_RATCHET"
+            ]
+            self.assertEqual(size_files, ["desktop/too_big.py", "packaging/too_big.py"])
+
+        with self._make_repo(
+            {
+                "desktop/cyc_a.py": "from desktop import cyc_b\n",
+                "desktop/cyc_b.py": "def f():\n    from desktop import cyc_a\n    return cyc_a\n",
+                "packaging/pkg_a.py": "from packaging import pkg_b\n",
+                "packaging/pkg_b.py": "from . import pkg_a\n",
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertFalse(passed)
+            rules = sorted(v.rule for v in violations)
+            self.assertEqual(
+                rules, ["NO_INTRA_DESKTOP_CYCLE", "NO_INTRA_PACKAGING_CYCLE"]
+            )
+
+        with self._make_repo(
+            {
+                "desktop/leaf.py": "VAL = 1\n",
+                "desktop/top.py": "from desktop.leaf import VAL\nassert VAL == 1\n",
+                "packaging/leaf.py": "VAL = 2\n",
+                "packaging/top.py": "from packaging.leaf import VAL\nassert VAL == 2\n",
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(Path(tmp))
+            )
+            self.assertTrue(passed, violations)
+            self.assertEqual(violations, [])
+
     def _run_clean_subprocess(
         self, args: list[str], extra_env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:

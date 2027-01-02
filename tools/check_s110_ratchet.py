@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Ruff S110/S112 silent-exception baseline ratchet gate for research/ modules.
+"""Ruff S110/S112 silent-exception baseline ratchet gate for production Python modules.
 
 Enforces two invariants:
-  1. All clean and newly hardened production modules under ``research/`` (any module
-     absent from ``tools/s110_baseline.json``) must report strictly 0 ``S110``
+  1. All clean and newly hardened production modules under ``research/``,
+     ``desktop/``, ``packaging/``, and non-test ``tools/`` (any module absent
+     from ``tools/s110_baseline.json``) must report strictly 0 ``S110``
      (try-except-pass) and ``S112`` (try-except-continue) violations.
   2. Legacy modules listed in ``tools/s110_baseline.json`` may not exceed their
      committed baseline violation count.
 
-Frozen evaluation datasets under ``research/eval_sets/`` and test files under
-``research/tests/`` are excluded so SHA-256 dataset pins remain intact.
+Frozen evaluation datasets under ``research/eval_sets/``, frozen corpus inputs
+under ``tools/corpus/frozen_snapshot/``, and test files are excluded so SHA-256
+dataset pins remain intact.
 
 Strict headroom mode is enabled by default: fixing legacy violations (or removing
 stale baseline entries) causes the ratchet to fail until you either run:
@@ -33,31 +35,49 @@ from typing import TypedDict, cast
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE_PATH = REPO_ROOT / "tools" / "s110_baseline.json"
 RESEARCH_ROOT = "research"
+PRODUCTION_ROOTS: tuple[str, ...] = ("research", "desktop", "packaging", "tools")
+_EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "research/eval_sets/",
+    "research/tests/",
+    "desktop/tests/",
+    "tools/tests/",
+    "tools/corpus/frozen_snapshot/",
+)
 ENFORCED_RULES: tuple[str, ...] = ("S110", "S112")
 PINNED_RUFF_VERSION = "0.17.8"
 
 
-def discover_research_files(repo_root: Path = REPO_ROOT) -> list[str]:
-    """Return sorted POSIX-relative paths of production Python modules under research/."""
-    root_dir = repo_root / RESEARCH_ROOT
-    if not root_dir.is_dir():
-        return []
+def _is_excluded_rel_path(rel_path: str) -> bool:
+    if rel_path.startswith(_EXCLUDED_PREFIXES):
+        return True
+    parts = Path(rel_path).parts
+    if "__pycache__" in parts or "tests" in parts:
+        return True
+    if Path(rel_path).name.startswith("test_"):
+        return True
+    return any(
+        seg in parts for seg in ("node_modules", "target", "dist", "build", ".venv")
+    )
+
+
+def discover_production_files(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Return sorted POSIX-relative paths of production Python modules under PRODUCTION_ROOTS."""
     files: list[str] = []
-    for path in sorted(root_dir.rglob("*.py")):
-        rel = path.relative_to(repo_root).as_posix()
-        parts = path.relative_to(repo_root).parts
-        if "__pycache__" in parts:
+    for root_name in PRODUCTION_ROOTS:
+        root_dir = repo_root / root_name
+        if not root_dir.is_dir():
             continue
-        if rel.startswith("research/eval_sets/") or rel.startswith("research/tests/"):
-            continue
-        if path.name.startswith("test_") or "tests" in parts:
-            continue
-        if any(
-            seg in parts for seg in ("node_modules", "target", "dist", "build", ".venv")
-        ):
-            continue
-        files.append(rel)
+        for path in sorted(root_dir.rglob("*.py")):
+            rel = path.relative_to(repo_root).as_posix()
+            if _is_excluded_rel_path(rel):
+                continue
+            files.append(rel)
     return sorted(files)
+
+
+def discover_research_files(repo_root: Path = REPO_ROOT) -> list[str]:
+    """Backwards-compatible alias for discover_production_files()."""
+    return discover_production_files(repo_root)
 
 
 def run_ruff_s110(
@@ -136,6 +156,7 @@ class BaselineMetadata(TypedDict, total=False):
     schema_version: int
     ruff_version: str
     rules: list[str]
+    production_file_count: int
     research_file_count: int
     clean_file_count: int
     legacy_file_count: int
@@ -344,7 +365,7 @@ def save_baseline(
         "schema_version": 1,
         "ruff_version": PINNED_RUFF_VERSION,
         "rules": list(ENFORCED_RULES),
-        "research_file_count": len(research_files),
+        "production_file_count": len(research_files),
         "clean_file_count": len(research_files) - len(counts),
         "legacy_file_count": len(counts),
         "total_legacy_violations": sum(counts.values()),
@@ -401,9 +422,10 @@ def evaluate_ratchet(
         if rel_path not in prod_set:
             stale_entries.append((rel_path, expected_max))
 
+    root_prefixes = tuple(f"{r}/" for r in PRODUCTION_ROOTS)
     for rel_path, actual_lines in sorted(violations_by_file.items()):
-        if rel_path not in prod_set and rel_path.startswith("research/"):
-            if rel_path.startswith(("research/eval_sets/", "research/tests/")):
+        if rel_path not in prod_set and rel_path.startswith(root_prefixes):
+            if _is_excluded_rel_path(rel_path):
                 continue
             if actual_lines:
                 expected_max = baseline.get(rel_path, 0)
@@ -413,8 +435,14 @@ def evaluate_ratchet(
                     )
 
     if baseline_metadata is not None:
+        count_key = (
+            "production_file_count"
+            if "production_file_count" in baseline_metadata
+            or "research_file_count" not in baseline_metadata
+            else "research_file_count"
+        )
         expected_headers: dict[str, int] = {
-            "research_file_count": len(research_files),
+            count_key: len(research_files),
             "clean_file_count": clean_count,
             "legacy_file_count": len(research_files) - clean_count,
             "total_legacy_violations": total_actual,
@@ -438,7 +466,7 @@ def evaluate_ratchet(
         "=" * 80,
         f"RUFF S110/S112 SILENT-EXCEPTION RATCHET GATE (ruff=={PINNED_RUFF_VERSION})",
         "=" * 80,
-        f"Research modules checked     : {len(research_files)}",
+        f"Production modules checked   : {len(research_files)}",
         f"Strict 0-violation clean     : {clean_count}",
         f"Total legacy S110/S112 count : {total_actual} (baseline cap: {sum(baseline.values())})",
         f"Strict headroom mode         : {'ENABLED' if strict_headroom else 'DISABLED'}",

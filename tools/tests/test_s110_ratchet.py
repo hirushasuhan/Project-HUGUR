@@ -36,7 +36,7 @@ class TestS110RatchetGate(unittest.TestCase):
         files = ["research/clean_mod.py", "research/legacy_mod.py"]
         baseline = {"research/legacy_mod.py": 2}
         valid_meta: check_s110_ratchet.BaselineMetadata = {
-            "research_file_count": 2,
+            "production_file_count": 2,
             "clean_file_count": 1,
             "legacy_file_count": 1,
             "total_legacy_violations": 2,
@@ -91,7 +91,7 @@ class TestS110RatchetGate(unittest.TestCase):
 
         # Stale header count drift -> FAIL in strict mode
         stale_meta: check_s110_ratchet.BaselineMetadata = {
-            "research_file_count": 1,
+            "production_file_count": 1,
             "clean_file_count": 0,
             "legacy_file_count": 1,
             "total_legacy_violations": 2,
@@ -258,15 +258,49 @@ class TestS110RatchetGate(unittest.TestCase):
             root = Path(tmp)
             (root / "research" / "eval_sets").mkdir(parents=True)
             (root / "research" / "tests").mkdir(parents=True)
+            (root / "desktop" / "tests").mkdir(parents=True)
+            (root / "packaging").mkdir(parents=True)
+            (root / "tools" / "tests").mkdir(parents=True)
+            (root / "tools" / "corpus" / "frozen_snapshot").mkdir(parents=True)
             (root / "research" / "prod_mod.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "desktop" / "prod_desktop.py").write_text(
+                "x = 2\n", encoding="utf-8"
+            )
+            (root / "packaging" / "build_pkg.py").write_text(
+                "x = 3\n", encoding="utf-8"
+            )
+            (root / "tools" / "helper_tool.py").write_text("x = 4\n", encoding="utf-8")
             (root / "research" / "eval_sets" / "frozen.py").write_text(
                 "try:\n    pass\nexcept Exception:\n    pass\n", encoding="utf-8"
             )
             (root / "research" / "tests" / "test_prod.py").write_text(
                 "try:\n    pass\nexcept Exception:\n    pass\n", encoding="utf-8"
             )
-            discovered = check_s110_ratchet.discover_research_files(root)
-            self.assertEqual(discovered, ["research/prod_mod.py"])
+            (root / "desktop" / "tests" / "test_desktop.py").write_text(
+                "try:\n    pass\nexcept Exception:\n    pass\n", encoding="utf-8"
+            )
+            (root / "tools" / "tests" / "test_tool.py").write_text(
+                "try:\n    pass\nexcept Exception:\n    pass\n", encoding="utf-8"
+            )
+            (root / "tools" / "test_inline.py").write_text(
+                "try:\n    pass\nexcept Exception:\n    pass\n", encoding="utf-8"
+            )
+            (root / "tools" / "corpus" / "frozen_snapshot" / "snap.py").write_text(
+                "try:\n    pass\nexcept Exception:\n    pass\n", encoding="utf-8"
+            )
+            discovered = check_s110_ratchet.discover_production_files(root)
+            self.assertEqual(
+                discovered,
+                [
+                    "desktop/prod_desktop.py",
+                    "packaging/build_pkg.py",
+                    "research/prod_mod.py",
+                    "tools/helper_tool.py",
+                ],
+            )
+            self.assertEqual(
+                check_s110_ratchet.discover_research_files(root), discovered
+            )
 
     @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
     def test_end_to_end_synthetic_repo_ratchet(self) -> None:
@@ -394,7 +428,7 @@ class TestS110RatchetGate(unittest.TestCase):
 
             # Drifted header count fails strict check
             tampered = json.loads(baseline_path.read_text(encoding="utf-8"))
-            tampered["research_file_count"] = 999
+            tampered["production_file_count"] = 999
             baseline_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
             self.assertEqual(
                 check_s110_ratchet.main(
@@ -402,6 +436,44 @@ class TestS110RatchetGate(unittest.TestCase):
                 ),
                 1,
             )
+
+            # Negative control: clean desktop/packaging/tools modules reject new S110 violations
+            (root / "desktop").mkdir()
+            (root / "packaging").mkdir()
+            desktop_clean = root / "desktop" / "clean_desk.py"
+            pkg_clean = root / "packaging" / "clean_pkg.py"
+            tool_clean = root / "tools" / "clean_tool.py"
+            for mod in (desktop_clean, pkg_clean, tool_clean):
+                mod.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            self.assertEqual(
+                check_s110_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--update-baseline",
+                    ]
+                ),
+                0,
+            )
+            for mod in (desktop_clean, pkg_clean, tool_clean):
+                mod.write_text(
+                    "def bad() -> None:\n"
+                    "    try:\n"
+                    "        int('x')\n"
+                    "    except Exception:\n"
+                    "        pass\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(
+                    check_s110_ratchet.main(
+                        ["--repo-root", str(root), "--baseline", str(baseline_path)]
+                    ),
+                    1,
+                    f"Expected S110 failure for {mod}",
+                )
+                mod.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
 
     @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
     def test_base_ref_monotonicity_end_to_end_git_repo(self) -> None:
@@ -620,6 +692,11 @@ class TestS110RatchetGate(unittest.TestCase):
                 hardened,
                 baseline,
                 f"Hardened module {hardened} must be strictly 0-violation (absent from baseline)",
+            )
+        for root_prefix in ("research/", "desktop/", "packaging/", "tools/"):
+            self.assertTrue(
+                any(k.startswith(root_prefix) for k in baseline),
+                f"Expected legacy baseline coverage under {root_prefix}",
             )
         self.assertEqual(check_s110_ratchet.main([]), 0)
 

@@ -446,8 +446,8 @@ test("Ordering, latest-wins coalescing, reset, done, and session switch drop sta
 
   // Burst 4 rapid token updates for task-1: only 1st should be in-flight, 2nd & 3rd coalesced into 4th
   const g1 = client.requestParse("task-1", "Frame 1", true, onResult);
-  const g2 = client.requestParse("task-1", "Frame 2", true, onResult);
-  const g3 = client.requestParse("task-1", "Frame 3", true, onResult);
+  client.requestParse("task-1", "Frame 2", true, onResult);
+  client.requestParse("task-1", "Frame 3", true, onResult);
   const g4 = client.requestParse("task-1", "Frame 4", true, onResult);
 
   assert.equal(queue.length, 1, "At most one in-flight parse per active job");
@@ -577,7 +577,9 @@ test("Rapid 500-frame worker stream coalesces to <=1 in-flight parse and matches
       flushOneWorkerMessage();
     }
   }
-  while (flushOneWorkerMessage()) {}
+  while (flushOneWorkerMessage()) {
+    // Drain all remaining queued worker messages.
+  }
 
   assert.ok(dispatched.length < 500, `Expected latest-wins coalescing (<500 dispatches), got ${dispatched.length}`);
   assert.ok(applyCount >= 2, "Expected multiple applied snapshots during 500-frame burst");

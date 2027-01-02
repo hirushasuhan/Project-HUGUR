@@ -11,11 +11,12 @@ Enforces five architectural invariants across HUGUR AI:
      submodule.
   3. NO_BARE_SIBLING_IMPORT: Production modules under research/ must use canonical
      `research.*` or package-relative imports rather than bare top-level sibling imports.
-  4. NO_INTRA_RESEARCH_CYCLE: Full-graph AST dependency analysis (including lazy
-     function-level imports) over production research/ modules must contain zero
-     strongly connected components of size > 1.
-  5. MODULE_SIZE_RATCHET: Production research/ modules must stay at or below 1,500 LOC
-     (with explicit per-file ratchet ceilings for deferred legacy monoliths).
+  4. NO_INTRA_{RESEARCH,DESKTOP,PACKAGING}_CYCLE: Full-graph AST dependency analysis
+     (including lazy function-level imports) over production research/, desktop/, and
+     packaging/ modules must contain zero strongly connected components of size > 1.
+  5. MODULE_SIZE_RATCHET: Production research/, desktop/, and packaging/ modules must
+     stay at or below 1,500 LOC (with explicit per-file ratchet ceilings for deferred
+     legacy monoliths).
 
 Uses only Python 3.12 standard library modules. Exits 0 on PASS, 1 on FAIL.
 """
@@ -71,14 +72,23 @@ SCANNED_ROOTS: tuple[str, ...] = (
     "tools",
 )
 
-# Default maximum line count for production research/ modules (including the 5 refactored
-# facades: shell.py, pai.py, multi_agent.py, pai_core_bridge.py, verify_loop.py).
+# Top-level production packages subject to intra-package cycle & module-size checks
+CYCLE_CHECKED_PACKAGES: tuple[str, ...] = (
+    "research",
+    "desktop",
+    "packaging",
+)
+
+# Default maximum line count for production research/, desktop/, and packaging/ modules
+# (including the 5 refactored facades: shell.py, pai.py, multi_agent.py,
+# pai_core_bridge.py, verify_loop.py).
 DEFAULT_MAX_RESEARCH_MODULE_LOC: int = 1500
 
-# Explicit per-file LOC ratchet ceilings for deferred legacy monoliths in research/.
+# Explicit per-file LOC ratchet ceilings for deferred legacy monoliths.
 # Ceilings include features already merged on the rebase target a613b78f.
 # Modules listed here may shrink over follow-up waves but must never grow past their cap.
 LEGACY_MODULE_SIZE_RATCHET: dict[str, int] = {
+    "desktop/attachment_vault.py": 3013,
     "research/humanizer_engine.py": 3800,
     "research/cloud_ai.py": 3520,
     "research/local_sidecars.py": 3580,
@@ -161,6 +171,30 @@ def _should_check_sys_path(rel_path: str) -> bool:
     return True
 
 
+def _production_package_for_path(rel_path: str) -> str | None:
+    """Return the package root ('research', 'desktop', or 'packaging') if rel_path is a production module."""
+    parts = rel_path.split("/")
+    if not parts or parts[0] not in CYCLE_CHECKED_PACKAGES:
+        return None
+    pkg = parts[0]
+    filename = parts[-1]
+    if filename.startswith("test_") or "tests" in parts:
+        return None
+    if pkg == "research":
+        if rel_path.startswith(("research/tests/", "research/eval_sets/")):
+            return None
+        return "research"
+    if pkg == "desktop":
+        if rel_path.startswith(("desktop/tests/", "desktop/scripts/")):
+            return None
+        return "desktop"
+    if pkg == "packaging":
+        if rel_path.startswith("packaging/tests/"):
+            return None
+        return "packaging"
+    return None
+
+
 def _should_check_research_desktop_import(rel_path: str) -> bool:
     """Return True if rel_path is a production module under research/."""
     return (
@@ -170,62 +204,75 @@ def _should_check_research_desktop_import(rel_path: str) -> bool:
     )
 
 
-def _discover_research_siblings(
+def _discover_package_modules(
     repo_root: Path,
+    package_name: str,
 ) -> tuple[frozenset[str], dict[str, str]]:
-    """Return (top_level_sibling_names, module_name -> rel_path) for production research/."""
-    research_dir = repo_root / "research"
-    if not research_dir.is_dir():
+    """Return (top_level_sibling_names, module_name -> rel_path) for a production package."""
+    pkg_dir = repo_root / package_name
+    if not pkg_dir.is_dir():
         return frozenset(), {}
 
     siblings: set[str] = set()
     mod_to_path: dict[str, str] = {}
 
-    for py_file in sorted(research_dir.rglob("*.py")):
+    for py_file in sorted(pkg_dir.rglob("*.py")):
         if any(part in _SKIP_DIRS for part in py_file.parts):
             continue
         rel_path = py_file.relative_to(repo_root).as_posix()
-        if not _should_check_research_desktop_import(rel_path):
+        if _production_package_for_path(rel_path) != package_name:
             continue
-        rel_to_res = py_file.relative_to(research_dir)
-        parts = list(rel_to_res.parts)
+        rel_to_pkg = py_file.relative_to(pkg_dir)
+        parts = list(rel_to_pkg.parts)
         if parts[-1] == "__init__.py":
             mod_parts = parts[:-1]
         else:
             mod_parts = parts[:-1] + [parts[-1][:-3]]
         if mod_parts:
             siblings.add(mod_parts[0])
-            mod_name = "research." + ".".join(mod_parts)
+            mod_name = f"{package_name}." + ".".join(mod_parts)
             mod_to_path[mod_name] = rel_path
         else:
-            mod_to_path["research"] = rel_path
+            mod_to_path[package_name] = rel_path
 
-    siblings.discard("research")
+    siblings.discard(package_name)
     return frozenset(siblings), mod_to_path
 
 
-def _rel_path_to_module_info(rel_path: str) -> tuple[str, list[str]]:
-    """Return (canonical_module_name, package_parts) for a research/ POSIX rel_path."""
-    rel_inside = rel_path.removeprefix("research/")
+def _discover_research_siblings(
+    repo_root: Path,
+) -> tuple[frozenset[str], dict[str, str]]:
+    """Return (top_level_sibling_names, module_name -> rel_path) for production research/."""
+    return _discover_package_modules(repo_root, "research")
+
+
+def _rel_path_to_module_info(
+    rel_path: str,
+    package_name: str = "research",
+) -> tuple[str, list[str]]:
+    """Return (canonical_module_name, package_parts) for a package POSIX rel_path."""
+    rel_inside = rel_path.removeprefix(f"{package_name}/")
     parts = rel_inside.split("/")
     is_pkg = parts[-1] == "__init__.py"
     mod_parts = parts[:-1] if is_pkg else parts[:-1] + [parts[-1][:-3]]
-    src_mod = "research" + ("." + ".".join(mod_parts) if mod_parts else "")
-    pkg_parts = ["research"] + (mod_parts if is_pkg else mod_parts[:-1])
+    src_mod = package_name + ("." + ".".join(mod_parts) if mod_parts else "")
+    pkg_parts = [package_name] + (mod_parts if is_pkg else mod_parts[:-1])
     return src_mod, pkg_parts
 
 
-def _resolve_research_import_targets(
+def _resolve_package_import_targets(
     node: ast.Import | ast.ImportFrom,
     pkg_parts: list[str],
     known_modules: set[str],
+    package_name: str,
 ) -> list[str]:
-    """Resolve canonical production research.* module targets referenced by an import AST node."""
+    """Resolve canonical production <package_name>.* module targets referenced by an import AST node."""
     targets: list[str] = []
+    pkg_prefix = f"{package_name}."
 
     def _match_deepest(cand: str) -> str | None:
         cur = cand
-        while cur and cur != "research":
+        while cur and cur != package_name:
             if cur in known_modules:
                 return cur
             cur = cur.rsplit(".", 1)[0]
@@ -233,7 +280,7 @@ def _resolve_research_import_targets(
 
     if isinstance(node, ast.Import):
         for alias in node.names:
-            if alias.name.startswith("research."):
+            if alias.name.startswith(pkg_prefix):
                 matched = _match_deepest(alias.name)
                 if matched:
                     targets.append(matched)
@@ -257,17 +304,26 @@ def _resolve_research_import_targets(
                             targets.append(sub)
         else:
             mod = node.module or ""
-            if mod == "research":
+            if mod == package_name:
                 for alias in node.names:
-                    sub = _match_deepest(f"research.{alias.name}")
+                    sub = _match_deepest(f"{pkg_prefix}{alias.name}")
                     if sub:
                         targets.append(sub)
-            elif mod.startswith("research."):
+            elif mod.startswith(pkg_prefix):
                 matched = _match_deepest(mod)
                 if matched:
                     targets.append(matched)
 
     return targets
+
+
+def _resolve_research_import_targets(
+    node: ast.Import | ast.ImportFrom,
+    pkg_parts: list[str],
+    known_modules: set[str],
+) -> list[str]:
+    """Resolve canonical production research.* module targets referenced by an import AST node."""
+    return _resolve_package_import_targets(node, pkg_parts, known_modules, "research")
 
 
 def _find_strongly_connected_components(
@@ -342,10 +398,11 @@ def scan_file(
 
     check_syspath = _should_check_sys_path(rel_path)
     check_research_prod = _should_check_research_desktop_import(rel_path)
-    if not check_syspath and not check_research_prod:
+    check_module_size = _production_package_for_path(rel_path) is not None
+    if not check_syspath and not check_research_prod and not check_module_size:
         return violations
 
-    if check_research_prod:
+    if check_module_size:
         ratchet_map = (
             LEGACY_MODULE_SIZE_RATCHET if size_ratchet is None else size_ratchet
         )
@@ -451,10 +508,13 @@ def scan_file(
     return violations
 
 
-def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
-    """Detect any strongly connected components (size > 1) across production research/ modules."""
+def check_intra_package_cycles(
+    repo_root: Path,
+    package_name: str,
+) -> list[BoundaryViolation]:
+    """Detect any strongly connected components (size > 1) across production modules in package_name."""
     root = Path(repo_root).resolve()
-    _siblings, mod_to_path = _discover_research_siblings(root)
+    _siblings, mod_to_path = _discover_package_modules(root, package_name)
     if not mod_to_path:
         return []
 
@@ -470,11 +530,13 @@ def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
         except SyntaxError:
             continue
 
-        src_mod, pkg_parts = _rel_path_to_module_info(rel_path)
+        src_mod, pkg_parts = _rel_path_to_module_info(
+            rel_path, package_name=package_name
+        )
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
-                for target in _resolve_research_import_targets(
-                    node, pkg_parts, known_modules
+                for target in _resolve_package_import_targets(
+                    node, pkg_parts, known_modules, package_name
                 ):
                     if target != src_mod:
                         graph[src_mod].add(target)
@@ -486,6 +548,7 @@ def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
                             edge_lines[edge_key] = node.lineno
 
     sccs = _find_strongly_connected_components(list(known_modules), graph)
+    rule_name = f"NO_INTRA_{package_name.upper()}_CYCLE"
     violations: list[BoundaryViolation] = []
     for scc in sccs:
         scc_set = set(scc)
@@ -503,9 +566,9 @@ def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
             BoundaryViolation(
                 rel_path=rep_rel,
                 lineno=lineno,
-                rule="NO_INTRA_RESEARCH_CYCLE",
+                rule=rule_name,
                 message=(
-                    f"Circular intra-research import cycle detected ({len(scc)} modules): "
+                    f"Circular intra-{package_name} import cycle detected ({len(scc)} modules): "
                     f"{cycle_desc}"
                 ),
             )
@@ -513,6 +576,11 @@ def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
 
     violations.sort(key=lambda v: (v.rel_path, v.lineno, v.rule))
     return violations
+
+
+def check_intra_research_cycles(repo_root: Path) -> list[BoundaryViolation]:
+    """Detect any strongly connected components (size > 1) across production research/ modules."""
+    return check_intra_package_cycles(repo_root, "research")
 
 
 def check_repo_import_boundaries(
@@ -552,7 +620,8 @@ def check_repo_import_boundaries(
                 )
             )
 
-    violations.extend(check_intra_research_cycles(root))
+    for pkg_name in CYCLE_CHECKED_PACKAGES:
+        violations.extend(check_intra_package_cycles(root, pkg_name))
     violations.sort(key=lambda v: (v.rel_path, v.lineno, v.rule))
     return len(violations) == 0, violations, files_scanned
 
