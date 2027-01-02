@@ -403,6 +403,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BASE_REF: ${{ github.base_ref }}
+          # Evaluates to "" when a PR has no labels (or on non-PR events);
+          # check_codeowners_parity.py / check_trust_root.parse_pr_labels treats "" as no labels.
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
