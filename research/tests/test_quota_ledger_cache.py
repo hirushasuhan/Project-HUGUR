@@ -177,9 +177,37 @@ class TestQuotaLedgerCache(unittest.TestCase):
         )
 
     def test_cache_miss_hardens_loose_posix_permissions(self) -> None:
-        if os.name == "nt":
-            self.skipTest("POSIX file permissions are not enforced on Windows")
         self.path.write_text("{}", encoding="utf-8")
+        if os.name == "nt":
+            real_stat_sig = QuotaLedger._stat_signature
+
+            class _LooseStat:
+                def __init__(self, st: os.stat_result) -> None:
+                    self.st_mtime_ns = st.st_mtime_ns
+                    self.st_size = st.st_size
+                    self.st_ino = st.st_ino
+                    self.st_mode = 0o100644
+
+            def fake_stat_sig(path: Path) -> tuple[object, object]:
+                sig, st = real_stat_sig(path)
+                if path == self.path and st is not None:
+                    return sig, _LooseStat(st)
+                return sig, st
+
+            with (
+                patch.object(quota_engine, "_IS_WINDOWS", False),
+                patch.object(
+                    QuotaLedger, "_stat_signature", staticmethod(fake_stat_sig)
+                ),
+                patch.object(quota_engine, "harden_secret_file") as mock_harden,
+            ):
+                ledger = QuotaLedger()
+                mock_harden.assert_called_once_with(self.path)
+                # Warm read hits cache without calling harden_secret_file again.
+                ledger.get_provider_status("groq", ["k1"])
+                self.assertEqual(mock_harden.call_count, 1)
+            return
+
         os.chmod(self.path, 0o644)
         ledger = QuotaLedger()
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
@@ -191,16 +219,60 @@ class TestQuotaLedgerCache(unittest.TestCase):
     def test_pid_liveness_cache_skips_repeat_os_kill_within_ttl_and_drops_dead_owner(
         self,
     ) -> None:
-        if os.name == "nt":
-            self.skipTest("POSIX os.kill liveness check is not used on Windows")
-
         ledger = QuotaLedger()
         lease_id = ledger.acquire_lease("groq", "k-live", estimated_tokens=10)
         self.assertIn(lease_id, ledger._leases)
 
-        # Reset liveness cache to observe exact os.kill call counts.
+        # Reset liveness cache to observe exact liveness check call counts.
         ledger._alive_pid_cache.clear()
         fake_mono = 1000.0
+
+        if os.name == "nt":
+            # On Windows, _is_lease_owner_alive returns True without touching _alive_pid_cache.
+            self.assertTrue(ledger._is_lease_owner_alive(os.getpid(), fake_mono))
+            self.assertEqual(ledger._alive_pid_cache, {})
+
+            # Exercise the POSIX TTL caching and dead-owner eviction paths deterministically.
+            alive_state = {"alive": True}
+
+            def fake_owner_alive(pid: object) -> bool:
+                return alive_state["alive"]
+
+            with (
+                patch.object(quota_engine, "_IS_WINDOWS", False),
+                patch.object(
+                    quota_engine.time, "monotonic", side_effect=lambda: fake_mono
+                ),
+                patch.object(
+                    quota_engine, "_is_owner_alive", side_effect=fake_owner_alive
+                ) as mock_alive,
+            ):
+                # First read checks _is_owner_alive once and caches positive liveness.
+                self.assertFalse(ledger.is_available("groq", "k-live", rpm_cap=1)[0])
+                self.assertEqual(mock_alive.call_count, 1)
+                self.assertIn(os.getpid(), ledger._alive_pid_cache)
+
+                # Subsequent reads within the 0.5s TTL window skip _is_owner_alive.
+                fake_mono = 1000.25
+                for _ in range(5):
+                    self.assertFalse(
+                        ledger.is_available("groq", "k-live", rpm_cap=1)[0]
+                    )
+                self.assertEqual(mock_alive.call_count, 1)
+
+                # After TTL expires, _is_owner_alive is invoked again.
+                fake_mono = 1000.6
+                self.assertFalse(ledger.is_available("groq", "k-live", rpm_cap=1)[0])
+                self.assertEqual(mock_alive.call_count, 2)
+
+                # Once owner dies and TTL expires, dead PID is evicted and lease is dropped.
+                alive_state["alive"] = False
+                fake_mono = 1001.2
+                self.assertTrue(ledger.is_available("groq", "k-live", rpm_cap=1)[0])
+                self.assertEqual(mock_alive.call_count, 3)
+                self.assertNotIn(os.getpid(), ledger._alive_pid_cache)
+                self.assertNotIn(lease_id, ledger._leases)
+            return
 
         with (
             patch.object(quota_engine.time, "monotonic", side_effect=lambda: fake_mono),

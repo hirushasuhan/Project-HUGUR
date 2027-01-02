@@ -32,6 +32,7 @@ MAX_LEASE_AGE_SECONDS = 120.0
 RATE_WINDOW_SECONDS = 60.0
 LOCK_TIMEOUT_SECONDS = 5.0
 PID_LIVENESS_TTL_SECONDS = 0.5
+_IS_WINDOWS = os.name == "nt"
 _HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 
 _StatSignature = tuple[str, int, int, int] | tuple[str, None]
@@ -52,7 +53,7 @@ def _today_utc() -> str:
 def _is_owner_alive(pid: Any) -> bool:
     """Return False only if the process that took a lease is known to be gone."""
     # os.kill() would end the process on Windows, so a lease only expires by age there.
-    if os.name == "nt" or not isinstance(pid, int) or pid <= 0:
+    if _IS_WINDOWS or not isinstance(pid, int) or pid <= 0:
         return True
     try:
         os.kill(pid, 0)
@@ -136,7 +137,7 @@ class QuotaLedger:
         if st is None:
             text = b"{}"
         else:
-            if os.name != "nt" and (st.st_mode & 0o077) != 0:
+            if not _IS_WINDOWS and (st.st_mode & 0o077) != 0:
                 harden_secret_file(p)
             try:
                 text = p.read_bytes()
@@ -207,12 +208,7 @@ class QuotaLedger:
 
     def _is_lease_owner_alive(self, pid: Any, now_mono: float) -> bool:
         """Check lease owner liveness with a short monotonic TTL cache for live PIDs."""
-        if (
-            os.name == "nt"
-            or isinstance(pid, bool)
-            or not isinstance(pid, int)
-            or pid <= 0
-        ):
+        if _IS_WINDOWS or isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
             return True
         cached_until = self._alive_pid_cache.get(pid)
         if cached_until is not None and now_mono < cached_until:
