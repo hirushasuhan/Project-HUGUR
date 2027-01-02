@@ -6,8 +6,10 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import stat
 import sys
 import threading
+import types
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1098,10 +1100,11 @@ def _cloud_provider_secrets_cache_key() -> tuple[Any, ...]:
     load_cfg_fn = globals().get("load_cloud_config")
     cloud_mod = object.__getattribute__(_cloud_ai_mod, "_resolved")
     if cloud_mod is _UNRESOLVED:
-        cloud_meta: tuple[Any, ...] = (None, None, None, None)
+        cloud_meta: tuple[Any, ...] = (None, None, None, None, None)
     else:
         cloud_meta = (
-            getattr(cloud_mod, "_CLOUD_CONFIG_CACHE_GENERATION", None),
+            getattr(cloud_mod, "_CLOUD_CONFIG_CACHE_KEY", None),
+            id(getattr(cloud_mod, "_CLOUD_CONFIG_CACHE_DATA", None)),
             id(getattr(cloud_mod, "load_cloud_config", None)),
             id(getattr(cloud_mod, "get_provider_keys", None)),
             id(getattr(cloud_mod, "CLOUD_PROVIDERS", None)),
@@ -1114,6 +1117,41 @@ def _cloud_provider_secrets_cache_key() -> tuple[Any, ...]:
         cloud_meta,
         env_vals,
     )
+
+
+def _is_unpatched_cloud_config_loader(cloud_mod: Any) -> bool:
+    """Return True when cloud_mod.load_cloud_config is the real unpatched function."""
+    actual_load = getattr(cloud_mod, "load_cloud_config", None)
+    return (
+        isinstance(actual_load, types.FunctionType)
+        and getattr(actual_load, "__name__", None) == "load_cloud_config"
+        and getattr(actual_load, "__module__", None)
+        in ("research.cloud_ai", "cloud_ai")
+    )
+
+
+def _load_cloud_config_readonly(cloud_mod: Any) -> dict[str, Any]:
+    """Read cloud config without copy.deepcopy when cloud_ai's stat cache is warm."""
+    lock = getattr(cloud_mod, "_CLOUD_CONFIG_CACHE_LOCK", None)
+    get_path = getattr(cloud_mod, "get_cloud_credentials_path", None)
+    if lock is not None and callable(get_path):
+        with lock:
+            p = get_path()
+            try:
+                st = p.stat()
+            except OSError:
+                st = None
+            if st is not None and stat.S_ISREG(st.st_mode):
+                try:
+                    resolved_path = str(p.resolve())
+                except OSError:
+                    resolved_path = str(p)
+                cache_key = (resolved_path, st.st_mtime_ns, st.st_size, st.st_ino)
+                cached_key = getattr(cloud_mod, "_CLOUD_CONFIG_CACHE_KEY", None)
+                cached_data = getattr(cloud_mod, "_CLOUD_CONFIG_CACHE_DATA", None)
+                if cached_key == cache_key and isinstance(cached_data, dict):
+                    return cached_data
+    return cloud_mod.load_cloud_config()
 
 
 def _provide_bridge_tokens() -> list[str]:
@@ -1137,14 +1175,8 @@ def _provide_cloud_provider_secrets() -> list[str]:
                 use_readonly = False
                 if load_cfg_fn is _DEFAULT_LOAD_CLOUD_CONFIG_PROXY:
                     cloud_mod = _cloud_ai_mod._lazy_resolve()
-                    orig_load = getattr(cloud_mod, "_ORIG_LOAD_CLOUD_CONFIG", None)
-                    readonly_fn = getattr(cloud_mod, "load_cloud_config_readonly", None)
-                    if (
-                        orig_load is not None
-                        and getattr(cloud_mod, "load_cloud_config", None) is orig_load
-                        and callable(readonly_fn)
-                    ):
-                        _, cfg = readonly_fn()
+                    if _is_unpatched_cloud_config_loader(cloud_mod):
+                        cfg = _load_cloud_config_readonly(cloud_mod)
                         use_readonly = True
                 if not use_readonly:
                     cfg = load_cfg_fn()

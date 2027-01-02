@@ -234,14 +234,18 @@ class TestLogRedactionCloudConfigSharing(unittest.TestCase):
             self.assertIn("[REDACTED_TOKEN]", e5["message"])
 
     def test_load_cloud_config_readonly_skips_deepcopy_on_cache_hit(self) -> None:
-        """load_cloud_config_readonly must avoid copy.deepcopy on cache hits."""
+        """_load_cloud_config_readonly must avoid copy.deepcopy on cache hits."""
         self._write_populated_cloud_config()
-        bridge_cloud = bridge_server._cloud_ai_mod
+        from desktop.bridge import lazy as bridge_lazy
+
+        bridge_cloud = bridge_server._cloud_ai_mod._lazy_resolve()
         with patch.dict(
             os.environ, {"PAI_CONFIG_DIR": str(self._cfg_dir)}, clear=False
         ):
             bridge_cloud._invalidate_cloud_config_cache()
-            gen1, cfg1 = bridge_cloud.load_cloud_config_readonly()
+            # First call populates cloud_ai's stat-validated cache.
+            cfg1 = bridge_lazy._load_cloud_config_readonly(bridge_cloud)
+            self.assertIsInstance(cfg1, dict)
             with patch.object(
                 bridge_cloud.copy,
                 "deepcopy",
@@ -249,12 +253,13 @@ class TestLogRedactionCloudConfigSharing(unittest.TestCase):
                     "deepcopy should not be called on cache hit"
                 ),
             ):
-                gen2, cfg2 = bridge_cloud.load_cloud_config_readonly()
-            self.assertEqual(gen1, gen2)
-            self.assertIs(cfg1, cfg2)
+                cfg2 = bridge_lazy._load_cloud_config_readonly(bridge_cloud)
+                cfg3 = bridge_lazy._load_cloud_config_readonly(bridge_cloud)
+            self.assertIs(cfg2, cfg3)
+            self.assertEqual(cfg1, cfg2)
             # Mutating callers using load_cloud_config() still receive isolated copies.
             copy_cfg = bridge_cloud.load_cloud_config()
-            self.assertIsNot(copy_cfg, cfg1)
+            self.assertIsNot(copy_cfg, cfg2)
 
     def test_single_arg_get_provider_keys_mock_fallback(self) -> None:
         """Single-argument get_provider_keys test doubles must keep working via TypeError fallback."""

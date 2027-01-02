@@ -820,23 +820,19 @@ def _unprotect_stored_secret(raw_val: str, context: str) -> tuple[str | None, bo
 _CLOUD_CONFIG_CACHE_LOCK = threading.RLock()
 _CLOUD_CONFIG_CACHE_KEY: tuple[str, int, int, int] | None = None
 _CLOUD_CONFIG_CACHE_DATA: dict[str, Any] | None = None
-_CLOUD_CONFIG_CACHE_GENERATION: int = 0
 
 
 def _invalidate_cloud_config_cache() -> None:
     """Clear the in-process stat-validated cloud configuration cache."""
     global _CLOUD_CONFIG_CACHE_KEY, _CLOUD_CONFIG_CACHE_DATA
-    global _CLOUD_CONFIG_CACHE_GENERATION
     with _CLOUD_CONFIG_CACHE_LOCK:
         _CLOUD_CONFIG_CACHE_KEY = None
         _CLOUD_CONFIG_CACHE_DATA = None
-        _CLOUD_CONFIG_CACHE_GENERATION += 1
 
 
-def _load_cloud_config_cached(*, copy_result: bool) -> dict[str, Any]:
-    """Load cloud config with stat-validated caching; skips deepcopy when copy_result is False."""
+def load_cloud_config() -> dict[str, Any]:
+    """Load cloud AI provider configuration, decrypting keys and migrating legacy plaintext."""
     global _CLOUD_CONFIG_CACHE_KEY, _CLOUD_CONFIG_CACHE_DATA
-    global _CLOUD_CONFIG_CACHE_GENERATION
     p = get_cloud_credentials_path()
     default_cfg: dict[str, Any] = {
         "active_provider": "",
@@ -864,11 +860,7 @@ def _load_cloud_config_cached(*, copy_result: bool) -> dict[str, Any]:
             _CLOUD_CONFIG_CACHE_KEY == cache_key
             and _CLOUD_CONFIG_CACHE_DATA is not None
         ):
-            return (
-                copy.deepcopy(_CLOUD_CONFIG_CACHE_DATA)
-                if copy_result
-                else _CLOUD_CONFIG_CACHE_DATA
-            )
+            return copy.deepcopy(_CLOUD_CONFIG_CACHE_DATA)
 
         harden_secret_file(p)
         try:
@@ -938,27 +930,11 @@ def _load_cloud_config_cached(*, copy_result: bool) -> dict[str, Any]:
 
             if cache_key is not None:
                 _CLOUD_CONFIG_CACHE_KEY = cache_key
-                _CLOUD_CONFIG_CACHE_DATA = copy.deepcopy(data) if copy_result else data
-                _CLOUD_CONFIG_CACHE_GENERATION += 1
+                _CLOUD_CONFIG_CACHE_DATA = copy.deepcopy(data)
             return data
         except Exception:
             _invalidate_cloud_config_cache()
             return default_cfg
-
-
-def load_cloud_config() -> dict[str, Any]:
-    """Load cloud AI provider configuration, decrypting keys and migrating legacy plaintext."""
-    return _load_cloud_config_cached(copy_result=True)
-
-
-_ORIG_LOAD_CLOUD_CONFIG = load_cloud_config
-
-
-def load_cloud_config_readonly() -> tuple[int, dict[str, Any]]:
-    """Return (generation, read-only config) without deep-copying on cache hits."""
-    with _CLOUD_CONFIG_CACHE_LOCK:
-        cfg = _load_cloud_config_cached(copy_result=False)
-        return _CLOUD_CONFIG_CACHE_GENERATION, cfg
 
 
 def save_cloud_config(cfg: dict[str, Any]) -> None:
