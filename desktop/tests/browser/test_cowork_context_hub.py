@@ -200,6 +200,10 @@ class TestCoworkContextHubBrowserE2E(unittest.TestCase):
 
                 # Search in Team scope
                 page.fill("#cowork-memory-search", "Thursdays")
+                page.wait_for_function(
+                    "() => document.querySelectorAll('.cowork-memory-row').length === 1",
+                    timeout=5000,
+                )
                 self.assertEqual(page.locator(".cowork-memory-row").count(), 1)
                 page.fill("#cowork-memory-search", "")
 
