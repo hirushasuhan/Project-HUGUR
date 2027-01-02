@@ -34,7 +34,7 @@ import {
   chatHistoryStore,
   chatSessions,
   ensureChatHistoryReady,
-  ensureSessionMessagesLoaded,
+  ensureSessionsMessagesLoaded,
 } from "./history_db.js";
 import {
   BridgeConnectionStore,
@@ -317,7 +317,7 @@ export async function exportArchivedChatSessions() {
     showToast("No archived conversations to export.", "info");
     return;
   }
-  await Promise.all(archivedSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  await ensureSessionsMessagesLoaded(archivedSessions, { skipSearchPrime: true });
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-archived-chats-${dateTag}`, "hugur-archived-chats") + ".json";
   const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
