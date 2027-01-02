@@ -20,18 +20,28 @@ sys.dont_write_bytecode = True
 
 _TOKEN_PROVIDERS: list[Callable[[], list[str]]] = []
 _RUNTIME_SECRET_PROVIDERS: list[Callable[[], list[str]]] = []
+_RUNTIME_SECRET_CACHE_KEY_PROVIDERS: dict[
+    Callable[[], list[str]], Callable[[], Any]
+] = {}
 
 
 def register_token_provider(provider: Callable[[], list[str]]) -> None:
     """Register a callback returning active bridge auth tokens for redaction."""
     if provider not in _TOKEN_PROVIDERS:
         _TOKEN_PROVIDERS.append(provider)
+    _invalidate_runtime_secrets_cache()
 
 
-def register_runtime_secret_provider(provider: Callable[[], list[str]]) -> None:
+def register_runtime_secret_provider(
+    provider: Callable[[], list[str]],
+    cache_key_provider: Callable[[], Any] | None = None,
+) -> None:
     """Register a callback returning configured provider API keys for redaction."""
     if provider not in _RUNTIME_SECRET_PROVIDERS:
         _RUNTIME_SECRET_PROVIDERS.append(provider)
+    if cache_key_provider is not None:
+        _RUNTIME_SECRET_CACHE_KEY_PROVIDERS[provider] = cache_key_provider
+    _invalidate_runtime_secrets_cache()
 
 
 _log = logging.getLogger(__name__)
@@ -176,46 +186,153 @@ def _infer_log_level_and_source(
     return resolved_level, inferred_source, text
 
 
-def redact_diagnostics_text(text: str, extra_secrets: list[str] | None = None) -> str:
-    """Redact bridge tokens, API keys, bearer credentials, and OS home paths from text."""
-    if not isinstance(text, str) or not text:
-        return ""
-    out = text
+_WATCHED_SECRET_ENV_VARS: tuple[str, ...] = (
+    "PAI_BRIDGE_TOKEN",
+    "HUGUR_BRIDGE_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GROQ_API_KEY",
+    "HUGGINGFACE_API_KEY",
+    "HF_TOKEN",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MISTRAL_API_KEY",
+    "XAI_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
+)
 
-    # 1. Exact known secrets (bridge token + configured provider keys)
-    tokens_to_strip: list[str] = []
+_RUNTIME_SECRETS_CACHE_TTL_SEC: float = 1.5
+_RUNTIME_SECRETS_CACHE_LOCK = threading.Lock()
+_RUNTIME_SECRETS_CACHE: _RuntimeRedactionCacheEntry | None = None
+
+_HOME_PATH_VARIANTS_LOCK = threading.Lock()
+_HOME_PATH_VARIANTS_KEY: tuple[Any, ...] | None = None
+_HOME_PATH_VARIANTS_VALUE: tuple[str, ...] = ()
+
+
+class _RuntimeRedactionCacheEntry:
+    """Immutable snapshot of cached runtime secrets, sorted tokens, and digest."""
+
+    __slots__ = (
+        "cache_key",
+        "expires_at",
+        "runtime_secrets",
+        "sorted_all_secrets",
+        "signature",
+        "default_source_clean",
+    )
+
+    def __init__(
+        self,
+        cache_key: tuple[Any, ...],
+        expires_at: float,
+        runtime_secrets: tuple[str, ...],
+        sorted_all_secrets: tuple[str, ...],
+        signature: bytes,
+        default_source_clean: bool,
+    ) -> None:
+        self.cache_key = cache_key
+        self.expires_at = expires_at
+        self.runtime_secrets = runtime_secrets
+        self.sorted_all_secrets = sorted_all_secrets
+        self.signature = signature
+        self.default_source_clean = default_source_clean
+
+
+def _invalidate_runtime_secrets_cache() -> None:
+    """Clear the cached runtime secret tuple and redaction signature."""
+    global _RUNTIME_SECRETS_CACHE
+    with _RUNTIME_SECRETS_CACHE_LOCK:
+        _RUNTIME_SECRETS_CACHE = None
+
+
+def _get_home_path_variants() -> tuple[str, ...]:
+    """Return cached OS home directory string variants keyed on HOME/USERPROFILE."""
+    global _HOME_PATH_VARIANTS_KEY, _HOME_PATH_VARIANTS_VALUE
+    key = (
+        os.environ.get("HOME"),
+        os.environ.get("USERPROFILE"),
+        os.environ.get("HOMEDRIVE"),
+        os.environ.get("HOMEPATH"),
+        Path.home,
+    )
+    with _HOME_PATH_VARIANTS_LOCK:
+        if _HOME_PATH_VARIANTS_KEY == key:
+            return _HOME_PATH_VARIANTS_VALUE
+    try:
+        home_str = str(Path.home())
+    except (RuntimeError, OSError):
+        _log.debug("redact_diagnostics_text: Path.home() unavailable", exc_info=True)
+        return ()
+    variants: list[str] = []
+    if home_str and len(home_str) > 1:
+        for cand in (
+            home_str.replace("\\", "\\\\"),
+            home_str,
+            home_str.replace("\\", "/"),
+            home_str.replace("/", "\\"),
+        ):
+            if cand and cand not in variants:
+                variants.append(cand)
+    result = tuple(variants)
+    with _HOME_PATH_VARIANTS_LOCK:
+        _HOME_PATH_VARIANTS_KEY = key
+        _HOME_PATH_VARIANTS_VALUE = result
+    return result
+
+
+def _collect_token_provider_secrets() -> list[str]:
+    tokens: list[str] = []
     for provider in _TOKEN_PROVIDERS:
         try:
             for tok_val in provider() or []:
                 if isinstance(tok_val, str) and len(tok_val) >= 6:
-                    tokens_to_strip.append(tok_val)
+                    tokens.append(tok_val)
         except Exception:
             _log.debug("redact_diagnostics_text: token provider failed", exc_info=True)
-    if extra_secrets:
-        for s in extra_secrets:
-            if isinstance(s, str) and len(s) >= 6:
-                tokens_to_strip.append(s)
-    for secret_val in sorted(set(tokens_to_strip), key=len, reverse=True):
-        out = out.replace(secret_val, "[REDACTED_TOKEN]")
+    return tokens
+
+
+def _redact_diagnostics_text_with_sorted_secrets(
+    text: str, sorted_secrets: tuple[str, ...] | list[str]
+) -> str:
+    """Redact pre-sorted exact secrets, regex patterns, and cached OS home paths."""
+    if not isinstance(text, str) or not text:
+        return ""
+    out = text
+
+    # 1. Exact known secrets (already deduplicated and length-sorted descending)
+    for secret_val in sorted_secrets:
+        if secret_val in out:
+            out = out.replace(secret_val, "[REDACTED_TOKEN]")
 
     # 2. Pattern-based secret redaction
     for pattern, repl in _SECRET_TEXT_PATTERNS:
         out = pattern.sub(repl, out)
 
-    # 3. OS home directory redaction
-    try:
-        home_str = str(Path.home())
-        if home_str and len(home_str) > 1:
-            out = out.replace(home_str.replace("\\", "\\\\"), "~")
-            out = out.replace(home_str, "~")
-            out = out.replace(home_str.replace("\\", "/"), "~")
-            out = out.replace(home_str.replace("/", "\\"), "~")
-    except (RuntimeError, OSError):
-        _log.debug("redact_diagnostics_text: Path.home() unavailable", exc_info=True)
+    # 3. OS home directory redaction (cached variants)
+    for variant in _get_home_path_variants():
+        if variant in out:
+            out = out.replace(variant, "~")
     for h_pat in _HOME_PATH_PATTERNS:
         out = h_pat.sub("~", out)
 
     return out
+
+
+def redact_diagnostics_text(text: str, extra_secrets: list[str] | None = None) -> str:
+    """Redact bridge tokens, API keys, bearer credentials, and OS home paths from text."""
+    if not isinstance(text, str) or not text:
+        return ""
+    tokens_to_strip = _collect_token_provider_secrets()
+    if extra_secrets:
+        for s in extra_secrets:
+            if isinstance(s, str) and len(s) >= 6:
+                tokens_to_strip.append(s)
+    sorted_secrets = sorted(set(tokens_to_strip), key=len, reverse=True)
+    return _redact_diagnostics_text_with_sorted_secrets(text, sorted_secrets)
 
 
 def redact_diagnostics_value(
@@ -254,25 +371,10 @@ def redact_diagnostics_value(
     return val
 
 
-def _collect_known_runtime_secrets() -> list[str]:
-    """Best-effort collection of live runtime API keys so diagnostics redaction strips them."""
+def _collect_known_runtime_secrets_uncached() -> list[str]:
+    """Collect live runtime API keys directly from env and registered providers."""
     found: list[str] = []
-    for env_key in (
-        "PAI_BRIDGE_TOKEN",
-        "HUGUR_BRIDGE_TOKEN",
-        "OPENAI_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "GEMINI_API_KEY",
-        "GOOGLE_API_KEY",
-        "GROQ_API_KEY",
-        "HUGGINGFACE_API_KEY",
-        "HF_TOKEN",
-        "OPENROUTER_API_KEY",
-        "DEEPSEEK_API_KEY",
-        "MISTRAL_API_KEY",
-        "XAI_API_KEY",
-        "CLOUDFLARE_API_TOKEN",
-    ):
+    for env_key in _WATCHED_SECRET_ENV_VARS:
         v = os.environ.get(env_key, "").strip()
         if len(v) >= 6:
             found.append(v)
@@ -289,7 +391,9 @@ def _collect_known_runtime_secrets() -> list[str]:
     return found
 
 
-def _redaction_secrets_signature(extra_secrets: list[str] | None = None) -> bytes:
+def _compute_redaction_secrets_signature(
+    extra_secrets: list[str] | tuple[str, ...] | None = None,
+) -> bytes:
     """Compute a lightweight digest of the active exact-match redaction secrets."""
     tokens: set[str] = set()
     for tok_name in ("PAI_BRIDGE_TOKEN", "HUGUR_BRIDGE_TOKEN"):
@@ -306,6 +410,96 @@ def _redaction_secrets_signature(extra_secrets: list[str] | None = None) -> byte
         digest.update(len(encoded).to_bytes(4, "big"))
         digest.update(encoded)
     return digest.digest()
+
+
+def _build_runtime_secrets_cache_key() -> tuple[Any, ...] | None:
+    """Build a cheap cache key covering env vars, bridge tokens, and secret providers."""
+    provider_keys: list[Any] = []
+    for provider in _RUNTIME_SECRET_PROVIDERS:
+        key_fn = _RUNTIME_SECRET_CACHE_KEY_PROVIDERS.get(provider)
+        if key_fn is None:
+            return None
+        try:
+            provider_keys.append((id(provider), key_fn()))
+        except Exception:
+            return None
+    env_snapshot = tuple(os.environ.get(k, "") for k in _WATCHED_SECRET_ENV_VARS)
+    global_tokens = (
+        globals().get("PAI_BRIDGE_TOKEN"),
+        globals().get("HUGUR_BRIDGE_TOKEN"),
+    )
+    bridge_tokens = tuple(_collect_token_provider_secrets())
+    home_env = (
+        os.environ.get("HOME"),
+        os.environ.get("USERPROFILE"),
+        os.environ.get("HOMEDRIVE"),
+        os.environ.get("HOMEPATH"),
+        Path.home,
+    )
+    return (
+        env_snapshot,
+        global_tokens,
+        bridge_tokens,
+        tuple(provider_keys),
+        home_env,
+    )
+
+
+def _get_cached_runtime_redaction_state() -> _RuntimeRedactionCacheEntry:
+    """Return a cached snapshot of runtime secrets, sorted tokens, and blake2b signature."""
+    global _RUNTIME_SECRETS_CACHE
+    cache_key = _build_runtime_secrets_cache_key()
+    now = time.monotonic()
+    if cache_key is not None:
+        with _RUNTIME_SECRETS_CACHE_LOCK:
+            cached = _RUNTIME_SECRETS_CACHE
+            if (
+                cached is not None
+                and cached.cache_key == cache_key
+                and now < cached.expires_at
+            ):
+                return cached
+
+    runtime_list = _collect_known_runtime_secrets_uncached()
+    runtime_tuple = tuple(dict.fromkeys(runtime_list))
+    token_list = _collect_token_provider_secrets()
+    all_secrets = tuple(
+        sorted(set(token_list).union(runtime_tuple), key=len, reverse=True)
+    )
+    sig = _compute_redaction_secrets_signature(runtime_tuple)
+    default_source_clean = (
+        _redact_diagnostics_text_with_sorted_secrets("bridge-server", all_secrets)
+        == "bridge-server"
+    )
+    # Re-read cache_key after collection so generation updates during cold load match immediately.
+    post_key = _build_runtime_secrets_cache_key()
+    entry = _RuntimeRedactionCacheEntry(
+        cache_key=post_key if post_key is not None else (),
+        expires_at=time.monotonic() + _RUNTIME_SECRETS_CACHE_TTL_SEC,
+        runtime_secrets=runtime_tuple,
+        sorted_all_secrets=all_secrets,
+        signature=sig,
+        default_source_clean=default_source_clean,
+    )
+    if post_key is not None:
+        with _RUNTIME_SECRETS_CACHE_LOCK:
+            _RUNTIME_SECRETS_CACHE = entry
+    return entry
+
+
+def _collect_known_runtime_secrets() -> list[str]:
+    """Best-effort collection of live runtime API keys so diagnostics redaction strips them."""
+    return list(_get_cached_runtime_redaction_state().runtime_secrets)
+
+
+def _redaction_secrets_signature(extra_secrets: list[str] | None = None) -> bytes:
+    """Compute a lightweight digest of the active exact-match redaction secrets."""
+    return _compute_redaction_secrets_signature(extra_secrets)
+
+
+_ORIG_REDACT_DIAGNOSTICS_TEXT = redact_diagnostics_text
+_ORIG_COLLECT_KNOWN_RUNTIME_SECRETS = _collect_known_runtime_secrets
+_ORIG_REDACTION_SECRETS_SIGNATURE = _redaction_secrets_signature
 
 
 def _harden_log_file(path: Path) -> None:
@@ -485,17 +679,39 @@ class _BridgeLogStore:
         else:
             self._tls.in_redact = True
             try:
-                extra_secrets = _collect_known_runtime_secrets()
-                redaction_sig = _redaction_secrets_signature(extra_secrets)
-                clean_source = (
-                    redact_diagnostics_text(
-                        raw_source, extra_secrets=extra_secrets
-                    ).strip()
-                    or "bridge-server"
-                )
-                clean_msg = redact_diagnostics_text(
-                    raw_msg, extra_secrets=extra_secrets
-                )
+                if (
+                    _collect_known_runtime_secrets
+                    is _ORIG_COLLECT_KNOWN_RUNTIME_SECRETS
+                    and _redaction_secrets_signature
+                    is _ORIG_REDACTION_SECRETS_SIGNATURE
+                    and redact_diagnostics_text is _ORIG_REDACT_DIAGNOSTICS_TEXT
+                ):
+                    state = _get_cached_runtime_redaction_state()
+                    redaction_sig = state.signature
+                    if raw_source == "bridge-server" and state.default_source_clean:
+                        clean_source = "bridge-server"
+                    else:
+                        clean_source = (
+                            _redact_diagnostics_text_with_sorted_secrets(
+                                raw_source, state.sorted_all_secrets
+                            ).strip()
+                            or "bridge-server"
+                        )
+                    clean_msg = _redact_diagnostics_text_with_sorted_secrets(
+                        raw_msg, state.sorted_all_secrets
+                    )
+                else:
+                    extra_secrets = _collect_known_runtime_secrets()
+                    redaction_sig = _redaction_secrets_signature(extra_secrets)
+                    clean_source = (
+                        redact_diagnostics_text(
+                            raw_source, extra_secrets=extra_secrets
+                        ).strip()
+                        or "bridge-server"
+                    )
+                    clean_msg = redact_diagnostics_text(
+                        raw_msg, extra_secrets=extra_secrets
+                    )
             finally:
                 self._tls.in_redact = False
 
