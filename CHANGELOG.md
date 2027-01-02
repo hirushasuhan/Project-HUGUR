@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.4-beta.10] — 2027-01-01 — Studio Recovery Candidate
+
+- Fix group-safe split builds for saved sessions with null or malformed messages and return structured bridge errors (#779).
+- Read large GGUF tokenizer headers with separate bounded read and seek budgets; show input, output, and headroom context math and persist max-context settings (#779, T52).
+- Remove echoed OpenUI prompt wrappers, add an explicit offline dictation runtime installer, and improve Ollama preload, Cowork completion, and MCP risk display errors (#779, T248–T249).
+- Owner smoke checks passed on the final-master development shortcut. Publication still requires green release gates, an offline `rel-1` manifest signature, and signed archive verification.
+
 ## [1.5.4-beta.9] — 2026-12-23 — Chat Toolbar, Model Hub UI & Canva PDF ToUnicode Recovery
 
 - Fixes Chat Options being pushed off-screen when active mode chips (e.g., `Internet`) are enabled by allowing `.chat-header-bar`, `.chat-header-actions`, and `.chat-active-mode-chips` to wrap cleanly across desktop widths (`#419`).
