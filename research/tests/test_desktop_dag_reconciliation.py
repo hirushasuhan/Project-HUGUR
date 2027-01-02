@@ -435,9 +435,7 @@ class TestDesktopDagReconciliationBrowser(unittest.TestCase):
         self.assertTrue(turn["botPatchedInPlace"])
         self.assertEqual(turn["msgCount"], 302)
         self.assertEqual(turn["chatHistoryLen"], 302)
-        # TODO: re-tighten below 25.0 ms if CI runner timing variance is reduced;
-        # structural guards above already enforce zero DOM wipes and <=1 scrollHeight read.
-        self.assertLess(turn["ms"], 75.0)
+        self.assertLess(turn["ms"], 25.0)
 
         sw = out["switchResult"]
         self.assertLessEqual(sw["innerHtmlWipes"], 1)
