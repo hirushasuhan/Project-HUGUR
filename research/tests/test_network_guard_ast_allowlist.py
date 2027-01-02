@@ -66,7 +66,7 @@ RAW_SOCKET_CALLS: frozenset[str] = frozenset(
 # (net_guard.guarded_urlopen, net_guard.validate_url, net_guard.NoRedirect,
 # or net_guard.GuardedRedirect) for all new or refactored code.
 APPROVED_URLLIB_OPEN_MODULES: dict[str, str] = {
-    "research/humanizer_engine.py": "Legacy local Ollama logprob probe (audited; out of scope for targeted migration).",
+    "research/_humanizer_engine_pkg/text_utils.py": "Legacy local Ollama logprob probe split from research/humanizer_engine.py (audited; out of scope for targeted migration).",
     "research/measure_cold_profile.py": "Standalone local Ollama cold-start benchmark helper.",
     "research/_pai_pkg/doctor.py": "Legacy CLI local Ollama doctor health probe split from research/pai.py (audited; out of scope for targeted migration).",
     "research/_pai_pkg/runtime.py": "Legacy CLI local Ollama inference/runtime requests split from research/pai.py (audited; out of scope for targeted migration).",
@@ -74,7 +74,7 @@ APPROVED_URLLIB_OPEN_MODULES: dict[str, str] = {
 }
 
 APPROVED_UNGUARDED_OPENER_MODULES: dict[str, str] = {
-    "research/local_sidecars.py": "Legacy loopback llama-server sidecar proxy-bypass openers (audited; out of scope for targeted migration).",
+    "research/_local_sidecars_pkg/inference.py": "Legacy loopback llama-server sidecar proxy-bypass openers split from research/local_sidecars.py (audited; out of scope for targeted migration).",
     "research/service_manager.py": "Legacy loopback Ollama service health/API openers (audited; out of scope for targeted migration).",
 }
 

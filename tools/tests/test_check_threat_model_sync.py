@@ -180,6 +180,31 @@ class TestRuleMapAndExclusions(unittest.TestCase):
                 f"Expected non-boundary path {path!r} not to trigger gate",
             )
 
+    def test_decomposed_stride_packages_mirror_parent_facade_categories(self) -> None:
+        facade_to_pkg = {
+            "research/cloud_ai.py": "research/_cloud_ai_pkg/sample.py",
+            "research/local_sidecars.py": "research/_local_sidecars_pkg/sample.py",
+            "research/mcp_hub.py": "research/_mcp_hub_pkg/sample.py",
+            "research/model_hub.py": "research/_model_hub_pkg/sample.py",
+            "research/conformance.py": "research/_conformance_pkg/sample.py",
+            "research/local_rag.py": "research/_local_rag_pkg/sample.py",
+            "research/skill_learner.py": "research/_skill_learner_pkg/sample.py",
+            "research/conversation_dag.py": "research/_conversation_dag_pkg/sample.py",
+            "research/pai_setup.py": "research/_pai_setup_pkg/sample.py",
+        }
+        for facade_path, pkg_sample in facade_to_pkg.items():
+            parent_cats = ctms.match_trigger_categories(facade_path)
+            pkg_cats = ctms.match_trigger_categories(pkg_sample)
+            self.assertTrue(
+                parent_cats,
+                f"Expected parent facade {facade_path!r} to have STRIDE categories",
+            )
+            self.assertEqual(
+                pkg_cats,
+                parent_cats,
+                f"Expected {pkg_sample!r} categories {pkg_cats!r} to match parent {facade_path!r} {parent_cats!r}",
+            )
+
     def test_trigger_rules_entries_exist_on_disk_and_globs_match_tracked_files(
         self,
     ) -> None:

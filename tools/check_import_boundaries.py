@@ -75,29 +75,22 @@ SCANNED_ROOTS: tuple[str, ...] = (
 # facades: shell.py, pai.py, multi_agent.py, pai_core_bridge.py, verify_loop.py).
 DEFAULT_MAX_RESEARCH_MODULE_LOC: int = 1500
 
+# Maximum allowed unused headroom (cap - actual LOC) for a grandfathered legacy module
+# before CI requires lowering its ceiling in LEGACY_MODULE_SIZE_RATCHET.
+MAX_RATCHET_HEADROOM_LOC: int = 20
+
 # Explicit per-file LOC ratchet ceilings for deferred legacy monoliths in research/.
-# Ceilings include features already merged on the rebase target a613b78f.
-# Modules listed here may shrink over follow-up waves but must never grow past their cap.
+# Every ceiling matches actual LOC (0 unburned headroom); modules may shrink over
+# follow-up waves (with caps lowered in the same PR) and must never grow past their cap.
 LEGACY_MODULE_SIZE_RATCHET: dict[str, int] = {
-    "research/humanizer_engine.py": 3800,
-    "research/cloud_ai.py": 3520,
-    "research/local_sidecars.py": 3580,
-    "research/graph_bridge.py": 3280,
-    "research/mcp_hub.py": 2990,
-    "research/model_hub.py": 2840,
-    "research/conformance.py": 2800,
-    "research/skill_learner.py": 2260,
-    "research/conversation_dag.py": 2120,
-    "research/pai_setup.py": 2010,
-    "research/eval_harness.py": 1910,
-    "research/hardware_deep_probe.py": 1840,
-    "research/plugin_manager.py": 1830,
-    "research/local_rag.py": 2560,
-    "research/automation.py": 1740,
-    "research/mcp_client.py": 1740,
-    "research/terminal_executor.py": 1660,
-    "research/ingest.py": 1660,
-    "research/thinking_engine.py": 1540,
+    "research/eval_harness.py": 1881,
+    "research/hardware_deep_probe.py": 1821,
+    "research/mcp_client.py": 1735,
+    "research/automation.py": 1721,
+    "research/plugin_manager.py": 1710,
+    "research/terminal_executor.py": 1640,
+    "research/ingest.py": 1632,
+    "research/thinking_engine.py": 1528,
 }
 
 
@@ -363,6 +356,34 @@ def scan_file(
                     ),
                 )
             )
+        elif rel_path in ratchet_map:
+            if loc <= max_research_loc:
+                violations.append(
+                    BoundaryViolation(
+                        rel_path=rel_path,
+                        lineno=1,
+                        rule="STALE_RATCHET_HEADROOM",
+                        message=(
+                            f"Module has {loc} LOC (at or below default ceiling of "
+                            f"{max_research_loc} LOC); remove it from "
+                            "LEGACY_MODULE_SIZE_RATCHET."
+                        ),
+                    )
+                )
+            elif limit - loc > MAX_RATCHET_HEADROOM_LOC:
+                violations.append(
+                    BoundaryViolation(
+                        rel_path=rel_path,
+                        lineno=1,
+                        rule="STALE_RATCHET_HEADROOM",
+                        message=(
+                            f"Module has {loc} LOC, sitting {limit - loc} LOC below "
+                            f"ratchet ceiling of {limit} LOC (max allowed headroom: "
+                            f"{MAX_RATCHET_HEADROOM_LOC} LOC); lower its ceiling in "
+                            "LEGACY_MODULE_SIZE_RATCHET."
+                        ),
+                    )
+                )
 
     for node in ast.walk(tree):
         if check_syspath:
