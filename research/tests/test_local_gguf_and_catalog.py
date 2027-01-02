@@ -620,5 +620,308 @@ class TestRemoteCatalogRefresh(unittest.TestCase):
         )
 
 
+class TestGgufRootScanCache(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        self.root_dir = self.tmp_path / "empty_models"
+        self.root_dir.mkdir(parents=True, exist_ok=True)
+        (self.root_dir / "readme.txt").write_text("not a model", encoding="utf-8")
+        bridge_server._invalidate_gguf_root_scan_cache()
+
+    def tearDown(self):
+        bridge_server._invalidate_gguf_root_scan_cache()
+        self.tmp.cleanup()
+
+    def _watch_folders(self) -> list[dict]:
+        return [
+            {
+                "path": str(self.root_dir),
+                "label": "empty_models",
+                "model_count": 0,
+                "exists": True,
+            }
+        ]
+
+    def test_zero_model_root_caches_fallback_scan_and_skips_repeat_walk(self):
+        import desktop.bridge.models_storage as models_storage
+
+        with (
+            mock.patch.object(
+                models_storage._gguf_indexer,
+                "list_watch_folders",
+                return_value=self._watch_folders(),
+            ),
+            mock.patch.object(
+                models_storage,
+                "_iter_safe_gguf_files",
+                wraps=models_storage._iter_safe_gguf_files,
+            ) as mock_iter,
+        ):
+            first = models_storage.list_external_gguf_roots_info()
+            second = models_storage.list_external_gguf_roots_info()
+
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["gguf_count"], 0)
+        self.assertEqual(second, first)
+        self.assertEqual(mock_iter.call_count, 1)
+
+    def test_root_mtime_change_triggers_rescan(self):
+        import desktop.bridge.models_storage as models_storage
+
+        with (
+            mock.patch.object(
+                models_storage._gguf_indexer,
+                "list_watch_folders",
+                return_value=self._watch_folders(),
+            ),
+            mock.patch.object(
+                models_storage,
+                "_iter_safe_gguf_files",
+                wraps=models_storage._iter_safe_gguf_files,
+            ) as mock_iter,
+        ):
+            first = models_storage.list_external_gguf_roots_info()
+            self.assertEqual(first[0]["gguf_count"], 0)
+            self.assertEqual(mock_iter.call_count, 1)
+
+            gguf_path = self.root_dir / "added-model.gguf"
+            gguf_path.write_bytes(_build_synthetic_gguf())
+            st = os.stat(self.root_dir)
+            os.utime(self.root_dir, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+
+            second = models_storage.list_external_gguf_roots_info()
+            self.assertEqual(second[0]["gguf_count"], 1)
+            self.assertEqual(mock_iter.call_count, 2)
+
+    def test_ttl_expiry_triggers_rescan(self):
+        import desktop.bridge.models_storage as models_storage
+
+        now = [1000.0]
+
+        with (
+            mock.patch.object(
+                models_storage._gguf_indexer,
+                "list_watch_folders",
+                return_value=self._watch_folders(),
+            ),
+            mock.patch.object(
+                models_storage,
+                "_iter_safe_gguf_files",
+                wraps=models_storage._iter_safe_gguf_files,
+            ) as mock_iter,
+            mock.patch.object(
+                models_storage.time,
+                "monotonic",
+                side_effect=lambda: now[0],
+            ),
+        ):
+            models_storage.list_external_gguf_roots_info()
+            now[0] += models_storage._GGUF_ROOT_SCAN_CACHE_TTL - 1.0
+            models_storage.list_external_gguf_roots_info()
+            self.assertEqual(mock_iter.call_count, 1)
+
+            now[0] += 2.0
+            models_storage.list_external_gguf_roots_info()
+            self.assertEqual(mock_iter.call_count, 2)
+
+    def test_force_refresh_and_invalidate_cache_trigger_rescan(self):
+        import desktop.bridge.models_storage as models_storage
+
+        with (
+            mock.patch.object(
+                models_storage._gguf_indexer,
+                "list_watch_folders",
+                return_value=self._watch_folders(),
+            ),
+            mock.patch.object(
+                models_storage,
+                "_iter_safe_gguf_files",
+                wraps=models_storage._iter_safe_gguf_files,
+            ) as mock_iter,
+        ):
+            models_storage.list_external_gguf_roots_info()
+            self.assertEqual(mock_iter.call_count, 1)
+
+            models_storage.list_external_gguf_roots_info(force_refresh=True)
+            self.assertEqual(mock_iter.call_count, 2)
+
+            models_storage.list_external_gguf_roots_info()
+            self.assertEqual(mock_iter.call_count, 2)
+
+            bridge_server.invalidate_local_models_cache()
+            self.assertEqual(len(models_storage._GGUF_ROOT_SCAN_CACHE), 0)
+
+            models_storage.list_external_gguf_roots_info()
+            self.assertEqual(mock_iter.call_count, 3)
+
+    def test_get_models_gguf_roots_route_forwards_refresh_query_param(self):
+        from desktop.bridge.router import RouteContext
+        from desktop.bridge.routes import models as models_routes
+
+        sent: list[dict] = []
+
+        class _FakeHandler:
+            def _send_json(self, payload, status=200):
+                sent.append({"payload": payload, "status": status})
+
+        handler = _FakeHandler()
+        with mock.patch.object(
+            models_routes,
+            "list_external_gguf_roots_info",
+            return_value=[],
+        ) as mock_list:
+            models_routes.get_models_gguf_roots(
+                handler,
+                RouteContext(
+                    method="GET", path="/api/models/gguf_roots", query_params={}
+                ),
+            )
+            models_routes.get_models_gguf_roots(
+                handler,
+                RouteContext(
+                    method="GET",
+                    path="/api/models/gguf_roots",
+                    query_params={"refresh": ["1"]},
+                ),
+            )
+
+        self.assertEqual(
+            mock_list.call_args_list,
+            [mock.call(force_refresh=False), mock.call(force_refresh=True)],
+        )
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(sent[0]["payload"]["success"])
+
+    def test_stat_failure_bypasses_cache_fail_closed(self):
+        import desktop.bridge.models_storage as models_storage
+
+        real_stat = os.stat
+        target_str = str(self.root_dir)
+
+        def flaky_stat(path, *args, **kwargs):
+            if str(path) == target_str and not args and not kwargs:
+                raise OSError("stat failed")
+            return real_stat(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(
+                models_storage._gguf_indexer,
+                "list_watch_folders",
+                return_value=self._watch_folders(),
+            ),
+            mock.patch.object(
+                models_storage,
+                "_iter_safe_gguf_files",
+                return_value=[],
+            ) as mock_iter,
+            mock.patch.object(models_storage.os, "stat", side_effect=flaky_stat),
+        ):
+            res = models_storage.list_external_gguf_roots_info()
+
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["gguf_count"], 0)
+        self.assertEqual(mock_iter.call_count, 1)
+        self.assertEqual(len(models_storage._GGUF_ROOT_SCAN_CACHE), 0)
+
+
+class TestInspectGgufMetadataNegativeCache(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp.name)
+        self.mrm = bridge_server._model_resource_manager_mod
+        self.mrm._GGUF_METADATA_CACHE.clear()
+
+    def tearDown(self):
+        self.mrm._GGUF_METADATA_CACHE.clear()
+        self.tmp.cleanup()
+
+    def test_corrupt_gguf_errors_are_cached_with_exact_error_schema(self):
+        cases = [
+            ("bad_magic.gguf", b"NOTG" + b"\x00" * 32, "magic"),
+            (
+                "bad_version.gguf",
+                b"GGUF" + struct.pack("<IQQ", 99, 0, 0),
+                "unsupported gguf version",
+            ),
+            (
+                "bad_counts.gguf",
+                b"GGUF" + struct.pack("<IQQ", 3, 999999, 0),
+                "limit exceeded",
+            ),
+            ("truncated.gguf", b"GGUF\x03\x00", "eof"),
+        ]
+        for filename, payload, expected_err in cases:
+            with self.subTest(filename=filename):
+                p = self.tmp_path / filename
+                p.write_bytes(payload)
+                first = self.mrm.inspect_gguf_metadata(p)
+                self.assertFalse(first["valid"])
+                self.assertIn(expected_err, first["error"].lower())
+                self.assertNotIn("path", first)
+
+                with mock.patch.object(
+                    Path, "open", side_effect=AssertionError("should not reopen")
+                ):
+                    second = self.mrm.inspect_gguf_metadata(p)
+
+                self.assertEqual(second, first)
+                self.assertNotIn("path", second)
+
+    def test_corrupt_gguf_cache_invalidates_on_mtime_or_size_change(self):
+        p = self.tmp_path / "mutable.gguf"
+        p.write_bytes(b"NOTG" + b"\x00" * 32)
+        first = self.mrm.inspect_gguf_metadata(p)
+        self.assertFalse(first["valid"])
+
+        # Change file size and contents to a valid GGUF header
+        p.write_bytes(_build_synthetic_gguf())
+        second = self.mrm.inspect_gguf_metadata(p)
+        self.assertTrue(second["valid"], second)
+        self.assertEqual(second["path"], str(p))
+
+        # Replace back with corrupt bytes of same size but bumped mtime_ns
+        corrupt_same_size = b"NOTG" + b"\x00" * (p.stat().st_size - 4)
+        st_before = p.stat()
+        p.write_bytes(corrupt_same_size)
+        os.utime(p, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 5_000_000_000))
+        third = self.mrm.inspect_gguf_metadata(p)
+        self.assertFalse(third["valid"])
+        self.assertNotIn("path", third)
+
+    def test_oserror_is_not_cached_and_retries(self):
+        p = self.tmp_path / "transient.gguf"
+        p.write_bytes(_build_synthetic_gguf())
+
+        with mock.patch.object(
+            Path, "open", side_effect=PermissionError("transient lock")
+        ):
+            first = self.mrm.inspect_gguf_metadata(p)
+
+        self.assertFalse(first["valid"])
+        self.assertIn("io error", first["error"].lower())
+        self.assertEqual(len(self.mrm._GGUF_METADATA_CACHE), 0)
+
+        second = self.mrm.inspect_gguf_metadata(p)
+        self.assertTrue(second["valid"], second)
+
+    def test_missing_and_symlink_paths_are_not_cached(self):
+        missing = self.tmp_path / "does_not_exist.gguf"
+        res_missing = self.mrm.inspect_gguf_metadata(missing)
+        self.assertFalse(res_missing["valid"])
+        self.assertEqual(len(self.mrm._GGUF_METADATA_CACHE), 0)
+
+        target = self.tmp_path / "real.gguf"
+        target.write_bytes(_build_synthetic_gguf())
+        link = self.tmp_path / "link.gguf"
+        try:
+            os.symlink(target, link)
+        except (OSError, NotImplementedError):
+            return
+        res_link = self.mrm.inspect_gguf_metadata(link)
+        self.assertFalse(res_link["valid"])
+        self.assertEqual(len(self.mrm._GGUF_METADATA_CACHE), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

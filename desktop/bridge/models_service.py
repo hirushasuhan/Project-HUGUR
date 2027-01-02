@@ -183,7 +183,12 @@ from .models_ollama import (
     set_current_model,
 )
 from .models_storage import (
+    _GGUF_ROOT_SCAN_CACHE,
+    _GGUF_ROOT_SCAN_CACHE_LOCK,
+    _GGUF_ROOT_SCAN_CACHE_MAX,
+    _GGUF_ROOT_SCAN_CACHE_TTL,
     _inspect_and_enrich_gguf_file,
+    _invalidate_gguf_root_scan_cache,
     _is_safe_delete_target,
     _is_safe_relative_entry,
     _persist_external_gguf_root,

@@ -8,9 +8,12 @@ import os
 import re
 import shutil
 import sys
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +50,7 @@ from .models_config import (
     get_pai_config_path,
 )
 from .models_ollama import (
+    _register_local_models_cache_invalidator,
     ensure_ollama_server,
     get_all_installed_local_models,
     get_current_model,
@@ -1021,7 +1025,27 @@ def save_external_gguf_roots(roots: list[str]) -> bool:
             return False
 
 
-def list_external_gguf_roots_info() -> list[dict[str, Any]]:
+_GGUF_ROOT_SCAN_CACHE_LOCK = threading.Lock()
+_GGUF_ROOT_SCAN_CACHE: OrderedDict[tuple[str, int], tuple[float, int]] = OrderedDict()
+_GGUF_ROOT_SCAN_CACHE_TTL: float = 20.0
+_GGUF_ROOT_SCAN_CACHE_MAX: int = 256
+_GGUF_ROOT_SCAN_GENERATION: int = 0
+
+
+def _invalidate_gguf_root_scan_cache() -> None:
+    """Clear cached per-root GGUF fallback scan counts."""
+    global _GGUF_ROOT_SCAN_GENERATION
+    with _GGUF_ROOT_SCAN_CACHE_LOCK:
+        _GGUF_ROOT_SCAN_CACHE.clear()
+        _GGUF_ROOT_SCAN_GENERATION += 1
+
+
+_register_local_models_cache_invalidator(_invalidate_gguf_root_scan_cache)
+
+
+def list_external_gguf_roots_info(
+    force_refresh: bool = False,
+) -> list[dict[str, Any]]:
     """Lists all persisted watch folders from LocalGGUFIndexer with valid GGUF counts (backward-compatible schema)."""
     info: list[dict[str, Any]] = []
     try:
@@ -1043,10 +1067,48 @@ def list_external_gguf_roots_info() -> list[dict[str, Any]]:
             and root_p.is_dir()
             and not ingest._is_symlink_or_reparse(str(root_p))
         ):
-            for f in _iter_safe_gguf_files(root_p, max_depth=3):
-                meta = _model_resource_manager_mod.inspect_gguf_metadata(f)
-                if meta.get("valid"):
-                    valid_cnt += 1
+            cache_key: tuple[str, int] | None = None
+            try:
+                st = os.stat(root_p)
+                resolved_root = str(root_p.resolve())
+                mtime_ns = int(getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+                cache_key = (resolved_root, mtime_ns)
+            except OSError:
+                cache_key = None
+
+            cached_cnt: int | None = None
+            scan_gen = 0
+            with _GGUF_ROOT_SCAN_CACHE_LOCK:
+                scan_gen = _GGUF_ROOT_SCAN_GENERATION
+                if cache_key is not None and not force_refresh:
+                    entry = _GGUF_ROOT_SCAN_CACHE.get(cache_key)
+                    if entry is not None:
+                        ts, cnt = entry
+                        if (time.monotonic() - ts) < _GGUF_ROOT_SCAN_CACHE_TTL:
+                            _GGUF_ROOT_SCAN_CACHE.move_to_end(cache_key)
+                            cached_cnt = cnt
+                        else:
+                            _GGUF_ROOT_SCAN_CACHE.pop(cache_key, None)
+
+            if cached_cnt is not None:
+                valid_cnt = cached_cnt
+            else:
+                for f in _iter_safe_gguf_files(root_p, max_depth=3):
+                    meta = _model_resource_manager_mod.inspect_gguf_metadata(f)
+                    if meta.get("valid"):
+                        valid_cnt += 1
+                if cache_key is not None:
+                    with _GGUF_ROOT_SCAN_CACHE_LOCK:
+                        if _GGUF_ROOT_SCAN_GENERATION == scan_gen:
+                            _GGUF_ROOT_SCAN_CACHE[cache_key] = (
+                                time.monotonic(),
+                                valid_cnt,
+                            )
+                            _GGUF_ROOT_SCAN_CACHE.move_to_end(cache_key)
+                            while (
+                                len(_GGUF_ROOT_SCAN_CACHE) > _GGUF_ROOT_SCAN_CACHE_MAX
+                            ):
+                                _GGUF_ROOT_SCAN_CACHE.popitem(last=False)
         info.append(
             {
                 "path": root_str,

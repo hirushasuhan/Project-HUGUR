@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -975,6 +976,14 @@ _LOCAL_MODELS_CACHE_TTL: float = 10.0
 _LOCAL_MODELS_NEGATIVE_TTL: float = 3.0
 _LOCAL_MODELS_INFLIGHT: threading.Event | None = None
 _LOCAL_MODELS_GENERATION: int = 0
+_LOCAL_MODELS_CACHE_INVALIDATORS: list[Callable[[], None]] = []
+
+
+def _register_local_models_cache_invalidator(fn: Callable[[], None]) -> None:
+    """Register an additional cache-invalidation callback invoked by invalidate_local_models_cache."""
+    with _LOCAL_MODELS_CACHE_LOCK:
+        if fn not in _LOCAL_MODELS_CACHE_INVALIDATORS:
+            _LOCAL_MODELS_CACHE_INVALIDATORS.append(fn)
 
 
 def invalidate_local_models_cache() -> None:
@@ -984,7 +993,10 @@ def invalidate_local_models_cache() -> None:
         _LOCAL_MODELS_CACHE = None
         _LOCAL_MODELS_CACHE_TS = 0.0
         _LOCAL_MODELS_GENERATION += 1
+        invalidators = list(_LOCAL_MODELS_CACHE_INVALIDATORS)
     _invalidate_ollama_vision_cache()
+    for inv in invalidators:
+        inv()
 
 
 def _materialize_local_models(models: list[dict[str, Any]]) -> list[dict[str, Any]]:

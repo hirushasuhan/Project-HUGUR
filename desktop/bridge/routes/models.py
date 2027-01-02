@@ -123,7 +123,14 @@ def get_models_hf_files(self: Any, ctx: RouteContext) -> None:
 
 
 def get_models_gguf_roots(self: Any, ctx: RouteContext) -> None:
-    self._send_json({"success": True, "roots": list_external_gguf_roots_info()})
+    refresh_raw = ctx.query_params.get("refresh", ["0"])[0].strip().lower()
+    force_refresh = refresh_raw in ("1", "true", "yes", "on")
+    self._send_json(
+        {
+            "success": True,
+            "roots": list_external_gguf_roots_info(force_refresh=force_refresh),
+        }
+    )
 
 
 def get_hub_search(self: Any, ctx: RouteContext) -> None:
