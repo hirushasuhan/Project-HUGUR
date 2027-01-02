@@ -248,15 +248,37 @@ export async function fetchBridgeJson(pathOrUrl, options = {}) {
           message: "The local HUGUR bridge encountered a server error. Try again shortly.",
         };
       }
-      const safeServerMsg = (data && typeof data.error === "string" && data.error.trim().length > 0 && data.error.trim().length < 180)
+      const fieldErrors = (data && Array.isArray(data.field_errors))
+        ? data.field_errors.filter((fe) => fe && typeof fe === "object")
+        : [];
+      const errorCode = (data && typeof data.error_code === "string")
+        ? data.error_code.trim()
+        : "";
+      let safeServerMsg = (data && typeof data.error === "string" && data.error.trim().length > 0 && data.error.trim().length < 240)
         ? data.error.trim()
         : `Request failed (HTTP ${res.status}).`;
+      if (fieldErrors.length > 0) {
+        const formattedFields = fieldErrors
+          .slice(0, 3)
+          .map((fe) => {
+            const fname = typeof fe.field === "string" ? fe.field.trim() : "";
+            const fmsg = typeof fe.message === "string" ? fe.message.trim() : "";
+            return fname && fmsg ? `${fname}: ${fmsg}` : (fmsg || fname);
+          })
+          .filter(Boolean)
+          .join("; ");
+        if (formattedFields && !safeServerMsg.includes(formattedFields) && safeServerMsg.length + formattedFields.length < 260) {
+          safeServerMsg = `${safeServerMsg} (${formattedFields})`;
+        }
+      }
       return {
         ok: false,
         kind: "http",
         status: res.status,
         data,
         message: safeServerMsg,
+        ...(errorCode ? { errorCode } : {}),
+        ...(fieldErrors.length > 0 ? { fieldErrors } : {}),
       };
     }
 
