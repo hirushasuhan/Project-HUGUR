@@ -81,7 +81,7 @@ import { DisclosureOverlayController } from "../models/model_hub.js";
 import { closePresetEditorDrawer, syncPresetFromSession } from "../presets/presets_controller.js";
 import { buildStarterCardsHtml } from "../projects/workspace_providers.js";
 import { setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
-import { showPaiConfirm, showPaiPrompt } from "../security/trust_drawer.js";
+import { showPaiConfirm, showPaiPrompt } from "../ui/modals.js";
 import { escapeHtml, formatMarkdown, regeneratePrompt } from "../settings/updater_controller.js";
 import { API_BASE } from "../state/store.js";
 import { clearChatFindHighlights } from "../ui/command_palette.js";

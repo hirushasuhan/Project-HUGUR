@@ -24,8 +24,8 @@ ESLINT_DIR = REPO_ROOT / "tools" / "eslint"
 ESLINT_CONFIG = REPO_ROOT / "eslint.config.mjs"
 DESKTOP_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
-EXPECTED_FIRST_PARTY_UI_JS_COUNT = 51
-EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 88
+EXPECTED_FIRST_PARTY_UI_JS_COUNT = 73
+EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 110
 ESLINT_ALL_TARGETS = (
     "desktop/ui",
     "tests",
@@ -894,6 +894,94 @@ run().catch((err) => {
             0,
             f"compat/globals.js must remain exempted from global-mutation ban, got: {msgs_compat}",
         )
+
+    def test_max_lines_ratchet_positive_and_negative_controls(self) -> None:
+        eslint_bin = _resolve_eslint_bin()
+        self.assertTrue(eslint_bin.is_file())
+
+        def _lint_stdin(filename: str, code: str) -> tuple[int, list[dict]]:
+            proc = subprocess.run(
+                [
+                    str(eslint_bin),
+                    "--config",
+                    str(ESLINT_CONFIG),
+                    "--format",
+                    "json",
+                    "--stdin",
+                    "--stdin-filename",
+                    filename,
+                ],
+                cwd=str(REPO_ROOT),
+                input=code,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            results = json.loads(proc.stdout)
+            messages = results[0].get("messages", []) if results else []
+            return proc.returncode, messages
+
+        # Positive control: a 1,500-line module under desktop/ui/modules/ passes.
+        ok_body = "export const ok = 1;\n" + ("// ok\n" * 1499)
+        rc_ok, msgs_ok = _lint_stdin("desktop/ui/modules/ui/max_lines_ok.js", ok_body)
+        self.assertEqual(
+            rc_ok,
+            0,
+            f"1,500-line module must pass default max-lines cap, got: {msgs_ok}",
+        )
+
+        # Negative control: a 1,501-line module under desktop/ui/modules/ fails with max-lines.
+        too_long_body = "export const ok = 1;\n" + ("// over\n" * 1500)
+        rc_bad, msgs_bad = _lint_stdin(
+            "desktop/ui/modules/ui/max_lines_over.js", too_long_body
+        )
+        self.assertEqual(
+            rc_bad,
+            1,
+            f"1,501-line module must fail default max-lines cap, got rc={rc_bad}: {msgs_bad}",
+        )
+        self.assertTrue(
+            any(
+                m.get("ruleId") == "max-lines" and m.get("severity") == 2
+                for m in msgs_bad
+            ),
+            f"Expected blocking max-lines error for 1,501-line module, got: {msgs_bad}",
+        )
+
+        # Negative control: growing a ratcheted legacy file by 1 line fails max-lines.
+        legacy_over = "export const ok = 1;\n" + ("// legacy\n" * 1610)
+        rc_legacy, msgs_legacy = _lint_stdin(
+            "desktop/ui/modules/models/header_memory.js", legacy_over
+        )
+        self.assertEqual(
+            rc_legacy,
+            1,
+            f"Growing ratcheted legacy module past its cap must fail, got rc={rc_legacy}: {msgs_legacy}",
+        )
+        self.assertTrue(
+            any(
+                m.get("ruleId") == "max-lines" and m.get("severity") == 2
+                for m in msgs_legacy
+            ),
+            f"Expected blocking max-lines error on legacy ratchet overflow, got: {msgs_legacy}",
+        )
+
+        # None of the six decomposed monoliths may have a legacy max-lines override.
+        config_text = ESLINT_CONFIG.read_text(encoding="utf-8")
+        for decomposed in (
+            "desktop/ui/modules/security/trust_drawer.js",
+            "desktop/ui/modules/office/virtual_office.js",
+            "desktop/ui/modules/chat/folders.js",
+            "desktop/ui/modules/models/hardware_fit.js",
+            "desktop/ui/modules/chat/bulk_select.js",
+            "desktop/ui/modules/chat/archiving.js",
+        ):
+            self.assertNotIn(
+                decomposed,
+                config_text,
+                f"Decomposed module {decomposed} must not carry a legacy max-lines override",
+            )
 
 
 if __name__ == "__main__":

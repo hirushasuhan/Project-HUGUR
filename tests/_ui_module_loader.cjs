@@ -37,6 +37,8 @@ function readAllUiModulesSource() {
     .map((file) =>
       fs
         .readFileSync(file, "utf8")
+        .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];?\s*$/gm, "")
+        .replace(/^export\s+\*\s+from\s+["'][^"']+["'];?\s*$/gm, "")
         .replace(/^export\s+(?=(?:async\s+)?function\b|class\b|const\b|let\b|var\b)/gm, "")
     )
     .join("\n");

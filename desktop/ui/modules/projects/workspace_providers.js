@@ -76,7 +76,7 @@ import {
 } from "../models/header_memory.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import { ensureOfficePolling, renderTeamRoster } from "../office/virtual_office.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
+import { showPaiConfirm } from "../ui/modals.js";
 import { showPreflightModal, switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
 import { escapeHtml } from "../settings/updater_controller.js";
 import {

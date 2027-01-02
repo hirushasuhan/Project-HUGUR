@@ -51,7 +51,7 @@ import { updateUnifiedHeaderTrigger } from "../models/header_memory.js";
 import { DisclosureOverlayController, _modalA11yController } from "../models/model_hub.js";
 import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
 import { ragSettings } from "../rag/documents_drawer.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
+import { showPaiConfirm } from "../ui/modals.js";
 import { escapeHtml, formatMarkdown } from "../settings/updater_controller.js";
 import { API_BASE, cloudProviders, configuredCloudModels } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";

@@ -93,7 +93,6 @@ import { syncChatOptionsUI } from "../models/hardware_fit.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import { invalidateSkillsCache, openSkillDistillModal } from "../office/virtual_office.js";
 import {
-  TrustStateStore,
   __set_activeProjectFiles,
   __set_activeProjectFilesPath,
   __set_projectEditorLoadSeq,
@@ -109,11 +108,11 @@ import {
   projectEditorLoadSeq,
   resetProjectEditorState,
   saveCurrentProjectFile,
-  showPaiModal,
-  showPaiPrompt,
   syncProjectEditorUI,
   updateActiveProjectUI,
-} from "../security/trust_drawer.js";
+} from "../projects/project_editor.js";
+import { TrustStateStore } from "../security/trust_drawer.js";
+import { showPaiModal, showPaiPrompt } from "../ui/modals.js";
 import {
   copyToClipboard,
   escapeHtml,

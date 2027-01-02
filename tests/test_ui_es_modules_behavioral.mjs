@@ -73,6 +73,7 @@ const importMod = await import("../desktop/ui/modules/chat/import_modal.js");
 const historyMod = await import("../desktop/ui/modules/chat/history_db.js");
 const archivingMod = await import("../desktop/ui/modules/chat/archiving.js");
 const trustMod = await import("../desktop/ui/modules/security/trust_drawer.js");
+const projectEditorMod = await import("../desktop/ui/modules/projects/project_editor.js");
 const diagMod = await import("../desktop/ui/modules/diagnostics/health_logs.js");
 const loadSettingsMod = await import("../desktop/ui/modules/models/load_settings_drawer.js");
 const cmdPaletteMod = await import("../desktop/ui/modules/ui/command_palette.js");
@@ -80,9 +81,9 @@ const compareMod = await import("../desktop/ui/modules/chat/compare.js");
 const compatMod = await import("../desktop/ui/modules/compat/globals.js");
 
 describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js)", () => {
-  it("loads all 35 domain ES modules and exposes only allowlisted legacy-script globals", () => {
+  it("loads all 57 domain ES modules and exposes only allowlisted legacy-script globals", () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.equal(mainMod.LOADED_UI_MODULES.length, 35);
+    assert.equal(mainMod.LOADED_UI_MODULES.length, 57);
     assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
     assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
     assert.equal(typeof globalThis.showToast, "function");
@@ -196,11 +197,12 @@ describe("6. Chat archiving helpers (modules/chat/archiving.js)", () => {
   });
 });
 
-describe("7. TrustStateStore & workspace path normalization (modules/security/trust_drawer.js)", () => {
+describe("7. TrustStateStore & workspace path normalization (modules/security/trust_drawer.js, projects/project_editor.js)", () => {
   it("normalizes workspace relative paths across POSIX and Windows separators", () => {
     assert.equal(typeof trustMod.TrustStateStore, "object");
-    assert.equal(trustMod.normalizeWorkspaceRelPath("src\\app\\main.py"), "src/app/main.py");
-    assert.equal(trustMod.normalizeWorkspaceRelPath("./desktop/ui/index.html"), "desktop/ui/index.html");
+    assert.equal(typeof trustMod.normalizeWorkspaceRelPath, "undefined");
+    assert.equal(projectEditorMod.normalizeWorkspaceRelPath("src\\app\\main.py"), "src/app/main.py");
+    assert.equal(projectEditorMod.normalizeWorkspaceRelPath("./desktop/ui/index.html"), "desktop/ui/index.html");
   });
 });
 

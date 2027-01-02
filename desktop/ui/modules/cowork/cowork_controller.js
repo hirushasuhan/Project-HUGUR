@@ -13,7 +13,7 @@ import {
 import { showToast } from "../client/lifecycle.js";
 import { _activeOfficeRunId, fetchOfficeStatusOnce, openSkillDistillModal } from "../office/virtual_office.js";
 import { _soloTaskDispatchErrors, loadSupervisorRuns, triggerSoloTaskAutoRun, updateActiveRunsSummary } from "../projects/workspace_providers.js";
-import { showPaiAlert, showPaiConfirm } from "../security/trust_drawer.js";
+import { showPaiAlert, showPaiConfirm } from "../ui/modals.js";
 import { escapeHtml } from "../settings/updater_controller.js";
 import { activeProjectPath, pathsMatch } from "../chat/renderer.js";
 import { WorkspaceContextStore } from "../state/workspace_context_store.js";

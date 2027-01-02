@@ -25,7 +25,8 @@ import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } fro
 import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
 import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
 import { ragSettings } from "../rag/documents_drawer.js";
-import { loadProjectFiles, showPaiConfirm } from "../security/trust_drawer.js";
+import { loadProjectFiles } from "../projects/project_editor.js";
+import { showPaiConfirm } from "../ui/modals.js";
 import {
   _applyInlineMd,
   _buildCodeBlockHeaderInnerHtml,

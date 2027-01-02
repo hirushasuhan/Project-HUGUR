@@ -61,8 +61,49 @@ export default [
         ...SHARED_FIRST_PARTY_GLOBALS,
       },
     },
-    rules: STRICT_JS_RULES,
+    rules: {
+      ...STRICT_JS_RULES,
+      "max-lines": [
+        "error",
+        {
+          max: 1500,
+          skipBlankLines: false,
+          skipComments: false,
+        },
+      ],
+    },
   },
+  // Explicit per-file max-lines ratchets for legacy UI modules > 1,500 lines
+  // (legacy files may shrink, never grow; newly created and decomposed modules
+  // inherit the 1,500-line default cap above).
+  ...[
+    ["desktop/ui/modules/chat/renderer.js", 3546],
+    ["desktop/ui/modules/projects/workspace_providers.js", 3274],
+    ["desktop/ui/modules/chat/dag_branches.js", 2981],
+    ["desktop/ui/modules/chat/compare.js", 2968],
+    ["desktop/ui/modules/models/model_hub.js", 2921],
+    ["desktop/ui/modules/chat/followups.js", 2846],
+    ["desktop/ui/modules/settings/updater_controller.js", 2843],
+    ["desktop/ui/modules/client/lifecycle.js", 2407],
+    ["desktop/ui/modules/chat/dispatcher.js", 2271],
+    ["desktop/ui/modules/chat/history_db.js", 2139],
+    ["desktop/ui/modules/ui/command_palette.js", 1742],
+    ["desktop/ui/modules/presets/presets_controller.js", 1714],
+    ["desktop/ui/modules/rag/documents_drawer.js", 1619],
+    ["desktop/ui/modules/models/header_memory.js", 1610],
+  ].map(([filePath, maxLines]) => ({
+    files: [filePath],
+    rules: {
+      "max-lines": [
+        "error",
+        {
+          max: maxLines,
+          skipBlankLines: false,
+          skipComments: false,
+        },
+      ],
+    },
+  })),
   {
     files: ["desktop/ui/modules/**/*.js"],
     ignores: ["desktop/ui/modules/compat/globals.js"],

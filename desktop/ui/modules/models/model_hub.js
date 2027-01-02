@@ -17,7 +17,7 @@ import { closeMemoryOptimizerModal } from "./header_memory.js";
 import { closeModelLoadSettingsDrawer, openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
 import { closeMcpSecretModal } from "../office/virtual_office.js";
 import { dismissPreflightModal } from "../projects/workspace_providers.js";
-import { showPaiPrompt } from "../security/trust_drawer.js";
+import { showPaiPrompt } from "../ui/modals.js";
 import { escapeHtml } from "../settings/updater_controller.js";
 import { API_BASE, uiActionHandlers } from "../state/store.js";
 import { closeCommandPalette, closeShortcutsHelpModal, isElementVisibleOverlay } from "../ui/command_palette.js";

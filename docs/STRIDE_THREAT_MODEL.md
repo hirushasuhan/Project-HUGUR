@@ -1,6 +1,6 @@
 # STRIDE Threat Model
 
-> **Living Security Analysis (synced 2027-01-01)**
+> **Living Security Analysis (synced 2027-01-02)**
 >
 > **Mandatory Maintenance Rule (see [AGENTS.md](../AGENTS.md)):** Whenever any feature, endpoint, transport, IPC channel, provider, MCP/plugin integration, automation capability, storage format, or sandbox/updater flow is added, modified, or removed, this STRIDE model, [TRUST_BOUNDARY_DIAGRAM.md](TRUST_BOUNDARY_DIAGRAM.md), and [THREAT_MODEL.md](THREAT_MODEL.md) **must be updated in the same change**.
 >
@@ -1661,3 +1661,16 @@ T246 combined-alias follow-up: trusted workspace spellings include the original 
 | Elevation of privilege | `desktop/scripts/validate_bridge_routes.py` enforces a CI schema ratchet blocking new untyped `/api/*` routes from landing without a declared `request_schema`/`query_schema`/`response_schema`. | Baseline updates can be requested in PR review; CI enforces that baseline entries match live routes without stale drift. |
 
 Verified by `tests/test_bridge_route_contracts.py` (`TestBridgeRouteSchemaAndErrorContracts`), `desktop/scripts/test_validate_bridge_routes.py`, and `tests/test_desktop_ui_sse_stream.mjs` (consuming Python-generated SSE fixtures with positive and negative controls).
+
+### T251 — Desktop UI security-boundary isolation & ESLint `max-lines` ratchets (B1/B8; 2027-01-02)
+
+| STRIDE | Threat and implemented control | Residual gap |
+| --- | --- | --- |
+| Spoofing | `desktop/ui/modules/security/trust_drawer.js` now exports only security trust-drawer symbols (`TrustStateStore`, `openMcpServerInStudio`, `renderUpdateVerificationUI`, `initSecurityDrawer`), preventing unrelated UI features from riding inside threat-model-protected `desktop/ui/modules/security/*`. | Client-side module boundaries remain defense in depth alongside loopback bridge auth on B1. |
+| Tampering | `eslint.config.mjs` enforces built-in `max-lines` (`1500` default for `desktop/ui/modules/**/*.js` plus exact per-file ratchets for the 14 remaining legacy modules) and `no-restricted-syntax` global mutation bans without adding third-party npm packages. | Changes to `eslint.config.mjs` require trust-root/CODEOWNERS review; inline ESLint disable comments must still be caught in code review. |
+| Repudiation | Separating generic modals (`ui/modals.js`), project file editing (`projects/project_editor.js`), and office control-plane/hire catalog (`office/control_plane.js`, `office/hire_catalog.js`) out of `security/trust_drawer.js` eliminates false-positive `check_threat_model_sync.py` alerts on routine UI edits. | Security review accuracy still relies on keeping `TRIGGER_RULES` aligned with security-sensitive UI paths. |
+| Information disclosure | Existing `escapeHtml()`, `sanitizeUrl()`, and MCP vault secret-detection logic (`office/mcp_registry.js`, `office/mcp_studio.js`) are preserved intact across extracted modules with zero new `LEGACY_SCRIPT_GLOBALS` exposure. | Client-side DOM escaping remains defense in depth alongside backend bridge sanitization. |
+| Denial of service | Native browser ES module loading in `desktop/ui/modules/main.js` stays zero-build, offline, and `script-src 'self'` CSP compliant while keeping decomposed modules `<= 1,500` lines. | The 14 ratcheted legacy UI modules and `desktop/ui/index.html` await future decomposition. |
+| Elevation of privilege | `registerLegacyScriptGlobals` remains capped at the existing allowlist (`<= 23` symbols) and `navigator.webdriver` test hooks remain inactive outside automated browser runs. | Automated test runs with `navigator.webdriver === true` intentionally expose module namespaces on `globalThis`. |
+
+Verified by `tools/tests/test_ui_eslint_gate.py` (`test_max_lines_ratchet_positive_and_negative_controls`), `tests/test_ui_es_modules_behavioral.mjs`, `tests/test_model_manager_fetch_coalescing.mjs`, and `desktop/scripts/test_validate_bridge_routes.py`.
