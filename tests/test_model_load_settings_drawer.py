@@ -1391,6 +1391,7 @@ const sandbox = {
   __drawerOpens: drawerOpens,
   __getCounters: () => ({ menuClosedCount, pollingTriggered, fitCacheRefreshed }),
   __setFetchMock: (fn) => { fetchMock = fn; },
+  __set__pendingPreloadModel: (v) => { sandbox._pendingPreloadModel = v; return v; },
 };
 sandbox.uiState = sandbox;
 

@@ -18,6 +18,15 @@ const _loadedScripts = new Set();
 const _inFlightFeatures = new Map();
 const _initializedFeatures = new Set();
 const _inFlightPreviewHosts = new Map();
+const _beforeFeatureInitHooks = new Map();
+
+export function registerBeforeFeatureInit(featureKey, fn) {
+  if (typeof featureKey !== "string" || typeof fn !== "function") return;
+  if (!_beforeFeatureInitHooks.has(featureKey)) {
+    _beforeFeatureInitHooks.set(featureKey, []);
+  }
+  _beforeFeatureInitHooks.get(featureKey).push(fn);
+}
 
 function _normalizeAssetPath(rawPath) {
   return String(rawPath || "")
@@ -666,6 +675,16 @@ export function ensureFeature(featureKey) {
     .then(([, mod]) => {
       if (!_initializedFeatures.has(featureKey)) {
         _initializedFeatures.add(featureKey);
+        const beforeHooks = _beforeFeatureInitHooks.get(featureKey);
+        if (beforeHooks && beforeHooks.length > 0) {
+          for (const hookFn of beforeHooks) {
+            try {
+              hookFn(mod);
+            } catch (hookErr) {
+              console.warn(`[feature_loader] beforeInit hook failed for ${featureKey}:`, hookErr);
+            }
+          }
+        }
         if (typeof entry.init === "function") {
           try {
             entry.init(mod);
@@ -792,13 +811,17 @@ export function scheduleIdleFeaturePrefetch(featureKeys = Object.keys(FEATURE_RE
   const runBatch = () => {
     const nonFinal = queue.filter((k) => k !== "virtual_office");
     const finalKeys = queue.filter((k) => k === "virtual_office");
-    Promise.all([
+    return Promise.all([
       ...nonFinal.map(loadOne),
       ensurePreviewHost("artifact_preview").catch(() => {}),
     ]).then(() => Promise.all(finalKeys.map(loadOne)));
   };
 
-  setTimeout(runBatch, 0);
+  return new Promise((resolve) => {
+    setTimeout(() => {
+      Promise.resolve(runBatch()).then(resolve, resolve);
+    }, 0);
+  });
 }
 
 /**
@@ -902,7 +925,7 @@ export function setupLazyFeatureTriggers() {
           enumerable: true,
         });
       } catch {
-        globalThis.assistantPresets = [];
+        /* ignore read-only host globals */
       }
     }
     if (!("activePresetId" in globalThis)) {
@@ -920,7 +943,7 @@ export function setupLazyFeatureTriggers() {
           enumerable: true,
         });
       } catch {
-        globalThis.activePresetId = initialPresetId;
+        /* ignore read-only host globals */
       }
     }
     if (typeof globalThis.openDeveloperLogDrawer !== "function") {
@@ -985,7 +1008,7 @@ export function setupLazyFeatureTriggers() {
           enumerable: true,
         });
       } catch {
-        globalThis.openDeveloperLogDrawer = devLogOpenStub;
+        /* ignore read-only host globals */
       }
     }
     registerLazyAsyncStub("closeDeveloperLogDrawer", "health_logs");

@@ -119,17 +119,31 @@ import {
 } from "../security/trust_drawer.js";
 import { callIfLoaded } from "../core/feature_loader.js";
 import { showPreflightModal, switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
-import { escapeHtml } from "../chat/renderer.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
 import {
   __set_activeProjectName,
   __set_activeProjectPath,
   __set_projectsData,
   activeProjectName,
   activeProjectPath,
+  escapeHtml,
   pathsMatch,
   projectsData,
 } from "../chat/renderer.js";
+import {
+  API_BASE,
+  cloudProviders as storeCloudProviders,
+  configuredCloudModels as storeConfiguredCloudModels,
+  hugurCapabilities,
+  lastTeamRosterState,
+  registerUiActionHandlers,
+  sanitizeUrl,
+  setAllowedLoopbackPorts,
+  setCloudHealth,
+  setCloudProviders,
+  setConfiguredCloudModels,
+  setHugurCapabilities,
+  setTrustedLoopbackPorts,
+} from "../state/store.js";
 
 export let _detectedPlatformOs = "unknown";
 
@@ -144,24 +158,28 @@ export async function loadCloudModels() {
       providersArr = Array.isArray(data.providers)
         ? data.providers
         : Object.entries(data.providers).map(([k, v]) => ({ id: k, ...v }));
-      window.__cloudProviders = providersArr;
-      window.__cloudHealth = data.health;
+      setCloudProviders(providersArr);
+      setCloudHealth(data.health);
       renderCloudProvidersHub(data.providers, data.active_model, data.health);
     }
     const customList = data.configured_models || [];
-    window.__configuredCloudModels = customList;
-    window.__trustedLoopbackPorts = Array.isArray(data.trusted_loopback_ports)
-      ? data.trusted_loopback_ports
-      : [];
-    window.__allowedLoopbackPorts = Array.isArray(data.allowed_loopback_ports)
-      ? data.allowed_loopback_ports
-      : [11434, 3001, 1234, 1337, 8000, 8080, 10000];
+    setConfiguredCloudModels(customList);
+    setTrustedLoopbackPorts(
+      Array.isArray(data.trusted_loopback_ports)
+        ? data.trusted_loopback_ports
+        : []
+    );
+    setAllowedLoopbackPorts(
+      Array.isArray(data.allowed_loopback_ports)
+        ? data.allowed_loopback_ports
+        : [11434, 3001, 1234, 1337, 8000, 8080, 10000]
+    );
     renderConfiguredCloudModels(customList, data.active_model, providersArr);
 
     populateModelSelectors(availableModels);
     updateAttachmentCapabilities();
-    if (window.__lastTeamRosterState) {
-      renderTeamRoster(window.__lastTeamRosterState.roster, window.__lastTeamRosterState.availableModels);
+    if (lastTeamRosterState) {
+      renderTeamRoster(lastTeamRosterState.roster, lastTeamRosterState.availableModels);
     }
     updateVirtualModelsBarActive(data.active_model || activeModel);
     return;
@@ -445,7 +463,7 @@ export function renderConfiguredCloudModels(customModels, selectedActiveModel, c
   container.innerHTML = "";
 
   const allActiveModels = [];
-  const providersList = Array.isArray(cloudProviders) ? cloudProviders : (window.__cloudProviders || []);
+  const providersList = Array.isArray(cloudProviders) ? cloudProviders : (storeCloudProviders || []);
 
   // 1. Models from connected Cloud Providers (with valid key count or zero_key/has_key)
   providersList.forEach((prov) => {
@@ -1179,7 +1197,7 @@ export function setupHumanizerTool() {
       statusPillEl.textContent = "Offline Deterministic Mode";
     }
   };
-  window._refreshHumanizerStatus = refreshHumanizerStatus;
+  registerUiActionHandlers({ _refreshHumanizerStatus: refreshHumanizerStatus });
   refreshHumanizerStatus();
 
   const updateInputCounts = () => {
@@ -2000,7 +2018,7 @@ export async function loadSystemCapabilities() {
     const res = await fetch(`${API_BASE}/api/system/capabilities`);
     if (!res.ok) return null;
     const caps = await res.json();
-    window.__HUGUR_CAPABILITIES__ = caps;
+    setHugurCapabilities(caps);
     applySystemCapabilitiesToUI(caps);
     return caps;
   } catch (err) {
@@ -2174,7 +2192,7 @@ export function applyDoctorHardwareTelemetry(data, options) {
     String(deep.os_backend || "").toLowerCase() === "win32";
 
   const elPlatform = document.getElementById("doc-platform");
-  const platformText = hw.os || data.platform || deep.os || (typeof window !== "undefined" && window.__HUGUR_CAPABILITIES__?.os_family);
+  const platformText = hw.os || data.platform || deep.os || hugurCapabilities?.os_family;
   if (elPlatform && (platformText || data.hardware)) {
     elPlatform.textContent = platformText || "Unknown OS";
   }
@@ -2238,8 +2256,8 @@ export function applyDoctorHardwareTelemetry(data, options) {
   if (inlineProfSel && !opts.keepProfile && data.profile) {
     inlineProfSel.value = data.profile;
     if (typeof _activeHwProfile !== "undefined") {
-      (typeof __set__activeHwProfile === "function" ? __set__activeHwProfile(data.profile) : (globalThis._activeHwProfile = (data.profile)));
-      (typeof __set__hwProfileInitialized === "function" ? __set__hwProfileInitialized(true) : (globalThis._hwProfileInitialized = (true)));
+      __set__activeHwProfile(data.profile);
+      __set__hwProfileInitialized(true);
     }
     if (typeof syncHardwareProfileSelects === "function") {
       syncHardwareProfileSelects(data.profile);
@@ -2274,10 +2292,6 @@ export function applyDoctorHardwareTelemetry(data, options) {
   }
 }
 
-if (typeof window !== "undefined") {
-  window.applyDoctorHardwareTelemetry = applyDoctorHardwareTelemetry;
-}
-
 export async function loadDoctorTelemetry(opts) {
   try {
     const freshParam = opts && opts.fresh ? "&fresh=1" : "";
@@ -2290,8 +2304,10 @@ export async function loadDoctorTelemetry(opts) {
 
     // Refresh shared hardware cache & update Settings concise read-only summary
     setupHardwareReadinessControls();
-    window.__refreshSettingsInlineMatrix = (profOverride) =>
-      refreshHardwareFitCache({ profileOverride: profOverride || null, force: true });
+    registerUiActionHandlers({
+      __refreshSettingsInlineMatrix: (profOverride) =>
+        refreshHardwareFitCache({ profileOverride: profOverride || null, force: true }),
+    });
     if (deep && Object.keys(deep).length > 0) {
       hwFitCache.deepHardware = deep;
       if (data.profile) {
@@ -2438,7 +2454,7 @@ export function findZeroKeyPresetForModel(modelName) {
   if (!m) return null;
   const direct = ZERO_KEY_CLOUD_PRESETS.find((p) => p.model_name === m);
   if (direct) return direct;
-  const providers = window.__cloudProviders || [];
+  const providers = storeCloudProviders || [];
   const matchedProv = providers.find((p) => p.zero_key && Array.isArray(p.models) && p.models.includes(m));
   if (matchedProv) {
     const byId = ZERO_KEY_CLOUD_PRESETS.find((p) => p.id === matchedProv.id);
@@ -2523,7 +2539,7 @@ export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
       }),
     });
     const saveData = await saveRes.json().catch(() => ({}));
-    const isBuiltinZeroKey = (window.__cloudProviders || []).some((p) => p.id === preset.id && p.zero_key);
+    const isBuiltinZeroKey = (storeCloudProviders || []).some((p) => p.id === preset.id && p.zero_key);
     if ((!saveRes.ok || !saveData.success) && !isBuiltinZeroKey) {
       if (!silent) {
         showToast(saveData.error || `Failed to activate ${preset.name}.`, "error");
@@ -2538,7 +2554,7 @@ export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
     });
     const switchData = await switchRes.json().catch(() => ({}));
     if (switchRes.ok && switchData.success) {
-      (typeof __set_activeModel === "function" ? __set_activeModel(preset.model_name) : (globalThis.activeModel = (preset.model_name)));
+      __set_activeModel(preset.model_name);
     }
 
     await loadCloudModels();
@@ -2577,18 +2593,18 @@ export async function ensureZeroKeyFallbackOnStartup(pf) {
     return;
   }
 
-  const configuredCloud = (window.__configuredCloudModels && window.__configuredCloudModels.length > 0)
-    ? window.__configuredCloudModels
+  const configuredCloud = (storeConfiguredCloudModels && storeConfiguredCloudModels.length > 0)
+    ? storeConfiguredCloudModels
     : ((pf && pf.cloud && Array.isArray(pf.cloud.configured_models)) ? pf.cloud.configured_models : []);
   const hasSavedCloudChat = configuredCloud.some((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
-  const hasUserApiKeys = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
+  const hasUserApiKeys = (storeCloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
 
   if (hasSavedCloudChat || hasUserApiKeys) {
     // Respect user's already-configured cloud model; ensure a valid model is selected if activeModel is still "auto".
     if ((!activeModel || activeModel === "auto") && configuredCloud.length > 0) {
       const firstChat = configuredCloud.find((cm) => (cm.model_type || "chat").toLowerCase() === "chat");
       if (firstChat && firstChat.model_name) {
-        (typeof __set_activeModel === "function" ? __set_activeModel(firstChat.model_name) : (globalThis.activeModel = (firstChat.model_name)));
+        __set_activeModel(firstChat.model_name);
         populateModelSelectors(availableModels);
       }
     }
@@ -2909,8 +2925,8 @@ export function updateZeroKeySetupBanner() {
   }
 
   const activePreset = findZeroKeyPresetForModel(activeModel);
-  const configuredCloud = window.__configuredCloudModels || [];
-  const hasCustomPaidKey = (window.__cloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
+  const configuredCloud = storeConfiguredCloudModels || [];
+  const hasCustomPaidKey = (storeCloudProviders || []).some((p) => !p.zero_key && (p.key_count || 0) > 0);
   const usingCustomNonZeroModel = !activePreset
     && activeModel
     && activeModel !== "auto"
@@ -3377,6 +3393,17 @@ let _projectsSetupDone = false;
 export function setupProjects() {
   if (_projectsSetupDone) return;
   _projectsSetupDone = true;
+  if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.register === "function") {
+    RightDrawerCoordinator.register("projects-workspaces", {
+      isOpen: () => {
+        const el = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+        return Boolean(el && !el.classList.contains("collapsed"));
+      },
+      close: () => {
+        setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+      },
+    });
+  }
   if (typeof DisclosureOverlayController !== "undefined") {
     DisclosureOverlayController.register("projects-workspaces-drawer", {
       panel: "#projects-workspaces-drawer",

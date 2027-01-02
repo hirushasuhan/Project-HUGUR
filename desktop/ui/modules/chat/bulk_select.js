@@ -49,7 +49,7 @@ import {
 } from "../client/bridge.js";
 import { clearChatDraft, invokeTauri, showToast } from "../client/lifecycle.js";
 import { getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, configuredCloudModels } from "../state/store.js";
 import { escapeHtml } from "./renderer.js";
 
 export let activeTagPopover = null;
@@ -204,7 +204,7 @@ export function enterChatSelectionMode(options = {}) {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId) {
-    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    __set_editingSessionId(null);
   }
   const wasActive = chatSelectionMode;
   chatSelectionMode = true;
@@ -561,7 +561,7 @@ export async function deleteSelectedChatSessions() {
   }
   const idSet = new Set(idsToDelete);
   if (typeof editingSessionId !== "undefined" && idSet.has(editingSessionId)) {
-    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    __set_editingSessionId(null);
     if (typeof editingSessionReturnSelector !== "undefined") {
       editingSessionReturnSelector = null;
     }
@@ -573,7 +573,7 @@ export async function deleteSelectedChatSessions() {
   }
 
   const activeWasDeleted = Boolean(activeSessionId && idSet.has(activeSessionId));
-  (typeof __set_chatSessions === "function" ? __set_chatSessions(chatSessions.filter((s) => !s || !idSet.has(s.id))) : (globalThis.chatSessions = (chatSessions.filter((s) => !s || !idSet.has(s.id)))));
+  __set_chatSessions(chatSessions.filter((s) => !s || !idSet.has(s.id)));
   if (typeof invalidateSavedChatTagsCache === "function") {
     invalidateSavedChatTagsCache();
   }
@@ -2096,7 +2096,7 @@ export function populateTitleGenerationModelSelectors(models) {
   const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
   const loadedAvailableModels = getLoadedFeatureModule("hardware_fit")?.availableModels;
   const localModels = Array.isArray(models) ? models : (Array.isArray(loadedAvailableModels) ? loadedAvailableModels : []);
-  const cloudModels = !isOffline && Array.isArray(window.__configuredCloudModels) ? window.__configuredCloudModels : [];
+  const cloudModels = !isOffline && Array.isArray(configuredCloudModels) ? configuredCloudModels : [];
 
   [
     { id: "select-chat-title-model", autoLabel: "Auto (Active Model)" },
@@ -2402,7 +2402,7 @@ export function startSidebarRename(sessionId, returnSelector = null) {
   const session = chatSessions.find(s => s.id === sessionId);
   if (!session) return;
   editingSessionReturnSelector = returnSelector || getSidebarRenameReturnSelector(sessionId);
-  (typeof __set_editingSessionId === "function" ? __set_editingSessionId(sessionId) : (globalThis.editingSessionId = (sessionId)));
+  __set_editingSessionId(sessionId);
   renderChatHistorySidebar();
   const input = chatHistoryList?.querySelector(".chat-history-rename-input");
   if (input) {

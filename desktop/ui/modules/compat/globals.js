@@ -81,3 +81,61 @@ export function onDomReady(fn) {
     queueMicrotask(fn);
   }
 }
+
+/**
+ * Install the private-scope loopback fetch wrapper on `window.fetch` when running
+ * in a browser environment. Keeps direct `window.*` mutation confined to compat/globals.js.
+ * @param {(originalFetch: typeof fetch) => typeof fetch} createWrapper
+ * @returns {boolean}
+ */
+export function installWindowFetchInterceptor(createWrapper) {
+  if (
+    typeof window === "undefined" ||
+    typeof window.fetch !== "function" ||
+    typeof createWrapper !== "function"
+  ) {
+    return false;
+  }
+  const wrapped = createWrapper(window.fetch);
+  if (typeof wrapped === "function") {
+    window.fetch = wrapped;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Install a `window.open` interceptor when running inside a Tauri WebView.
+ * @param {(originalOpen: typeof window.open | null) => typeof window.open} createWrapper
+ * @returns {typeof window.open | null}
+ */
+export function installTauriWindowOpenInterceptor(createWrapper) {
+  if (typeof window === "undefined") return null;
+  const originalOpen =
+    typeof window.open === "function" ? window.open.bind(window) : null;
+  if (
+    (window.__TAURI__ || window.__TAURI_INTERNALS__) &&
+    typeof createWrapper === "function"
+  ) {
+    const wrapped = createWrapper(originalOpen);
+    if (typeof wrapped === "function") {
+      window.open = wrapped;
+    }
+  }
+  return originalOpen;
+}
+
+/**
+ * Synchronize the legacy `__HUGUR_API_BASE__` global read by classic scripts
+ * (`mcp_app_host.js`, `openui_host.js`) without allowing direct `window.*`
+ * assignments outside `compat/globals.js`.
+ * @param {string} apiBase
+ */
+export function syncLegacyApiBaseGlobal(apiBase) {
+  if (typeof globalThis === "undefined") return;
+  try {
+    globalThis.__HUGUR_API_BASE__ = apiBase;
+  } catch {
+    // Ignore read-only host globals
+  }
+}

@@ -82,7 +82,14 @@ import {
 } from "../office/virtual_office.js";
 import { _soloTaskDispatchErrors, runContinuousSupervisor, triggerSoloTaskAutoRun } from "../projects/workspace_providers.js";
 import { escapeHtml, formatMarkdown, renderRichVisualCard } from "../settings/updater_controller.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
+import {
+  API_BASE,
+  currentOpenFile,
+  registerUiActionHandlers,
+  sanitizeUrl,
+  setCurrentOpenFile,
+  uiActionHandlers,
+} from "../state/store.js";
 import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
 export let _paiModalActiveClose = null;
 export let _pendingRemoveOfficeRole = null;
@@ -794,11 +801,7 @@ export function openMcpServerInStudio(serverName) {
   const targetName = String(serverName || "").trim();
   const applySelectionAndFocus = () => {
     if (targetName && typeof _mcpSelectedServerName !== "undefined") {
-      if (typeof __set__mcpSelectedServerName === "function") {
-        __set__mcpSelectedServerName(targetName);
-      } else {
-        globalThis._mcpSelectedServerName = targetName;
-      }
+      __set__mcpSelectedServerName(targetName);
     }
     if (typeof renderMcpInspector === "function") {
       renderMcpInspector();
@@ -1331,8 +1334,8 @@ export function updateActiveProjectUI() {
       teamTargetProjNote.textContent = "Target: Active project directory";
     }
   }
-  if (typeof window.populateCoworkRunComposerSelectors === "function") {
-    window.populateCoworkRunComposerSelectors();
+  if (typeof uiActionHandlers.populateCoworkRunComposerSelectors === "function") {
+    uiActionHandlers.populateCoworkRunComposerSelectors();
   }
 }
 
@@ -1655,7 +1658,7 @@ export function renderFileTree(files, basePath) {
   fileTreeContainer.innerHTML = "";
   const fragment = document.createDocumentFragment();
   const isDirtyOpen = typeof hasUnsavedProjectEditorChanges === "function" ? hasUnsavedProjectEditorChanges() : false;
-  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""));
+  const openEditorFile = typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (currentOpenFile || "");
   const openEditorProj = typeof projectEditorState !== "undefined" ? projectEditorState.projectPath : "";
 
   files.forEach((f) => {
@@ -1721,10 +1724,8 @@ export async function openProjectFile(basePath, filename, itemElem, options = {}
     editorState.isLoading = true;
     editorState.isSaving = false;
     editorState.loadError = "";
-  } else if (typeof globalThis.currentOpenFile !== "undefined") {
-    globalThis.currentOpenFile = relFile;
-  } else if (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined") {
-    window.currentOpenFile = relFile;
+  } else {
+    if (typeof setCurrentOpenFile === "function") setCurrentOpenFile(relFile);
   }
 
   if (codeEditorTextarea) {
@@ -1941,7 +1942,7 @@ export function setupTeam() {
   const supervisorTeamOpt = document.getElementById("cowork-supervisor-team-opt");
   const btnRunTeamLabel = document.getElementById("btn-run-team-label");
 
-  window.setCoworkRunMode = function setCoworkRunMode(mode) {
+  const setCoworkRunMode = function setCoworkRunMode(mode) {
     const valid = ["team", "solo", "supervisor"].includes(mode) ? mode : "team";
     coworkRunMode = valid;
     modeButtons.forEach((btn) => {
@@ -1956,10 +1957,11 @@ export function setupTeam() {
       btnRunTeamLabel.textContent = "Start Run";
     }
   };
+  registerUiActionHandlers({ setCoworkRunMode });
 
   modeButtons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      window.setCoworkRunMode(btn.getAttribute("data-run-mode"));
+      setCoworkRunMode(btn.getAttribute("data-run-mode"));
     });
   });
 
@@ -1968,8 +1970,8 @@ export function setupTeam() {
       const willOpen = advancedPanel.classList.contains("hidden");
       advancedPanel.classList.toggle("hidden", !willOpen);
       advancedToggle.setAttribute("aria-expanded", String(willOpen));
-      if (willOpen && typeof window.populateCoworkRunComposerSelectors === "function") {
-        window.populateCoworkRunComposerSelectors();
+      if (willOpen && typeof uiActionHandlers.populateCoworkRunComposerSelectors === "function") {
+        uiActionHandlers.populateCoworkRunComposerSelectors();
       }
     });
   }
@@ -2058,7 +2060,7 @@ export function setupTeam() {
         });
         const data = await res.json().catch(() => ({}));
         stopOfficePolling();
-        (typeof __set__activeOfficeRunId === "function" ? __set__activeOfficeRunId("") : (globalThis._activeOfficeRunId = ("")));
+        __set__activeOfficeRunId("");
         if (btnRunTeam) btnRunTeam.disabled = false;
         if (data && data.roles) {
           renderVirtualOfficeStage(data);
@@ -2079,10 +2081,10 @@ export function setupTeam() {
   const autoFollowEl = document.getElementById("office-auto-follow");
   if (autoFollowEl) {
     autoFollowEl.addEventListener("change", () => {
-      (typeof __set__officeAutoFollow === "function" ? __set__officeAutoFollow(Boolean(autoFollowEl.checked)) : (globalThis._officeAutoFollow = (Boolean(autoFollowEl.checked))));
+      __set__officeAutoFollow(Boolean(autoFollowEl.checked));
       if (_lastOfficeState) {
         if (_officeAutoFollow && _lastOfficeState.active_role) {
-          (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole(_lastOfficeState.active_role) : (globalThis._selectedOfficeRole = (_lastOfficeState.active_role)));
+          __set__selectedOfficeRole(_lastOfficeState.active_role);
         }
         renderVirtualOfficeStage(_lastOfficeState);
       }
@@ -2105,7 +2107,7 @@ export async function fetchOfficeControlPlane() {
   if (res.ok && res.data && res.data.success !== false) {
     BridgeConnectionStore.clearFailedPanel("office-control");
     const data = res.data;
-    (typeof __set__lastOfficeControlSnapshot === "function" ? __set__lastOfficeControlSnapshot(data) : (globalThis._lastOfficeControlSnapshot = (data)));
+    __set__lastOfficeControlSnapshot(data);
     if (data.org_chart) {
       syncOfficeRosterSelectors(data.org_chart);
     }
@@ -2839,10 +2841,10 @@ export function syncOfficeRosterSelectors(rosterSource) {
     if (agencyCatalogLoaded && document.getElementById("agency-catalog-grid")) {
       const gridEl = document.getElementById("agency-catalog-grid");
       if (typeof isSkillsViewActive === "function" && !isSkillsViewActive() && (!gridEl || gridEl.children.length === 0)) {
-        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(false) : (globalThis._agencyDirectoryRendered = (false)));
+        __set__agencyDirectoryRendered(false);
       } else {
         renderAgencyDirectory();
-        (typeof __set__agencyDirectoryRendered === "function" ? __set__agencyDirectoryRendered(true) : (globalThis._agencyDirectoryRendered = (true)));
+        __set__agencyDirectoryRendered(true);
       }
     }
   }
@@ -3364,7 +3366,7 @@ export function bindOfficeControlPlaneEvents() {
     if (!result.ok) return;
 
     hideRemoveConfirmBar();
-    (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole("project_manager") : (globalThis._selectedOfficeRole = ("project_manager")));
+    __set__selectedOfficeRole("project_manager");
 
     const nextOrgChart = result.data && result.data.org_chart ? result.data.org_chart : null;
     if (_lastOfficeState && _lastOfficeState.roles) {
@@ -3420,7 +3422,7 @@ export function bindOfficeControlPlaneEvents() {
             });
             const d = await res.json().catch(() => ({}));
             if (res.ok && d.success) {
-              (typeof __set__selectedOfficeRole === "function" ? __set__selectedOfficeRole(undoSnapshot.role) : (globalThis._selectedOfficeRole = (undoSnapshot.role)));
+              __set__selectedOfficeRole(undoSnapshot.role);
               if (d.org_chart) {
                 syncOfficeRosterSelectors(d.org_chart);
               }
@@ -3542,4 +3544,18 @@ export function __set_lastAnnouncedEditorState(next) {
 export function __set_projectEditorLoadSeq(next) {
   projectEditorLoadSeq = next;
   return projectEditorLoadSeq;
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("security", {
+    isOpen: () => {
+      const el = document.getElementById("security-verification-drawer");
+      return Boolean(el && !el.classList.contains("collapsed"));
+    },
+    close: (opts = {}) => {
+      if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
+        TrustStateStore.setDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
 }

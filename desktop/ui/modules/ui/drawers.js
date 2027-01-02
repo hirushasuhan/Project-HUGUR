@@ -1,13 +1,6 @@
 // HUGUR Studio ES Module: ui/drawers.js
-import { toggleBranchesDrawer } from "../chat/dag_branches.js";
-import { closeFolderSettingsDrawer } from "../chat/folders.js";
-import { closeAttachmentPreviewModal } from "../chat/followups.js";
-import { setParamsInspectorOpen } from "../chat/inference_params.js";
-import { hideChatInteractiveDock } from "../chat/renderer.js";
 import { ensureContainerAccessibilityEnhanced } from "../client/bridge.js";
-import { callIfLoaded, getLoadedFeatureModule } from "../core/feature_loader.js";
-import { setVramInspectorDrawerOpen } from "../diagnostics/telemetry_bar.js";
-import { closeMemoryOptimizerModal } from "../models/header_memory.js";
+import { uiActionHandlers } from "../state/store.js";
 import { closeCommandPalette, closeShortcutsHelpModal } from "./command_palette.js";
 
 // ==========================================================================
@@ -59,8 +52,8 @@ export const RightDrawerCoordinator = {
   },
 
   _setHistoryCollapsed(collapsed) {
-    if (typeof window !== "undefined" && typeof window.setChatHistoryCollapsed === "function") {
-      window.setChatHistoryCollapsed(collapsed, { persist: false, restoreFocus: false });
+    if (typeof uiActionHandlers.setChatHistoryCollapsed === "function") {
+      uiActionHandlers.setChatHistoryCollapsed(collapsed, { persist: false, restoreFocus: false });
       return;
     }
     const sidebar = document.getElementById("chat-history-sidebar");
@@ -110,7 +103,9 @@ export const RightDrawerCoordinator = {
       this.afterClose(target);
     }
 
-    callIfLoaded("hardware_fit", "syncChatHeaderCompactMode");
+    if (typeof uiActionHandlers.syncChatHeaderCompactMode === "function") {
+      uiActionHandlers.syncChatHeaderCompactMode();
+    }
   },
 
   afterClose(closingId) {
@@ -123,7 +118,9 @@ export const RightDrawerCoordinator = {
       this._activeDrawerId = null;
     }
     if (!this._autoCollapsedHistory) {
-      callIfLoaded("hardware_fit", "syncChatHeaderCompactMode");
+      if (typeof uiActionHandlers.syncChatHeaderCompactMode === "function") {
+        uiActionHandlers.syncChatHeaderCompactMode();
+      }
       return;
     }
     if (this._hasOpenSplitDrawer(closing)) return;
@@ -138,76 +135,11 @@ export const RightDrawerCoordinator = {
     ) {
       this._setHistoryCollapsed(false);
     }
-    callIfLoaded("hardware_fit", "syncChatHeaderCompactMode");
+    if (typeof uiActionHandlers.syncChatHeaderCompactMode === "function") {
+      uiActionHandlers.syncChatHeaderCompactMode();
+    }
   },
 };
-
-if (typeof window !== "undefined") {
-  window.RightDrawerCoordinator = RightDrawerCoordinator;
-}
-
-RightDrawerCoordinator.register("params", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("chat-params-inspector");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof setParamsInspectorOpen === "function") {
-      setParamsInspectorOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("security", {
-  isOpen: () => {
-    const el = document.getElementById("security-verification-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    const trustStore = getLoadedFeatureModule("trust_drawer")?.TrustStateStore;
-    if (trustStore && typeof trustStore.setDrawerOpen === "function") {
-      trustStore.setDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("branches", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("branches-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof toggleBranchesDrawer === "function") {
-      toggleBranchesDrawer(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("documents", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("documents-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    callIfLoaded("documents_drawer", "setDocumentsDrawerOpen", false, { restoreFocus: opts.restoreFocus !== false });
-  },
-});
-
-RightDrawerCoordinator.register("vram", {
-  isOpen: () => {
-    const el = document.getElementById("vram-inspector-drawer");
-    return Boolean(el && !el.classList.contains("hidden"));
-  },
-  close: (opts = {}) => {
-    if (typeof setVramInspectorDrawerOpen === "function") {
-      setVramInspectorDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
 RightDrawerCoordinator.register("mcp-app", {
   isOpen: () => {
     const el = document.getElementById("hugur-mcp-app-drawer");
@@ -236,69 +168,6 @@ RightDrawerCoordinator.register("artifact-preview", {
     }
   },
 });
-
-RightDrawerCoordinator.register("prompts", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("prompts-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => callIfLoaded("compare", "setPromptsDrawerOpen", false, { restoreFocus: opts.restoreFocus !== false }),
-});
-
-RightDrawerCoordinator.register("folder-settings", {
-  isOpen: () => {
-    const el = document.getElementById("folder-settings-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    if (typeof closeFolderSettingsDrawer === "function") {
-      closeFolderSettingsDrawer({ restoreFocus: opts.restoreFocus !== false });
-    }
-  },
-});
-
-RightDrawerCoordinator.register("model-load-settings", {
-  isOpen: () => {
-    const el = document.getElementById("model-load-settings-drawer");
-    return Boolean(el && !el.classList.contains("hidden"));
-  },
-  close: (opts = {}) => callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer", { restoreFocus: opts.restoreFocus !== false }),
-});
-
-RightDrawerCoordinator.register("preset-editor", {
-  autoCollapseHistory: true,
-  isOpen: () => {
-    const el = document.getElementById("preset-editor-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    callIfLoaded("presets", "closePresetEditorDrawer", { restoreFocus: opts.restoreFocus !== false });
-  },
-});
-
-RightDrawerCoordinator.register("dev-request-inspector", {
-  isOpen: () => {
-    const el = document.getElementById("dev-request-inspector");
-    return Boolean(el && !el.classList.contains("hidden"));
-  },
-  close: (opts = {}) => {
-    callIfLoaded("local_server", "closeDeveloperLogInspector", { restoreFocus: opts.restoreFocus !== false });
-  },
-});
-
-RightDrawerCoordinator.register("projects-workspaces", {
-  isOpen: () => {
-    const el = document.getElementById("projects-workspaces-drawer");
-    return Boolean(el && !el.classList.contains("collapsed"));
-  },
-  close: (opts = {}) => {
-    callIfLoaded("workspace_providers", "setProjectsWorkspacesDrawerOpen", false, { restoreFocus: opts.restoreFocus !== false });
-  },
-});
-
-
-
 /**
  * Shared DisclosureOverlayController for non-modal drawers and popovers
  * (WCAG 2.2 SC 2.1.1, 2.4.3, 4.1.2).
@@ -820,9 +689,6 @@ export const DisclosureOverlayController = (() => {
     recoverFocus,
   };
 
-  if (typeof window !== "undefined") {
-    window.DisclosureOverlayController = api;
-  }
   return api;
 })();
 
@@ -1177,17 +1043,19 @@ export function setupModalAccessibilityController() {
     if (!modal) return;
     switch (modal.id) {
       case "preflight-modal":
-        if (getLoadedFeatureModule("workspace_providers")?.dismissPreflightModal) {
-          callIfLoaded("workspace_providers", "dismissPreflightModal");
+        if (typeof uiActionHandlers.dismissPreflightModal === "function") {
+          uiActionHandlers.dismissPreflightModal();
           return;
         }
         break;
       case "model-delete-confirm-modal":
-        callIfLoaded("hardware_fit", "closeDeleteModelModal");
+        if (typeof uiActionHandlers.closeDeleteModelModal === "function") {
+          uiActionHandlers.closeDeleteModelModal();
+        }
         return;
       case "settings-reset-confirm-modal":
-        if (typeof window._closeSettingsResetModal === "function") {
-          window._closeSettingsResetModal();
+        if (typeof uiActionHandlers._closeSettingsResetModal === "function") {
+          uiActionHandlers._closeSettingsResetModal();
         }
         return;
       case "model-install-modal": {
@@ -1207,19 +1075,21 @@ export function setupModalAccessibilityController() {
         break;
       }
       case "cowork-handoff-modal":
-        if (typeof window.closeCoworkHandoffModal === "function") {
-          window.closeCoworkHandoffModal();
+        if (typeof uiActionHandlers.closeCoworkHandoffModal === "function") {
+          uiActionHandlers.closeCoworkHandoffModal();
           return;
         }
         break;
       case "api-key-modal":
-        if (getLoadedFeatureModule("hardware_fit")?.closeApiKeyModal) {
-          callIfLoaded("hardware_fit", "closeApiKeyModal");
+        if (typeof uiActionHandlers.closeApiKeyModal === "function") {
+          uiActionHandlers.closeApiKeyModal();
           return;
         }
         break;
       case "api-key-remove-modal":
-        callIfLoaded("hardware_fit", "closeRemoveKeyModal");
+        if (typeof uiActionHandlers.closeRemoveKeyModal === "function") {
+          uiActionHandlers.closeRemoveKeyModal();
+        }
         return;
       case "online-consent-modal": {
         const btn = document.getElementById("btn-close-online-consent-modal");
@@ -1256,20 +1126,20 @@ export function setupModalAccessibilityController() {
         return;
       }
       case "memory-optimizer-modal":
-        if (typeof closeMemoryOptimizerModal === "function") {
-          closeMemoryOptimizerModal();
+        if (typeof uiActionHandlers.closeMemoryOptimizerModal === "function") {
+          uiActionHandlers.closeMemoryOptimizerModal();
           return;
         }
         break;
       case "chat-interactive-dock":
-        if (typeof hideChatInteractiveDock === "function") {
-          hideChatInteractiveDock();
+        if (typeof uiActionHandlers.hideChatInteractiveDock === "function") {
+          uiActionHandlers.hideChatInteractiveDock();
           return;
         }
         break;
       case "mcp-secret-modal":
-        if (getLoadedFeatureModule("virtual_office")?.closeMcpSecretModal) {
-          callIfLoaded("virtual_office", "closeMcpSecretModal");
+        if (typeof uiActionHandlers.closeMcpSecretModal === "function") {
+          uiActionHandlers.closeMcpSecretModal();
           return;
         }
         break;
@@ -1282,8 +1152,8 @@ export function setupModalAccessibilityController() {
         break;
       }
       case "attachment-preview-modal":
-        if (typeof closeAttachmentPreviewModal === "function") {
-          closeAttachmentPreviewModal();
+        if (typeof uiActionHandlers.closeAttachmentPreviewModal === "function") {
+          uiActionHandlers.closeAttachmentPreviewModal();
           return;
         }
         break;
@@ -1300,26 +1170,26 @@ export function setupModalAccessibilityController() {
         }
         break;
       case "chat-import-modal":
-        if (getLoadedFeatureModule("import_modal")?.closeChatImportModal) {
-          callIfLoaded("import_modal", "closeChatImportModal");
+        if (typeof uiActionHandlers.closeChatImportModal === "function") {
+          uiActionHandlers.closeChatImportModal();
           return;
         }
         break;
       case "hub-import-drawer":
-        if (typeof window.closeHubImportDrawer === "function") {
-          window.closeHubImportDrawer();
+        if (typeof uiActionHandlers.closeHubImportDrawer === "function") {
+          uiActionHandlers.closeHubImportDrawer();
           return;
         }
         break;
       case "model-load-settings-drawer":
-        if (getLoadedFeatureModule("load_settings_drawer")?.closeModelLoadSettingsDrawer) {
-          callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer");
+        if (typeof uiActionHandlers.closeModelLoadSettingsDrawer === "function") {
+          uiActionHandlers.closeModelLoadSettingsDrawer();
           return;
         }
         break;
       case "prompt-variables-modal":
-        if (getLoadedFeatureModule("compare")?.closePromptVariablesModal) {
-          callIfLoaded("compare", "closePromptVariablesModal", { cancelled: true });
+        if (typeof uiActionHandlers.closePromptVariablesModal === "function") {
+          uiActionHandlers.closePromptVariablesModal({ cancelled: true });
           return;
         }
         break;

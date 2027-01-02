@@ -66,7 +66,12 @@ import {
   updateZeroKeySetupBanner,
 } from "../projects/workspace_providers.js";
 import { escapeHtml } from "./updater_controller.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
+import {
+  API_BASE,
+  registerUiActionHandlers,
+  sanitizeUrl,
+  uiActionHandlers,
+} from "../state/store.js";
 import { _modalA11yController } from "../ui/drawers.js";
 
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
@@ -74,10 +79,10 @@ export async function checkStartupPreflight() {
   try {
     const data = await fetchSystemPreflight();
     if (data && data.success) {
-      (typeof __set_latestPreflightData === "function" ? __set_latestPreflightData(data) : (globalThis.latestPreflightData = (data)));
+      __set_latestPreflightData(data);
     }
     if (data.success && data.models) {
-      (typeof __set_availableModels === "function" ? __set_availableModels(data.models.installed || []) : (globalThis.availableModels = (data.models.installed || [])));
+      __set_availableModels(data.models.installed || []);
       renderInstalledModels(availableModels);
       populateModelSelectors(availableModels);
       renderRecommendedModels(data.models.recommended || []);
@@ -99,11 +104,11 @@ export async function checkStartupPreflight() {
 
 export function showPreflightModal(data, forceOpen = false) {
   if (forceOpen) {
-    (typeof __set_preflightDismissed === "function" ? __set_preflightDismissed(false) : (globalThis.preflightDismissed = (false)));
+    __set_preflightDismissed(false);
   }
   if (preflightDismissed) return;
   if (data && data.success) {
-    (typeof __set_latestPreflightData === "function" ? __set_latestPreflightData(data) : (globalThis.latestPreflightData = (data)));
+    __set_latestPreflightData(data);
   }
   preflightStatusItems.innerHTML = "";
 
@@ -398,7 +403,7 @@ export function setupSettings() {
     resetModal.style.display = "none";
   }
 
-  window._closeSettingsResetModal = closeSettingsResetModal;
+  registerUiActionHandlers({ _closeSettingsResetModal: closeSettingsResetModal });
 
   [resetScopeAppearance, resetScopeTitleGeneration, resetScopeAudio, resetScopeLifecycle].forEach((chk) => {
     chk?.addEventListener("change", syncSettingsResetConfirmState);
@@ -557,8 +562,8 @@ export function setupSettings() {
     const enabled = Boolean(e.target.checked);
     localStorage.setItem("hugur_lab_finetune", enabled ? "true" : "false");
     applyLabsVisibility();
-    if (enabled && typeof window._refreshFineTuneStatus === "function") {
-      window._refreshFineTuneStatus();
+    if (enabled && typeof uiActionHandlers._refreshFineTuneStatus === "function") {
+      uiActionHandlers._refreshFineTuneStatus();
     }
     showToast(
       enabled ? "Local Fine-Tune Lab enabled in Model Manager." : "Local Fine-Tune Lab hidden from Model Manager.",
@@ -1078,7 +1083,7 @@ export function switchSettingsCategoryTab(categoryKey, opts = {}) {
   return normalized;
 }
 
-window.switchSettingsCategoryTab = switchSettingsCategoryTab;
+registerUiActionHandlers({ switchSettingsCategoryTab });
 
 function applySettingsSearchFilter(rawQuery) {
   const trimmedQuery = String(rawQuery || "").trim();

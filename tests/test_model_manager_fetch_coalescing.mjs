@@ -154,6 +154,14 @@ const lifecycleMod = await import("../desktop/ui/modules/client/lifecycle.js");
 const featureLoaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
 await featureLoaderMod.ensureTabFeatures("models");
 
+lifecycleMod.registerLifecycleHooks({
+  loadInstalledModels: hwFitMod.loadInstalledModels,
+  getHubState: () => hubMod._hubState,
+  loadHubQueue: hubMod.loadHubQueue,
+  loadHubSearch: hubMod.loadHubSearch,
+  loadHubWatchFolders: hubMod.loadHubWatchFolders,
+});
+
 function makeJsonResponse(payload, status = 200) {
   return {
     ok: status >= 200 && status < 300,

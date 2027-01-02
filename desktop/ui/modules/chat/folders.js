@@ -150,7 +150,7 @@ import {
   updateChatPlaceholderForActiveModel,
 } from "../client/lifecycle.js";
 import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature, isFeatureLoaded } from "../core/feature_loader.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, uiActionHandlers } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 
 export let activeDragPayload = null;
@@ -600,7 +600,7 @@ export async function deleteChatFolder(folderId, options = {}) {
   if (reparentedFolders.length > 0) {
     await chatHistoryStore.saveFolders(reparentedFolders);
   }
-  (typeof __set_chatFolders === "function" ? __set_chatFolders(chatFolders.filter((f) => f && f.id !== folderId)) : (globalThis.chatFolders = (chatFolders.filter((f) => f && f.id !== folderId))));
+  __set_chatFolders(chatFolders.filter((f) => f && f.id !== folderId));
   await chatHistoryStore.deleteFolder(folderId);
   if (editingFolderId === folderId) {
     editingFolderId = null;
@@ -632,7 +632,7 @@ export function createNewChatSessionInFolder(folderId, render = true) {
     }
     if (defaults && Array.isArray(defaults.defaultRagCollectionIds) && defaults.defaultRagCollectionIds.length > 0) {
       if (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)) {
-        (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds([...defaults.defaultRagCollectionIds]) : (globalThis.activeRagCollectionIds = ([...defaults.defaultRagCollectionIds])));
+        __set_activeRagCollectionIds([...defaults.defaultRagCollectionIds]);
         if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
         if (typeof callIfLoaded === "function") {
           callIfLoaded("documents_drawer", "renderRagCollectionsList");
@@ -1364,10 +1364,10 @@ export function bindChatHistoryTreeKeyboardNav() {
       const next = allFocusable[Math.min(allFocusable.length - 1, idx + 1)];
       if (e.shiftKey && next) {
         if (!chatSelectionMode) {
-          (typeof __set_chatSelectionMode === "function" ? __set_chatSelectionMode(true) : (globalThis.chatSelectionMode = (true)));
+          __set_chatSelectionMode(true);
         }
         if (nodeType === "chat" && !selectionAnchorId) {
-          (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(nodeId) : (globalThis.selectionAnchorId = (nodeId)));
+          __set_selectionAnchorId(nodeId);
           selectedSessionIds.add(nodeId);
         }
         const nextType = next.dataset.treeType || "";
@@ -1392,10 +1392,10 @@ export function bindChatHistoryTreeKeyboardNav() {
       const prev = allFocusable[Math.max(0, idx - 1)];
       if (e.shiftKey && prev) {
         if (!chatSelectionMode) {
-          (typeof __set_chatSelectionMode === "function" ? __set_chatSelectionMode(true) : (globalThis.chatSelectionMode = (true)));
+          __set_chatSelectionMode(true);
         }
         if (nodeType === "chat" && !selectionAnchorId) {
-          (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(nodeId) : (globalThis.selectionAnchorId = (nodeId)));
+          __set_selectionAnchorId(nodeId);
           selectedSessionIds.add(nodeId);
         }
         const prevType = prev.dataset.treeType || "";
@@ -1427,7 +1427,7 @@ export function bindChatHistoryTreeKeyboardNav() {
         selectedSessionIds.add(sid);
       }
       if (!selectionAnchorId && visibleIds.length > 0) {
-        (typeof __set_selectionAnchorId === "function" ? __set_selectionAnchorId(visibleIds[0]) : (globalThis.selectionAnchorId = (visibleIds[0])));
+        __set_selectionAnchorId(visibleIds[0]);
       }
       renderChatHistorySidebar();
       announceSelectionCount();
@@ -1641,7 +1641,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
       const prev = session.title || "New Conversation";
       const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
-      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
+      __set_editingSessionReturnSelector(null);
       if (next && next !== prev) {
         renameChatSession(session.id, next);
         showToast("Conversation renamed", "info");
@@ -1661,7 +1661,7 @@ export function createChatHistoryItemElement(session, searchQuery = "", precompu
       finished = true;
       const returnSelector = editingSessionReturnSelector;
       editingSessionId = null;
-      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
+      __set_editingSessionReturnSelector(null);
       renderChatHistorySidebar();
       if (restoreFocus) {
         restoreSidebarRenameFocus(session.id, returnSelector);
@@ -2255,9 +2255,6 @@ export function patchSidebarGeneratingState(sessionId, isRunning) {
 }
 
 export function renderChatHistorySidebar(options = {}) {
-  if (typeof uiState === "undefined") {
-    globalThis.uiState = globalThis;
-  }
   if (!chatHistoryList) return;
   if (typeof cancelPendingChatHistorySearch === "function") {
     cancelPendingChatHistorySearch();
@@ -2294,8 +2291,8 @@ export function renderChatHistorySidebar(options = {}) {
         ? newRow.querySelector(".btn-tag-session")
         : null;
     if (newRow && newAnchor) {
-      (typeof __set_activeTagPopoverRow === "function" ? __set_activeTagPopoverRow(newRow) : (globalThis.activeTagPopoverRow = (newRow)));
-      (typeof __set_activeTagPopoverAnchor === "function" ? __set_activeTagPopoverAnchor(newAnchor) : (globalThis.activeTagPopoverAnchor = (newAnchor)));
+      __set_activeTagPopoverRow(newRow);
+      __set_activeTagPopoverAnchor(newAnchor);
       newRow.classList.add("menu-open");
       newAnchor.classList.add("is-open");
       newAnchor.setAttribute("aria-expanded", "true");
@@ -2303,8 +2300,8 @@ export function renderChatHistorySidebar(options = {}) {
         positionChatTagPopover(activeTagPopover, newAnchor);
       }
     } else {
-      if (typeof activeTagPopoverRow !== "undefined") (typeof __set_activeTagPopoverRow === "function" ? __set_activeTagPopoverRow(null) : (globalThis.activeTagPopoverRow = (null)));
-      if (typeof activeTagPopoverAnchor !== "undefined") (typeof __set_activeTagPopoverAnchor === "function" ? __set_activeTagPopoverAnchor(null) : (globalThis.activeTagPopoverAnchor = (null)));
+      if (typeof activeTagPopoverRow !== "undefined") __set_activeTagPopoverRow(null);
+      if (typeof activeTagPopoverAnchor !== "undefined") __set_activeTagPopoverAnchor(null);
     }
   };
   if (typeof closeAllChatExportMenus === "function") {
@@ -4063,7 +4060,7 @@ export function setupChat() {
     // Intercept client-side interactive slash commands
     const lowerPrompt = prompt.toLowerCase();
     if (lowerPrompt === "/clear") {
-      (typeof __set_chatHistory === "function" ? __set_chatHistory([]) : (globalThis.chatHistory = ([])));
+      __set_chatHistory([]);
       const actSession = chatSessions.find(s => s.id === activeSessionId);
       if (actSession) {
         actSession.messages = [];
@@ -4103,8 +4100,8 @@ export function setupChat() {
     if (lowerPrompt === "/team") {
       chatInput.value = "";
       switchTab("cowork");
-      window.switchCoworkSubnav?.("sessions");
-      if (typeof window.setCoworkRunMode === "function") window.setCoworkRunMode("team");
+      uiActionHandlers.switchCoworkSubnav?.("sessions");
+      if (typeof uiActionHandlers.setCoworkRunMode === "function") uiActionHandlers.setCoworkRunMode("team");
       setTimeout(() => teamTaskInput?.focus(), 60);
       return;
     }
@@ -4269,7 +4266,7 @@ export function setupChat() {
     const promptToSend = prompt || "Please analyze and summarize the attached document(s).";
     const sentAttachments = [...currentChatAttachments];
     // Keep pinned document attachments active across turns; clear one-shot images only
-    (typeof __set_currentChatAttachments === "function" ? __set_currentChatAttachments(currentChatAttachments.filter(att => att && !att.image_base64)) : (globalThis.currentChatAttachments = (currentChatAttachments.filter(att => att && !att.image_base64))));
+    __set_currentChatAttachments(currentChatAttachments.filter(att => att && !att.image_base64));
     savePinnedChatAttachments();
     renderChatAttachmentsTray();
 
@@ -4277,7 +4274,7 @@ export function setupChat() {
     clearFollowupGhostText();
     clearRenderedFollowupChips();
 
-    (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(promptToSend) : (globalThis.lastSentPrompt = (promptToSend)));
+    __set_lastSentPrompt(promptToSend);
     chatInput.value = "";
     resizeChatInput();
     clearChatDraft(activeSessionId);
@@ -4485,4 +4482,18 @@ export function __set_lastSidebarClickAt(next) {
 export function __set_lastSidebarClickId(next) {
   lastSidebarClickId = next;
   return lastSidebarClickId;
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("folder-settings", {
+    isOpen: () => {
+      const el = document.getElementById("folder-settings-drawer");
+      return Boolean(el && !el.classList.contains("collapsed"));
+    },
+    close: (opts = {}) => {
+      if (typeof closeFolderSettingsDrawer === "function") {
+        closeFolderSettingsDrawer({ restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
 }

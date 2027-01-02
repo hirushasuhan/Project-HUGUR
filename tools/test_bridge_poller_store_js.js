@@ -289,6 +289,10 @@ function buildCoreSandbox({ fetchImpl, hiddenInitial = false, checkServerHealthI
     },
     getLoadedFeatureModule: () => sandbox,
     checkServerHealth: checkServerHealthImpl || (async () => true),
+    _bridgeHooks: {
+      updateEngineHealthPopoverState: (st) => popoverStates.push(st),
+      checkServerHealth: checkServerHealthImpl || (async () => true),
+    },
     document: {
       getElementById: (id) => elements[id] || null,
     },
@@ -367,6 +371,15 @@ function buildOfficeFallbackSandbox({ fetchImpl, hiddenInitial = false, sseConne
     fetch: fetchImpl,
     isAppWindowHidden: () => hidden,
     checkServerHealth: async () => true,
+    _bridgeHooks: {
+      checkServerHealth: async () => true,
+    },
+    _lifecycleHooks: {
+      getActiveOfficeSubscription: () => sandbox._activeOfficeSubscription,
+      applyOfficeStatusSnapshot: (...args) => sandbox.applyOfficeStatusSnapshot(...args),
+      handleOfficePollingError: (...args) => sandbox.handleOfficePollingError(...args),
+      isSoftwareUpdateActive: () => Boolean(sandbox._isSoftwareUpdateActive),
+    },
     document: { getElementById: () => null },
     window: {},
     _healthFallbackPoller: stubPoller(),
@@ -426,6 +439,7 @@ function buildOfficeFallbackSandbox({ fetchImpl, hiddenInitial = false, sseConne
     window.syncFallbackPollers = syncFallbackPollers;
     window.ensureOfficePolling = ensureOfficePolling;
     window.applyOfficeStatusSnapshot = applyOfficeStatusSnapshot;
+    window.handleOfficePollingError = handleOfficePollingError;
     window.getOfficeRuntimeState = () => ({
       sseConnected: _sseConnected,
       activeOfficeSubscription: _activeOfficeSubscription,

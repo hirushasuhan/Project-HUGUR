@@ -9,7 +9,7 @@ import {
 import { openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
 import { showPaiPrompt } from "../security/trust_drawer.js";
 import { escapeHtml } from "../chat/renderer.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, uiActionHandlers } from "../state/store.js";
 import { shouldBlockGlobalShortcutForModal } from "../ui/command_palette.js";
 import {
   DisclosureOverlayController,
@@ -189,8 +189,8 @@ export function initModelHub() {
   const btnImportLocalModel = document.getElementById("btn-hub-import-local-model");
   if (btnImportLocalModel) {
     btnImportLocalModel.addEventListener("click", () => {
-      if (typeof window.openHubImportDrawer === "function") {
-        window.openHubImportDrawer("single", btnImportLocalModel);
+      if (typeof uiActionHandlers.openHubImportDrawer === "function") {
+        uiActionHandlers.openHubImportDrawer("single", btnImportLocalModel);
       }
     });
   }

@@ -61,7 +61,11 @@ import {
   renderUpdateVerificationUI,
   showPaiAlert,
 } from "../security/trust_drawer.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
+import {
+  API_BASE,
+  registerUiActionHandlers,
+  sanitizeUrl,
+} from "../state/store.js";
 import { WorkspaceContextStore } from "../state/workspace_context_store.js";
 import { chatSessions } from "../chat/history_db.js";
 import { availableModels } from "../models/hardware_fit.js";
@@ -1503,7 +1507,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     dispatchOptions.topicId = topicId;
   }
 
-  (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(promptToSend) : (globalThis.lastSentPrompt = (promptToSend)));
+  __set_lastSentPrompt(promptToSend);
   dispatchChatRequest(promptToSend, botMsgId, attachments, userRecord, isTeam, dispatchOptions);
 }
 
@@ -1527,12 +1531,14 @@ export function setupCoworkSubnavAndComposer() {
     }
   }
 
-  window.switchCoworkSubnav = function(subview) {
-    if (coworkSubnavController) {
-      coworkSubnavController.sync(subview);
-    }
-    handleCoworkSubnavSideEffects(subview);
-  };
+  registerUiActionHandlers({
+    switchCoworkSubnav: function switchCoworkSubnav(subview) {
+      if (coworkSubnavController) {
+        coworkSubnavController.sync(subview);
+      }
+      handleCoworkSubnavSideEffects(subview);
+    },
+  });
 
   function initCoworkSubnav() {
     coworkSubnavController = AriaTabController.createTablist({
@@ -1648,7 +1654,7 @@ export function setupCoworkSubnavAndComposer() {
     WorkspaceContextStore.setActiveRunFolder(finalVal || activeProjectPath || "");
   }
 
-  window.populateCoworkRunComposerSelectors = function populateCoworkRunComposerSelectors(options = {}) {
+  const populateCoworkRunComposerSelectors = function populateCoworkRunComposerSelectors(options = {}) {
     if (coworkFolderSelect) {
       if (options && Array.isArray(options.folders)) {
         _renderRunComposerFolderOptions(options.folders, {
@@ -1834,7 +1840,7 @@ export function setupCoworkSubnavAndComposer() {
     handoffModal.classList.add("hidden");
     delete handoffModal.dataset.taskId;
   }
-  window.closeCoworkHandoffModal = closeCoworkHandoffModal;
+  registerUiActionHandlers({ closeCoworkHandoffModal });
 
   function openCoworkHandoffModal(task) {
     if (!handoffModal || !task) return;
@@ -1904,7 +1910,7 @@ export function setupCoworkSubnavAndComposer() {
     handoffModal.classList.remove("hidden");
     decisionsEl?.focus();
   }
-  window.openCoworkHandoffModal = openCoworkHandoffModal;
+  registerUiActionHandlers({ openCoworkHandoffModal, populateCoworkRunComposerSelectors });
 
   btnCloseHandoffModal?.addEventListener("click", closeCoworkHandoffModal);
   btnCancelHandoffModal?.addEventListener("click", closeCoworkHandoffModal);

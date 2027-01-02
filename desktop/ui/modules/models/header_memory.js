@@ -17,7 +17,12 @@ import {
   setVramInspectorDrawerOpen,
   stopRuntimePollingFallback,
 } from "../diagnostics/telemetry_bar.js";
-import { API_BASE } from "../state/store.js";
+import {
+  API_BASE,
+  cloudProviders as storeCloudProviders,
+  configuredCloudModels as storeConfiguredCloudModels,
+  uiActionHandlers,
+} from "../state/store.js";
 import { DisclosureOverlayController } from "../ui/drawers.js";
 
 export let _activeHwProfile = "auto_balanced";
@@ -61,13 +66,13 @@ export function isLocalModelName(modelName) {
   if (low === "auto" || low === "auto:fast" || low === "auto:smart" || low === "fusion") {
     return false;
   }
-  const cloudProviders = window.__cloudProviders || [];
+  const cloudProviders = storeCloudProviders || [];
   for (const prov of cloudProviders) {
     if (Array.isArray(prov.models) && prov.models.some((m) => modelNamesMatch(m, clean))) {
       return false;
     }
   }
-  const configuredCloud = window.__configuredCloudModels || [];
+  const configuredCloud = storeConfiguredCloudModels || [];
   if (configuredCloud.some((cm) => modelNamesMatch(cm.model_name, clean))) {
     return false;
   }
@@ -904,7 +909,7 @@ export function applyMemoryStatusPayload(data) {
 export function scheduleNextMemoryPoll() {
   if (_memOptTimer) {
     clearTimeout(_memOptTimer);
-    (typeof __set__memOptTimer === "function" ? __set__memOptTimer(null) : (globalThis._memOptTimer = (null)));
+    __set__memOptTimer(null);
   }
   const isActiveTransition = Boolean(
     _memEjectInFlight ||
@@ -913,7 +918,7 @@ export function scheduleNextMemoryPoll() {
     _memFastPollsRemaining > 0
   );
   if (!isActiveTransition) return;
-  (typeof __set__memOptTimer === "function" ? __set__memOptTimer(setTimeout(async () => {
+  __set__memOptTimer(setTimeout(async () => {
     if (_memFastPollsRemaining > 0) _memFastPollsRemaining -= 1;
     if (typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
       scheduleNextMemoryPoll();
@@ -921,15 +926,7 @@ export function scheduleNextMemoryPoll() {
     }
     await refreshMemoryOptimizerPill(false);
     scheduleNextMemoryPoll();
-  }, MEM_POLL_ACTIVE_MS)) : (globalThis._memOptTimer = (setTimeout(async () => {
-    if (_memFastPollsRemaining > 0) _memFastPollsRemaining -= 1;
-    if (typeof isAppWindowHidden === "function" && isAppWindowHidden()) {
-      scheduleNextMemoryPoll();
-      return;
-    }
-    await refreshMemoryOptimizerPill(false);
-    scheduleNextMemoryPoll();
-  }, MEM_POLL_ACTIVE_MS))));
+  }, MEM_POLL_ACTIVE_MS));
 }
 
 export function triggerActiveMemoryPolling(immediate = false) {
@@ -1244,8 +1241,8 @@ export async function applyHardwareResourceProfile(nextProf) {
     _hwProfileInitialized = true;
     syncHardwareProfileSelects(_activeHwProfile);
     await refreshModelFitMatrix(_activeHwProfile);
-    if (typeof window.__refreshSettingsInlineMatrix === "function") {
-      await window.__refreshSettingsInlineMatrix(_activeHwProfile);
+    if (typeof uiActionHandlers.__refreshSettingsInlineMatrix === "function") {
+      await uiActionHandlers.__refreshSettingsInlineMatrix(_activeHwProfile);
     }
     showToast(`KV & Context Profile set to ${_activeHwProfile}`, "success");
   } catch (err) {
@@ -1293,8 +1290,8 @@ export async function runSharedMemoryOptimization({
     ]);
     if (refreshSettings) {
       await callIfLoaded("workspace_providers", "loadDoctorTelemetry", { fresh: true });
-    } else if (typeof window.__refreshSettingsInlineMatrix === "function") {
-      await window.__refreshSettingsInlineMatrix(_activeHwProfile);
+    } else if (typeof uiActionHandlers.__refreshSettingsInlineMatrix === "function") {
+      await uiActionHandlers.__refreshSettingsInlineMatrix(_activeHwProfile);
     }
     showToast(
       Number(data.freed_mb || 0) > 0
