@@ -12,6 +12,7 @@ sys.dont_write_bytecode = True
 
 from ..auth import _get_workspace_graph_bridge, _WorkspaceAccessError
 from ..chat_pipeline import _is_ephemeral_request
+from ..contracts import GraphAffectedRequest, GraphQueryRequest, validate_payload
 from ..lazy import (
     _local_rag_store,
     _safe_asdict,
@@ -205,21 +206,32 @@ def post_graph_query(self: Any, ctx: RouteContext) -> None:
             status=400,
         )
     else:
+        validated = getattr(ctx, "validated_body", None)
+        req = (
+            validated
+            if isinstance(validated, GraphQueryRequest)
+            else validate_payload(GraphQueryRequest, body or {})
+        )
         gb.ensure_index(incremental=True)
         pack = gb.query_context(
-            str(body.get("question") or ""),
-            mode=str(body.get("mode") or "bfs"),
-            depth=int(body.get("depth") or 2),
-            token_budget=int(body.get("token_budget") or 1800),
-            seeds=body.get("seeds") if isinstance(body.get("seeds"), list) else None,
+            req.question,
+            mode=req.mode,
+            depth=req.depth,
+            token_budget=req.token_budget,
+            seeds=req.seeds,
         )
         self._send_json({"success": True, "pack": _safe_asdict(pack)})
 
 
 def post_graph_affected(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, GraphAffectedRequest)
+        else validate_payload(GraphAffectedRequest, ctx.body or {})
+    )
     try:
-        gb = _get_workspace_graph_bridge(str(body.get("project_path") or ""))
+        gb = _get_workspace_graph_bridge(req.project_path)
     except _WorkspaceAccessError as ws_exc:
         self._send_json(
             {"success": False, "error": ws_exc.message},
@@ -233,8 +245,8 @@ def post_graph_affected(self: Any, ctx: RouteContext) -> None:
     else:
         gb.ensure_index(incremental=True)
         aff = gb.affected(
-            [str(f) for f in (body.get("changed_files") or [])],
-            hops=int(body.get("hops") or 2),
+            [str(f) for f in req.changed_files],
+            hops=req.hops,
         )
         self._send_json({"success": True, "affected": _safe_asdict(aff)})
 
@@ -538,9 +550,19 @@ def register_routes(registry: RouteRegistry) -> None:
     )
     registry.register("GET", "/api/rag/status", get_rag_status, namespace="rag")
     registry.register("GET", "/api/rag/settings", _get_rag_settings, namespace="rag")
-    registry.register("POST", "/api/graph/query", post_graph_query, namespace="rag")
     registry.register(
-        "POST", "/api/graph/affected", post_graph_affected, namespace="rag"
+        "POST",
+        "/api/graph/query",
+        post_graph_query,
+        namespace="rag",
+        request_schema=GraphQueryRequest,
+    )
+    registry.register(
+        "POST",
+        "/api/graph/affected",
+        post_graph_affected,
+        namespace="rag",
+        request_schema=GraphAffectedRequest,
     )
     registry.register("POST", "/api/graph/reflect", post_graph_reflect, namespace="rag")
     registry.register("POST", "/api/factcheck", post_factcheck, namespace="rag")

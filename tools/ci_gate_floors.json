@@ -18,20 +18,20 @@
       "linux": 500
     },
     "root-unit-suite": {
-      "win32": 378,
-      "linux": 378
+      "win32": 383,
+      "linux": 383
     },
     "desktop-scripts": {
-      "win32": 53,
-      "linux": 53
+      "win32": 56,
+      "linux": 56
     },
     "desktop-unit-suite": {
       "win32": 4,
       "linux": 4
     },
     "tools-unit-suite": {
-      "win32": 305,
-      "linux": 305
+      "win32": 312,
+      "linux": 312
     },
     "js-suite": {
       "win32": 25,

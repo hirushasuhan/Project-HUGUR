@@ -591,6 +591,14 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                         await new Promise((r) => requestAnimationFrame(r));
                     }"""
                 )
+                self.page.wait_for_function(
+                    """() => {
+                        const sb = document.querySelector('.sidebar');
+                        if (!sb || typeof sb.getAnimations !== 'function') return true;
+                        return sb.getAnimations().every((a) => a.playState !== 'running');
+                    }""",
+                    timeout=5000,
+                )
                 metrics = self.page.evaluate(
                     """() => {
                         const treeRect = document.getElementById('file-tree-container').getBoundingClientRect();
