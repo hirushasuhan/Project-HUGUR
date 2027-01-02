@@ -942,6 +942,65 @@ def _auto_compact_history_for_budget(
     return compacted, len(middle_turns)
 
 
+def _maybe_auto_compact_and_assemble(
+    *,
+    ctx_budget: Any,
+    ctx_size: int,
+    cognitive_system_prompt: str,
+    llm_user_query: str,
+    tool_idx_ctx: str,
+    grounding_context: str,
+    proj_context: str,
+    extra_guidance: str,
+    history_turns: list[dict[str, Any]],
+    budget_shares: Any,
+    context_mode: str,
+    topic_decision: str,
+    topic_id: str,
+    overflow_policy: str,
+) -> tuple[str, Any]:
+    effective_history = list(history_turns or [])
+    auto_compacted_count = 0
+    if overflow_policy == "truncate_middle":
+        avail_budget_tok = int(
+            getattr(ctx_budget, "available_input_tokens", 0)
+            or getattr(ctx_budget, "max_input_tokens", 0)
+            or max(1024, int(ctx_size) - 1024)
+        )
+        effective_history, auto_compacted_count = _auto_compact_history_for_budget(
+            effective_history, avail_budget_tok
+        )
+        if auto_compacted_count > 0:
+            append_log(
+                f"[ContextCompaction] Auto-compacted {auto_compacted_count} middle turn(s) "
+                f"into key-context summary (budget={avail_budget_tok} tok)."
+            )
+    prompt, ctx_telemetry = ContextWindowAssembler.assemble(
+        budget=ctx_budget,
+        cognitive_system_prompt=cognitive_system_prompt,
+        user_query=llm_user_query,
+        tool_index_prompt=tool_idx_ctx,
+        grounding_context=grounding_context,
+        project_context=proj_context,
+        extra_guidance=extra_guidance,
+        history_turns=effective_history,
+        budget_shares=budget_shares,
+        context_mode=context_mode,
+        topic_decision=topic_decision,
+        topic_id=topic_id,
+        overflow_policy=overflow_policy,
+    )
+    if auto_compacted_count > 0 and ctx_telemetry is not None:
+        prev_compacted = int(getattr(ctx_telemetry, "compacted_turns", 0) or 0)
+        try:
+            ctx_telemetry = _dc_replace(
+                ctx_telemetry, compacted_turns=prev_compacted + auto_compacted_count
+            )
+        except Exception:
+            pass
+    return prompt, ctx_telemetry
+
+
 def _build_context_overflow_halt_response(
     ctx_budget: Any,
     ctx_telemetry: Any,
@@ -1159,45 +1218,22 @@ def assemble_system_and_rag_context(
             topic_scope_note += f"{topic_routing.soft_anchor_text}\n"
 
     overflow_policy = inf_params["context_overflow_policy"]
-    effective_history = list(mem_ctx["effective_history"] or [])
-    auto_compacted_count = 0
-    if overflow_policy == "truncate_middle":
-        avail_budget_tok = int(
-            getattr(ctx_budget, "available_input_tokens", 0)
-            or getattr(ctx_budget, "max_input_tokens", 0)
-            or max(1024, int(ctx_size) - 1024)
-        )
-        effective_history, auto_compacted_count = _auto_compact_history_for_budget(
-            effective_history, avail_budget_tok
-        )
-        if auto_compacted_count > 0:
-            append_log(
-                f"[ContextCompaction] Auto-compacted {auto_compacted_count} middle turn(s) "
-                f"into key-context summary (budget={avail_budget_tok} tok)."
-            )
-    prompt, ctx_telemetry = ContextWindowAssembler.assemble(
-        budget=ctx_budget,
+    prompt, ctx_telemetry = _maybe_auto_compact_and_assemble(
+        ctx_budget=ctx_budget,
+        ctx_size=ctx_size,
         cognitive_system_prompt=cognitive_system_prompt,
-        user_query=llm_user_query,
-        tool_index_prompt=tool_idx_ctx,
+        llm_user_query=llm_user_query,
+        tool_idx_ctx=tool_idx_ctx,
         grounding_context=ground_ctx["grounding_context"],
-        project_context=proj_context,
+        proj_context=proj_context,
         extra_guidance=f"{topic_scope_note}{coref_guidance}{puzzle_guidance}\n{clarification_guidance}{openui_guidance}",
-        history_turns=effective_history,
+        history_turns=mem_ctx["effective_history"],
         budget_shares=context_mode_eval.budget_shares,
         context_mode=context_mode_eval.mode,
         topic_decision=topic_routing.decision if topic_routing else "same_topic",
         topic_id=topic_routing.target_topic_id if topic_routing else "main",
         overflow_policy=overflow_policy,
     )
-    if auto_compacted_count > 0 and ctx_telemetry is not None:
-        prev_compacted = int(getattr(ctx_telemetry, "compacted_turns", 0) or 0)
-        try:
-            ctx_telemetry = _dc_replace(
-                ctx_telemetry, compacted_turns=prev_compacted + auto_compacted_count
-            )
-        except Exception:
-            pass
 
     if (
         overflow_policy == "stop_at_limit"

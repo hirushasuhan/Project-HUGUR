@@ -11,7 +11,7 @@ import venv
 from pathlib import Path
 from typing import Any
 
-from research.subprocess_win32 import no_window_kwargs
+from .lazy import no_window_kwargs
 
 sys.dont_write_bytecode = True
 
