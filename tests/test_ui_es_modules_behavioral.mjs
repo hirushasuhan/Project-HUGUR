@@ -12,7 +12,7 @@ import fs, { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Minimal host globals so browser-targeted ES modules can be imported in Node
 globalThis.Element ??= class Element {
@@ -916,6 +916,37 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     assert.match(block, /RightDrawerCoordinator:\s*uiDrawersMod\.RightDrawerCoordinator/);
     assert.match(block, /setDocumentsDrawerOpen:\s*\(\.\.\.args\)\s*=>\s*featureLoaderMod\.invokeLazyFeature\("documents_drawer"/);
     assert.match(block, /showPaiConfirm:\s*\(\.\.\.args\)\s*=>\s*featureLoaderMod\.invokeLazyFeature\("trust_drawer"/);
+  });
+
+  it("registerLazyAsyncStub rejects Object.prototype keys in all environments", async () => {
+    const modUrl = pathToFileURL(path.join(modulesDir, "core/feature_loader.js")).href;
+    const loader = await import(modUrl);
+    for (const protoKey of ["__proto__", "constructor", "prototype", "toString", "valueOf", "hasOwnProperty"]) {
+      assert.throws(
+        () => loader.registerLazyAsyncStub(protoKey, "trust_drawer"),
+        /Unregistered lazy async stub/,
+        `registerLazyAsyncStub must reject Object.prototype key "${protoKey}"`
+      );
+    }
+  });
+
+  it("applyDagTreeToUi enforces a bounded circuit breaker on compare lazy-load failures", () => {
+    const dagSrc = fs.readFileSync(path.join(modulesDir, "chat/dag_branches.js"), "utf8");
+    assert.match(dagSrc, /applyDagTreeToUi\._compareHydrationState/);
+    assert.match(dagSrc, /MAX_COMPARE_HYDRATION_FAILURES\s*=\s*3/);
+    assert.match(dagSrc, /!_cmpState\.inFlight\s*&&\s*_cmpState\.failures\s*<\s*MAX_COMPARE_HYDRATION_FAILURES/);
+  });
+
+  it("main.js asserts all eager hook registries and health_logs beforeInit hook registration", () => {
+    const mainSrc = fs.readFileSync(path.join(modulesDir, "main.js"), "utf8");
+    assert.match(mainSrc, /clientBridgeMod\.assertBridgeHooksRegistered\(\)/);
+    assert.match(mainSrc, /diagnosticsTelemetryBarMod\.assertTelemetryBarHooksRegistered\(\)/);
+    assert.match(mainSrc, /uiCommandPaletteMod\.assertCommandPaletteHooksRegistered\(\)/);
+    assert.match(mainSrc, /clientLifecycleMod\.assertLifecycleHooksRegistered\(\)/);
+    assert.match(
+      mainSrc,
+      /featureLoaderMod\.registerBeforeFeatureInit\("health_logs"[\s\S]*?healthLogsMod\.registerHealthLogsHooks\([\s\S]*?healthLogsMod\.assertHealthLogsHooksRegistered\(\)/
+    );
   });
 });
 

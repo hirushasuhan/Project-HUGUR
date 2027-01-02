@@ -961,6 +961,7 @@ export function registerLazyAsyncStub(fnName, featureKey) {
     typeof fnName !== "string" ||
     typeof featureKey !== "string" ||
     _DISALLOWED_GLOBAL_KEYS.has(fnName) ||
+    fnName in Object.prototype ||
     !_ALLOWED_LAZY_STUBS.has(fnName) ||
     _ALLOWED_LAZY_STUBS.get(fnName) !== featureKey ||
     !_hasRegistryEntry(featureKey)
@@ -974,6 +975,7 @@ export function registerLazyAsyncStub(fnName, featureKey) {
     if (typeof realFn === "function" && realFn !== stub) {
       return realFn.apply(this, args);
     }
+    console.warn(`[feature_loader] Lazy stub "${fnName}" could not resolve implementation from feature "${featureKey}".`);
     return undefined;
   };
   stub.__hugurLazyStub = featureKey;

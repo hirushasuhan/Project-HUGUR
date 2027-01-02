@@ -756,21 +756,41 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
   const hasCompareNodes = activePath.some(
     (n) => n && n.role === "assistant" && Boolean(n.compare_group_id)
   );
-  if (hasCompareNodes && !getLoadedFeatureModule("compare") && !options._compareHydrationRetried) {
-    console.warn("[dag_branches] Compare turns detected before compare feature loaded; loading compare module to re-hydrate.");
-    ensureFeature("compare")
-      .then(() => {
-        if (activeSessionId === sessionId) {
-          applyDagTreeToUi(sessionId, dagData, {
-            ...options,
-            forceSave: false,
-            _compareHydrationRetried: true,
-          });
-        }
-      })
-      .catch((err) => {
-        console.warn("[dag_branches] Failed to lazy-load compare feature for DAG hydration:", err);
-      });
+  if (hasCompareNodes && typeof getLoadedFeatureModule === "function" && !getLoadedFeatureModule("compare") && !options._compareHydrationRetried) {
+    const _cmpState =
+      applyDagTreeToUi._compareHydrationState ||
+      (applyDagTreeToUi._compareHydrationState = { failures: 0, inFlight: false, circuitOpen: false });
+    const MAX_COMPARE_HYDRATION_FAILURES = 3;
+    if (!_cmpState.inFlight && _cmpState.failures < MAX_COMPARE_HYDRATION_FAILURES) {
+      _cmpState.inFlight = true;
+      console.warn("[dag_branches] Compare turns detected before compare feature loaded; loading compare module to re-hydrate.");
+      ensureFeature("compare")
+        .then(() => {
+          _cmpState.failures = 0;
+          _cmpState.inFlight = false;
+          _cmpState.circuitOpen = false;
+          if (activeSessionId === sessionId) {
+            applyDagTreeToUi(sessionId, dagData, {
+              ...options,
+              forceSave: false,
+              _compareHydrationRetried: true,
+            });
+          }
+        })
+        .catch((err) => {
+          _cmpState.inFlight = false;
+          _cmpState.failures += 1;
+          if (_cmpState.failures >= MAX_COMPARE_HYDRATION_FAILURES && !_cmpState.circuitOpen) {
+            _cmpState.circuitOpen = true;
+            console.warn(
+              `[dag_branches] Compare feature failed to load ${_cmpState.failures} times; pausing automatic compare hydration retries.`,
+              err
+            );
+          } else {
+            console.warn("[dag_branches] Failed to lazy-load compare feature for DAG hydration:", err);
+          }
+        });
+    }
   }
 
   const buildNodeTurnMeta = (node) => ({

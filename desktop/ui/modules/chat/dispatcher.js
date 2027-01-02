@@ -177,13 +177,21 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     const _getMod = (name) => (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule(name) : null);
     const _readFallbackPresetId = () =>
       typeof getStoredActivePresetId === "function" ? getStoredActivePresetId() : (globalThis.activePresetId || "");
+    const _headerModelSelect = typeof document !== "undefined" ? document.getElementById("header-model-select") : null;
+    const _hwModInitial = _getMod("hardware_fit");
     const _presetsModInitial = _getMod("presets");
+    const _hasInitialModel = Boolean(
+      (_hwModInitial ? _hwModInitial.activeModel : (_headerModelSelect && _headerModelSelect.value) || globalThis.activeModel)
+    );
     const _candidatePresetId =
       (_presetsModInitial ? _presetsModInitial.activePresetId : _readFallbackPresetId()) ||
       (targetSessionObj && typeof targetSessionObj.presetId === "string" ? targetSessionObj.presetId.trim() : "") ||
       "";
     if (typeof ensureFeature === "function") {
       const _neededFeatures = [];
+      if (!_hwModInitial && !_hasInitialModel) {
+        _neededFeatures.push("hardware_fit");
+      }
       if (_candidatePresetId && !_presetsModInitial) {
         _neededFeatures.push("presets");
       }
@@ -198,9 +206,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     const _hwMod = _getMod("hardware_fit");
     const _presetsMod = _getMod("presets");
     const _ragMod = _getMod("documents_drawer");
-    const _headerModelSelect = typeof document !== "undefined" ? document.getElementById("header-model-select") : null;
     const _activeModel =
-      (_hwMod ? _hwMod.activeModel : globalThis.activeModel) ||
+      (_hwMod ? _hwMod.activeModel : (_headerModelSelect && _headerModelSelect.value) || globalThis.activeModel) ||
       (_headerModelSelect && _headerModelSelect.value) ||
       "";
     const _activePresetId =
