@@ -433,8 +433,17 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         if cached is not None:
             _GGUF_METADATA_CACHE.move_to_end(cache_key)
             cloned = _clone_gguf_metadata(cached)
-            cloned["path"] = str(p)
+            if cloned.get("valid"):
+                cloned["path"] = str(p)
             return cloned
+
+    def _cache_result(payload: dict[str, Any]) -> dict[str, Any]:
+        with _GGUF_METADATA_CACHE_LOCK:
+            _GGUF_METADATA_CACHE[cache_key] = _clone_gguf_metadata(payload)
+            _GGUF_METADATA_CACHE.move_to_end(cache_key)
+            while len(_GGUF_METADATA_CACHE) > GGUF_METADATA_CACHE_MAX:
+                _GGUF_METADATA_CACHE.popitem(last=False)
+        return payload
 
     budget = [MAX_HEADER_SCAN_BYTES]
     skip_budget = [MAX_HEADER_SKIP_BYTES]
@@ -467,17 +476,17 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         with p.open("rb") as f:
             magic = _read_exact(f, 4, budget)
             if magic != b"GGUF":
-                return {"valid": False, "error": "Bad magic header (not GGUF)"}
+                err = "Bad magic header (not GGUF)"
+                return _cache_result({"valid": False, "error": err})
             version, tensor_count, kv_count = struct.unpack(
                 "<IQQ", _read_exact(f, 20, budget)
             )
             if version == 0 or version > MAX_GGUF_VERSION:
-                return {"valid": False, "error": f"Unsupported GGUF version {version}"}
+                err = f"Unsupported GGUF version {version}"
+                return _cache_result({"valid": False, "error": err})
             if tensor_count > MAX_GGUF_TENSORS or kv_count > MAX_GGUF_KV_COUNT:
-                return {
-                    "valid": False,
-                    "error": f"GGUF header count limit exceeded (tensors={tensor_count}, kv={kv_count})",
-                }
+                err = f"GGUF header count limit exceeded (tensors={tensor_count}, kv={kv_count})"
+                return _cache_result({"valid": False, "error": err})
 
             for _ in range(kv_count):
                 key = _read_gguf_string(f, budget)
@@ -527,18 +536,11 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         elif kv_positive_layers is not None and kv_positive_layers > 0:
             full_layers = kv_positive_layers
 
-        raw_tok_model = kv.get("tokenizer.ggml.model")
-        tokenizer_model = (
-            str(raw_tok_model).strip().lower()
-            if isinstance(raw_tok_model, str) and raw_tok_model.strip()
-            else None
-        )
-        raw_tok_pre = kv.get("tokenizer.ggml.pre")
-        tokenizer_pre = (
-            str(raw_tok_pre).strip().lower()
-            if isinstance(raw_tok_pre, str) and raw_tok_pre.strip()
-            else None
-        )
+        def _norm_tok(v: Any) -> str | None:
+            return str(v).strip().lower() if isinstance(v, str) and v.strip() else None
+
+        tokenizer_model = _norm_tok(kv.get("tokenizer.ggml.model"))
+        tokenizer_pre = _norm_tok(kv.get("tokenizer.ggml.pre"))
         bos_token_id = _extract_gguf_nonneg_int(kv, "tokenizer.ggml.bos_token_id")
         eos_token_id = _extract_gguf_nonneg_int(kv, "tokenizer.ggml.eos_token_id")
         vocab_size = _extract_gguf_nonneg_int(kv, "tokenizer.ggml.vocab_size")
@@ -549,7 +551,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         if vocab_size is not None and vocab_size <= 0:
             vocab_size = None
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:
-        return {"valid": False, "error": str(exc)}
+        return _cache_result({"valid": False, "error": str(exc)})
     except OSError as exc:
         return {"valid": False, "error": f"IO error reading GGUF: {exc}"}
 
@@ -583,12 +585,7 @@ def inspect_gguf_metadata(gguf_path: str | Path) -> dict[str, Any]:
         "tokenizer_fingerprint": tokenizer_fingerprint,
         "raw_keys": kv,
     }
-    with _GGUF_METADATA_CACHE_LOCK:
-        _GGUF_METADATA_CACHE[cache_key] = _clone_gguf_metadata(result)
-        _GGUF_METADATA_CACHE.move_to_end(cache_key)
-        while len(_GGUF_METADATA_CACHE) > GGUF_METADATA_CACHE_MAX:
-            _GGUF_METADATA_CACHE.popitem(last=False)
-    return result
+    return _cache_result(result)
 
 
 def _format_tokenizer_family_label(meta: dict[str, Any]) -> str:
