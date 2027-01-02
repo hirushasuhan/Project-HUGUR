@@ -34,6 +34,15 @@ export function assertSkillDistillationHooksRegistered() {
   }
 }
 
+export function sanitizeSkillProjectPath(rawPath) {
+  const value = String(rawPath ?? "").trim();
+  if (!value) return "";
+  if (value.includes("\0") || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) {
+    return "";
+  }
+  return value;
+}
+
 
 export const PLUGIN_PRESETS = {
   nextjs: {
@@ -108,7 +117,7 @@ export function setupPluginForm() {
         pluginDescInput.value = "";
         const skEl = document.getElementById("plugin-skill-input");
         if (skEl) skEl.value = "";
-        (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache());
+        (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache?.());
       } else {
         const detail = data.scan && data.scan.findings ? `\n\nFindings:\n- ${data.scan.findings.join("\n- ")}` : "";
         await showPaiAlert({
@@ -221,7 +230,7 @@ export function initSkillDistillModal() {
     const tagsRaw = document.getElementById("skill-draft-tags")?.value || "";
     const tags = tagsRaw.split(",").map((s) => s.trim()).filter(Boolean);
     const skillMd = document.getElementById("skill-draft-md")?.value.trim() || "";
-    const projPath = _skillModalState.projectPath || (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "";
+    const projPath = sanitizeSkillProjectPath(_skillModalState.projectPath || (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "");
 
     setSkillModalInlineError("");
 
@@ -264,7 +273,7 @@ export function initSkillDistillModal() {
         if (closeOnSuccess) {
           closeModal();
         }
-        (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache());
+        (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache?.());
         return true;
       }
       if (isSkillSecurityRejection(d)) {
@@ -324,7 +333,7 @@ export function initSkillDistillModal() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           skill_id: activeSid,
-          project_path: _skillModalState.projectPath || (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "",
+          project_path: sanitizeSkillProjectPath(_skillModalState.projectPath || (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || ""),
           max_rounds: 2,
         }),
       });
@@ -335,7 +344,7 @@ export function initSkillDistillModal() {
           : `Score stayed at ${Math.round((d.baseline_score || 0) * 100)}% (verified against PluginScanner).`;
         showToast(msg, d.improved ? "success" : "info", "AutoResearch Optimize");
         await openSkillDistillModal({ mode: "edit", skill_id: activeSid, project_path: _skillModalState.projectPath });
-        (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache());
+        (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache?.());
       } else {
         showToast(d.error || "Optimization failed", "error");
       }
@@ -373,7 +382,7 @@ export async function openSkillDistillModal(opts = {}) {
   const optBtn = document.getElementById("btn-optimize-skill-modal");
   const optHint = document.getElementById("skill-optimize-hint");
 
-  const projPath = opts.project_path || (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "";
+  const projPath = sanitizeSkillProjectPath(opts.project_path || (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "");
   const isEdit = opts.mode === "edit" && opts.skill_id;
   _skillModalState = {
     mode: isEdit ? "edit" : "distill",
@@ -559,7 +568,9 @@ export function renderSkillsList(skills) {
     });
 
     card.querySelector(".btn-edit-skill-md")?.addEventListener("click", () => {
-      openSkillDistillModal({ mode: "edit", skill_id: skill.id, project_path: (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "" });
+      const rawProjPath = (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "";
+      const safeProjPath = typeof sanitizeSkillProjectPath === "function" ? sanitizeSkillProjectPath(rawProjPath) : rawProjPath;
+      openSkillDistillModal({ mode: "edit", skill_id: skill.id, project_path: safeProjPath });
     });
 
     card.querySelector(".btn-optimize-skill-card")?.addEventListener("click", async (ev) => {
@@ -567,10 +578,12 @@ export function renderSkillsList(skills) {
       btn.disabled = true;
       btn.textContent = "Optimizing...";
       try {
+        const rawProjPath = (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "";
+        const safeProjPath = typeof sanitizeSkillProjectPath === "function" ? sanitizeSkillProjectPath(rawProjPath) : rawProjPath;
         const res = await fetch(`${API_BASE}/api/skills/optimize`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ skill_id: skill.id, project_path: (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "", max_rounds: 2 }),
+          body: JSON.stringify({ skill_id: skill.id, project_path: safeProjPath, max_rounds: 2 }),
         });
         const d = await res.json();
         if (d.success) {
@@ -581,7 +594,7 @@ export function renderSkillsList(skills) {
             d.improved ? "success" : "info",
             "AutoResearch Complete"
           );
-          (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache());
+          (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache?.());
         } else {
           showToast(d.error || "Optimization failed", "error");
         }
@@ -637,8 +650,8 @@ export function renderSkillsList(skills) {
             if (toggleFactcheck) toggleFactcheck.checked = val;
             updateComposerPrivacyBar(Boolean(toggleInternet && toggleInternet.checked), val);
           }
-          (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.syncChatOptionsUI === "function" ? _officeSkillDistillationHooks.syncChatOptionsUI : globalThis.syncChatOptionsUI)();
-          (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache());
+          (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.syncChatOptionsUI === "function" ? _officeSkillDistillationHooks.syncChatOptionsUI() : globalThis.syncChatOptionsUI?.());
+          (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache?.());
         } else {
           e.target.checked = !val;
           showToast(d.error || `Failed to toggle skill "${skill.name}"`, "warning", "Skill Toggle Blocked");
@@ -663,15 +676,17 @@ export function renderSkillsList(skills) {
         });
         if (!ok) return;
         try {
+          const rawProjPath = (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "";
+          const safeProjPath = typeof sanitizeSkillProjectPath === "function" ? sanitizeSkillProjectPath(rawProjPath) : rawProjPath;
           const res = await fetch(`${API_BASE}/api/plugins/delete`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: skill.id, project_path: (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.get_activeProjectPath === "function" ? _officeSkillDistillationHooks.get_activeProjectPath() : globalThis.activeProjectPath) || "" }),
+            body: JSON.stringify({ id: skill.id, project_path: safeProjPath }),
           });
           const d = await res.json();
           if (res.ok && d.success) {
             showToast(`Deleted plugin "${skill.name}"`, "success");
-            (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache());
+            (typeof _officeSkillDistillationHooks !== "undefined" && typeof _officeSkillDistillationHooks.invalidateSkillsCache === "function" ? _officeSkillDistillationHooks.invalidateSkillsCache() : globalThis.invalidateSkillsCache?.());
           } else {
             showToast(d.error || `Failed to delete plugin "${skill.name}"`, "error", "Delete Failed");
           }

@@ -87,6 +87,7 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
     assert.equal(mainMod.LOADED_UI_MODULES.length, 57);
     assert.ok(mainMod.LOADED_UI_MODULES.includes("models/model_hub.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("models/header_memory.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("models/load_settings_drawer.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("chat/compare.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("settings/updater_controller.js"));
     assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
@@ -441,6 +442,54 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
       skillDistillMod.renderSkillsList([
         { id: "custom_test", name: "Test Skill", category: "Testing", description: "Desc", enabled: true },
       ]);
+    });
+  });
+
+  it("sanitizeSkillProjectPath allows valid workspace paths and rejects traversal or null bytes", () => {
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("/workspace/Project-HUGUR"), "/workspace/Project-HUGUR");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("C:\\Users\\demo\\repo"), "C:\\Users\\demo\\repo");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("  /tmp/proj  "), "/tmp/proj");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("../etc/passwd"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("/workspace/../etc/passwd"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("C:\\repo\\..\\secret"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("/workspace/proj\0bad"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath(""), "");
+  });
+
+  it("skill_distillation.js throws descriptive error on assert before hook registration and uses safe optional chaining for global fallbacks", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repoRoot = new URL("..", import.meta.url);
+    const modSrc = readFileSync(new URL("../desktop/ui/modules/office/skill_distillation.js", import.meta.url), "utf8");
+    assert.equal(modSrc.includes("globalThis.invalidateSkillsCache()"), false);
+    assert.equal(modSrc.includes("globalThis.syncChatOptionsUI)();"), false);
+    const script = `
+      globalThis.window = globalThis;
+      globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+      globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+      globalThis.document = {
+        readyState: "loading",
+        addEventListener: () => {},
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        documentElement: { getAttribute: () => "dark", setAttribute: () => {}, style: {} },
+        body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, appendChild: () => {} },
+      };
+      globalThis.location = { origin: "http://127.0.0.1:8765", protocol: "http:", hostname: "127.0.0.1", port: "8765", href: "http://127.0.0.1:8765/" };
+      const mod = await import("./desktop/ui/modules/office/skill_distillation.js");
+      let threw = false;
+      try {
+        mod.assertSkillDistillationHooksRegistered();
+      } catch (err) {
+        threw = /Missing required hooks: get_activeProjectPath, invalidateSkillsCache, syncChatOptionsUI/.test(String(err));
+      }
+      if (!threw) {
+        throw new Error("Expected assertSkillDistillationHooksRegistered() to throw before registration");
+      }
+    `;
+    execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: repoRoot,
+      stdio: "pipe",
     });
   });
 });
