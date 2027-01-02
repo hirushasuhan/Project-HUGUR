@@ -88,8 +88,8 @@ export default [
     ["desktop/ui/modules/chat/dispatcher.js", 2271],
     ["desktop/ui/modules/chat/history_db.js", 2139],
     ["desktop/ui/modules/ui/command_palette.js", 1742],
+    ["desktop/ui/modules/rag/documents_drawer.js", 1720],
     ["desktop/ui/modules/presets/presets_controller.js", 1714],
-    ["desktop/ui/modules/rag/documents_drawer.js", 1619],
     ["desktop/ui/modules/models/header_memory.js", 1610],
   ].map(([filePath, maxLines]) => ({
     files: [filePath],

@@ -166,10 +166,77 @@ const RAG_SUPPORTED_EXTENSIONS = new Set([
 
 const RAG_MAX_FILE_BYTES = 50 * 1024 * 1024;
 const RAG_MAX_TRAVERSAL_DEPTH = 20;
+const RAG_BATCH_UPLOAD_DEFAULT_CONCURRENCY = 3;
+const RAG_BATCH_UPLOAD_MIN_CONCURRENCY = 1;
+const RAG_BATCH_UPLOAD_MAX_CONCURRENCY = 4;
+const RAG_BATCH_PROGRESS_FALLBACK_MS = 100;
 
 let ragSettingsOpen = false;
 let ragReindexing = false;
 let ragBatchProgress = null;
+let ragBatchProgressFrameId = null;
+let ragBatchProgressTimerId = null;
+let ragBatchProgressLastFlushMs = 0;
+
+function _resolveRagBatchConcurrency(rawConcurrency) {
+  if (rawConcurrency === undefined || rawConcurrency === null || rawConcurrency === "") {
+    return RAG_BATCH_UPLOAD_DEFAULT_CONCURRENCY;
+  }
+  const parsed = Number(rawConcurrency);
+  if (Number.isNaN(parsed)) {
+    return RAG_BATCH_UPLOAD_DEFAULT_CONCURRENCY;
+  }
+  return Math.min(
+    RAG_BATCH_UPLOAD_MAX_CONCURRENCY,
+    Math.max(RAG_BATCH_UPLOAD_MIN_CONCURRENCY, Math.trunc(parsed))
+  );
+}
+
+function _updateRagBatchProgressHint() {
+  const targetHint = document.getElementById("rag-dropzone-target");
+  if (!targetHint || !ragBatchProgress) return;
+  const label = ragBatchProgress.total === 1 ? "file" : "files";
+  targetHint.textContent = `Indexing ${ragBatchProgress.completed}/${ragBatchProgress.total} ${label}...`;
+}
+
+function _cancelScheduledRagBatchProgressUpdate() {
+  if (ragBatchProgressFrameId !== null) {
+    if (typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(ragBatchProgressFrameId);
+    }
+    ragBatchProgressFrameId = null;
+  }
+  if (ragBatchProgressTimerId !== null) {
+    clearTimeout(ragBatchProgressTimerId);
+    ragBatchProgressTimerId = null;
+  }
+  ragBatchProgressLastFlushMs = 0;
+}
+
+function _scheduleRagBatchProgressUpdate() {
+  if (!ragBatchProgress) return;
+  if (typeof requestAnimationFrame === "function") {
+    if (ragBatchProgressFrameId !== null) return;
+    ragBatchProgressFrameId = requestAnimationFrame(() => {
+      ragBatchProgressFrameId = null;
+      _updateRagBatchProgressHint();
+    });
+    return;
+  }
+  const now = Date.now();
+  const elapsed = now - ragBatchProgressLastFlushMs;
+  if (elapsed >= RAG_BATCH_PROGRESS_FALLBACK_MS) {
+    ragBatchProgressLastFlushMs = now;
+    _updateRagBatchProgressHint();
+    return;
+  }
+  if (ragBatchProgressTimerId !== null) return;
+  ragBatchProgressTimerId = setTimeout(() => {
+    ragBatchProgressTimerId = null;
+    ragBatchProgressLastFlushMs = Date.now();
+    _updateRagBatchProgressHint();
+  }, Math.max(1, RAG_BATCH_PROGRESS_FALLBACK_MS - elapsed));
+}
 
 function _getDefaultRagSettings() {
   return {
@@ -506,10 +573,11 @@ export async function collectDroppedRagFiles(dataTransfer) {
 }
 
 export async function uploadBatchToRagCollection(files, collectionId, options = {}) {
+  const opts = options && typeof options === "object" ? options : {};
   const fileList = Array.from(files || []);
   if (fileList.length === 0) return { uploaded: 0, skipped: 0, failed: 0 };
 
-  const isBatch = Boolean(options.isBatch || fileList.length > 1);
+  const isBatch = Boolean(opts.isBatch || fileList.length > 1);
   if (!isBatch) {
     const ok = await uploadFileToRagCollection(fileList[0], collectionId);
     return { uploaded: ok ? 1 : 0, skipped: 0, failed: ok ? 0 : 1 };
@@ -542,9 +610,14 @@ export async function uploadBatchToRagCollection(files, collectionId, options = 
 
   const col = ragCollections.find((c) => c.id === collectionId);
   const colLabel = col ? col.name : "collection";
+  const concurrency = _resolveRagBatchConcurrency(opts.concurrency);
+  const workerCount = Math.min(concurrency, eligible.length);
   let uploaded = 0;
   let failed = 0;
+  let completed = 0;
+  let nextIndex = 0;
 
+  _cancelScheduledRagBatchProgressUpdate();
   ragBatchProgress = {
     collectionId,
     completed: 0,
@@ -552,26 +625,42 @@ export async function uploadBatchToRagCollection(files, collectionId, options = 
   };
   renderRagCollectionsList();
 
-  try {
-    for (let i = 0; i < eligible.length; i += 1) {
-      const f = eligible[i];
-      ragBatchProgress = {
-        collectionId,
-        completed: i + 1,
-        total: eligible.length,
-      };
-      renderRagCollectionsList();
-      const ok = await uploadFileToRagCollection(f, collectionId, {
-        suppressToast: true,
-        deferRefresh: true,
-      });
+  const runWorker = async () => {
+    while (nextIndex < eligible.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      const f = eligible[idx];
+      let ok;
+      try {
+        ok = await uploadFileToRagCollection(f, collectionId, {
+          suppressToast: true,
+          deferRefresh: true,
+          deferRender: true,
+        });
+      } catch {
+        ok = false;
+      }
       if (ok) {
         uploaded += 1;
       } else {
         failed += 1;
       }
+      completed += 1;
+      if (ragBatchProgress) {
+        ragBatchProgress.completed = completed;
+        _scheduleRagBatchProgressUpdate();
+      }
     }
+  };
+
+  try {
+    const workers = [];
+    for (let w = 0; w < workerCount; w += 1) {
+      workers.push(runWorker());
+    }
+    await Promise.all(workers);
   } finally {
+    _cancelScheduledRagBatchProgressUpdate();
     ragBatchProgress = null;
     await fetchRagCollections();
   }
@@ -902,6 +991,7 @@ export function renderRagCollectionsList() {
 export async function uploadFileToRagCollection(file, collectionId, options = {}) {
   const suppressToast = Boolean(options && options.suppressToast);
   const deferRefresh = Boolean(options && options.deferRefresh);
+  const deferRender = Boolean(options && options.deferRender);
   if (!file) return false;
   if (!collectionId) {
     const confirmedAttach = typeof showPaiConfirm === "function"
@@ -938,10 +1028,14 @@ export async function uploadFileToRagCollection(file, collectionId, options = {}
     collectionId,
     filename: file.name || "document",
   });
-  renderRagCollectionsList();
+  if (!deferRender) {
+    renderRagCollectionsList();
+  }
   const clearPendingUpload = () => {
     ragPendingUploads = ragPendingUploads.filter(u => u.id !== uploadId);
-    renderRagCollectionsList();
+    if (!deferRender) {
+      renderRagCollectionsList();
+    }
   };
   return new Promise((resolve) => {
     const reader = new FileReader();
@@ -971,7 +1065,7 @@ export async function uploadFileToRagCollection(file, collectionId, options = {}
           ragPendingUploads = ragPendingUploads.filter(u => u.id !== uploadId);
           if (!deferRefresh) {
             await fetchRagCollections();
-          } else {
+          } else if (!deferRender) {
             renderRagCollectionsList();
           }
           resolve(true);
@@ -995,7 +1089,15 @@ export async function uploadFileToRagCollection(file, collectionId, options = {}
       clearPendingUpload();
       resolve(false);
     };
-    reader.readAsDataURL(file);
+    try {
+      reader.readAsDataURL(file);
+    } catch (err) {
+      if (!suppressToast) {
+        showToast(`Could not read ${file.name}: ${err.message}`, "error");
+      }
+      clearPendingUpload();
+      resolve(false);
+    }
   });
 }
 
