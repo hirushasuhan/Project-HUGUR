@@ -28,6 +28,7 @@ import {
   chatSessions,
   ensureChatHistoryReady,
   ensureSessionMessagesLoaded,
+  ensureSessionsMessagesLoaded,
   getSessionSearchCache,
   invalidateSessionSearchCache,
 } from "./history_db.js";
@@ -456,7 +457,7 @@ export async function exportSelectedChatSessions() {
     }
     return;
   }
-  await Promise.all(selected.map((s) => ensureSessionMessagesLoaded(s)));
+  await ensureSessionsMessagesLoaded(selected, { skipSearchPrime: true });
   const foldersArg =
     typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
   const referencedFolders = collectReferencedFoldersForExport(selected, foldersArg);
@@ -2552,10 +2553,18 @@ export function formatSessionAsJson(session) {
   return JSON.stringify(payload, null, 2);
 }
 
+function stripInternalSessionExportFields(session) {
+  if (!session || typeof session !== "object") return {};
+  const clean = { ...session };
+  delete clean._searchCache;
+  delete clean._messagesLoaded;
+  return clean;
+}
+
 export function formatAllSessionsAsJson(sessions, folders) {
   const sessionList = Array.isArray(sessions)
     ? sessions.map((s) => ({
-        ...s,
+        ...stripInternalSessionExportFields(s),
         folderId:
           s && typeof s.folderId === "string" && s.folderId.trim()
             ? s.folderId.trim()
@@ -2603,7 +2612,7 @@ export function formatFolderAsJson(folder, allFolders, allSessions) {
   const exportedSessions = sessionList
     .filter((s) => s && s.folderId && subtreeIds.has(s.folderId))
     .map((s) => ({
-      ...s,
+      ...stripInternalSessionExportFields(s),
       folderId: s.folderId || null,
       tags: typeof normalizeChatTags === "function" ? normalizeChatTags(s.tags) : [],
     }));
@@ -2659,7 +2668,7 @@ export async function exportAllChatSessions() {
     showToast("No saved conversations to export.", "info");
     return;
   }
-  await Promise.all(savedSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  await ensureSessionsMessagesLoaded(savedSessions, { skipSearchPrime: true });
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
   const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
