@@ -101,6 +101,7 @@ export default [
   {
     files: [
       "tests/**/*.mjs",
+      "research/tests/**/*.mjs",
       "desktop/openui_bundle/scripts/**/*.mjs",
       "desktop/openui_bundle/tests/**/*.mjs",
       "desktop/rich_bundle/scripts/**/*.mjs",

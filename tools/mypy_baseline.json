@@ -2,10 +2,10 @@
   "schema_version": 1,
   "mypy_version": "2.5.0",
   "python_version": "3.12",
-  "production_file_count": 243,
-  "clean_file_count": 201,
-  "legacy_file_count": 42,
-  "total_legacy_errors": 446,
+  "production_file_count": 293,
+  "clean_file_count": 241,
+  "legacy_file_count": 52,
+  "total_legacy_errors": 470,
   "baseline_errors": {
     "desktop/apply_pending_update.py": 18,
     "desktop/bridge/chat_jobs.py": 6,
@@ -24,6 +24,9 @@
     "desktop/bridge/routes/system.py": 17,
     "desktop/bridge/updater.py": 3,
     "desktop/desktop_launcher.py": 11,
+    "packaging/build_installer.py": 1,
+    "packaging/build_payload.py": 4,
+    "packaging/build_portable_zip.py": 1,
     "research/auto_memory.py": 7,
     "research/benchmark.py": 1,
     "research/capabilities.py": 10,
@@ -48,6 +51,13 @@
     "research/sidecar_installer.py": 3,
     "research/skill_learner.py": 5,
     "research/thinking_engine.py": 2,
-    "research/topic_router.py": 2
+    "research/topic_router.py": 2,
+    "tools/check_n_plus_1.py": 4,
+    "tools/ci_gate_runner.py": 1,
+    "tools/package_release.py": 4,
+    "tools/run_payload_tests.py": 1,
+    "tools/run_shadow_workload.py": 4,
+    "tools/stitch_pr_review_sync.py": 3,
+    "tools/verify_release_archive.py": 1
   }
 }

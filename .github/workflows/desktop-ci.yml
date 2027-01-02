@@ -284,7 +284,7 @@ jobs:
         run: npm ci --prefix tools/eslint
 
       - name: Run Desktop UI ESLint Gate
-        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui desktop/openui_bundle/src desktop/openui_bundle/scripts desktop/rich_bundle/src desktop/rich_bundle/scripts
+        run: ./tools/eslint/node_modules/.bin/eslint desktop/ui desktop/openui_bundle/src desktop/openui_bundle/scripts desktop/rich_bundle/src desktop/rich_bundle/scripts research/tests/test_markdown_worker.mjs
 
       - name: Run Desktop UI ES Module Boundary & Cycle Gate (tools/check_js_import_boundaries.py)
         run: python tools/ci_gate_runner.py js-import-boundaries

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mypy baseline ratchet gate for production Python modules (research/, desktop/, and .github/scripts/).
+"""Mypy baseline ratchet gate for production Python modules (research/, desktop/, packaging/, non-test tools/, and .github/scripts/).
 
 Enforces two invariants:
   1. All clean and newly fixed production modules (any module absent from
@@ -25,7 +25,20 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE_PATH = REPO_ROOT / "tools" / "mypy_baseline.json"
-PRODUCTION_ROOTS: tuple[str, ...] = ("research", "desktop", ".github/scripts")
+PRODUCTION_ROOTS: tuple[str, ...] = (
+    "research",
+    "desktop",
+    "packaging",
+    "tools",
+    ".github/scripts",
+)
+_EXCLUDED_PREFIXES: tuple[str, ...] = (
+    "research/eval_sets/",
+    "research/tests/",
+    "desktop/tests/",
+    "tools/tests/",
+    "tools/corpus/frozen_snapshot/",
+)
 PINNED_MYPY_VERSION = "2.5.0"
 
 _ERROR_LINE_RE = re.compile(r"^([^:]+\.py):(\d+)(?::\d+)?:\s*error:\s*(.*)$")
@@ -43,9 +56,7 @@ def discover_production_files(repo_root: Path = REPO_ROOT) -> list[str]:
             parts = path.relative_to(repo_root).parts
             if "__pycache__" in parts:
                 continue
-            if rel.startswith("research/eval_sets/") or rel.startswith(
-                "research/tests/"
-            ):
+            if rel.startswith(_EXCLUDED_PREFIXES):
                 continue
             if path.name.startswith("test_") or "tests" in parts:
                 continue
@@ -368,9 +379,15 @@ def evaluate_ratchet(
             stale_entries.append((rel_path, expected_max))
 
     # Also catch any error emitted for an unexpected file outside baseline
+    root_prefixes = tuple(f"{r}/" for r in PRODUCTION_ROOTS)
     for rel_path, actual_lines in sorted(errors_by_file.items()):
-        if rel_path not in prod_set and rel_path.startswith(("research/", "desktop/")):
-            if rel_path.startswith(("research/eval_sets/", "research/tests/")):
+        if rel_path not in prod_set and rel_path.startswith(root_prefixes):
+            parts = Path(rel_path).parts
+            if (
+                rel_path.startswith(_EXCLUDED_PREFIXES)
+                or Path(rel_path).name.startswith("test_")
+                or "tests" in parts
+            ):
                 continue
             if actual_lines:
                 expected_max = baseline.get(rel_path, 0)

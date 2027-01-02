@@ -120,6 +120,68 @@ class TestMypyRatchetGate(unittest.TestCase):
         mypy_cfg = config["tool"]["mypy"]
         self.assertEqual(mypy_cfg["python_version"], "3.12")
         self.assertTrue(mypy_cfg["explicit_package_bases"])
+        for override in mypy_cfg.get("overrides", []):
+            modules = override.get("module", [])
+            if isinstance(modules, str):
+                modules = [modules]
+            self.assertNotIn(
+                "desktop.bridge.*",
+                modules,
+                "Stale desktop.bridge.* mypy name-defined override must remain removed",
+            )
+
+        testpaths = config["tool"]["pytest"]["ini_options"]["testpaths"]
+        self.assertIn("desktop/tests", testpaths)
+
+    def test_discover_production_files_includes_packaging_and_non_test_tools(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "research" / "eval_sets").mkdir(parents=True)
+            (root / "research" / "tests").mkdir(parents=True)
+            (root / "desktop" / "tests").mkdir(parents=True)
+            (root / "packaging").mkdir(parents=True)
+            (root / "tools" / "tests").mkdir(parents=True)
+            (root / "tools" / "corpus" / "frozen_snapshot").mkdir(parents=True)
+            (root / ".github" / "scripts").mkdir(parents=True)
+
+            (root / "research" / "a.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "desktop" / "b.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "packaging" / "c.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "tools" / "d.py").write_text("x = 1\n", encoding="utf-8")
+            (root / ".github" / "scripts" / "e.py").write_text(
+                "x = 1\n", encoding="utf-8"
+            )
+            # Excluded paths
+            (root / "research" / "eval_sets" / "frozen.py").write_text(
+                "x = 1\n", encoding="utf-8"
+            )
+            (root / "research" / "tests" / "test_r.py").write_text(
+                "x = 1\n", encoding="utf-8"
+            )
+            (root / "desktop" / "tests" / "test_d.py").write_text(
+                "x = 1\n", encoding="utf-8"
+            )
+            (root / "tools" / "tests" / "test_t.py").write_text(
+                "x = 1\n", encoding="utf-8"
+            )
+            (root / "tools" / "test_inline.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "tools" / "corpus" / "frozen_snapshot" / "snap.py").write_text(
+                "x = 1\n", encoding="utf-8"
+            )
+
+            discovered = check_mypy_ratchet.discover_production_files(root)
+            self.assertEqual(
+                discovered,
+                [
+                    ".github/scripts/e.py",
+                    "desktop/b.py",
+                    "packaging/c.py",
+                    "research/a.py",
+                    "tools/d.py",
+                ],
+            )
 
     def test_security_modules_promoted_out_of_baseline(self) -> None:
         baseline = check_mypy_ratchet.load_baseline()
@@ -366,6 +428,37 @@ class TestMypyRatchetGate(unittest.TestCase):
                 ),
                 1,
             )
+
+            # Negative control: clean packaging/ and tools/ files reject new mypy errors
+            (root / "packaging").mkdir()
+            pkg_mod = root / "packaging" / "clean_pkg.py"
+            tool_mod = root / "tools" / "clean_tool.py"
+            for mod in (pkg_mod, tool_mod):
+                mod.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            self.assertEqual(
+                check_mypy_ratchet.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--baseline",
+                        str(baseline_path),
+                        "--update-baseline",
+                    ]
+                ),
+                0,
+            )
+            for mod in (pkg_mod, tool_mod):
+                mod.write_text(
+                    "def bad() -> int:\n    return 'nope'\n", encoding="utf-8"
+                )
+                self.assertEqual(
+                    check_mypy_ratchet.main(
+                        ["--repo-root", str(root), "--baseline", str(baseline_path)]
+                    ),
+                    1,
+                    f"Expected mypy failure for {mod}",
+                )
+                mod.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
 
     def test_evaluate_baseline_monotonicity_unit_controls(self) -> None:
         base = {"research/legacy_a.py": 3, "research/legacy_b.py": 1}

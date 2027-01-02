@@ -5,11 +5,20 @@
     "S110",
     "S112"
   ],
-  "research_file_count": 159,
-  "clean_file_count": 115,
-  "legacy_file_count": 44,
-  "total_legacy_violations": 166,
+  "production_file_count": 292,
+  "clean_file_count": 231,
+  "legacy_file_count": 61,
+  "total_legacy_violations": 206,
   "baseline_violations": {
+    "desktop/attachment_vault.py": 1,
+    "desktop/bridge/routes/static.py": 1,
+    "desktop/bridge/server.py": 1,
+    "desktop/bridge/updater.py": 1,
+    "desktop/desktop_launcher.py": 10,
+    "desktop/linux_portal.py": 4,
+    "desktop/workspace_guard.py": 2,
+    "packaging/build_installer.py": 1,
+    "packaging/build_launcher.py": 1,
     "research/antigravity_driver.py": 4,
     "research/auto_memory.py": 1,
     "research/automation.py": 6,
@@ -53,6 +62,14 @@
     "research/skill_learner.py": 1,
     "research/thinking_engine.py": 1,
     "research/updater.py": 1,
-    "research/webapp_verifier.py": 4
+    "research/webapp_verifier.py": 4,
+    "tools/check_secrets.py": 1,
+    "tools/create_desktop_shortcut.py": 2,
+    "tools/playwright_test_helper.py": 3,
+    "tools/provenance_header.py": 1,
+    "tools/run_payload_tests.py": 1,
+    "tools/run_shadow_workload.py": 5,
+    "tools/sign_catalog.py": 3,
+    "tools/windows_parity_run.py": 2
   }
 }

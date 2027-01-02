@@ -25,10 +25,11 @@ ESLINT_CONFIG = REPO_ROOT / "eslint.config.mjs"
 DESKTOP_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 EXPECTED_FIRST_PARTY_UI_JS_COUNT = 51
-EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 88
+EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 89
 ESLINT_ALL_TARGETS = (
     "desktop/ui",
     "tests",
+    "research/tests/test_markdown_worker.mjs",
     "desktop/openui_bundle",
     "desktop/rich_bundle",
 )
@@ -152,9 +153,10 @@ class TestUIEslintGate(unittest.TestCase):
         self.assertIn(
             "./tools/eslint/node_modules/.bin/eslint desktop/ui "
             "desktop/openui_bundle/src desktop/openui_bundle/scripts "
-            "desktop/rich_bundle/src desktop/rich_bundle/scripts",
+            "desktop/rich_bundle/src desktop/rich_bundle/scripts "
+            "research/tests/test_markdown_worker.mjs",
             job_block,
-            "desktop-frontend-and-config must run the locked ESLint binary on desktop/ui and both bundle packages",
+            "desktop-frontend-and-config must run the locked ESLint binary on desktop/ui, both bundle packages, and research/tests/test_markdown_worker.mjs",
         )
         self.assertIn(
             "npm run typecheck",
@@ -192,7 +194,7 @@ class TestUIEslintGate(unittest.TestCase):
         self.assertIn("npm ci --prefix tools/eslint", hook_block)
         self.assertIn("'--max-warnings', '0'", hook_block)
         self.assertIn(
-            r"files: ^(desktop/ui/.*\.js|tests/.*\.(js|mjs|cjs)|tools/.*\.(js|cjs)|desktop/(openui|rich)_bundle/.*\.(js|mjs|tsx?)|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$",
+            r"files: ^(desktop/ui/.*\.js|tests/.*\.(js|mjs|cjs)|research/tests/.*\.mjs|tools/.*\.(js|cjs)|desktop/(openui|rich)_bundle/.*\.(js|mjs|tsx?)|eslint\.config\.mjs|tools/eslint/package(-lock)?\.json)$",
             hook_block,
         )
 
@@ -390,6 +392,7 @@ class TestUIEslintGate(unittest.TestCase):
         self.assertIn("desktop/ui/markdown_worker.js", linted_rel_paths)
         self.assertIn("tests/_ui_module_loader.mjs", linted_rel_paths)
         self.assertIn("tests/_ui_module_loader.cjs", linted_rel_paths)
+        self.assertIn("research/tests/test_markdown_worker.mjs", linted_rel_paths)
         self.assertIn("desktop/openui_bundle/scripts/build.mjs", linted_rel_paths)
         self.assertIn("desktop/rich_bundle/scripts/build.mjs", linted_rel_paths)
         for rel in linted_rel_paths:
@@ -555,6 +558,12 @@ class TestUIEslintGate(unittest.TestCase):
                 REPO_ROOT / "desktop" / "rich_bundle" / "scripts",
                 "bad_rich_script.mjs",
                 "export function bad() { return missingRichVar + 1; }\n",
+                "no-undef",
+            ),
+            (
+                REPO_ROOT / "research" / "tests",
+                "bad_research_worker_test.mjs",
+                "export function bad() { return missingResearchVar + 1; }\n",
                 "no-undef",
             ),
         )
