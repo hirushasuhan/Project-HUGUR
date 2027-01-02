@@ -379,10 +379,10 @@ jobs:
         if: steps.inspect.outputs.action_mode == 'coach'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+          WORKFLOW_RUN_NAME: ${{ github.event.workflow_run.name }}
         run: |
           python3 .github/scripts/ai_pr_bot.py diagnose \
-            "$WORKFLOW_NAME" \
+            "$WORKFLOW_RUN_NAME" \
             /tmp/failed_jobs.txt \
             /tmp/failed.log \
             /tmp/ci_fix.md
