@@ -555,7 +555,7 @@ export const TAB_FEATURE_MAP = Object.freeze({
     styles: ["styles/views/projects.css?v=20261212"],
   },
   cowork: {
-    features: ["cowork", "virtual_office", "trust_drawer", "workspace_providers"],
+    features: ["cowork", "virtual_office", "trust_drawer", "workspace_providers", "updater_controller"],
     styles: [
       "styles/views/cowork.css?v=20261212",
       "styles/views/cowork_composer.css?v=20261212",
@@ -563,7 +563,7 @@ export const TAB_FEATURE_MAP = Object.freeze({
     ],
   },
   team: {
-    features: ["cowork", "virtual_office", "trust_drawer", "workspace_providers"],
+    features: ["cowork", "virtual_office", "trust_drawer", "workspace_providers", "updater_controller"],
     styles: [
       "styles/views/cowork.css?v=20261212",
       "styles/views/cowork_composer.css?v=20261212",
@@ -1009,6 +1009,7 @@ export function setupLazyFeatureTriggers() {
     { selector: "#btn-compare-mode-toggle, #compare-mode-toggle", feature: "compare" },
     { selector: "#btn-zero-key-setup, [data-zero-key-preset]", feature: "workspace_providers" },
     { selector: "#btn-toggle-projects-workspaces-drawer", feature: "workspace_providers" },
+    { selector: ".cowork-subnav-btn", feature: "updater_controller" },
   ];
 
   document.addEventListener(
