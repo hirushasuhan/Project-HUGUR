@@ -537,20 +537,40 @@ export async function deleteSelectedChatSessions() {
   // (false) from dialog load/unavailability failures (null) so failures always
   // surface an error toast instead of failing silently.
   let confirmed = null;
-  try {
-    if (typeof invokeLazyFeature === "function") {
-      const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
-      if (typeof result === "boolean") confirmed = result;
-    } else if (typeof globalThis.showPaiConfirm === "function") {
-      confirmed = Boolean(await globalThis.showPaiConfirm(confirmOpts));
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (typeof invokeLazyFeature === "function") {
+        const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
+        if (typeof result === "boolean") {
+          confirmed = result;
+          break;
+        }
+      } else if (typeof globalThis.showPaiConfirm === "function") {
+        confirmed = Boolean(await globalThis.showPaiConfirm(confirmOpts));
+        break;
+      }
+    } catch (err) {
+      console.warn(
+        `[bulk_select] Failed to open bulk-delete confirmation dialog (attempt ${attempt + 1}/2):`,
+        err
+      );
     }
-  } catch (err) {
-    console.warn("[bulk_select] Failed to open bulk-delete confirmation dialog:", err);
   }
   if (confirmed === null) {
     console.warn("[bulk_select] Bulk-delete confirmation dialog is unavailable; aborting deletion.");
     if (typeof showToast === "function") {
-      showToast("Could not open delete confirmation dialog. No conversations were deleted. Please try again.", "error");
+      showToast(
+        "Could not open delete confirmation dialog. No conversations were deleted. Click Retry to try again.",
+        "error",
+        "Delete Conversations",
+        null,
+        {
+          actionLabel: "Retry",
+          onAction: () => {
+            void deleteSelectedChatSessions();
+          },
+        }
+      );
     }
     return;
   }

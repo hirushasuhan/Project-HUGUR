@@ -459,34 +459,39 @@ export function hydrateDeferredStartupCatalogs(options = {}) {
     _hydratedDeferredCatalogs.add("memory_pill");
     tasks.push(modelsHeaderMemoryMod.refreshMemoryOptimizerPill(false));
   }
-  if (
-    !_hydratedDeferredCatalogs.has("workspace_providers") &&
-    featureLoaderMod.isFeatureLoaded("workspace_providers")
-  ) {
-    _hydratedDeferredCatalogs.add("workspace_providers");
-    tasks.push(featureLoaderMod.getLoadedFeatureModule("workspace_providers")?.loadProjects());
+  if (featureLoaderMod.isFeatureLoaded("workspace_providers")) {
+    const wpMod = featureLoaderMod.getLoadedFeatureModule("workspace_providers");
+    if (!_hydratedDeferredCatalogs.has("projects") && typeof wpMod?.loadProjects === "function") {
+      _hydratedDeferredCatalogs.add("projects");
+      tasks.push(wpMod.loadProjects());
+    }
   }
-  if (
-    !_hydratedDeferredCatalogs.has("virtual_office") &&
-    featureLoaderMod.isFeatureLoaded("virtual_office")
-  ) {
-    _hydratedDeferredCatalogs.add("virtual_office");
+  if (featureLoaderMod.isFeatureLoaded("virtual_office")) {
     const voMod = featureLoaderMod.getLoadedFeatureModule("virtual_office");
-    tasks.push(voMod?.loadModelStoragePath());
-    tasks.push(voMod?.loadTeamRoster());
-    tasks.push(
-      Promise.resolve(voMod?.loadMcpServers()).then(() => {
-        voMod?.syncDynamicMcpPromptsToSlashCommands();
-      })
-    );
+    if (!_hydratedDeferredCatalogs.has("model_storage_path") && typeof voMod?.loadModelStoragePath === "function") {
+      _hydratedDeferredCatalogs.add("model_storage_path");
+      tasks.push(voMod.loadModelStoragePath());
+    }
+    if (!_hydratedDeferredCatalogs.has("team_roster") && typeof voMod?.loadTeamRoster === "function") {
+      _hydratedDeferredCatalogs.add("team_roster");
+      tasks.push(voMod.loadTeamRoster());
+    }
+    if (!_hydratedDeferredCatalogs.has("mcp_servers") && typeof voMod?.loadMcpServers === "function") {
+      _hydratedDeferredCatalogs.add("mcp_servers");
+      tasks.push(
+        Promise.resolve(voMod.loadMcpServers()).then(() => {
+          voMod?.syncDynamicMcpPromptsToSlashCommands?.();
+        })
+      );
+    }
   }
   const trustStore = featureLoaderMod.getLoadedFeatureModule("trust_drawer")?.TrustStateStore;
   if (
-    !_hydratedDeferredCatalogs.has("trust_drawer") &&
+    !_hydratedDeferredCatalogs.has("trust_state") &&
     trustStore &&
     typeof trustStore.syncFromServer === "function"
   ) {
-    _hydratedDeferredCatalogs.add("trust_drawer");
+    _hydratedDeferredCatalogs.add("trust_state");
     tasks.push(trustStore.syncFromServer());
   }
   return Promise.allSettled(tasks);

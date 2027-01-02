@@ -273,8 +273,27 @@ export function ensureClassicScript(src, options = {}) {
   return promise;
 }
 
+function _isTestOrWebdriverRuntime() {
+  if (globalThis.__HUGUR_ENABLE_TEST_GLOBALS__ === true) return true;
+  const nodeEnv = globalThis.process?.env;
+  if (nodeEnv && (nodeEnv.NODE_ENV === "test" || Boolean(nodeEnv.NODE_TEST_CONTEXT))) {
+    return true;
+  }
+  const isTauriProd =
+    typeof window !== "undefined" &&
+    Boolean(window.__TAURI__ || window.__TAURI_INTERNALS__);
+  if (isTauriProd) return false;
+  if (typeof navigator !== "undefined" && navigator.webdriver === true) {
+    const loc = globalThis.location;
+    const host = loc ? String(loc.hostname || "") : "";
+    const proto = loc ? String(loc.protocol || "") : "";
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || proto === "file:";
+  }
+  return false;
+}
+
 function _exposeModuleForWebdriver(modNs) {
-  if (typeof navigator === "undefined" || navigator.webdriver !== true) return;
+  if (!_isTestOrWebdriverRuntime()) return;
   if (!modNs || typeof modNs !== "object") return;
   for (const key of Object.keys(modNs)) {
     if (key.startsWith("__set_")) continue;
@@ -968,7 +987,13 @@ export function registerLazyAsyncStub(fnName, featureKey) {
   ) {
     throw new Error(`Unregistered lazy async stub: ${String(fnName)} -> ${String(featureKey)}`);
   }
-  if (typeof globalThis[fnName] === "function") return;
+  if (!_isTestOrWebdriverRuntime()) return;
+  if (
+    typeof globalThis[fnName] === "function" ||
+    (Object.prototype.hasOwnProperty.call(globalThis, fnName) && globalThis[fnName] !== undefined)
+  ) {
+    return;
+  }
   const stub = async function (...args) {
     const mod = await ensureFeature(featureKey);
     const realFn = (mod && typeof mod[fnName] === "function" ? mod[fnName] : null) || globalThis[fnName];
@@ -1002,7 +1027,7 @@ let _lazyTriggersWired = false;
  * its feature bundle, runs its initializer, and replays the interaction.
  */
 export function setupLazyFeatureTriggers() {
-  if (typeof navigator !== "undefined" && navigator.webdriver === true) {
+  if (_isTestOrWebdriverRuntime()) {
     for (const [fnName, featureKey] of _LAZY_ASYNC_STUBS) {
       registerLazyAsyncStub(fnName, featureKey);
     }

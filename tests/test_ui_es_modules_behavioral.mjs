@@ -580,7 +580,7 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     }
   });
 
-  it("confirmLeaveTemporaryChatIfNeeded fails closed when trust_drawer fails to load", () => {
+  it("confirmLeaveTemporaryChatIfNeeded fails closed with retry and Force Leave recovery action when trust_drawer fails to load", () => {
     const dagSrc = fs.readFileSync(path.join(modulesDir, "chat/dag_branches.js"), "utf8");
     const startIdx = dagSrc.indexOf("export async function confirmLeaveTemporaryChatIfNeeded()");
     assert.ok(startIdx >= 0, "confirmLeaveTemporaryChatIfNeeded must exist");
@@ -588,6 +588,18 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     const fnBody = dagSrc.slice(startIdx, endIdx);
     assert.match(fnBody, /return false;\s*\}/, "confirmLeaveTemporaryChatIfNeeded must fail closed (return false) on confirmation failure");
     assert.doesNotMatch(fnBody, /window\.confirm\s*\(/, "confirmLeaveTemporaryChatIfNeeded must not use native window.confirm()");
+    assert.match(fnBody, /for\s*\(let attempt = 0;\s*attempt < 2/, "confirmLeaveTemporaryChatIfNeeded must retry loading trust_drawer before failing closed");
+    assert.match(fnBody, /actionLabel:\s*"Force Leave"/, "confirmLeaveTemporaryChatIfNeeded must offer a Force Leave recovery action in the error toast");
+  });
+
+  it("deleteSelectedChatSessions retries dialog load and offers a Retry toast action on failure", () => {
+    const bulkSrc = fs.readFileSync(path.join(modulesDir, "chat/bulk_select.js"), "utf8");
+    const startIdx = bulkSrc.indexOf("export async function deleteSelectedChatSessions()");
+    assert.ok(startIdx >= 0, "deleteSelectedChatSessions must exist");
+    const endIdx = bulkSrc.indexOf("if (!confirmed) return;", startIdx);
+    const fnBody = bulkSrc.slice(startIdx, endIdx);
+    assert.match(fnBody, /for\s*\(let attempt = 0;\s*attempt < 2/, "deleteSelectedChatSessions must auto-retry loading trust_drawer once");
+    assert.match(fnBody, /actionLabel:\s*"Retry"/, "deleteSelectedChatSessions must offer a Retry toast action when dialog is unavailable");
   });
 
   it("renderer.js markdown wrappers guard missing HugurMarkdownCore without throwing", () => {
@@ -930,11 +942,72 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
     }
   });
 
-  it("applyDagTreeToUi enforces a bounded circuit breaker on compare lazy-load failures", () => {
+  it("applyDagTreeToUi enforces a per-session Map circuit breaker on compare lazy-load failures", () => {
     const dagSrc = fs.readFileSync(path.join(modulesDir, "chat/dag_branches.js"), "utf8");
-    assert.match(dagSrc, /applyDagTreeToUi\._compareHydrationState/);
+    assert.match(dagSrc, /const _compareHydrationStateBySession = new Map\(\);/);
     assert.match(dagSrc, /MAX_COMPARE_HYDRATION_FAILURES\s*=\s*3/);
     assert.match(dagSrc, /!_cmpState\.inFlight\s*&&\s*_cmpState\.failures\s*<\s*MAX_COMPARE_HYDRATION_FAILURES/);
+  });
+
+  it("registerLazyAsyncStub refuses to register globals in production Tauri even if navigator.webdriver is spoofed", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    const origFn = Object.getOwnPropertyDescriptor(globalThis, "showPaiPrompt");
+    const origWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    const origFlag = Object.getOwnPropertyDescriptor(globalThis, "__HUGUR_ENABLE_TEST_GLOBALS__");
+    const origNodeEnv = process.env.NODE_ENV;
+    const origNodeTestCtx = process.env.NODE_TEST_CONTEXT;
+    delete globalThis.showPaiPrompt;
+    delete globalThis.__HUGUR_ENABLE_TEST_GLOBALS__;
+    delete process.env.NODE_ENV;
+    delete process.env.NODE_TEST_CONTEXT;
+    Object.defineProperty(globalThis, "window", {
+      value: { __TAURI__: {} },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, "navigator", {
+      value: { webdriver: true },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      loaderMod.registerLazyAsyncStub("showPaiPrompt", "trust_drawer");
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(globalThis, "showPaiPrompt"),
+        false,
+        "registerLazyAsyncStub must not mutate globalThis in production Tauri even when navigator.webdriver is spoofed"
+      );
+    } finally {
+      if (origNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = origNodeEnv;
+      if (origNodeTestCtx === undefined) delete process.env.NODE_TEST_CONTEXT;
+      else process.env.NODE_TEST_CONTEXT = origNodeTestCtx;
+      if (origFlag) Object.defineProperty(globalThis, "__HUGUR_ENABLE_TEST_GLOBALS__", origFlag);
+      else delete globalThis.__HUGUR_ENABLE_TEST_GLOBALS__;
+      if (origWindow) Object.defineProperty(globalThis, "window", origWindow);
+      else delete globalThis.window;
+      if (origNav) Object.defineProperty(globalThis, "navigator", origNav);
+      else delete globalThis.navigator;
+      if (origFn) Object.defineProperty(globalThis, "showPaiPrompt", origFn);
+      else delete globalThis.showPaiPrompt;
+    }
+  });
+
+  it("main.js registers bridge hooks from eager chat/bulk_select before onDomReady and tracks fine-grained catalog hydration keys", () => {
+    const mainSrc = fs.readFileSync(path.join(modulesDir, "main.js"), "utf8");
+    const regIdx = mainSrc.indexOf("clientBridgeMod.registerBridgeHooks({");
+    const assertIdx = mainSrc.indexOf("clientBridgeMod.assertBridgeHooksRegistered()");
+    const domReadyIdx = mainSrc.indexOf("onDomReady(async () => {");
+    assert.ok(regIdx >= 0 && assertIdx > regIdx && domReadyIdx > assertIdx, "registerBridgeHooks and assertBridgeHooksRegistered must execute synchronously before onDomReady");
+    assert.match(mainSrc, /CORE_UI_MODULES[\s\S]*?"chat\/bulk_select\.js"/, "chat/bulk_select.js must remain in CORE_UI_MODULES");
+    for (const key of ["memory_pill", "projects", "model_storage_path", "team_roster", "mcp_servers", "trust_state"]) {
+      assert.match(
+        mainSrc,
+        new RegExp(`_hydratedDeferredCatalogs\\.has\\("${key}"\\)`),
+        `hydrateDeferredStartupCatalogs must track fine-grained key "${key}"`
+      );
+    }
   });
 
   it("main.js asserts all eager hook registries and health_logs beforeInit hook registration", () => {

@@ -669,6 +669,8 @@ export function syncLocalSessionFromDagPath(sessionId, activePath, options = {})
   return false;
 }
 
+const _compareHydrationStateBySession = new Map();
+
 export function applyDagTreeToUi(sessionId, dagData, options = {}) {
   if (!dagData || activeSessionId !== sessionId) return;
   activeDagState = {
@@ -757,9 +759,20 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
     (n) => n && n.role === "assistant" && Boolean(n.compare_group_id)
   );
   if (hasCompareNodes && typeof getLoadedFeatureModule === "function" && !getLoadedFeatureModule("compare") && !options._compareHydrationRetried) {
-    const _cmpState =
-      applyDagTreeToUi._compareHydrationState ||
-      (applyDagTreeToUi._compareHydrationState = { failures: 0, inFlight: false, circuitOpen: false });
+    const _cmpMap =
+      typeof _compareHydrationStateBySession !== "undefined" && _compareHydrationStateBySession instanceof Map
+        ? _compareHydrationStateBySession
+        : (applyDagTreeToUi._compareHydrationStateBySession || (applyDagTreeToUi._compareHydrationStateBySession = new Map()));
+    const _cmpKey = String(sessionId || "__default__");
+    let _cmpState = _cmpMap.get(_cmpKey);
+    if (!_cmpState) {
+      if (_cmpMap.size >= 64) {
+        const oldestKey = _cmpMap.keys().next().value;
+        if (oldestKey !== undefined) _cmpMap.delete(oldestKey);
+      }
+      _cmpState = { failures: 0, inFlight: false, circuitOpen: false };
+      _cmpMap.set(_cmpKey, _cmpState);
+    }
     const MAX_COMPARE_HYDRATION_FAILURES = 3;
     if (!_cmpState.inFlight && _cmpState.failures < MAX_COMPARE_HYDRATION_FAILURES) {
       _cmpState.inFlight = true;
@@ -783,7 +796,7 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
           if (_cmpState.failures >= MAX_COMPARE_HYDRATION_FAILURES && !_cmpState.circuitOpen) {
             _cmpState.circuitOpen = true;
             console.warn(
-              `[dag_branches] Compare feature failed to load ${_cmpState.failures} times; pausing automatic compare hydration retries.`,
+              `[dag_branches] Compare feature failed to load ${_cmpState.failures} times for session "${_cmpKey}"; pausing automatic compare hydration retries.`,
               err
             );
           } else {
@@ -1831,21 +1844,44 @@ export async function confirmLeaveTemporaryChatIfNeeded() {
     cancelText: "Stay",
     danger: true,
   };
-  try {
-    if (typeof invokeLazyFeature === "function") {
-      const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
-      if (typeof result === "boolean") return result;
-    } else if (typeof globalThis.showPaiConfirm === "function") {
-      return Boolean(await globalThis.showPaiConfirm(confirmOpts));
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (typeof invokeLazyFeature === "function") {
+        const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
+        if (typeof result === "boolean") return result;
+      } else if (typeof globalThis.showPaiConfirm === "function") {
+        return Boolean(await globalThis.showPaiConfirm(confirmOpts));
+      }
+    } catch (err) {
+      console.warn(
+        `[dag_branches] Failed to load leave-temporary-chat confirmation dialog (attempt ${attempt + 1}/2):`,
+        err
+      );
     }
-  } catch (err) {
-    console.warn("[dag_branches] Failed to load leave-temporary-chat confirmation dialog:", err);
   }
   // Intentionally fail closed: returning false protects unsaved temporary chat
-  // messages from silent data loss if trust_drawer fails to load (users can
-  // still click Save Chat to persist messages or retry leaving).
+  // messages from silent data loss if trust_drawer fails to load, while offering
+  // an explicit "Force Leave" recovery action in the toast so users are never trapped.
   if (typeof showToast === "function") {
-    showToast("Could not open leave confirmation dialog. Stayed in temporary chat to protect unsaved messages.", "error");
+    const sessionIdToDiscard = activeSes.id;
+    showToast(
+      "Could not open leave confirmation dialog. Stayed in temporary chat to protect unsaved messages. Click Save Chat to keep them or Force Leave to discard.",
+      "error",
+      "Temporary Chat",
+      null,
+      {
+        actionLabel: "Force Leave",
+        onAction: () => {
+          discardTemporarySession(sessionIdToDiscard);
+          const saved = Array.isArray(chatSessions) ? chatSessions.filter((s) => s && !s.ephemeral) : [];
+          if (saved.length > 0 && typeof switchChatSession === "function") {
+            void switchChatSession(saved[0].id, { skipTempConfirm: true });
+          } else if (typeof createNewChatSession === "function") {
+            createNewChatSession(true, { ephemeral: false });
+          }
+        },
+      }
+    );
   }
   return false;
 }
