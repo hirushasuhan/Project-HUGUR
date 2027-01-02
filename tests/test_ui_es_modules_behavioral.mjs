@@ -78,12 +78,16 @@ const diagMod = await import("../desktop/ui/modules/diagnostics/health_logs.js")
 const loadSettingsMod = await import("../desktop/ui/modules/models/load_settings_drawer.js");
 const cmdPaletteMod = await import("../desktop/ui/modules/ui/command_palette.js");
 const compareMod = await import("../desktop/ui/modules/chat/compare.js");
+const skillDistillMod = await import("../desktop/ui/modules/office/skill_distillation.js");
 const compatMod = await import("../desktop/ui/modules/compat/globals.js");
 
 describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js)", () => {
   it("loads all 57 domain ES modules and exposes only allowlisted legacy-script globals", () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
     assert.equal(mainMod.LOADED_UI_MODULES.length, 57);
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("models/model_hub.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("models/header_memory.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("chat/compare.js"));
     assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
     assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
     assert.equal(typeof globalThis.showToast, "function");
@@ -428,5 +432,13 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
       const assertIdx = mainSrc.indexOf(`${assertFn}()`);
       assert.ok(assertIdx > 0 && assertIdx < domReadyIdx, `main.js must call ${assertFn}() before onDomReady()`);
     }
+  });
+
+  it("renderSkillsList() returns safely when skillsCatalogGrid is missing from DOM", () => {
+    assert.doesNotThrow(() => {
+      skillDistillMod.renderSkillsList([
+        { id: "custom_test", name: "Test Skill", category: "Testing", description: "Desc", enabled: true },
+      ]);
+    });
   });
 });

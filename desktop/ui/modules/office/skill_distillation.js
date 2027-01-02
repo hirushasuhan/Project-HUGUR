@@ -476,6 +476,7 @@ export async function openSkillDistillModal(opts = {}) {
 }
 
 export function renderSkillsList(skills) {
+  if (!skillsCatalogGrid) return;
   skillsCatalogGrid.innerHTML = "";
   const ribbonSkills = document.getElementById("ribbon-skills-count");
   if (ribbonSkills) {
