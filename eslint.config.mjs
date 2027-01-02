@@ -128,7 +128,7 @@ export default [
     rules: STRICT_JS_RULES,
   },
   {
-    files: ["tools/**/*.js", "tools/**/*.cjs"],
+    files: ["tests/**/*.js", "tests/**/*.cjs", "tools/**/*.js", "tools/**/*.cjs"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "commonjs",

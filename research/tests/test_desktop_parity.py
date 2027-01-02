@@ -684,6 +684,7 @@ class TestAssetManifestParity(unittest.TestCase):
             # Version metadata aligned with repo VERSION
             (fake_repo / "VERSION").parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / "VERSION", fake_repo / "VERSION")
+            shutil.copy2(REPO_ROOT / "pyproject.toml", fake_repo / "pyproject.toml")
             (fake_repo / "desktop" / "src-tauri").mkdir(parents=True, exist_ok=True)
             shutil.copy2(
                 REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml",
@@ -967,34 +968,29 @@ class TestAssetManifestParity(unittest.TestCase):
                 copied_pairs.append((Path(src).resolve(), Path(dst).resolve()))
                 return real_copy2(src, dst, *args, **kwargs)
 
-            saved_sys_path = list(sys.path)
-            try:
-                with (
-                    patch.dict(os.environ, {"LOCALAPPDATA": tmp}),
-                    patch.object(sys, "platform", "linux"),
-                    patch.object(Path, "home", return_value=Path(tmp)),
-                    patch.object(
-                        dev_updater.shutil, "copy2", side_effect=_recording_copy2
-                    ),
-                    patch.object(
-                        bridge_server, "ensure_win32_user_path_dir", return_value=False
-                    ),
-                    patch.dict(
-                        sys.modules,
-                        {
-                            "create_desktop_shortcut": MagicMock(
-                                create_shortcuts=lambda: None
-                            )
-                        },
-                    ),
-                    patch(
-                        "packaging.build_launcher.build_launcher",
-                        side_effect=RuntimeError("skip launcher build"),
-                    ),
-                ):
-                    ok = dev_updater.update_pai_installation()
-            finally:
-                sys.path[:] = saved_sys_path
+            with (
+                patch.object(sys, "path", list(sys.path)),
+                patch.dict(os.environ, {"LOCALAPPDATA": tmp}),
+                patch.object(sys, "platform", "linux"),
+                patch.object(Path, "home", return_value=Path(tmp)),
+                patch.object(dev_updater.shutil, "copy2", side_effect=_recording_copy2),
+                patch.object(
+                    bridge_server, "ensure_win32_user_path_dir", return_value=False
+                ),
+                patch.dict(
+                    sys.modules,
+                    {
+                        "create_desktop_shortcut": MagicMock(
+                            create_shortcuts=lambda: None
+                        )
+                    },
+                ),
+                patch(
+                    "packaging.build_launcher.build_launcher",
+                    side_effect=RuntimeError("skip launcher build"),
+                ),
+            ):
+                ok = dev_updater.update_pai_installation()
 
             self.assertTrue(ok)
 

@@ -5,7 +5,7 @@
 These pins track the current development tree after the published beta.7 tag. They supersede the older v1.1.0-rc4 values for the current `tools/check_pins.py` and `tools/check_n_plus_1.py` audits. The v1.1.0-rc4 procedure below remains a historical record; published tags must not be moved.
 
 - `core/` tree ID: `ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58`
-- `research/` tree ID: `e987ed7c71a60e27d781c6f31930124e13dd5d89`
+- `research/` tree ID: `b8c4db3f508c92fd12d72267a614035dee943fc2`
 - `pai-core.exe` SHA-256: `0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e`
 
 The development binary hash comes from the MSVC release artifact of [Rust integration PR #754 Windows CI run 52983586682](https://github.com/hirushasuhan/Project-HUGUR/actions/runs/52983586682). Its source commit has the pinned `core/` tree. Recheck the binary hash on the final integration CI before using these pins for another release. Historical beta release notes and signed artifacts remain tied to their original tags. Keep the `rel-1` private key offline.
@@ -127,7 +127,7 @@ User runs the installer check in a clean Windows Sandbox/VM per Precondition 8. 
    - Installer SHA-256 hash (`dist/PAI-Setup-1.1.0-rc2-x64.exe`)
    - Three Evaluated Pins:
      - `core/` tree ID: `14c60746ca9a41d91aafd88cc0c7d98719cfe3a9`
-     - `research/` tree ID: `ad47bc3d01187cbaa411d1b6b6aeee92e305f7a7`
+     - `research/` tree ID: `be0b8f3d38f61912672e734d443e4d08760f069b`
      - `pai-core.exe` SHA-256: `6f13d49463c757f2f3e43506f9743c37f602196544ce8fa85d5c5ce9332e3efe`
 
 ---

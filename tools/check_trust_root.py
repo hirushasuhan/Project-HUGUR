@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -29,6 +30,29 @@ import sys
 import tempfile
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+
+try:
+    from tools.hash_utils import sha256_file
+except ModuleNotFoundError:
+    try:
+        from hash_utils import sha256_file  # type: ignore[no-redef]
+    except ModuleNotFoundError:
+        _hash_utils_path = Path(__file__).resolve().parent / "hash_utils.py"
+        if _hash_utils_path.is_file():
+            _hash_utils_spec = importlib.util.spec_from_file_location(
+                "tools.hash_utils", _hash_utils_path
+            )
+            if _hash_utils_spec is None or _hash_utils_spec.loader is None:
+                raise
+            _hash_utils_mod = importlib.util.module_from_spec(_hash_utils_spec)
+            _hash_utils_spec.loader.exec_module(_hash_utils_mod)
+            sha256_file = _hash_utils_mod.sha256_file
+        else:
+            # Standalone single-file base-ref extraction (e.g., git show <base>:tools/check_trust_root.py)
+            def sha256_file(path: Path | str) -> str:
+                with open(path, "rb") as f:
+                    return hashlib.file_digest(f, "sha256").hexdigest().lower()
+
 
 # Ensure UTF-8 console output on Windows runners
 if hasattr(sys.stdout, "reconfigure"):
@@ -175,6 +199,7 @@ DEFAULT_TRUST_JSON = REPO_ROOT / "research" / "trust.json"
 DEFAULT_CONSTITUTION = REPO_ROOT / "docs" / "CONSTITUTION.md"
 
 CODEOWNERS_REL_PATH = ".github/CODEOWNERS"
+FLOOR_MANIFEST_REL_PATH = "tools/ci_gate_floors.json"
 REQUIRED_CODEOWNER = "@hirushasuhan"
 REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "docs/CONSTITUTION.md",
@@ -200,6 +225,7 @@ REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (
     "tools/check_release_version.py",
     "tools/check_dead_css.py",
     "tools/check_playwright_waits.py",
+    "tools/hash_utils.py",
     "tools/release_manifest.py",
     "tools/finalize_signed_release.py",
     "tools/sign_exact_manifest.py",
@@ -268,6 +294,7 @@ PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (
     "tools/check_release_version.py",
     "tools/check_dead_css.py",
     "tools/check_playwright_waits.py",
+    "tools/hash_utils.py",
     "tools/release_manifest.py",
     "tools/finalize_signed_release.py",
     "tools/sign_exact_manifest.py",
@@ -317,18 +344,6 @@ def _load_updater_module(repo_root: Path = REPO_ROOT):
 
     pai_updater = loaded_updater
     return pai_updater
-
-
-def sha256_file(path: Path) -> str:
-    """Computes SHA-256 digest of a file in lowercase hex."""
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest().lower()
 
 
 def verify_trust_root(
@@ -653,20 +668,140 @@ def _matches_protected_path(
     return any(norm_path.startswith(prefix) for prefix in protected_prefixes)
 
 
+def parse_floor_manifest_json(
+    raw_text: str,
+    *,
+    source: str = FLOOR_MANIFEST_REL_PATH,
+) -> dict[str, dict[str, int]]:
+    """Parses and validates a tools/ci_gate_floors.json payload (fail-closed)."""
+    raw = json.loads(raw_text)
+    if not isinstance(raw, dict):
+        raise ValueError(f"Invalid {source}: top-level JSON must be an object.")
+    floors_obj = raw.get("floors")
+    if not isinstance(floors_obj, dict) or not floors_obj:
+        raise ValueError(f"Invalid {source}: missing non-empty 'floors' mapping.")
+    parsed: dict[str, dict[str, int]] = {}
+    for mode, platform_map in floors_obj.items():
+        if not isinstance(mode, str) or not mode.strip():
+            raise ValueError(f"Invalid {source}: mode key must be a non-empty string.")
+        if not isinstance(platform_map, dict) or not platform_map:
+            raise ValueError(
+                f"Invalid {source}: mode {mode!r} must map platforms to positive ints."
+            )
+        parsed_platforms: dict[str, int] = {}
+        for plat, count in platform_map.items():
+            if not isinstance(plat, str) or not plat.strip():
+                raise ValueError(
+                    f"Invalid {source}: platform key in {mode!r} must be a non-empty string."
+                )
+            if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+                raise ValueError(
+                    f"Invalid {source}: floor for {mode!r}[{plat!r}] must be a positive integer, got {count!r}."
+                )
+            parsed_platforms[plat] = count
+        parsed[mode] = parsed_platforms
+    return parsed
+
+
+def load_floor_manifest_from_git_ref(
+    git_ref: str,
+    manifest_rel_path: str = FLOOR_MANIFEST_REL_PATH,
+    repo_root: Path = REPO_ROOT,
+) -> dict[str, dict[str, int]]:
+    """Loads tools/ci_gate_floors.json from a git reference (fails closed on git/JSON error)."""
+    if not git_ref or not git_ref.strip():
+        raise RuntimeError("Git reference must be non-empty.")
+    norm_path = normalize_repo_path(manifest_rel_path)
+    proc = subprocess.run(
+        ["git", "show", f"{git_ref.strip()}:{norm_path}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    if proc.returncode != 0:
+        stderr = proc.stderr.strip() or f"exit code {proc.returncode}"
+        raise RuntimeError(
+            f"Failed to read '{norm_path}' at git ref '{git_ref}' (failing closed): {stderr}"
+        )
+    return parse_floor_manifest_json(
+        proc.stdout,
+        source=f"{git_ref.strip()}:{norm_path}",
+    )
+
+
+def check_floor_manifest_monotonicity(
+    base_ref: str,
+    repo_root: Path = REPO_ROOT,
+    manifest_rel_path: str = FLOOR_MANIFEST_REL_PATH,
+) -> tuple[bool, list[str]]:
+    """Verifies that tools/ci_gate_floors.json only makes monotonic upward floor updates.
+
+    Lowering any floor, removing a mode or platform, deleting the file, or writing
+    malformed JSON returns (False, violations) so the PR diff guard fails closed
+    unless 'trust-root-approved' is present.
+    """
+    norm_path = normalize_repo_path(manifest_rel_path)
+    head_path = repo_root / norm_path
+    if not head_path.is_file():
+        return False, [f"{norm_path} was deleted"]
+    try:
+        head_floors = parse_floor_manifest_json(
+            head_path.read_text(encoding="utf-8"),
+            source=norm_path,
+        )
+    except Exception as exc:
+        return False, [f"Invalid {norm_path}: {exc}"]
+
+    if not file_exists_in_git_ref(base_ref, norm_path, repo_root=repo_root):
+        return True, []
+
+    base_floors = load_floor_manifest_from_git_ref(
+        base_ref,
+        manifest_rel_path=norm_path,
+        repo_root=repo_root,
+    )
+    violations: list[str] = []
+    for mode, base_platforms in sorted(base_floors.items()):
+        head_platforms = head_floors.get(mode)
+        if head_platforms is None:
+            violations.append(f"mode {mode!r} removed from {norm_path}")
+            continue
+        for plat, base_floor in sorted(base_platforms.items()):
+            if plat not in head_platforms:
+                violations.append(
+                    f"platform {plat!r} removed from {mode!r} in {norm_path}"
+                )
+                continue
+            head_floor = head_platforms[plat]
+            if head_floor < base_floor:
+                violations.append(
+                    f"floor for {mode!r}[{plat!r}] decreased from {base_floor} to {head_floor}"
+                )
+    return len(violations) == 0, violations
+
+
 def check_pr_diff_guard(
     changed_files: Iterable[str],
     pr_labels: Iterable[str],
     protected_files: Sequence[str] = PROTECTED_TRUST_ROOT_FILES,
     required_label: str = REQUIRED_APPROVAL_LABEL,
     bootstrap_allowed_files: Iterable[str] = (),
+    floor_manifest_violations: Sequence[str] = (),
 ) -> tuple[bool, list[str]]:
     """
     Fails closed if any protected trust-root or CI merge-gate file was modified
-    without the required PR label. Entries in protected_files ending with '/'
-    match any file under that directory prefix.
+    without the required PR label, or if tools/ci_gate_floors.json lowered or
+    removed any floor without the required PR label. Entries in protected_files
+    ending with '/' match any file under that directory prefix.
     Files in bootstrap_allowed_files (e.g. initial creation of a verified .github/CODEOWNERS
     that did not exist in the PR base ref) are exempt from the label requirement.
     """
+    normalized_changed = [
+        normalize_repo_path(path) for path in changed_files if normalize_repo_path(path)
+    ]
     normalized_protected = [
         normalize_repo_path(p) for p in protected_files if normalize_repo_path(p)
     ]
@@ -675,10 +810,10 @@ def check_pr_diff_guard(
     bootstrap_set = {normalize_repo_path(p) for p in bootstrap_allowed_files}
     all_protected_touched = sorted(
         {
-            normalize_repo_path(path)
-            for path in changed_files
+            path
+            for path in normalized_changed
             if _matches_protected_path(
-                normalize_repo_path(path),
+                path,
                 protected_exact,
                 protected_prefixes,
             )
@@ -686,6 +821,12 @@ def check_pr_diff_guard(
     )
     bootstrapped = [p for p in all_protected_touched if p in bootstrap_set]
     touched = [p for p in all_protected_touched if p not in bootstrap_set]
+    floor_violations = [v.strip() for v in floor_manifest_violations if v and v.strip()]
+    if floor_violations and FLOOR_MANIFEST_REL_PATH not in touched:
+        touched = sorted({*touched, FLOOR_MANIFEST_REL_PATH})
+    floor_manifest_monotonic_ok = (
+        FLOOR_MANIFEST_REL_PATH in normalized_changed and not floor_violations
+    )
     label_set = {label.strip() for label in pr_labels if label and label.strip()}
 
     lines: list[str] = []
@@ -700,7 +841,12 @@ def check_pr_diff_guard(
                 f"   [PASS    ] bootstrapped governance files : {', '.join(bootstrapped)} "
                 "(initial creation verified)"
             )
-        else:
+        if floor_manifest_monotonic_ok:
+            lines.append(
+                f"   [PASS    ] floor manifest ratchet      : {FLOOR_MANIFEST_REL_PATH} "
+                "(monotonic floor update verified)"
+            )
+        if not bootstrapped and not floor_manifest_monotonic_ok:
             lines.append(
                 "   [PASS    ] protected trust-root files    : no protected files modified"
             )
@@ -712,6 +858,11 @@ def check_pr_diff_guard(
         lines.append(
             f"   [PASS    ] protected files modified      : {', '.join(touched)}"
         )
+        if floor_violations:
+            lines.append(
+                "   [PASS    ] floor manifest ratchet      : "
+                + "; ".join(floor_violations)
+            )
         lines.append(
             f"   [PASS    ] authorization label           : '{required_label}' present"
         )
@@ -720,6 +871,10 @@ def check_pr_diff_guard(
 
     lines.append("PR DIFF GUARD: FAIL")
     lines.append(f"   [FAIL    ] protected files modified      : {', '.join(touched)}")
+    if floor_violations:
+        lines.append(
+            "   [FAIL    ] floor manifest ratchet      : " + "; ".join(floor_violations)
+        )
     lines.append(
         f"   [FAIL    ] authorization label           : missing required '{required_label}' label"
     )
@@ -728,7 +883,8 @@ def check_pr_diff_guard(
         "POLICY VIOLATION (AGENTS.md lines 51-52): Trust-root and CI merge-gate governance "
         "paths (docs/CONSTITUTION.md, research/trust.json, .github/CODEOWNERS, "
         ".github/workflows/, .github/rulesets/, tools/check_trust_root.py, "
-        "tools/ci_gate_runner.py, and CI gate scripts) must not be modified without "
+        "tools/ci_gate_runner.py, lowering/removing floors in tools/ci_gate_floors.json, "
+        "and CI gate scripts) must not be modified without "
         "explicit owner authorization (@hirushasuhan)."
     )
     lines.append(
@@ -822,10 +978,17 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if codeowners_ok:
                         bootstrap_allowed.append(CODEOWNERS_REL_PATH)
+            floor_violations: list[str] = []
+            if FLOOR_MANIFEST_REL_PATH in changed_files:
+                _, floor_violations = check_floor_manifest_monotonicity(
+                    args.pr_base_ref,
+                    repo_root=repo_root,
+                )
             diff_ok, diff_lines = check_pr_diff_guard(
                 changed_files,
                 labels,
                 bootstrap_allowed_files=bootstrap_allowed,
+                floor_manifest_violations=floor_violations,
             )
             print("\n".join(diff_lines))
             if not diff_ok:
