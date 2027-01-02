@@ -139,7 +139,9 @@ jobs:
 
       - name: Run Mypy & Ruff Typing Gate Tests
         run: |
-          python -m unittest tools/tests/test_mypy_ratchet.py tools/tests/test_ruff_typing_gate.py tools/tests/test_s110_ratchet.py -v
+          python -m unittest discover -s tools/tests -p "test_mypy_ratchet.py" -v
+          python -m unittest discover -s tools/tests -p "test_ruff_typing_gate.py" -v
+          python -m unittest discover -s tools/tests -p "test_s110_ratchet.py" -v
 
       - name: Win32 Subprocess Lint Guard
         run: |
@@ -412,16 +414,14 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BASE_REF: ${{ github.base_ref }}
+          # Evaluates to "" when a PR has no labels (or on non-PR events);
+          # check_codeowners_parity.py / check_trust_root.parse_pr_labels treats "" as no labels.
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
-
-          has_trust_root_approved_label() {
-            printf '%s\n' "${PR_LABELS:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -Fxq "trust-root-approved"
-          }
 
           run_base_codeowners_parity() {
             BASE_REF="$1"
@@ -454,14 +454,8 @@ jobs:
           }
 
           if [ "${EVENT_NAME:-}" = "pull_request" ]; then
-            if has_trust_root_approved_label; then
-              # Owner-approved trust-root governance PRs may register new trust-root modules
-              # or relocate workflow test globs absent from BASE_REF; run the reviewed HEAD checker.
-              python tools/check_codeowners_parity.py --repo-root "$PWD"
-            else
-              BASE_REF="${PR_BASE_SHA:-${PR_BASE_REF:+origin/${PR_BASE_REF}}}"
-              run_base_codeowners_parity "$BASE_REF"
-            fi
+            BASE_REF="${PR_BASE_SHA:-${PR_BASE_REF:+origin/${PR_BASE_REF}}}"
+            run_base_codeowners_parity "$BASE_REF"
           elif [ "${EVENT_NAME:-}" = "push" ]; then
             # PR checks already run the protected base checker against proposed changes.
             # On push, validate the committed checkout so newly added gates are covered.

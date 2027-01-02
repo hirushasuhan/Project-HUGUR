@@ -30,7 +30,7 @@ jobs:
           python-version: '3.12'
 
       - name: Verify snapshot privacy and rolling-update tests
-        run: python -m unittest tools/tests/test_stitch_pr_review_sync.py -v
+        run: python -m unittest discover -s tools/tests -p "test_stitch_pr_review_sync.py" -v
 
       - name: Set up Node
         if: env.STITCH_ENABLED == 'true'
