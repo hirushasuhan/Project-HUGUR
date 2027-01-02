@@ -345,11 +345,14 @@ jobs:
           pat_env = os.environ.copy()
           pat_env["GH_TOKEN"] = bot_pat
 
-          touched_hard = data.get("touched_hard_protected_paths", []) or []
+          touched_protected = data.get("touched_protected_paths", []) or []
+          touched_hard_paths = data.get("touched_hard_protected_paths", []) or []
+          touched_hard = list(dict.fromkeys([*touched_protected, *touched_hard_paths]))
           # NEVER auto-apply trust-root-approved when hard-protected files are modified!
           passed = (
               data.get("auto_trust_root_approved") is True
               and data.get("dual_model_passed") is True
+              and not data.get("touched_protected_paths")
               and not touched_hard
           )
           issues = data.get("issues", []) or []
@@ -442,7 +445,7 @@ jobs:
               if not newer_ci_started:
                   print("Note: could not auto-retrigger Windows CI without close/reopen; skipping destructive cycle.")
 
-          if auto_merge_after:
+          if auto_merge_after and passed and bot_pat:
               subprocess.run(
                   [
                       "gh", "pr", "review", pr, "--repo", repo, "--approve",

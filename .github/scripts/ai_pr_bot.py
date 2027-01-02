@@ -713,13 +713,17 @@ def select_tier(text: str, conflict_count: int = 0) -> str:
 
 def _extract_file_diffs(full_diff: str, target_files: set[str]) -> str:
     """Extract only the unified diff sections belonging to target_files."""
+    normalized_targets = {_normalize_repo_path(p) for p in target_files if p.strip()}
     sections = re.split(r"(?=^diff --git )", full_diff, flags=re.MULTILINE)
     kept: list[str] = []
     for sec in sections:
         if not sec.startswith("diff --git "):
             continue
         m = re.match(r"^diff --git a/(.+?) b/(.+?)\n", sec)
-        if m and (m.group(1) in target_files or m.group(2) in target_files):
+        if m and (
+            _normalize_repo_path(m.group(1)) in normalized_targets
+            or _normalize_repo_path(m.group(2)) in normalized_targets
+        ):
             kept.append(sec)
     return "".join(kept)
 
@@ -1388,20 +1392,80 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
     full_diff = Path(diff_file).read_text(encoding="utf-8", errors="replace")
 
     hard_protected = get_hard_protected_paths()
-    touched_hard = [f for f in changed_files if matches_any(f, hard_protected)]
-    trust_files = [
+    touched_scoped = [
+        f for f in changed_files if matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+    ]
+    touched_hard = [
         f
         for f in changed_files
-        if matches_any(f, hard_protected) or matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+        if matches_any(f, hard_protected)
+        and not matches_any(f, SCOPED_TRUST_ROOT_PATHS)
     ]
 
-    if not trust_files:
-        trust_files = [
-            f
-            for f in changed_files
-            if f.startswith(("tools/", "packaging/", ".github/", "core/"))
-            or f.endswith((".json", ".yml", ".yaml"))
-        ]
+    if touched_hard:
+        result: dict[str, Any] = {
+            "decision": "COMMENT",
+            "risk_level": "HIGH",
+            "safe_to_auto_merge": False,
+            "auto_trust_root_approved": False,
+            "dual_model_checked": False,
+            "dual_model_passed": False,
+            "touched_protected_paths": touched_hard,
+            "touched_hard_protected_paths": touched_hard,
+            "touched_scoped_trust_root_paths": touched_scoped,
+            "touched_trust_root_paths": touched_hard + touched_scoped,
+            "model_used": "deterministic-hard-protected-gate",
+            "summary": (
+                "PR modifies hard-protected governance/security path(s); "
+                "fail-closed for automated trust-root approval. Human owner review required."
+            ),
+            "issues": [
+                {
+                    "severity": "WARNING",
+                    "file": path,
+                    "detail": (
+                        "Hard-protected path requires explicit human owner review; "
+                        "automated trust-root approval is disabled."
+                    ),
+                }
+                for path in touched_hard
+            ],
+        }
+        Path(output_file).write_text(json.dumps(result, indent=2), encoding="utf-8")
+        return 0
+
+    if not touched_scoped:
+        result = {
+            "decision": "COMMENT",
+            "risk_level": "HIGH",
+            "safe_to_auto_merge": False,
+            "auto_trust_root_approved": False,
+            "dual_model_checked": False,
+            "dual_model_passed": False,
+            "touched_protected_paths": [],
+            "touched_hard_protected_paths": [],
+            "touched_scoped_trust_root_paths": [],
+            "touched_trust_root_paths": [],
+            "model_used": "deterministic-scoped-trust-root-gate",
+            "summary": (
+                "PR does not match any allowed SCOPED_TRUST_ROOT_PATHS entry; "
+                "fail-closed for automated trust-root approval. Human owner review required."
+            ),
+            "issues": [
+                {
+                    "severity": "WARNING",
+                    "file": changed_files[0] if changed_files else "trust-root-gate",
+                    "detail": (
+                        "Automated trust-root approval is restricted to "
+                        "SCOPED_TRUST_ROOT_PATHS only."
+                    ),
+                }
+            ],
+        }
+        Path(output_file).write_text(json.dumps(result, indent=2), encoding="utf-8")
+        return 0
+
+    trust_files = touched_scoped
 
     max_chars = MAX_REVIEW_DIFF_CHARS
     if len(full_diff) > max_chars and trust_files:
@@ -1411,14 +1475,17 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
         diff_to_audit = full_diff
 
     if len(diff_to_audit) > max_chars:
-        result: dict[str, Any] = {
+        result = {
             "decision": "COMMENT",
             "risk_level": "HIGH",
             "safe_to_auto_merge": False,
             "auto_trust_root_approved": False,
             "dual_model_checked": False,
             "dual_model_passed": False,
-            "touched_hard_protected_paths": touched_hard,
+            "touched_protected_paths": [],
+            "touched_hard_protected_paths": [],
+            "touched_scoped_trust_root_paths": touched_scoped,
+            "touched_trust_root_paths": trust_files,
             "model_used": f"{MODELS['heavy']} + {MODELS['dual_alt']}",
             "summary": "Trust-root diff exceeds 280,000 characters; fail-closed for auto trust-root-approved label. Human review required.",
             "issues": [
@@ -1432,11 +1499,11 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
         Path(output_file).write_text(json.dumps(result, indent=2), encoding="utf-8")
         return 0
 
-    result = _run_dual_model_trust_audit(
-        changed_files, trust_files or changed_files, diff_to_audit
-    )
-    result["touched_trust_root_paths"] = trust_files or changed_files
-    result["touched_hard_protected_paths"] = touched_hard
+    result = _run_dual_model_trust_audit(changed_files, trust_files, diff_to_audit)
+    result["touched_protected_paths"] = []
+    result["touched_hard_protected_paths"] = []
+    result["touched_scoped_trust_root_paths"] = touched_scoped
+    result["touched_trust_root_paths"] = trust_files
     Path(output_file).write_text(json.dumps(result, indent=2), encoding="utf-8")
     return 0
 

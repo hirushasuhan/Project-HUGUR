@@ -325,15 +325,15 @@ class TestModeAuditTrustRootAndDualModel(unittest.TestCase):
                 + ("+const x = 1;\n" * 22_000)
             )
             trust_section = (
-                "diff --git a/docs/CONSTITUTION.md b/docs/CONSTITUTION.md\n"
-                "+Safety invariant refinement.\n"
+                "diff --git a/tools/check_mypy_ratchet.py b/tools/check_mypy_ratchet.py\n"
+                "+# Scoped ratchet refinement.\n"
             )
             full_diff = huge_ui_section + trust_section
             self.assertGreater(len(full_diff), 280_000)
 
             diff_file.write_text(full_diff, encoding="utf-8")
             files_file.write_text(
-                "desktop/ui/huge.js\ndocs/CONSTITUTION.md\n", encoding="utf-8"
+                "desktop/ui/huge.js\ntools/check_mypy_ratchet.py\n", encoding="utf-8"
             )
 
             captured: dict[str, object] = {}
@@ -366,13 +366,209 @@ class TestModeAuditTrustRootAndDualModel(unittest.TestCase):
                 )
 
             self.assertEqual(rc, 0)
-            self.assertEqual(captured["trust_files"], ["docs/CONSTITUTION.md"])
+            self.assertEqual(captured["trust_files"], ["tools/check_mypy_ratchet.py"])
             self.assertEqual(captured["diff_text"], trust_section)
             result = json.loads(out_file.read_text(encoding="utf-8"))
             self.assertTrue(result["auto_trust_root_approved"])
+            self.assertEqual(result["touched_protected_paths"], [])
             self.assertEqual(
-                result["touched_trust_root_paths"], ["docs/CONSTITUTION.md"]
+                result["touched_trust_root_paths"], ["tools/check_mypy_ratchet.py"]
             )
+
+    def test_audit_fails_closed_for_hard_protected_paths_without_invoking_llm(
+        self,
+    ) -> None:
+        hard_cases = (
+            "desktop/bridge/auth.py",
+            ".github/workflows/windows-ci.yml",
+            "docs/CONSTITUTION.md",
+            "research/trust.json",
+            r".\desktop\bridge\auth.py",
+            "./.github/workflows/windows-ci.yml",
+        )
+        for path in hard_cases:
+            with self.subTest(path=path):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    diff_file = tmp_path / "pr.diff"
+                    files_file = tmp_path / "pr_files.txt"
+                    out_file = tmp_path / "audit.json"
+                    diff_file.write_text(
+                        f"diff --git a/{path} b/{path}\n+change\n", encoding="utf-8"
+                    )
+                    files_file.write_text(f"{path}\n", encoding="utf-8")
+
+                    with mock.patch.object(
+                        ai_pr_bot,
+                        "call_specific_model",
+                        side_effect=AssertionError(
+                            "LLM must not be invoked for hard-protected paths"
+                        ),
+                    ):
+                        rc = ai_pr_bot.mode_audit_trust_root(
+                            str(diff_file), str(files_file), str(out_file)
+                        )
+
+                    self.assertEqual(rc, 0)
+                    result = json.loads(out_file.read_text(encoding="utf-8"))
+                    self.assertFalse(result["auto_trust_root_approved"])
+                    self.assertFalse(result["dual_model_checked"])
+                    self.assertFalse(result["dual_model_passed"])
+                    self.assertFalse(result["safe_to_auto_merge"])
+                    self.assertEqual(result["touched_protected_paths"], [path])
+                    self.assertEqual(result["touched_hard_protected_paths"], [path])
+                    self.assertEqual(result["risk_level"], "HIGH")
+
+    def test_audit_fails_closed_for_mixed_scoped_and_hard_protected_pr(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            diff_file = tmp_path / "pr.diff"
+            files_file = tmp_path / "pr_files.txt"
+            out_file = tmp_path / "audit.json"
+            diff_file.write_text(
+                "diff --git a/tools/mypy_baseline.json b/tools/mypy_baseline.json\n+{}\n"
+                "diff --git a/desktop/bridge/auth.py b/desktop/bridge/auth.py\n+# edit\n",
+                encoding="utf-8",
+            )
+            files_file.write_text(
+                "tools/mypy_baseline.json\ndesktop/bridge/auth.py\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(
+                ai_pr_bot,
+                "call_specific_model",
+                side_effect=AssertionError(
+                    "LLM must not be invoked when any hard-protected path is touched"
+                ),
+            ):
+                rc = ai_pr_bot.mode_audit_trust_root(
+                    str(diff_file), str(files_file), str(out_file)
+                )
+
+            self.assertEqual(rc, 0)
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertFalse(result["auto_trust_root_approved"])
+            self.assertFalse(result["dual_model_checked"])
+            self.assertFalse(result["dual_model_passed"])
+            self.assertFalse(result["safe_to_auto_merge"])
+            self.assertEqual(
+                result["touched_protected_paths"], ["desktop/bridge/auth.py"]
+            )
+            self.assertEqual(
+                result["touched_hard_protected_paths"], ["desktop/bridge/auth.py"]
+            )
+            self.assertEqual(
+                result["touched_scoped_trust_root_paths"],
+                ["tools/mypy_baseline.json"],
+            )
+
+    def test_audit_fails_closed_for_uncategorized_non_scoped_files(self) -> None:
+        for files_content in (
+            "tools/ci_gate_floors.json\n",
+            "docs/README.md\n",
+            "",
+        ):
+            with self.subTest(files_content=files_content):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    diff_file = tmp_path / "pr.diff"
+                    files_file = tmp_path / "pr_files.txt"
+                    out_file = tmp_path / "audit.json"
+                    diff_file.write_text("+change\n", encoding="utf-8")
+                    files_file.write_text(files_content, encoding="utf-8")
+
+                    with mock.patch.object(
+                        ai_pr_bot,
+                        "call_specific_model",
+                        side_effect=AssertionError(
+                            "LLM must not be invoked for non-scoped files"
+                        ),
+                    ):
+                        rc = ai_pr_bot.mode_audit_trust_root(
+                            str(diff_file), str(files_file), str(out_file)
+                        )
+
+                    self.assertEqual(rc, 0)
+                    result = json.loads(out_file.read_text(encoding="utf-8"))
+                    self.assertFalse(result["auto_trust_root_approved"])
+                    self.assertFalse(result["dual_model_checked"])
+                    self.assertFalse(result["dual_model_passed"])
+                    self.assertFalse(result["safe_to_auto_merge"])
+                    self.assertEqual(result["touched_protected_paths"], [])
+                    self.assertEqual(result["touched_scoped_trust_root_paths"], [])
+
+    def test_audit_allows_scoped_trust_root_path_via_dual_model_consensus(self) -> None:
+        approve_json = json.dumps(
+            {
+                "decision": "APPROVE",
+                "risk_level": "LOW",
+                "safe_to_auto_merge": True,
+                "summary": "Benign baseline tightening.",
+                "issues": [],
+            }
+        )
+        for path in ("tools/mypy_baseline.json", r".\tools\mypy_baseline.json"):
+            with self.subTest(path=path):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = Path(tmp)
+                    diff_file = tmp_path / "pr.diff"
+                    files_file = tmp_path / "pr_files.txt"
+                    out_file = tmp_path / "audit.json"
+                    diff_file.write_text(
+                        "diff --git a/tools/mypy_baseline.json b/tools/mypy_baseline.json\n+{}\n",
+                        encoding="utf-8",
+                    )
+                    files_file.write_text(f"{path}\n", encoding="utf-8")
+
+                    with mock.patch.object(
+                        ai_pr_bot, "call_specific_model", return_value=approve_json
+                    ):
+                        rc = ai_pr_bot.mode_audit_trust_root(
+                            str(diff_file), str(files_file), str(out_file)
+                        )
+
+                    self.assertEqual(rc, 0)
+                    result = json.loads(out_file.read_text(encoding="utf-8"))
+                    self.assertTrue(result["auto_trust_root_approved"])
+                    self.assertTrue(result["dual_model_checked"])
+                    self.assertTrue(result["dual_model_passed"])
+                    self.assertTrue(result["safe_to_auto_merge"])
+                    self.assertEqual(result["touched_protected_paths"], [])
+                    self.assertEqual(result["touched_hard_protected_paths"], [])
+                    self.assertEqual(result["touched_scoped_trust_root_paths"], [path])
+
+    def test_audit_fails_closed_when_scoped_diff_exceeds_280k(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            diff_file = tmp_path / "pr.diff"
+            files_file = tmp_path / "pr_files.txt"
+            out_file = tmp_path / "audit.json"
+
+            huge_scoped_diff = (
+                "diff --git a/tools/mypy_baseline.json b/tools/mypy_baseline.json\n"
+                + ('+"padding": 1,\n' * 22_000)
+            )
+            self.assertGreater(len(huge_scoped_diff), 280_000)
+            diff_file.write_text(huge_scoped_diff, encoding="utf-8")
+            files_file.write_text("tools/mypy_baseline.json\n", encoding="utf-8")
+
+            with mock.patch.object(
+                ai_pr_bot,
+                "_run_dual_model_trust_audit",
+                side_effect=AssertionError("Should fail closed before calling models"),
+            ):
+                rc = ai_pr_bot.mode_audit_trust_root(
+                    str(diff_file), str(files_file), str(out_file)
+                )
+
+            self.assertEqual(rc, 0)
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertFalse(result["auto_trust_root_approved"])
+            self.assertFalse(result["dual_model_checked"])
+            self.assertFalse(result["dual_model_passed"])
+            self.assertFalse(result["safe_to_auto_merge"])
+            self.assertEqual(result["risk_level"], "HIGH")
 
     def test_audit_fails_closed_when_focused_trust_root_diff_exceeds_280k(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -581,6 +777,13 @@ class TestV2HardeningAndWorkflows(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertFalse(result["auto_trust_root_approved"])
+            self.assertFalse(result["dual_model_checked"])
+            self.assertFalse(result["dual_model_passed"])
+            self.assertFalse(result["safe_to_auto_merge"])
+            self.assertEqual(
+                result["touched_protected_paths"], [".github/scripts/ai_pr_bot.py"]
+            )
             self.assertEqual(
                 result["touched_hard_protected_paths"], [".github/scripts/ai_pr_bot.py"]
             )
@@ -598,6 +801,8 @@ class TestV2HardeningAndWorkflows(unittest.TestCase):
         self.assertIn("google-labs-stitch[bot]", guardian)
         self.assertIn("app/google-labs-stitch", guardian)
         self.assertIn("is_strict_stitch_bot", coach)
+        self.assertIn('data.get("touched_protected_paths"', coach)
+        self.assertIn("if not passed or not bot_pat:", coach)
         self.assertIn("if not is_strict_stitch:", auto_upd)
         self.assertNotIn('"gh", "pr", "close"', auto_upd)
         self.assertNotIn('os.environ.get("BOT_PAT") or gh_token', guardian)
