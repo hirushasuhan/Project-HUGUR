@@ -88,6 +88,7 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
     assert.ok(mainMod.LOADED_UI_MODULES.includes("models/model_hub.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("models/header_memory.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("chat/compare.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("settings/updater_controller.js"));
     assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
     assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
     assert.equal(typeof globalThis.showToast, "function");
@@ -436,6 +437,7 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
 
   it("renderSkillsList() returns safely when skillsCatalogGrid is missing from DOM", () => {
     assert.doesNotThrow(() => {
+      skillDistillMod.assertSkillDistillationHooksRegistered();
       skillDistillMod.renderSkillsList([
         { id: "custom_test", name: "Test Skill", category: "Testing", description: "Desc", enabled: true },
       ]);

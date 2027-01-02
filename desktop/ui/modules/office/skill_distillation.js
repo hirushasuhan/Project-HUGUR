@@ -309,7 +309,7 @@ export function initSkillDistillModal() {
       if (!choice || choice === "cancel") {
         return;
       }
-      if (choice === "save" || choice === true) {
+      if (choice === "save") {
         const saved = await saveSkillDraft({ closeOnSuccess: false });
         if (!saved) return;
       }
