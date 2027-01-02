@@ -30,8 +30,8 @@
       "linux": 4
     },
     "tools-unit-suite": {
-      "win32": 353,
-      "linux": 353
+      "win32": 337,
+      "linux": 337
     },
     "js-suite": {
       "win32": 25,
