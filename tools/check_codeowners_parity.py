@@ -834,7 +834,7 @@ _STEP_ITEM_RE = re.compile(r"^(\s*)-\s+")
 _BLOCK_SCALAR_RE = re.compile(r"^[|>][+-]?\d*(?:\s+#.*)?$")
 _LOCAL_GATE_SCRIPT_RE = re.compile(
     r"(?<![A-Za-z0-9_./\\-])(?:\.[/\\])?"
-    r"((?:tools|desktop[/\\]scripts)[/\\][A-Za-z0-9_./\\-]+\.(?:py|js|mjs|cjs|sh|ps1))"
+    r"((?:tools|desktop[/\\]scripts|\.github[/\\]scripts)[/\\][A-Za-z0-9_./\\-]+\.(?:py|js|mjs|cjs|sh|ps1))"
     r"(?![A-Za-z0-9_./\\-])"
 )
 _PYTHON_MODULE_TOOLS_RE = re.compile(

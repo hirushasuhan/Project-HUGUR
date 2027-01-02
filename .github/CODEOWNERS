@@ -12,6 +12,7 @@
 /.github/workflows/ @hirushasuhan
 /.github/rulesets/ @hirushasuhan
 /.github/rulesets/master-ci-gate.json @hirushasuhan
+/.github/scripts/ @hirushasuhan
 /tools/check_trust_root.py @hirushasuhan
 /tools/check_threat_model_sync.py @hirushasuhan
 /tools/check_codeowners_parity.py @hirushasuhan

@@ -7,6 +7,9 @@ Project-HUGUR AI PR Guardian, Trust-Root Auditor & CI Failure Coach
 - Safe merge conflict resolution & CI failure coaching for Google Stitch Loop
 """
 
+from __future__ import annotations
+
+import ast
 import json
 import os
 import re
@@ -15,6 +18,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Iterable, Sequence
 from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
@@ -28,13 +32,13 @@ MODELS: dict[str, str] = {
     "heavy": "nvidia/nemotron-3-ultra-550b-a55b",
 }
 
-# Hard-protected paths for normal single-model PR Guardian review
-HARD_PROTECTED_PATHS: list[str] = [
+TRUST_ROOT_ENV_VAR = "HUGUR_TRUST_ROOT_PATH"
+_PROTECTED_TRUST_ROOT_ATTR = "PROTECTED_TRUST_ROOT_FILES"
+
+# Extra security-sensitive paths not yet in tools/check_trust_root.py:PROTECTED_TRUST_ROOT_FILES
+SUPPLEMENTARY_HARD_PROTECTED_PATHS: tuple[str, ...] = (
     ".github/**",
-    ".pre-commit-config.yaml",
     "SECURITY.md",
-    "tools/check_trust_root.py",
-    "tools/check_codeowners_parity.py",
     "core/src/ed25519.rs",
     "core/src/updater.rs",
     "core/src/url_policy.rs",
@@ -45,7 +49,334 @@ HARD_PROTECTED_PATHS: list[str] = [
     "desktop/apply_pending_update.py",
     "desktop/src-tauri/capabilities/**",
     "desktop/src-tauri/src/webview_permissions.rs",
-]
+)
+
+
+def _normalize_repo_path(path: str) -> str:
+    norm = path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm.lstrip("/")
+
+
+def _normalize_protected_pattern(raw_path: str) -> str:
+    norm = _normalize_repo_path(raw_path)
+    if not norm:
+        return ""
+    if norm.endswith("/"):
+        prefix = norm.rstrip("/")
+        return f"{prefix}/**" if prefix else ""
+    return norm
+
+
+def _iter_assigned_names(target: ast.AST) -> list[str]:
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: list[str] = []
+        for elt in target.elts:
+            names.extend(_iter_assigned_names(elt))
+        return names
+    if isinstance(target, ast.Starred):
+        return _iter_assigned_names(target.value)
+    return []
+
+
+def _iter_nested_stmt_blocks(stmt: ast.stmt) -> Iterable[Sequence[ast.stmt]]:
+    if isinstance(stmt, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+        yield stmt.body
+        if stmt.orelse:
+            yield stmt.orelse
+    elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+        yield stmt.body
+    elif isinstance(stmt, ast.Try):
+        yield stmt.body
+        for handler in stmt.handlers:
+            yield handler.body
+        if stmt.orelse:
+            yield stmt.orelse
+        if stmt.finalbody:
+            yield stmt.finalbody
+    elif hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar):
+        yield stmt.body
+        for handler in stmt.handlers:
+            yield handler.body
+        if stmt.orelse:
+            yield stmt.orelse
+        if stmt.finalbody:
+            yield stmt.finalbody
+    elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+        for case in stmt.cases:
+            yield case.body
+
+
+def _check_nested_trust_root_mutations(
+    stmts: Sequence[ast.stmt],
+    filename: str,
+    tainted_names: set[str],
+    str_constants: dict[str, str],
+) -> None:
+    stack: list[Sequence[ast.stmt]] = [stmts]
+    while stack:
+        current_block = stack.pop()
+        for stmt in current_block:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            if isinstance(stmt, ast.Assign):
+                for target in stmt.targets:
+                    for name in _iter_assigned_names(target):
+                        if name == _PROTECTED_TRUST_ROOT_ATTR:
+                            raise ValueError(
+                                f"{filename}:{stmt.lineno}: conditional or nested assignment to "
+                                f"{name} is not allowed (failing closed)."
+                            )
+                        tainted_names.add(name)
+                        str_constants.pop(name, None)
+            elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+                for name in _iter_assigned_names(stmt.target):
+                    if name == _PROTECTED_TRUST_ROOT_ATTR:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: conditional or nested mutation of "
+                            f"{name} is not allowed (failing closed)."
+                        )
+                    tainted_names.add(name)
+                    str_constants.pop(name, None)
+            elif isinstance(stmt, ast.Delete):
+                for target in stmt.targets:
+                    for name in _iter_assigned_names(target):
+                        if name == _PROTECTED_TRUST_ROOT_ATTR:
+                            raise ValueError(
+                                f"{filename}:{stmt.lineno}: conditional or nested deletion of "
+                                f"{name} is not allowed (failing closed)."
+                            )
+                        tainted_names.add(name)
+                        str_constants.pop(name, None)
+            else:
+                for nested_block in _iter_nested_stmt_blocks(stmt):
+                    stack.append(nested_block)
+
+
+def parse_protected_trust_root_files_ast(
+    source_text: str,
+    *,
+    filename: str = "tools/check_trust_root.py",
+) -> tuple[str, ...]:
+    """Statically parse PROTECTED_TRUST_ROOT_FILES via AST without importing or executing code."""
+    try:
+        tree = ast.parse(source_text, filename=filename)
+    except (SyntaxError, ValueError) as exc:
+        raise ValueError(
+            f"Failed to parse {filename} via AST (failing closed): {exc}"
+        ) from exc
+
+    str_constants: dict[str, str] = {}
+    tainted_names: set[str] = set()
+    parsed_patterns: tuple[str, ...] | None = None
+
+    def _taint(name: str) -> None:
+        tainted_names.add(name)
+        str_constants.pop(name, None)
+
+    def _record_str_constant(name: str, value: str) -> None:
+        if name in tainted_names or name in str_constants:
+            _taint(name)
+            return
+        str_constants[name] = value
+
+    def _extract_sequence(value_node: ast.expr) -> tuple[str, ...]:
+        lineno = getattr(value_node, "lineno", "?")
+        if not isinstance(value_node, (ast.Tuple, ast.List)):
+            raise ValueError(
+                f"{filename}:{lineno}: {_PROTECTED_TRUST_ROOT_ATTR} must be a static tuple "
+                f"or list literal, got {type(value_node).__name__} (failing closed)."
+            )
+        patterns: list[str] = []
+        seen: set[str] = set()
+        for elt in value_node.elts:
+            elt_line = getattr(elt, "lineno", lineno)
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                raw_val = elt.value
+            elif isinstance(elt, ast.Name):
+                if elt.id not in str_constants:
+                    raise ValueError(
+                        f"{filename}:{elt_line}: {_PROTECTED_TRUST_ROOT_ATTR} references "
+                        f"unknown or non-constant name '{elt.id}' (failing closed)."
+                    )
+                raw_val = str_constants[elt.id]
+            else:
+                raise ValueError(
+                    f"{filename}:{elt_line}: {_PROTECTED_TRUST_ROOT_ATTR} contains disallowed "
+                    f"non-literal AST node {type(elt).__name__} (failing closed)."
+                )
+            pat = _normalize_protected_pattern(raw_val)
+            if not pat:
+                raise ValueError(
+                    f"{filename}:{elt_line}: {_PROTECTED_TRUST_ROOT_ATTR} contains an empty "
+                    "path entry (failing closed)."
+                )
+            if pat not in seen:
+                seen.add(pat)
+                patterns.append(pat)
+        if not patterns:
+            raise ValueError(
+                f"{filename}:{lineno}: {_PROTECTED_TRUST_ROOT_ATTR} must not be empty "
+                "(failing closed)."
+            )
+        return tuple(patterns)
+
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            if (
+                len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and stmt.targets[0].id == _PROTECTED_TRUST_ROOT_ATTR
+            ):
+                if parsed_patterns is not None:
+                    raise ValueError(
+                        f"{filename}:{stmt.lineno}: duplicate assignment to "
+                        f"{_PROTECTED_TRUST_ROOT_ATTR} (failing closed)."
+                    )
+                parsed_patterns = _extract_sequence(stmt.value)
+                continue
+            if (
+                len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                _record_str_constant(stmt.targets[0].id, stmt.value.value)
+                continue
+            for target in stmt.targets:
+                for name in _iter_assigned_names(target):
+                    if name == _PROTECTED_TRUST_ROOT_ATTR:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: unsupported assignment form for "
+                            f"{_PROTECTED_TRUST_ROOT_ATTR} (failing closed)."
+                        )
+                    _taint(name)
+        elif isinstance(stmt, ast.AnnAssign):
+            if (
+                isinstance(stmt.target, ast.Name)
+                and stmt.target.id == _PROTECTED_TRUST_ROOT_ATTR
+            ):
+                if stmt.value is None:
+                    continue
+                if parsed_patterns is not None:
+                    raise ValueError(
+                        f"{filename}:{stmt.lineno}: duplicate assignment to "
+                        f"{_PROTECTED_TRUST_ROOT_ATTR} (failing closed)."
+                    )
+                parsed_patterns = _extract_sequence(stmt.value)
+                continue
+            if (
+                isinstance(stmt.target, ast.Name)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                _record_str_constant(stmt.target.id, stmt.value.value)
+                continue
+            for name in _iter_assigned_names(stmt.target):
+                if name == _PROTECTED_TRUST_ROOT_ATTR:
+                    raise ValueError(
+                        f"{filename}:{stmt.lineno}: unsupported annotated assignment for "
+                        f"{_PROTECTED_TRUST_ROOT_ATTR} (failing closed)."
+                    )
+                _taint(name)
+        elif isinstance(stmt, ast.AugAssign):
+            for name in _iter_assigned_names(stmt.target):
+                if name == _PROTECTED_TRUST_ROOT_ATTR:
+                    raise ValueError(
+                        f"{filename}:{stmt.lineno}: augmented assignment to "
+                        f"{_PROTECTED_TRUST_ROOT_ATTR} is not allowed (failing closed)."
+                    )
+                _taint(name)
+        elif isinstance(stmt, ast.Delete):
+            for target in stmt.targets:
+                for name in _iter_assigned_names(target):
+                    if name == _PROTECTED_TRUST_ROOT_ATTR:
+                        raise ValueError(
+                            f"{filename}:{stmt.lineno}: deletion of "
+                            f"{_PROTECTED_TRUST_ROOT_ATTR} is not allowed (failing closed)."
+                        )
+                    _taint(name)
+        else:
+            for nested_block in _iter_nested_stmt_blocks(stmt):
+                _check_nested_trust_root_mutations(
+                    nested_block, filename, tainted_names, str_constants
+                )
+
+    if parsed_patterns is None:
+        raise ValueError(
+            f"{filename}: missing required {_PROTECTED_TRUST_ROOT_ATTR} definition "
+            "(failing closed)."
+        )
+    return parsed_patterns
+
+
+def resolve_trust_root_source_path(script_path: Path | None = None) -> Path:
+    """Resolve the trusted check_trust_root.py path without falling back to untrusted CWD."""
+    env_override = os.environ.get(TRUST_ROOT_ENV_VAR, "").strip()
+    if env_override:
+        return Path(env_override)
+
+    resolved_script = (
+        Path(script_path).resolve()
+        if script_path is not None
+        else Path(__file__).resolve()
+    )
+    sibling = resolved_script.parent / "check_trust_root.py"
+    if sibling.is_file():
+        return sibling
+
+    if (
+        resolved_script.parent.name == "scripts"
+        and resolved_script.parent.parent.name == ".github"
+    ):
+        repo_root = resolved_script.parents[2]
+        return repo_root / "tools" / "check_trust_root.py"
+
+    raise FileNotFoundError(
+        "Trusted check_trust_root.py not found alongside bot script and "
+        f"{TRUST_ROOT_ENV_VAR} is not set (failing closed)."
+    )
+
+
+def load_hard_protected_paths(
+    trust_root_path: Path | None = None,
+) -> tuple[str, ...]:
+    """Load canonical PROTECTED_TRUST_ROOT_FILES via AST and merge supplementary paths."""
+    source_path = (
+        Path(trust_root_path)
+        if trust_root_path is not None
+        else resolve_trust_root_source_path()
+    )
+    if not source_path.is_file():
+        raise FileNotFoundError(
+            f"Canonical trust-root file not found at {source_path} (failing closed)."
+        )
+    source_text = source_path.read_text(encoding="utf-8")
+    canonical = parse_protected_trust_root_files_ast(
+        source_text, filename=str(source_path)
+    )
+    merged: list[str] = []
+    seen: set[str] = set()
+    for pattern in (*canonical, *SUPPLEMENTARY_HARD_PROTECTED_PATHS):
+        norm_pat = _normalize_protected_pattern(pattern)
+        if norm_pat and norm_pat not in seen:
+            seen.add(norm_pat)
+            merged.append(norm_pat)
+    return tuple(merged)
+
+
+def get_hard_protected_paths(
+    trust_root_path: Path | None = None,
+) -> tuple[str, ...]:
+    """Return active hard-protected patterns, reloading from canonical trust-root source."""
+    return load_hard_protected_paths(trust_root_path)
+
+
+# Hard-protected paths for normal single-model PR Guardian review (canonical + supplementary)
+HARD_PROTECTED_PATHS: tuple[str, ...] = load_hard_protected_paths()
 
 # Scoped trust-root paths: eligible for immediate Dual-Model Consensus during PR review
 SCOPED_TRUST_ROOT_PATHS: list[str] = [
@@ -68,8 +399,8 @@ def run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[s
     return subprocess.run(cmd, capture_output=True, text=True, check=check)
 
 
-def matches_any(path: str, patterns: list[str]) -> bool:
-    norm = path.replace("\\", "/")
+def matches_any(path: str, patterns: Sequence[str]) -> bool:
+    norm = _normalize_repo_path(path)
     for pat in patterns:
         if pat.endswith("/**"):
             prefix = pat[:-3]
@@ -252,7 +583,7 @@ def mode_resolve_conflicts(base_branch: str) -> int:
         print("Merge failed without standard conflict markers.", file=sys.stderr)
         return 1
 
-    all_protected = HARD_PROTECTED_PATHS + SCOPED_TRUST_ROOT_PATHS
+    all_protected = (*get_hard_protected_paths(), *SCOPED_TRUST_ROOT_PATHS)
     for fpath in conflicted_files:
         if matches_any(fpath, all_protected) or not matches_any(
             fpath, SAFE_CONFLICT_PATHS
@@ -518,11 +849,11 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
     ]
     full_diff = Path(diff_file).read_text(encoding="utf-8", errors="replace")
 
+    hard_protected = get_hard_protected_paths()
     trust_files = [
         f
         for f in changed_files
-        if matches_any(f, HARD_PROTECTED_PATHS)
-        or matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+        if matches_any(f, hard_protected) or matches_any(f, SCOPED_TRUST_ROOT_PATHS)
     ]
 
     # If the PR touches no recognized protected files, focus on tools/packaging/.github files if any
@@ -586,12 +917,13 @@ def mode_review_pr(
     ]
     diff_text = Path(diff_file).read_text(encoding="utf-8", errors="replace")
 
-    touched_hard = [f for f in changed_files if matches_any(f, HARD_PROTECTED_PATHS)]
+    hard_protected = get_hard_protected_paths()
+    touched_hard = [f for f in changed_files if matches_any(f, hard_protected)]
     touched_scoped = [
         f
         for f in changed_files
         if matches_any(f, SCOPED_TRUST_ROOT_PATHS)
-        and not matches_any(f, HARD_PROTECTED_PATHS)
+        and not matches_any(f, hard_protected)
     ]
 
     max_chars = 280_000

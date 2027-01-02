@@ -35,6 +35,7 @@ jobs:
         run: |
           mkdir -p /tmp/trusted-bot
           cp .github/scripts/ai_pr_bot.py /tmp/trusted-bot/ai_pr_bot.py
+          cp tools/check_trust_root.py /tmp/trusted-bot/check_trust_root.py
 
       - name: Auto-update behind PRs & resolve safe conflicts
         env:
@@ -42,6 +43,7 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           REPO: ${{ github.repository }}
           MAX_UPDATES: ${{ github.event.inputs.max_updates || '3' }}
+          HUGUR_TRUST_ROOT_PATH: /tmp/trusted-bot/check_trust_root.py
         run: |
           python3 - <<'PY'
           import json

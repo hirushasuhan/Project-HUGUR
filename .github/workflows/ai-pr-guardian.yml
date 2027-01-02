@@ -39,6 +39,7 @@ jobs:
           git fetch origin "$BASE_REF"
           mkdir -p /tmp/trusted-bot
           git show "origin/${BASE_REF}:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
+          git show "origin/${BASE_REF}:tools/check_trust_root.py" > /tmp/trusted-bot/check_trust_root.py
 
       - name: Resolve conflicts & sync with base branch
         id: resolve
@@ -46,6 +47,7 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HUGUR_TRUST_ROOT_PATH: /tmp/trusted-bot/check_trust_root.py
         run: |
           LAST_MSG=$(git log -1 --pretty=%B)
           if echo "$LAST_MSG" | grep -qE '\[ai-conflict-resolved\]|\[ai-sync\]'; then

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mypy baseline ratchet gate for production Python modules (research/ and desktop/).
+"""Mypy baseline ratchet gate for production Python modules (research/, desktop/, and .github/scripts/).
 
 Enforces two invariants:
   1. All clean and newly fixed production modules (any module absent from
@@ -25,7 +25,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BASELINE_PATH = REPO_ROOT / "tools" / "mypy_baseline.json"
-PRODUCTION_ROOTS: tuple[str, ...] = ("research", "desktop")
+PRODUCTION_ROOTS: tuple[str, ...] = ("research", "desktop", ".github/scripts")
 PINNED_MYPY_VERSION = "2.5.0"
 
 _ERROR_LINE_RE = re.compile(r"^([^:]+\.py):(\d+)(?::\d+)?:\s*error:\s*(.*)$")
