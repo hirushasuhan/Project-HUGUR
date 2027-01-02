@@ -1360,9 +1360,16 @@ export function initCoworkMemoryHub() {
     });
   });
 
-  bindDebouncedSearchInput(searchInput, () => renderAllMemorySurfaces(), {
-    onInput: () => { memoryManagerState.searchQuery = searchInput.value || ""; },
-  });
+  if (typeof bindDebouncedSearchInput === "function") {
+    bindDebouncedSearchInput(searchInput, () => renderAllMemorySurfaces(), {
+      onInput: () => { memoryManagerState.searchQuery = searchInput.value || ""; },
+    });
+  } else {
+    searchInput?.addEventListener("input", () => {
+      memoryManagerState.searchQuery = searchInput.value || "";
+      renderAllMemorySurfaces();
+    });
+  }
 
   addBtn?.addEventListener("click", () => {
     const cats = getCategoriesForScope(memoryManagerState.scope);
@@ -1439,9 +1446,16 @@ export function initMemoryManagerModal() {
     });
   });
 
-  bindDebouncedSearchInput(searchInput, () => renderAllMemorySurfaces(), {
-    onInput: () => { memoryManagerState.searchQuery = searchInput.value || ""; },
-  });
+  if (typeof bindDebouncedSearchInput === "function") {
+    bindDebouncedSearchInput(searchInput, () => renderAllMemorySurfaces(), {
+      onInput: () => { memoryManagerState.searchQuery = searchInput.value || ""; },
+    });
+  } else {
+    searchInput?.addEventListener("input", () => {
+      memoryManagerState.searchQuery = searchInput.value || "";
+      renderAllMemorySurfaces();
+    });
+  }
 
   addBtn?.addEventListener("click", () => {
     const cats = getCategoriesForScope(memoryManagerState.scope);
