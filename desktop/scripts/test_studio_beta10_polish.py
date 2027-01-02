@@ -471,6 +471,9 @@ class TestChatUxFlowContracts(unittest.TestCase):
         css_text = (UI_DIR / "styles" / "components_dock_compare.css").read_text(
             encoding="utf-8"
         )
+        chat_css = (UI_DIR / "styles" / "views" / "chat_messages.css").read_text(
+            encoding="utf-8"
+        )
         preflight_js = (
             UI_DIR / "modules" / "settings" / "preflight_runtime.js"
         ).read_text(encoding="utf-8")
@@ -480,7 +483,7 @@ class TestChatUxFlowContracts(unittest.TestCase):
         for label in (">Small<", ">Medium (Recommended)<", ">Large<", ">Extra Large<"):
             self.assertIn(label, index_html)
         self.assertIn("--app-chat-font-size", preflight_js)
-        self.assertIn("var(--app-chat-font-size", css_text)
+        self.assertIn("var(--app-chat-font-size", chat_css)
         self.assertIn("var(--font-mono-size", css_text)
 
 

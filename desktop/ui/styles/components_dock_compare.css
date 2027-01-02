@@ -352,11 +352,6 @@
     font-family: var(--font-mono);
   }
 
-  .msg-body {
-    font-size: var(--app-chat-font-size, 14px);
-    line-height: 1.6;
-  }
-
   .msg-body pre code,
   .structured-json-pre,
   .factcheck-body,
@@ -364,7 +359,7 @@
   .attachment-preview-text,
   .skill-md-textarea,
   #code-editor-textarea {
-    font-size: var(--font-mono-size, 13.5px);
+    font-size: var(--font-mono-size, var(--text-sm));
     line-height: 1.55;
   }
 
