@@ -269,5 +269,14 @@
 /research/skill_imports.py @hirushasuhan
 /research/skill_optimization.py @hirushasuhan
 /research/_verify_loop_pkg/* @hirushasuhan
+/research/_cloud_ai_pkg/* @hirushasuhan
+/research/_local_sidecars_pkg/* @hirushasuhan
+/research/_mcp_hub_pkg/* @hirushasuhan
+/research/_model_hub_pkg/* @hirushasuhan
+/research/_conformance_pkg/* @hirushasuhan
+/research/_local_rag_pkg/* @hirushasuhan
+/research/_skill_learner_pkg/* @hirushasuhan
+/research/_conversation_dag_pkg/* @hirushasuhan
+/research/_pai_setup_pkg/* @hirushasuhan
 /research/nvidia_signatures.py @hirushasuhan
 /research/nvidia_agent_root.pem @hirushasuhan

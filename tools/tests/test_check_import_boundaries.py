@@ -336,6 +336,88 @@ class TestImportBoundariesVerifier(unittest.TestCase):
             self.assertTrue(passed_ok, violations_ok)
             self.assertEqual(violations_ok, [])
 
+    def test_negative_control_rejects_stale_ratchet_headroom(self) -> None:
+        shrunk_legacy = "\n".join(f"z_{i} = {i}" for i in range(60)) + "\n"
+        with self._make_repo({"research/legacy_mod.py": shrunk_legacy}) as tmp:
+            # More than MAX_RATCHET_HEADROOM_LOC (20) below ceiling must fail
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(
+                    Path(tmp),
+                    size_ratchet={"research/legacy_mod.py": 81},
+                    max_research_loc=20,
+                )
+            )
+            self.assertFalse(passed)
+            self.assertEqual(len(violations), 1)
+            self.assertEqual(violations[0].rule, "STALE_RATCHET_HEADROOM")
+            self.assertEqual(violations[0].rel_path, "research/legacy_mod.py")
+
+            # Exactly MAX_RATCHET_HEADROOM_LOC (20) below ceiling is allowed
+            passed_edge, violations_edge, _ = (
+                check_import_boundaries.check_repo_import_boundaries(
+                    Path(tmp),
+                    size_ratchet={"research/legacy_mod.py": 80},
+                    max_research_loc=20,
+                )
+            )
+            self.assertTrue(passed_edge, violations_edge)
+            self.assertEqual(violations_edge, [])
+
+    def test_negative_control_rejects_ratcheted_entry_at_or_below_default_cap(
+        self,
+    ) -> None:
+        at_cap = "\n".join(f"a_{i} = {i}" for i in range(20)) + "\n"
+        below_cap = "\n".join(f"b_{i} = {i}" for i in range(15)) + "\n"
+        with self._make_repo(
+            {
+                "research/at_cap.py": at_cap,
+                "research/below_cap.py": below_cap,
+            }
+        ) as tmp:
+            passed, violations, _ = (
+                check_import_boundaries.check_repo_import_boundaries(
+                    Path(tmp),
+                    size_ratchet={
+                        "research/at_cap.py": 25,
+                        "research/below_cap.py": 25,
+                    },
+                    max_research_loc=20,
+                )
+            )
+            self.assertFalse(passed)
+            by_file = {v.rel_path: v for v in violations}
+            self.assertEqual(
+                set(by_file.keys()),
+                {"research/at_cap.py", "research/below_cap.py"},
+            )
+            self.assertEqual(
+                by_file["research/at_cap.py"].rule, "STALE_RATCHET_HEADROOM"
+            )
+            self.assertEqual(
+                by_file["research/below_cap.py"].rule, "STALE_RATCHET_HEADROOM"
+            )
+
+    def test_live_legacy_ratchet_has_zero_unburned_headroom(self) -> None:
+        for rel_path, cap in check_import_boundaries.LEGACY_MODULE_SIZE_RATCHET.items():
+            file_path = REPO_ROOT / rel_path
+            self.assertTrue(
+                file_path.is_file(),
+                f"Ratcheted file {rel_path} does not exist",
+            )
+            loc = len(
+                file_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            )
+            self.assertGreater(
+                loc,
+                check_import_boundaries.DEFAULT_MAX_RESEARCH_MODULE_LOC,
+                f"Ratcheted file {rel_path} ({loc} LOC) is at or below default ceiling",
+            )
+            self.assertEqual(
+                cap - loc,
+                0,
+                f"Ratcheted file {rel_path} has {cap - loc} LOC of unburned headroom",
+            )
+
     def _run_clean_subprocess(
         self, args: list[str], extra_env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
@@ -409,13 +491,37 @@ class TestImportBoundariesVerifier(unittest.TestCase):
             )
 
         with self.subTest("direct_script_entrypoints"):
-            for script in ("research/pai.py", "research/hugur.py"):
+            for script in (
+                "research/pai.py",
+                "research/hugur.py",
+                "research/conformance.py",
+                "research/pai_setup.py",
+            ):
                 proc = self._run_clean_subprocess([script, "--help"])
                 self.assertEqual(
                     proc.returncode,
                     0,
                     f"Failed direct script {script} --help:\n{proc.stderr}",
                 )
+
+        with self.subTest("decomposed_wave1_to_wave3_facades"):
+            proc = self._run_clean_subprocess(
+                [
+                    "-c",
+                    (
+                        "from research import ("
+                        "cloud_ai, local_sidecars, mcp_hub, model_hub, "
+                        "conformance, local_rag, skill_learner, conversation_dag, "
+                        "pai_setup, humanizer_engine, graph_bridge"
+                        ")"
+                    ),
+                ]
+            )
+            self.assertEqual(
+                proc.returncode,
+                0,
+                f"Failed clean import of decomposed facades:\n{proc.stderr}",
+            )
 
 
 if __name__ == "__main__":
