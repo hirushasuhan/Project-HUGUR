@@ -31,13 +31,17 @@ COOLDOWN_LADDER_SECONDS = [30.0, 60.0, 300.0, 900.0, 1800.0]
 MAX_LEASE_AGE_SECONDS = 120.0
 RATE_WINDOW_SECONDS = 60.0
 LOCK_TIMEOUT_SECONDS = 5.0
+PID_LIVENESS_TTL_SECONDS = 0.5
 _HEX16_RE = re.compile(r"^[0-9a-f]{16}$")
 
+_StatSignature = tuple[str, int, int, int] | tuple[str, None]
 
-def _get_quota_store_path() -> Path:
+
+def _get_quota_store_path(create_dir: bool = True) -> Path:
     cfg_dir = os.environ.get("PAI_CONFIG_DIR")
     base = Path(cfg_dir) if cfg_dir else Path.home() / ".pai"
-    base.mkdir(parents=True, exist_ok=True)
+    if create_dir:
+        base.mkdir(parents=True, exist_ok=True)
     return base / "quota_ledger.json"
 
 
@@ -86,6 +90,9 @@ class QuotaLedger:
         self._pending: list[Callable[[], None]] = []
         self._recovered_at = 0.0  # when an unreadable ledger file was last replaced
         self._last_good = b"{}"  # the ledger as last read or saved here
+        self._loaded_sig: _StatSignature | None = None
+        self._last_load_needs_rewrite = False
+        self._alive_pid_cache: dict[int, float] = {}
         if self._persistent:
             with self._lock:
                 self._commit()
@@ -105,14 +112,38 @@ class QuotaLedger:
         _, suffix = bucket.split("::", 1)
         return suffix == "anonymous" or bool(_HEX16_RE.match(suffix))
 
-    def _load_state(self) -> bool:
-        """Replace the state in memory with the file's. Returns True if the file needs a rewrite."""
-        p = _get_quota_store_path()
-        harden_secret_file(p)
+    @staticmethod
+    def _stat_signature(path: Path) -> tuple[_StatSignature, os.stat_result | None]:
         try:
-            text = p.read_bytes()
+            st = os.stat(path)
         except FileNotFoundError:
+            return (str(path), None), None
+        return (str(path), st.st_mtime_ns, st.st_size, st.st_ino), st
+
+    def _load_state(self, *, force_reload: bool = False) -> bool:
+        """Replace the state in memory with the file's. Returns True if the file needs a rewrite."""
+        p = _get_quota_store_path(create_dir=False)
+        sig, st = self._stat_signature(p)
+        if (
+            not force_reload
+            and not self._pending
+            and not self._last_load_needs_rewrite
+            and self._loaded_sig is not None
+            and sig == self._loaded_sig
+        ):
+            return False
+
+        if st is None:
             text = b"{}"
+        else:
+            if os.name != "nt" and (st.st_mode & 0o077) != 0:
+                harden_secret_file(p)
+            try:
+                text = p.read_bytes()
+            except FileNotFoundError:
+                sig = (str(p), None)
+                text = b"{}"
+
         try:
             pruned = self._parse_state(text)
         except (ValueError, TypeError, AttributeError, KeyError, RecursionError):
@@ -120,8 +151,17 @@ class QuotaLedger:
             # last saw, and let nothing through until a full rate window has passed.
             self._parse_state(self._last_good)
             self._recovered_at = time.time()
+            self._loaded_sig = None
+            self._last_load_needs_rewrite = True
             return True
+
         self._last_good = text
+        if pruned or self._pending:
+            self._loaded_sig = None
+            self._last_load_needs_rewrite = pruned
+        else:
+            self._loaded_sig = sig
+            self._last_load_needs_rewrite = False
         return pruned
 
     def _parse_state(self, text: bytes) -> bool:
@@ -165,36 +205,74 @@ class QuotaLedger:
         if not all(math.isfinite(n) for n in numbers):
             raise ValueError("not a finite number")
 
+    def _is_lease_owner_alive(self, pid: Any, now_mono: float) -> bool:
+        """Check lease owner liveness with a short monotonic TTL cache for live PIDs."""
+        if (
+            os.name == "nt"
+            or isinstance(pid, bool)
+            or not isinstance(pid, int)
+            or pid <= 0
+        ):
+            return True
+        cached_until = self._alive_pid_cache.get(pid)
+        if cached_until is not None and now_mono < cached_until:
+            return True
+        alive = _is_owner_alive(pid)
+        if alive:
+            self._alive_pid_cache[pid] = now_mono + PID_LIVENESS_TTL_SECONDS
+        else:
+            self._alive_pid_cache.pop(pid, None)
+        return alive
+
     def _prune(self) -> None:
         """Drop what no longer counts: old window entries, past days, ended cooldowns, stale leases."""
         now = time.time()
         today_utc = _today_utc()
+        rate_cutoff = now - RATE_WINDOW_SECONDS
         for u in self._usage.values():
             if u.get("daily_date") != today_utc:
                 u["daily_date"] = today_utc
                 u["daily_requests"] = 0
                 u["daily_tokens"] = 0
-            u["req_minute"] = [
-                t for t in u.get("req_minute", []) if now - t < RATE_WINDOW_SECONDS
-            ]
-            u["tokens_minute"] = [
-                (t, cnt)
-                for (t, cnt) in u.get("tokens_minute", [])
-                if now - t < RATE_WINDOW_SECONDS
-            ]
-        self._cooldowns = {
-            k: c for k, c in self._cooldowns.items() if c.get("cooldown_until", 0) > now
-        }
-        self._leases = {
-            lid: lease
-            for lid, lease in self._leases.items()
-            if now - lease["created_at"] <= MAX_LEASE_AGE_SECONDS
-            and _is_owner_alive(lease.get("pid"))
-        }
+            req_minute = u.get("req_minute")
+            if req_minute:
+                u["req_minute"] = [t for t in req_minute if t > rate_cutoff]
+            else:
+                u["req_minute"] = []
+            tokens_minute = u.get("tokens_minute")
+            if tokens_minute:
+                u["tokens_minute"] = [
+                    (t, cnt) for (t, cnt) in tokens_minute if t > rate_cutoff
+                ]
+            else:
+                u["tokens_minute"] = []
+        if self._cooldowns:
+            self._cooldowns = {
+                k: c
+                for k, c in self._cooldowns.items()
+                if c.get("cooldown_until", 0) > now
+            }
+        if self._leases:
+            now_mono = time.monotonic()
+            lease_cutoff = now - MAX_LEASE_AGE_SECONDS
+            self._leases = {
+                lid: lease
+                for lid, lease in self._leases.items()
+                if lease["created_at"] >= lease_cutoff
+                and self._is_lease_owner_alive(lease.get("pid"), now_mono)
+            }
+            if len(self._alive_pid_cache) > 64:
+                self._alive_pid_cache = {
+                    pid: exp
+                    for pid, exp in self._alive_pid_cache.items()
+                    if exp > now_mono
+                }
 
-    def _refresh(self) -> bool:
+    def _refresh(self, *, force_reload: bool = False) -> bool:
         """Bring the state in memory up to date with the file, plus what is still pending."""
-        needs_rewrite = self._load_state() if self._persistent else False
+        needs_rewrite = (
+            self._load_state(force_reload=force_reload) if self._persistent else False
+        )
         self._prune()
         for change in self._pending:
             change()
@@ -208,6 +286,7 @@ class QuotaLedger:
         try:
             return self._refresh() or bool(self._pending)
         except OSError:
+            self._loaded_sig = None
             self._prune()
             return True
 
@@ -223,7 +302,7 @@ class QuotaLedger:
             p = _get_quota_store_path()
             lock_path = p.parent / f".{p.name}.lock"
             with interprocess_lock(lock_path, timeout=LOCK_TIMEOUT_SECONDS):
-                needs_rewrite = self._refresh()
+                needs_rewrite = self._refresh(force_reload=True)
                 if self._pending or needs_rewrite:
                     self._save_state(p)
         except OSError:
@@ -244,6 +323,12 @@ class QuotaLedger:
         text = json.dumps(payload, indent=2)
         write_secret_file(path, text)
         self._last_good = text.encode("utf-8")
+        try:
+            sig, _ = self._stat_signature(path)
+            self._loaded_sig = sig
+            self._last_load_needs_rewrite = False
+        except OSError:
+            self._loaded_sig = None
 
     def get_cooldown_remaining(self, provider: str, key: str) -> float:
         """Returns seconds remaining in cooldown, or 0.0 if healthy."""
