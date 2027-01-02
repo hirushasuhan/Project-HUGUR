@@ -182,6 +182,14 @@ function buildContext(opts = {}) {
     isTemporarySession(id) {
       return tempIds.has(id);
     },
+    _lifecycleHooks: {
+      isTemporarySession(id) {
+        return tempIds.has(id);
+      },
+    },
+    __set_activeSessionId(v) { ctx.activeSessionId = v; return v; },
+    __set_chatSessions(v) { ctx.chatSessions = v; return v; },
+    __set_chatHistory(v) { ctx.chatHistory = v; return v; },
     isTemporaryChatDefaultEnabled() {
       return false;
     },

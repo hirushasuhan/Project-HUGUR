@@ -580,7 +580,16 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                     "(w) => window.innerWidth === w", arg=width, timeout=5000
                 )
                 self.page.evaluate(
-                    "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                    """async () => {
+                        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                        const anims = typeof document.getAnimations === "function"
+                            ? document.getAnimations()
+                            : [];
+                        if (anims.length) {
+                            await Promise.allSettled(anims.map((a) => a.finished));
+                        }
+                        await new Promise((r) => requestAnimationFrame(r));
+                    }"""
                 )
                 self.page.wait_for_function(
                     """() => {
@@ -898,6 +907,7 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
         retry_btn = self.page.locator(
             "#file-tree-container [data-action='retry-load-files']"
         )
+        retry_btn.wait_for(state="visible")
         self.assertTrue(retry_btn.is_visible())
 
         if os.environ.get("HUGUR_CAPTURE_PROJECTS_DRAWER_SCREENSHOTS") == "1":

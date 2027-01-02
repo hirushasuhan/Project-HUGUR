@@ -679,7 +679,7 @@ export async function fetchRagCollections() {
     const validIds = new Set(ragCollections.map(c => c.id));
     const pruned = activeRagCollectionIds.filter(id => validIds.has(id));
     if (pruned.length !== activeRagCollectionIds.length) {
-      (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(pruned) : (globalThis.activeRagCollectionIds = (pruned)));
+      __set_activeRagCollectionIds(pruned);
       saveActiveRagCollections();
     }
     if (ragDropzoneTargetId && !validIds.has(ragDropzoneTargetId)) {
@@ -1305,7 +1305,7 @@ export function initDocumentsDrawer() {
           activeRagCollectionIds.push(cid);
         }
       } else {
-        (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid)) : (globalThis.activeRagCollectionIds = (activeRagCollectionIds.filter(id => id !== cid))));
+        __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid));
       }
       saveActiveRagCollections();
       renderRagCollectionsList();
@@ -1412,7 +1412,7 @@ export function initDocumentsDrawer() {
           });
           const data = await res.json();
           if (data.success) {
-            (typeof __set_activeRagCollectionIds === "function" ? __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid)) : (globalThis.activeRagCollectionIds = (activeRagCollectionIds.filter(id => id !== cid))));
+            __set_activeRagCollectionIds(activeRagCollectionIds.filter(id => id !== cid));
             if (ragDropzoneTargetId === cid) {
               ragDropzoneTargetId = "";
             }
@@ -1601,4 +1601,19 @@ export function __set_ragSettings(next) {
 export function __set_ragTargetUploadCollectionId(next) {
   ragTargetUploadCollectionId = next;
   return ragTargetUploadCollectionId;
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("documents", {
+    autoCollapseHistory: true,
+    isOpen: () => {
+      const el = document.getElementById("documents-drawer");
+      return Boolean(el && !el.classList.contains("collapsed"));
+    },
+    close: (opts = {}) => {
+      if (typeof setDocumentsDrawerOpen === "function") {
+        setDocumentsDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
 }

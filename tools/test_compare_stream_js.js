@@ -341,6 +341,12 @@ function createHarness(options = {}) {
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   sandbox.uiState = sandbox;
+  sandbox.__set_activeDagState = (v) => {
+    sandbox.activeDagState = v;
+  };
+  sandbox.__set_chatHistory = (v) => {
+    sandbox.chatHistory = v;
+  };
   vm.createContext(sandbox);
   vm.runInContext(SSE_STREAM_JS_SRC, sandbox, { filename: SSE_STREAM_JS_PATH });
   vm.runInContext(

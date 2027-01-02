@@ -81,7 +81,10 @@ TOOLS_SUITE_PROFILES: dict[str, tuple[str, ...]] = {
         "test_check_dead_css.py",
         "test_ui_stylelint_gate.py",
     ),
-    "ui-eslint": ("test_ui_eslint_gate.py",),
+    "ui-eslint": (
+        "test_check_js_import_boundaries.py",
+        "test_ui_eslint_gate.py",
+    ),
     "python-lint": (
         "test_check_import_boundaries.py",
         "test_check_playwright_waits.py",
@@ -1981,6 +1984,30 @@ def run_packaging_suite(
     return 0 if passed else 1
 
 
+def run_js_import_boundaries_guard(repo_root: Path = REPO_ROOT) -> int:
+    """Runs the desktop UI ES module boundary & cycle guard."""
+    guard_path = repo_root / "tools" / "check_js_import_boundaries.py"
+    if not guard_path.is_file():
+        print(
+            f"FATAL: JS import boundaries guard not found at {guard_path}",
+            file=sys.stderr,
+        )
+        return 1
+    spec = importlib.util.spec_from_file_location(
+        "check_js_import_boundaries", guard_path
+    )
+    if spec is None or spec.loader is None:
+        print(
+            f"FATAL: Unable to load JS import boundaries guard from {guard_path}",
+            file=sys.stderr,
+        )
+        return 1
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return int(mod.main(["--repo-root", str(repo_root)]))
+
+
 def run_playwright_waits_guard(repo_root: Path = REPO_ROOT) -> int:
     """Runs the AST Playwright deterministic-wait lint guard across discovered browser tests."""
     guard_path = repo_root / "tools" / "check_playwright_waits.py"
@@ -2008,7 +2035,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Unified CI gate runner for Project HUGUR "
             "(sandbox-probe, sandbox-suite, full-suite, differential, "
-            "browser-suite, playwright-waits, root-unit-suite, desktop-scripts, desktop-unit-suite, "
+            "browser-suite, playwright-waits, js-import-boundaries, root-unit-suite, desktop-scripts, desktop-unit-suite, "
             "tools-suite, tools-unit-suite, js-suite, terminal-security-suite, "
             "packaging-suite)."
         )
@@ -2022,6 +2049,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "differential",
             "browser-suite",
             "playwright-waits",
+            "js-import-boundaries",
             "root-unit-suite",
             "desktop-scripts",
             "desktop-unit-suite",
@@ -2121,6 +2149,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     if args.mode == "playwright-waits":
         return run_playwright_waits_guard()
+    if args.mode == "js-import-boundaries":
+        return run_js_import_boundaries_guard()
     if args.mode == "root-unit-suite":
         return run_root_unit_suite(
             platform_name=args.platform,
