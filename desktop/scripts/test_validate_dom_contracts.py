@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from desktop.scripts.validate_dom_contracts import (
+from tools.validate_dom_contracts import (
     ALLOWED_DYNAMIC_IDS,
     DEFAULT_UI_DIR,
     REPO_ROOT,
@@ -85,7 +85,7 @@ class TestValidateDomContracts(unittest.TestCase):
         self.assertEqual(len(report.unused_allowlist_ids), 0)
         self.assertGreater(len(report.html_ids), 1000)
         self.assertGreater(report.js_files_scanned, 10)
-        self.assertEqual(len(ALLOWED_DYNAMIC_IDS), 5)
+        self.assertEqual(len(ALLOWED_DYNAMIC_IDS), 6)
 
     def test_valid_synthetic_fixture_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

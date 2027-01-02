@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_UI_DIR = REPO_ROOT / "desktop" / "ui"
 
 HTML_FILES: tuple[str, ...] = ("index.html", "splash.html")
@@ -57,6 +57,11 @@ ALLOWED_DYNAMIC_IDS: dict[str, str] = {
     "memory-form-key-add": (
         "Created dynamically via prefixed template IDs in "
         "desktop/ui/modules/chat/archiving.js"
+    ),
+    "memory-optimizer-modal": (
+        "Legacy coexistence hook in closeMemoryOptimizerModal() "
+        "(desktop/ui/modules/models/header_memory.js) verified by "
+        "tools/tests/test_ui_eslint_gate.py"
     ),
 }
 

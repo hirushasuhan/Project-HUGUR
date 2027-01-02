@@ -1364,6 +1364,11 @@ export function openMemoryOptimizerModal(options = {}) {
 }
 
 export function closeMemoryOptimizerModal() {
+  const legacyModal = document.getElementById("memory-optimizer-modal");
+  if (legacyModal) {
+    legacyModal.classList.add("hidden");
+    legacyModal.setAttribute("aria-hidden", "true");
+  }
   if (typeof closeCustomModelMenu === "function") {
     const menu = document.getElementById("custom-model-menu");
     if (menu && !menu.classList.contains("hidden")) {
