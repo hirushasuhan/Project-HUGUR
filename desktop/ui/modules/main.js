@@ -505,6 +505,7 @@ if (typeof navigator !== "undefined" && navigator.webdriver === true) {
 
 // Initial Setup: Reveal main window immediately after bridge readiness & minimal model checks
 onDomReady(async () => {
+  stateStoreMod.initStoreBrowserHooks();
   clientBridgeMod._markStartupPerf("hugur:startup:dom-ready");
   clientBridgeMod._markStartupPerf("hugur:startup:a11y-visible-start");
   clientBridgeMod.initAccessibilityEnhancer({ deferHidden: true });

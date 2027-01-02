@@ -56,15 +56,10 @@ function _callLifecycleHandler(name, ...args) {
   if (typeof name !== "string" || _BLOCKED_HANDLER_KEYS.has(name)) {
     return undefined;
   }
-  // In normal ES module execution, _lc is always defined and only explicitly
-  // injected own properties on _lc are eligible (no globalThis fallback).
-  // The globalThis branch is reachable only in standalone extracted-function VM tests.
   const fn =
-    typeof _lc !== "undefined"
-      ? (Object.prototype.hasOwnProperty.call(_lc, name) && typeof _lc[name] === "function" ? _lc[name] : null)
-      : typeof globalThis[name] === "function"
-        ? globalThis[name]
-        : null;
+    Object.prototype.hasOwnProperty.call(_lc, name) && typeof _lc[name] === "function"
+      ? _lc[name]
+      : null;
   if (fn) {
     return fn(...args);
   }

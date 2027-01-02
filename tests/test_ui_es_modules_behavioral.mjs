@@ -504,4 +504,106 @@ describe("13. Bare Node.js isolated importability of lower layers (compat, state
     const missing = [...usedKeys].filter((k) => !registeredKeys.has(k));
     assert.deepEqual(missing, [], `Missing command palette handlers in main.js: ${missing.join(", ")}`);
   });
+
+  it("main.js wires all lifecycle.js handlers to real module exports and all shared UI actions are registered", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+
+    const modulesRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../desktop/ui/modules");
+    const lcSrc = fs.readFileSync(path.join(modulesRoot, "client/lifecycle.js"), "utf8");
+    const mainSrc = fs.readFileSync(path.join(modulesRoot, "main.js"), "utf8");
+
+    // 1. Verify _callLifecycleHandler has no globalThis[name] fallback
+    const callHelperMatch = lcSrc.match(/function _callLifecycleHandler\([\s\S]*?\n\}/);
+    assert.ok(callHelperMatch, "lifecycle.js must define _callLifecycleHandler");
+    assert.equal(
+      callHelperMatch[0].includes("globalThis["),
+      false,
+      "_callLifecycleHandler must not fall back to globalThis[name]"
+    );
+
+    // 2. Verify every _callLifecycleHandler("...") and _lc.<key> / _lc?.<key> in lifecycle.js is wired in main.js
+    const lcUsed = new Set([
+      ...[...lcSrc.matchAll(/_callLifecycleHandler\(\s*"([A-Za-z0-9_$]+)"/g)].map((m) => m[1]),
+      ...[...lcSrc.matchAll(/_lc\??\.([A-Za-z0-9_$]+)/g)].map((m) => m[1]),
+    ]);
+    const lcRegMatch = mainSrc.match(/registerLifecycleHandlers\(\{([\s\S]*?)\}\);/);
+    assert.ok(lcRegMatch, "main.js must invoke registerLifecycleHandlers");
+    const lcRegistered = new Set([...lcRegMatch[1].matchAll(/get\s+([A-Za-z0-9_$]+)\s*\(/g)].map((m) => m[1]));
+    const lcMissing = [...lcUsed].filter((k) => !lcRegistered.has(k));
+    assert.deepEqual(lcMissing, [], `Missing lifecycle handlers in main.js: ${lcMissing.join(", ")}`);
+
+    // 3. Verify every getter binding in registerLifecycleHandlers & registerCommandPaletteHandlers targets a real export
+    const importMap = new Map();
+    for (const m of mainSrc.matchAll(/import\s+\*\s+as\s+([A-Za-z0-9_$]+)\s+from\s+"(\.\/[^"]+)";/g)) {
+      importMap.set(m[1], path.resolve(modulesRoot, m[2]));
+    }
+    const moduleExportCache = new Map();
+    const getExportedNames = (filePath) => {
+      if (moduleExportCache.has(filePath)) return moduleExportCache.get(filePath);
+      const src = fs.readFileSync(filePath, "utf8");
+      const names = new Set();
+      for (const m of src.matchAll(/export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([A-Za-z0-9_$]+)/g)) {
+        names.add(m[1]);
+      }
+      for (const m of src.matchAll(/export\s*\{([^}]+)\}/g)) {
+        for (const part of m[1].split(",")) {
+          const cleaned = part.trim();
+          if (!cleaned) continue;
+          const asMatch = cleaned.match(/as\s+([A-Za-z0-9_$]+)$/);
+          names.add(asMatch ? asMatch[1] : cleaned.split(/\s+/)[0]);
+        }
+      }
+      moduleExportCache.set(filePath, names);
+      return names;
+    };
+
+    const cpRegMatch = mainSrc.match(/registerCommandPaletteHandlers\(\{([\s\S]*?)\}\);/);
+    assert.ok(cpRegMatch, "main.js must invoke registerCommandPaletteHandlers");
+    const badBindings = [];
+    for (const block of [lcRegMatch[1], cpRegMatch[1]]) {
+      for (const m of block.matchAll(/get\s+([A-Za-z0-9_$]+)\s*\(\)\s*\{\s*return\s+([A-Za-z0-9_$]+)\.([A-Za-z0-9_$]+);/g)) {
+        const [, key, modVar, exportName] = m;
+        const targetFile = importMap.get(modVar);
+        if (!targetFile) {
+          badBindings.push(`${key}: unknown module alias ${modVar}`);
+          continue;
+        }
+        const exportsSet = getExportedNames(targetFile);
+        if (!exportsSet.has(exportName)) {
+          badBindings.push(`${key}: ${modVar}.${exportName} not exported from ${path.relative(modulesRoot, targetFile)}`);
+        }
+      }
+    }
+    assert.deepEqual(badBindings, [], `Invalid handler bindings in main.js: ${badBindings.join("; ")}`);
+
+    // 4. Verify every getSharedUiAction/invokeSharedUiAction name has a matching registerSharedUiAction
+    const walkJs = (dir) => {
+      const out = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkJs(full));
+        else if (entry.name.endsWith(".js")) out.push(full);
+      }
+      return out;
+    };
+    const registeredActions = new Set();
+    const consumedActions = new Set();
+    for (const file of walkJs(modulesRoot)) {
+      const src = fs.readFileSync(file, "utf8");
+      for (const m of src.matchAll(/registerSharedUiAction\(\s*["']([^"']+)["']/g)) {
+        registeredActions.add(m[1]);
+      }
+      for (const m of src.matchAll(/(?:getSharedUiAction|invokeSharedUiAction)\(\s*["']([^"']+)["']/g)) {
+        consumedActions.add(m[1]);
+      }
+    }
+    const unregisteredActions = [...consumedActions].filter((name) => !registeredActions.has(name));
+    assert.deepEqual(
+      unregisteredActions,
+      [],
+      `Unregistered shared UI actions: ${unregisteredActions.join(", ")}`
+    );
+  });
 });

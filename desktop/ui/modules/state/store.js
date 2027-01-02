@@ -332,7 +332,8 @@ export function initStoreBrowserHooks() {
   }
 }
 
-initStoreBrowserHooks();
+// Browser hooks (window.open interceptor & target="_blank" click handler) are
+// initialized explicitly by main.js onDomReady via initStoreBrowserHooks().
 
 export async function initBridgeConfig() {
   // 1. Try URL hash (used by browser app mode: #token=...&port=...)
