@@ -3,10 +3,17 @@ name: AI PR Auto-Update & Conflict Sync
 on:
   push:
     branches: [master]
+  schedule:
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       max_updates:
         description: "Max out-of-date PRs to update in this run"
+        required: false
+        default: "10"
+        type: string
+      max_conflict_resolves:
+        description: "Max conflicted (dirty) PRs to resolve/coach in this run"
         required: false
         default: "3"
         type: string
@@ -18,11 +25,12 @@ concurrency:
 permissions:
   contents: write
   pull-requests: write
+  issues: write
 
 jobs:
   update-outdated-prs:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: Checkout trusted master branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -36,114 +44,208 @@ jobs:
           mkdir -p /tmp/trusted-bot
           cp .github/scripts/ai_pr_bot.py /tmp/trusted-bot/ai_pr_bot.py
 
-      - name: Auto-update behind PRs & resolve safe conflicts
+      - name: Cross-PR overlap check, auto-close superseded PRs, sync behind PRs, & resolve/coach conflicts
         env:
           GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           REPO: ${{ github.repository }}
-          MAX_UPDATES: ${{ github.event.inputs.max_updates || '3' }}
+          EVENT_NAME: ${{ github.event_name }}
+          MAX_UPDATES: ${{ github.event.inputs.max_updates || '10' }}
+          MAX_CONFLICT_RESOLVES: ${{ github.event.inputs.max_conflict_resolves || '3' }}
         run: |
           python3 - <<'PY'
           import json
           import os
+          import re
           import subprocess
           import time
 
+          STITCH_BOT_LOGINS = {"google-labs-stitch", "google-labs-stitch[bot]", "app/google-labs-stitch"}
+
           repo = os.environ["REPO"]
+          event_name = os.environ.get("EVENT_NAME", "")
           try:
-              max_updates = max(1, min(10, int(os.environ.get("MAX_UPDATES", "3"))))
+              max_updates = max(1, min(20, int(os.environ.get("MAX_UPDATES", "10"))))
           except ValueError:
-              max_updates = 3
+              max_updates = 10
+          try:
+              max_conflict_resolves = max(1, min(10, int(os.environ.get("MAX_CONFLICT_RESOLVES", "3"))))
+          except ValueError:
+              max_conflict_resolves = 3
 
           def gh_json(endpoint: str) -> object:
               out = subprocess.check_output(["gh", "api", endpoint], text=True)
               return json.loads(out)
 
-          time.sleep(12)
+          def get_pr_comments(pr_num: int) -> list[dict]:
+              raw = gh_json(f"repos/{repo}/issues/{pr_num}/comments?per_page=100")
+              return [c for c in raw if isinstance(c, dict)] if isinstance(raw, list) else []
 
-          raw_prs = gh_json(f"repos/{repo}/pulls?state=open&base=master&per_page=30")
+          def get_pr_files(pr_num: int) -> set[str]:
+              try:
+                  raw = gh_json(f"repos/{repo}/pulls/{pr_num}/files?per_page=100")
+                  if isinstance(raw, list):
+                      return {str(f.get("filename", "")) for f in raw if isinstance(f, dict) and f.get("filename")}
+              except subprocess.CalledProcessError:
+                  pass
+              return set()
+
+          def is_confirmed_superseded_by_stitch(comments: list[dict]) -> str | None:
+              stitch_comments = [
+                  c for c in comments
+                  if ((c.get("user") or {}).get("login") or "") in STITCH_BOT_LOGINS
+              ]
+              if not stitch_comments:
+                  return None
+              latest_body = str(stitch_comments[-1].get("body") or "")
+              lower = latest_body.lower()
+              has_close_confirm = any(
+                  phrase in lower
+                  for phrase in (
+                      "can be safely closed",
+                      "safely closed without merging",
+                      "safely closed as superseded",
+                  )
+              )
+              m = re.search(r"superseded by\s+(#\d+)", lower)
+              if m and has_close_confirm:
+                  return m.group(1)
+              return None
+
+          if event_name == "push":
+              time.sleep(12)
+
+          subprocess.run(["git", "fetch", "origin", "master"], check=True)
+          master_sha = subprocess.check_output(["git", "rev-parse", "origin/master"], text=True).strip()
+
+          raw_prs = gh_json(f"repos/{repo}/pulls?state=open&base=master&per_page=50")
           if not isinstance(raw_prs, list):
               print("No open PRs found.")
               raise SystemExit(0)
 
-          candidates: list[dict] = []
+          open_pr_records: list[dict] = []
+          closed_count = 0
+
           for item in raw_prs:
               if item.get("draft"):
                   continue
               head_repo = (item.get("head") or {}).get("repo") or {}
+              # Security gate: NEVER touch external fork PRs
               if head_repo.get("full_name") != repo:
                   continue
 
-              num = item["number"]
+              num = int(item["number"])
               detail = gh_json(f"repos/{repo}/pulls/{num}")
               if not isinstance(detail, dict):
                   continue
 
               state = detail.get("mergeable_state")
               if state in (None, "unknown"):
-                  time.sleep(5)
+                  time.sleep(4)
                   detail = gh_json(f"repos/{repo}/pulls/{num}")
                   if not isinstance(detail, dict):
                       continue
                   state = detail.get("mergeable_state")
 
-              if state not in ("behind", "dirty"):
-                  continue
-
-              labels = {lbl["name"] for lbl in (detail.get("labels") or []) if isinstance(lbl, dict)}
               author = ((detail.get("user") or {}).get("login")) or ""
               head_ref = ((detail.get("head") or {}).get("ref")) or ""
-              is_stitch = (
-                  "stitch-loop" in labels
-                  or author in ("google-labs-stitch", "google-labs-stitch[bot]")
-                  or head_ref.startswith("stitch/")
-              )
+              head_sha = ((detail.get("head") or {}).get("sha")) or ""
+              labels = {lbl["name"] for lbl in (detail.get("labels") or []) if isinstance(lbl, dict)}
+              is_strict_stitch = author in STITCH_BOT_LOGINS
+
+              comments: list[dict] | None = None
+              if state == "dirty" and is_strict_stitch:
+                  comments = get_pr_comments(num)
+                  superseded_ref = is_confirmed_superseded_by_stitch(comments)
+                  if superseded_ref:
+                      print(f"Auto-closing superseded duplicate Stitch PR #{num} (superseded by {superseded_ref}).")
+                      subprocess.run(
+                          ["gh", "label", "create", "superseded", "--repo", repo, "--color", "cfd3d7", "--description", "Superseded by another merged PR", "--force"],
+                          capture_output=True,
+                          text=True,
+                      )
+                      subprocess.run(["gh", "pr", "edit", str(num), "--repo", repo, "--add-label", "superseded"], check=False)
+                      subprocess.run(["gh", "pr", "merge", str(num), "--repo", repo, "--disable-auto"], capture_output=True, text=True)
+                      subprocess.run(
+                          [
+                              "gh", "pr", "close", str(num), "--repo", repo,
+                              "--comment", f"Auto-closed as superseded by {superseded_ref} per Stitch confirmation.",
+                              "--delete-branch",
+                          ],
+                          check=False,
+                      )
+                      closed_count += 1
+                      continue
+
+              files_set = get_pr_files(num)
+              is_stitch = "stitch-loop" in labels or is_strict_stitch or head_ref.startswith("stitch/")
               has_automerge = detail.get("auto_merge") is not None
               is_ai_approved = "ai-approved" in labels
+              is_stuck = "ci-coach-stuck" in labels
 
               if has_automerge:
                   prio = 0
               elif is_ai_approved:
                   prio = 1
-              elif is_stitch:
+              elif is_stitch and not is_stuck:
                   prio = 2
-              else:
+              elif not is_stuck:
                   prio = 3
+              else:
+                  prio = 4
 
-              candidates.append({
+              open_pr_records.append({
                   "number": num,
                   "state": state,
                   "head_ref": head_ref,
-                  "head_sha": ((detail.get("head") or {}).get("sha")) or "",
+                  "head_sha": head_sha,
                   "prio": prio,
                   "has_automerge": has_automerge,
+                  "is_strict_stitch": is_strict_stitch,
+                  "files": files_set,
+                  "comments": comments,
               })
 
+          # Build cross-PR file overlap map across all open PRs
+          overlap_map: dict[int, list[int]] = {r["number"]: [] for r in open_pr_records}
+          for idx, rec_a in enumerate(open_pr_records):
+              for rec_b in open_pr_records[idx + 1:]:
+                  if rec_a["files"] and rec_b["files"] and (rec_a["files"] & rec_b["files"]):
+                      overlap_map[rec_a["number"]].append(rec_b["number"])
+                      overlap_map[rec_b["number"]].append(rec_a["number"])
+
+          candidates = [r for r in open_pr_records if r["state"] in ("behind", "dirty")]
           if not candidates:
-              print("All open same-repo PRs are already up-to-date.")
+              print(f"Done. Closed {closed_count} superseded PR(s); all {len(open_pr_records)} open PR(s) are up-to-date.")
               raise SystemExit(0)
 
-          candidates.sort(key=lambda x: (x["prio"], x["number"]))
-
-          has_ready_behind = any(c["has_automerge"] and c["state"] == "behind" for c in candidates)
-          effective_cap = 1 if has_ready_behind else max_updates
-
-          updated_count = 0
-          conflict_resolved_count = 0
+          # Sort by priority, then fewest overlapping PRs (so independent/clean PRs land first), then PR number
+          candidates.sort(key=lambda x: (x["prio"], len(overlap_map.get(x["number"], [])), x["number"]))
 
           subprocess.run(["git", "config", "user.name", "hugur-ai-bot[bot]"], check=True)
           subprocess.run(["git", "config", "user.email", "hugur-ai-bot@users.noreply.github.com"], check=True)
 
-          for pr in candidates:
-              if updated_count >= effective_cap:
-                  break
+          behind_updated = 0
+          conflict_handled = 0
+          has_ready_automerge_behind = any(c["has_automerge"] and c["state"] == "behind" for c in candidates)
+          # If an auto-merge PR is ready, update it first (and non-overlapping PRs up to cap)
+          ready_touched_files: set[str] = set()
 
+          for pr in candidates:
               num = pr["number"]
               state = pr["state"]
               head_ref = pr["head_ref"]
               head_sha = pr["head_sha"]
+              overlaps = overlap_map.get(num, [])
 
               if state == "behind":
+                  if behind_updated >= max_updates:
+                      continue
+                  # Defer PRs that overlap with a higher-priority auto-merge PR already updated in this run
+                  if has_ready_automerge_behind and not pr["has_automerge"] and (pr["files"] & ready_touched_files):
+                      print(f"[DEFER] PR #{num} overlaps with priority auto-merge PR; waiting for next master push.")
+                      continue
+
                   print(f"Updating behind PR #{num} ({head_ref}) via GitHub update-branch API...")
                   res = subprocess.run(
                       [
@@ -156,57 +258,98 @@ jobs:
                   )
                   if res.returncode == 0:
                       print(f"[OK] Updated branch for PR #{num}.")
-                      updated_count += 1
+                      behind_updated += 1
+                      if pr["has_automerge"]:
+                          ready_touched_files |= pr["files"]
                   else:
                       print(f"[SKIP] Could not auto-update PR #{num}: {res.stderr.strip()}")
                   continue
 
-              if state == "dirty" and conflict_resolved_count < 1:
-                  print(f"Attempting safe AI conflict resolution for dirty PR #{num} ({head_ref})...")
-                  subprocess.run(["git", "fetch", "origin", head_ref], check=False)
-                  co = subprocess.run(
-                      ["git", "checkout", "-B", f"ai-sync-pr-{num}", f"origin/{head_ref}"],
-                      capture_output=True,
-                      text=True,
-                  )
-                  if co.returncode != 0:
-                      print(f"[SKIP] Checkout failed for PR #{num}: {co.stderr.strip()}")
+              if state == "dirty":
+                  if conflict_handled >= max_conflict_resolves:
                       continue
 
-                  last_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%B"], text=True)
-                  if "[ai-conflict-resolved]" in last_msg or "[ai-sync]" in last_msg:
-                      print(f"[SKIP] PR #{num} last commit is already from AI bot.")
-                      subprocess.run(["git", "checkout", "master"], check=False)
-                      continue
-
-                  res = subprocess.run(
-                      ["python3", "/tmp/trusted-bot/ai_pr_bot.py", "resolve", "master"],
-                      capture_output=True,
-                      text=True,
-                  )
-                  print(res.stdout)
-                  if res.stderr:
-                      print(res.stderr)
-
-                  if res.returncode == 0 and (
-                      "RESOLVED_CONFLICTS=" in res.stdout or "MERGED_CLEANLY=" in res.stdout
-                  ):
-                      push = subprocess.run(
-                          ["git", "push", "origin", f"HEAD:{head_ref}"],
+                  print(f"Checking/resolving conflicts for dirty PR #{num} ({head_ref})...")
+                  try:
+                      subprocess.run(["git", "fetch", "origin", head_ref], check=False)
+                      co = subprocess.run(
+                          ["git", "checkout", "-B", f"ai-sync-pr-{num}", f"origin/{head_ref}"],
                           capture_output=True,
                           text=True,
                       )
-                      if push.returncode == 0:
-                          print(f"[OK] Pushed conflict resolution for PR #{num}.")
-                          updated_count += 1
-                          conflict_resolved_count += 1
+                      if co.returncode != 0:
+                          print(f"[SKIP] Checkout failed for PR #{num}: {co.stderr.strip()}")
+                          continue
+
+                      last_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%B"], text=True)
+                      if "[ai-conflict-resolved]" in last_msg or "[ai-sync]" in last_msg:
+                          print(f"[SKIP] PR #{num} last commit is already from AI bot.")
+                          continue
+
+                      res = subprocess.run(
+                          ["python3", "/tmp/trusted-bot/ai_pr_bot.py", "resolve", "master"],
+                          capture_output=True,
+                          text=True,
+                      )
+                      print(res.stdout)
+                      if res.stderr:
+                          print(res.stderr)
+
+                      if res.returncode == 0 and (
+                          "RESOLVED_CONFLICTS=" in res.stdout or "MERGED_CLEANLY=" in res.stdout
+                      ):
+                          push = subprocess.run(
+                              ["git", "push", "origin", f"HEAD:{head_ref}"],
+                              capture_output=True,
+                              text=True,
+                          )
+                          if push.returncode == 0:
+                              print(f"[OK] Pushed direct AI conflict resolution for PR #{num}.")
+                              conflict_handled += 1
+                          else:
+                              print(f"[SKIP] Push failed for PR #{num}: {push.stderr.strip()}")
+                      elif res.returncode == 2 and pr["is_strict_stitch"]:
+                          blocked_match = re.search(r"^BLOCKED_CONFLICT_FILES=(.+)$", res.stdout, flags=re.MULTILINE)
+                          blocked_list = (
+                              [f.strip() for f in blocked_match.group(1).split(",") if f.strip()]
+                              if blocked_match
+                              else []
+                          )
+                          comments = pr["comments"] if pr["comments"] is not None else get_pr_comments(num)
+                          coach_marker = f"<!-- hugur-conflict-coach:{master_sha[:12]}:{head_sha[:12]} -->"
+                          already_coached = any(coach_marker in (c.get("body") or "") for c in comments)
+
+                          if blocked_list and not already_coached:
+                              files_bullets = "\n".join(f"- `{f}`" for f in blocked_list[:25])
+                              extra = f"\n- _...and {len(blocked_list) - 25} more files_" if len(blocked_list) > 25 else ""
+                              overlap_note = (
+                                  f"\n> **Cross-PR Overlap Notice:** Also overlaps with open PR(s): {', '.join(f'#{o}' for o in overlaps[:10])}.\n"
+                                  if overlaps
+                                  else ""
+                              )
+                              coach_body = (
+                                  f"{coach_marker}\n"
+                                  f"### 🔀 Merge Conflict Resolution Needed (vs `master` `{master_sha[:8]}`)\n"
+                                  f"Please merge `origin/master` into `{head_ref}` and cleanly resolve conflicts in:\n"
+                                  f"{files_bullets}{extra}\n"
+                                  f"{overlap_note}\n"
+                                  "Preserve all latest `master` fixes alongside this PR's changes, run local verification gates, and push. "
+                                  "If this PR is completely superseded by an already-merged PR on `master`, reply stating `superseded by #<PR>` and that it `can be safely closed`.\n"
+                              )
+                              subprocess.run(["gh", "pr", "comment", str(num), "--repo", repo, "--body", coach_body], check=False)
+                              print(f"[OK] Sent Stitch Conflict Coach instructions for PR #{num} ({len(blocked_list)} file(s)).")
+                              conflict_handled += 1
+                          else:
+                              print(f"[SKIP] PR #{num} conflict coach already sent for {master_sha[:8]}:{head_sha[:8]}.")
                       else:
-                          print(f"[SKIP] Push failed for PR #{num}: {push.stderr.strip()}")
-                  else:
-                      print(f"[SKIP] PR #{num} conflict requires manual resolution (exit={res.returncode}).")
+                          print(f"[SKIP] PR #{num} conflict requires manual resolution (exit={res.returncode}).")
+                  finally:
+                      subprocess.run(["git", "merge", "--abort"], capture_output=True, check=False)
+                      subprocess.run(["git", "checkout", "master"], capture_output=True, check=False)
 
-                  subprocess.run(["git", "merge", "--abort"], capture_output=True, check=False)
-                  subprocess.run(["git", "checkout", "master"], check=False)
-
-          print(f"Done. Updated/synced {updated_count} PR(s).")
+          print(
+              f"Done. Closed {closed_count} superseded PR(s); "
+              f"updated {behind_updated} behind PR(s); "
+              f"resolved/coached {conflict_handled} dirty PR(s)."
+          )
           PY
