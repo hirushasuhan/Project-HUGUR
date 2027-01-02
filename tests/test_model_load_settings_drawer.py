@@ -353,9 +353,14 @@ class TestModelLoadSettingsDrawerMarkup(unittest.TestCase):
 
         drawers_js = UI_DRAWERS_JS.read_text(encoding="utf-8")
         self.assertIn('case "model-load-settings-drawer":', drawers_js)
+        self.assertIn("uiActionHandlers.closeModelLoadSettingsDrawer();", drawers_js)
+
+        main_js = (REPO_ROOT / "desktop" / "ui" / "modules" / "main.js").read_text(
+            encoding="utf-8"
+        )
         self.assertIn(
-            'callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer")',
-            drawers_js,
+            'callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer"',
+            main_js,
         )
 
     def test_switch_contrast_tokens_meet_wcag_aa_in_dark_and_light_themes(
