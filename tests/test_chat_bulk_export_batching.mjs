@@ -119,7 +119,6 @@ const EXPORT_FUNCTIONS_BLOCK = [
   ),
   extractFunctionSource(ALL_MODULES_SOURCE, "function collectReferencedFoldersForExport("),
   extractFunctionSource(ALL_MODULES_SOURCE, "function collectDescendantFolderIds("),
-  extractFunctionSource(ALL_MODULES_SOURCE, "function stripInternalSessionExportFields("),
   extractFunctionSource(ALL_MODULES_SOURCE, "function formatAllSessionsAsJson("),
   extractFunctionSource(ALL_MODULES_SOURCE, "function formatFolderAsJson("),
   extractFunctionSource(ALL_MODULES_SOURCE, "function getArchivedChatSessions("),

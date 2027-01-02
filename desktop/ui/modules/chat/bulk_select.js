@@ -2553,24 +2553,19 @@ export function formatSessionAsJson(session) {
   return JSON.stringify(payload, null, 2);
 }
 
-function stripInternalSessionExportFields(session) {
-  if (!session || typeof session !== "object") return {};
-  const clean = { ...session };
-  delete clean._searchCache;
-  delete clean._messagesLoaded;
-  return clean;
-}
-
 export function formatAllSessionsAsJson(sessions, folders) {
   const sessionList = Array.isArray(sessions)
-    ? sessions.map((s) => ({
-        ...stripInternalSessionExportFields(s),
-        folderId:
+    ? sessions.map((s) => {
+        const clean = s && typeof s === "object" ? { ...s } : {};
+        delete clean._searchCache;
+        delete clean._messagesLoaded;
+        clean.folderId =
           s && typeof s.folderId === "string" && s.folderId.trim()
             ? s.folderId.trim()
-            : null,
-        tags: typeof normalizeChatTags === "function" ? normalizeChatTags(s && s.tags) : [],
-      }))
+            : null;
+        clean.tags = typeof normalizeChatTags === "function" ? normalizeChatTags(s && s.tags) : [];
+        return clean;
+      })
     : [];
   const folderList = Array.isArray(folders)
     ? folders
@@ -2611,11 +2606,14 @@ export function formatFolderAsJson(folder, allFolders, allSessions) {
   const exportedFolders = folderList.filter((f) => f && subtreeIds.has(f.id));
   const exportedSessions = sessionList
     .filter((s) => s && s.folderId && subtreeIds.has(s.folderId))
-    .map((s) => ({
-      ...stripInternalSessionExportFields(s),
-      folderId: s.folderId || null,
-      tags: typeof normalizeChatTags === "function" ? normalizeChatTags(s.tags) : [],
-    }));
+    .map((s) => {
+      const clean = s && typeof s === "object" ? { ...s } : {};
+      delete clean._searchCache;
+      delete clean._messagesLoaded;
+      clean.folderId = s.folderId || null;
+      clean.tags = typeof normalizeChatTags === "function" ? normalizeChatTags(s.tags) : [];
+      return clean;
+    });
   const payload = {
     version: 2,
     exportedAt: new Date().toISOString(),
