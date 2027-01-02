@@ -52,8 +52,8 @@ import { DisclosureOverlayController, _modalA11yController } from "../models/mod
 import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
 import { ragSettings } from "../rag/documents_drawer.js";
 import { showPaiConfirm } from "../ui/modals.js";
-import { escapeHtml, formatMarkdown } from "../settings/updater_controller.js";
-import { API_BASE, cloudProviders, configuredCloudModels } from "../state/store.js";
+import { formatMarkdown } from "../settings/updater_controller.js";
+import { API_BASE, cloudProviders, configuredCloudModels, escapeHtml } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 import { activeRagCollectionIds } from "./followups.js";
 import { chatSessions } from "./history_db.js";

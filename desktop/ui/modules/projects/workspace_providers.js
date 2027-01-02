@@ -78,7 +78,6 @@ import { DisclosureOverlayController } from "../models/model_hub.js";
 import { ensureOfficePolling, renderTeamRoster } from "../office/virtual_office.js";
 import { showPaiConfirm } from "../ui/modals.js";
 import { showPreflightModal, switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
-import { escapeHtml } from "../settings/updater_controller.js";
 import {
   API_BASE,
   cloudProviders as storeCloudProviders,
@@ -93,6 +92,7 @@ import {
   setConfiguredCloudModels,
   setHugurCapabilities,
   setTrustedLoopbackPorts,
+  escapeHtml,
 } from "../state/store.js";
 import { activeProjectPath } from "../chat/renderer.js";
 

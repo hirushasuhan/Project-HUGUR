@@ -47,14 +47,14 @@ import {
   startModelDownload,
 } from "./model_downloads.js";
 import { populateModelSelectors, switchModel } from "./model_selector.js";
-import { recommendedCategoryFilter, recommendedSearchQuery } from "../office/virtual_office.js";
 import { resetInlineSetupDownloadUI, syncInlineSetupDownloadUI } from "../projects/workspace_providers.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 
 export let availableModels = [];
 export let latestRecommendedModels = [];
 export let pendingDeleteBtn = null;
+export let recommendedCategoryFilter = "all";
+export let recommendedSearchQuery = "";
 export let pendingDeleteModel = null;
 export let serverVisionReady = false;
 
@@ -808,4 +808,12 @@ export function __set_pendingDeleteModel(next) {
 export function __set_serverVisionReady(next) {
   serverVisionReady = next;
   return serverVisionReady;
+}
+export function __set_recommendedCategoryFilter(next) {
+  recommendedCategoryFilter = next;
+  return recommendedCategoryFilter;
+}
+export function __set_recommendedSearchQuery(next) {
+  recommendedSearchQuery = next;
+  return recommendedSearchQuery;
 }

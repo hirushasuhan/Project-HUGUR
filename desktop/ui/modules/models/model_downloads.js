@@ -1,21 +1,18 @@
 // HUGUR Studio ES Module: models/model_downloads.js
 import { btnPullModel } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import {
-  hideDownloadWidgets,
-  isSameModelTag,
-  latestRecommendedModels,
-  loadInstalledModels,
-  loadRecommendedModels,
-  renderRecommendedModels,
-  syncDownloadUI,
-} from "./model_crud.js";
-import { switchModel } from "./model_selector.js";
-import { loadModelStoragePath } from "../office/virtual_office.js";
-import { dismissInlineSetupCard, resetInlineSetupDownloadUI } from "../projects/workspace_providers.js";
-import { fetchRagCollections } from "../rag/documents_drawer.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
+const _hooks = {};
+export function registerModelDownloadsHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertModelDownloadsHooksRegistered() {
+  const missing = ["dismissInlineSetupCard", "fetchRagCollections", "get_latestRecommendedModels", "get_loadModelStoragePath", "hideDownloadWidgets", "isSameModelTag", "loadInstalledModels", "loadRecommendedModels", "renderRecommendedModels", "resetInlineSetupDownloadUI", "switchModel", "syncDownloadUI"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[models/model_downloads] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 export let activeDownloadAbortController = null;
 export let activeDownloadBytes = "0 MB / 0 MB";
@@ -127,13 +124,13 @@ export async function openModelInstallModal(modelInfo) {
   const normTag = (mTag || "").trim().toLowerCase();
   const normName = (modelInfo.name || "").trim().toLowerCase();
   const isThisActive = (isModelDownloading || isDownloadPaused) && normActive && (
-    isSameModelTag(normActive, normTag) ||
-    isSameModelTag(normActive, normName)
+    (typeof _hooks !== "undefined" && typeof _hooks.isSameModelTag === "function" ? _hooks.isSameModelTag : globalThis.isSameModelTag)(normActive, normTag) ||
+    (typeof _hooks !== "undefined" && typeof _hooks.isSameModelTag === "function" ? _hooks.isSameModelTag : globalThis.isSameModelTag)(normActive, normName)
   );
 
   if (isModelDownloading && !isThisActive) {
     showToast(`Download already in progress: '${activeDownloadingModelTag}' (${Math.round(activeDownloadPct)}%).`, "warning", "Download in Progress");
-    const activeObj = latestRecommendedModels.find(r => isSameModelTag(r.tag, activeDownloadingModelTag) || isSameModelTag(r.name, activeDownloadingModelTag)) || {
+    const activeObj = (typeof _hooks !== "undefined" && typeof _hooks.get_latestRecommendedModels === "function" ? _hooks.get_latestRecommendedModels() : globalThis.latestRecommendedModels).find(r => (typeof _hooks !== "undefined" && typeof _hooks.isSameModelTag === "function" ? _hooks.isSameModelTag : globalThis.isSameModelTag)(r.tag, activeDownloadingModelTag) || (typeof _hooks !== "undefined" && typeof _hooks.isSameModelTag === "function" ? _hooks.isSameModelTag : globalThis.isSameModelTag)(r.name, activeDownloadingModelTag)) || {
       tag: activeDownloadingModelTag,
       name: activeDownloadingModelTag,
       size: "Variable",
@@ -144,7 +141,7 @@ export async function openModelInstallModal(modelInfo) {
 
   if (isThisActive && progressSec) {
     progressSec.classList.remove("hidden");
-    syncDownloadUI(activeDownloadPct, activeDownloadStatus, activeDownloadBytes, isDownloadPaused);
+    (typeof _hooks !== "undefined" && typeof _hooks.syncDownloadUI === "function" ? _hooks.syncDownloadUI : globalThis.syncDownloadUI)(activeDownloadPct, activeDownloadStatus, activeDownloadBytes, isDownloadPaused);
     if (confirmLabel) confirmLabel.textContent = isDownloadPaused ? "Resume Download" : "Run in Background & Close";
     if (cancelBtn) cancelBtn.style.display = "";
   } else {
@@ -177,7 +174,7 @@ export function handleDownloadSuccess(modelName) {
     });
   }
 
-  syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false, "");
+  (typeof _hooks !== "undefined" && typeof _hooks.syncDownloadUI === "function" ? _hooks.syncDownloadUI : globalThis.syncDownloadUI)(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false, "");
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -189,23 +186,23 @@ export function handleDownloadSuccess(modelName) {
     btnPullModel.innerHTML = `<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg><span>Start Download & Install</span>`;
   }
 
-  hideDownloadWidgets();
-  dismissInlineSetupCard();
+  (typeof _hooks !== "undefined" && typeof _hooks.hideDownloadWidgets === "function" ? _hooks.hideDownloadWidgets : globalThis.hideDownloadWidgets)();
+  (typeof _hooks !== "undefined" && typeof _hooks.dismissInlineSetupCard === "function" ? _hooks.dismissInlineSetupCard : globalThis.dismissInlineSetupCard)();
   showToast(`Successfully downloaded and installed ${modelName}!`, "success", "Download Complete");
   const isEmbeddingInstall =
     /(?:embed|bge-|e5-|minilm)/i.test(modelName || "") ||
     (currentInstallTargetModel && currentInstallTargetModel.model_type === "embedding");
-  Promise.resolve(loadInstalledModels({ forceFit: true }))
+  Promise.resolve((typeof _hooks !== "undefined" && typeof _hooks.loadInstalledModels === "function" ? _hooks.loadInstalledModels : globalThis.loadInstalledModels)({ forceFit: true }))
     .then(() => {
       if (modelName && !isEmbeddingInstall) {
-        return switchModel(modelName);
+        return (typeof _hooks !== "undefined" && typeof _hooks.switchModel === "function" ? _hooks.switchModel : globalThis.switchModel)(modelName);
       }
     })
     .catch(() => {});
-  loadRecommendedModels();
-  loadModelStoragePath();
-  if (typeof fetchRagCollections === "function") {
-    fetchRagCollections();
+  (typeof _hooks !== "undefined" && typeof _hooks.loadRecommendedModels === "function" ? _hooks.loadRecommendedModels : globalThis.loadRecommendedModels)();
+  (typeof _hooks !== "undefined" && typeof _hooks.get_loadModelStoragePath === "function" ? _hooks.get_loadModelStoragePath() : globalThis.loadModelStoragePath)();
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.fetchRagCollections === "function" ? _hooks.fetchRagCollections : globalThis.fetchRagCollections) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.fetchRagCollections === "function" ? _hooks.fetchRagCollections : globalThis.fetchRagCollections)();
   }
 }
 
@@ -273,9 +270,9 @@ export function handleDownloadFailure(errorMsg) {
   const friendlyError = formatDownloadError(errorMsg);
   activeDownloadSpeed = "";
 
-  syncDownloadUI(0, `Download failed: ${friendlyError}`, "0 MB / 0 MB", false, "");
-  hideDownloadWidgets();
-  resetInlineSetupDownloadUI(friendlyError);
+  (typeof _hooks !== "undefined" && typeof _hooks.syncDownloadUI === "function" ? _hooks.syncDownloadUI : globalThis.syncDownloadUI)(0, `Download failed: ${friendlyError}`, "0 MB / 0 MB", false, "");
+  (typeof _hooks !== "undefined" && typeof _hooks.hideDownloadWidgets === "function" ? _hooks.hideDownloadWidgets : globalThis.hideDownloadWidgets)();
+  (typeof _hooks !== "undefined" && typeof _hooks.resetInlineSetupDownloadUI === "function" ? _hooks.resetInlineSetupDownloadUI : globalThis.resetInlineSetupDownloadUI)(friendlyError);
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -288,8 +285,8 @@ export function handleDownloadFailure(errorMsg) {
   }
 
   showToast(`Model download failed: ${friendlyError}`, "error");
-  if (latestRecommendedModels.length > 0) {
-    renderRecommendedModels(latestRecommendedModels);
+  if ((typeof _hooks !== "undefined" && typeof _hooks.get_latestRecommendedModels === "function" ? _hooks.get_latestRecommendedModels() : globalThis.latestRecommendedModels).length > 0) {
+    (typeof _hooks !== "undefined" && typeof _hooks.renderRecommendedModels === "function" ? _hooks.renderRecommendedModels : globalThis.renderRecommendedModels)((typeof _hooks !== "undefined" && typeof _hooks.get_latestRecommendedModels === "function" ? _hooks.get_latestRecommendedModels() : globalThis.latestRecommendedModels));
   }
 }
 
@@ -330,15 +327,15 @@ export function startModelDownload(modelInfo, targetPath = "") {
   if (confirmLabel) confirmLabel.textContent = "Run in Background & Close";
   if (cancelBtn) cancelBtn.style.display = "";
 
-  syncDownloadUI(activeDownloadPct || 0, `Connecting & initializing download for ${modelName}...`, activeDownloadBytes || "0 MB / 0 MB", false);
+  (typeof _hooks !== "undefined" && typeof _hooks.syncDownloadUI === "function" ? _hooks.syncDownloadUI : globalThis.syncDownloadUI)(activeDownloadPct || 0, `Connecting & initializing download for ${modelName}...`, activeDownloadBytes || "0 MB / 0 MB", false);
 
   if (btnPullModel) {
     btnPullModel.disabled = true;
     btnPullModel.innerHTML = `<span class="spinner-inline"></span> <span>Downloading ${escapeHtml(modelName)}...</span>`;
   }
 
-  if (latestRecommendedModels.length > 0) {
-    renderRecommendedModels(latestRecommendedModels);
+  if ((typeof _hooks !== "undefined" && typeof _hooks.get_latestRecommendedModels === "function" ? _hooks.get_latestRecommendedModels() : globalThis.latestRecommendedModels).length > 0) {
+    (typeof _hooks !== "undefined" && typeof _hooks.renderRecommendedModels === "function" ? _hooks.renderRecommendedModels : globalThis.renderRecommendedModels)((typeof _hooks !== "undefined" && typeof _hooks.get_latestRecommendedModels === "function" ? _hooks.get_latestRecommendedModels() : globalThis.latestRecommendedModels));
   }
 
   const payload = { model: modelName };
@@ -437,7 +434,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
             speedStr = "";
           }
 
-          syncDownloadUI(pct, statusMsg, bytesStr, false, speedStr);
+          (typeof _hooks !== "undefined" && typeof _hooks.syncDownloadUI === "function" ? _hooks.syncDownloadUI : globalThis.syncDownloadUI)(pct, statusMsg, bytesStr, false, speedStr);
 
           if (hasCompletedSuccess) {
             terminalHandled = true;

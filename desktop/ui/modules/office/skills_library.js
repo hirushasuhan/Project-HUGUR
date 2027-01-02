@@ -37,8 +37,7 @@ import { setupMcpForm } from "./mcp_studio.js";
 import { PLUGIN_PRESETS, renderSkillsList, setupPluginForm } from "./skill_distillation.js";
 import { _activeOfficeRunId, fetchOfficeStatusOnce, loadTeamRoster } from "./virtual_office.js";
 import { cloneAgencyRoleIntoPresetDrawer } from "../presets/presets_controller.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { showPaiAlert } from "../ui/modals.js";
 
 export let _scanExternalWorkspaceSkills = false;

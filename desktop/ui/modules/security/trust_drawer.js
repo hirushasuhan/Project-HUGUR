@@ -1,18 +1,20 @@
 // HUGUR Studio ES Module: security/trust_drawer.js
-import { wireDevServerStopButtons } from "../chat/renderer.js";
 import { showToast, switchTab } from "../client/lifecycle.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
-import {
-  __set__mcpSelectedServerName,
-  _mcpSelectedServerName,
-  _mcpStudioServers,
-  loadMcpServers,
-  renderMcpInspector,
-} from "../office/virtual_office.js";
-import { escapeHtml, formatMarkdown, renderRichVisualCard } from "../settings/updater_controller.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
+import { __set__mcpSelectedServerName, _mcpSelectedServerName, _mcpStudioServers, loadMcpServers, renderMcpInspector } from "../office/mcp_studio.js";
+import { API_BASE, sanitizeUrl, escapeHtml } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 import { showPaiConfirm } from "../ui/modals.js";
+const _hooks = {};
+export function registerTrustDrawerHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertTrustDrawerHooksRegistered() {
+  const missing = ["formatMarkdown", "get_DisclosureOverlayController", "renderRichVisualCard", "wireDevServerStopButtons"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[security/trust_drawer] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 // =============================================================================
 // Centralized TrustStateStore & Security & Verification Drawer Controller
@@ -85,16 +87,16 @@ export const TrustStateStore = {
     if (opts.highlightMcpServer) this.highlightedMcpServer = opts.highlightMcpServer;
 
     const managedByDisclosure =
-      typeof DisclosureOverlayController !== "undefined" &&
-      DisclosureOverlayController.has("security-verification-drawer");
+      typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" &&
+      (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("security-verification-drawer");
     if (managedByDisclosure) {
       if (this.drawerOpen) {
-        DisclosureOverlayController.open("security-verification-drawer", {
+        (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).open("security-verification-drawer", {
           trigger: opts.trigger,
           focus: opts.focus !== false,
         });
       } else {
-        DisclosureOverlayController.close("security-verification-drawer", {
+        (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("security-verification-drawer", {
           restoreFocus: opts.restoreFocus !== false && (Boolean(opts.restoreFocus) || hadFocusInside),
           _fromTrustStore: true,
         });
@@ -273,8 +275,8 @@ export const TrustStateStore = {
     const resultSlots = document.querySelectorAll(`.security-status-result[data-action-result-id="${safeId}"]`);
     resultSlots.forEach((slot) => {
       if (resp.visual_data) {
-        slot.innerHTML = renderRichVisualCard(resp.visual_data);
-        wireDevServerStopButtons(slot);
+        slot.innerHTML = (typeof _hooks !== "undefined" && typeof _hooks.renderRichVisualCard === "function" ? _hooks.renderRichVisualCard : globalThis.renderRichVisualCard)(resp.visual_data);
+        (typeof _hooks !== "undefined" && typeof _hooks.wireDevServerStopButtons === "function" ? _hooks.wireDevServerStopButtons : globalThis.wireDevServerStopButtons)(slot);
         const vd = resp.visual_data;
         if (vd.kind === "terminal_dev_server") {
           if (vd.url) {
@@ -292,7 +294,7 @@ export const TrustStateStore = {
           }
         }
       } else if (resp.markdown) {
-        slot.innerHTML = formatMarkdown(resp.markdown);
+        slot.innerHTML = (typeof _hooks !== "undefined" && typeof _hooks.formatMarkdown === "function" ? _hooks.formatMarkdown : globalThis.formatMarkdown)(resp.markdown);
       } else if (resp.summary || resp.error) {
         slot.textContent = resp.summary || resp.error;
       }
@@ -820,8 +822,8 @@ export function initSecurityDrawer() {
   updateResponsiveMode();
   window.addEventListener("resize", updateResponsiveMode);
 
-  if (typeof DisclosureOverlayController !== "undefined") {
-    DisclosureOverlayController.register("security-verification-drawer", {
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
+    (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("security-verification-drawer", {
       panel: "#security-verification-drawer",
       triggers: ["#security-drawer-toggle"],
       hiddenClass: "collapsed",

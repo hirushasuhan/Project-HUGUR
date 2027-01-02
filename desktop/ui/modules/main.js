@@ -410,6 +410,226 @@ diagnosticsTelemetryBarMod.assertTelemetryBarHooksRegistered();
 uiCommandPaletteMod.assertCommandPaletteHooksRegistered();
 clientLifecycleMod.assertLifecycleHooksRegistered();
 
+// Feature-domain dependency-inversion hooks (keeps circular SCC <= 24)
+chatVoiceDictationMod.registerVoiceDictationHooks({
+  switchSettingsCategoryTab: settingsPreflightRuntimeMod.switchSettingsCategoryTab,
+  syncComposerFollowupGhost: chatFollowupsMod.syncComposerFollowupGhost,
+});
+
+coworkMemoryHubMod.registerMemoryHubHooks({
+  fetchOfficeControlPlane: officeControlPlaneMod.fetchOfficeControlPlane,
+  get__modalA11yController: () => modelsModelHubMod._modalA11yController,
+  get_DisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+});
+
+modelsCloudApiKeysMod.registerCloudApiKeysHooks({
+  get_activeModel: () => modelsModelSelectorMod.activeModel,
+  loadCloudModels: projectsWorkspaceProvidersMod.loadCloudModels,
+  switchModel: modelsModelSelectorMod.switchModel,
+});
+
+officeSkillDistillationMod.registerSkillDistillationHooks({
+  get_activeProjectPath: () => chatRendererMod.activeProjectPath,
+  invalidateSkillsCache: officeSkillsLibraryMod.invalidateSkillsCache,
+  syncChatOptionsUI: modelsHardwareFitMod.syncChatOptionsUI,
+});
+
+projectsProjectEditorMod.registerProjectEditorHooks({
+  activateProject: chatRendererMod.activateProject,
+  get_activeProjectName: () => chatRendererMod.activeProjectName,
+  get_activeProjectPath: () => chatRendererMod.activeProjectPath,
+  loadProjects: chatRendererMod.loadProjects,
+  pathsMatch: chatRendererMod.pathsMatch,
+});
+
+officeMcpRegistryMod.registerMcpRegistryHooks({
+  get__modalA11yController: () => modelsModelHubMod._modalA11yController,
+  get_activeProjectPath: () => chatRendererMod.activeProjectPath,
+});
+
+officeMcpStudioMod.registerMcpStudioHooks({
+  get_TrustStateStore: () => securityTrustDrawerMod.TrustStateStore,
+});
+
+securityTrustDrawerMod.registerTrustDrawerHooks({
+  formatMarkdown: settingsUpdaterControllerMod.formatMarkdown,
+  get_DisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+  renderRichVisualCard: settingsUpdaterControllerMod.renderRichVisualCard,
+  wireDevServerStopButtons: chatRendererMod.wireDevServerStopButtons,
+});
+
+chatTagSearchMod.registerTagSearchHooks({
+  closeAllChatExportMenus: chatFoldersMod.closeAllChatExportMenus,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_chatSessions: () => chatHistoryDbMod.chatSessions,
+  getSessionSearchCache: chatHistoryDbMod.getSessionSearchCache,
+  renderChatHistorySidebar: chatFoldersMod.renderChatHistorySidebar,
+  saveChatSessions: chatSessionJobsMod.saveChatSessions,
+});
+
+modelsLoadSettingsDrawerMod.registerLoadSettingsDrawerHooks({
+  formatLoadSettingsFitMode: modelsHeaderMemoryMod.formatLoadSettingsFitMode,
+  get__hubState: () => modelsModelHubMod._hubState,
+  get__modalA11yController: () => modelsModelHubMod._modalA11yController,
+  get_activeModel: () => modelsHardwareFitMod.activeModel,
+  get_availableModels: () => modelsHardwareFitMod.availableModels,
+  get_DisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+  loadInstalledModels: modelsHardwareFitMod.loadInstalledModels,
+  refreshHardwareFitCache: modelsHardwareFitMod.refreshHardwareFitCache,
+});
+
+chatInferenceParamsMod.registerInferenceParamsHooks({
+  clearComposerValidationBanner: chatCompareMod.clearComposerValidationBanner,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_chatFolders: () => chatHistoryDbMod.chatFolders,
+  get_chatSessions: () => chatHistoryDbMod.chatSessions,
+  get_DisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+  resolveSessionInferenceParams: chatFoldersMod.resolveSessionInferenceParams,
+  saveChatSessions: chatBulkSelectMod.saveChatSessions,
+  syncCompareModeOptionsAndStatusBar: chatCompareMod.syncCompareModeOptionsAndStatusBar,
+});
+
+
+chatHeaderPopoversMod.registerHeaderPopoversHooks({
+  classifyModelTier: modelsModelSelectorMod.classifyModelTier,
+  ensureChatHistoryReady: chatHistoryDbMod.ensureChatHistoryReady,
+  get_activeModel: () => modelsModelSelectorMod.activeModel,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_DisclosureOverlayController: () => modelsModelHubMod.DisclosureOverlayController,
+  get_MODEL_TIER_STRATEGY: () => modelsModelSelectorMod.MODEL_TIER_STRATEGY,
+  isTemporarySession: chatDagBranchesMod.isTemporarySession,
+  syncCompareModeOptionsAndStatusBar: chatCompareMod.syncCompareModeOptionsAndStatusBar,
+  toggleTemporaryChatMode: chatDagBranchesMod.toggleTemporaryChatMode,
+});
+
+modelsModelDownloadsMod.registerModelDownloadsHooks({
+  dismissInlineSetupCard: projectsWorkspaceProvidersMod.dismissInlineSetupCard,
+  fetchRagCollections: ragDocumentsDrawerMod.fetchRagCollections,
+  get_latestRecommendedModels: () => modelsModelCrudMod.latestRecommendedModels,
+  get_loadModelStoragePath: () => modelsModelStorageMod.loadModelStoragePath,
+  hideDownloadWidgets: modelsModelCrudMod.hideDownloadWidgets,
+  isSameModelTag: modelsModelCrudMod.isSameModelTag,
+  loadInstalledModels: modelsModelCrudMod.loadInstalledModels,
+  loadRecommendedModels: modelsModelCrudMod.loadRecommendedModels,
+  renderRecommendedModels: modelsModelCrudMod.renderRecommendedModels,
+  resetInlineSetupDownloadUI: projectsWorkspaceProvidersMod.resetInlineSetupDownloadUI,
+  switchModel: modelsModelSelectorMod.switchModel,
+  syncDownloadUI: modelsModelCrudMod.syncDownloadUI,
+});
+
+chatSessionExportMod.registerSessionExportHooks({
+  __set_editingSessionId: chatFoldersMod.__set_editingSessionId,
+  announceChatHistorySearchStatus: chatFoldersMod.announceChatHistorySearchStatus,
+  closeAllChatExportMenus: chatFoldersMod.closeAllChatExportMenus,
+  ensureChatHistoryReady: chatHistoryDbMod.ensureChatHistoryReady,
+  ensureSessionMessagesLoaded: chatHistoryDbMod.ensureSessionMessagesLoaded,
+  get_activeModel: () => modelsHardwareFitMod.activeModel,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_availableModels: () => modelsHardwareFitMod.availableModels,
+  get_chatFolders: () => chatHistoryDbMod.chatFolders,
+  get_chatSessions: () => chatHistoryDbMod.chatSessions,
+  invalidateSessionSearchCache: chatHistoryDbMod.invalidateSessionSearchCache,
+  renderChatHistorySidebar: chatFoldersMod.renderChatHistorySidebar,
+  saveChatSessions: chatSessionJobsMod.saveChatSessions,
+});
+
+chatImportModalMod.registerImportModalHooks({
+  closeAllChatExportMenus: chatFoldersMod.closeAllChatExportMenus,
+  collectDescendantFolderIds: chatFoldersMod.collectDescendantFolderIds,
+  ensureChatHistoryReady: chatHistoryDbMod.ensureChatHistoryReady,
+  ensureSessionMessagesLoaded: chatHistoryDbMod.ensureSessionMessagesLoaded,
+  fetchAndHydrateSessionDag: chatDagBranchesMod.fetchAndHydrateSessionDag,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_chatFolders: () => chatHistoryDbMod.chatFolders,
+  get_chatHistoryStore: () => chatHistoryDbMod.chatHistoryStore,
+  get_chatSessions: () => chatHistoryDbMod.chatSessions,
+  loadSessionMessages: chatDagBranchesMod.loadSessionMessages,
+  renderChatHistorySidebar: chatFoldersMod.renderChatHistorySidebar,
+  switchChatSession: chatDagBranchesMod.switchChatSession,
+});
+
+chatGenerationMod.registerGenerationHooks({
+  _cancelStreamingMarkdownJob: chatDispatcherMod._cancelStreamingMarkdownJob,
+  applyTurnMetaAttributes: chatDagBranchesMod.applyTurnMetaAttributes,
+  dispatchChatRequest: chatDispatcherMod.dispatchChatRequest,
+  get_activeChatJobs: () => chatDispatcherMod.activeChatJobs,
+  get_activeModel: () => modelsHardwareFitMod.activeModel,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_chatHistory: () => chatRendererMod.chatHistory,
+  get_chatSessions: () => chatHistoryDbMod.chatSessions,
+  get_lastSentPrompt: () => chatDagBranchesMod.lastSentPrompt,
+  getPendingAttachmentWaitLabel: chatFollowupsMod.getPendingAttachmentWaitLabel,
+  hasPendingAttachmentParses: chatFollowupsMod.hasPendingAttachmentParses,
+  isSessionGenerating: chatBulkSelectMod.isSessionGenerating,
+  patchSidebarGeneratingState: chatFoldersMod.patchSidebarGeneratingState,
+  rebuildChatHistoryFromSession: chatDagBranchesMod.rebuildChatHistoryFromSession,
+  regeneratePrompt: settingsUpdaterControllerMod.regeneratePrompt,
+  renderChatHistorySidebar: chatFoldersMod.renderChatHistorySidebar,
+  renderHybridContentIntoContainer: chatDispatcherMod.renderHybridContentIntoContainer,
+  saveTurnToSessionById: chatBulkSelectMod.saveTurnToSessionById,
+  stopCompareColumnJob: chatCompareMod.stopCompareColumnJob,
+  syncSendButtonForActiveSession: chatBulkSelectMod.syncSendButtonForActiveSession,
+});
+
+chatSessionJobsMod.registerSessionJobsHooks({
+  buildAssistantVersionSnapshot: chatDagBranchesMod.buildAssistantVersionSnapshot,
+  ensureMessageId: chatDagBranchesMod.ensureMessageId,
+  ensureSessionMessagesLoaded: chatHistoryDbMod.ensureSessionMessagesLoaded,
+  formatBytes: chatFollowupsMod.formatBytes,
+  get_activeChatJobs: () => chatDispatcherMod.activeChatJobs,
+  get_activeModel: () => modelsHardwareFitMod.activeModel,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_chatHistoryStore: () => chatHistoryDbMod.chatHistoryStore,
+  get_chatSessions: () => chatHistoryDbMod.chatSessions,
+  get_MAX_STORED_THUMBNAIL_CHARS: () => chatFollowupsMod.MAX_STORED_THUMBNAIL_CHARS,
+  getActiveModelContextWindow: chatFollowupsMod.getActiveModelContextWindow,
+  invalidateSessionSearchCache: chatHistoryDbMod.invalidateSessionSearchCache,
+  isErrorAssistantRecord: chatDagBranchesMod.isErrorAssistantRecord,
+  isSafeImageDataUrl: chatFollowupsMod.isSafeImageDataUrl,
+  loadSessionMessages: chatDagBranchesMod.loadSessionMessages,
+  renderChatHistorySidebar: chatFoldersMod.renderChatHistorySidebar,
+  streamChatJobUntilComplete: chatDispatcherMod.streamChatJobUntilComplete,
+  syncRecordTopLevelFromVersion: chatDagBranchesMod.syncRecordTopLevelFromVersion,
+});
+
+chatBulkSelectMod.registerBulkSelectHooks({
+  __set_chatSessions: chatHistoryDbMod.__set_chatSessions,
+  __set_editingSessionId: chatFoldersMod.__set_editingSessionId,
+  activateFallbackChatSession: chatDagBranchesMod.activateFallbackChatSession,
+  announceChatHistorySearchStatus: chatFoldersMod.announceChatHistorySearchStatus,
+  closeAllChatExportMenus: chatFoldersMod.closeAllChatExportMenus,
+  ensureChatHistoryReady: chatHistoryDbMod.ensureChatHistoryReady,
+  ensureSessionMessagesLoaded: chatHistoryDbMod.ensureSessionMessagesLoaded,
+  get_activeSessionId: () => chatDagBranchesMod.activeSessionId,
+  get_chatFolders: () => chatHistoryDbMod.chatFolders,
+  get_chatHistoryStore: () => chatHistoryDbMod.chatHistoryStore,
+  get_chatSessions: () => chatHistoryDbMod.chatSessions,
+  get_editingSessionId: () => chatFoldersMod.editingSessionId,
+  get_lastRenderedVisibleSessionIds: () => chatFoldersMod.lastRenderedVisibleSessionIds,
+  getFolderById: chatFoldersMod.getFolderById,
+  patchSidebarSelectionState: chatFoldersMod.patchSidebarSelectionState,
+  renderChatHistorySidebar: chatFoldersMod.renderChatHistorySidebar,
+});
+
+chatVoiceDictationMod.assertVoiceDictationHooksRegistered();
+coworkMemoryHubMod.assertMemoryHubHooksRegistered();
+modelsCloudApiKeysMod.assertCloudApiKeysHooksRegistered();
+officeSkillDistillationMod.assertSkillDistillationHooksRegistered();
+projectsProjectEditorMod.assertProjectEditorHooksRegistered();
+officeMcpRegistryMod.assertMcpRegistryHooksRegistered();
+officeMcpStudioMod.assertMcpStudioHooksRegistered();
+securityTrustDrawerMod.assertTrustDrawerHooksRegistered();
+chatTagSearchMod.assertTagSearchHooksRegistered();
+modelsLoadSettingsDrawerMod.assertLoadSettingsDrawerHooksRegistered();
+chatInferenceParamsMod.assertInferenceParamsHooksRegistered();
+chatHeaderPopoversMod.assertHeaderPopoversHooksRegistered();
+modelsModelDownloadsMod.assertModelDownloadsHooksRegistered();
+chatSessionExportMod.assertSessionExportHooksRegistered();
+chatImportModalMod.assertImportModalHooksRegistered();
+chatGenerationMod.assertGenerationHooksRegistered();
+chatSessionJobsMod.assertSessionJobsHooksRegistered();
+chatBulkSelectMod.assertBulkSelectHooksRegistered();
+
 // Expose ONLY the verified legacy-script symbols required by classic <script> helpers.
 registerLegacyScriptGlobals({
   API_BASE: {
@@ -469,7 +689,7 @@ if (typeof navigator !== "undefined" && navigator.webdriver === true) {
 
 export function hydrateDeferredStartupCatalogs() {
   Promise.allSettled([
-    officeVirtualOfficeMod.loadModelStoragePath(),
+    modelsModelStorageMod.loadModelStoragePath(),
     modelsHeaderMemoryMod.refreshMemoryOptimizerPill(false),
     chatRendererMod.loadProjects(),
     officeVirtualOfficeMod.loadTeamRoster(),
@@ -525,14 +745,14 @@ onDomReady(async () => {
   diagnosticsHealthLogsMod.setupDeveloperLogsAndHealth();
   clientLifecycleMod.setupNavigation();
   modelsHardwareFitMod.setupCustomModelDropdown();
-  chatFoldersMod.setupChat();
+  chatSetupMod.setupChat();
   modelsHardwareFitMod.setupChatToolsMenu();
   modelsHardwareFitMod.setupChatOptionsPopover();
   projectsWorkspaceProvidersMod.setupZeroKeySetupBanner();
   chatRendererMod.setupProjects();
   officeControlPlaneMod.setupTeam();
   officeVirtualOfficeMod.setupSkills();
-  officeVirtualOfficeMod.setupModels();
+  modelsModelStorageMod.setupModels();
   modelsHardwareFitMod.setupHardwareReadinessControls();
   officeVirtualOfficeMod.setupFineTuneLab();
   modelsHardwareFitMod.setupCloudKeys();

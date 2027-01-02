@@ -1,7 +1,6 @@
 // HUGUR Studio ES Module: models/fine_tune_lab.js
 import { isLabEnabled, showToast } from "../client/lifecycle.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE, registerUiActionHandlers } from "../state/store.js";
+import { API_BASE, registerUiActionHandlers, escapeHtml } from "../state/store.js";
 import { showPaiConfirm } from "../ui/modals.js";
 
 // 5b. Local Fine-Tuning Studio (Unsloth 4-bit QLoRA + Secret-Scrubbed ShareGPT + Colab/Modelfile Export)

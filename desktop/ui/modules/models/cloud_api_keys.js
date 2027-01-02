@@ -7,15 +7,24 @@ import {
   cloudForm,
 } from "../client/bridge.js";
 import { isInternetOnline, openOnlineConsentModal, showToast } from "../client/lifecycle.js";
-import { activeModel, switchModel } from "./model_selector.js";
-import { loadCloudModels } from "../projects/workspace_providers.js";
-import { escapeHtml } from "../settings/updater_controller.js";
 import {
   API_BASE,
   allowedLoopbackPorts as storeAllowedLoopbackPorts,
   setTrustedLoopbackPorts,
   trustedLoopbackPorts as storeTrustedLoopbackPorts,
+  escapeHtml,
 } from "../state/store.js";
+const _hooks = {};
+export function registerCloudApiKeysHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertCloudApiKeysHooksRegistered() {
+  const missing = ["get_activeModel", "loadCloudModels", "switchModel"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[models/cloud_api_keys] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 export let pendingRemoveProviderId = null;
 export let pendingRemoveProviderName = null;
@@ -505,7 +514,7 @@ export function setupCloudKeys() {
       if (data.success) {
         showToast(`Cloud model "${modelName}" configured & activated!`, "success", "Model Connected");
         cfgApiKey.value = "";
-        loadCloudModels();
+        (typeof _hooks !== "undefined" && typeof _hooks.loadCloudModels === "function" ? _hooks.loadCloudModels : globalThis.loadCloudModels)();
       } else {
         showToast(data.error || "Failed to save cloud model", "error");
       }
@@ -659,7 +668,7 @@ export function openRemoveKeyModal(pId, pData, targetKey = null) {
     const isFinalKey = keyCount <= 1 && !pData?.zero_key;
     const currentActive =
       (targetKey && typeof targetKey.activeModel === "string" && targetKey.activeModel.trim()) ||
-      (typeof activeModel === "string" && activeModel.trim()) ||
+      (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel) === "string" && (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel).trim()) ||
       (typeof window !== "undefined" && typeof window.activeModel === "string" && window.activeModel.trim()) ||
       "";
     const ownsActiveModel =
@@ -750,9 +759,9 @@ export function initApiKeyModals() {
       if (res.ok && resData && resData.success) {
         closeApiKeyModal();
         showToast(resData.message || `API Key added to ${provId.toUpperCase()} pool (${resData.key_count || 1} keys active)`, "success", "Pool Expanded");
-        await loadCloudModels();
+        await (typeof _hooks !== "undefined" && typeof _hooks.loadCloudModels === "function" ? _hooks.loadCloudModels : globalThis.loadCloudModels)();
         if (modelToActivate) {
-          await switchModel(modelToActivate);
+          await (typeof _hooks !== "undefined" && typeof _hooks.switchModel === "function" ? _hooks.switchModel : globalThis.switchModel)(modelToActivate);
         }
       } else {
         showToast(`Failed to add key: ${(resData && (resData.error || resData.message)) || `HTTP ${res.status}`}`, "error");
@@ -801,7 +810,7 @@ export function initApiKeyModals() {
           ? `Removed API key ${maskedLabel} from ${pName} (${resData.remaining_keys || 0} remaining)`
           : `Key removed from ${pName} (${resData.remaining_keys || 0} remaining)`;
         showToast(keyMsg, "info", "Key Removed");
-        loadCloudModels();
+        (typeof _hooks !== "undefined" && typeof _hooks.loadCloudModels === "function" ? _hooks.loadCloudModels : globalThis.loadCloudModels)();
       } else {
         showToast(`Failed to remove key: ${(resData && (resData.error || resData.message)) || `HTTP ${res.status}`}`, "error");
       }

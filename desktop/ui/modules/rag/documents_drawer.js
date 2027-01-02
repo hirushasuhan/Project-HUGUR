@@ -20,8 +20,7 @@ import {
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import { closePresetEditorDrawer, initAssistantPresets } from "../presets/presets_controller.js";
 import { showPaiConfirm } from "../ui/modals.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
 export let ragCollections = [];
 export let ragCollectionsError = "";

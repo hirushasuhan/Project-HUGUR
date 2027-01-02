@@ -1,22 +1,18 @@
 // HUGUR Studio ES Module: chat/generation.js
-import { isSessionGenerating, saveTurnToSessionById, syncSendButtonForActiveSession } from "./bulk_select.js";
-import { stopCompareColumnJob } from "./compare.js";
-import {
-  activeSessionId,
-  applyTurnMetaAttributes,
-  lastSentPrompt,
-  rebuildChatHistoryFromSession,
-} from "./dag_branches.js";
-import { _cancelStreamingMarkdownJob, activeChatJobs, dispatchChatRequest, renderHybridContentIntoContainer } from "./dispatcher.js";
-import { patchSidebarGeneratingState, renderChatHistorySidebar } from "./folders.js";
-import { getPendingAttachmentWaitLabel, hasPendingAttachmentParses } from "./followups.js";
 import { btnSend, chatForm, chatInput, messagesList } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { escapeHtml, regeneratePrompt } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
-import { activeModel } from "../models/hardware_fit.js";
-import { chatSessions } from "./history_db.js";
-import { chatHistory } from "./renderer.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
+const _hooks = {};
+export function registerGenerationHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertGenerationHooksRegistered() {
+  const missing = ["_cancelStreamingMarkdownJob", "applyTurnMetaAttributes", "dispatchChatRequest", "getPendingAttachmentWaitLabel", "get_activeChatJobs", "get_activeModel", "get_activeSessionId", "get_chatHistory", "get_chatSessions", "get_lastSentPrompt", "hasPendingAttachmentParses", "isSessionGenerating", "patchSidebarGeneratingState", "rebuildChatHistoryFromSession", "regeneratePrompt", "renderChatHistorySidebar", "renderHybridContentIntoContainer", "saveTurnToSessionById", "stopCompareColumnJob", "syncSendButtonForActiveSession"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[chat/generation] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 
 // -----------------------------------------------------------------------------
@@ -39,8 +35,8 @@ export function setSendButtonState(state) {
     `;
     btnSend.disabled = false;
   } else {
-    const waitingAttachments = typeof hasPendingAttachmentParses === "function" && hasPendingAttachmentParses();
-    const waitLabel = waitingAttachments ? getPendingAttachmentWaitLabel() : "";
+    const waitingAttachments = typeof (typeof _hooks !== "undefined" && typeof _hooks.hasPendingAttachmentParses === "function" ? _hooks.hasPendingAttachmentParses : globalThis.hasPendingAttachmentParses) === "function" && (typeof _hooks !== "undefined" && typeof _hooks.hasPendingAttachmentParses === "function" ? _hooks.hasPendingAttachmentParses : globalThis.hasPendingAttachmentParses)();
+    const waitLabel = waitingAttachments ? (typeof _hooks !== "undefined" && typeof _hooks.getPendingAttachmentWaitLabel === "function" ? _hooks.getPendingAttachmentWaitLabel : globalThis.getPendingAttachmentWaitLabel)() : "";
     btnSend.classList.remove("btn-stop-mode");
     btnSend.classList.toggle("is-waiting-attachments", waitingAttachments);
     btnSend.setAttribute("type", "submit");
@@ -61,13 +57,13 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
   jobInfo._finalized = true;
 
   if (jobInfo.taskId) {
-    if (typeof _cancelStreamingMarkdownJob === "function") {
-      _cancelStreamingMarkdownJob(jobInfo.taskId);
+    if (typeof (typeof _hooks !== "undefined" && typeof _hooks._cancelStreamingMarkdownJob === "function" ? _hooks._cancelStreamingMarkdownJob : globalThis._cancelStreamingMarkdownJob) === "function") {
+      (typeof _hooks !== "undefined" && typeof _hooks._cancelStreamingMarkdownJob === "function" ? _hooks._cancelStreamingMarkdownJob : globalThis._cancelStreamingMarkdownJob)(jobInfo.taskId);
     }
-    activeChatJobs.delete(jobInfo.taskId);
+    (typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs).delete(jobInfo.taskId);
   }
   if (jobInfo.pendingKey) {
-    activeChatJobs.delete(jobInfo.pendingKey);
+    (typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs).delete(jobInfo.pendingKey);
   }
 
   const isContinue = Boolean(jobInfo.isContinue);
@@ -112,18 +108,18 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
         turn_id: jobInfo.continueTurnId || undefined,
         task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
         userPrompt: jobInfo.promptToSend || "",
-        model: activeModel,
+        model: (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel),
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
-      storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, null, partialRecord, {
+      storedRecord = (typeof _hooks !== "undefined" && typeof _hooks.saveTurnToSessionById === "function" ? _hooks.saveTurnToSessionById : globalThis.saveTurnToSessionById)(jobInfo.targetSessionId, null, partialRecord, {
         isContinue: true,
         targetMsgRef: jobInfo.targetMsgRef || null,
         targetMsgId: jobInfo.targetMsgId || "",
       });
     }
-    if (activeSessionId === jobInfo.targetSessionId) {
-      const curSes = chatSessions.find((s) => s.id === activeSessionId);
-      if (curSes) rebuildChatHistoryFromSession(curSes);
+    if ((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId) === jobInfo.targetSessionId) {
+      const curSes = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId));
+      if (curSes) (typeof _hooks !== "undefined" && typeof _hooks.rebuildChatHistoryFromSession === "function" ? _hooks.rebuildChatHistoryFromSession : globalThis.rebuildChatHistoryFromSession)(curSes);
     }
   } else if (partialText.trim() || partialThink.trim()) {
     const partialRecord = {
@@ -134,20 +130,20 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
       aborted: true,
       task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
       userPrompt: jobInfo.promptToSend || "",
-      model: activeModel,
+      model: (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel),
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
-    storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
+    storedRecord = (typeof _hooks !== "undefined" && typeof _hooks.saveTurnToSessionById === "function" ? _hooks.saveTurnToSessionById : globalThis.saveTurnToSessionById)(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
 
-    if (activeSessionId === jobInfo.targetSessionId) {
+    if ((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId) === jobInfo.targetSessionId) {
       if (jobInfo.promptToSend) {
-        chatHistory.push({ role: "user", content: jobInfo.promptToSend });
+        (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistory === "function" ? _hooks.get_chatHistory() : globalThis.chatHistory).push({ role: "user", content: jobInfo.promptToSend });
       }
-      chatHistory.push({ role: "assistant", content: partialText });
+      (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistory === "function" ? _hooks.get_chatHistory() : globalThis.chatHistory).push({ role: "assistant", content: partialText });
     }
   }
 
-  if (activeSessionId === jobInfo.targetSessionId) {
+  if ((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId) === jobInfo.targetSessionId) {
     renderGenerationStopped(jobInfo.botMsgId, jobInfo.promptToSend, {
       partialText,
       partialThinking: partialThink,
@@ -156,25 +152,25 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
     });
   }
 
-  syncSendButtonForActiveSession();
-  if (typeof patchSidebarGeneratingState === "function") {
-    patchSidebarGeneratingState(
+  (typeof _hooks !== "undefined" && typeof _hooks.syncSendButtonForActiveSession === "function" ? _hooks.syncSendButtonForActiveSession : globalThis.syncSendButtonForActiveSession)();
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarGeneratingState === "function" ? _hooks.patchSidebarGeneratingState : globalThis.patchSidebarGeneratingState) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarGeneratingState === "function" ? _hooks.patchSidebarGeneratingState : globalThis.patchSidebarGeneratingState)(
       jobInfo.targetSessionId,
-      typeof isSessionGenerating === "function" ? isSessionGenerating(jobInfo.targetSessionId) : false
+      typeof (typeof _hooks !== "undefined" && typeof _hooks.isSessionGenerating === "function" ? _hooks.isSessionGenerating : globalThis.isSessionGenerating) === "function" ? (typeof _hooks !== "undefined" && typeof _hooks.isSessionGenerating === "function" ? _hooks.isSessionGenerating : globalThis.isSessionGenerating)(jobInfo.targetSessionId) : false
     );
   } else {
-    renderChatHistorySidebar();
+    (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   }
 }
 
 export function stopChatGenerationForSession(sessionId, options = {}) {
-  const targetId = sessionId || activeSessionId;
-  const sessionJobs = Array.from(activeChatJobs.values()).filter(
+  const targetId = sessionId || (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId);
+  const sessionJobs = Array.from((typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs).values()).filter(
     (j) => j.targetSessionId === targetId
   );
   if (sessionJobs.length === 0) {
-    if (targetId === activeSessionId) {
-      syncSendButtonForActiveSession();
+    if (targetId === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
+      (typeof _hooks !== "undefined" && typeof _hooks.syncSendButtonForActiveSession === "function" ? _hooks.syncSendButtonForActiveSession : globalThis.syncSendButtonForActiveSession)();
     }
     return false;
   }
@@ -183,7 +179,7 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
   sessionJobs.forEach((activeJob) => {
     if (activeJob.isCompareChild) {
       stoppedCompare = true;
-      stopCompareColumnJob(activeJob.taskId, { silentToast: true });
+      (typeof _hooks !== "undefined" && typeof _hooks.stopCompareColumnJob === "function" ? _hooks.stopCompareColumnJob : globalThis.stopCompareColumnJob)(activeJob.taskId, { silentToast: true });
       return;
     }
     try {
@@ -217,11 +213,11 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
 }
 
 export function stopCurrentChatGeneration() {
-  stopChatGenerationForSession(activeSessionId, { silentToast: false });
+  stopChatGenerationForSession((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId), { silentToast: false });
 }
 
 export function continueFromPartialResponse(partialText, originalPrompt = "") {
-  if (isSessionGenerating(activeSessionId)) {
+  if ((typeof _hooks !== "undefined" && typeof _hooks.isSessionGenerating === "function" ? _hooks.isSessionGenerating : globalThis.isSessionGenerating)((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId))) {
     showToast("A response is already generating in this conversation", "info");
     return;
   }
@@ -236,7 +232,7 @@ export function continueFromPartialResponse(partialText, originalPrompt = "") {
 }
 
 export function continueAssistantMessageInPlace(msgEl, existingText = "", extra = {}) {
-  if (isSessionGenerating(activeSessionId)) {
+  if ((typeof _hooks !== "undefined" && typeof _hooks.isSessionGenerating === "function" ? _hooks.isSessionGenerating : globalThis.isSessionGenerating)((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId))) {
     showToast("A response is already generating in this conversation", "info");
     return;
   }
@@ -246,7 +242,7 @@ export function continueAssistantMessageInPlace(msgEl, existingText = "", extra 
     (extra && extra.sessionMsgRef && extra.sessionMsgRef.turn_id) ||
     ""
   ).trim();
-  const promptForFallback = (extra && extra.userPrompt) || lastSentPrompt || "";
+  const promptForFallback = (extra && extra.userPrompt) || (typeof _hooks !== "undefined" && typeof _hooks.get_lastSentPrompt === "function" ? _hooks.get_lastSentPrompt() : globalThis.lastSentPrompt) || "";
   const rawExisting = (
     (msgEl && typeof msgEl.getAttribute === "function" && msgEl.getAttribute("data-raw-content")) ||
     String(existingText || "")
@@ -273,18 +269,18 @@ export function continueAssistantMessageInPlace(msgEl, existingText = "", extra 
     `;
     const liveBox = body.querySelector(".stream-live-content");
     if (liveBox && rawExisting) {
-      renderHybridContentIntoContainer(liveBox, rawExisting, { isStreaming: true });
+      (typeof _hooks !== "undefined" && typeof _hooks.renderHybridContentIntoContainer === "function" ? _hooks.renderHybridContentIntoContainer : globalThis.renderHybridContentIntoContainer)(liveBox, rawExisting, { isStreaming: true });
     }
   }
   if (typeof msgEl.setAttribute === "function") {
     msgEl.setAttribute("aria-busy", "true");
   }
 
-  dispatchChatRequest(promptForFallback || "Continue", msgEl.id, [], null, false, {
+  (typeof _hooks !== "undefined" && typeof _hooks.dispatchChatRequest === "function" ? _hooks.dispatchChatRequest : globalThis.dispatchChatRequest)(promptForFallback || "Continue", msgEl.id, [], null, false, {
     isContinue: true,
     continueTurnId: turnId,
     continuePrefix: rawExisting,
-    targetSessionId: (extra && extra.sessionId) || activeSessionId,
+    targetSessionId: (extra && extra.sessionId) || (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId),
     targetMsgRef: (extra && extra.sessionMsgRef) || null,
     targetMsgId: (msgEl.dataset && msgEl.dataset.sessionMsgId) || (extra && extra.sessionMsgId) || "",
   });
@@ -299,8 +295,8 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
   if (typeof msg.setAttribute === "function") {
     msg.setAttribute("aria-busy", "false");
   }
-  if (opts.turnMeta && typeof applyTurnMetaAttributes === "function") {
-    applyTurnMetaAttributes(msg, opts.turnMeta);
+  if (opts.turnMeta && typeof (typeof _hooks !== "undefined" && typeof _hooks.applyTurnMetaAttributes === "function" ? _hooks.applyTurnMetaAttributes : globalThis.applyTurnMetaAttributes) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.applyTurnMetaAttributes === "function" ? _hooks.applyTurnMetaAttributes : globalThis.applyTurnMetaAttributes)(msg, opts.turnMeta);
   }
   const body = msg.querySelector(".msg-body");
   if (!body) return;
@@ -320,7 +316,7 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
   msg.classList.remove("msg-error-card");
   body.classList.remove("loading-indicator");
 
-  const promptForRetry = userPrompt || lastSentPrompt;
+  const promptForRetry = userPrompt || (typeof _hooks !== "undefined" && typeof _hooks.get_lastSentPrompt === "function" ? _hooks.get_lastSentPrompt() : globalThis.lastSentPrompt);
   const hasPartialText = Boolean(partialText && partialText.trim());
   const hasPartialThink = Boolean(partialThinking && partialThinking.trim());
   const hasAnyPartial = hasPartialText || hasPartialThink;
@@ -342,7 +338,7 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
     }
     const contentDiv = document.createElement("div");
     contentDiv.className = "stopped-partial-content";
-    renderHybridContentIntoContainer(contentDiv, partialText, { isStreaming: false });
+    (typeof _hooks !== "undefined" && typeof _hooks.renderHybridContentIntoContainer === "function" ? _hooks.renderHybridContentIntoContainer : globalThis.renderHybridContentIntoContainer)(contentDiv, partialText, { isStreaming: false });
     body.appendChild(contentDiv);
   }
 
@@ -388,7 +384,7 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 
   const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
   if (btnRegen && promptForRetry) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry, {
+    btnRegen.addEventListener("click", () => (typeof _hooks !== "undefined" && typeof _hooks.regeneratePrompt === "function" ? _hooks.regeneratePrompt : globalThis.regeneratePrompt)(promptForRetry, {
       botMsgId: id,
       sessionMsgRef: opts?.sessionMsgRef || null,
       sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",

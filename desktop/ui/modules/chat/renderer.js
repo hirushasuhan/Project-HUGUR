@@ -115,12 +115,11 @@ import { TrustStateStore } from "../security/trust_drawer.js";
 import { showPaiModal, showPaiPrompt } from "../ui/modals.js";
 import {
   copyToClipboard,
-  escapeHtml,
   formatMarkdown,
   regeneratePrompt,
   renderRichVisualCard,
 } from "../settings/updater_controller.js";
-import { API_BASE, currentOpenFile, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import { API_BASE, currentOpenFile, sanitizeImageDataUrl, sanitizeUrl, escapeHtml } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 import { chatSessions } from "./history_db.js";
 

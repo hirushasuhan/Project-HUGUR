@@ -1,12 +1,5 @@
 // HUGUR Studio ES Module: projects/project_editor.js
 import {
-  activateProject,
-  activeProjectName,
-  activeProjectPath,
-  loadProjects,
-  pathsMatch,
-} from "../chat/renderer.js";
-import {
   SVG_ICONS,
   btnSaveFile,
   btnSaveFileLabel,
@@ -24,14 +17,25 @@ import {
   teamTargetProjNote,
 } from "../client/bridge.js";
 import { showToast, switchTab } from "../client/lifecycle.js";
-import { escapeHtml } from "../settings/updater_controller.js";
 import {
   API_BASE,
   currentOpenFile,
   setCurrentOpenFile,
   uiActionHandlers,
+  escapeHtml,
 } from "../state/store.js";
 import { showPaiConfirm, showPaiModal } from "../ui/modals.js";
+const _hooks = {};
+export function registerProjectEditorHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertProjectEditorHooksRegistered() {
+  const missing = ["activateProject", "get_activeProjectName", "get_activeProjectPath", "loadProjects", "pathsMatch"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[projects/project_editor] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 export let activeProjectFiles = [];
 export let activeProjectFilesPath = "";
@@ -58,7 +62,7 @@ export async function deleteProject(folderPath) {
     const data = await res.json();
     if (data.success) {
       showToast("Project workspace removed", "info");
-      await loadProjects();
+      await (typeof _hooks !== "undefined" && typeof _hooks.loadProjects === "function" ? _hooks.loadProjects : globalThis.loadProjects)();
     }
   } catch (err) {
     showToast(`Delete error: ${err.message}`, "error");
@@ -70,16 +74,16 @@ export function updateActiveProjectUI() {
   const headerProjSelect = document.getElementById("header-project-select");
   const clearProjBtn = document.getElementById("btn-header-clear-project");
 
-  if (activeProjectPath && activeProjectName) {
-    const fullTooltip = `Active Project: ${activeProjectName} (${activeProjectPath})`;
+  if ((typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath) && (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectName === "function" ? _hooks.get_activeProjectName() : globalThis.activeProjectName)) {
+    const fullTooltip = `Active Project: ${(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectName === "function" ? _hooks.get_activeProjectName() : globalThis.activeProjectName)} (${(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath)})`;
     if (chatProjectBanner) {
       chatProjectBanner.classList.remove("hidden");
     }
     if (chatProjectName) {
-      chatProjectName.textContent = activeProjectName;
+      chatProjectName.textContent = (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectName === "function" ? _hooks.get_activeProjectName() : globalThis.activeProjectName);
     }
     if (chatProjectPath) {
-      chatProjectPath.textContent = activeProjectPath;
+      chatProjectPath.textContent = (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath);
     }
     if (headerProjControl) {
       headerProjControl.title = fullTooltip;
@@ -89,11 +93,11 @@ export function updateActiveProjectUI() {
     }
     if (clearProjBtn) {
       clearProjBtn.classList.remove("hidden");
-      clearProjBtn.title = `Detach ${activeProjectName} (${activeProjectPath})`;
-      clearProjBtn.setAttribute("aria-label", `Detach active project ${activeProjectName}`);
+      clearProjBtn.title = `Detach ${(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectName === "function" ? _hooks.get_activeProjectName() : globalThis.activeProjectName)} (${(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath)})`;
+      clearProjBtn.setAttribute("aria-label", `Detach active project ${(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectName === "function" ? _hooks.get_activeProjectName() : globalThis.activeProjectName)}`);
     }
     if (teamTargetProjNote) {
-      teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
+      teamTargetProjNote.textContent = `Target: ${(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectName === "function" ? _hooks.get_activeProjectName() : globalThis.activeProjectName)} (${(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath)})`;
     }
   } else {
     if (chatProjectBanner) {
@@ -167,8 +171,8 @@ export function syncProjectEditorUI() {
   const showUnsaved = Boolean(hasFile && (projectEditorState.isDirty || projectEditorState.isNewUnsaved));
   const matchesActiveProject = Boolean(
     projectEditorState.projectPath &&
-    activeProjectPath &&
-    pathsMatch(projectEditorState.projectPath, activeProjectPath)
+    (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath) &&
+    (typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(projectEditorState.projectPath, (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath))
   );
 
   if (currentOpenFilename) {
@@ -266,7 +270,7 @@ export async function saveCurrentProjectFile() {
   if (!targetProjectPath || !targetFilePath || projectEditorState.loadError) {
     return false;
   }
-  if (!activeProjectPath || !pathsMatch(targetProjectPath, activeProjectPath)) {
+  if (!(typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath) || !(typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(targetProjectPath, (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath))) {
     const msg = "Save blocked: the open file does not belong to the active project workspace.";
     showToast(msg, "error", "Workspace Mismatch");
     announceProjectEditorState(msg, true);
@@ -293,7 +297,7 @@ export async function saveCurrentProjectFile() {
     });
     const data = await res.json();
     const stillSameFile =
-      pathsMatch(projectEditorState.projectPath, targetProjectPath) &&
+      (typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(projectEditorState.projectPath, targetProjectPath) &&
       projectEditorState.filePath === targetFilePath;
 
     if (res.ok && data && data.success === true) {
@@ -333,7 +337,7 @@ export async function confirmProjectEditorTransition(actionDescription) {
   if (!hasUnsavedProjectEditorChanges()) {
     return true;
   }
-  const projectLabel = activeProjectName || projectEditorState.projectPath || "this workspace";
+  const projectLabel = (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectName === "function" ? _hooks.get_activeProjectName() : globalThis.activeProjectName) || projectEditorState.projectPath || "this workspace";
   const choice = await showPaiModal({
     title: "Unsaved Changes",
     badge: "Editor",
@@ -357,13 +361,13 @@ export async function confirmProjectEditorTransition(actionDescription) {
 
 export async function ensureActiveProjectFilesLoaded(folderPath) {
   if (!folderPath) return;
-  if (pathsMatch(activeProjectFilesPath, folderPath) && activeProjectFiles.length > 0) {
+  if ((typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(activeProjectFilesPath, folderPath) && activeProjectFiles.length > 0) {
     return;
   }
   try {
     const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
-    if (res.ok && data && data.success && Array.isArray(data.files) && pathsMatch(folderPath, activeProjectPath)) {
+    if (res.ok && data && data.success && Array.isArray(data.files) && (typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(folderPath, (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath))) {
       activeProjectFiles = data.files
         .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
         .filter(Boolean);
@@ -373,11 +377,11 @@ export async function ensureActiveProjectFilesLoaded(folderPath) {
 }
 
 export async function openDeliverableProjectFile(projPath, filePath) {
-  const targetProject = projPath || activeProjectPath;
+  const targetProject = projPath || (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath);
   switchTab("projects");
   if (!filePath) return false;
-  if (targetProject && !pathsMatch(targetProject, activeProjectPath)) {
-    const activated = await activateProject(targetProject);
+  if (targetProject && !(typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(targetProject, (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath))) {
+    const activated = await (typeof _hooks !== "undefined" && typeof _hooks.activateProject === "function" ? _hooks.activateProject : globalThis.activateProject)(targetProject);
     if (!activated) return false;
     return await openProjectFile(targetProject, filePath, null, { skipUnsavedGuard: true });
   }
@@ -409,7 +413,7 @@ export async function loadProjectFiles(folderPath) {
     const res = await fetch(`${API_BASE}/api/projects/files?path=${encodeURIComponent(folderPath)}`);
     const data = await res.json();
     if (data && data.success) {
-      if (pathsMatch(folderPath, activeProjectPath)) {
+      if ((typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(folderPath, (typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath))) {
         activeProjectFiles = (data.files || [])
           .map((f) => (typeof f === "string" ? f : (f.relative_path || f.name || "")))
           .filter(Boolean);
@@ -446,7 +450,7 @@ export function renderFileTree(files, basePath) {
     const displayName = typeof f === "string" ? f : (f.relative_path || f.name);
     const projectMatches =
       !openEditorProj ||
-      (typeof pathsMatch === "function" ? pathsMatch(basePath, openEditorProj) : basePath === openEditorProj);
+      (typeof (typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch) === "function" ? (typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(basePath, openEditorProj) : basePath === openEditorProj);
     const isCurrent = Boolean(openEditorFile && projectMatches && relPath === openEditorFile);
     const item = document.createElement("button");
     item.type = "button";
@@ -474,7 +478,7 @@ export async function openProjectFile(basePath, filename, itemElem, options = {}
   if (!relFile) return false;
 
   const editorState = typeof projectEditorState !== "undefined" ? projectEditorState : null;
-  const samePath = (a, b) => (typeof pathsMatch === "function" ? pathsMatch(a, b) : a === b);
+  const samePath = (a, b) => (typeof (typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch) === "function" ? (typeof _hooks !== "undefined" && typeof _hooks.pathsMatch === "function" ? _hooks.pathsMatch : globalThis.pathsMatch)(a, b) : a === b);
   const isSameOpenFile = Boolean(
     editorState &&
     samePath(basePath, editorState.projectPath) &&

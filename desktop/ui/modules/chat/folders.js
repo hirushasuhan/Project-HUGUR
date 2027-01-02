@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: chat/folders.js
+import { escapeHtml } from "../state/store.js";
 import {
   __set_chatSelectionMode,
   __set_selectionAnchorId,
@@ -47,7 +48,6 @@ import {
 import { chatHistoryList } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
 import { fetchRagCollections, ragCollections, renderRagCollectionsList } from "../rag/documents_drawer.js";
-import { escapeHtml } from "../settings/updater_controller.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 import { showPaiConfirm } from "../ui/modals.js";
 
@@ -1390,7 +1390,11 @@ export function __set_editingFolderId(next) {
   editingFolderId = next;
   return editingFolderId;
 }
+export let isChatInputComposing = false;
+export function __set_isChatInputComposing(next) {
+  isChatInputComposing = next;
+  return isChatInputComposing;
+}
 // Thin domain facade re-exports for backward compatibility
 export * from "./sidebar_render.js";
 export * from "./voice_dictation.js";
-export * from "./chat_setup.js";

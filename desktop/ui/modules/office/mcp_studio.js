@@ -46,10 +46,19 @@ import {
   syncDynamicMcpPromptsToSlashCommands,
   updateMcpVaultStorageCopy,
 } from "./mcp_registry.js";
-import { TrustStateStore } from "../security/trust_drawer.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { showPaiConfirm } from "../ui/modals.js";
+const _hooks = {};
+export function registerMcpStudioHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertMcpStudioHooksRegistered() {
+  const missing = ["get_TrustStateStore"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[office/mcp_studio] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 export let _mcpExpandedToolKeys = new Set();
 export let _mcpSelectedServerName = "";
@@ -89,8 +98,8 @@ export function wireMcpPolicyToggles(containerEl, selectedSrv) {
       const flag = switchBtn.getAttribute("data-flag");
       if (!flag) return;
       const currentVal = switchBtn.getAttribute("aria-checked") === "true";
-      if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.toggleMcpPolicy === "function") {
-        TrustStateStore.toggleMcpPolicy(selectedSrv.name, { [flag]: !currentVal });
+      if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore) !== "undefined" && typeof (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore).toggleMcpPolicy === "function") {
+        (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore).toggleMcpPolicy(selectedSrv.name, { [flag]: !currentVal });
       }
     });
   });
@@ -506,14 +515,14 @@ export function renderMcpInspector() {
           toolSwitchBtn.setAttribute("aria-busy", "true");
           toolSwitchBtn.setAttribute("aria-checked", String(nextState));
           card.classList.toggle("is-disabled", !nextState);
-          if (typeof TrustStateStore === "undefined" || typeof TrustStateStore.toggleMcpTool !== "function") {
+          if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore) === "undefined" || typeof (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore).toggleMcpTool !== "function") {
             revertSwitch("Trust state store is unavailable.");
             toolSwitchBtn.removeAttribute("aria-disabled");
             toolSwitchBtn.removeAttribute("aria-busy");
             return;
           }
           try {
-            const updated = await TrustStateStore.toggleMcpTool(selectedSrv.name, t.tool, nextState);
+            const updated = await (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore).toggleMcpTool(selectedSrv.name, t.tool, nextState);
             if (!updated) {
               revertSwitch();
             } else if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
@@ -598,9 +607,9 @@ export async function loadMcpServers(options = {}) {
         delete _mcpServerErrors[s.name];
       }
     });
-    if (typeof TrustStateStore !== "undefined") {
-      TrustStateStore.mcpServers = Array.isArray(srvList) ? srvList : [];
-      TrustStateStore.renderMcpPolicyMatrix();
+    if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore) !== "undefined") {
+      (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore).mcpServers = Array.isArray(srvList) ? srvList : [];
+      (typeof _hooks !== "undefined" && typeof _hooks.get_TrustStateStore === "function" ? _hooks.get_TrustStateStore() : globalThis.TrustStateStore).renderMcpPolicyMatrix();
     }
     mcpInstalledNamesSet = new Set(srvList.map((s) => String(s.name || "").toLowerCase()));
     _mcpVaultRefsSet = new Set(

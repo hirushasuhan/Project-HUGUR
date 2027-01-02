@@ -84,9 +84,8 @@ import {
 import { activeModel } from "../models/hardware_fit.js";
 import { initSkillDistillModal, openSkillDistillModal } from "../office/virtual_office.js";
 import { buildStarterCardsHtml } from "../projects/workspace_providers.js";
+import { __set_isChatInputComposing, isChatInputComposing } from "./folders.js";
 import { uiActionHandlers } from "../state/store.js";
-
-export let isChatInputComposing = false;
 
 export function setupChat() {
   initChatHistory();
@@ -545,11 +544,11 @@ export function setupChat() {
   });
 
   chatInput.addEventListener("compositionstart", () => {
-    isChatInputComposing = true;
+    __set_isChatInputComposing(true);
     syncComposerFollowupGhost();
   });
   chatInput.addEventListener("compositionend", () => {
-    isChatInputComposing = false;
+    __set_isChatInputComposing(false);
     syncComposerFollowupGhost();
   });
 
@@ -613,10 +612,4 @@ export function setupChat() {
       activateProject("");
     });
   }
-}
-
-// Cross-module state setters
-export function __set_isChatInputComposing(next) {
-  isChatInputComposing = next;
-  return isChatInputComposing;
 }

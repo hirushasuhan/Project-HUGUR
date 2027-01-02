@@ -35,10 +35,9 @@ import {
   _isMdTableSep,
   _renderMdTableRowCellsHtml,
   _splitTableCells,
-  escapeHtml,
   formatMarkdown,
 } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { activeModel } from "../models/hardware_fit.js";
 import { chatSessions } from "./history_db.js";
 

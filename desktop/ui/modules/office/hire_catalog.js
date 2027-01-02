@@ -25,8 +25,7 @@ import {
   renderAgencyDirectory,
   renderVirtualOfficeStage,
 } from "./virtual_office.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { hasOpenModalForDrawerEscape } from "../ui/drawers.js";
 
 export let _pendingRemoveOfficeRole = null;

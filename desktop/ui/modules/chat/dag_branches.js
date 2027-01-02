@@ -82,8 +82,8 @@ import { closePresetEditorDrawer, syncPresetFromSession } from "../presets/prese
 import { buildStarterCardsHtml } from "../projects/workspace_providers.js";
 import { setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
 import { showPaiConfirm, showPaiPrompt } from "../ui/modals.js";
-import { escapeHtml, formatMarkdown, regeneratePrompt } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { formatMarkdown, regeneratePrompt } from "../settings/updater_controller.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { clearChatFindHighlights } from "../ui/command_palette.js";
 import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
 export let _historyRenderGen = 0;

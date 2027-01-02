@@ -37,16 +37,14 @@ import {
   initModelHub,
   loadHubWatchFolders,
 } from "./model_hub.js";
-import { escapeHtml } from "../settings/updater_controller.js";
+import { __set_recommendedCategoryFilter, __set_recommendedSearchQuery } from "./model_crud.js";
 import {
   API_BASE,
   hugurCapabilities,
   registerUiActionHandlers,
   uiActionHandlers,
+  escapeHtml,
 } from "../state/store.js";
-
-export let recommendedCategoryFilter = "all";
-export let recommendedSearchQuery = "";
 
 export function openHubImportDrawer(...args) {
   return uiActionHandlers.openHubImportDrawer?.(...args);
@@ -106,7 +104,7 @@ export function setupModels() {
   const recFilterInput = document.getElementById("recommended-filter-input");
   if (recFilterInput) {
     recFilterInput.addEventListener("input", () => {
-      recommendedSearchQuery = recFilterInput.value.trim().toLowerCase();
+      __set_recommendedSearchQuery(recFilterInput.value.trim().toLowerCase());
       renderRecommendedModels(latestRecommendedModels);
     });
   }
@@ -117,7 +115,7 @@ export function setupModels() {
       const btn = e.target.closest(".rec-category-pill");
       if (!btn) return;
       const cat = (btn.getAttribute("data-category") || "all").toLowerCase();
-      recommendedCategoryFilter = cat;
+      __set_recommendedCategoryFilter(cat);
       recCategoryPills.querySelectorAll(".rec-category-pill").forEach((pill) => {
         const isActive = pill === btn;
         pill.classList.toggle("active", isActive);
@@ -926,14 +924,4 @@ export async function loadModelStoragePath() {
   if (freeDisplay) {
     freeDisplay.textContent = "-- GB Free";
   }
-}
-
-// Cross-module state setters
-export function __set_recommendedCategoryFilter(next) {
-  recommendedCategoryFilter = next;
-  return recommendedCategoryFilter;
-}
-export function __set_recommendedSearchQuery(next) {
-  recommendedSearchQuery = next;
-  return recommendedSearchQuery;
 }

@@ -1,5 +1,4 @@
 // HUGUR Studio ES Module: office/mcp_registry.js
-import { activeProjectPath } from "../chat/renderer.js";
 import {
   BridgeConnectionStore,
   fetchBridgeJson,
@@ -14,16 +13,25 @@ import {
   renderPanelErrorState,
 } from "../client/bridge.js";
 import { refreshSkillSlashCommands, showToast } from "../client/lifecycle.js";
-import { _modalA11yController } from "../models/model_hub.js";
 import {
   _mcpLastValidJsonSnapshot,
   _mcpVaultRefsSet,
   loadMcpServers,
   mcpInstalledNamesSet,
 } from "./mcp_studio.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
+import { API_BASE, sanitizeUrl, escapeHtml } from "../state/store.js";
 import { showPaiConfirm } from "../ui/modals.js";
+const _hooks = {};
+export function registerMcpRegistryHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertMcpRegistryHooksRegistered() {
+  const missing = ["get__modalA11yController", "get_activeProjectPath"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[office/mcp_registry] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 // 5. Plugins & MCPs Hub System
 export const MCP_PRESETS = {
@@ -135,7 +143,7 @@ export async function syncDynamicMcpPromptsToSlashCommands() {
   }
   const run = (async () => {
     try {
-      const pq = encodeURIComponent(activeProjectPath || "");
+      const pq = encodeURIComponent((typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath) || "");
       const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
       const data = await res.json();
       if (!data || !data.success) return;
@@ -554,12 +562,12 @@ export function closeMcpSecretModal(options = {}) {
   if (modal) {
     modal.classList.add("hidden");
     if (
-      typeof _modalA11yController !== "undefined" &&
-      _modalA11yController &&
-      typeof _modalA11yController.closeModalSync === "function"
+      typeof (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController) !== "undefined" &&
+      (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController) &&
+      typeof (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync === "function"
     ) {
       // closeMcpSecretModal handles focus restoration itself (including after registry re-renders).
-      _modalA11yController.closeModalSync(modal, { skipRestoreFocus: true });
+      (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync(modal, { skipRestoreFocus: true });
     }
   }
   const prev = _mcpSecretModalState.previousFocus;

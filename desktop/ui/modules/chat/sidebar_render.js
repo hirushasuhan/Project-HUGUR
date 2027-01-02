@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: chat/sidebar_render.js
+import { escapeHtml } from "../state/store.js";
 import { archiveChatSession, updateArchivedChatsCountBadge } from "./archiving.js";
 import {
   __set_activeTagPopoverAnchor,
@@ -76,7 +77,6 @@ import {
   chatHistoryList,
 } from "../client/bridge.js";
 import { renderAccessibleIconButtonHtml, showToast } from "../client/lifecycle.js";
-import { escapeHtml } from "../settings/updater_controller.js";
 
 export let activeRowExportMenu = null;
 export let activeRowExportRow = null;

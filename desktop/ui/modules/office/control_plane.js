@@ -39,8 +39,7 @@ import {
   runContinuousSupervisor,
   triggerSoloTaskAutoRun,
 } from "../projects/workspace_providers.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE, registerUiActionHandlers, uiActionHandlers } from "../state/store.js";
+import { API_BASE, registerUiActionHandlers, uiActionHandlers, escapeHtml } from "../state/store.js";
 
 export let deliverablesTabController = null;
 

@@ -1,23 +1,4 @@
 // HUGUR Studio ES Module: chat/bulk_select.js
-import { activateFallbackChatSession, activeSessionId } from "./dag_branches.js";
-import {
-  __set_editingSessionId,
-  announceChatHistorySearchStatus,
-  closeAllChatExportMenus,
-  editingSessionId,
-  getFolderById,
-  lastRenderedVisibleSessionIds,
-  patchSidebarSelectionState,
-  renderChatHistorySidebar,
-} from "./folders.js";
-import {
-  __set_chatSessions,
-  chatFolders,
-  chatHistoryStore,
-  chatSessions,
-  ensureChatHistoryReady,
-  ensureSessionMessagesLoaded,
-} from "./history_db.js";
 import {
   __set_editingSessionReturnSelector,
   editingSessionReturnSelector,
@@ -30,6 +11,17 @@ import { chatHistoryList, chatHistorySidebar } from "../client/bridge.js";
 import { clearChatDraft, showToast } from "../client/lifecycle.js";
 import { API_BASE } from "../state/store.js";
 import { showPaiConfirm } from "../ui/modals.js";
+const _hooks = {};
+export function registerBulkSelectHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertBulkSelectHooksRegistered() {
+  const missing = ["__set_chatSessions", "__set_editingSessionId", "activateFallbackChatSession", "announceChatHistorySearchStatus", "closeAllChatExportMenus", "ensureChatHistoryReady", "ensureSessionMessagesLoaded", "getFolderById", "get_activeSessionId", "get_chatFolders", "get_chatHistoryStore", "get_chatSessions", "get_editingSessionId", "get_lastRenderedVisibleSessionIds", "patchSidebarSelectionState", "renderChatHistorySidebar"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[chat/bulk_select] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 export let chatSelectionMode = false;
 export let selectionAnchorId = null;
@@ -45,8 +37,8 @@ export const selectedSessionIds = new Set();
 let lastFailedVaultSessionIds = [];
 
 export function getVisibleSidebarSessionIds() {
-  if (Array.isArray(lastRenderedVisibleSessionIds) && lastRenderedVisibleSessionIds.length > 0) {
-    return lastRenderedVisibleSessionIds.slice();
+  if (Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_lastRenderedVisibleSessionIds === "function" ? _hooks.get_lastRenderedVisibleSessionIds() : globalThis.lastRenderedVisibleSessionIds)) && (typeof _hooks !== "undefined" && typeof _hooks.get_lastRenderedVisibleSessionIds === "function" ? _hooks.get_lastRenderedVisibleSessionIds() : globalThis.lastRenderedVisibleSessionIds).length > 0) {
+    return (typeof _hooks !== "undefined" && typeof _hooks.get_lastRenderedVisibleSessionIds === "function" ? _hooks.get_lastRenderedVisibleSessionIds() : globalThis.lastRenderedVisibleSessionIds).slice();
   }
   if (chatHistoryList && typeof chatHistoryList.querySelectorAll === "function") {
     return Array.from(chatHistoryList.querySelectorAll(".chat-history-item[data-session-id]"))
@@ -58,7 +50,7 @@ export function getVisibleSidebarSessionIds() {
 
 export function pruneSelectedSessionIds() {
   const validIds = new Set(
-    (Array.isArray(chatSessions) ? chatSessions : [])
+    (Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : [])
       .filter((s) => s && !s.ephemeral && s.id)
       .map((s) => s.id)
   );
@@ -140,7 +132,7 @@ export function syncBulkSelectionUi() {
     selectAllBtn.disabled = visibleIds.length === 0;
   }
 
-  const selectedSessions = (Array.isArray(chatSessions) ? chatSessions : []).filter(
+  const selectedSessions = (Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : []).filter(
     (s) => s && !s.ephemeral && selectedSessionIds.has(s.id)
   );
   const allPinned = selectedSessions.length > 0 && selectedSessions.every((s) => Boolean(s.pinned));
@@ -166,18 +158,18 @@ export function syncBulkSelectionUi() {
 
 export function announceSelectionCount() {
   const count = selectedSessionIds.size;
-  announceChatHistorySearchStatus(
+  (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(
     count === 1 ? "1 conversation selected" : `${count} conversations selected`
   );
 }
 
 export function enterChatSelectionMode(options = {}) {
   const { initialSessionId = null, announce = true, restoreFocusSelector = null } = options;
-  if (typeof closeAllChatExportMenus === "function") {
-    closeAllChatExportMenus();
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
   }
-  if (typeof editingSessionId !== "undefined" && editingSessionId) {
-    __set_editingSessionId(null);
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_editingSessionId === "function" ? _hooks.get_editingSessionId() : globalThis.editingSessionId) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_editingSessionId === "function" ? _hooks.get_editingSessionId() : globalThis.editingSessionId)) {
+    (typeof _hooks !== "undefined" && typeof _hooks.__set_editingSessionId === "function" ? _hooks.__set_editingSessionId : globalThis.__set_editingSessionId)(null);
   }
   const wasActive = chatSelectionMode;
   chatSelectionMode = true;
@@ -185,12 +177,12 @@ export function enterChatSelectionMode(options = {}) {
     selectedSessionIds.add(initialSessionId);
     selectionAnchorId = initialSessionId;
   }
-  renderChatHistorySidebar();
+  (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   if (announce) {
     if (initialSessionId) {
       announceSelectionCount();
     } else if (!wasActive) {
-      announceChatHistorySearchStatus("Selection mode enabled. 0 conversations selected");
+      (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)("Selection mode enabled. 0 conversations selected");
     }
   }
   if (restoreFocusSelector && chatHistoryList) {
@@ -200,16 +192,16 @@ export function enterChatSelectionMode(options = {}) {
 
 export function exitChatSelectionMode(options = {}) {
   const { announce = true, restoreFocusToId = null, restoreFocusToSelectBtn = false } = options;
-  if (typeof closeAllChatExportMenus === "function") {
-    closeAllChatExportMenus();
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
   }
   const wasActive = chatSelectionMode;
   chatSelectionMode = false;
   selectedSessionIds.clear();
   selectionAnchorId = null;
-  renderChatHistorySidebar();
+  (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   if (announce && wasActive) {
-    announceChatHistorySearchStatus("Selection mode cancelled");
+    (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)("Selection mode cancelled");
   }
   if (restoreFocusToId && chatHistoryList) {
     const target = chatHistoryList.querySelector(
@@ -242,10 +234,10 @@ export function toggleSessionSelected(sessionId, options = {}) {
     selectedSessionIds.add(sessionId);
   }
   selectionAnchorId = sessionId;
-  if (wasSelectionMode && typeof patchSidebarSelectionState === "function") {
-    patchSidebarSelectionState([sessionId]);
+  if (wasSelectionMode && typeof (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarSelectionState === "function" ? _hooks.patchSidebarSelectionState : globalThis.patchSidebarSelectionState) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarSelectionState === "function" ? _hooks.patchSidebarSelectionState : globalThis.patchSidebarSelectionState)([sessionId]);
   } else {
-    renderChatHistorySidebar();
+    (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   }
   if (announce) {
     announceSelectionCount();
@@ -283,10 +275,10 @@ export function selectSessionRange(targetId, options = {}) {
       }
     }
   }
-  if (wasSelectionMode && typeof patchSidebarSelectionState === "function") {
-    patchSidebarSelectionState(changedIds);
+  if (wasSelectionMode && typeof (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarSelectionState === "function" ? _hooks.patchSidebarSelectionState : globalThis.patchSidebarSelectionState) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarSelectionState === "function" ? _hooks.patchSidebarSelectionState : globalThis.patchSidebarSelectionState)(changedIds);
   } else {
-    renderChatHistorySidebar();
+    (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   }
   if (announce) {
     announceSelectionCount();
@@ -319,10 +311,10 @@ export function toggleSelectAllVisibleSessions(options = {}) {
     }
     selectionAnchorId = visibleIds[0] || null;
   }
-  if (wasSelectionMode && typeof patchSidebarSelectionState === "function") {
-    patchSidebarSelectionState(changedIds);
+  if (wasSelectionMode && typeof (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarSelectionState === "function" ? _hooks.patchSidebarSelectionState : globalThis.patchSidebarSelectionState) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.patchSidebarSelectionState === "function" ? _hooks.patchSidebarSelectionState : globalThis.patchSidebarSelectionState)(changedIds);
   } else {
-    renderChatHistorySidebar();
+    (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   }
   if (announce) {
     announceSelectionCount();
@@ -333,18 +325,18 @@ export function toggleSelectAllVisibleSessions(options = {}) {
 }
 
 export async function moveChatSessionsBatchToFolder(sessionIds, targetFolderId) {
-  await ensureChatHistoryReady();
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
   const idSet = new Set(Array.isArray(sessionIds) ? sessionIds : []);
   if (idSet.size === 0) return false;
   const normalizedTarget =
     targetFolderId && String(targetFolderId).trim() ? String(targetFolderId).trim() : null;
-  if (normalizedTarget && !getFolderById(normalizedTarget)) {
+  if (normalizedTarget && !(typeof _hooks !== "undefined" && typeof _hooks.getFolderById === "function" ? _hooks.getFolderById : globalThis.getFolderById)(normalizedTarget)) {
     if (typeof showToast === "function") showToast("Target folder not found.", "error");
     return false;
   }
   const nowIso = new Date().toISOString();
   const modified = [];
-  for (const s of chatSessions) {
+  for (const s of (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) {
     if (!s || s.ephemeral || !idSet.has(s.id)) continue;
     if ((s.folderId || null) === normalizedTarget) continue;
     s.folderId = normalizedTarget;
@@ -352,18 +344,18 @@ export async function moveChatSessionsBatchToFolder(sessionIds, targetFolderId) 
     modified.push(s);
   }
   if (modified.length > 0) {
-    await chatHistoryStore.saveSessionsBatch(modified);
+    await (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistoryStore === "function" ? _hooks.get_chatHistoryStore() : globalThis.chatHistoryStore).saveSessionsBatch(modified);
   }
   if (normalizedTarget) {
-    const folder = getFolderById(normalizedTarget);
+    const folder = (typeof _hooks !== "undefined" && typeof _hooks.getFolderById === "function" ? _hooks.getFolderById : globalThis.getFolderById)(normalizedTarget);
     if (folder && !folder.isExpanded) {
       folder.isExpanded = true;
       folder.updatedAt = nowIso;
-      await chatHistoryStore.saveFolder(folder);
+      await (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistoryStore === "function" ? _hooks.get_chatHistoryStore() : globalThis.chatHistoryStore).saveFolder(folder);
     }
   }
   const destName = normalizedTarget
-    ? getFolderById(normalizedTarget)?.name || "folder"
+    ? (typeof _hooks !== "undefined" && typeof _hooks.getFolderById === "function" ? _hooks.getFolderById : globalThis.getFolderById)(normalizedTarget)?.name || "folder"
     : "Saved Chats";
   const movedCount = modified.length;
   exitChatSelectionMode({ announce: false, restoreFocusToSelectBtn: true });
@@ -371,7 +363,7 @@ export async function moveChatSessionsBatchToFolder(sessionIds, targetFolderId) 
     movedCount === 0
       ? `Selected conversations are already in ${destName}`
       : `Moved ${movedCount} conversation${movedCount === 1 ? "" : "s"} to ${destName}`;
-  announceChatHistorySearchStatus(msg);
+  (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(msg);
   if (typeof showToast === "function") {
     showToast(msg, "info");
   }
@@ -379,8 +371,8 @@ export async function moveChatSessionsBatchToFolder(sessionIds, targetFolderId) 
 }
 
 export async function togglePinSelectedChatSessions() {
-  await ensureChatHistoryReady();
-  const targets = (Array.isArray(chatSessions) ? chatSessions : []).filter(
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+  const targets = (Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : []).filter(
     (s) => s && !s.ephemeral && selectedSessionIds.has(s.id)
   );
   if (targets.length === 0) return;
@@ -391,10 +383,10 @@ export async function togglePinSelectedChatSessions() {
     s.pinned = nextPinned;
     s.updatedAt = nowIso;
   }
-  await chatHistoryStore.saveSessionsBatch(targets);
-  renderChatHistorySidebar();
+  await (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistoryStore === "function" ? _hooks.get_chatHistoryStore() : globalThis.chatHistoryStore).saveSessionsBatch(targets);
+  (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   const msg = `${nextPinned ? "Pinned" : "Unpinned"} ${targets.length} conversation${targets.length === 1 ? "" : "s"}`;
-  announceChatHistorySearchStatus(msg);
+  (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(msg);
   if (typeof showToast === "function") {
     showToast(msg, "info");
   }
@@ -418,8 +410,8 @@ export function collectReferencedFoldersForExport(sessions, allFolders) {
 }
 
 export async function exportSelectedChatSessions() {
-  await ensureChatHistoryReady();
-  const selected = (Array.isArray(chatSessions) ? chatSessions : []).filter(
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+  const selected = (Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : []).filter(
     (s) => s && !s.ephemeral && selectedSessionIds.has(s.id)
   );
   if (selected.length === 0) {
@@ -428,9 +420,9 @@ export async function exportSelectedChatSessions() {
     }
     return;
   }
-  await Promise.all(selected.map((s) => ensureSessionMessagesLoaded(s)));
+  await Promise.all(selected.map((s) => (typeof _hooks !== "undefined" && typeof _hooks.ensureSessionMessagesLoaded === "function" ? _hooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(s)));
   const foldersArg =
-    typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+    typeof (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) !== "undefined" && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) : [];
   const referencedFolders = collectReferencedFoldersForExport(selected, foldersArg);
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename =
@@ -438,7 +430,7 @@ export async function exportSelectedChatSessions() {
   const jsonText = formatAllSessionsAsJson(selected, referencedFolders);
   (globalThis.triggerBlobDownload || triggerBlobDownload)(jsonText, filename, "application/json;charset=utf-8");
   const msg = `Exported ${selected.length} selected conversation${selected.length === 1 ? "" : "s"} as JSON`;
-  announceChatHistorySearchStatus(msg);
+  (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(msg);
   if (typeof showToast === "function") {
     showToast(msg, "success");
   }
@@ -490,8 +482,8 @@ export async function callBatchVaultAttachmentDelete(sessionIds) {
 }
 
 export async function deleteSelectedChatSessions() {
-  await ensureChatHistoryReady();
-  const idsToDelete = (Array.isArray(chatSessions) ? chatSessions : [])
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+  const idsToDelete = (Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : [])
     .filter((s) => s && !s.ephemeral && selectedSessionIds.has(s.id))
     .map((s) => s.id);
   if (idsToDelete.length === 0) return;
@@ -514,12 +506,12 @@ export async function deleteSelectedChatSessions() {
   });
   if (!ok) return;
 
-  if (typeof closeAllChatExportMenus === "function") {
-    closeAllChatExportMenus();
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
   }
   const idSet = new Set(idsToDelete);
-  if (typeof editingSessionId !== "undefined" && idSet.has(editingSessionId)) {
-    __set_editingSessionId(null);
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_editingSessionId === "function" ? _hooks.get_editingSessionId() : globalThis.editingSessionId) !== "undefined" && idSet.has((typeof _hooks !== "undefined" && typeof _hooks.get_editingSessionId === "function" ? _hooks.get_editingSessionId() : globalThis.editingSessionId))) {
+    (typeof _hooks !== "undefined" && typeof _hooks.__set_editingSessionId === "function" ? _hooks.__set_editingSessionId : globalThis.__set_editingSessionId)(null);
     if (typeof editingSessionReturnSelector !== "undefined") {
       __set_editingSessionReturnSelector(null);
     }
@@ -530,15 +522,15 @@ export async function deleteSelectedChatSessions() {
     }
   }
 
-  const activeWasDeleted = Boolean(activeSessionId && idSet.has(activeSessionId));
-  __set_chatSessions(chatSessions.filter((s) => !s || !idSet.has(s.id)));
+  const activeWasDeleted = Boolean((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId) && idSet.has((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)));
+  (typeof _hooks !== "undefined" && typeof _hooks.__set_chatSessions === "function" ? _hooks.__set_chatSessions : globalThis.__set_chatSessions)((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).filter((s) => !s || !idSet.has(s.id)));
   if (typeof invalidateSavedChatTagsCache === "function") {
     invalidateSavedChatTagsCache();
   }
-  await chatHistoryStore.deleteSessions(idsToDelete);
+  await (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistoryStore === "function" ? _hooks.get_chatHistoryStore() : globalThis.chatHistoryStore).deleteSessions(idsToDelete);
 
   if (activeWasDeleted) {
-    await activateFallbackChatSession();
+    await (typeof _hooks !== "undefined" && typeof _hooks.activateFallbackChatSession === "function" ? _hooks.activateFallbackChatSession : globalThis.activateFallbackChatSession)();
   }
 
   const vaultResult = await callBatchVaultAttachmentDelete(idsToDelete);
@@ -552,13 +544,13 @@ export async function deleteSelectedChatSessions() {
 
   if (lastFailedVaultSessionIds.length > 0) {
     const warnMsg = `Deleted ${count} conversation${count === 1 ? "" : "s"}, but vault cleanup failed for ${lastFailedVaultSessionIds.length}.`;
-    announceChatHistorySearchStatus(warnMsg);
+    (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(warnMsg);
     if (typeof showToast === "function") {
       showToast(warnMsg, "warning");
     }
   } else {
     const doneMsg = `Deleted ${count} conversation${count === 1 ? "" : "s"}`;
-    announceChatHistorySearchStatus(doneMsg);
+    (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(doneMsg);
     if (typeof showToast === "function") {
       showToast(doneMsg, "info");
     }
@@ -580,11 +572,11 @@ export async function retryFailedBulkVaultCleanup() {
     renderFailedBulkVaultBanner();
     if (lastFailedVaultSessionIds.length === 0) {
       const okMsg = "Vault attachment cleanup completed";
-      announceChatHistorySearchStatus(okMsg);
+      (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(okMsg);
       if (typeof showToast === "function") showToast(okMsg, "success");
     } else {
       const failMsg = `Vault cleanup still failed for ${lastFailedVaultSessionIds.length} session${lastFailedVaultSessionIds.length === 1 ? "" : "s"}.`;
-      announceChatHistorySearchStatus(failMsg);
+      (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(failMsg);
       if (typeof showToast === "function") showToast(failMsg, "warning");
     }
   } finally {

@@ -1,19 +1,4 @@
 // HUGUR Studio ES Module: chat/session_export.js
-import { activeSessionId } from "./dag_branches.js";
-import {
-  __set_editingSessionId,
-  announceChatHistorySearchStatus,
-  closeAllChatExportMenus,
-  renderChatHistorySidebar,
-} from "./folders.js";
-import {
-  chatFolders,
-  chatSessions,
-  ensureChatHistoryReady,
-  ensureSessionMessagesLoaded,
-  invalidateSessionSearchCache,
-} from "./history_db.js";
-import { saveChatSessions } from "./session_jobs.js";
 import { normalizeChatTags } from "./tag_search.js";
 import {
   btnNewChat,
@@ -24,8 +9,18 @@ import {
   toggleInternet,
 } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { activeModel, availableModels } from "../models/hardware_fit.js";
 import { API_BASE, configuredCloudModels } from "../state/store.js";
+const _hooks = {};
+export function registerSessionExportHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertSessionExportHooksRegistered() {
+  const missing = ["__set_editingSessionId", "announceChatHistorySearchStatus", "closeAllChatExportMenus", "ensureChatHistoryReady", "ensureSessionMessagesLoaded", "get_activeModel", "get_activeSessionId", "get_availableModels", "get_chatFolders", "get_chatSessions", "invalidateSessionSearchCache", "renderChatHistorySidebar", "saveChatSessions"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[chat/session_export] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 export let editingSessionReturnSelector = null;
 
@@ -89,7 +84,7 @@ export function setTitleGenerationModel(modelName) {
 export function populateTitleGenerationModelSelectors(models) {
   const savedModel = getTitleGenerationModel();
   const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
-  const localModels = Array.isArray(models) ? models : (typeof availableModels !== "undefined" && Array.isArray(availableModels) ? availableModels : []);
+  const localModels = Array.isArray(models) ? models : (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_availableModels === "function" ? _hooks.get_availableModels() : globalThis.availableModels) !== "undefined" && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_availableModels === "function" ? _hooks.get_availableModels() : globalThis.availableModels)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_availableModels === "function" ? _hooks.get_availableModels() : globalThis.availableModels) : []);
   const cloudModels = !isOffline && Array.isArray(configuredCloudModels) ? configuredCloudModels : [];
 
   [
@@ -191,7 +186,7 @@ export function setSessionTitleRegeneratingState(sessionId, isLoading, triggerEl
     _titleRegeneratingSessions.delete(sessionId);
   }
   const headerBtn = document.getElementById("btn-regenerate-chat-title");
-  if (headerBtn && sessionId === activeSessionId) {
+  if (headerBtn && sessionId === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
     headerBtn.classList.toggle("is-loading", Boolean(isLoading));
     headerBtn.disabled = Boolean(isLoading);
     headerBtn.setAttribute("aria-busy", isLoading ? "true" : "false");
@@ -216,7 +211,7 @@ export function setSessionTitleRegeneratingState(sessionId, isLoading, triggerEl
 export async function requestSessionTitleGeneration(sessionId, options = {}) {
   const force = Boolean(options && options.force);
   const triggerEl = options && options.triggerEl ? options.triggerEl : null;
-  const session = chatSessions.find((s) => s.id === sessionId);
+  const session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s.id === sessionId);
   if (!session) return null;
 
   if (!force && (!isAutoTitleEnabled() || session.titleEdited || session.ephemeral)) {
@@ -257,7 +252,7 @@ export async function requestSessionTitleGeneration(sessionId, options = {}) {
         session_id: session.id,
         messages: compactMessages,
         model: getTitleGenerationModel(),
-        active_model: typeof activeModel !== "undefined" ? String(activeModel || "") : "",
+        active_model: typeof (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel) !== "undefined" ? String((typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel) || "") : "",
         force,
         ephemeral: Boolean(session.ephemeral),
       }),
@@ -267,7 +262,7 @@ export async function requestSessionTitleGeneration(sessionId, options = {}) {
       throw new Error((data && data.error) || `HTTP ${res.status}`);
     }
 
-    const latestSession = chatSessions.find((s) => s.id === sessionId);
+    const latestSession = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s.id === sessionId);
     if (!latestSession) return null;
     if (latestSession._titleGenSeq !== reqSeq) {
       return null;
@@ -283,32 +278,32 @@ export async function requestSessionTitleGeneration(sessionId, options = {}) {
         latestSession.titleEdited = false;
       }
       latestSession.updatedAt = new Date().toISOString();
-      if (typeof currentChatTitle !== "undefined" && currentChatTitle && latestSession.id === activeSessionId) {
+      if (typeof currentChatTitle !== "undefined" && currentChatTitle && latestSession.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
         currentChatTitle.textContent = latestSession.title;
       }
       if (!latestSession.ephemeral) {
-        saveChatSessions(latestSession.id);
+        (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions)(latestSession.id);
       }
-      renderChatHistorySidebar();
-      if (force && typeof announceChatHistorySearchStatus === "function") {
-        announceChatHistorySearchStatus(`Conversation title updated to ${latestSession.title}`);
+      (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
+      if (force && typeof (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus) === "function") {
+        (typeof _hooks !== "undefined" && typeof _hooks.announceChatHistorySearchStatus === "function" ? _hooks.announceChatHistorySearchStatus : globalThis.announceChatHistorySearchStatus)(`Conversation title updated to ${latestSession.title}`);
       }
     }
     return data;
   } catch {
-    const latestSession = chatSessions.find((s) => s.id === sessionId);
+    const latestSession = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s.id === sessionId);
     if (latestSession && latestSession._titleGenSeq === reqSeq && (force || !latestSession.titleEdited)) {
       const firstUser = compactMessages.find((m) => m.role === "user");
       if (firstUser && (force || latestSession.title === "New Conversation" || latestSession.title === "Temporary Chat")) {
         const fallbackTitle = buildHeuristicChatTitle(firstUser.text, 60, "Conversation");
         latestSession.title = fallbackTitle;
-        if (typeof currentChatTitle !== "undefined" && currentChatTitle && latestSession.id === activeSessionId) {
+        if (typeof currentChatTitle !== "undefined" && currentChatTitle && latestSession.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
           currentChatTitle.textContent = fallbackTitle;
         }
         if (!latestSession.ephemeral) {
-          saveChatSessions(latestSession.id);
+          (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions)(latestSession.id);
         }
-        renderChatHistorySidebar();
+        (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
       }
     }
     return null;
@@ -320,21 +315,21 @@ export async function requestSessionTitleGeneration(sessionId, options = {}) {
 }
 
 export function renameChatSession(id, rawTitle) {
-  const session = chatSessions.find(s => s.id === id);
+  const session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === id);
   if (!session) return false;
   const trimmed = (rawTitle || "").trim();
   if (!trimmed) return false;
   session.title = trimmed;
   session.titleEdited = true;
   session._titleGenSeq = (session._titleGenSeq || 0) + 1;
-  if (typeof invalidateSessionSearchCache === "function") {
-    invalidateSessionSearchCache(session);
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.invalidateSessionSearchCache === "function" ? _hooks.invalidateSessionSearchCache : globalThis.invalidateSessionSearchCache) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.invalidateSessionSearchCache === "function" ? _hooks.invalidateSessionSearchCache : globalThis.invalidateSessionSearchCache)(session);
   }
-  if (currentChatTitle && session.id === activeSessionId) {
+  if (currentChatTitle && session.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
     currentChatTitle.textContent = session.title;
   }
-  saveChatSessions(session.id);
-  renderChatHistorySidebar();
+  (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
+  (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   return true;
 }
 
@@ -392,12 +387,12 @@ export function restoreSidebarRenameFocus(sessionId, preferredSelector = null) {
 }
 
 export function startSidebarRename(sessionId, returnSelector = null) {
-  closeAllChatExportMenus();
-  const session = chatSessions.find(s => s.id === sessionId);
+  (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
+  const session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === sessionId);
   if (!session) return;
   editingSessionReturnSelector = returnSelector || getSidebarRenameReturnSelector(sessionId);
-  __set_editingSessionId(sessionId);
-  renderChatHistorySidebar();
+  (typeof _hooks !== "undefined" && typeof _hooks.__set_editingSessionId === "function" ? _hooks.__set_editingSessionId : globalThis.__set_editingSessionId)(sessionId);
+  (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   const input = chatHistoryList?.querySelector(".chat-history-rename-input");
   if (input) {
     input.focus();
@@ -408,10 +403,10 @@ export function startSidebarRename(sessionId, returnSelector = null) {
 export function startHeaderTitleRename() {
   if (!currentChatTitle || !chatSessionIndicator) return;
   if (chatSessionIndicator.querySelector(".current-chat-title-input")) return;
-  const session = chatSessions.find(s => s.id === activeSessionId);
+  const session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId));
   if (!session) return;
 
-  closeAllChatExportMenus();
+  (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
   const originalTitle = session.title || "New Conversation";
   const input = document.createElement("input");
   input.type = "text";
@@ -444,7 +439,7 @@ export function startHeaderTitleRename() {
       showToast("Conversation renamed", "info");
     } else if (next) {
       session.titleEdited = true;
-      saveChatSessions(session.id);
+      (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
     }
     if (restoreFocus && currentChatTitle.isConnected) {
       currentChatTitle.focus();
@@ -578,7 +573,7 @@ export function formatAllSessionsAsJson(sessions, folders) {
     : [];
   const folderList = Array.isArray(folders)
     ? folders
-    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+    : (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) !== "undefined" && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) : []);
   const payload = {
     version: 2,
     exportedAt: new Date().toISOString(),
@@ -593,10 +588,10 @@ export function formatAllSessionsAsJson(sessions, folders) {
 export function formatFolderAsJson(folder, allFolders, allSessions) {
   const folderList = Array.isArray(allFolders)
     ? allFolders
-    : (typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : []);
+    : (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) !== "undefined" && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) : []);
   const sessionList = Array.isArray(allSessions)
     ? allSessions
-    : (typeof chatSessions !== "undefined" && Array.isArray(chatSessions) ? chatSessions : []);
+    : (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) !== "undefined" && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : []);
   const targetId = folder && folder.id ? folder.id : null;
   const subtreeIds = new Set();
   if (targetId) {
@@ -646,13 +641,13 @@ export function triggerBlobDownload(content, filename, mimeType) {
 }
 
 export async function exportChatSession(sessionId, format = "md") {
-  await ensureChatHistoryReady();
-  const session = chatSessions.find(s => s.id === sessionId);
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+  const session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === sessionId);
   if (!session) {
     showToast("No conversation selected to export.", "info");
     return;
   }
-  await ensureSessionMessagesLoaded(session);
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureSessionMessagesLoaded === "function" ? _hooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(session);
   const baseName = sanitizeExportFilename(session.title, "hugur-chat");
   if (format === "json") {
     const jsonText = formatSessionAsJson(session);
@@ -666,16 +661,16 @@ export async function exportChatSession(sessionId, format = "md") {
 }
 
 export async function exportAllChatSessions() {
-  await ensureChatHistoryReady();
-  const savedSessions = Array.isArray(chatSessions) ? chatSessions.filter((s) => s && !s.ephemeral) : [];
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+  const savedSessions = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).filter((s) => s && !s.ephemeral) : [];
   if (savedSessions.length === 0) {
     showToast("No saved conversations to export.", "info");
     return;
   }
-  await Promise.all(savedSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  await Promise.all(savedSessions.map((s) => (typeof _hooks !== "undefined" && typeof _hooks.ensureSessionMessagesLoaded === "function" ? _hooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(s)));
   const dateTag = new Date().toISOString().slice(0, 10);
   const filename = sanitizeExportFilename(`hugur-chats-backup-${dateTag}`, "hugur-chats-backup") + ".json";
-  const foldersArg = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  const foldersArg = typeof (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) !== "undefined" && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) : [];
   const jsonText = formatAllSessionsAsJson(savedSessions, foldersArg);
   (globalThis.triggerBlobDownload || triggerBlobDownload)(jsonText, filename, "application/json;charset=utf-8");
   showToast(`Exported ${savedSessions.length} saved conversation${savedSessions.length === 1 ? "" : "s"} as JSON`, "success");

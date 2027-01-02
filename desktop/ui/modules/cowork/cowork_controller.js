@@ -1,6 +1,6 @@
 // HUGUR Studio ES Module: cowork/cowork_controller.js
 import { onDomReady } from "../compat/globals.js";
-import { uiActionHandlers } from "../state/store.js";
+import { escapeHtml, uiActionHandlers } from "../state/store.js";
 import { fetchMemoryManagerEntries, initCoworkMemoryHub } from "../chat/archiving.js";
 import {
   BridgeConnectionStore,
@@ -14,7 +14,6 @@ import { showToast } from "../client/lifecycle.js";
 import { _activeOfficeRunId, fetchOfficeStatusOnce, openSkillDistillModal } from "../office/virtual_office.js";
 import { _soloTaskDispatchErrors, loadSupervisorRuns, triggerSoloTaskAutoRun, updateActiveRunsSummary } from "../projects/workspace_providers.js";
 import { showPaiAlert, showPaiConfirm } from "../ui/modals.js";
-import { escapeHtml } from "../settings/updater_controller.js";
 import { activeProjectPath, pathsMatch } from "../chat/renderer.js";
 import { WorkspaceContextStore } from "../state/workspace_context_store.js";
 

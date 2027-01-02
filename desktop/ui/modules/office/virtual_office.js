@@ -32,12 +32,13 @@ import {
   updateTeamRosterHeadingCount,
 } from "./hire_catalog.js";
 import { loadProjectFiles } from "../projects/project_editor.js";
-import { escapeHtml, renderAccessibleTable, renderScrollableCodeRegion } from "../settings/updater_controller.js";
+import { renderAccessibleTable, renderScrollableCodeRegion } from "../settings/updater_controller.js";
 import {
   API_BASE,
   cloudProviders as storeCloudProviders,
   configuredCloudModels as storeConfiguredCloudModels,
   setLastTeamRosterState,
+  escapeHtml,
 } from "../state/store.js";
 
 export let _activeOfficeRunId = "";
@@ -1444,4 +1445,3 @@ export * from "./mcp_registry.js";
 export * from "./mcp_studio.js";
 export * from "./skill_distillation.js";
 export * from "../models/fine_tune_lab.js";
-export * from "../models/model_storage.js";

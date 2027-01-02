@@ -1,29 +1,20 @@
 // HUGUR Studio ES Module: chat/import_modal.js
-import {
-  extractImportTags,
-  formatFolderAsJson,
-  invalidateSavedChatTagsCache,
-  normalizeChatTags,
-  sanitizeExportFilename,
-  triggerBlobDownload,
-} from "./bulk_select.js";
-import {
-  activeSessionId,
-  fetchAndHydrateSessionDag,
-  loadSessionMessages,
-  switchChatSession,
-} from "./dag_branches.js";
-import { closeAllChatExportMenus, collectDescendantFolderIds, renderChatHistorySidebar } from "./folders.js";
-import {
-  chatFolders,
-  chatHistoryStore,
-  chatSessions,
-  ensureChatHistoryReady,
-  ensureSessionMessagesLoaded,
-} from "./history_db.js";
+import { extractImportTags, invalidateSavedChatTagsCache, normalizeChatTags } from "./tag_search.js";
+import { formatFolderAsJson, sanitizeExportFilename, triggerBlobDownload } from "./session_export.js";
 import { chatHistorySidebar } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
 import { API_BASE } from "../state/store.js";
+const _hooks = {};
+export function registerImportModalHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertImportModalHooksRegistered() {
+  const missing = ["closeAllChatExportMenus", "collectDescendantFolderIds", "ensureChatHistoryReady", "ensureSessionMessagesLoaded", "fetchAndHydrateSessionDag", "get_activeSessionId", "get_chatFolders", "get_chatHistoryStore", "get_chatSessions", "loadSessionMessages", "renderChatHistorySidebar", "switchChatSession"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[chat/import_modal] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 
 // =========================================================================
@@ -557,8 +548,8 @@ export async function parseLoadedChatImportFile(file) {
   }
 
   try {
-    await ensureChatHistoryReady();
-    const existingIds = new Set((chatSessions || []).map((s) => s.id));
+    await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+    const existingIds = new Set(((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) || []).map((s) => s.id));
     const result = detectAndParseChatImportData(parsed, existingIds);
     chatImportState.formatKey = result.formatKey;
     chatImportState.formatLabel = result.formatLabel;
@@ -799,8 +790,8 @@ export async function commitChatImport() {
   renderChatImportModal();
 
   try {
-    await ensureChatHistoryReady();
-    const existingIds = new Set((chatSessions || []).map((s) => s.id));
+    await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+    const existingIds = new Set(((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) || []).map((s) => s.id));
     const prepared = [];
 
     for (const item of selectedItems) {
@@ -917,18 +908,18 @@ export async function commitChatImport() {
     }
 
     if (sessionsToPersist.length > 0) {
-      await chatHistoryStore.importSessions(sessionsToPersist);
+      await (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistoryStore === "function" ? _hooks.get_chatHistoryStore() : globalThis.chatHistoryStore).importSessions(sessionsToPersist);
 
       // 3. Merge into in-memory chatSessions list
       for (const ses of sessionsToPersist) {
-        const existingIdx = chatSessions.findIndex((s) => s.id === ses.id);
+        const existingIdx = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).findIndex((s) => s.id === ses.id);
         if (existingIdx >= 0) {
-          chatSessions[existingIdx] = ses;
+          (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)[existingIdx] = ses;
         } else {
-          chatSessions.unshift(ses);
+          (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).unshift(ses);
         }
       }
-      chatSessions.sort((a, b) => {
+      (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).sort((a, b) => {
         const ta = Date.parse(a.updatedAt || a.createdAt || 0) || 0;
         const tb = Date.parse(b.updatedAt || b.createdAt || 0) || 0;
         return tb - ta;
@@ -937,21 +928,21 @@ export async function commitChatImport() {
         invalidateSavedChatTagsCache();
       }
 
-      renderChatHistorySidebar();
+      (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
     }
     closeChatImportModal();
 
     // 4. Select the first newly imported conversation and hydrate its DAG
     if (sessionsToPersist.length > 0) {
       const firstId = sessionsToPersist[0].id;
-      if (activeSessionId === firstId) {
-        const cur = chatSessions.find((s) => s.id === firstId);
-        if (cur) loadSessionMessages(cur);
+      if ((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId) === firstId) {
+        const cur = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s.id === firstId);
+        if (cur) (typeof _hooks !== "undefined" && typeof _hooks.loadSessionMessages === "function" ? _hooks.loadSessionMessages : globalThis.loadSessionMessages)(cur);
       } else {
-        await switchChatSession(firstId);
+        await (typeof _hooks !== "undefined" && typeof _hooks.switchChatSession === "function" ? _hooks.switchChatSession : globalThis.switchChatSession)(firstId);
       }
-      if (backendSynced && typeof fetchAndHydrateSessionDag === "function") {
-        await fetchAndHydrateSessionDag(firstId);
+      if (backendSynced && typeof (typeof _hooks !== "undefined" && typeof _hooks.fetchAndHydrateSessionDag === "function" ? _hooks.fetchAndHydrateSessionDag : globalThis.fetchAndHydrateSessionDag) === "function") {
+        await (typeof _hooks !== "undefined" && typeof _hooks.fetchAndHydrateSessionDag === "function" ? _hooks.fetchAndHydrateSessionDag : globalThis.fetchAndHydrateSessionDag)(firstId);
       }
     }
 
@@ -988,8 +979,8 @@ export function initChatImportUi() {
 
   if (importBtn && fileInput) {
     importBtn.addEventListener("click", () => {
-      if (typeof closeAllChatExportMenus === "function") {
-        closeAllChatExportMenus();
+      if (typeof (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
+        (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
       }
       fileInput.value = "";
       fileInput.click();
@@ -1092,19 +1083,19 @@ export function initChatImportUi() {
 }
 
 export async function exportChatFolder(folderId) {
-  await ensureChatHistoryReady();
-  const foldersArr = typeof chatFolders !== "undefined" && Array.isArray(chatFolders) ? chatFolders : [];
+  await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+  const foldersArr = typeof (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) !== "undefined" && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatFolders === "function" ? _hooks.get_chatFolders() : globalThis.chatFolders) : [];
   const folder = foldersArr.find((f) => f && f.id === folderId);
   if (!folder) {
     showToast("Folder not found.", "info");
     return;
   }
-  const subtreeIds = collectDescendantFolderIds(folderId, foldersArr);
+  const subtreeIds = (typeof _hooks !== "undefined" && typeof _hooks.collectDescendantFolderIds === "function" ? _hooks.collectDescendantFolderIds : globalThis.collectDescendantFolderIds)(folderId, foldersArr);
   subtreeIds.add(folderId);
-  const targetSessions = chatSessions.filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
-  await Promise.all(targetSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  const targetSessions = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
+  await Promise.all(targetSessions.map((s) => (typeof _hooks !== "undefined" && typeof _hooks.ensureSessionMessagesLoaded === "function" ? _hooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(s)));
   const baseName = sanitizeExportFilename(`${folder.name || "folder"}-folder`, "hugur-folder");
-  const jsonText = formatFolderAsJson(folder, foldersArr, chatSessions);
+  const jsonText = formatFolderAsJson(folder, foldersArr, (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions));
   triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
   showToast(
     `Exported folder "${folder.name}" (${targetSessions.length} chat${targetSessions.length === 1 ? "" : "s"}) as JSON`,

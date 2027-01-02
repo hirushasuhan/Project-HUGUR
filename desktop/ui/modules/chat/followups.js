@@ -58,8 +58,7 @@ import {
 } from "../rag/documents_drawer.js";
 import { renderHireCatalogDivisionOptions, renderHireCatalogResults } from "../office/hire_catalog.js";
 import { showPaiConfirm } from "../ui/modals.js";
-import { escapeHtml } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { isChatInputComposing } from "./folders.js";
 import { chatSessions } from "./history_db.js";
 

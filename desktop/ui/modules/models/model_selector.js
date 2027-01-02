@@ -61,12 +61,12 @@ import {
   validateActivePresetResources,
 } from "../presets/presets_controller.js";
 import { updateZeroKeySetupBanner } from "../projects/workspace_providers.js";
-import { escapeHtml } from "../settings/updater_controller.js";
 import {
   API_BASE,
   cloudProviders as storeCloudProviders,
   configuredCloudModels as storeConfiguredCloudModels,
   setModelsHydratedOnce,
+  escapeHtml,
 } from "../state/store.js";
 
 export let _activeTriggerLabel = "Auto (Balanced Routing)";

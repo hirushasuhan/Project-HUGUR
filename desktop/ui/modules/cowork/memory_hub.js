@@ -6,10 +6,19 @@ import {
   renderPanelErrorState,
 } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { DisclosureOverlayController, _modalA11yController } from "../models/model_hub.js";
-import { fetchOfficeControlPlane } from "../office/control_plane.js";
 import { closeCommandPalette } from "../ui/command_palette.js";
 import { showPaiConfirm } from "../ui/modals.js";
+const _hooks = {};
+export function registerMemoryHubHooks(hooks = {}) {
+  Object.assign(_hooks, hooks);
+}
+export function assertMemoryHubHooksRegistered() {
+  const missing = ["fetchOfficeControlPlane", "get_DisclosureOverlayController", "get__modalA11yController"].filter((k) => typeof _hooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[cowork/memory_hub] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 // =========================================================================
 // Personalization Memory Manager Modal, Cowork Context Hub & Global Toggle
@@ -393,8 +402,8 @@ function appendMemoryInlineForm(listEl, formEl, asListItem) {
 function isMemoryManagerTopModal() {
   const modal = document.getElementById("memory-manager-modal");
   if (!modal || modal.classList.contains("hidden")) return false;
-  if (_modalA11yController && typeof _modalA11yController.getTopModal === "function") {
-    const topModal = _modalA11yController.getTopModal();
+  if ((typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController) && typeof (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).getTopModal === "function") {
+    const topModal = (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).getTopModal();
     if (topModal && topModal !== modal) return false;
   }
   return true;
@@ -914,8 +923,8 @@ async function submitMemoryManagerForm({
       }
       savedKey = String(saveRes.data.slug || trimmedKey);
       memoryManagerState.teamEntries = flattenTeamParaResponse(saveRes.data);
-      if (typeof fetchOfficeControlPlane === "function") {
-        fetchOfficeControlPlane().catch(() => {});
+      if (typeof (typeof _hooks !== "undefined" && typeof _hooks.fetchOfficeControlPlane === "function" ? _hooks.fetchOfficeControlPlane : globalThis.fetchOfficeControlPlane) === "function") {
+        (typeof _hooks !== "undefined" && typeof _hooks.fetchOfficeControlPlane === "function" ? _hooks.fetchOfficeControlPlane : globalThis.fetchOfficeControlPlane)().catch(() => {});
       }
     } else {
       const saveRes = await fetchBridgeJson("/api/cowork/memory/save", {
@@ -1048,8 +1057,8 @@ async function deleteMemoryManagerEntry(cat, key, options = {}) {
   }
   showToast(`Deleted memory entry '${key}'.`, "success", "Memory Deleted");
   await fetchMemoryManagerEntries();
-  if (scope === "team" && typeof fetchOfficeControlPlane === "function") {
-    fetchOfficeControlPlane().catch(() => {});
+  if (scope === "team" && typeof (typeof _hooks !== "undefined" && typeof _hooks.fetchOfficeControlPlane === "function" ? _hooks.fetchOfficeControlPlane : globalThis.fetchOfficeControlPlane) === "function") {
+    (typeof _hooks !== "undefined" && typeof _hooks.fetchOfficeControlPlane === "function" ? _hooks.fetchOfficeControlPlane : globalThis.fetchOfficeControlPlane)().catch(() => {});
   }
   focusAdjacentMemoryManagerControl(deletedIdx >= 0 ? deletedIdx : 0, ".btn-memory-delete");
 }
@@ -1282,8 +1291,8 @@ function renderAllMemorySurfaces() {
 export async function openMemoryManagerModal(options = {}) {
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return;
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-options-popover")) {
-    DisclosureOverlayController.close("chat-options-popover", { restoreFocus: false });
+  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-options-popover")) {
+    (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("chat-options-popover", { restoreFocus: false });
   }
   if (typeof closeCommandPalette === "function") {
     closeCommandPalette({ skipRestoreFocus: true });
@@ -1315,8 +1324,8 @@ function closeMemoryManagerModal(options = {}) {
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
-  if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
-    return _modalA11yController.closeModal(modal, opts);
+  if ((typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController) && typeof (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).closeModal === "function") {
+    return (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).closeModal(modal, opts);
   }
   modal.classList.add("hidden");
   return { closed: true, previousFocus: null };
