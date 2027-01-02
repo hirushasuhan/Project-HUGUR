@@ -15,12 +15,16 @@ Provides a single Python 3.12+ standard-library-only implementation of:
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import MappingProxyType
+
+try:
+    from tools.hash_utils import sha256_file
+except ModuleNotFoundError:
+    from hash_utils import sha256_file  # type: ignore[no-redef]
 
 ARTIFACT_MANIFEST_REL = Path("packaging") / "release_artifacts.json"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -309,7 +313,9 @@ def parse_sha256sums(sums_path: Path) -> dict[str, str]:
     return entries
 
 
-def sha256_file(filepath: Path | str) -> str:
-    """Compute the lowercase SHA-256 hex digest of a file using `hashlib.file_digest`."""
-    with open(filepath, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+__all__ = [
+    "ARTIFACT_MANIFEST_REL",
+    "HEX64_RE",
+    "ReleaseArtifactManifest",
+    "sha256_file",
+]

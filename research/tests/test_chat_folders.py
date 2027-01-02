@@ -293,6 +293,11 @@ function buildSandbox(indexedDB) {
     activeSessionId: null,
     editingSessionId: null,
     chatHistory: [],
+    __set_chatHistory: (v) => { sandbox.chatHistory = v; },
+    __set_activeSessionId: (v) => { sandbox.activeSessionId = v; },
+    __set_editingSessionId: (v) => { sandbox.editingSessionId = v; },
+    __set_activeDagState: (v) => { sandbox.activeDagState = v; },
+    __set_activeRagCollectionIds: (v) => { sandbox.activeRagCollectionIds = v; },
     chatHistorySearchQuery: "",
     CHAT_SEARCH_DIGEST_MAX_CHARS: 16384,
     DEFAULT_STRUCTURED_OUTPUT_STATE: Object.freeze({

@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 from desktop.bridge.router import RouteRegistry
 from desktop.bridge.routes import BRIDGE_ROUTER
@@ -26,6 +28,9 @@ from desktop.bridge.routes import BRIDGE_ROUTER
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 DEFAULT_UI_DIR = REPO_ROOT / "desktop" / "ui"
+DEFAULT_SCHEMA_BASELINE_PATH = (
+    Path(__file__).resolve().parent / "bridge_route_schema_baseline.json"
+)
 HTTP_METHODS: tuple[str, ...] = ("GET", "POST", "PUT", "PATCH", "DELETE")
 _EXCLUDED_UI_SUBDIRS: frozenset[str] = frozenset({"vendor", "openui"})
 
@@ -491,12 +496,117 @@ def _iter_ui_js_files(ui_dir: Path) -> list[Path]:
     return files
 
 
+def _is_api_route_pattern(pattern: str) -> bool:
+    return "/api/" in pattern
+
+
+def _is_typed_route(spec: Any) -> bool:
+    return bool(
+        getattr(spec, "request_schema", None) is not None
+        or getattr(spec, "query_schema", None) is not None
+        or getattr(spec, "response_schema", None) is not None
+    )
+
+
+def load_legacy_untyped_routes(
+    baseline_path: Path = DEFAULT_SCHEMA_BASELINE_PATH,
+) -> set[tuple[str, str]]:
+    """Load the tracked legacy untyped API route set ``{(method, pattern), ...}``."""
+    data = json.loads(baseline_path.read_text(encoding="utf-8"))
+    raw_entries = data.get("legacy_untyped_routes", [])
+    return {(str(item[0]).upper(), str(item[1])) for item in raw_entries}
+
+
+def build_schema_baseline_payload(
+    router: RouteRegistry = BRIDGE_ROUTER,
+) -> dict[str, Any]:
+    """Build deterministic JSON payload for bridge_route_schema_baseline.json."""
+    api_routes = [r for r in router.list_routes() if _is_api_route_pattern(r.pattern)]
+    by_ns: dict[str, dict[str, int]] = {}
+    legacy_untyped: list[list[str]] = []
+    typed_count = 0
+    for spec in sorted(api_routes, key=lambda r: (r.namespace, r.method, r.pattern)):
+        ns_entry = by_ns.setdefault(spec.namespace, {"typed": 0, "total": 0})
+        ns_entry["total"] += 1
+        if _is_typed_route(spec):
+            ns_entry["typed"] += 1
+            typed_count += 1
+        else:
+            legacy_untyped.append([spec.method, spec.pattern, spec.namespace])
+    return {
+        "schema_version": 1,
+        "summary": {
+            "total_api_routes": len(api_routes),
+            "typed_api_routes": typed_count,
+            "untyped_api_routes": len(legacy_untyped),
+        },
+        "namespaces": dict(sorted(by_ns.items())),
+        "legacy_untyped_routes": legacy_untyped,
+    }
+
+
+def validate_route_schemas(
+    router: RouteRegistry = BRIDGE_ROUTER,
+    *,
+    legacy_untyped_routes: set[tuple[str, str]] | None = None,
+    baseline_path: Path = DEFAULT_SCHEMA_BASELINE_PATH,
+) -> tuple[list[str], dict[str, Any]]:
+    """Enforce the route schema ratchet: block new untyped /api/* routes and stale legacy entries."""
+    errors: list[str] = []
+    if legacy_untyped_routes is None:
+        if not baseline_path.is_file():
+            return [f"Missing route schema baseline file: {baseline_path}"], {}
+        legacy_set = load_legacy_untyped_routes(baseline_path)
+    else:
+        legacy_set = set(legacy_untyped_routes)
+
+    api_routes = [r for r in router.list_routes() if _is_api_route_pattern(r.pattern)]
+    by_ns: dict[str, dict[str, int]] = {}
+    observed_untyped: set[tuple[str, str]] = set()
+    typed_count = 0
+
+    for spec in api_routes:
+        ns_entry = by_ns.setdefault(spec.namespace, {"typed": 0, "total": 0})
+        ns_entry["total"] += 1
+        if _is_typed_route(spec):
+            ns_entry["typed"] += 1
+            typed_count += 1
+            continue
+        key = (spec.method, spec.pattern)
+        observed_untyped.add(key)
+        if key not in legacy_set:
+            errors.append(
+                f"Untyped new API route {spec.method} {spec.pattern} "
+                f"(namespace={spec.namespace}) lacks request_schema, query_schema, "
+                "or response_schema."
+            )
+
+    stale_legacy = sorted(legacy_set - observed_untyped)
+    for method, pattern in stale_legacy:
+        errors.append(
+            f"Stale legacy untyped route baseline entry {method} {pattern}: "
+            "route is now typed or removed; update bridge_route_schema_baseline.json."
+        )
+
+    schema_stats: dict[str, Any] = {
+        "total_api_routes": len(api_routes),
+        "typed_api_routes": typed_count,
+        "untyped_api_routes": len(observed_untyped),
+        "schema_coverage_by_namespace": dict(sorted(by_ns.items())),
+    }
+    return errors, schema_stats
+
+
 def validate_bridge_routes(
     ui_dir: Path = DEFAULT_UI_DIR,
     router: RouteRegistry = BRIDGE_ROUTER,
     allowed_dynamic_expressions: dict[tuple[str, str], str] | None = None,
-) -> tuple[list[str], dict[str, int]]:
-    """Validate all `API_BASE` call sites in `ui_dir` against `router`.
+    *,
+    check_schema_ratchet: bool | None = None,
+    legacy_untyped_routes: set[tuple[str, str]] | None = None,
+    baseline_path: Path = DEFAULT_SCHEMA_BASELINE_PATH,
+) -> tuple[list[str], dict[str, Any]]:
+    """Validate all `API_BASE` call sites in `ui_dir` against `router` and enforce schema ratchet.
 
     Returns `(errors, stats)`.
     """
@@ -567,23 +677,62 @@ def validate_bridge_routes(
                 "was not observed in desktop/ui/"
             )
 
-    stats = {
+    run_ratchet = (
+        (router is BRIDGE_ROUTER)
+        if check_schema_ratchet is None
+        else check_schema_ratchet
+    )
+    schema_stats: dict[str, Any] = {}
+    if run_ratchet:
+        schema_errors, schema_stats = validate_route_schemas(
+            router=router,
+            legacy_untyped_routes=legacy_untyped_routes,
+            baseline_path=baseline_path,
+        )
+        errors.extend(schema_errors)
+
+    stats: dict[str, Any] = {
         "call_sites": len(all_calls),
         "files_with_calls": len(files_with_calls),
         "allowlisted_dynamic": allowlisted_count,
         "registered_routes": len(router.list_routes()),
+        **schema_stats,
     }
     return errors, stats
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Validate static desktop/ui API_BASE calls against BRIDGE_ROUTER."
+        description="Validate static desktop/ui API_BASE calls and route schemas against BRIDGE_ROUTER."
     )
     parser.add_argument("--ui-dir", type=Path, default=DEFAULT_UI_DIR)
+    parser.add_argument(
+        "--schema-baseline", type=Path, default=DEFAULT_SCHEMA_BASELINE_PATH
+    )
+    parser.add_argument(
+        "--update-schema-baseline",
+        action="store_true",
+        help="Regenerate bridge_route_schema_baseline.json from current BRIDGE_ROUTER.",
+    )
     args = parser.parse_args(argv)
 
-    errors, stats = validate_bridge_routes(ui_dir=args.ui_dir)
+    if args.update_schema_baseline:
+        payload = build_schema_baseline_payload(BRIDGE_ROUTER)
+        args.schema_baseline.write_text(
+            json.dumps(payload, indent=2, sort_keys=False) + "\n",
+            encoding="utf-8",
+        )
+        print(
+            f"Updated {args.schema_baseline} "
+            f"({payload['summary']['typed_api_routes']}/{payload['summary']['total_api_routes']} API routes typed)."
+        )
+        return 0
+
+    errors, stats = validate_bridge_routes(
+        ui_dir=args.ui_dir,
+        check_schema_ratchet=True,
+        baseline_path=args.schema_baseline,
+    )
     if errors:
         for err in errors:
             print(f"::error::{err}", file=sys.stderr)
@@ -597,8 +746,16 @@ def main(argv: list[str] | None = None) -> int:
         "Bridge HTTP route validation passed "
         f"({stats['call_sites']} call site(s) across {stats['files_with_calls']} file(s), "
         f"{stats['allowlisted_dynamic']} allowlisted dynamic expression(s), "
-        f"{stats['registered_routes']} registered BRIDGE_ROUTER route(s))."
+        f"{stats['registered_routes']} registered BRIDGE_ROUTER route(s), "
+        f"{stats.get('typed_api_routes', 0)}/{stats.get('total_api_routes', 0)} API route(s) typed)."
     )
+    ns_cov = stats.get("schema_coverage_by_namespace") or {}
+    if ns_cov:
+        cov_summary = ", ".join(
+            f"{ns}={info['typed']}/{info['total']}"
+            for ns, info in sorted(ns_cov.items())
+        )
+        print(f"Schema coverage by namespace: {cov_summary}")
     return 0
 
 

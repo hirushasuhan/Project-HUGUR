@@ -35,6 +35,7 @@ def register_preload_state_providers(
     _PRELOAD_ERROR_PROVIDER = error_provider
 
 
+from .contracts import validate_sse_event
 from .lazy import (
     WorkspaceGraphBridge,
     _cowork_orchestrator,
@@ -134,6 +135,7 @@ class BridgeEventBus:
         elif ephemeral_policy.is_ephemeral_active():
             with self.lock:
                 return self._seq
+        validate_sse_event(str(ev_type), data)
         with self.lock:
             self._seq += 1
             seq = self._seq
@@ -494,6 +496,9 @@ class RuntimeTelemetryBroadcaster:
                     tuple(snap.get("active_engines") or ()),
                     snap.get("loading_model"),
                     preload_err_ts,
+                )
+                validate_sse_event(
+                    "telemetry", snap, stream="/api/system/runtime_stream"
                 )
                 telemetry_frame = f"event: telemetry\ndata: {json.dumps(snap, ensure_ascii=False)}\n\n".encode()
                 emit_telemetry = (

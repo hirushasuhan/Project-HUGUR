@@ -92,14 +92,12 @@ import {
   isDownloadPaused,
   isModelDownloading,
   isSameModelTag,
-  latestRecommendedModels,
   loadInstalledModels,
   loadRecommendedModels,
   openModelInstallModal,
   pauseActiveDownload,
   pendingDeleteBtn,
   pendingDeleteModel,
-  renderRecommendedModels,
   resumeActiveDownload,
   startModelDownload,
   syncChatOptionsUI,
@@ -129,7 +127,23 @@ import {
   updateTeamRosterHeadingCount,
 } from "../security/trust_drawer.js";
 import { escapeHtml, renderAccessibleTable, renderScrollableCodeRegion } from "../settings/updater_controller.js";
-import { API_BASE, sanitizeUrl } from "../state/store.js";
+import {
+  API_BASE,
+  cloudProviders as storeCloudProviders,
+  configuredCloudModels as storeConfiguredCloudModels,
+  hugurCapabilities,
+  registerUiActionHandlers,
+  sanitizeUrl,
+  setLastTeamRosterState,
+  uiActionHandlers,
+} from "../state/store.js";
+
+export function openHubImportDrawer(...args) {
+  return uiActionHandlers.openHubImportDrawer?.(...args);
+}
+export function closeHubImportDrawer(...args) {
+  return uiActionHandlers.closeHubImportDrawer?.(...args);
+}
 export let _activeOfficeRunId = "";
 export let _activeOfficeSubscription = null;
 export let _lastOfficeControlSnapshot = null;
@@ -470,7 +484,7 @@ export function renderOfficeRoleInspector(state) {
   const pendingRemove = typeof _pendingRemoveOfficeRole !== "undefined" ? _pendingRemoveOfficeRole : null;
   if (!isCustomRole || pendingRemove !== roleId) {
     if (typeof _pendingRemoveOfficeRole !== "undefined" && _pendingRemoveOfficeRole !== null && _pendingRemoveOfficeRole !== roleId) {
-      (typeof __set__pendingRemoveOfficeRole === "function" ? __set__pendingRemoveOfficeRole(null) : (globalThis._pendingRemoveOfficeRole = (null)));
+      __set__pendingRemoveOfficeRole(null);
     }
     if (removeConfirmBar) {
       removeConfirmBar.classList.add("hidden");
@@ -1264,7 +1278,7 @@ export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstat
     html += `</optgroup>`;
   }
 
-  (window.__cloudProviders || []).forEach((prov) => {
+  (storeCloudProviders || []).forEach((prov) => {
     const isZeroKey = Boolean(prov.zero_key);
     const isUsable = (prov.key_count && prov.key_count > 0) || isZeroKey || Boolean(prov.has_key);
     const modelsList = prov.models || [];
@@ -1280,7 +1294,7 @@ export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstat
     }
   });
 
-  const customList = window.__configuredCloudModels || [];
+  const customList = storeConfiguredCloudModels || [];
   if (customList.length > 0) {
     html += `<optgroup label="Custom Cloud Endpoints${isOffline ? " (Offline)" : ""}">`;
     customList.forEach((cm) => {
@@ -1294,7 +1308,7 @@ export function buildGroupedModelOptionsHtml(selectedValue = "", includeWorkstat
 }
 
 export function renderTeamRoster(roster, rosterAvailableModels) {
-  window.__lastTeamRosterState = { roster, availableModels: rosterAvailableModels };
+  setLastTeamRosterState({ roster, availableModels: rosterAvailableModels });
   if (Array.isArray(roster)) {
     updateTeamRosterHeadingCount(roster.length);
   }
@@ -4999,7 +5013,7 @@ export function initSkillDistillModal() {
 
   optBtn?.addEventListener("click", async () => {
     const sid = _skillModalState.skillId;
-    if (!sid) return;
+    if (!sid || _skillModalState.isLoading) return;
     if (isSkillModalDirty()) {
       const choice = await showPaiConfirm({
         title: "Unsaved Skill Changes",
@@ -5433,7 +5447,7 @@ export function setupFineTuneLab() {
   }
 
   recipeSel.addEventListener("change", refreshFtStatus);
-  window._refreshFineTuneStatus = refreshFtStatus;
+  registerUiActionHandlers({ _refreshFineTuneStatus: refreshFtStatus });
   if (isLabEnabled("finetune")) {
     refreshFtStatus();
   }
@@ -5544,67 +5558,6 @@ export function setupModels() {
     initModelHub();
   }
 
-  const btnRefreshRec = document.getElementById("btn-refresh-recommended");
-  const recSyncStatus = document.getElementById("recommended-sync-status");
-  if (btnRefreshRec) {
-    btnRefreshRec.addEventListener("click", async () => {
-      btnRefreshRec.disabled = true;
-      if (recSyncStatus) recSyncStatus.textContent = "Checking remote catalog...";
-      try {
-        const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
-        const data = await res.json();
-        if (data.recommended) {
-          renderRecommendedModels(data.recommended);
-          const sync = data.sync || {};
-          if (sync.synced) {
-            if (recSyncStatus) {
-              recSyncStatus.textContent = sync.added_count > 0
-                ? `Synced just now (+${sync.added_count} new)`
-                : "Synced just now";
-            }
-            showToast(sync.message || "Recommended models catalog synced from remote feed.", "success", "Catalog Synced");
-          } else if (sync.source === "offline_cache") {
-            if (recSyncStatus) recSyncStatus.textContent = "Offline · cached defaults";
-            showToast(sync.message || "Offline Mode active; using cached default catalog.", "info", "Offline Catalog");
-          } else {
-            if (recSyncStatus) recSyncStatus.textContent = "Fallback · cached defaults";
-            showToast(sync.message || "Remote feed unavailable; using cached defaults.", "warning", "Cached Defaults");
-          }
-        }
-      } catch (err) {
-        if (recSyncStatus) recSyncStatus.textContent = "Sync failed";
-        showToast(`Failed to refresh catalog: ${err.message}`, "error");
-      } finally {
-        btnRefreshRec.disabled = false;
-      }
-    });
-  }
-
-  // Recommended Models inline search & category filter pills
-  const recFilterInput = document.getElementById("recommended-filter-input");
-  if (recFilterInput) {
-    recFilterInput.addEventListener("input", () => {
-      recommendedSearchQuery = recFilterInput.value.trim().toLowerCase();
-      renderRecommendedModels(latestRecommendedModels);
-    });
-  }
-
-  const recCategoryPills = document.getElementById("recommended-category-pills");
-  if (recCategoryPills) {
-    recCategoryPills.addEventListener("click", (e) => {
-      const btn = e.target.closest(".rec-category-pill");
-      if (!btn) return;
-      const cat = (btn.getAttribute("data-category") || "all").toLowerCase();
-      recommendedCategoryFilter = cat;
-      recCategoryPills.querySelectorAll(".rec-category-pill").forEach((pill) => {
-        const isActive = pill === btn;
-        pill.classList.toggle("active", isActive);
-        pill.setAttribute("aria-pressed", isActive ? "true" : "false");
-      });
-      renderRecommendedModels(latestRecommendedModels);
-    });
-  }
-
   // Unified Import Local Model Slide-Over Drawer (Single GGUF File | Watch Folder)
   const hubImportDrawer = document.getElementById("hub-import-drawer");
   const hubImportDrawerBackdrop = document.getElementById("hub-import-drawer-backdrop");
@@ -5669,7 +5622,7 @@ export function setupModels() {
     updateHubImportFooterActions(targetMode);
   }
 
-  function openHubImportDrawer(mode = "single", triggerEl = null) {
+  function _openHubImportDrawer(mode = "single", triggerEl = null) {
     if (
       triggerEl &&
       triggerEl !== document.activeElement &&
@@ -5691,7 +5644,7 @@ export function setupModels() {
     }
   }
 
-  function closeHubImportDrawer() {
+  function _closeHubImportDrawer() {
     if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.classList.add("hidden");
     if (hubImportDrawer) {
       if (_modalA11yController && typeof _modalA11yController.closeModal === "function") {
@@ -5702,8 +5655,10 @@ export function setupModels() {
     }
   }
 
-  window.openHubImportDrawer = openHubImportDrawer;
-  window.closeHubImportDrawer = closeHubImportDrawer;
+  registerUiActionHandlers({
+    openHubImportDrawer: _openHubImportDrawer,
+    closeHubImportDrawer: _closeHubImportDrawer,
+  });
 
   if (btnCloseHubImportDrawer) btnCloseHubImportDrawer.addEventListener("click", () => closeHubImportDrawer());
   if (hubImportDrawerBackdrop) hubImportDrawerBackdrop.addEventListener("click", () => closeHubImportDrawer());
@@ -6184,7 +6139,7 @@ export function setupModels() {
         const initPath = currentInstallTargetPath || "";
         const picked = await openNativeFolderDialog("Select Global Model Storage Directory", initPath);
         if (picked && picked.path) {
-          (typeof __set_currentInstallTargetPath === "function" ? __set_currentInstallTargetPath(picked.path) : (globalThis.currentInstallTargetPath = (picked.path)));
+          __set_currentInstallTargetPath(picked.path);
           try {
             const res = await fetch(`${API_BASE}/api/models/storage`, {
               method: "POST",
@@ -6233,7 +6188,7 @@ export function setupModels() {
             installModalPathInput.value = picked.path;
             checkInstallPathStorage(picked.path);
           }
-          (typeof __set_currentInstallTargetPath === "function" ? __set_currentInstallTargetPath(picked.path) : (globalThis.currentInstallTargetPath = (picked.path)));
+          __set_currentInstallTargetPath(picked.path);
         }
       } catch (err) {
         console.error("Browse error:", err);
@@ -6260,7 +6215,7 @@ export function setupModels() {
           checkInstallPathStorage(data.path);
         }
       } catch {
-        const fallbackPath = window.__HUGUR_CAPABILITIES__?.default_model_storage_path || "";
+        const fallbackPath = hugurCapabilities?.default_model_storage_path || "";
         if (installModalPathInput && fallbackPath) {
           installModalPathInput.value = fallbackPath;
           checkInstallPathStorage(fallbackPath);

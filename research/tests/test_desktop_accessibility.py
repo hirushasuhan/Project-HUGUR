@@ -627,6 +627,17 @@ const ctx = {
   },
 };
 ctx.window = ctx.window || {};
+ctx.__set_activeModel = (v) => { ctx.activeModel = v; };
+ctx._lifecycleHooks = {
+  getActiveModel: () => ctx.activeModel,
+  setActiveModel: (v) => { ctx.activeModel = v; },
+  isLocalModelName: (m) => ctx.isLocalModelName(m),
+  setPendingPreloadModel: (m) => { ctx._pendingPreloadModel = m; },
+  updateModelTriggerStatusBadge: () => ctx.updateModelTriggerStatusBadge(),
+  updateTriggerLabel: (m) => ctx.updateTriggerLabel(m),
+  updateVirtualModelsBarActive: (m) => ctx.updateVirtualModelsBarActive(m),
+  triggerActiveMemoryPolling: (v) => ctx.triggerActiveMemoryPolling(v),
+};
 vm.createContext(ctx);
 vm.runInContext(markdownCoreSrc, ctx);
 vm.runInContext(`${bundle}\n\n${navChangeSnippet}`, ctx);
@@ -894,6 +905,7 @@ const ctx = {
   },
 };
 ctx.window = ctx.window || {};
+ctx.setCurrentOpenFile = (v) => { ctx.currentOpenFile = v; };
 vm.createContext(ctx);
 vm.runInContext(markdownCoreSrc, ctx);
 vm.runInContext(bundle, ctx);

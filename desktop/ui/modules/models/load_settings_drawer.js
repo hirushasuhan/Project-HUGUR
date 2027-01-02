@@ -996,3 +996,13 @@ export function closeModelLoadSettingsDrawer(opts = {}) {
 if (typeof onDomReady === "function") {
   onDomReady(() => _initModelLoadSettingsDrawer());
 }
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("model-load-settings", {
+    isOpen: () => {
+      const el = document.getElementById("model-load-settings-drawer");
+      return Boolean(el && !el.classList.contains("hidden"));
+    },
+    close: (opts = {}) => closeModelLoadSettingsDrawer({ restoreFocus: opts.restoreFocus !== false }),
+  });
+}

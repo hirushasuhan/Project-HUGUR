@@ -447,6 +447,16 @@ function buildSandbox(indexedDB) {
     activeFolderMenuAnchor: null,
     activeFolderMenuRow: null,
     activeSessionId: null,
+    chatHistory: [],
+    __set_chatHistory(v) { sandbox.chatHistory = v; return v; },
+    __set_chatSessions(v) { sandbox.chatSessions = v; return v; },
+    __set_chatFolders(v) { sandbox.chatFolders = v; return v; },
+    __set_activeSessionId(v) { sandbox.activeSessionId = v; return v; },
+    __set_activeFolderMenu(v) { sandbox.activeFolderMenu = v; return v; },
+    __set_activeFolderMenuAnchor(v) { sandbox.activeFolderMenuAnchor = v; return v; },
+    __set_activeFolderMenuRow(v) { sandbox.activeFolderMenuRow = v; return v; },
+    __set_editingSessionId(v) { sandbox.editingSessionId = v; return v; },
+    __set_editingSessionReturnSelector(v) { sandbox.editingSessionReturnSelector = v; return v; },
   };
   sandbox.globalThis = sandbox;
   sandbox.uiState = sandbox;

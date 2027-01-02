@@ -20,6 +20,7 @@ from ..auth import (
     _get_adaptive_budget,
     _trace_collector,
 )
+from ..contracts import validate_sse_event
 from ..events import (
     _bridge_event_bus,
     _get_shared_deep_hardware_snapshot,
@@ -232,6 +233,9 @@ def handle_events_stream(handler: Any, mode: str = "foreground") -> None:
                 health_payload, sort_keys=True, ensure_ascii=False
             )
             last_memory_key = _compute_memory_event_key(memory_payload)
+            validate_sse_event(
+                "snapshot", snapshot_payload, stream="/api/events/stream"
+            )
             frame = f"id: {cursor}\nevent: snapshot\ndata: {json.dumps(snapshot_payload, ensure_ascii=False)}\n\n".encode()
             handler.wfile.write(frame)
             handler.wfile.flush()
@@ -277,6 +281,9 @@ def handle_events_stream(handler: Any, mode: str = "foreground") -> None:
                 h_json = json.dumps(health_payload, sort_keys=True, ensure_ascii=False)
                 if h_json != last_health_json:
                     last_health_json = h_json
+                    validate_sse_event(
+                        "health", health_payload, stream="/api/events/stream"
+                    )
                     frame = f"id: {cursor}\nevent: health\ndata: {h_json}\n\n".encode()
                     handler.wfile.write(frame)
                     handler.wfile.flush()
@@ -288,6 +295,9 @@ def handle_events_stream(handler: Any, mode: str = "foreground") -> None:
                 m_key = _compute_memory_event_key(memory_payload)
                 if m_key != last_memory_key:
                     last_memory_key = m_key
+                    validate_sse_event(
+                        "memory", memory_payload, stream="/api/events/stream"
+                    )
                     m_json = json.dumps(memory_payload, ensure_ascii=False)
                     frame = f"id: {cursor}\nevent: memory\ndata: {m_json}\n\n".encode()
                     handler.wfile.write(frame)
@@ -701,6 +711,7 @@ def handle_logs_stream(handler: Any, query_params: dict[str, list[str]]) -> None
             if len(matched_initial) > tail:
                 matched_initial = matched_initial[-tail:]
             for safe_item in matched_initial:
+                validate_sse_event("message", safe_item, stream="/api/logs/stream")
                 payload = (
                     f"data: {json.dumps(safe_item, ensure_ascii=False)}\n\n".encode()
                 )

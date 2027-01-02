@@ -572,21 +572,6 @@
     border-color: var(--btn-primary-hover);
   }
 
-  /* Active Project Banner */
-  .chat-project-banner {
-    background: var(--bg-surface);
-    border: 1px solid var(--border-strong);
-    border-left: 3px solid var(--text-main);
-    border-radius: var(--radius-sm);
-    padding: 8px 14px;
-    margin: 12px 24px 0 24px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    font-size: var(--text-xs);
-    color: var(--text-main);
-  }
-
   /* Temporary Chat Banner */
   .temporary-chat-banner {
     background: var(--bg-surface);

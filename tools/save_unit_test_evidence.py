@@ -107,7 +107,7 @@ def main() -> None:
         is_dirty=is_dirty,
     )
     run_suite_and_save(
-        "tools/test_sign_catalog.py",
+        "tools/tests/test_sign_catalog.py",
         evidence_dir / "test_sign_catalog.txt",
         "PAI Catalog Sign Tool Tests (9 Tests, ADR-013 & Findings EH, EK, EL, ER)",
         is_dirty=is_dirty,
@@ -125,31 +125,31 @@ def main() -> None:
         is_dirty=is_dirty,
     )
     run_suite_and_save(
-        "tools/test_build_payload.py",
+        "tools/tests/test_build_payload.py",
         evidence_dir / "test_build_payload.txt",
         "PAI Build Payload Unit Tests (19 Tests, Milestone P2/P3, Finding EO)",
         is_dirty=is_dirty,
     )
     run_suite_and_save(
-        "tools/test_launcher_and_zip.py",
+        "tools/tests/test_launcher_and_zip.py",
         evidence_dir / "test_launcher_and_zip.txt",
         "PAI Launcher and Portable Zip Tests (21 Tests, Milestone P2)",
         is_dirty=is_dirty,
     )
     run_suite_and_save(
-        "tools/test_installer_p5.py",
+        "tools/tests/test_installer_p5.py",
         evidence_dir / "test_installer_p5.txt",
         "PAI Inno Setup Installer Tests (20 Tests, Icon & Findings DK, DL, DM, DN, Milestone P5)",
         is_dirty=is_dirty,
     )
     run_suite_and_save(
-        "tools/test_make_catalog_input.py",
+        "tools/tests/test_make_catalog_input.py",
         evidence_dir / "test_make_catalog_input.txt",
         "PAI Catalog Input Generator Tests (16 Tests, ADR-013, Milestone C1, Findings FQ, FR, FS, FT, FU, FW, FX)",
         is_dirty=is_dirty,
     )
     run_suite_and_save(
-        "tools/test_check_pins.py",
+        "tools/tests/test_check_pins.py",
         evidence_dir / "test_check_pins.txt",
         "PAI Pin Consistency Check Tests (7 Tests, Milestone D1/D2, Findings GB, GD, GE)",
         is_dirty=is_dirty,

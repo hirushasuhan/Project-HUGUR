@@ -83,7 +83,14 @@ import {
   showPaiAlert,
 } from "../security/trust_drawer.js";
 import { currentColorMode, setColorMode } from "./preflight_runtime.js";
-import { API_BASE, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import {
+  API_BASE,
+  escapeHtml,
+  registerUiActionHandlers,
+  sanitizeImageDataUrl,
+  sanitizeUrl,
+  uiActionHandlers,
+} from "../state/store.js";
 import { WorkspaceContextStore } from "../state/workspace_context_store.js";
 import {
   CHAT_CONTENT_SURFACE_SELECTOR,
@@ -1135,9 +1142,7 @@ export async function applySoftwareUpdateAndRestart() {
 }
 
 // Helpers
-export function escapeHtml(text) {
-  return window.HugurMarkdownCore.escapeHtml(text);
-}
+export { escapeHtml };
 
 export function renderScrollableCodeRegion(contentHtml, options = {}) {
   return window.HugurMarkdownCore.renderScrollableCodeRegion(contentHtml, options);
@@ -1464,32 +1469,32 @@ document.addEventListener("click", (e) => {
 
   const stopCodeBtn = e.target.closest("[data-action='stop-code-block']");
   if (stopCodeBtn) {
-    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.stopFromButton === "function") {
-      window.HugurPythonRunner.stopFromButton(stopCodeBtn);
+    if (uiActionHandlers.HugurPythonRunner && typeof uiActionHandlers.HugurPythonRunner.stopFromButton === "function") {
+      uiActionHandlers.HugurPythonRunner.stopFromButton(stopCodeBtn);
     }
     return;
   }
 
   const runCodeBtn = e.target.closest("[data-action='run-code-block'], .btn-run-code");
   if (runCodeBtn) {
-    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.runFromButton === "function") {
-      window.HugurPythonRunner.runFromButton(runCodeBtn);
+    if (uiActionHandlers.HugurPythonRunner && typeof uiActionHandlers.HugurPythonRunner.runFromButton === "function") {
+      uiActionHandlers.HugurPythonRunner.runFromButton(runCodeBtn);
     }
     return;
   }
 
   const rerunCodeBtn = e.target.closest("[data-action='rerun-code-block']");
   if (rerunCodeBtn) {
-    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.rerunFromButton === "function") {
-      window.HugurPythonRunner.rerunFromButton(rerunCodeBtn);
+    if (uiActionHandlers.HugurPythonRunner && typeof uiActionHandlers.HugurPythonRunner.rerunFromButton === "function") {
+      uiActionHandlers.HugurPythonRunner.rerunFromButton(rerunCodeBtn);
     }
     return;
   }
 
   const clearCodeOutputBtn = e.target.closest("[data-action='clear-code-output']");
   if (clearCodeOutputBtn) {
-    if (window.HugurPythonRunner && typeof window.HugurPythonRunner.clearFromButton === "function") {
-      window.HugurPythonRunner.clearFromButton(clearCodeOutputBtn);
+    if (uiActionHandlers.HugurPythonRunner && typeof uiActionHandlers.HugurPythonRunner.clearFromButton === "function") {
+      uiActionHandlers.HugurPythonRunner.clearFromButton(clearCodeOutputBtn);
     }
     return;
   }
@@ -1787,7 +1792,7 @@ export function regeneratePrompt(promptOrTarget, targetOpts = {}) {
     dispatchOptions.topicId = topicId;
   }
 
-  (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(promptToSend) : (globalThis.lastSentPrompt = (promptToSend)));
+  __set_lastSentPrompt(promptToSend);
   dispatchChatRequest(promptToSend, botMsgId, attachments, userRecord, isTeam, dispatchOptions);
 }
 
@@ -2405,12 +2410,14 @@ export function setupDesktopContextMenu() {
     }
   }
 
-  window.switchCoworkSubnav = function(subview) {
-    if (coworkSubnavController) {
-      coworkSubnavController.sync(subview);
-    }
-    handleCoworkSubnavSideEffects(subview);
-  };
+  registerUiActionHandlers({
+    switchCoworkSubnav: function switchCoworkSubnav(subview) {
+      if (coworkSubnavController) {
+        coworkSubnavController.sync(subview);
+      }
+      handleCoworkSubnavSideEffects(subview);
+    },
+  });
 
   function initCoworkSubnav() {
     coworkSubnavController = AriaTabController.createTablist({
@@ -2526,7 +2533,7 @@ export function setupDesktopContextMenu() {
     WorkspaceContextStore.setActiveRunFolder(finalVal || activeProjectPath || "");
   }
 
-  window.populateCoworkRunComposerSelectors = function populateCoworkRunComposerSelectors(options = {}) {
+  const populateCoworkRunComposerSelectors = function populateCoworkRunComposerSelectors(options = {}) {
     if (coworkFolderSelect) {
       if (options && Array.isArray(options.folders)) {
         _renderRunComposerFolderOptions(options.folders, {
@@ -2712,7 +2719,7 @@ export function setupDesktopContextMenu() {
     handoffModal.classList.add("hidden");
     delete handoffModal.dataset.taskId;
   }
-  window.closeCoworkHandoffModal = closeCoworkHandoffModal;
+  registerUiActionHandlers({ closeCoworkHandoffModal });
 
   function openCoworkHandoffModal(task) {
     if (!handoffModal || !task) return;
@@ -2782,7 +2789,7 @@ export function setupDesktopContextMenu() {
     handoffModal.classList.remove("hidden");
     decisionsEl?.focus();
   }
-  window.openCoworkHandoffModal = openCoworkHandoffModal;
+  registerUiActionHandlers({ openCoworkHandoffModal, populateCoworkRunComposerSelectors });
 
   btnCloseHandoffModal?.addEventListener("click", closeCoworkHandoffModal);
   btnCancelHandoffModal?.addEventListener("click", closeCoworkHandoffModal);

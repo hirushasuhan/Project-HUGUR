@@ -2,12 +2,13 @@
 """
 Release Version Alignment Checker for HUGUR AI.
 
-Validates that the release version matches the five canonical release metadata files:
+Validates that the release version matches the six canonical release metadata files:
   1. VERSION (line 1)
   2. desktop/ui/VERSION (line 1)
   3. desktop/ui/index.html (#update-status-title)
   4. desktop/src-tauri/Cargo.toml ([package].version)
   5. desktop/src-tauri/tauri.conf.json (version)
+  6. pyproject.toml ([project].version, canonical PEP 440 equivalent)
 
 Treats core/Cargo.toml as an independent crate version unless --include-core-crate
 is explicitly enabled. Fails closed (exit code 1) on any mismatch or missing file.
@@ -20,6 +21,7 @@ import json
 import re
 import sys
 import tomllib
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -36,6 +38,18 @@ SEMVER_REGEX = re.compile(
 UI_HTML_VERSION_REGEX = re.compile(
     r"(?<![0-9A-Za-z._-])([vV]?\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)(?![0-9A-Za-z_-])"
 )
+SEMVER_PRERELEASE_REGEX = re.compile(
+    r"^(?P<kind>alpha|beta|rc|dev)\.(?P<num>0|[1-9]\d*)$"
+)
+CANONICAL_PEP440_REGEX = re.compile(
+    r"^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:(?:a|b|rc|\.dev)(?:0|[1-9]\d*))?$"
+)
+_PEP440_PRERELEASE_PREFIX: dict[str, str] = {
+    "alpha": "a",
+    "beta": "b",
+    "rc": "rc",
+    "dev": ".dev",
+}
 
 
 def normalize_version(raw: str) -> str:
@@ -46,6 +60,62 @@ def normalize_version(raw: str) -> str:
             f"Invalid semantic version '{raw}'. Expected format: X.Y.Z or X.Y.Z-prerelease"
         )
     return cleaned
+
+
+def semver_to_pep440(raw: str) -> str:
+    """Convert a canonical SemVer string to its canonical PEP 440 equivalent.
+
+    Supported mappings:
+      - X.Y.Z          -> X.Y.Z
+      - X.Y.Z-alpha.N  -> X.Y.ZaN
+      - X.Y.Z-beta.N   -> X.Y.ZbN
+      - X.Y.Z-rc.N     -> X.Y.ZrcN
+      - X.Y.Z-dev.N    -> X.Y.Z.devN
+
+    Fails closed with ValueError and remediation guidance if the SemVer string
+    cannot map unambiguously to canonical PEP 440.
+    """
+    cleaned = normalize_version(raw)
+    match = SEMVER_REGEX.match(cleaned)
+    if match is None:
+        raise ValueError(
+            f"Invalid semantic version '{raw}'. Expected format: X.Y.Z or X.Y.Z-prerelease"
+        )
+
+    major = match.group("major")
+    minor = match.group("minor")
+    patch = match.group("patch")
+    prerelease = match.group("prerelease")
+
+    for part in (major, minor, patch):
+        if len(part) > 1 and part.startswith("0"):
+            raise ValueError(
+                f"Cannot unambiguously map SemVer '{cleaned}' to canonical PEP 440: "
+                "major/minor/patch components must not have leading zeros. "
+                "Use canonical numeric components (e.g. '1.5.4' or '1.5.4-beta.9')."
+            )
+
+    base = f"{major}.{minor}.{patch}"
+    if prerelease is None:
+        return base
+
+    pre_match = SEMVER_PRERELEASE_REGEX.match(prerelease)
+    if pre_match is None:
+        raise ValueError(
+            f"Cannot unambiguously map SemVer prerelease '{cleaned}' to canonical PEP 440. "
+            "Use one of the supported prerelease formats: "
+            "X.Y.Z-alpha.N (aN), X.Y.Z-beta.N (bN), X.Y.Z-rc.N (rcN), or X.Y.Z-dev.N (.devN) "
+            "with a non-negative integer N without leading zeros."
+        )
+
+    kind = pre_match.group("kind")
+    num = pre_match.group("num")
+    pep440 = f"{base}{_PEP440_PRERELEASE_PREFIX[kind]}{num}"
+    if not CANONICAL_PEP440_REGEX.match(pep440):
+        raise ValueError(
+            f"Converted version '{pep440}' from '{cleaned}' is not canonical PEP 440."
+        )
+    return pep440
 
 
 def _read_plain_version_file(path: Path) -> str:
@@ -66,6 +136,20 @@ def _read_cargo_toml_version(path: Path) -> str:
     if not isinstance(version, str) or not version.strip():
         raise ValueError(f"Missing [package].version in {path}")
     return version.strip().lstrip("vV")
+
+
+def _read_pyproject_toml_version(path: Path) -> str:
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing pyproject.toml file: {path}")
+    with open(path, "rb") as f:
+        data = tomllib.load(f)
+    project = data.get("project")
+    if not isinstance(project, dict):
+        raise ValueError(f"Missing [project].version in {path}")
+    version = project.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError(f"Missing [project].version in {path}")
+    return version
 
 
 def _read_tauri_conf_version(path: Path) -> str:
@@ -138,7 +222,7 @@ def read_release_versions(
 
     Returns (versions_by_rel_path, read_errors).
     """
-    targets: list[tuple[str, Path, object]] = [
+    targets: list[tuple[str, Path, Callable[[Path], str]]] = [
         ("VERSION", repo_root / "VERSION", _read_plain_version_file),
         (
             "desktop/ui/VERSION",
@@ -159,6 +243,11 @@ def read_release_versions(
             "desktop/src-tauri/tauri.conf.json",
             repo_root / "desktop" / "src-tauri" / "tauri.conf.json",
             _read_tauri_conf_version,
+        ),
+        (
+            "pyproject.toml",
+            repo_root / "pyproject.toml",
+            _read_pyproject_toml_version,
         ),
     ]
     if include_core_crate:
@@ -215,8 +304,30 @@ def verify_release_versions(
             errors.insert(0, f"VERSION: {exc}")
             return False, root_ver, versions, errors
 
+    expected_pep440: str | None = None
+    try:
+        expected_pep440 = semver_to_pep440(target)
+    except ValueError as exc:
+        errors.append(f"pyproject.toml: {exc}")
+
     for label, actual in versions.items():
-        if actual != target:
+        if label == "pyproject.toml":
+            if not CANONICAL_PEP440_REGEX.match(actual):
+                if expected_pep440 is not None:
+                    errors.append(
+                        f"pyproject.toml: non-canonical PEP 440 version '{actual}'; "
+                        f"expected canonical PEP 440 '{expected_pep440}' (for '{target}')"
+                    )
+                else:
+                    errors.append(
+                        f"pyproject.toml: non-canonical PEP 440 version '{actual}'"
+                    )
+            elif expected_pep440 is not None and actual != expected_pep440:
+                errors.append(
+                    f"pyproject.toml: expected PEP 440 '{expected_pep440}' "
+                    f"(for '{target}'), found '{actual}'"
+                )
+        elif actual != target:
             errors.append(f"{label}: expected '{target}', found '{actual}'")
 
     return len(errors) == 0, target, versions, errors
@@ -252,13 +363,29 @@ def main(argv: list[str] | None = None) -> int:
         include_core_crate=args.include_core_crate,
     )
 
+    expected_pep440: str | None = None
+    if target:
+        try:
+            expected_pep440 = semver_to_pep440(target)
+        except ValueError:
+            expected_pep440 = None
+
     print("=" * 72)
     print("HUGUR AI RELEASE VERSION ALIGNMENT CHECK")
     print(f"Expected Version: {target or '(unresolved)'}")
+    print(f"Expected PEP 440 Version: {expected_pep440 or '(unresolved)'}")
     print(f"Include core/Cargo.toml: {args.include_core_crate}")
     print("=" * 72)
     for label, actual in versions.items():
-        status = "MATCH" if actual == target else "MISMATCH"
+        if label == "pyproject.toml":
+            is_match = (
+                expected_pep440 is not None
+                and bool(CANONICAL_PEP440_REGEX.match(actual))
+                and actual == expected_pep440
+            )
+        else:
+            is_match = actual == target
+        status = "MATCH" if is_match else "MISMATCH"
         print(f"  [{status:8s}] {label}: {actual}")
 
     if not passed:

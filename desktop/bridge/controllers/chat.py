@@ -23,6 +23,7 @@ from ..chat_pipeline_post import (
     _persist_chat_turn_and_enrich,
     _should_queue_local_compare_models,
 )
+from ..contracts import validate_sse_event
 from ..events import _CHAT_SSE_LOCK, _MAX_CHAT_SSE_CLIENTS, _is_socket_closed
 from ..lazy import (
     _DAG_UNSET,
@@ -186,7 +187,9 @@ def handle_chat_stream(handler: Any, task_id: str, offset: int = 0) -> None:
 
                 for idx, ev in batch:
                     ev_type = str(ev.get("type") or "message")
-                    ev_data = json.dumps(ev.get("data") or {}, ensure_ascii=False)
+                    ev_obj = ev.get("data") or {}
+                    validate_sse_event(ev_type, ev_obj, stream="/api/chat/stream")
+                    ev_data = json.dumps(ev_obj, ensure_ascii=False)
                     frame = f"id: {idx}\nevent: {ev_type}\ndata: {ev_data}\n\n".encode()
                     handler.wfile.write(frame)
                     handler.wfile.flush()
@@ -195,6 +198,7 @@ def handle_chat_stream(handler: Any, task_id: str, offset: int = 0) -> None:
 
                 if terminal and terminal_ev is not None:
                     t_type, t_payload = terminal_ev
+                    validate_sse_event(t_type, t_payload, stream="/api/chat/stream")
                     frame = f"id: {cursor}\nevent: {t_type}\ndata: {json.dumps(t_payload, ensure_ascii=False)}\n\n".encode()
                     handler.wfile.write(frame)
                     handler.wfile.flush()

@@ -23,6 +23,7 @@ from typing import Any
 sys.dont_write_bytecode = True
 
 from ..chat_jobs import _agent_executor
+from ..contracts import validate_sse_event
 from ..events import (
     _HUB_QUEUE_SSE_LOCK,
     _MAX_HUB_QUEUE_SSE_CLIENTS,
@@ -298,12 +299,14 @@ def handle_hub_queue_stream(handler: Any) -> None:
             "jobs": _hub_download_mgr.list_jobs(),
             "ts": time.time(),
         }
+        validate_sse_event("message", init_payload, stream="/api/hub/queue/stream")
         handler.wfile.write(f"data: {json.dumps(init_payload)}\n\n".encode())
         handler.wfile.flush()
         deadline = time.time() + 120.0
         while time.time() < deadline:
             try:
                 ev = sub_q.get(timeout=5.0)
+                validate_sse_event("message", ev, stream="/api/hub/queue/stream")
                 handler.wfile.write(f"data: {json.dumps(ev)}\n\n".encode())
                 handler.wfile.flush()
             except _queue.Empty:
@@ -634,6 +637,7 @@ def handle_pull_model(handler: Any, body: dict[str, Any]) -> None:
         handler.close_connection = True
 
     def _emit_sse(obj: dict[str, Any]) -> None:
+        validate_sse_event("message", obj, stream="/api/models/pull")
         try:
             handler.wfile.write(f"data: {json.dumps(obj)}\n\n".encode())
             handler.wfile.flush()

@@ -320,6 +320,7 @@ class TestSkillEditorGuardrails(unittest.TestCase):
                 # 1. Open skill editor in edit mode via card button
                 page.locator(".btn-edit-skill-md").click()
                 page.locator("#skill-distill-modal").wait_for(state="visible")
+                page.locator("#skill-draft-loading").wait_for(state="hidden")
                 page.wait_for_function(
                     "() => document.getElementById('skill-draft-tags')?.value === 'python, fastapi'"
                 )
@@ -415,6 +416,7 @@ class TestSkillEditorGuardrails(unittest.TestCase):
 
                 page.locator(".btn-edit-skill-md").click()
                 page.locator("#skill-distill-modal").wait_for(state="visible")
+                page.locator("#skill-draft-loading").wait_for(state="hidden")
                 page.wait_for_function(
                     "() => document.getElementById('skill-draft-tags')?.value === 'python, fastapi, bootstrap, api'"
                 )
@@ -435,6 +437,7 @@ class TestSkillEditorGuardrails(unittest.TestCase):
                 page.wait_for_function(
                     "() => (document.getElementById('skill-draft-md')?.value || '').includes('Optimized by AutoResearch')"
                 )
+                page.locator("#skill-draft-loading").wait_for(state="hidden")
                 self.assertEqual(len(self.state["update_calls"]), update_before + 1)
                 self.assertEqual(len(self.state["optimize_calls"]), 1)
 

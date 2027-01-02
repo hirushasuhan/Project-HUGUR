@@ -595,8 +595,10 @@ class TestLauncherAndBridgeReleaseResolution(unittest.TestCase):
                 json.dumps({"highest_seen": "1.5.2"}), encoding="utf-8"
             )
 
-            orig_sys_path = list(sys.path)
-            with patch.dict(os.environ, {}, clear=False):
+            with (
+                patch.object(sys, "path", list(sys.path)),
+                patch.dict(os.environ, {}, clear=False),
+            ):
                 ok, srv, port, tok = desktop_launcher.start_bridge_server(
                     pai_dir=pai_dir
                 )
@@ -621,7 +623,6 @@ class TestLauncherAndBridgeReleaseResolution(unittest.TestCase):
                     if srv is not None:
                         srv.shutdown()
                         srv.server_close()
-                    sys.path[:] = orig_sys_path
 
 
 class TestCrossPlatformTeardownAndSupervisedLifecycle(unittest.TestCase):

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hugur-ai"
-version = "1.5.4b9"
+version = "1.5.4b10"
 description = "HUGUR AI (PAI) local-first privacy-first agentic workstation"
 requires-python = ">=3.12"
 dependencies = []
@@ -39,7 +39,7 @@ testpaths = [
     "tests",
     "research/tests",
     "desktop/scripts",
-    "tools",
+    "tools/tests",
 ]
 
 [tool.ruff]

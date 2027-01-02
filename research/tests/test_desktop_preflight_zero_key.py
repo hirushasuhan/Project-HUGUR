@@ -162,7 +162,9 @@ class TestPreflightAndZeroKeyFallback(unittest.TestCase):
         app_js = read_desktop_ui_js()
         index_html = (DESKTOP_DIR / "ui" / "index.html").read_text(encoding="utf-8")
 
-        dom_start = app_js.index('document.addEventListener("DOMContentLoaded"')
+        dom_start = app_js.index(
+            'document.addEventListener("DOMContentLoaded", async () => {'
+        )
         dom_end = app_js.index("setupWindowLifecycleCoordinator();", dom_start)
         startup_block = app_js[dom_start:dom_end]
         reveal_idx = startup_block.index('invokeTauri("app_window_ready")')
@@ -443,6 +445,7 @@ const sandbox = {
   showToast: () => {},
   showPreflightModal: () => {},
   pullModel: () => {},
+  _lifecycleHooks: { setOpenOnlineConsentModalFn: (fn) => { sandbox.openOnlineConsentModalFn = fn; } },
   console,
 };
 

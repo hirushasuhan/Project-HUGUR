@@ -631,6 +631,9 @@ const assert = require("assert");
 let activeSessionId = null;
 let chatSessions = [];
 let chatHistory = [];
+function __set_activeSessionId(v) {{ activeSessionId = v; return v; }}
+function __set_chatSessions(v) {{ chatSessions = v; return v; }}
+function __set_chatHistory(v) {{ chatHistory = v; return v; }}
 const uiState = {{
   get activeSessionId() {{ return activeSessionId; }},
   set activeSessionId(v) {{ activeSessionId = v; }},

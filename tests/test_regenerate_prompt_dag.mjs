@@ -226,6 +226,9 @@ function createRegenerateHarness({
     clearFollowupGhostText() {},
     clearRenderedFollowupChips() {},
     syncSendButtonForActiveSession() {},
+    __set_lastSentPrompt(v) {
+      sandbox.lastSentPrompt = v;
+    },
     renderChatHistorySidebar() {},
     refreshMemoryOptimizerPill() {},
     getActiveSessionInferenceParams() {

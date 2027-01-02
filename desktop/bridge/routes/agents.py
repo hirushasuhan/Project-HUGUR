@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 
 from ..chat_jobs import _chat_job_manager
 from ..chat_pipeline import _execute_local_ollama_query, _is_ephemeral_request
+from ..contracts import SkillsOptimizeRequest, validate_payload
 from ..controllers.skills_runtime import (
     handle_antigravity_run,
     handle_antigravity_status,
@@ -248,6 +249,12 @@ def post_antigravity_run(self: Any, ctx: RouteContext) -> None:
 
 def post_skills_optimize(self: Any, ctx: RouteContext) -> None:
     body = ctx.body or {}
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, SkillsOptimizeRequest)
+        else validate_payload(SkillsOptimizeRequest, body)
+    )
     if _is_ephemeral_request(body):
         self._send_json(
             {
@@ -258,20 +265,12 @@ def post_skills_optimize(self: Any, ctx: RouteContext) -> None:
         )
         return
     _ensure_agency_presets_seeded_once()
-    skill_id = str(body.get("skill_id") or "").strip()
-    proj_p = str(body.get("project_path") or "").strip()
-    scenarios = (
-        body.get("scenarios") if isinstance(body.get("scenarios"), list) else None
-    )
-    criteria = body.get("criteria") if isinstance(body.get("criteria"), list) else None
-    try:
-        rounds = max(1, min(int(body.get("max_rounds") or 2), 4))
-        call_budget = max(1, min(int(body.get("max_model_calls") or 64), 128))
-    except (TypeError, ValueError, OverflowError):
-        self._send_json(
-            {"success": False, "error": "Invalid optimizer budget."}, status=400
-        )
-        return
+    skill_id = req.skill_id.strip()
+    proj_p = req.project_path.strip()
+    scenarios = req.scenarios
+    criteria = req.criteria
+    rounds = req.max_rounds
+    call_budget = req.max_model_calls
     active_m = get_current_model()
     local_m_list, _ = get_all_installed_local_models()
     inst_names = [m["name"] for m in local_m_list]
@@ -298,13 +297,9 @@ def post_skills_optimize(self: Any, ctx: RouteContext) -> None:
         criteria=criteria,
         max_rounds=rounds,
         project_path=proj_p,
-        held_out_scenarios=(
-            body.get("held_out_scenarios")
-            if isinstance(body.get("held_out_scenarios"), list)
-            else None
-        ),
+        held_out_scenarios=req.held_out_scenarios,
         max_model_calls=call_budget,
-        apply_changes=body.get("apply_changes") is True,
+        apply_changes=req.apply_changes,
     )
     self._send_json(opt_res, status=200 if opt_res.get("success") else 400)
 
@@ -778,7 +773,11 @@ def register_routes(registry: RouteRegistry) -> None:
         namespace="agents",
     )
     registry.register(
-        "POST", "/api/skills/optimize", post_skills_optimize, namespace="agents"
+        "POST",
+        "/api/skills/optimize",
+        post_skills_optimize,
+        namespace="agents",
+        request_schema=SkillsOptimizeRequest,
     )
     registry.register(
         "POST", "/api/plugins/save", post_plugins_save, namespace="agents"

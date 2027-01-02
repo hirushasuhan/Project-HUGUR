@@ -170,7 +170,6 @@
     grid-template-columns: repeat(auto-fill, minmax(min(275px, 100%), 1fr));
     gap: 14px;
   }
-  .recommended-model-card,
   .model-card,
   .configured-model-card {
     background: var(--bg-surface);
@@ -186,7 +185,6 @@
     transition: border-color 0.14s ease, background-color 0.14s ease;
     position: relative;
   }
-  .recommended-model-card:hover,
   .model-card:hover {
     background: var(--bg-card-hover);
     border-color: var(--border-strong);
@@ -200,8 +198,8 @@
   [data-theme="light"] .model-card.active,
   [data-theme="light"] .configured-model-card.active { background: var(--bg-active); }
 
-  .rec-model-header, .model-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; min-width: 0; width: 100%; }
-  .rec-model-name, .model-name {
+  .model-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; min-width: 0; width: 100%; }
+  .model-name {
     font-family: var(--font-mono);
     font-weight: 700;
     font-size: var(--text-sm);
@@ -212,17 +210,6 @@
     min-width: 0;
     max-width: 100%;
   }
-  .rec-model-size {
-    font-size: var(--text-xs);
-    font-family: var(--font-mono);
-    color: var(--text-main);
-    background: var(--bg-base);
-    border: 1px solid var(--border-subtle);
-    padding: 2px 7px;
-    border-radius: var(--radius-xs);
-  }
-  .rec-model-desc { font-size: var(--text-xs); color: var(--text-muted); line-height: 1.45; flex: 1; }
-  .rec-model-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; }
   .rec-fit-badge {
     display: inline-flex;
     align-items: center;
@@ -250,28 +237,6 @@
     background: var(--status-danger-bg);
     border-color: var(--status-danger-border);
     color: var(--status-danger-fg);
-  }
-
-  .rec-category-pill {
-    padding: 5px 12px;
-    border-radius: var(--radius-full);
-    border: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
-    color: var(--text-muted);
-    font-size: var(--text-xs);
-    font-weight: 500;
-    cursor: pointer;
-    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
-  }
-  .rec-category-pill:hover {
-    color: var(--text-main);
-    border-color: var(--border-strong);
-  }
-  .rec-category-pill.active {
-    background: var(--text-main);
-    color: var(--bg-base);
-    border-color: var(--text-main);
-    font-weight: 600;
   }
 
   .custom-model-card-header {

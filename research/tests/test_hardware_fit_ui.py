@@ -233,8 +233,8 @@ class TestUnifiedHardwareFitUI(unittest.TestCase):
         self.assertIn("m.is_active = isSameModelTag(m.name, modelName)", fn_body)
         self.assertIn("renderInstalledModels(availableModels)", fn_body)
         self.assertIn("populateModelSelectors(availableModels || [])", fn_body)
-        # Both header selector change handler and Model Manager switchModel call the sync helper
-        self.assertIn("syncActiveModelAcrossViews(selected)", self.js)
+        # Both header selector change handler (via _lifecycleHooks) and Model Manager switchModel call the sync helper
+        self.assertIn("_lifecycleHooks.syncActiveModelAcrossViews", self.js)
         self.assertIn("syncActiveModelAcrossViews(modelName)", self.js)
 
     def test_fit_labels_match_real_preflight_and_negative_controls(self) -> None:

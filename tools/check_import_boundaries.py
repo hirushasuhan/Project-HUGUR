@@ -36,27 +36,17 @@ if hasattr(sys.stderr, "reconfigure"):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Trust-root-protected tools/ scripts (mirrored from tools/check_trust_root.py)
-# that are deferred from sys.path cleanup unless authorized under trust-root-approved.
+# Trust-root-protected tools/ files derived directly from tools/check_trust_root.py
+# (single source of truth; zero drift from PROTECTED_TRUST_ROOT_FILES).
+try:
+    from tools import check_trust_root as _check_trust_root
+except ModuleNotFoundError:
+    import check_trust_root as _check_trust_root  # type: ignore[no-redef]
+
 PROTECTED_TOOL_FILES: frozenset[str] = frozenset(
-    {
-        "tools/apply_ruleset.py",
-        "tools/check_codeowners_parity.py",
-        "tools/check_n_plus_1.py",
-        "tools/check_pins.py",
-        "tools/check_release_version.py",
-        "tools/check_ruleset_drift.py",
-        "tools/check_secrets.py",
-        "tools/check_subprocess_win32.py",
-        "tools/check_threat_model_sync.py",
-        "tools/check_trust_root.py",
-        "tools/check_unsafe_isolation.py",
-        "tools/ci_gate_runner.py",
-        "tools/detect_desktop_ci_changes.py",
-        "tools/playwright_test_helper.py",
-        "tools/release_manifest.py",
-        "tools/windows_parity_run.py",
-    }
+    path
+    for path in _check_trust_root.PROTECTED_TRUST_ROOT_FILES
+    if path.startswith("tools/") and not path.endswith("/")
 )
 
 # Directories skipped during tree traversal
@@ -122,21 +112,41 @@ class BoundaryViolation:
         return f"{self.rel_path}:{self.lineno}: [{self.rule}] {self.message}"
 
 
+def _is_sys_path_attr(node: ast.AST) -> bool:
+    """Return True if node is the `sys.path` attribute expression."""
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "path"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "sys"
+    )
+
+
 def _is_sys_path_mutation(node: ast.AST) -> str | None:
-    """Return method name ('insert' or 'append') if node calls sys.path.insert/append."""
-    if not isinstance(node, ast.Call):
+    """Return mutation kind if node mutates `sys.path` (method call, slice/item assign, +=, or del)."""
+    if isinstance(node, ast.Call):
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and func.attr in ("insert", "append", "extend", "clear")
+            and _is_sys_path_attr(func.value)
+        ):
+            return func.attr
         return None
-    func = node.func
-    if not isinstance(func, ast.Attribute) or func.attr not in ("insert", "append"):
+    if isinstance(node, ast.Assign):
+        for target in node.targets:
+            if isinstance(target, ast.Subscript) and _is_sys_path_attr(target.value):
+                return "slice_assign"
         return None
-    owner = func.value
-    if (
-        isinstance(owner, ast.Attribute)
-        and owner.attr == "path"
-        and isinstance(owner.value, ast.Name)
-        and owner.value.id == "sys"
-    ):
-        return func.attr
+    if isinstance(node, ast.AugAssign):
+        if _is_sys_path_attr(node.target):
+            return "aug_assign"
+        return None
+    if isinstance(node, ast.Delete):
+        for target in node.targets:
+            if isinstance(target, ast.Subscript) and _is_sys_path_attr(target.value):
+                return "del_slice"
+        return None
     return None
 
 
@@ -144,11 +154,9 @@ def _should_check_sys_path(rel_path: str) -> bool:
     """Return True if rel_path is subject to the NO_SYS_PATH_MUTATION rule."""
     if rel_path.startswith("research/eval_sets/"):
         return False
-    if rel_path == "research/tests/_bootstrap.py":
+    if rel_path in ("research/tests/_bootstrap.py", "tools/tests/_bootstrap.py"):
         return False
     if rel_path in PROTECTED_TOOL_FILES:
-        return False
-    if rel_path.startswith("tools/test_"):
         return False
     return True
 
@@ -360,13 +368,21 @@ def scan_file(
         if check_syspath:
             mut_method = _is_sys_path_mutation(node)
             if mut_method is not None:
+                if mut_method in ("insert", "append", "extend", "clear"):
+                    mut_desc = f"sys.path.{mut_method}() call"
+                elif mut_method == "slice_assign":
+                    mut_desc = "sys.path[...] subscript/slice assignment"
+                elif mut_method == "aug_assign":
+                    mut_desc = "sys.path augmented assignment"
+                else:
+                    mut_desc = "sys.path subscript/slice deletion"
                 violations.append(
                     BoundaryViolation(
                         rel_path=rel_path,
                         lineno=getattr(node, "lineno", 1),
                         rule="NO_SYS_PATH_MUTATION",
                         message=(
-                            f"Forbidden runtime sys.path.{mut_method}() call; "
+                            f"Forbidden runtime {mut_desc}; "
                             "resolve imports via canonical package roots."
                         ),
                     )

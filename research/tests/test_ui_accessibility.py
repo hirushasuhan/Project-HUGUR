@@ -245,7 +245,7 @@ class TestDesktopUiAccessibility(unittest.TestCase):
         self.assertIn("function renderAccessibleIconButtonHtml(", self.app_js_text)
         self.assertIn("function createAccessibleIconButton(", self.app_js_text)
         self.assertIn("function createLabeledField(", self.app_js_text)
-        self.assertIn("window.HugurDomHelpers", self.app_js_text)
+        self.assertIn("const HugurDomHelpers = {", self.app_js_text)
 
         for cls_name in (
             "toast-close",

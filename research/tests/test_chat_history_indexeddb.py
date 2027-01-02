@@ -498,6 +498,16 @@ function buildSandbox({ localStorage, indexedDB }) {
     chatSessions: [],
     activeSessionId: null,
     chatHistory: [],
+    __set_editingSessionId(v) { sandbox.editingSessionId = v; return v; },
+    __set_editingSessionReturnSelector(v) { sandbox.editingSessionReturnSelector = v; return v; },
+    __set_activeSessionId(v) { sandbox.activeSessionId = v; return v; },
+    __set_chatSessions(v) { sandbox.chatSessions = v; return v; },
+    __set_chatHistory(v) { sandbox.chatHistory = v; return v; },
+    __set_chatHistorySearchQuery(v) { sandbox.chatHistorySearchQuery = v; return v; },
+    __set_activeRowExportMenu(v) { sandbox.activeRowExportMenu = v; return v; },
+    __set_activeRowExportRow(v) { sandbox.activeRowExportRow = v; return v; },
+    __set_lastSidebarClickId(v) { sandbox.lastSidebarClickId = v; return v; },
+    __set_lastSidebarClickAt(v) { sandbox.lastSidebarClickAt = v; return v; },
     showToast(msg, type) {
       toasts.push({ msg, type });
     },

@@ -1058,6 +1058,166 @@ class TestTrustRootNegativeControls(unittest.TestCase):
                     self.assertIn("PR DIFF GUARD: FAIL", buf.getvalue())
                     self.assertIn(representative, buf.getvalue())
 
+    def test_floor_manifest_monotonic_ratchet_allows_increases_and_blocks_decreases(
+        self,
+    ):
+        fake_repo = self.tmp / "floor_ratchet_repo"
+        (fake_repo / "research").mkdir(parents=True)
+        (fake_repo / "docs").mkdir(parents=True)
+        (fake_repo / "tools").mkdir(parents=True)
+
+        for py_file in (REPO_ROOT / "research").glob("*.py"):
+            shutil.copyfile(py_file, fake_repo / "research" / py_file.name)
+        for pkg_dir in (REPO_ROOT / "research").glob("_*_pkg"):
+            if pkg_dir.is_dir():
+                shutil.copytree(
+                    pkg_dir,
+                    fake_repo / "research" / pkg_dir.name,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+                )
+        shutil.copyfile(
+            REPO_ROOT / "research" / "trust.json",
+            fake_repo / "research" / "trust.json",
+        )
+        shutil.copyfile(
+            REPO_ROOT / "docs" / "CONSTITUTION.md",
+            fake_repo / "docs" / "CONSTITUTION.md",
+        )
+
+        manifest_path = fake_repo / "tools" / "ci_gate_floors.json"
+        base_manifest = {
+            "schema_version": 1,
+            "floors": {
+                "sandbox-suite": {"win32": 36, "linux": 28},
+                "desktop-scripts": {"win32": 53, "linux": 53},
+            },
+        }
+        manifest_path.write_text(
+            json.dumps(base_manifest, indent=2) + "\n", encoding="utf-8"
+        )
+
+        def _git(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", *args],
+                cwd=fake_repo,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+        _git("init")
+        _git("config", "user.email", "test@example.com")
+        _git("config", "user.name", "Test User")
+        _git("add", ".")
+        _git("commit", "-m", "base commit with floor manifest")
+        base_sha = _git("rev-parse", "HEAD").stdout.strip()
+
+        # 1. Raising floors and adding a new mode passes WITHOUT trust-root-approved.
+        raised_manifest = {
+            "schema_version": 1,
+            "floors": {
+                "sandbox-suite": {"win32": 40, "linux": 28},
+                "desktop-scripts": {"win32": 55, "linux": 55},
+                "js-suite": {"win32": 25, "linux": 25},
+            },
+        }
+        manifest_path.write_text(
+            json.dumps(raised_manifest, indent=2) + "\n", encoding="utf-8"
+        )
+        _git("add", "tools/ci_gate_floors.json")
+        _git("commit", "-m", "raise floors monotonically")
+
+        buf_up = io.StringIO()
+        with redirect_stdout(buf_up):
+            rc_up = check_trust_root.main(
+                [
+                    "--repo-root",
+                    str(fake_repo),
+                    "--pr-base-ref",
+                    base_sha,
+                    "--pr-labels",
+                    "",
+                ]
+            )
+        self.assertEqual(rc_up, 0, buf_up.getvalue())
+        self.assertIn("PR DIFF GUARD: PASS", buf_up.getvalue())
+        self.assertIn("monotonic floor update verified", buf_up.getvalue())
+
+        # 2. Lowering any floor fails closed WITHOUT trust-root-approved.
+        lowered_manifest = {
+            "schema_version": 1,
+            "floors": {
+                "sandbox-suite": {"win32": 35, "linux": 28},
+                "desktop-scripts": {"win32": 53, "linux": 53},
+            },
+        }
+        manifest_path.write_text(
+            json.dumps(lowered_manifest, indent=2) + "\n", encoding="utf-8"
+        )
+        _git("add", "tools/ci_gate_floors.json")
+        _git("commit", "-m", "lower sandbox win32 floor")
+
+        buf_down = io.StringIO()
+        with redirect_stdout(buf_down):
+            rc_down = check_trust_root.main(
+                [
+                    "--repo-root",
+                    str(fake_repo),
+                    "--pr-base-ref",
+                    base_sha,
+                    "--pr-labels",
+                    "",
+                ]
+            )
+        self.assertEqual(rc_down, 1, buf_down.getvalue())
+        self.assertIn("PR DIFF GUARD: FAIL", buf_down.getvalue())
+        self.assertIn("decreased from 36 to 35", buf_down.getvalue())
+
+        # 3. With trust-root-approved label, lowering a floor passes.
+        buf_approved = io.StringIO()
+        with redirect_stdout(buf_approved):
+            rc_approved = check_trust_root.main(
+                [
+                    "--repo-root",
+                    str(fake_repo),
+                    "--pr-base-ref",
+                    base_sha,
+                    "--pr-labels",
+                    "trust-root-approved",
+                ]
+            )
+        self.assertEqual(rc_approved, 0, buf_approved.getvalue())
+        self.assertIn("PR DIFF GUARD: PASS", buf_approved.getvalue())
+
+        # 4. Removing a mode fails closed WITHOUT trust-root-approved.
+        removed_mode_manifest = {
+            "schema_version": 1,
+            "floors": {
+                "sandbox-suite": {"win32": 36, "linux": 28},
+            },
+        }
+        manifest_path.write_text(
+            json.dumps(removed_mode_manifest, indent=2) + "\n", encoding="utf-8"
+        )
+        _git("add", "tools/ci_gate_floors.json")
+        _git("commit", "-m", "remove desktop-scripts mode")
+
+        buf_removed = io.StringIO()
+        with redirect_stdout(buf_removed):
+            rc_removed = check_trust_root.main(
+                [
+                    "--repo-root",
+                    str(fake_repo),
+                    "--pr-base-ref",
+                    base_sha,
+                    "--pr-labels",
+                    "",
+                ]
+            )
+        self.assertEqual(rc_removed, 1, buf_removed.getvalue())
+        self.assertIn("PR DIFF GUARD: FAIL", buf_removed.getvalue())
+        self.assertIn("mode 'desktop-scripts' removed", buf_removed.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -121,7 +121,7 @@ import {
   regeneratePrompt,
   renderRichVisualCard,
 } from "../settings/updater_controller.js";
-import { API_BASE, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import { API_BASE, currentOpenFile, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 import { chatSessions } from "./history_db.js";
 
@@ -455,7 +455,7 @@ export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = [])
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
-  (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(newPrompt) : (globalThis.lastSentPrompt = (newPrompt)));
+  __set_lastSentPrompt(newPrompt);
   dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam, {
     parentTurnId,
     hasExplicitParent: true,
@@ -2477,7 +2477,7 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""))) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (currentOpenFile || "")) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -3188,7 +3188,7 @@ export function setupProjects() {
         return;
       }
 
-      (typeof __set_projectEditorLoadSeq === "function" ? __set_projectEditorLoadSeq(projectEditorLoadSeq + (1)) : (globalThis.projectEditorLoadSeq = projectEditorLoadSeq + (1)));
+      __set_projectEditorLoadSeq(projectEditorLoadSeq + (1));
       projectEditorState.projectPath = activeProjectPath;
       projectEditorState.filePath = normalizedName;
       projectEditorState.savedContent = "";
@@ -3478,8 +3478,8 @@ export async function activateProject(folderPath, options = {}) {
       activeProjectName = projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
       if (didChangeProject || !activeProjectPath) {
-        (typeof __set_activeProjectFiles === "function" ? __set_activeProjectFiles([]) : (globalThis.activeProjectFiles = ([])));
-        (typeof __set_activeProjectFilesPath === "function" ? __set_activeProjectFilesPath("") : (globalThis.activeProjectFilesPath = ("")));
+        __set_activeProjectFiles([]);
+        __set_activeProjectFilesPath("");
         resetProjectEditorState();
       }
 
@@ -3530,4 +3530,18 @@ export function __set_chatHistory(next) {
 export function __set_projectsData(next) {
   projectsData = next;
   return projectsData;
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("projects-workspaces", {
+    isOpen: () => {
+      const el = document.getElementById("projects-workspaces-drawer");
+      return Boolean(el && !el.classList.contains("collapsed"));
+    },
+    close: (opts = {}) => {
+      if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+        setProjectsWorkspacesDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
 }

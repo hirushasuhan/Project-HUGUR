@@ -152,6 +152,14 @@ const hwFitMod = await import("../desktop/ui/modules/models/hardware_fit.js");
 const hubMod = await import("../desktop/ui/modules/models/model_hub.js");
 const lifecycleMod = await import("../desktop/ui/modules/client/lifecycle.js");
 
+lifecycleMod.registerLifecycleHooks({
+  loadInstalledModels: hwFitMod.loadInstalledModels,
+  getHubState: () => hubMod._hubState,
+  loadHubQueue: hubMod.loadHubQueue,
+  loadHubSearch: hubMod.loadHubSearch,
+  loadHubWatchFolders: hubMod.loadHubWatchFolders,
+});
+
 function makeJsonResponse(payload, status = 200) {
   return {
     ok: status >= 200 && status < 300,

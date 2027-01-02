@@ -51,6 +51,10 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
     )
     _MAX_TOOL_TEXT_CHARS = 120_000
 
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self._response_started = True
+        super().send_response(code, message)
+
     def do_GET(self) -> None:
         BRIDGE_ROUTER.dispatch(self, "GET")
 
@@ -214,7 +218,14 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _send_error_response(self, code: int, message: str) -> None:
+    def _send_error_response(
+        self,
+        code: int,
+        message: str,
+        *,
+        error_code: str | None = None,
+        field_errors: list[dict[str, Any]] | None = None,
+    ) -> None:
         try:
             # Drain small unread request bodies before closing so Windows Winsock
             # does not emit TCP RST (WSAECONNRESET) while the client reads the 4xx response.
@@ -225,10 +236,16 @@ class PAIBridgeHandler(BaseHTTPRequestHandler):
             if 0 < content_len <= 65536 and not getattr(self, "_body_drained", False):
                 self._body_drained = True
                 self.rfile.read(content_len)
-            raw = json.dumps({"error": message}).encode("utf-8")
+            payload: dict[str, Any] = {"success": False, "error": message}
+            if error_code is not None:
+                payload["error_code"] = error_code
+            if field_errors is not None:
+                payload["field_errors"] = field_errors
+            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
+            self._send_cors_headers()
             self.end_headers()
             self.wfile.write(raw)
             self.wfile.flush()

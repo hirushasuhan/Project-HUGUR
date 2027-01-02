@@ -9,7 +9,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-JS_TEST_SCRIPT = REPO_ROOT / "tools" / "test_chat_find_bar_js.js"
+JS_TEST_SCRIPT = REPO_ROOT / "tests" / "ui" / "test_chat_find_bar_js.js"
 
 
 class TestChatFindBar(unittest.TestCase):

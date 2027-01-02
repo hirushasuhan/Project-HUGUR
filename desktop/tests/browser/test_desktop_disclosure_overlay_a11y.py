@@ -226,9 +226,21 @@ class TestDisclosureOverlayStaticContract(unittest.TestCase):
 
     def test_controller_symbols_present_in_app_js(self):
         self.assertIn("const DisclosureOverlayController = (() => {", self.app_js_text)
-        self.assertIn("window.DisclosureOverlayController = api;", self.app_js_text)
+        self.assertIn("return api;", self.app_js_text)
         self.assertIn("recoverFocus(", self.app_js_text)
         self.assertIn("AriaTabController.syncAriaPressed", self.app_js_text)
+        model_hub_src = (UI_DIR / "modules" / "models" / "model_hub.js").read_text(
+            encoding="utf-8"
+        )
+        main_src = (UI_DIR / "modules" / "main.js").read_text(encoding="utf-8")
+        self.assertIn(
+            "export const DisclosureOverlayController = (() => {",
+            model_hub_src,
+        )
+        self.assertIn(
+            "DisclosureOverlayController: modelsModelHubMod.DisclosureOverlayController",
+            main_src,
+        )
 
 
 class TestDisclosureOverlayBrowserBehavior(unittest.TestCase):

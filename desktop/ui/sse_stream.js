@@ -291,20 +291,98 @@
     };
   }
 
+  function isPlainObject(val) {
+    return Boolean(val) && typeof val === "object" && !Array.isArray(val);
+  }
+
+  /**
+   * Lightweight runtime shape guard for bridge SSE JSON payloads.
+   *
+   * @param {string} eventName
+   * @param {unknown} payload
+   * @returns {{ valid: boolean, reason?: string }}
+   */
+  function validateSsePayloadShape(eventName, payload) {
+    if (!isPlainObject(payload)) {
+      return { valid: false, reason: "Payload must be a JSON object." };
+    }
+    switch (eventName) {
+      case "snapshot":
+        if (typeof payload.mode !== "string" || !payload.mode) {
+          return { valid: false, reason: "snapshot requires string 'mode'." };
+        }
+        if (
+          !isPlainObject(payload.health) ||
+          !isPlainObject(payload.memory) ||
+          !isPlainObject(payload.office) ||
+          !isPlainObject(payload.update) ||
+          !isPlainObject(payload.cowork)
+        ) {
+          return {
+            valid: false,
+            reason: "snapshot requires health, memory, office, update, and cowork objects.",
+          };
+        }
+        return { valid: true };
+      case "cowork":
+        if (typeof payload.task_id !== "string" || !payload.task_id) {
+          return { valid: false, reason: "cowork requires non-empty string 'task_id'." };
+        }
+        if (typeof payload.status !== "string" || !payload.status) {
+          return { valid: false, reason: "cowork requires non-empty string 'status'." };
+        }
+        return { valid: true };
+      case "chat_job":
+        if (typeof payload.task_id !== "string" || !payload.task_id) {
+          return { valid: false, reason: "chat_job requires non-empty string 'task_id'." };
+        }
+        return { valid: true };
+      case "office":
+        if (typeof payload.run_id !== "string" || !payload.run_id) {
+          return { valid: false, reason: "office requires non-empty string 'run_id'." };
+        }
+        return { valid: true };
+      case "telemetry":
+        if (typeof payload.state !== "string" || !payload.state) {
+          return { valid: false, reason: "telemetry requires non-empty string 'state'." };
+        }
+        return { valid: true };
+      case "error":
+        if (typeof payload.error !== "string" || !payload.error) {
+          return { valid: false, reason: "error requires non-empty string 'error'." };
+        }
+        return { valid: true };
+      case "update":
+        if (
+          payload.download_state !== undefined &&
+          payload.download_state !== null &&
+          !isPlainObject(payload.download_state)
+        ) {
+          return { valid: false, reason: "update.download_state must be an object." };
+        }
+        return { valid: true };
+      default:
+        return { valid: true };
+    }
+  }
+
   const api = {
     consumeSseStream,
     parseSseBlock,
     createAdaptiveStreamRenderScheduler,
+    validateSsePayloadShape,
   };
 
   global.consumeSseStream = consumeSseStream;
   global.createAdaptiveStreamRenderScheduler =
     createAdaptiveStreamRenderScheduler;
+  global.validateSsePayloadShape = validateSsePayloadShape;
   global.HugurSseStream = api;
   if (typeof globalThis !== "undefined" && globalThis !== global) {
     globalThis.consumeSseStream = consumeSseStream;
     globalThis.createAdaptiveStreamRenderScheduler =
       createAdaptiveStreamRenderScheduler;
+    globalThis.validateSsePayloadShape = validateSsePayloadShape;
     globalThis.HugurSseStream = api;
   }
 

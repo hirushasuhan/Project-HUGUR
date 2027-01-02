@@ -31,7 +31,7 @@ const path = require('path');
 const vm = require('vm');
 const assert = require('assert');
 
-const appJs = require(path.join(path.dirname(process.argv[2]), '..', '..', 'tools', '_ui_module_loader.cjs')).readAllUiModulesSource();
+const appJs = require(path.join(path.dirname(process.argv[2]), '..', '..', 'tests', '_ui_module_loader.cjs')).readAllUiModulesSource();
 const mdCoreJs = fs.readFileSync(process.argv[3], 'utf8');
 
 function extractBlock(src, startMarker, endMarker) {

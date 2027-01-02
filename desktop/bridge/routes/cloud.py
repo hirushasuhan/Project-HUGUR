@@ -11,6 +11,13 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..contracts import (
+    ContractValidationError,
+    FinetuneBuildSplitsRequest,
+    FinetuneDatasetRequest,
+    FinetuneGenerateRequest,
+    validate_payload,
+)
 from ..controllers.diagnostics import handle_get_cloud_config
 from ..controllers.skills_runtime import handle_image_save_as
 from ..lazy import (
@@ -490,33 +497,37 @@ def post_image_save_as(self: Any, ctx: RouteContext) -> None:
 
 
 def post_finetune_dataset(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    max_ex = max(5, min(int(body.get("max_examples") or 200), 1000))
-    extra_pairs = (
-        body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, FinetuneDatasetRequest)
+        else validate_payload(FinetuneDatasetRequest, ctx.body or {})
     )
     self._send_json(
         finetune_studio.build_safe_sharegpt_dataset(
-            extra_pairs=extra_pairs, max_examples=max_ex
+            extra_pairs=req.extra_pairs, max_examples=req.max_examples
         )
     )
 
 
 def post_finetune_build_splits(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    try:
-        max_ex = max(5, min(int(body.get("max_examples") or 400), 2000))
-    except (TypeError, ValueError):
-        self._send_json(
-            {"success": False, "error": "Invalid max_examples value."}, status=400
-        )
-        return
-    extra_pairs = (
-        body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
-    )
+    validated = getattr(ctx, "validated_body", None)
+    if isinstance(validated, FinetuneBuildSplitsRequest):
+        req = validated
+    else:
+        try:
+            req = validate_payload(FinetuneBuildSplitsRequest, ctx.body or {})
+        except ContractValidationError as exc:
+            error_msg = (
+                "Invalid max_examples value."
+                if any(fe.field == "max_examples" for fe in exc.field_errors)
+                else exc.message
+            )
+            self._send_json({"success": False, "error": error_msg}, status=400)
+            return
     try:
         result = finetune_studio.build_group_safe_splits(
-            extra_pairs=extra_pairs, max_examples=max_ex
+            extra_pairs=req.extra_pairs, max_examples=req.max_examples
         )
     except Exception:
         _log.exception("Group-safe dataset build failed")
@@ -532,20 +543,22 @@ def post_finetune_build_splits(self: Any, ctx: RouteContext) -> None:
 
 
 def post_finetune_generate(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    rid = str(body.get("recipe_id") or "gemma3-270m").strip()
-    ds_path = "" if body.get("dataset_path") is None else str(body.get("dataset_path"))
-    out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
-    steps = int(body.get("max_steps") or 60)
-    lora_r = int(body.get("lora_r") or 16)
-    enable_grpo = bool(body.get("enable_grpo_stage"))
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, FinetuneGenerateRequest)
+        else validate_payload(FinetuneGenerateRequest, ctx.body or {})
+    )
+    rid = (req.recipe_id or "gemma3-270m").strip()
+    ds_path = "" if req.dataset_path is None else req.dataset_path
+    out_name = (req.output_name or "hugur-custom-lora").strip()
     res_ft = finetune_studio.generate_finetune_artifacts(
         recipe_id=rid,
         dataset_path=ds_path,
         output_name=out_name,
-        max_steps=steps,
-        lora_r=lora_r,
-        enable_grpo_stage=enable_grpo,
+        max_steps=req.max_steps,
+        lora_r=req.lora_r,
+        enable_grpo_stage=req.enable_grpo_stage,
     )
     self._send_json(res_ft, status=200 if res_ft.get("success") else 400)
 
@@ -650,16 +663,25 @@ def register_routes(registry: RouteRegistry) -> None:
         "POST", "/api/image/save_as", post_image_save_as, namespace="cloud"
     )
     registry.register(
-        "POST", "/api/finetune/dataset", post_finetune_dataset, namespace="cloud"
+        "POST",
+        "/api/finetune/dataset",
+        post_finetune_dataset,
+        namespace="cloud",
+        request_schema=FinetuneDatasetRequest,
     )
     registry.register(
         "POST",
         "/api/finetune/build_splits",
         post_finetune_build_splits,
         namespace="cloud",
+        request_schema=FinetuneBuildSplitsRequest,
     )
     registry.register(
-        "POST", "/api/finetune/generate", post_finetune_generate, namespace="cloud"
+        "POST",
+        "/api/finetune/generate",
+        post_finetune_generate,
+        namespace="cloud",
+        request_schema=FinetuneGenerateRequest,
     )
     registry.register("POST", "/api/finetune/run", post_finetune_run, namespace="cloud")
     registry.register(

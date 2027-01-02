@@ -1,6 +1,7 @@
 import { readAllUiModulesSource } from "./_ui_module_loader.mjs";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -902,5 +903,279 @@ describe("negative-control regression check", () => {
       0,
       "negative-control: LF-only delimiter must fail to deliver CRLF SSE frames"
     );
+  });
+});
+
+function loadPythonContractManifest() {
+  const candidates = process.platform === "win32" ? ["python", "python3"] : ["python3", "python"];
+  let lastErr = null;
+  for (const bin of candidates) {
+    try {
+      const out = execFileSync(bin, ["-m", "desktop.bridge.contracts", "--manifest"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return JSON.parse(out);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("Failed to export Python contract manifest");
+}
+
+describe("cross-layer Python-to-JS SSE & bridge contract verification", () => {
+  it("handleMultiplexedSseEvent consumes Python-generated /api/events/stream fixtures and rejects drifted keys", async () => {
+    const manifest = loadPythonContractManifest();
+    const sseFixtures = manifest.sse.streams["/api/events/stream"];
+    assert.ok(Array.isArray(sseFixtures) && sseFixtures.length >= 7);
+
+    const appSrc = readAllUiModulesSource();
+    const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
+    const fnSrc = extractFunction(appSrc, "handleMultiplexedSseEvent");
+
+    const received = {
+      health: [],
+      memory: [],
+      office: [],
+      update: [],
+      cowork: [],
+      chat_job: [],
+    };
+    const sandbox = {
+      TextDecoder,
+      TextEncoder,
+      JSON,
+      Date,
+      Array,
+      Object,
+      Set,
+      _lastStatusSnapshotAt: 0,
+      _trackedSoloCoworkTasks: new Set(["cw-contract-1"]),
+      _lifecycleHooks: {
+        applyHealthStatusPayload: (p) => received.health.push(p),
+        applyMemoryStatusPayload: (p) => received.memory.push(p),
+        applyOfficeStatusSnapshot: (p) => received.office.push(p),
+        applySoftwareUpdateState: (p) => received.update.push(p),
+        isSoftwareUpdateActive: () => true,
+      },
+      applyCoworkTaskEvent: (p) => received.cowork.push(p),
+      applyChatJobLifecycleEvent: (p) => received.chat_job.push(p),
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(sseSrc, sandbox);
+    vm.runInContext(fnSrc, sandbox);
+
+    const wireStream = makeChunkedBody(sseFixtures.map((f) => f.wire));
+    await sandbox.consumeSseStream(wireStream.body, {
+      onEvent: (evName, rawData) => {
+        sandbox.handleMultiplexedSseEvent(evName, rawData);
+      },
+    });
+
+    // Snapshot dispatches all 5 nested sections, plus individual frames dispatch each type again
+    assert.equal(received.health.length, 2);
+    assert.equal(received.memory.length, 2);
+    assert.equal(received.office.length, 2);
+    assert.equal(received.update.length, 2);
+    assert.equal(received.cowork.length, 2);
+    assert.equal(received.chat_job.length, 1);
+
+    // Negative controls: drifted/missing required keys must be rejected by validateSsePayloadShape
+    const beforeCounts = {
+      cowork: received.cowork.length,
+      office: received.office.length,
+      chat_job: received.chat_job.length,
+      health: received.health.length,
+    };
+    assert.equal(
+      sandbox.validateSsePayloadShape("cowork", { status: "RUNNING" }).valid,
+      false,
+      "cowork without task_id must fail shape guard"
+    );
+    assert.equal(
+      sandbox.validateSsePayloadShape("office", { status: "RUNNING" }).valid,
+      false,
+      "office without run_id must fail shape guard"
+    );
+    assert.equal(
+      sandbox.validateSsePayloadShape("snapshot", { mode: "foreground" }).valid,
+      false,
+      "snapshot missing nested objects must fail shape guard"
+    );
+
+    sandbox.handleMultiplexedSseEvent("cowork", JSON.stringify({ status: "RUNNING" }));
+    sandbox.handleMultiplexedSseEvent("office", JSON.stringify({ status: "RUNNING" }));
+    sandbox.handleMultiplexedSseEvent("chat_job", JSON.stringify({ status: "completed" }));
+    sandbox.handleMultiplexedSseEvent("snapshot", JSON.stringify({ mode: "foreground" }));
+    sandbox.handleMultiplexedSseEvent("health", JSON.stringify(["not-an-object"]));
+
+    assert.equal(received.cowork.length, beforeCounts.cowork);
+    assert.equal(received.office.length, beforeCounts.office);
+    assert.equal(received.chat_job.length, beforeCounts.chat_job);
+    assert.equal(received.health.length, beforeCounts.health);
+  });
+
+  it("consumers process Python-generated telemetry, log, and model pull wire frames", async () => {
+    const manifest = loadPythonContractManifest();
+    const appSrc = readAllUiModulesSource();
+    const sseSrc = fs.readFileSync(SSE_STREAM_PATH, "utf8");
+
+    // 1. /api/system/runtime_stream telemetry fixture
+    const telemetryFrames = manifest.sse.streams["/api/system/runtime_stream"];
+    assert.equal(telemetryFrames.length, 1);
+    const { HugurSseStream } = loadSseModule();
+    assert.equal(
+      HugurSseStream.validateSsePayloadShape("telemetry", telemetryFrames[0].payload).valid,
+      true
+    );
+    assert.equal(
+      HugurSseStream.validateSsePayloadShape("telemetry", { vram_used_mb: 1024 }).valid,
+      false,
+      "negative control: telemetry without state must fail shape guard"
+    );
+
+    // 2. /api/logs/stream fixture via startDeveloperLogStream
+    const logFrames = manifest.sse.streams["/api/logs/stream"];
+    const entries = [];
+    const logSandbox = {
+      API_BASE: "http://127.0.0.1:8765",
+      AbortController,
+      TextDecoder,
+      TextEncoder,
+      Promise,
+      JSON,
+      Number,
+      Math,
+      Array,
+      String,
+      Error,
+      encodeURIComponent,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      stopDeveloperLogStream: () => {},
+      _setDevLogLiveIndicator: () => {},
+      renderDevLogDrawerBody: () => {},
+      appendDevLogEntry: (e) => entries.push(e),
+      devLogDrawerOpen: true,
+      devLogPaused: false,
+      devLogBuffer: [],
+      devLogLastId: 0,
+      DEV_LOG_MAX_BUFFER: 500,
+      devLogStreamAbort: null,
+      devLogReconnectTimer: null,
+      fetch: async (url) => {
+        if (url.includes("/api/logs?")) {
+          return { ok: true, status: 200, json: async () => ({ entries: [] }) };
+        }
+        return {
+          ok: true,
+          status: 200,
+          body: makeChunkedBody(logFrames.map((f) => f.wire)).body,
+        };
+      },
+    };
+    logSandbox.window = logSandbox;
+    logSandbox.globalThis = logSandbox;
+    logSandbox.uiState = logSandbox;
+    vm.createContext(logSandbox);
+    vm.runInContext(sseSrc, logSandbox);
+    vm.runInContext(extractFunction(appSrc, "startDeveloperLogStream"), logSandbox);
+    await logSandbox.startDeveloperLogStream();
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].id, logFrames[0].payload.id);
+    assert.equal(entries[0].level, logFrames[0].payload.level);
+
+    // 3. /api/models/pull fixtures via startModelDownload
+    const pullFrames = manifest.sse.streams["/api/models/pull"];
+    const successes = [];
+    const failures = [];
+    const pullSandbox = {
+      API_BASE: "http://127.0.0.1:8765",
+      AbortController,
+      TextDecoder,
+      TextEncoder,
+      Promise,
+      Date,
+      Math,
+      JSON,
+      Error,
+      console,
+      document: { getElementById: () => null },
+      btnPullModel: null,
+      latestRecommendedModels: [],
+      activeDownloadAbortController: null,
+      activeDownloadModel: null,
+      activeDownloadPct: 0,
+      activeDownloadBytes: "",
+      activeDownloadSpeed: "",
+      isDownloadPaused: false,
+      lastSpeedSampleTime: 0,
+      lastSpeedSampleBytes: 0,
+      escapeHtml: (s) => String(s),
+      syncDownloadUI: () => {},
+      renderRecommendedModels: () => {},
+      handleDownloadSuccess: (name) => successes.push(name),
+      handleDownloadFailure: (msg) => failures.push(msg),
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        body: makeChunkedBody(pullFrames.map((f) => f.wire)).body,
+      }),
+    };
+    pullSandbox.window = pullSandbox;
+    pullSandbox.globalThis = pullSandbox;
+    pullSandbox.uiState = pullSandbox;
+    vm.createContext(pullSandbox);
+    vm.runInContext(sseSrc, pullSandbox);
+    vm.runInContext(extractFunction(appSrc, "startModelDownload"), pullSandbox);
+    pullSandbox.startModelDownload({ tag: "contract-model" }, "");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(failures, []);
+    assert.deepEqual(successes, ["contract-model"]);
+  });
+
+  it("fetchBridgeJson surfaces field_errors and error_code from bridge HTTP 400 validation envelopes", async () => {
+    const appSrc = readAllUiModulesSource();
+    const fnSrc = extractFunction(appSrc, "fetchBridgeJson");
+    const sandbox = {
+      API_BASE: "http://127.0.0.1:8765",
+      AbortController,
+      Promise,
+      Number,
+      Math,
+      Array,
+      setTimeout,
+      clearTimeout,
+      BridgeConnectionStore: { state: "online" },
+      checkServerHealth: () => {},
+      fetch: async () => ({
+        ok: false,
+        status: 400,
+        json: async () => ({
+          success: false,
+          error: "Validation failed for 'max_rounds': Expected an integer.",
+          error_code: "validation_error",
+          field_errors: [
+            { field: "max_rounds", message: "Expected an integer.", code: "invalid_type" },
+          ],
+        }),
+      }),
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fnSrc, sandbox);
+
+    const res = await sandbox.fetchBridgeJson("/api/skills/optimize", { method: "POST" });
+    assert.equal(res.ok, false);
+    assert.equal(res.kind, "http");
+    assert.equal(res.status, 400);
+    assert.equal(res.errorCode, "validation_error");
+    assert.equal(res.fieldErrors.length, 1);
+    assert.equal(res.fieldErrors[0].field, "max_rounds");
+    assert.match(res.message, /max_rounds/);
   });
 });

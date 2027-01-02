@@ -106,14 +106,19 @@ class TestSkillsLazyLoadingAndCaching(unittest.TestCase):
             r"function switchTab\(tab\)\s*\{(.*?)\n\}",
             "switchTab",
         )
-        self.assertIn("loadSkills(false)", switch_tab_body)
-        self.assertIn("loadAgencyCatalog(false)", switch_tab_body)
-        self.assertIn("renderAgencyDivisionOptions()", switch_tab_body)
-        self.assertIn("renderAgencyDirectory()", switch_tab_body)
+        self.assertIn("_lifecycleHooks.loadSkills?.(false)", switch_tab_body)
+        self.assertIn("_lifecycleHooks.loadAgencyCatalog(false)", switch_tab_body)
+        self.assertIn(
+            "_lifecycleHooks.renderAgencyDivisionOptions?.()", switch_tab_body
+        )
+        self.assertIn("_lifecycleHooks.renderAgencyDirectory?.()", switch_tab_body)
 
         # Mutation and toggle handlers should invalidate instead of calling uncached loadSkills()
+        invalidate_calls = self.app_js.count(
+            "invalidateSkillsCache("
+        ) + self.app_js.count("invalidateSkillsCache?.(")
         self.assertGreaterEqual(
-            self.app_js.count("invalidateSkillsCache("),
+            invalidate_calls,
             12,  # definition + 11 call sites
             "All skill/workspace mutation handlers must call invalidateSkillsCache()",
         )

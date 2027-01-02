@@ -25,12 +25,17 @@
 /tools/apply_ruleset.py @hirushasuhan
 /tools/check_subprocess_win32.py @hirushasuhan
 /tools/check_import_boundaries.py @hirushasuhan
+/tools/check_js_import_boundaries.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
 /tools/mypy_baseline.json @hirushasuhan
 /tools/check_s110_ratchet.py @hirushasuhan
+/tools/s110_baseline.json @hirushasuhan
+/tools/check_test_sleep_ratchet.py @hirushasuhan
+/tools/test_sleep_baseline.json @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/check_dead_css.py @hirushasuhan
 /tools/check_playwright_waits.py @hirushasuhan
+/tools/hash_utils.py @hirushasuhan
 /tools/playwright_test_helper.py @hirushasuhan
 /tools/windows_parity_run.py @hirushasuhan
 /tools/fetch_push_pr_metadata.py @hirushasuhan

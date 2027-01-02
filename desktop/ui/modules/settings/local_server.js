@@ -1392,3 +1392,17 @@ export function setupDeveloperLocalServer() {
 
   _devRenderQuickConnectSnippet();
 }
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("dev-request-inspector", {
+    isOpen: () => {
+      const el = document.getElementById("dev-request-inspector");
+      return Boolean(el && !el.classList.contains("hidden"));
+    },
+    close: (opts = {}) => {
+      if (typeof closeDeveloperLogInspector === "function") {
+        closeDeveloperLogInspector({ restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
+}

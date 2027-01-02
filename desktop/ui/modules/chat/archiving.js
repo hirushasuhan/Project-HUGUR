@@ -114,9 +114,9 @@ export async function archiveChatSession(id, e) {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined" && editingSessionId === id) {
-    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    __set_editingSessionId(null);
     if (typeof editingSessionReturnSelector !== "undefined") {
-      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
+      __set_editingSessionReturnSelector(null);
     }
   }
   if (typeof stopChatGenerationForSession === "function" && isSessionGenerating(id)) {
@@ -199,9 +199,9 @@ export async function archiveAllChatSessions() {
     closeAllChatExportMenus();
   }
   if (typeof editingSessionId !== "undefined") {
-    (typeof __set_editingSessionId === "function" ? __set_editingSessionId(null) : (globalThis.editingSessionId = (null)));
+    __set_editingSessionId(null);
     if (typeof editingSessionReturnSelector !== "undefined") {
-      (typeof __set_editingSessionReturnSelector === "function" ? __set_editingSessionReturnSelector(null) : (globalThis.editingSessionReturnSelector = (null)));
+      __set_editingSessionReturnSelector(null);
     }
   }
   const nowIso = new Date().toISOString();
@@ -226,7 +226,7 @@ export async function archiveAllChatSessions() {
     body: JSON.stringify({}),
   }).catch(() => {});
 
-  (typeof __set_activeSessionId === "function" ? __set_activeSessionId(null) : (globalThis.activeSessionId = (null)));
+  __set_activeSessionId(null);
   createNewChatSession(false);
   renderChatHistorySidebar();
   const archModal = document.getElementById("archived-chats-modal");

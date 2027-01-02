@@ -19,6 +19,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from .contracts import (
+    ContractValidationError,
+    validate_payload,
+    validate_query_params,
+)
+from .logging_store import _log
+
 sys.dont_write_bytecode = True
 
 RouteHandler = Callable[[Any, "RouteContext"], None]
@@ -35,6 +42,8 @@ class RouteContext:
     query_params: dict[str, list[str]] = field(default_factory=dict)
     body: dict[str, Any] | None = None
     parsed_url: urllib.parse.ParseResult | None = None
+    validated_body: Any = None
+    validated_query: Any = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +60,9 @@ class RouteSpec:
     enforce_workspace: bool | None = None
     parse_json_body: bool = False
     max_body_bytes: int | Callable[[], int] | None = None
+    request_schema: type[Any] | None = None
+    query_schema: type[Any] | None = None
+    response_schema: type[Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -129,6 +141,9 @@ class RouteRegistry:
         enforce_workspace: bool | None = None,
         parse_json_body: bool | None = None,
         max_body_bytes: int | Callable[[], int] | None = None,
+        request_schema: type[Any] | None = None,
+        query_schema: type[Any] | None = None,
+        response_schema: type[Any] | None = None,
     ) -> RouteSpec:
         """Register an exact or custom-matched route."""
         norm_method = method.upper()
@@ -150,6 +165,9 @@ class RouteRegistry:
             enforce_workspace=enforce_workspace,
             parse_json_body=parse_json_body,
             max_body_bytes=max_body_bytes,
+            request_schema=request_schema,
+            query_schema=query_schema,
+            response_schema=response_schema,
         )
         if is_exact:
             key = (norm_method, pattern)
@@ -176,6 +194,9 @@ class RouteRegistry:
         enforce_workspace: bool | None = None,
         parse_json_body: bool | None = None,
         max_body_bytes: int | Callable[[], int] | None = None,
+        request_schema: type[Any] | None = None,
+        query_schema: type[Any] | None = None,
+        response_schema: type[Any] | None = None,
     ) -> None:
         """Register multiple exact paths pointing to the same handler."""
         for p in paths:
@@ -188,6 +209,9 @@ class RouteRegistry:
                 enforce_workspace=enforce_workspace,
                 parse_json_body=parse_json_body,
                 max_body_bytes=max_body_bytes,
+                request_schema=request_schema,
+                query_schema=query_schema,
+                response_schema=response_schema,
             )
 
     def _match_loaded(self, norm_method: str, path: str) -> RouteSpec | None:
@@ -315,11 +339,50 @@ class RouteRegistry:
             req_handler._send_error_response(404, f"Not Found: {path}")
             return
 
-        ctx = RouteContext(
-            method=norm_method,
-            path=path,
-            query_params=query_params,
-            body=body,
-            parsed_url=parsed_url,
-        )
-        spec.handler(req_handler, ctx)
+        # 4. Centralized declarative schema validation & defensive handler dispatch
+        try:
+            validated_query = (
+                validate_query_params(spec.query_schema, query_params)
+                if spec.query_schema is not None
+                else None
+            )
+            validated_body = (
+                validate_payload(spec.request_schema, body if body is not None else {})
+                if spec.request_schema is not None
+                else None
+            )
+            ctx = RouteContext(
+                method=norm_method,
+                path=path,
+                query_params=query_params,
+                body=body,
+                parsed_url=parsed_url,
+                validated_body=validated_body,
+                validated_query=validated_query,
+            )
+            spec.handler(req_handler, ctx)
+        except ContractValidationError as exc:
+            if not getattr(req_handler, "_response_started", False):
+                field_errs = [fe.to_dict() for fe in exc.field_errors]
+                try:
+                    req_handler._send_error_response(
+                        400,
+                        exc.message,
+                        error_code=exc.error_code,
+                        field_errors=field_errs,
+                    )
+                except TypeError:
+                    req_handler._send_json(exc.to_response_dict(), status=400)
+        except Exception:
+            _log.exception(
+                "Unhandled exception in bridge route %s %s", norm_method, path
+            )
+            if not getattr(req_handler, "_response_started", False):
+                try:
+                    req_handler._send_error_response(
+                        500,
+                        "Internal server error.",
+                        error_code="internal_error",
+                    )
+                except TypeError:
+                    req_handler._send_error_response(500, "Internal server error.")

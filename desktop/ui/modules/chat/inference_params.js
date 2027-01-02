@@ -1177,3 +1177,18 @@ export function initChatParamsInspector() {
     syncParamsInspectorFromSession(session);
   });
 }
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("params", {
+    autoCollapseHistory: true,
+    isOpen: () => {
+      const el = document.getElementById("chat-params-inspector");
+      return Boolean(el && !el.classList.contains("collapsed"));
+    },
+    close: (opts = {}) => {
+      if (typeof setParamsInspectorOpen === "function") {
+        setParamsInspectorOpen(false, { restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
+}

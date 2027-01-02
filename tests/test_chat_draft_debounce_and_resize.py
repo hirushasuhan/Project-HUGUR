@@ -30,7 +30,7 @@ NODE_HARNESS = r"""
 const fs = require("fs");
 const vm = require("vm");
 
-const appSrc = require(path.join(path.dirname(process.env.APP_JS), "..", "..", "tools", "_ui_module_loader.cjs")).readAllUiModulesSource();
+const appSrc = require(path.join(path.dirname(process.env.APP_JS), "..", "..", "tests", "_ui_module_loader.cjs")).readAllUiModulesSource();
 
 function extractFunction(src, name) {
   const re = new RegExp(`^(?:async\\s+)?function ${name}\\(`, "m");
@@ -182,6 +182,14 @@ function buildContext(opts = {}) {
     isTemporarySession(id) {
       return tempIds.has(id);
     },
+    _lifecycleHooks: {
+      isTemporarySession(id) {
+        return tempIds.has(id);
+      },
+    },
+    __set_activeSessionId(v) { ctx.activeSessionId = v; return v; },
+    __set_chatSessions(v) { ctx.chatSessions = v; return v; },
+    __set_chatHistory(v) { ctx.chatHistory = v; return v; },
     isTemporaryChatDefaultEnabled() {
       return false;
     },

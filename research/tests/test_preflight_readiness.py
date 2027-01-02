@@ -536,6 +536,7 @@ const sandbox = {
   showToast: () => {},
   showPreflightModal: () => {},
   pullModel: () => {},
+  _lifecycleHooks: { setOpenOnlineConsentModalFn: (fn) => { sandbox.openOnlineConsentModalFn = fn; } },
   console,
 };
 
