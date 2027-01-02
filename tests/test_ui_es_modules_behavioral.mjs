@@ -80,9 +80,9 @@ const compareMod = await import("../desktop/ui/modules/chat/compare.js");
 const compatMod = await import("../desktop/ui/modules/compat/globals.js");
 
 describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js)", () => {
-  it("loads all 35 domain ES modules and exposes only allowlisted legacy-script globals", () => {
+  it("loads all 36 domain ES modules and exposes only allowlisted legacy-script globals", () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.equal(mainMod.LOADED_UI_MODULES.length, 35);
+    assert.equal(mainMod.LOADED_UI_MODULES.length, 36);
     assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
     assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
     assert.equal(typeof globalThis.showToast, "function");
