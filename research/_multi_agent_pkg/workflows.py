@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -272,6 +273,10 @@ class _MultiAgentWorkflowsMixin(_MultiAgentOfficeMixin):
         query: str,
         project_dir: Path | None = None,
         max_matches: int = 25,
+        max_file_size: int = ingest.DEFAULT_MAX_FILE_SIZE,
+        max_total_bytes: int = ingest.DEFAULT_MAX_TOTAL_BYTES,
+        max_file_count: int = ingest.DEFAULT_MAX_FILE_COUNT,
+        max_depth: int = ingest.DEFAULT_MAX_DEPTH,
     ) -> dict[str, Any]:
         """
         Claude Code 'Explore' subagent contract:
@@ -323,11 +328,23 @@ class _MultiAgentWorkflowsMixin(_MultiAgentOfficeMixin):
         relevant_code_snippets: list[str] = []
 
         ok_dir, base_resolved, _ = _validate_workspace_dir(project_dir)
-        if ok_dir and base_resolved is not None:
+        max_matches = max(0, int(max_matches))
+        max_file_size = max(0, int(max_file_size))
+        max_total_bytes = max(0, int(max_total_bytes))
+        max_file_count = max(0, int(max_file_count))
+        max_depth = max(0, int(max_depth))
+
+        if (
+            ok_dir
+            and base_resolved is not None
+            and max_matches > 0
+            and max_file_count > 0
+            and max_total_bytes > 0
+        ):
             keywords = [
-                k.strip() for k in re.split(r"\s+", query) if len(k.strip()) > 2
+                k.strip().lower() for k in re.split(r"\s+", query) if len(k.strip()) > 2
             ]
-            skip_exts = {
+            skip_exts = (
                 ".png",
                 ".jpg",
                 ".jpeg",
@@ -342,31 +359,96 @@ class _MultiAgentWorkflowsMixin(_MultiAgentOfficeMixin):
                 ".wav",
                 ".bak",
                 ".candidate",
-            }
+            )
+            sensitive_dirs = ingest.DEFAULT_SENSITIVE_DIRS
+            total_bytes_read = 0
+            stop_scan = False
+            stack: list[tuple[Path, int]] = [(base_resolved, 0)]
 
-            for root, dirs, files in os.walk(base_resolved, followlinks=False):
-                dirs[:] = [
-                    d
-                    for d in dirs
-                    if not d.startswith(".")
-                    and not ingest.is_junk_dir(d)
-                    and d.lower() not in ingest.DEFAULT_SENSITIVE_DIRS
-                    and not ingest._is_symlink_or_reparse(os.path.join(root, d))
-                ]
-                for fname in sorted(files):
-                    if any(
-                        fname.endswith(ext) for ext in skip_exts
-                    ) or fname.startswith("."):
+            while stack and not stop_scan:
+                current_dir, depth = stack.pop()
+                try:
+                    with os.scandir(current_dir) as it:
+                        entries = sorted(it, key=lambda e: e.name)
+                except OSError as exc:
+                    logger.debug("Skipping unreadable directory during scan: %s", exc)
+                    continue
+
+                subdirs: list[Path] = []
+                for entry in entries:
+                    if stop_scan:
+                        break
+                    name = entry.name
+                    if name.startswith("."):
                         continue
-                    fpath = Path(root) / fname
-                    if not _is_safe_readable_workspace_file(fpath, base_resolved):
+                    try:
+                        if entry.is_symlink() or ingest._is_symlink_or_reparse(
+                            entry.path
+                        ):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if (
+                                depth < max_depth
+                                and not ingest.is_junk_dir(name)
+                                and name.lower() not in sensitive_dirs
+                            ):
+                                subdirs.append(Path(entry.path))
+                            continue
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError as exc:
+                        logger.debug("Skipping inaccessible entry during scan: %s", exc)
                         continue
+
+                    if (
+                        len(citations) >= max_matches
+                        or len(scanned_files) >= max_file_count
+                        or total_bytes_read >= max_total_bytes
+                    ):
+                        stop_scan = True
+                        break
+
+                    if name.lower().endswith(skip_exts):
+                        continue
+
+                    fpath = Path(entry.path)
                     try:
                         rel_path = fpath.relative_to(base_resolved).as_posix()
                     except ValueError:
-                        rel_path = fpath.name
+                        rel_path = name
+
+                    if ingest.is_secret_file(rel_path) or ingest.is_secret_file(name):
+                        continue
+
                     try:
-                        raw_bytes = fpath.read_bytes()
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError as exc:
+                        logger.debug("Skipping unstatable file during scan: %s", exc)
+                        continue
+
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    if st.st_size > max_file_size:
+                        continue
+                    if total_bytes_read + st.st_size > max_total_bytes:
+                        stop_scan = True
+                        break
+
+                    if not _is_safe_readable_workspace_file(fpath, base_resolved):
+                        continue
+
+                    try:
+                        read_limit = min(
+                            max_file_size, max_total_bytes - total_bytes_read
+                        )
+                        with fpath.open("rb") as fh:
+                            raw_bytes = fh.read(read_limit + 1)
+                        if len(raw_bytes) > max_file_size:
+                            continue
+                        if total_bytes_read + len(raw_bytes) > max_total_bytes:
+                            stop_scan = True
+                            break
+                        total_bytes_read += len(raw_bytes)
                         if b"\x00" in raw_bytes:
                             continue
                         clean_text = ingest.sanitize_text_content(raw_bytes)
@@ -376,17 +458,32 @@ class _MultiAgentWorkflowsMixin(_MultiAgentOfficeMixin):
                         ):
                             continue
                         scanned_files.append(rel_path)
-                        for idx, line in enumerate(clean_text.splitlines(), 1):
-                            line_str = line.strip()
-                            if not line_str:
-                                continue
-                            if any(k.lower() in line_str.lower() for k in keywords):
-                                citation = f"{rel_path}:{idx}: {line_str}"
-                                citations.append(citation)
-                                if len(citations) <= max_matches:
+                        if keywords:
+                            for idx, line in enumerate(clean_text.splitlines(), 1):
+                                line_str = line.strip()
+                                if not line_str:
+                                    continue
+                                line_lower = line_str.lower()
+                                if any(k in line_lower for k in keywords):
+                                    citation = f"{rel_path}:{idx}: {line_str}"
+                                    citations.append(citation)
                                     relevant_code_snippets.append(citation)
+                                    if len(citations) >= max_matches:
+                                        stop_scan = True
+                                        break
+                        if (
+                            len(citations) >= max_matches
+                            or len(scanned_files) >= max_file_count
+                            or total_bytes_read >= max_total_bytes
+                        ):
+                            stop_scan = True
+                            break
                     except (OSError, UnicodeDecodeError, ValueError) as exc:
                         logger.debug("Skipping unreadable file during scan: %s", exc)
+
+                if not stop_scan and subdirs:
+                    for subdir in reversed(subdirs):
+                        stack.append((subdir, depth + 1))
 
         results["citations"] = citations[:max_matches]
         results["scanned_files"] = scanned_files
