@@ -982,5 +982,303 @@ class TestCodeownersParityNegativeControls(unittest.TestCase):
         self.assertIn(".pre-commit-config.yaml", report.uncovered_governance)
 
 
+class TestAstTrustRootProtectedPathsLoader(unittest.TestCase):
+    def test_ast_loader_matches_live_check_trust_root_constants(self) -> None:
+        from tools import check_trust_root
+
+        head_protected, head_required = parity.load_head_trust_root_paths(REPO_ROOT)
+        self.assertEqual(
+            head_protected,
+            parity._dedupe_paths(check_trust_root.PROTECTED_TRUST_ROOT_FILES),
+        )
+        self.assertEqual(
+            head_required,
+            parity._dedupe_paths(check_trust_root.REQUIRED_CODEOWNERS_PATHS),
+        )
+        # Confirm module-level string constant CODEOWNERS_REL_PATH resolved cleanly.
+        self.assertIn(".github/CODEOWNERS", head_protected)
+
+    def test_ast_loader_resolves_module_level_string_constants(self) -> None:
+        source = "\n".join(
+            [
+                'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                'EXTRA_GATE: str = "tools/check_new_gate.py"',
+                "REQUIRED_CODEOWNERS_PATHS: tuple[str, ...] = (",
+                "    CODEOWNERS_REL_PATH,",
+                "    EXTRA_GATE,",
+                ")",
+                "PROTECTED_TRUST_ROOT_FILES: tuple[str, ...] = (",
+                '    "docs/CONSTITUTION.md",',
+                "    CODEOWNERS_REL_PATH,",
+                "    EXTRA_GATE,",
+                ")",
+            ]
+        )
+        protected, required = parity.parse_trust_root_protected_paths_ast(source)
+        self.assertEqual(
+            protected,
+            ("docs/CONSTITUTION.md", ".github/CODEOWNERS", "tools/check_new_gate.py"),
+        )
+        self.assertEqual(
+            required,
+            (".github/CODEOWNERS", "tools/check_new_gate.py"),
+        )
+
+    def test_ast_loader_fails_closed_on_non_literal_or_tampered_ast(self) -> None:
+        bad_cases = (
+            (
+                "function_call",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (__import__("os").getcwd(),)',
+                    ]
+                ),
+                "Call",
+            ),
+            (
+                "attribute_access",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (obj.attr,)",
+                    ]
+                ),
+                "Attribute",
+            ),
+            (
+                "comprehension",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = [p for p in ("a.py",)]',
+                    ]
+                ),
+                "ListComp",
+            ),
+            (
+                "unknown_name",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (UNKNOWN_PATH_CONST,)",
+                    ]
+                ),
+                "UNKNOWN_PATH_CONST",
+            ),
+            (
+                "non_string_reassigned_name",
+                "\n".join(
+                    [
+                        'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                        "CODEOWNERS_REL_PATH = compute_path()",
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (CODEOWNERS_REL_PATH,)",
+                    ]
+                ),
+                "CODEOWNERS_REL_PATH",
+            ),
+            (
+                "non_string_then_string_reassigned_name",
+                "\n".join(
+                    [
+                        "CODEOWNERS_REL_PATH = compute_path()",
+                        'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (CODEOWNERS_REL_PATH,)",
+                    ]
+                ),
+                "CODEOWNERS_REL_PATH",
+            ),
+            (
+                "duplicate_string_constant_reassignment",
+                "\n".join(
+                    [
+                        'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                        'CODEOWNERS_REL_PATH = "docs/CONSTITUTION.md"',
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (CODEOWNERS_REL_PATH,)",
+                    ]
+                ),
+                "CODEOWNERS_REL_PATH",
+            ),
+            (
+                "nested_string_constant_mutation",
+                "\n".join(
+                    [
+                        'CODEOWNERS_REL_PATH = ".github/CODEOWNERS"',
+                        "if True:",
+                        '    CODEOWNERS_REL_PATH = "docs/CONSTITUTION.md"',
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = (CODEOWNERS_REL_PATH,)",
+                    ]
+                ),
+                "CODEOWNERS_REL_PATH",
+            ),
+            (
+                "syntax_error",
+                "PROTECTED_TRUST_ROOT_FILES = (\n",
+                "AST",
+            ),
+            (
+                "empty_tuple",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        "PROTECTED_TRUST_ROOT_FILES = ()",
+                    ]
+                ),
+                "must not be empty",
+            ),
+            (
+                "missing_constant",
+                'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)\n',
+                "REQUIRED_CODEOWNERS_PATHS",
+            ),
+            (
+                "duplicate_assignment",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = ("docs/CONSTITUTION.md",)',
+                    ]
+                ),
+                "duplicate assignment",
+            ),
+            (
+                "augmented_assignment",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES += ("docs/CONSTITUTION.md",)',
+                    ]
+                ),
+                "augmented assignment",
+            ),
+            (
+                "conditional_reassignment",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)',
+                        "if True:",
+                        '    PROTECTED_TRUST_ROOT_FILES = ("docs/CONSTITUTION.md",)',
+                    ]
+                ),
+                "conditional or nested assignment",
+            ),
+            (
+                "try_except_reassignment",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)',
+                        "try:",
+                        "    pass",
+                        "except Exception:",
+                        '    PROTECTED_TRUST_ROOT_FILES = ("docs/CONSTITUTION.md",)',
+                    ]
+                ),
+                "conditional or nested assignment",
+            ),
+            (
+                "match_case_reassignment",
+                "\n".join(
+                    [
+                        'REQUIRED_CODEOWNERS_PATHS = (".github/CODEOWNERS",)',
+                        'PROTECTED_TRUST_ROOT_FILES = (".github/CODEOWNERS",)',
+                        "match 1:",
+                        "    case _:",
+                        '        PROTECTED_TRUST_ROOT_FILES = ("docs/CONSTITUTION.md",)',
+                    ]
+                ),
+                "conditional or nested assignment",
+            ),
+        )
+        for case_name, source, expected_fragment in bad_cases:
+            with self.subTest(case=case_name):
+                with self.assertRaises(ValueError) as ctx:
+                    parity.parse_trust_root_protected_paths_ast(source)
+                self.assertIn(expected_fragment, str(ctx.exception))
+
+    def test_load_head_trust_root_paths_fails_closed_when_missing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="hugur-missing-tr-") as tmp_dir:
+            with self.assertRaises(RuntimeError) as ctx:
+                parity.load_head_trust_root_paths(Path(tmp_dir))
+            self.assertIn("not found", str(ctx.exception))
+
+    def test_monotonic_superset_allows_additions_without_label(self) -> None:
+        base_protected = ("docs/CONSTITUTION.md", "tools/check_trust_root.py")
+        base_required = ("docs/CONSTITUTION.md", ".github/CODEOWNERS")
+        head_protected = (*base_protected, "tools/check_new_gate.py")
+        head_required = (*base_required, "tools/check_new_gate.py")
+
+        validated_protected, validated_required = (
+            parity.validate_monotonic_trust_root_paths(
+                head_protected,
+                head_required,
+                base_protected_files=base_protected,
+                base_required_codeowners_paths=base_required,
+                pr_labels=(),
+            )
+        )
+        self.assertEqual(validated_protected, head_protected)
+        self.assertEqual(validated_required, head_required)
+
+    def test_monotonic_superset_rejects_removals_without_trust_root_approved(
+        self,
+    ) -> None:
+        base_protected = (
+            "docs/CONSTITUTION.md",
+            "tools/check_trust_root.py",
+            "tools/check_pins.py",
+        )
+        base_required = (
+            "docs/CONSTITUTION.md",
+            ".github/CODEOWNERS",
+            "tools/check_release_version.py",
+        )
+        with self.assertRaises(ValueError) as ctx:
+            parity.validate_monotonic_trust_root_paths(
+                ("docs/CONSTITUTION.md", "tools/check_trust_root.py"),
+                ("docs/CONSTITUTION.md", ".github/CODEOWNERS"),
+                base_protected_files=base_protected,
+                base_required_codeowners_paths=base_required,
+                pr_labels=("ci-hardening",),
+            )
+        err = str(ctx.exception)
+        self.assertIn("trust-root-approved", err)
+        self.assertIn("tools/check_pins.py", err)
+        self.assertIn("tools/check_release_version.py", err)
+
+    def test_monotonic_superset_allows_removals_with_trust_root_approved(self) -> None:
+        base_protected = (
+            "docs/CONSTITUTION.md",
+            "tools/check_trust_root.py",
+            "tools/check_pins.py",
+        )
+        base_required = (
+            "docs/CONSTITUTION.md",
+            ".github/CODEOWNERS",
+            "tools/check_release_version.py",
+        )
+        head_protected = ("docs/CONSTITUTION.md", "tools/check_trust_root.py")
+        head_required = ("docs/CONSTITUTION.md", ".github/CODEOWNERS")
+
+        validated_protected, validated_required = (
+            parity.validate_monotonic_trust_root_paths(
+                head_protected,
+                head_required,
+                base_protected_files=base_protected,
+                base_required_codeowners_paths=base_required,
+                pr_labels=("trust-root-approved",),
+            )
+        )
+        self.assertEqual(validated_protected, head_protected)
+        self.assertEqual(validated_required, head_required)
+
+
 if __name__ == "__main__":
     unittest.main()
