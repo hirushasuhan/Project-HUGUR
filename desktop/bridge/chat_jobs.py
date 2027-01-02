@@ -41,6 +41,23 @@ class ChatJobManager(_ChatJobSessionMixin):
     to execute uninterrupted in the background even if the UI window is closed to tray.
     """
 
+    _SESSION_INDEX_FILENAME = ".sessions_index.json"
+    _SESSION_INDEX_VERSION = 1
+    DEFAULT_SESSIONS_LIMIT = 200
+    MAX_SESSIONS_LIMIT = 500
+    _PUBLIC_SUMMARY_FIELDS: tuple[str, ...] = (
+        "id",
+        "title",
+        "createdAt",
+        "updatedAt",
+        "archived",
+        "archivedAt",
+        "tags",
+        "pinned",
+        "titleEdited",
+        "messageCount",
+    )
+
     def __init__(self):
         self.jobs: dict[str, dict[str, Any]] = {}
         self._abort_events: dict[str, threading.Event] = {}
@@ -55,6 +72,18 @@ class ChatJobManager(_ChatJobSessionMixin):
         self._session_cache_max_entries: int = 32
         self._wal_max_entries: int = 50
         self._wal_max_bytes: int = 256 * 1024
+        self._session_index_lock = threading.Lock()
+        self._session_index_dir: Path | None = None
+        self._session_index: dict[str, dict[str, Any]] | None = None
+        self._session_index_fast: dict[
+            str,
+            tuple[
+                tuple[int, int, int] | None,
+                tuple[int, int, int] | None,
+                dict[str, Any],
+            ],
+        ] = {}
+        self._session_index_stat: tuple[int, int, int] | None = None
         self.sessions_dir = Path.home() / ".pai" / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.executor = _create_thread_pool(
@@ -469,6 +498,488 @@ class ChatJobManager(_ChatJobSessionMixin):
         except OSError:
             return None
 
+    @staticmethod
+    def _stat_sig_to_list(sig: tuple[int, int, int] | None) -> list[int] | None:
+        if sig is None:
+            return None
+        return [int(sig[0]), int(sig[1]), int(sig[2])]
+
+    @staticmethod
+    def _list_to_stat_sig(raw: Any) -> tuple[int, int, int] | None:
+        if (
+            isinstance(raw, (list, tuple))
+            and len(raw) == 3
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in raw)
+        ):
+            return (int(raw[0]), int(raw[1]), int(raw[2]))
+        return None
+
+    @classmethod
+    def _session_index_path(cls, base: Path) -> Path:
+        return (base / cls._SESSION_INDEX_FILENAME).resolve()
+
+    @classmethod
+    def _extract_session_summary(
+        cls,
+        sid: str,
+        data: dict[str, Any],
+        *,
+        message_count: int | None = None,
+    ) -> dict[str, Any]:
+        """Extracts canonical lightweight metadata summary from a flat session payload."""
+        raw_id = data.get("id")
+        sid_out = (
+            str(raw_id).strip() if isinstance(raw_id, str) and raw_id.strip() else sid
+        )
+        raw_title = data.get("title")
+        title_out = (
+            str(raw_title).strip()
+            if isinstance(raw_title, str) and raw_title.strip()
+            else "Conversation"
+        )
+        raw_created = data.get("createdAt")
+        created_out = str(raw_created) if isinstance(raw_created, str) else ""
+        raw_updated = data.get("updatedAt")
+        updated_out = str(raw_updated) if isinstance(raw_updated, str) else created_out
+        is_arch = bool(data.get("archived", False))
+        raw_arch_at = data.get("archivedAt")
+        arch_at_out = (
+            str(raw_arch_at)
+            if is_arch and isinstance(raw_arch_at, str) and raw_arch_at.strip()
+            else None
+        )
+        tags_out = cls._normalize_chat_tags(data.get("tags"))
+        pinned_out = bool(data.get("pinned", False))
+        title_edited_out = bool(data.get("titleEdited", False))
+        if message_count is not None:
+            msg_count = max(0, int(message_count))
+        elif isinstance(data.get("messages"), list):
+            msg_count = len(data["messages"])
+        else:
+            raw_mc = data.get("messageCount")
+            msg_count = (
+                max(0, int(raw_mc))
+                if isinstance(raw_mc, int) and not isinstance(raw_mc, bool)
+                else 0
+            )
+        return {
+            "id": sid_out,
+            "title": title_out,
+            "createdAt": created_out,
+            "updatedAt": updated_out,
+            "archived": is_arch,
+            "archivedAt": arch_at_out,
+            "tags": tags_out,
+            "pinned": pinned_out,
+            "titleEdited": title_edited_out,
+            "messageCount": msg_count,
+        }
+
+    @classmethod
+    def _make_index_record(
+        cls,
+        summary: dict[str, Any],
+        flat_stat: tuple[int, int, int] | None,
+        wal_stat: tuple[int, int, int] | None,
+    ) -> dict[str, Any]:
+        rec = dict(summary)
+        rec["flat_stat"] = cls._stat_sig_to_list(flat_stat)
+        rec["wal_stat"] = cls._stat_sig_to_list(wal_stat)
+        return rec
+
+    @classmethod
+    def _project_public_summary(cls, record: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": str(record.get("id") or ""),
+            "title": str(record.get("title") or "Conversation"),
+            "createdAt": str(record.get("createdAt") or ""),
+            "updatedAt": str(record.get("updatedAt") or ""),
+            "archived": bool(record.get("archived", False)),
+            "archivedAt": (
+                str(record["archivedAt"])
+                if bool(record.get("archived", False))
+                and isinstance(record.get("archivedAt"), str)
+                and str(record["archivedAt"]).strip()
+                else None
+            ),
+            "tags": list(record.get("tags") or []),
+            "pinned": bool(record.get("pinned", False)),
+            "titleEdited": bool(record.get("titleEdited", False)),
+            "messageCount": max(0, int(record.get("messageCount") or 0)),
+        }
+
+    @classmethod
+    def _is_valid_index_record(cls, rec: Any) -> bool:
+        if not isinstance(rec, dict):
+            return False
+        for key in ("id", "title", "createdAt", "updatedAt"):
+            if not isinstance(rec.get(key), str):
+                return False
+        if not isinstance(rec.get("archived"), bool):
+            return False
+        if rec.get("archivedAt") is not None and not isinstance(
+            rec.get("archivedAt"), str
+        ):
+            return False
+        if not isinstance(rec.get("tags"), list):
+            return False
+        if not isinstance(rec.get("pinned"), bool):
+            return False
+        if not isinstance(rec.get("titleEdited"), bool):
+            return False
+        mc = rec.get("messageCount")
+        if not isinstance(mc, int) or isinstance(mc, bool) or mc < 0:
+            return False
+        for stat_key in ("flat_stat", "wal_stat"):
+            val = rec.get(stat_key)
+            if val is not None and cls._list_to_stat_sig(val) is None:
+                return False
+        return True
+
+    def _load_index_locked(self, base: Path) -> tuple[dict[str, dict[str, Any]], bool]:
+        """Loads or returns cached metadata index; caller must hold `_session_index_lock`.
+
+        Returns `(entries_by_sid, needs_rewrite)` where `needs_rewrite` is True if the
+        on-disk index file was missing, unreadable, corrupt, or had invalid entries.
+        """
+        index_path = self._session_index_path(base)
+        disk_stat = self._stat_sig(index_path)
+        if (
+            self._session_index is not None
+            and self._session_index_dir == base
+            and disk_stat is not None
+            and self._session_index_stat == disk_stat
+        ):
+            return self._session_index, False
+
+        entries: dict[str, dict[str, Any]] = {}
+        needs_rewrite = False
+        if disk_stat is None:
+            needs_rewrite = True
+        else:
+            try:
+                raw = json.loads(index_path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(raw, dict)
+                    and raw.get("version") == self._SESSION_INDEX_VERSION
+                    and isinstance(raw.get("sessions"), dict)
+                ):
+                    for sid_key, rec in raw["sessions"].items():
+                        if (
+                            isinstance(sid_key, str)
+                            and sid_key
+                            and self._is_valid_index_record(rec)
+                        ):
+                            entries[sid_key] = dict(rec)
+                        else:
+                            needs_rewrite = True
+                else:
+                    needs_rewrite = True
+            except Exception:
+                _log.debug(
+                    "ChatJobManager._load_index_locked failed to parse index; scheduling rebuild",
+                    exc_info=True,
+                )
+                entries = {}
+                needs_rewrite = True
+
+        self._session_index_dir = base
+        self._session_index = entries
+        self._session_index_fast = {
+            sid_key: (
+                self._list_to_stat_sig(rec.get("flat_stat")),
+                self._list_to_stat_sig(rec.get("wal_stat")),
+                self._project_public_summary(rec),
+            )
+            for sid_key, rec in entries.items()
+        }
+        self._session_index_stat = None if needs_rewrite else disk_stat
+        return entries, needs_rewrite
+
+    def _save_index_locked(
+        self, base: Path, entries: dict[str, dict[str, Any]]
+    ) -> None:
+        """Atomically persists the session metadata index; caller must hold `_session_index_lock`."""
+        index_path = self._session_index_path(base)
+        if not index_path.is_relative_to(base):
+            return
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            payload: dict[str, Any] = {
+                "version": self._SESSION_INDEX_VERSION,
+                "sessions": entries,
+            }
+            self._atomic_write_json(index_path, payload)
+            self._session_index_dir = base
+            self._session_index = entries
+            self._session_index_fast = {
+                sid_key: (
+                    self._list_to_stat_sig(rec.get("flat_stat")),
+                    self._list_to_stat_sig(rec.get("wal_stat")),
+                    self._project_public_summary(rec),
+                )
+                for sid_key, rec in entries.items()
+            }
+            self._session_index_stat = self._stat_sig(index_path)
+        except Exception:
+            _log.debug(
+                "ChatJobManager._save_index_locked failed to write session index",
+                exc_info=True,
+            )
+
+    def _upsert_session_index_entry(
+        self,
+        clean_sid: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        summary_overrides: dict[str, Any] | None = None,
+        message_count: int | None = None,
+    ) -> None:
+        """Updates one session's metadata entry in `.sessions_index.json` atomically.
+
+        Lock order: callers may hold `get_session_lock(clean_sid)` before calling this
+        method; this method acquires `_session_index_lock` and never acquires per-session locks.
+        """
+        base = self.sessions_dir.resolve()
+        flat_path = (base / f"{clean_sid}.json").resolve()
+        wal_path = (base / f"{clean_sid}_dag.wal.jsonl").resolve()
+        if not flat_path.is_relative_to(base) or not wal_path.is_relative_to(base):
+            return
+        flat_stat = self._stat_sig(flat_path)
+        wal_stat = self._stat_sig(wal_path)
+        if flat_stat is None and wal_stat is None:
+            self.remove_session_from_index(clean_sid)
+            return
+
+        with self._session_index_lock:
+            entries, _ = self._load_index_locked(base)
+            if payload is not None:
+                summary = self._extract_session_summary(
+                    clean_sid, payload, message_count=message_count
+                )
+            else:
+                existing = entries.get(clean_sid)
+                if existing is None:
+                    # Leave absent so next read reconciles full metadata from disk
+                    return
+                merged = self._project_public_summary(existing)
+                if summary_overrides:
+                    if summary_overrides.get("title"):
+                        merged["title"] = (
+                            str(summary_overrides["title"]).strip() or merged["title"]
+                        )
+                    if summary_overrides.get("createdAt"):
+                        merged["createdAt"] = str(summary_overrides["createdAt"])
+                    if summary_overrides.get("updatedAt"):
+                        merged["updatedAt"] = str(summary_overrides["updatedAt"])
+                    if "archived" in summary_overrides:
+                        merged["archived"] = bool(summary_overrides["archived"])
+                        if not merged["archived"]:
+                            merged["archivedAt"] = None
+                    if "archivedAt" in summary_overrides:
+                        raw_at = summary_overrides["archivedAt"]
+                        merged["archivedAt"] = (
+                            str(raw_at)
+                            if merged["archived"]
+                            and isinstance(raw_at, str)
+                            and raw_at.strip()
+                            else None
+                        )
+                    if "tags" in summary_overrides:
+                        merged["tags"] = self._normalize_chat_tags(
+                            summary_overrides["tags"]
+                        )
+                    if "pinned" in summary_overrides:
+                        merged["pinned"] = bool(summary_overrides["pinned"])
+                    if "titleEdited" in summary_overrides:
+                        merged["titleEdited"] = bool(summary_overrides["titleEdited"])
+                if message_count is not None:
+                    merged["messageCount"] = max(0, int(message_count))
+                summary = merged
+            entries[clean_sid] = self._make_index_record(summary, flat_stat, wal_stat)
+            self._save_index_locked(base, entries)
+
+    def remove_session_from_index(self, session_id: str) -> None:
+        """Removes a session entry from `.sessions_index.json` atomically."""
+        try:
+            clean_sid = self._validate_session_id(session_id)
+        except ValueError:
+            return
+        base = self.sessions_dir.resolve()
+        with self._session_index_lock:
+            entries, needs_rewrite = self._load_index_locked(base)
+            removed = entries.pop(clean_sid, None) is not None
+            if removed or (needs_rewrite and base.is_dir()):
+                self._save_index_locked(base, entries)
+
+    def _scan_session_disk_stats(
+        self, base: Path
+    ) -> dict[
+        str,
+        tuple[tuple[int, int, int] | None, tuple[int, int, int] | None, int],
+    ]:
+        """Scans `base` for session flat JSON and WAL files, returning stat signatures and sort mtime_ns."""
+        if not base.is_dir():
+            return {}
+        flat_stats: dict[str, tuple[int, int, int]] = {}
+        wal_stats: dict[str, tuple[int, int, int]] = {}
+        try:
+            with os.scandir(base) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    if name.endswith(".json"):
+                        if name.endswith("_dag.json"):
+                            continue
+                        sid = name[: -len(".json")]
+                        if not sid:
+                            continue
+                        try:
+                            st = entry.stat()
+                            flat_stats[sid] = (st.st_mtime_ns, st.st_size, st.st_ino)
+                        except OSError:
+                            _log.debug(
+                                "ChatJobManager._scan_session_disk_stats flat stat failed",
+                                exc_info=True,
+                            )
+                    elif name.endswith("_dag.wal.jsonl"):
+                        sid = name[: -len("_dag.wal.jsonl")]
+                        if not sid:
+                            continue
+                        try:
+                            st = entry.stat()
+                            wal_stats[sid] = (st.st_mtime_ns, st.st_size, st.st_ino)
+                        except OSError:
+                            _log.debug(
+                                "ChatJobManager._scan_session_disk_stats WAL stat failed",
+                                exc_info=True,
+                            )
+        except OSError:
+            _log.debug(
+                "ChatJobManager._scan_session_disk_stats scandir failed",
+                exc_info=True,
+            )
+            return {}
+
+        all_sids = set(flat_stats.keys()) | set(wal_stats.keys())
+        result: dict[
+            str,
+            tuple[tuple[int, int, int] | None, tuple[int, int, int] | None, int],
+        ] = {}
+        for sid in all_sids:
+            f_sig = flat_stats.get(sid)
+            w_sig = wal_stats.get(sid)
+            sort_ns = max(
+                f_sig[0] if f_sig is not None else -1,
+                w_sig[0] if w_sig is not None else -1,
+            )
+            result[sid] = (f_sig, w_sig, sort_ns)
+        return result
+
+    def list_session_summaries(
+        self,
+        *,
+        status: str = "active",
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[list[tuple[str, dict[str, Any]]], int]:
+        """Returns reconciled, filtered, sorted, paginated `(sid, summary)` tuples and total count.
+
+        When the index is warm and all disk stat signatures match, this performs zero
+        `load_flat_session` calls and reads zero session message bodies.
+        """
+        base = self.sessions_dir.resolve()
+        disk_stats = self._scan_session_disk_stats(base)
+
+        with self._session_index_lock:
+            entries, needs_rewrite = self._load_index_locked(base)
+            fast = self._session_index_fast
+            stale_sids: list[str] = []
+            for sid, (f_sig, w_sig, _sort_ns) in disk_stats.items():
+                cached_fast = fast.get(sid)
+                if (
+                    cached_fast is None
+                    or cached_fast[0] != f_sig
+                    or cached_fast[1] != w_sig
+                ):
+                    stale_sids.append(sid)
+            orphaned_sids = [sid for sid in entries if sid not in disk_stats]
+
+            if not stale_sids and not orphaned_sids:
+                if needs_rewrite and base.is_dir():
+                    self._save_index_locked(base, entries)
+                    fast = self._session_index_fast
+                reconciled: dict[str, dict[str, Any]] = {
+                    sid: fast[sid][2] for sid in disk_stats if sid in fast
+                }
+            else:
+                reconciled = {}
+
+        if stale_sids or orphaned_sids:
+            # Refresh stale/missing sessions OUTSIDE `_session_index_lock` to preserve
+            # lock ordering (`get_session_lock(sid)` -> `_session_index_lock`).
+            refreshed: dict[str, dict[str, Any]] = {}
+            failed_sids: set[str] = set()
+            for sid in stale_sids:
+                try:
+                    loaded = self.load_flat_session(sid)
+                    if isinstance(loaded, dict):
+                        f_sig_now = self._stat_sig((base / f"{sid}.json").resolve())
+                        w_sig_now = self._stat_sig(
+                            (base / f"{sid}_dag.wal.jsonl").resolve()
+                        )
+                        summary = self._extract_session_summary(sid, loaded)
+                        refreshed[sid] = self._make_index_record(
+                            summary, f_sig_now, w_sig_now
+                        )
+                    else:
+                        failed_sids.add(sid)
+                except Exception:
+                    failed_sids.add(sid)
+                    _log.debug(
+                        "ChatJobManager.list_session_summaries refresh failed for %s",
+                        sid,
+                        exc_info=True,
+                    )
+
+            with self._session_index_lock:
+                entries, _ = self._load_index_locked(base)
+                for sid in orphaned_sids:
+                    if sid not in disk_stats:
+                        entries.pop(sid, None)
+                for sid in failed_sids:
+                    entries.pop(sid, None)
+                for sid, rec in refreshed.items():
+                    entries[sid] = rec
+                if base.is_dir():
+                    self._save_index_locked(base, entries)
+                reconciled = {
+                    sid: self._project_public_summary(entries[sid])
+                    for sid in disk_stats
+                    if sid in entries
+                }
+
+        filtered: list[tuple[int, str, dict[str, Any]]] = []
+        for sid, summary in reconciled.items():
+            is_arch = bool(summary.get("archived", False))
+            if status == "active" and is_arch:
+                continue
+            if status == "archived" and not is_arch:
+                continue
+            sort_ns = disk_stats[sid][2]
+            filtered.append((sort_ns, sid, summary))
+
+        filtered.sort(key=lambda item: item[0], reverse=True)
+        total = len(filtered)
+        start = max(0, int(offset))
+        if limit is None:
+            sliced = filtered[start:]
+        else:
+            end = start + max(0, int(limit))
+            sliced = filtered[start:end]
+        return [(sid, summary) for _sort_ns, sid, summary in sliced], total
+
     def invalidate_session_cache(self, session_id: str | None = None) -> None:
         """Evicts one session (or all sessions) from the in-memory LRU cache."""
         with self._session_cache_guard:
@@ -806,7 +1317,8 @@ class ChatJobManager(_ChatJobSessionMixin):
         meta_overrides: dict[str, Any] | None = None,
         replace_existing_flat: bool = False,
         raise_on_error: bool = False,
-    ) -> None:
+        update_index: bool = True,
+    ) -> dict[str, Any] | None:
         """Mirrors the DAG's active path to `{session_id}.json` while preserving rich message metadata."""
         try:
             clean_sid = self._validate_session_id(session_id)
@@ -815,7 +1327,7 @@ class ChatJobManager(_ChatJobSessionMixin):
                 base = self.sessions_dir.resolve()
                 sess_file = (base / f"{clean_sid}.json").resolve()
                 if not sess_file.is_relative_to(base):
-                    return
+                    return None
                 existing_data: dict[str, Any] | None = None
                 if not replace_existing_flat and sess_file.is_file():
                     try:
@@ -836,10 +1348,14 @@ class ChatJobManager(_ChatJobSessionMixin):
                     meta_overrides=meta_overrides,
                 )
                 self._atomic_write_json(sess_file, data)
+                if update_index:
+                    self._upsert_session_index_entry(clean_sid, data)
+                return data
         except Exception as e:
             append_log(f"[SessionDisk] Error syncing flat session {session_id}: {e}")
             if raise_on_error:
                 raise
+            return None
 
     def compact_session(
         self,
@@ -880,13 +1396,14 @@ class ChatJobManager(_ChatJobSessionMixin):
             # 1. Atomically replace `{sid}_dag.json` without deleting WAL yet
             dag.save(self.sessions_dir, remove_wal=False)
             # 2. Atomically replace `{sid}.json`
-            self.sync_flat_session_from_dag(
+            flat_payload = self.sync_flat_session_from_dag(
                 session_id,
                 dag,
                 turn_records=merged_records if merged_records else None,
                 meta_overrides=meta_overrides,
                 replace_existing_flat=replace_existing_flat,
                 raise_on_error=True,
+                update_index=False,
             )
             # 3. Remove WAL only after both atomic snapshot replacements succeeded
             if wal_path.is_file():
@@ -898,6 +1415,9 @@ class ChatJobManager(_ChatJobSessionMixin):
                         if attempt == 3:
                             raise
                         time.sleep(0.02 * (attempt + 1))
+
+            if isinstance(flat_payload, dict):
+                self._upsert_session_index_entry(clean_sid, flat_payload)
 
             flat_meta = (
                 dict(meta_overrides)
@@ -1010,6 +1530,15 @@ class ChatJobManager(_ChatJobSessionMixin):
                 1, int(self._wal_max_entries)
             ) or cached.wal_byte_size >= max(1, int(self._wal_max_bytes)):
                 return self.compact_session(session_id, dag=dag)
+
+            wal_summary_overrides: dict[str, Any] = {"updatedAt": now_iso}
+            if title_update:
+                wal_summary_overrides["title"] = title_update
+            self._upsert_session_index_entry(
+                clean_sid,
+                summary_overrides=wal_summary_overrides,
+                message_count=len(dag.get_active_path()),
+            )
             return False
 
     def _session_exists_on_disk(self, clean_sid: str) -> bool:

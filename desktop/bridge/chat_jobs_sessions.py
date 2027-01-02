@@ -82,7 +82,9 @@ class _ChatJobSessionMixin:
     _session_cache: Any
     _ephemeral_sessions: dict[str, Any]
     _session_index_lock: Any
+    _session_index_dir: Path | None
     _session_index: dict[str, Any] | None
+    _session_index_stat: tuple[int, int, int] | None
 
     def __getattr__(self, name: str) -> Any:
         raise AttributeError(name)
@@ -647,6 +649,7 @@ class _ChatJobSessionMixin:
             self.sessions_dir.mkdir(parents=True, exist_ok=True)
             self._atomic_write_json(flat_path, updated)
             self.invalidate_session_cache(clean_sid)
+            self._upsert_session_index_entry(clean_sid, updated)
             return updated, cancelled_jobs
 
     def archive_all_sessions(self, *, now_iso: str | None = None) -> tuple[int, int]:
@@ -654,11 +657,9 @@ class _ChatJobSessionMixin:
         ts_iso = now_iso or time.strftime("%Y-%m-%dT%H:%M:%SZ")
         archived_count = 0
         cancelled_total = 0
-        for sid in self._list_session_ids_on_disk():
+        active_items, _ = self.list_session_summaries(status="active")
+        for sid, _summary in active_items:
             try:
-                loaded = self.load_flat_session(sid)
-                if not isinstance(loaded, dict) or bool(loaded.get("archived", False)):
-                    continue
                 res = self.set_session_archived(sid, archived=True, now_iso=ts_iso)
                 if res is not None:
                     archived_count += 1
@@ -674,13 +675,9 @@ class _ChatJobSessionMixin:
     def unarchive_all_sessions(self) -> int:
         """Restores every archived session on disk back to active status."""
         unarchived_count = 0
-        for sid in self._list_session_ids_on_disk():
+        archived_items, _ = self.list_session_summaries(status="archived")
+        for sid, _summary in archived_items:
             try:
-                loaded = self.load_flat_session(sid)
-                if not isinstance(loaded, dict) or not bool(
-                    loaded.get("archived", False)
-                ):
-                    continue
                 res = self.set_session_archived(sid, archived=False)
                 if res is not None:
                     unarchived_count += 1
@@ -1036,6 +1033,7 @@ class _ChatJobSessionMixin:
                                 default="Conversation",
                             )
                         self._atomic_write_json(sess_file, data)
+                        self._upsert_session_index_entry(clean_sid, data)
         except Exception as e:
             append_log(f"[SessionDisk] Error auto-saving session {session_id}: {e}")
         return dag_meta
@@ -1185,6 +1183,7 @@ class _ChatJobSessionMixin:
                 ),
             )
             self._store_cached_entry_locked(clean_sid, entry)
+            self._upsert_session_index_entry(clean_sid, flat_payload)
 
             promoted_attachments = get_attachment_vault().promote_ephemeral_attachments(
                 clean_sid
@@ -1287,6 +1286,7 @@ class _ChatJobSessionMixin:
                     existing["titleEdited"] = bool(title_edited)
                 self._atomic_write_json(flat_path, existing)
 
+            dag_msg_count: int | None = None
             if dag_path.exists():
                 dag = (
                     cached.dag
@@ -1294,6 +1294,7 @@ class _ChatJobSessionMixin:
                     else ConversationDAG.load(self.sessions_dir, clean_sid)
                 )
                 if dag is not None:
+                    dag_msg_count = len(dag.get_active_path())
                     wal_file, written_bytes = dag.append_wal_delta(
                         self.sessions_dir,
                         flat_records={},
@@ -1320,6 +1321,23 @@ class _ChatJobSessionMixin:
                 if title_edited is not None:
                     cached.flat_meta["titleEdited"] = bool(title_edited)
                 cached.flat_stat = self._stat_sig(flat_path)
+
+            if existing:
+                self._upsert_session_index_entry(
+                    clean_sid, existing, message_count=dag_msg_count
+                )
+            else:
+                title_overrides: dict[str, Any] = {
+                    "title": sanitized,
+                    "updatedAt": now_iso,
+                }
+                if title_edited is not None:
+                    title_overrides["titleEdited"] = bool(title_edited)
+                self._upsert_session_index_entry(
+                    clean_sid,
+                    summary_overrides=title_overrides,
+                    message_count=dag_msg_count,
+                )
 
             return {"updated": True, "skipped_edited": False, "title": sanitized}
 

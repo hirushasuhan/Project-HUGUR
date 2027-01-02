@@ -660,7 +660,22 @@ class TestConcurrentSessionHttpAndWorkerMutations(unittest.TestCase):
         self.assertEqual(status_p, 200)
         self.assertTrue(patched["success"])
 
-        status_s, sess_resp = self._request("GET", "/api/sessions")
+        # Default GET /api/sessions returns metadata-only projection without messages
+        status_default, default_resp = self._request("GET", "/api/sessions")
+        self.assertEqual(status_default, 200)
+        self.assertIn("total", default_resp)
+        self.assertIn("limit", default_resp)
+        self.assertIn("offset", default_resp)
+        self.assertIn("has_more", default_resp)
+        matched_default = [s for s in default_resp["sessions"] if s.get("id") == sid]
+        self.assertEqual(len(matched_default), 1)
+        self.assertNotIn("messages", matched_default[0])
+        self.assertEqual(matched_default[0]["messageCount"], 2)
+
+        # Opt-in include_messages=true returns full messages and rich assistant metadata
+        status_s, sess_resp = self._request(
+            "GET", "/api/sessions?include_messages=true"
+        )
         self.assertEqual(status_s, 200)
         matched = [s for s in sess_resp["sessions"] if s.get("id") == sid]
         self.assertEqual(len(matched), 1)
