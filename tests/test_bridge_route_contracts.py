@@ -10,13 +10,26 @@ disposition table.
 
 from __future__ import annotations
 
+import http.client
+import json
 import re
+import threading
 import unittest
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 from desktop import bridge_server  # noqa: E402
+from desktop.bridge.contracts import (  # noqa: E402
+    ContractValidationError,
+    export_contract_manifest,
+    export_sse_fixtures,
+    validate_sse_event,
+)
+from desktop.bridge.events import BridgeEventBus  # noqa: E402
+from desktop.bridge.routes import BRIDGE_ROUTER  # noqa: E402
 
 UI_CONTRACT_FILES: tuple[Path, ...] = (
     *sorted((REPO_ROOT / "desktop" / "ui" / "modules").rglob("*.js")),
@@ -225,6 +238,274 @@ class TestBridgeUiRouteContracts(unittest.TestCase):
             [],
             "Disposition table contains routes that are now called or removed: "
             f"{stale_dispositions}",
+        )
+
+
+class TestBridgeRouteSchemaAndErrorContracts(unittest.TestCase):
+    """Live loopback HTTP and SSE schema contract tests with negative controls."""
+
+    server: ThreadingHTTPServer
+    thread: threading.Thread
+    port: int
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), bridge_server.PAIBridgeHandler
+        )
+        cls.port = int(cls.server.server_address[1])
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=3.0)
+
+    def _raw_post(
+        self,
+        path: str,
+        payload: Any,
+        *,
+        include_token: bool = True,
+        raw_bytes: bytes | None = None,
+    ) -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
+        try:
+            body_bytes = (
+                raw_bytes
+                if raw_bytes is not None
+                else json.dumps(payload).encode("utf-8")
+            )
+            headers = {
+                "Host": f"127.0.0.1:{self.port}",
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body_bytes)),
+            }
+            if include_token:
+                headers["X-HUGUR-Token"] = bridge_server.PAI_BRIDGE_TOKEN
+            conn.request("POST", path, body=body_bytes, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw)
+        finally:
+            conn.close()
+
+    def _raw_get(
+        self, path: str, *, include_token: bool = True
+    ) -> tuple[int, dict[str, Any]]:
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5.0)
+        try:
+            headers = {"Host": f"127.0.0.1:{self.port}"}
+            if include_token:
+                headers["X-HUGUR-Token"] = bridge_server.PAI_BRIDGE_TOKEN
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw)
+        finally:
+            conn.close()
+
+    def _assert_validation_400(
+        self, status: int, body: dict[str, Any], expected_field: str
+    ) -> None:
+        self.assertEqual(status, 400, f"Expected HTTP 400, got {status}: {body}")
+        self.assertIs(body.get("success"), False)
+        self.assertIsInstance(body.get("error"), str)
+        self.assertTrue(body["error"])
+        self.assertEqual(body.get("error_code"), "validation_error")
+        field_errors = body.get("field_errors")
+        self.assertIsInstance(field_errors, list)
+        self.assertGreater(len(field_errors), 0)
+        fields = [fe.get("field") for fe in field_errors if isinstance(fe, dict)]
+        self.assertIn(
+            expected_field,
+            fields,
+            f"Expected field '{expected_field}' in field_errors: {field_errors}",
+        )
+
+    def test_eight_numeric_cast_routes_reject_malformed_inputs_with_http_400_and_zero_socket_drops(
+        self,
+    ) -> None:
+        probes: list[tuple[str, str, list[Any]]] = [
+            (
+                "/api/skills/optimize",
+                "max_rounds",
+                ["bad", "", [1], {"a": 1}, True, 0, 99],
+            ),
+            (
+                "/api/skills/optimize",
+                "max_model_calls",
+                ["bad", [2], {"a": 1}, False, 0],
+            ),
+            (
+                "/api/finetune/dataset",
+                "max_examples",
+                ["bad", "", [5], {"n": 5}, True, 1],
+            ),
+            (
+                "/api/finetune/build_splits",
+                "max_examples",
+                ["bad", [5], {"n": 5}, True, 1],
+            ),
+            (
+                "/api/finetune/generate",
+                "max_steps",
+                ["bad", "", [10], {"n": 10}, True, 0],
+            ),
+            ("/api/finetune/generate", "lora_r", ["bad", [8], {"r": 8}, False, 0]),
+            ("/api/graph/query", "depth", ["bad", "", [2], {"d": 2}, True, 0]),
+            ("/api/graph/query", "token_budget", ["bad", [500], {"b": 500}, True, 1]),
+            ("/api/graph/affected", "hops", ["bad", "", [2], {"h": 2}, True, 0]),
+            ("/api/desktop/state", "max_nodes", ["bad", "", [80], {"m": 80}, True, 0]),
+            (
+                "/api/desktop/verify_webapp",
+                "timeout_sec",
+                ["bad", "", [5], {"t": 5}, True, 0],
+            ),
+        ]
+        for path, field_name, bad_values in probes:
+            for bad_val in bad_values:
+                with self.subTest(path=path, field=field_name, value=bad_val):
+                    status, body = self._raw_post(path, {field_name: bad_val})
+                    self._assert_validation_400(status, body, field_name)
+
+    def test_send_error_response_includes_success_false_across_4xx_errors(self) -> None:
+        # Missing API token -> 403
+        st_403, body_403 = self._raw_get("/api/status", include_token=False)
+        self.assertEqual(st_403, 403)
+        self.assertIs(body_403.get("success"), False)
+        self.assertTrue(body_403.get("error"))
+
+        # Unknown route -> 404
+        st_404, body_404 = self._raw_get("/api/does_not_exist_contract_probe")
+        self.assertEqual(st_404, 404)
+        self.assertIs(body_404.get("success"), False)
+        self.assertTrue(body_404.get("error"))
+
+        # Malformed JSON body -> 400
+        st_400, body_400 = self._raw_post(
+            "/api/desktop/state", None, raw_bytes=b"{not-valid-json"
+        )
+        self.assertEqual(st_400, 400)
+        self.assertIs(body_400.get("success"), False)
+        self.assertTrue(body_400.get("error"))
+
+    def test_dispatch_translates_uncaught_handler_exception_to_sanitized_http_500(
+        self,
+    ) -> None:
+        from desktop.bridge.router import RouteRegistry
+
+        router = RouteRegistry()
+
+        def _crashing_handler(_req: Any, _ctx: Any) -> None:
+            raise RuntimeError("sensitive-internal-stack-secret")
+
+        router.register(
+            "POST",
+            "/api/test/crash",
+            _crashing_handler,
+            require_token=False,
+            enforce_workspace=False,
+        )
+
+        sent: list[tuple[int, str, str | None]] = []
+
+        class _FakeHandler:
+            path = "/api/test/crash"
+            headers: dict[str, str] = {}
+            _response_started = False
+
+            def _validate_request(self) -> bool:
+                return True
+
+            def _read_json_body(self, max_bytes: int | None = None) -> dict[str, Any]:
+                return {}
+
+            def _send_error_response(
+                self,
+                code: int,
+                message: str,
+                *,
+                error_code: str | None = None,
+                field_errors: list[dict[str, Any]] | None = None,
+            ) -> None:
+                sent.append((code, message, error_code))
+
+        router.dispatch(_FakeHandler(), "POST")
+        self.assertEqual(sent, [(500, "Internal server error.", "internal_error")])
+
+    def test_bridge_event_bus_and_sse_contracts_reject_unknown_and_drifted_payloads(
+        self,
+    ) -> None:
+        bus = BridgeEventBus()
+        fixtures = export_sse_fixtures()
+        for ev_name in ("chat_job", "cowork", "memory", "office", "update", "health"):
+            matching = [
+                f["payload"]
+                for f in fixtures["streams"]["/api/events/stream"]
+                if f["event"] == ev_name
+            ]
+            self.assertEqual(len(matching), 1)
+            seq = bus.publish(ev_name, matching[0])
+            self.assertGreater(seq, 0)
+
+        # Negative control 1: unknown event type fails in test/strict mode
+        with self.assertRaises(ContractValidationError):
+            bus.publish("unknown_drifted_event", {"ok": True})
+
+        # Negative control 2: missing required key on cowork fails
+        with self.assertRaises(ContractValidationError):
+            bus.publish("cowork", {"status": "RUNNING"})
+
+        # Negative control 3: drifted snapshot frame missing required section fails
+        with self.assertRaises(ContractValidationError):
+            validate_sse_event(
+                "snapshot",
+                {"mode": "foreground", "health": {}},
+                stream="/api/events/stream",
+                strict=True,
+            )
+
+        # Negative control 4: telemetry frame missing state fails
+        with self.assertRaises(ContractValidationError):
+            validate_sse_event(
+                "telemetry",
+                {"vram_used_mb": 1024},
+                stream="/api/system/runtime_stream",
+                strict=True,
+            )
+
+    def test_contract_manifest_export_is_deterministic_and_complete(self) -> None:
+        m1 = export_contract_manifest(BRIDGE_ROUTER)
+        m2 = export_contract_manifest(BRIDGE_ROUTER)
+        self.assertEqual(json.dumps(m1, sort_keys=True), json.dumps(m2, sort_keys=True))
+
+        typed_patterns = {(r["method"], r["pattern"]) for r in m1["typed_routes"]}
+        expected_eight = {
+            ("POST", "/api/skills/optimize"),
+            ("POST", "/api/finetune/dataset"),
+            ("POST", "/api/finetune/build_splits"),
+            ("POST", "/api/finetune/generate"),
+            ("POST", "/api/graph/query"),
+            ("POST", "/api/graph/affected"),
+            ("POST", "/api/desktop/state"),
+            ("POST", "/api/desktop/verify_webapp"),
+        }
+        self.assertTrue(expected_eight.issubset(typed_patterns))
+
+        sse_streams = set(m1["sse"]["streams"].keys())
+        self.assertEqual(
+            sse_streams,
+            {
+                "/api/events/stream",
+                "/api/system/runtime_stream",
+                "/api/chat/stream",
+                "/api/logs/stream",
+                "/api/hub/queue/stream",
+                "/api/models/pull",
+            },
         )
 
 

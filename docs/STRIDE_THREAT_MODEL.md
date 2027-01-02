@@ -1648,3 +1648,16 @@ T246 workspace-alias follow-up: Cowork accepts lexical/canonical workspace alias
 
 
 T246 combined-alias follow-up: trusted workspace spellings include the original lexical path, its `abspath` spelling (normalizing only the workspace), and the canonical root. Artifact descendant components retain traversal and reparse checks. `test_cowork_combined_lexical_and_canonical_workspace_aliases` reproduces a short-name prefix combined with a parent-component workspace alias; it accepts the four valid artifact spellings and rejects existing outside files and traversal inputs. Filesystem race residuals are unchanged.
+
+### T250 — Declarative stdlib bridge route & SSE contracts, uniform error envelopes, and schema ratchet (B1; 2027-01-01)
+
+| STRIDE | Threat and implemented control | Residual gap |
+| --- | --- | --- |
+| Spoofing | Validation executes strictly after B1 `Host`/`Origin`, `X-PAI-Token`/`X-HUGUR-Token`, JSON body bounds, and `_enforce_workspace_boundary()` checks so unauthenticated or cross-workspace callers receive `403` before schema errors can probe route shapes. | A same-user process holding the loopback bridge token remains an authorized B1 caller. |
+| Tampering | `desktop/bridge/contracts.py` (stdlib-only) validates types, ranges, non-finite floats, string lengths, and booleans on migrated numeric-cast routes (`POST /api/skills/optimize`, `/api/finetune/{dataset,build_splits,generate}`, `/api/graph/{query,affected}`, `/api/desktop/{state,verify_webapp}`) before handler execution. | Legacy routes recorded in `desktop/scripts/bridge_route_schema_baseline.json` retain ad-hoc parsing until migrated. |
+| Repudiation | `_send_error_response()` standardizes `"success": false` across 4xx/5xx responses and emits structured `error_code` and `field_errors` arrays; `fetchBridgeJson()` surfaces `fieldErrors` to the UI. | Error responses are logged locally without tamper-evident external audit storage. |
+| Information disclosure | `RouteRegistry.dispatch()` catches unexpected uncaught handler exceptions and returns a sanitized HTTP `500` JSON envelope (`"Internal server error."`, `"internal_error"`) instead of leaking stack traces or dropping raw TCP sockets. | Handlers that send their own raw JSON responses outside `_send_error_response()` must still avoid reflecting internal exception text. |
+| Denial of service | Invalid numeric/boolean/oversized parameters fail fast with HTTP `400` before launching model/dataset/graph/verifier work; frontend `validateSsePayloadShape()` drops malformed SSE frames without crashing the event loop. | Production SSE emission logs and skips strict raises to avoid breaking active streams; malformed frames are guarded on the client. |
+| Elevation of privilege | `desktop/scripts/validate_bridge_routes.py` enforces a CI schema ratchet blocking new untyped `/api/*` routes from landing without a declared `request_schema`/`query_schema`/`response_schema`. | Baseline updates can be requested in PR review; CI enforces that baseline entries match live routes without stale drift. |
+
+Verified by `tests/test_bridge_route_contracts.py` (`TestBridgeRouteSchemaAndErrorContracts`), `desktop/scripts/test_validate_bridge_routes.py`, and `tests/test_desktop_ui_sse_stream.mjs` (consuming Python-generated SSE fixtures with positive and negative controls).
