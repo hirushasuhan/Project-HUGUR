@@ -19,11 +19,16 @@ import {
   switchTab,
   toggleSidebarCollapse,
 } from "../client/lifecycle.js";
-const _cpHandlers = {};
+const _cpHandlers = Object.create(null);
+const _BLOCKED_CP_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 
 export function registerCommandPaletteHandlers(handlers = {}) {
   if (!handlers || typeof handlers !== "object") return;
-  Object.defineProperties(_cpHandlers, Object.getOwnPropertyDescriptors(handlers));
+  const descriptors = Object.getOwnPropertyDescriptors(handlers);
+  for (const key of Object.keys(descriptors)) {
+    if (_BLOCKED_CP_KEYS.has(key)) continue;
+    Object.defineProperty(_cpHandlers, key, descriptors[key]);
+  }
 }
 
 
@@ -555,8 +560,8 @@ export function applyChatFindHighlights(rawQuery, opts) {
     return 0;
   }
   const flushFn =
-    typeof _cpHandlers !== "undefined" && typeof _cpHandlers.flushPendingHistoryRender === "function"
-      ? _cpHandlers.flushPendingHistoryRender
+    typeof _cpHandlers !== "undefined"
+      ? (typeof _cpHandlers.flushPendingHistoryRender === "function" ? _cpHandlers.flushPendingHistoryRender : null)
       : typeof globalThis.flushPendingHistoryRender === "function"
         ? globalThis.flushPendingHistoryRender
         : null;
@@ -927,8 +932,8 @@ export function focusSidebarChatSearch() {
   const sidebar = document.getElementById("chat-history-sidebar");
   if (sidebar && sidebar.classList.contains("collapsed")) {
     const setCollapsedFn =
-      typeof _cpHandlers !== "undefined" && typeof _cpHandlers.setChatHistoryCollapsed === "function"
-        ? _cpHandlers.setChatHistoryCollapsed
+      typeof _cpHandlers !== "undefined"
+        ? (typeof _cpHandlers.setChatHistoryCollapsed === "function" ? _cpHandlers.setChatHistoryCollapsed : null)
         : typeof globalThis.setChatHistoryCollapsed === "function"
           ? globalThis.setChatHistoryCollapsed
           : null;

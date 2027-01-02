@@ -92,9 +92,22 @@ export function installFetchInterceptor(createWrapper) {
   if (typeof window === "undefined" || typeof window.fetch !== "function" || typeof createWrapper !== "function") {
     return false;
   }
+  if (window.fetch.__hugurFetchIntercepted) {
+    return true;
+  }
   const originalFetch = window.fetch;
   const wrapped = createWrapper(originalFetch);
   if (typeof wrapped !== "function") return false;
+  try {
+    Object.defineProperty(wrapped, "__hugurFetchIntercepted", {
+      value: true,
+      configurable: false,
+      enumerable: false,
+      writable: false,
+    });
+  } catch {
+    // Ignore if wrapped function is frozen
+  }
   window.fetch = wrapped;
   return true;
 }

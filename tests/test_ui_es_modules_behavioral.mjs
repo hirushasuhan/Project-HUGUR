@@ -462,4 +462,46 @@ describe("13. Bare Node.js isolated importability of lower layers (compat, state
     });
     assert.equal(out.trim(), "OK");
   });
+
+  it("installFetchInterceptor is idempotent and main.js wires all command_palette.js handlers", async () => {
+    const fs = await import("node:fs");
+    const { installFetchInterceptor } = await import("../desktop/ui/modules/compat/globals.js");
+
+    // Verify installFetchInterceptor does not double-wrap window.fetch
+    const prevWindow = globalThis.window;
+    let wrapCalls = 0;
+    const baseFetch = async () => ({ ok: true });
+    globalThis.window = { fetch: baseFetch };
+    try {
+      const first = installFetchInterceptor((orig) => {
+        wrapCalls += 1;
+        return (...args) => orig(...args);
+      });
+      const wrappedOnce = globalThis.window.fetch;
+      const second = installFetchInterceptor((orig) => {
+        wrapCalls += 1;
+        return (...args) => orig(...args);
+      });
+      assert.equal(first, true);
+      assert.equal(second, true);
+      assert.equal(wrapCalls, 1, "installFetchInterceptor must not double-wrap window.fetch");
+      assert.equal(globalThis.window.fetch, wrappedOnce);
+    } finally {
+      if (prevWindow === undefined) {
+        delete globalThis.window;
+      } else {
+        globalThis.window = prevWindow;
+      }
+    }
+
+    // Verify main.js registers every _cpHandlers.* key referenced in command_palette.js
+    const cpSrc = fs.readFileSync(new URL("../desktop/ui/modules/ui/command_palette.js", import.meta.url), "utf8");
+    const mainSrc = fs.readFileSync(new URL("../desktop/ui/modules/main.js", import.meta.url), "utf8");
+    const usedKeys = new Set([...cpSrc.matchAll(/_cpHandlers\.([A-Za-z0-9_$]+)/g)].map((m) => m[1]));
+    const regMatch = mainSrc.match(/registerCommandPaletteHandlers\(\{([\s\S]*?)\}\);/);
+    assert.ok(regMatch, "main.js must invoke registerCommandPaletteHandlers");
+    const registeredKeys = new Set([...regMatch[1].matchAll(/get\s+([A-Za-z0-9_$]+)\s*\(/g)].map((m) => m[1]));
+    const missing = [...usedKeys].filter((k) => !registeredKeys.has(k));
+    assert.deepEqual(missing, [], `Missing command palette handlers in main.js: ${missing.join(", ")}`);
+  });
 });
