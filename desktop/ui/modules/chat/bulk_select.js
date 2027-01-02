@@ -2037,10 +2037,6 @@ export function setAutoTitleEnabled(enabled) {
   try {
     localStorage.setItem(AUTO_TITLE_ENABLED_KEY, val ? "true" : "false");
   } catch { /* ignore */ }
-  const chkPopover = document.getElementById("chk-auto-generate-titles");
-  if (chkPopover && chkPopover.checked !== val) {
-    chkPopover.checked = val;
-  }
   const chkSettings = document.getElementById("setting-auto-generate-titles");
   if (chkSettings && chkSettings.checked !== val) {
     chkSettings.checked = val;

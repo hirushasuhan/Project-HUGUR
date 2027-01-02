@@ -292,12 +292,13 @@ jobs:
       - name: Run UI ESLint Gate Unit Tests
         run: python tools/ci_gate_runner.py tools-suite --profile ui-eslint
 
-      - name: Validate Tauri Config, Capabilities Schema, IPC Parity, and Bridge Routes
+      - name: Validate Tauri Config, Capabilities Schema, IPC Parity, Bridge Routes, and DOM Contracts
         run: |
           python desktop/scripts/validate_tauri_config.py
           python desktop/scripts/validate_tauri_ipc.py
           python -m desktop.scripts.validate_bridge_routes
           python desktop/scripts/validate_csharp_helpers.py
+          python desktop/scripts/validate_dom_contracts.py
           python tools/ci_gate_runner.py desktop-scripts
 
       - name: Run Desktop Python Unit Test Suite (desktop/tests, Zero Skips)

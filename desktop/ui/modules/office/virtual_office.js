@@ -92,14 +92,12 @@ import {
   isDownloadPaused,
   isModelDownloading,
   isSameModelTag,
-  latestRecommendedModels,
   loadInstalledModels,
   loadRecommendedModels,
   openModelInstallModal,
   pauseActiveDownload,
   pendingDeleteBtn,
   pendingDeleteModel,
-  renderRecommendedModels,
   resumeActiveDownload,
   startModelDownload,
   syncChatOptionsUI,
@@ -5560,67 +5558,6 @@ export function setupModels() {
     initModelHub();
   }
 
-  const btnRefreshRec = document.getElementById("btn-refresh-recommended");
-  const recSyncStatus = document.getElementById("recommended-sync-status");
-  if (btnRefreshRec) {
-    btnRefreshRec.addEventListener("click", async () => {
-      btnRefreshRec.disabled = true;
-      if (recSyncStatus) recSyncStatus.textContent = "Checking remote catalog...";
-      try {
-        const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
-        const data = await res.json();
-        if (data.recommended) {
-          renderRecommendedModels(data.recommended);
-          const sync = data.sync || {};
-          if (sync.synced) {
-            if (recSyncStatus) {
-              recSyncStatus.textContent = sync.added_count > 0
-                ? `Synced just now (+${sync.added_count} new)`
-                : "Synced just now";
-            }
-            showToast(sync.message || "Recommended models catalog synced from remote feed.", "success", "Catalog Synced");
-          } else if (sync.source === "offline_cache") {
-            if (recSyncStatus) recSyncStatus.textContent = "Offline · cached defaults";
-            showToast(sync.message || "Offline Mode active; using cached default catalog.", "info", "Offline Catalog");
-          } else {
-            if (recSyncStatus) recSyncStatus.textContent = "Fallback · cached defaults";
-            showToast(sync.message || "Remote feed unavailable; using cached defaults.", "warning", "Cached Defaults");
-          }
-        }
-      } catch (err) {
-        if (recSyncStatus) recSyncStatus.textContent = "Sync failed";
-        showToast(`Failed to refresh catalog: ${err.message}`, "error");
-      } finally {
-        btnRefreshRec.disabled = false;
-      }
-    });
-  }
-
-  // Recommended Models inline search & category filter pills
-  const recFilterInput = document.getElementById("recommended-filter-input");
-  if (recFilterInput) {
-    recFilterInput.addEventListener("input", () => {
-      recommendedSearchQuery = recFilterInput.value.trim().toLowerCase();
-      renderRecommendedModels(latestRecommendedModels);
-    });
-  }
-
-  const recCategoryPills = document.getElementById("recommended-category-pills");
-  if (recCategoryPills) {
-    recCategoryPills.addEventListener("click", (e) => {
-      const btn = e.target.closest(".rec-category-pill");
-      if (!btn) return;
-      const cat = (btn.getAttribute("data-category") || "all").toLowerCase();
-      recommendedCategoryFilter = cat;
-      recCategoryPills.querySelectorAll(".rec-category-pill").forEach((pill) => {
-        const isActive = pill === btn;
-        pill.classList.toggle("active", isActive);
-        pill.setAttribute("aria-pressed", isActive ? "true" : "false");
-      });
-      renderRecommendedModels(latestRecommendedModels);
-    });
-  }
-
   // Unified Import Local Model Slide-Over Drawer (Single GGUF File | Watch Folder)
   const hubImportDrawer = document.getElementById("hub-import-drawer");
   const hubImportDrawerBackdrop = document.getElementById("hub-import-drawer-backdrop");
@@ -6189,52 +6126,6 @@ export function setupModels() {
   if (btnModelsStripPause) {
     btnModelsStripPause.addEventListener("click", () => {
       pauseActiveDownload();
-    });
-  }
-
-  const btnChangeStorage = document.getElementById("btn-change-model-storage");
-  if (btnChangeStorage) {
-    btnChangeStorage.addEventListener("click", async () => {
-      const origHtml = btnChangeStorage.innerHTML;
-      btnChangeStorage.disabled = true;
-      btnChangeStorage.textContent = "Browsing...";
-      try {
-        const initPath = currentInstallTargetPath || "";
-        const picked = await openNativeFolderDialog("Select Global Model Storage Directory", initPath);
-        if (picked && picked.path) {
-          __set_currentInstallTargetPath(picked.path);
-          try {
-            const res = await fetch(`${API_BASE}/api/models/storage`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ path: picked.path, confirm: true }),
-            });
-            const data = await res.json();
-            if (data.success) {
-              if (data.remediation && data.remediation.requires_manual_remediation) {
-                showToast(
-                  `${data.remediation.summary} Drop-in: ${data.remediation.dropin_path || "systemd override"}`,
-                  "warning",
-                  "Systemd Service Remediation Required"
-                );
-              } else {
-                showToast(`Model storage path updated to: ${data.path}`, "success", "Storage Updated");
-              }
-              loadModelStoragePath();
-              loadInstalledModels({ forceFit: true });
-            } else {
-              showToast(`Failed to update storage: ${data.error || "Unknown error"}`, "error");
-            }
-          } catch (e) {
-            showToast(`Error updating storage: ${e.message}`, "error");
-          }
-        }
-      } catch (err) {
-        console.error("Browse error:", err);
-      } finally {
-        btnChangeStorage.disabled = false;
-        btnChangeStorage.innerHTML = origHtml;
-      }
     });
   }
 

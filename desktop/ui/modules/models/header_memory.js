@@ -894,20 +894,6 @@ export function applyMemoryStatusPayload(data) {
   ) {
     renderInstalledModels(availableModels);
   }
-  // Coexistence hook: if a legacy or workbench #header-memory-pill is mounted, keep it in sync
-  const legacyPill = document.getElementById("header-memory-pill");
-  const legacyPillText = document.getElementById("header-memory-text");
-  if (legacyPill || legacyPillText) {
-    const availMb = Number(data.avail_ram_mb || 0);
-    const availGb = _formatMemGb(availMb, 1);
-    const vramTotalMb = data.vram_total_mb != null ? Number(data.vram_total_mb) : Number(data.vram_mb || 0);
-    const vramUsedMb = data.vram_used_mb != null && Number.isFinite(Number(data.vram_used_mb)) ? Number(data.vram_used_mb) : null;
-    const vramGb = vramTotalMb > 0
-      ? (vramUsedMb != null ? `${_formatMemGb(vramUsedMb, 1)}/${_formatMemGb(vramTotalMb, 1)}G` : `${_formatMemGb(vramTotalMb, 1)}G`)
-      : "CPU";
-    if (legacyPillText) legacyPillText.textContent = `RAM ${availGb}G · ${vramGb}`;
-    if (legacyPill) legacyPill.classList.toggle("mem-low", availMb < 1500);
-  }
   if (typeof window.__hugurOnMemoryStatus === "function") {
     try {
       window.__hugurOnMemoryStatus(data);
@@ -1378,11 +1364,6 @@ export function openMemoryOptimizerModal(options = {}) {
 }
 
 export function closeMemoryOptimizerModal() {
-  const legacyModal = document.getElementById("memory-optimizer-modal");
-  if (legacyModal) {
-    legacyModal.classList.add("hidden");
-    legacyModal.setAttribute("aria-hidden", "true");
-  }
   if (typeof closeCustomModelMenu === "function") {
     const menu = document.getElementById("custom-model-menu");
     if (menu && !menu.classList.contains("hidden")) {
@@ -1392,12 +1373,7 @@ export function closeMemoryOptimizerModal() {
 }
 
 export function setupMemoryOptimizer() {
-  const pill = document.getElementById("header-memory-pill");
-  const btnModelsOpt = document.getElementById("btn-models-optimize-ram");
   const btnSettingsOpt = document.getElementById("btn-settings-optimize-mem");
-  const btnClose = document.getElementById("btn-close-mem-opt");
-  const btnCancel = document.getElementById("btn-cancel-mem-opt");
-  const btnRun = document.getElementById("btn-run-mem-opt");
   const ejectBtn = document.getElementById("btn-header-eject-model");
   const popProfileSel = document.getElementById("popover-hw-profile");
   const popOptBtn = document.getElementById("btn-popover-optimize-mem");
@@ -1410,21 +1386,6 @@ export function setupMemoryOptimizer() {
     });
   }
 
-  if (pill && !pill._boundMemOpt) {
-    pill._boundMemOpt = true;
-    pill.addEventListener("click", () => {
-      openMemoryOptimizerModal({ triggerBtn: pill });
-    });
-  }
-  if (btnModelsOpt && !btnModelsOpt._boundMemOpt) {
-    btnModelsOpt._boundMemOpt = true;
-    btnModelsOpt.addEventListener("click", () => {
-      openMemoryOptimizerModal({
-        triggerBtn: btnModelsOpt,
-        idleLabel: btnModelsOpt.textContent.trim() || "Optimize RAM / VRAM",
-      });
-    });
-  }
   if (btnSettingsOpt && !btnSettingsOpt._boundMemOpt) {
     btnSettingsOpt._boundMemOpt = true;
     btnSettingsOpt.addEventListener("click", () => {
@@ -1433,34 +1394,6 @@ export function setupMemoryOptimizer() {
         idleLabel: "Optimize RAM / VRAM",
         refreshSettings: true,
       });
-    });
-  }
-  if (btnClose && !btnClose._boundMemOpt) {
-    btnClose._boundMemOpt = true;
-    btnClose.addEventListener("click", () => {
-      closeMemoryOptimizerModal();
-    });
-  }
-  if (btnCancel && !btnCancel._boundMemOpt) {
-    btnCancel._boundMemOpt = true;
-    btnCancel.addEventListener("click", () => {
-      closeMemoryOptimizerModal();
-    });
-  }
-  if (btnRun && !btnRun._boundMemOpt) {
-    btnRun._boundMemOpt = true;
-    btnRun.addEventListener("click", async () => {
-      btnRun.disabled = true;
-      const origText = btnRun.textContent;
-      btnRun.textContent = "Optimizing RAM & VRAM...";
-      try {
-        await executeMemoryOptimization({ stopAllEngines: true });
-      } catch (err) {
-        showToast(`Memory optimization error: ${err.message}`, "error");
-      } finally {
-        btnRun.disabled = false;
-        btnRun.textContent = origText;
-      }
     });
   }
 
