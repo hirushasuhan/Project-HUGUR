@@ -78,7 +78,7 @@ import {
   setChatDraft,
   showToast,
 } from "../client/lifecycle.js";
-import { callIfLoaded, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
 import { API_BASE } from "../state/store.js";
 import { clearChatFindHighlights } from "../ui/command_palette.js";
 import { DisclosureOverlayController, RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
@@ -752,6 +752,26 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
     (el) => el.classList && el.classList.contains("message") && !el.classList.contains("welcome")
   );
   const activePath = activeDagState.activePath;
+
+  const hasCompareNodes = activePath.some(
+    (n) => n && n.role === "assistant" && Boolean(n.compare_group_id)
+  );
+  if (hasCompareNodes && !getLoadedFeatureModule("compare") && !options._compareHydrationRetried) {
+    console.warn("[dag_branches] Compare turns detected before compare feature loaded; loading compare module to re-hydrate.");
+    ensureFeature("compare")
+      .then(() => {
+        if (activeSessionId === sessionId) {
+          applyDagTreeToUi(sessionId, dagData, {
+            ...options,
+            forceSave: false,
+            _compareHydrationRetried: true,
+          });
+        }
+      })
+      .catch((err) => {
+        console.warn("[dag_branches] Failed to lazy-load compare feature for DAG hydration:", err);
+      });
+  }
 
   const buildNodeTurnMeta = (node) => ({
     turn_id: node.turn_id,

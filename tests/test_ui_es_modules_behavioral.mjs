@@ -7,6 +7,7 @@
  */
 
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs, { readFileSync } from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
@@ -734,6 +735,137 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
       "getLoadedFeatureModule must synchronously return the initialized module immediately after ensureFeature resolves"
     );
     assert.equal(loaderMod.isFeatureLoaded("python_runner"), true);
+  });
+
+  it("registerLazyAsyncStub enforces strict allow-list and freezes registered stubs", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    assert.throws(() => loaderMod.registerLazyAsyncStub("__proto__", "trust_drawer"), /Unregistered lazy async stub/);
+    assert.throws(() => loaderMod.registerLazyAsyncStub("constructor", "trust_drawer"), /Unregistered lazy async stub/);
+    assert.throws(() => loaderMod.registerLazyAsyncStub("prototype", "trust_drawer"), /Unregistered lazy async stub/);
+    assert.throws(() => loaderMod.registerLazyAsyncStub("evilInjectedFn", "trust_drawer"), /Unregistered lazy async stub/);
+    assert.throws(() => loaderMod.registerLazyAsyncStub("showPaiModal", "compare"), /Unregistered lazy async stub/);
+
+    const orig = Object.getOwnPropertyDescriptor(globalThis, "showPaiModal");
+    delete globalThis.showPaiModal;
+    try {
+      loaderMod.registerLazyAsyncStub("showPaiModal", "trust_drawer");
+      assert.equal(typeof globalThis.showPaiModal, "function");
+      assert.equal(Object.isFrozen(globalThis.showPaiModal), true, "Registered lazy async stub must be frozen");
+      assert.equal(globalThis.showPaiModal.__hugurLazyStub, "trust_drawer");
+    } finally {
+      if (orig) Object.defineProperty(globalThis, "showPaiModal", orig);
+      else delete globalThis.showPaiModal;
+    }
+  });
+
+  it("PREVIEW_HOSTS pins valid SHA-384 SRI hashes and ensureClassicScript enforces allow-list and SRI", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    for (const [hostKey, spec] of Object.entries(loaderMod.PREVIEW_HOSTS)) {
+      const relPath = spec.script.split("?")[0];
+      const fileBytes = fs.readFileSync(path.join(uiDir, relPath));
+      const expectedSri = `sha384-${crypto.createHash("sha384").update(fileBytes).digest("base64")}`;
+      assert.equal(
+        spec.integrity,
+        expectedSri,
+        `PREVIEW_HOSTS.${hostKey}.integrity must match SHA-384 digest of desktop/ui/${relPath}`
+      );
+    }
+
+    await assert.rejects(
+      () => loaderMod.ensureClassicScript("unregistered_host.js"),
+      /Unregistered classic script path/
+    );
+    await assert.rejects(
+      () => loaderMod.ensureClassicScript("openui_host.js?v=20261210", { integrity: "sha384-wrong" }),
+      /Classic script integrity mismatch/
+    );
+
+    const appendedScripts = [];
+    const origDocument = globalThis.document;
+    globalThis.document = {
+      head: {},
+      body: {
+        appendChild(script) {
+          appendedScripts.push(script);
+          if (script._onLoad) queueMicrotask(() => script._onLoad());
+        },
+      },
+      createElement() {
+        return {
+          dataset: {},
+          remove() {},
+          addEventListener(type, fn) {
+            if (type === "load") this._onLoad = fn;
+          },
+        };
+      },
+      querySelectorAll: () => [],
+    };
+    try {
+      await loaderMod.ensureClassicScript(loaderMod.PREVIEW_HOSTS.mcp_app.script);
+      assert.equal(appendedScripts.length, 1);
+      assert.equal(
+        appendedScripts[0].integrity,
+        loaderMod.PREVIEW_HOSTS.mcp_app.integrity,
+        "ensureClassicScript must set script.integrity to the pinned SHA-384 SRI hash"
+      );
+    } finally {
+      if (origDocument === undefined) delete globalThis.document;
+      else globalThis.document = origDocument;
+    }
+  });
+
+  it("ensureStylesheet forces media='all' on existing link error and allows retry", async () => {
+    const loaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+    const warnings = [];
+    const origWarn = console.warn;
+    const origDocument = globalThis.document;
+    console.warn = (...args) => warnings.push(args.join(" "));
+    let linkHandlers = {};
+    const existingLink = {
+      media: "not all",
+      sheet: null,
+      getAttribute(attr) {
+        if (attr === "href") return "styles/views/test_existing_error_fallback.css?v=1";
+        if (attr === "media") return this.media;
+        return null;
+      },
+      setAttribute(attr, val) {
+        if (attr === "media") this.media = val;
+      },
+      addEventListener(type, fn) {
+        linkHandlers[type] = fn;
+        if (type === "error") {
+          queueMicrotask(() => fn());
+        }
+      },
+    };
+    globalThis.document = {
+      head: {},
+      createElement: () => ({}),
+      querySelectorAll: (sel) => (sel === 'link[rel="stylesheet"]' ? [existingLink] : []),
+    };
+    try {
+      await loaderMod.ensureStylesheet("styles/views/test_existing_error_fallback.css?v=1");
+      assert.equal(existingLink.media, "all", "Existing deferred link must remain media='all' after load error");
+      assert.ok(warnings.some((w) => w.includes("Failed to load stylesheet")));
+    } finally {
+      console.warn = origWarn;
+      if (origDocument === undefined) delete globalThis.document;
+      else globalThis.document = origDocument;
+    }
+  });
+
+  it("registerLegacyScriptGlobals in main.js only references CORE_UI_MODULES or lazy loader wrappers", () => {
+    const mainSrc = fs.readFileSync(path.join(modulesDir, "main.js"), "utf8");
+    const startIdx = mainSrc.indexOf("registerLegacyScriptGlobals({");
+    assert.ok(startIdx >= 0, "registerLegacyScriptGlobals call must exist in main.js");
+    const endIdx = mainSrc.indexOf("});", startIdx);
+    const block = mainSrc.slice(startIdx, endIdx);
+    assert.match(block, /DisclosureOverlayController:\s*uiDrawersMod\.DisclosureOverlayController/);
+    assert.match(block, /RightDrawerCoordinator:\s*uiDrawersMod\.RightDrawerCoordinator/);
+    assert.match(block, /setDocumentsDrawerOpen:\s*\(\.\.\.args\)\s*=>\s*featureLoaderMod\.invokeLazyFeature\("documents_drawer"/);
+    assert.match(block, /showPaiConfirm:\s*\(\.\.\.args\)\s*=>\s*featureLoaderMod\.invokeLazyFeature\("trust_drawer"/);
   });
 });
 

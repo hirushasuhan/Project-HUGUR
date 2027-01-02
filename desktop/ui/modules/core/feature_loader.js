@@ -64,6 +64,15 @@ function _isBrowserDomAvailable() {
   );
 }
 
+function _forceLinkMediaAll(link) {
+  if (!link) return;
+  if ("media" in link) {
+    link.media = "all";
+  } else if (typeof link.setAttribute === "function") {
+    link.setAttribute("media", "all");
+  }
+}
+
 /**
  * Inject a `<link rel="stylesheet">` tag once per normalized href.
  * @param {string} href
@@ -95,18 +104,16 @@ export function ensureStylesheet(href) {
             ? String(link.getAttribute("media") || "").trim().toLowerCase()
             : "";
       if (currentMedia && currentMedia !== "all" && currentMedia !== "screen") {
-        if ("media" in link) {
-          link.media = "all";
-        } else if (typeof link.setAttribute === "function") {
-          link.setAttribute("media", "all");
-        }
+        _forceLinkMediaAll(link);
       }
       if (!link.sheet && typeof link.addEventListener === "function") {
         const pendingPromise = new Promise((resolve) => {
           let settled = false;
+          let timerId = null;
           const done = (ok) => {
             if (settled) return;
             settled = true;
+            if (timerId !== null) clearTimeout(timerId);
             _inFlightStylesheets.delete(norm);
             if (ok) _loadedStylesheets.add(norm);
             resolve();
@@ -116,11 +123,20 @@ export function ensureStylesheet(href) {
             "error",
             () => {
               console.warn(`[feature_loader] Failed to load stylesheet: ${href}`);
+              _forceLinkMediaAll(link);
               done(false);
             },
             { once: true }
           );
-          setTimeout(() => done(true), 4000);
+          timerId = setTimeout(() => {
+            if (link.sheet) {
+              done(true);
+            } else {
+              console.warn(`[feature_loader] Stylesheet load timed out after 4000ms: ${href}`);
+              _forceLinkMediaAll(link);
+              done(false);
+            }
+          }, 4000);
         });
         _inFlightStylesheets.set(norm, pendingPromise);
         return pendingPromise;
@@ -133,12 +149,15 @@ export function ensureStylesheet(href) {
   const promise = new Promise((resolve) => {
     const link = document.createElement("link");
     link.rel = "stylesheet";
+    link.media = "all";
     link.href = href;
     link.dataset.hugurLazyCss = norm;
     let settled = false;
+    let timerId = null;
     const done = (ok) => {
       if (settled) return;
       settled = true;
+      if (timerId !== null) clearTimeout(timerId);
       _inFlightStylesheets.delete(norm);
       if (ok) _loadedStylesheets.add(norm);
       resolve();
@@ -148,12 +167,21 @@ export function ensureStylesheet(href) {
       "error",
       () => {
         console.warn(`[feature_loader] Failed to load stylesheet: ${href}`);
+        _forceLinkMediaAll(link);
         done(false);
       },
       { once: true }
     );
     // Safety timeout so broken/offline CSS never blocks feature rendering
-    setTimeout(() => done(true), 4000);
+    timerId = setTimeout(() => {
+      if (link.sheet) {
+        done(true);
+      } else {
+        console.warn(`[feature_loader] Stylesheet load timed out after 4000ms: ${href}`);
+        _forceLinkMediaAll(link);
+        done(false);
+      }
+    }, 4000);
     document.head.appendChild(link);
   });
 
@@ -172,16 +200,30 @@ export function ensureStylesheets(hrefs) {
 }
 
 /**
- * Inject a classic `<script src="...">` tag once per normalized src.
+ * Inject an allow-listed classic `<script src="...">` tag once per normalized src,
+ * enforcing Subresource Integrity (SRI) from `PREVIEW_HOSTS`.
  * @param {string} src
+ * @param {{ integrity?: string }} [options]
  * @returns {Promise<void>}
  */
-export function ensureClassicScript(src) {
+export function ensureClassicScript(src, options = {}) {
   if (!_isSafeLocalAssetPath(src, /\.js$/i)) {
     return Promise.reject(new Error(`Invalid script path: ${String(src)}`));
   }
   const norm = _normalizeAssetPath(src);
   if (!norm) return Promise.resolve();
+  const expectedIntegrity = _ALLOWED_CLASSIC_SCRIPT_INTEGRITY.get(norm);
+  if (!expectedIntegrity) {
+    return Promise.reject(new Error(`Unregistered classic script path: ${String(src)}`));
+  }
+  if (
+    options &&
+    typeof options.integrity === "string" &&
+    options.integrity.trim() &&
+    options.integrity.trim() !== expectedIntegrity
+  ) {
+    return Promise.reject(new Error(`Classic script integrity mismatch for: ${String(src)}`));
+  }
   if (_loadedScripts.has(norm)) return Promise.resolve();
   if (_inFlightScripts.has(norm)) return _inFlightScripts.get(norm);
   if (!_isBrowserDomAvailable()) {
@@ -204,6 +246,7 @@ export function ensureClassicScript(src) {
     const script = document.createElement("script");
     script.src = src;
     script.async = false;
+    script.integrity = expectedIntegrity;
     script.dataset.hugurLazyScript = norm;
     script.addEventListener(
       "load",
@@ -625,20 +668,23 @@ export const TAB_FEATURE_MAP = Object.freeze({
 });
 
 export const PREVIEW_HOSTS = Object.freeze({
-  openui: {
+  openui: Object.freeze({
     globalName: "HugurOpenUIHost",
     script: "openui_host.js?v=20261210",
-    styles: ["openui_theme.css?v=20261212"],
-  },
-  mcp_app: {
+    integrity: "sha384-6m0v3o7jlJpm+MnTklB++2Bp7M421LGR5UE57l0E1lSRHoHf3tt9wopHZHyIi1RP",
+    styles: Object.freeze(["openui_theme.css?v=20261212"]),
+  }),
+  mcp_app: Object.freeze({
     globalName: "HugurMcpAppHost",
     script: "mcp_app_host.js?v=20261209b",
-    styles: [],
-  },
-  artifact_preview: {
+    integrity: "sha384-6mJG5x/kPMGOuBLsM4lkWbomkhgCP0y+ODkqlyFYpq61q3m4mMFg+W8AdUV2m8GL",
+    styles: Object.freeze([]),
+  }),
+  artifact_preview: Object.freeze({
     globalName: "HugurArtifactPreviewHost",
     script: "assets/artifact_preview_host.js?v=20261221",
-    styles: [],
+    integrity: "sha384-cguvhrPd2lqrVk+6h/WomPVP6e/i5//6fZO6FiVykXETVSEdZehYuWid4XOnrE25",
+    styles: Object.freeze([]),
     afterLoad: () => {
       if (
         typeof window !== "undefined" &&
@@ -648,8 +694,12 @@ export const PREVIEW_HOSTS = Object.freeze({
         window.HugurArtifactPreviewHost.init();
       }
     },
-  },
+  }),
 });
+
+const _ALLOWED_CLASSIC_SCRIPT_INTEGRITY = new Map(
+  Object.values(PREVIEW_HOSTS).map((spec) => [_normalizeAssetPath(spec.script), spec.integrity])
+);
 
 /**
  * Load a registered lazy feature (CSS + ES module) and run its one-time initializer.
@@ -753,7 +803,7 @@ export function ensurePreviewHost(kind) {
 
   const promise = Promise.all([
     ensureStylesheets(spec.styles),
-    ensureClassicScript(spec.script),
+    ensureClassicScript(spec.script, { integrity: spec.integrity }),
   ])
     .then(() => {
       if (typeof spec.afterLoad === "function") {
@@ -824,13 +874,81 @@ export function scheduleIdleFeaturePrefetch(featureKeys = Object.keys(FEATURE_RE
   });
 }
 
+const _DISALLOWED_GLOBAL_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const _LAZY_ASYNC_STUBS = Object.freeze(
+  [
+    ["showPaiModal", "trust_drawer"],
+    ["showPaiConfirm", "trust_drawer"],
+    ["showPaiPrompt", "trust_drawer"],
+    ["openModelLoadSettingsDrawer", "load_settings_drawer"],
+    ["openSkillDistillModal", "virtual_office"],
+    ["openChatImportModal", "import_modal"],
+    ["exportChatFolder", "import_modal"],
+    ["setDocumentsDrawerOpen", "documents_drawer"],
+    ["fetchRagCollections", "documents_drawer"],
+    ["setPromptsDrawerOpen", "compare"],
+    ["invokePromptTemplate", "compare"],
+    ["loadPromptTemplates", "compare"],
+    ["dispatchCompareChatRequest", "compare"],
+    ["openPresetEditorDrawer", "presets"],
+    ["fetchAssistantPresets", "presets"],
+    ["syncDynamicMcpPromptsToSlashCommands", "virtual_office"],
+    ["openDeliverableProjectFile", "trust_drawer"],
+    ["loadProjectFiles", "trust_drawer"],
+    ["openProjectFile", "trust_drawer"],
+    ["saveCurrentProjectFile", "trust_drawer"],
+    ["deleteProject", "trust_drawer"],
+    ["ensureActiveProjectFilesLoaded", "trust_drawer"],
+    ["confirmProjectEditorTransition", "trust_drawer"],
+    ["loadCoworkData", "cowork"],
+    ["loadCoworkMemory", "cowork"],
+    ["loadInstalledModels", "hardware_fit"],
+    ["loadCloudModels", "workspace_providers"],
+    ["loadSystemCapabilities", "workspace_providers"],
+    ["loadDoctorTelemetry", "workspace_providers"],
+    ["loadSkills", "virtual_office"],
+    ["loadMcpServers", "virtual_office"],
+    ["loadTeamRoster", "virtual_office"],
+    ["loadModelStoragePath", "virtual_office"],
+    ["checkStartupPreflight", "preflight_runtime"],
+    ["regeneratePrompt", "updater_controller"],
+    ["switchSettingsCategoryTab", "preflight_runtime"],
+    ["navigateToSettingsDiagnostics", "preflight_runtime"],
+    ["renderAgencyDirectory", "virtual_office"],
+    ["openPromptVariablesModal", "compare"],
+    ["closePromptVariablesModal", "compare"],
+    ["cloneAgencyRoleIntoPresetDrawer", "presets"],
+    ["loadProjects", "workspace_providers"],
+    ["activateProject", "workspace_providers"],
+    ["browseAndActivateProjectFolder", "workspace_providers"],
+    ["openNativeFolderDialog", "workspace_providers"],
+    ["openNativeFileDialog", "workspace_providers"],
+    ["loadWebSearchConfig", "web_search"],
+    ["setupWebSearchSettings", "web_search"],
+    ["closeDeveloperLogDrawer", "health_logs"],
+  ].map((entry) => Object.freeze(entry))
+);
+
+const _ALLOWED_LAZY_STUBS = new Map(_LAZY_ASYNC_STUBS);
+
 /**
- * Register a lightweight async proxy on `globalThis` that loads a feature
+ * Register a frozen allow-listed async proxy on `globalThis` that loads a feature
  * on first call and forwards to the real implementation.
  * @param {string} fnName
  * @param {string} featureKey
  */
 export function registerLazyAsyncStub(fnName, featureKey) {
+  if (
+    typeof fnName !== "string" ||
+    typeof featureKey !== "string" ||
+    _DISALLOWED_GLOBAL_KEYS.has(fnName) ||
+    !_ALLOWED_LAZY_STUBS.has(fnName) ||
+    _ALLOWED_LAZY_STUBS.get(fnName) !== featureKey ||
+    !_hasRegistryEntry(featureKey)
+  ) {
+    throw new Error(`Unregistered lazy async stub: ${String(fnName)} -> ${String(featureKey)}`);
+  }
   if (typeof globalThis[fnName] === "function") return;
   const stub = async function (...args) {
     const mod = await ensureFeature(featureKey);
@@ -841,6 +959,7 @@ export function registerLazyAsyncStub(fnName, featureKey) {
     return undefined;
   };
   stub.__hugurLazyStub = featureKey;
+  Object.freeze(stub);
   try {
     Object.defineProperty(globalThis, fnName, {
       value: stub,
@@ -852,57 +971,6 @@ export function registerLazyAsyncStub(fnName, featureKey) {
     // Ignore non-configurable properties
   }
 }
-
-const _LAZY_ASYNC_STUBS = [
-  ["showPaiModal", "trust_drawer"],
-  ["showPaiConfirm", "trust_drawer"],
-  ["showPaiPrompt", "trust_drawer"],
-  ["openModelLoadSettingsDrawer", "load_settings_drawer"],
-  ["openSkillDistillModal", "virtual_office"],
-  ["openChatImportModal", "import_modal"],
-  ["exportChatFolder", "import_modal"],
-  ["setDocumentsDrawerOpen", "documents_drawer"],
-  ["fetchRagCollections", "documents_drawer"],
-  ["setPromptsDrawerOpen", "compare"],
-  ["invokePromptTemplate", "compare"],
-  ["loadPromptTemplates", "compare"],
-  ["dispatchCompareChatRequest", "compare"],
-  ["openPresetEditorDrawer", "presets"],
-  ["fetchAssistantPresets", "presets"],
-  ["syncDynamicMcpPromptsToSlashCommands", "virtual_office"],
-  ["openDeliverableProjectFile", "trust_drawer"],
-  ["loadProjectFiles", "trust_drawer"],
-  ["openProjectFile", "trust_drawer"],
-  ["saveCurrentProjectFile", "trust_drawer"],
-  ["deleteProject", "trust_drawer"],
-  ["ensureActiveProjectFilesLoaded", "trust_drawer"],
-  ["confirmProjectEditorTransition", "trust_drawer"],
-  ["loadCoworkData", "cowork"],
-  ["loadCoworkMemory", "cowork"],
-  ["loadInstalledModels", "hardware_fit"],
-  ["loadCloudModels", "workspace_providers"],
-  ["loadSystemCapabilities", "workspace_providers"],
-  ["loadDoctorTelemetry", "workspace_providers"],
-  ["loadSkills", "virtual_office"],
-  ["loadMcpServers", "virtual_office"],
-  ["loadTeamRoster", "virtual_office"],
-  ["loadModelStoragePath", "virtual_office"],
-  ["checkStartupPreflight", "preflight_runtime"],
-  ["regeneratePrompt", "updater_controller"],
-  ["switchSettingsCategoryTab", "preflight_runtime"],
-  ["navigateToSettingsDiagnostics", "preflight_runtime"],
-  ["renderAgencyDirectory", "virtual_office"],
-  ["openPromptVariablesModal", "compare"],
-  ["closePromptVariablesModal", "compare"],
-  ["cloneAgencyRoleIntoPresetDrawer", "presets"],
-  ["loadProjects", "workspace_providers"],
-  ["activateProject", "workspace_providers"],
-  ["browseAndActivateProjectFolder", "workspace_providers"],
-  ["openNativeFolderDialog", "workspace_providers"],
-  ["openNativeFileDialog", "workspace_providers"],
-  ["loadWebSearchConfig", "web_search"],
-  ["setupWebSearchSettings", "web_search"],
-];
 
 let _lazyTriggersWired = false;
 
@@ -1000,6 +1068,7 @@ export function setupLazyFeatureTriggers() {
         });
       };
       devLogOpenStub.__hugurLazyStub = "health_logs";
+      Object.freeze(devLogOpenStub);
       try {
         Object.defineProperty(globalThis, "openDeveloperLogDrawer", {
           value: devLogOpenStub,
@@ -1011,7 +1080,6 @@ export function setupLazyFeatureTriggers() {
         /* ignore read-only host globals */
       }
     }
-    registerLazyAsyncStub("closeDeveloperLogDrawer", "health_logs");
   }
 
   if (_lazyTriggersWired || typeof document === "undefined" || typeof document.addEventListener !== "function") {
