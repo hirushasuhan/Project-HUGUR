@@ -416,9 +416,9 @@ class TestModeAuditTrustRootAndDualModel(unittest.TestCase):
         )
 
         def fake_call_model(model_id: str, **_kwargs: object) -> str:
-            if model_id == ai_pr_bot.MODELS["primary"]:
+            if model_id == ai_pr_bot.MODELS["heavy"]:
                 return approve_payload
-            raise RuntimeError("Simulated heavy model timeout")
+            raise RuntimeError("Simulated secondary model timeout")
 
         with mock.patch.object(
             ai_pr_bot, "call_specific_model", side_effect=fake_call_model
@@ -461,7 +461,7 @@ class TestModeAuditTrustRootAndDualModel(unittest.TestCase):
         )
 
         def fake_call_model(model_id: str, **_kwargs: object) -> str:
-            if model_id == ai_pr_bot.MODELS["primary"]:
+            if model_id == ai_pr_bot.MODELS["heavy"]:
                 return approve_payload
             return reject_payload
 
@@ -504,6 +504,108 @@ class TestModeAuditTrustRootAndDualModel(unittest.TestCase):
         self.assertTrue(result["safe_to_auto_merge"])
         self.assertEqual(result["decision"], "APPROVE")
         self.assertEqual(result["risk_level"], "LOW")
+
+
+class TestV2HardeningAndWorkflows(unittest.TestCase):
+    def test_validate_resolved_file_rejects_broken_syntax(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bad_py = tmp_path / "broken.py"
+            bad_py.write_text("def oops(:\n    pass\n", encoding="utf-8")
+            self.assertIsNotNone(ai_pr_bot._validate_resolved_file(bad_py))
+
+            good_py = tmp_path / "ok.py"
+            good_py.write_text("def ok() -> int:\n    return 1\n", encoding="utf-8")
+            self.assertIsNone(ai_pr_bot._validate_resolved_file(good_py))
+
+            bad_json = tmp_path / "broken.json"
+            bad_json.write_text("{not valid json", encoding="utf-8")
+            self.assertIsNotNone(ai_pr_bot._validate_resolved_file(bad_json))
+
+            good_json = tmp_path / "ok.json"
+            good_json.write_text('{"ok": true}\n', encoding="utf-8")
+            self.assertIsNone(ai_pr_bot._validate_resolved_file(good_json))
+
+    def test_chunked_diff_prioritizes_security_files_and_fails_closed(self) -> None:
+        docs_sec = "diff --git a/docs/notes.md b/docs/notes.md\n" + ("+line\n" * 60)
+        sec_sec = "diff --git a/desktop/bridge/auth.py b/desktop/bridge/auth.py\n" + (
+            "+check()\n" * 10
+        )
+        chunks, truncated = ai_pr_bot._build_prioritized_diff_chunks(
+            docs_sec + sec_sec, max_chars_per_chunk=420, max_chunks=4
+        )
+        self.assertFalse(truncated)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertIn("desktop/bridge/auth.py", chunks[0])
+
+    def test_detect_known_ci_patterns_and_flakes(self) -> None:
+        log = (
+            "expected_research_tree mismatch\n"
+            "STALE BASELINE HEADER\n"
+            "drifted below 75% of discovered count\n"
+            "1 file would be reformatted\n"
+            "Test_PAI_Path_Suite TimeoutExpired\n"
+        )
+        hints = ai_pr_bot.detect_known_ci_patterns(log)
+        self.assertGreaterEqual(len(hints), 5)
+        self.assertEqual(
+            ai_pr_bot.detect_known_flake_names(log), ["Test_PAI_Path_Suite"]
+        )
+        self.assertEqual(ai_pr_bot.detect_known_flake_names("all green"), [])
+
+    def test_audit_trust_root_marks_hard_protected_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            diff_file = tmp_path / "pr.diff"
+            files_file = tmp_path / "pr_files.txt"
+            out_file = tmp_path / "audit.json"
+            diff_file.write_text(
+                "diff --git a/.github/scripts/ai_pr_bot.py b/.github/scripts/ai_pr_bot.py\n+x\n",
+                encoding="utf-8",
+            )
+            files_file.write_text(".github/scripts/ai_pr_bot.py\n", encoding="utf-8")
+            approve_json = json.dumps(
+                {
+                    "decision": "APPROVE",
+                    "risk_level": "LOW",
+                    "safe_to_auto_merge": True,
+                    "summary": "ok",
+                    "issues": [],
+                }
+            )
+            with mock.patch.object(
+                ai_pr_bot, "call_specific_model", return_value=approve_json
+            ):
+                rc = ai_pr_bot.mode_audit_trust_root(
+                    str(diff_file), str(files_file), str(out_file)
+                )
+            self.assertEqual(rc, 0)
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertEqual(
+                result["touched_hard_protected_paths"], [".github/scripts/ai_pr_bot.py"]
+            )
+
+    def test_workflows_enforce_stitch_only_no_autoclose_and_no_pat_fallback(
+        self,
+    ) -> None:
+        wf_dir = REPO_ROOT / ".github" / "workflows"
+        guardian = (wf_dir / "ai-pr-guardian.yml").read_text(encoding="utf-8")
+        coach = (wf_dir / "ai-ci-failure-coach.yml").read_text(encoding="utf-8")
+        auto_upd = (wf_dir / "ai-pr-auto-update.yml").read_text(encoding="utf-8")
+        master_watch = (wf_dir / "ai-master-watch.yml").read_text(encoding="utf-8")
+
+        self.assertIn('AUTO_MERGE_AFTER_TRUST_APPROVAL: "false"', coach)
+        self.assertIn("google-labs-stitch[bot]", guardian)
+        self.assertIn("app/google-labs-stitch", guardian)
+        self.assertIn("is_strict_stitch_bot", coach)
+        self.assertIn("if not is_strict_stitch:", auto_upd)
+        self.assertNotIn('"gh", "pr", "close"', auto_upd)
+        self.assertNotIn('os.environ.get("BOT_PAT") or gh_token', guardian)
+        self.assertNotIn(
+            'os.environ.get("BOT_PAT") or os.environ["GITHUB_TOKEN"]', coach
+        )
+        self.assertIn("master-ci-red", master_watch)
+        self.assertIn("ready-to-close", auto_upd)
 
 
 if __name__ == "__main__":
