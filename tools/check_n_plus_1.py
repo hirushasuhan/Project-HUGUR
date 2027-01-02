@@ -21,7 +21,6 @@ Supports verifying an installed PAI distribution (--installed / --installed-dir)
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import subprocess
@@ -29,22 +28,21 @@ import sys
 from pathlib import Path
 from typing import Any
 
+try:
+    from tools.hash_utils import sha256_file
+except ModuleNotFoundError:
+    from hash_utils import sha256_file  # type: ignore[no-redef]
+
 REQUIRED_ORGANIC_COMPARISONS = 300
 REQUIRED_SPAN_DAYS = 14.0
 REQUIRED_SPAN_SECONDS = REQUIRED_SPAN_DAYS * 86400.0
 
 # Immutable pins for the N+1 Evaluation Window (governed by ADR-004, ADR-005, PACKAGING_SPEC)
 PINNED_CORE_TREE = "ea54f3b8e8dcdb07ce100d1c2046b0a6767daf58"
-PINNED_RESEARCH_TREE = "e987ed7c71a60e27d781c6f31930124e13dd5d89"
+PINNED_RESEARCH_TREE = "170b0acf5efbb9b83a336082361e600031e98453"
 PINNED_BINARY_SHA256 = (
     "0d50d231f22a759b9afe5a7d892825b5e52fd5ab9fb7a8d5279e5683cefea37e"
 )
-
-
-def sha256_file(path: Path) -> str:
-    """Computes hexadecimal SHA-256 digest of a file."""
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def get_default_installed_dir() -> Path:
