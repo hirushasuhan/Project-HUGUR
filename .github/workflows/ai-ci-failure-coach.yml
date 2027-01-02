@@ -147,14 +147,27 @@ jobs:
               set_out("action_mode", "none")
               raise SystemExit(0)
 
-          # 3. Handle trust-root-guard failure specifically for strict google-labs-stitch[bot] PRs
+          # Capture failed logs once so we can accurately distinguish missing-label vs real test failures
+          log_proc = subprocess.run(
+              ["gh", "run", "view", run_id, "--repo", repo, "--log-failed"],
+              capture_output=True,
+              text=True,
+          )
+          log_text = log_proc.stdout or log_proc.stderr or "No failed log output captured."
+
+          # 3. Handle trust-root-guard ONLY when logs confirm missing 'trust-root-approved' label
           trust_guard_failed = any("trust-root-guard" in name for name in failed_jobs)
-          if trust_guard_failed and "trust-root-approved" not in pr_labels:
+          missing_trust_label_in_log = (
+              "missing required 'trust-root-approved' label" in log_text
+              or "PR DIFF GUARD: FAIL" in log_text
+          )
+
+          if trust_guard_failed and missing_trust_label_in_log and "trust-root-approved" not in pr_labels:
               marker = f"<!-- hugur-auto-trust-root:{head_sha} -->"
               already_audited = any(marker in (c.get("body") or "") for c in comments)
 
               if is_strict_stitch_bot and not already_audited:
-                  print(f"Stitch PR #{pr_num} failed trust-root-guard without label; starting Dual-Model Trust-Root audit.")
+                  print(f"Stitch PR #{pr_num} failed trust-root-guard due to missing label; starting Dual-Model audit.")
                   diff_text = subprocess.check_output(["gh", "pr", "diff", pr_num, "--repo", repo], text=True)
                   files_text = subprocess.check_output(
                       ["gh", "pr", "view", pr_num, "--repo", repo, "--json", "files", "-q", ".files[].path"],
@@ -166,14 +179,10 @@ jobs:
                   set_out("pr_number", pr_num)
                   raise SystemExit(0)
 
-              # If ONLY trust-root-guard failed and audit already ran (or author wasn't strict bot), stop cleanly
               if all("trust-root-guard" in name for name in failed_jobs):
                   print(f"Skipping trust-root-guard on PR #{pr_num} (strict_bot={is_strict_stitch_bot}, already_audited={already_audited}).")
                   set_out("action_mode", "none")
                   raise SystemExit(0)
-
-          # If ONLY trust-root-guard failed even with trust-root-approved already set, avoid coaching if it's just stale event
-          # Otherwise fall through to CI failure coach so Stitch gets real fix instructions!
 
           # 4. Enforce max 10 total CI coaching attempts per PR
           coach_comments = [
@@ -216,14 +225,8 @@ jobs:
               set_out("action_mode", "none")
               raise SystemExit(0)
 
-          # 6. Capture failed job logs safely for CI Failure Coach
+          # 6. Write failed job logs safely for CI Failure Coach
           Path("/tmp/failed_jobs.txt").write_text("\n".join(failed_jobs), encoding="utf-8")
-          log_proc = subprocess.run(
-              ["gh", "run", "view", run_id, "--repo", repo, "--log-failed"],
-              capture_output=True,
-              text=True,
-          )
-          log_text = log_proc.stdout or log_proc.stderr or "No failed log output captured."
           Path("/tmp/failed.log").write_text(log_text, encoding="utf-8")
 
           set_out("action_mode", "coach")
@@ -292,7 +295,6 @@ jobs:
               f"**Findings:**\n{issues_md}\n"
           )
 
-          # Post audit record as github-actions[bot] (never triggers Stitch nit-loops)
           subprocess.run(["gh", "pr", "comment", pr, "--repo", repo, "--body", body], env=gh_env, check=True)
 
           if not passed:
@@ -305,7 +307,6 @@ jobs:
               subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "needs-human-review"], env=gh_env, check=False)
               raise SystemExit(0)
 
-          # 1. Add trust-root-approved label via BOT_PAT + badge via GITHUB_TOKEN
           subprocess.run(
               ["gh", "label", "create", "trust-root-approved", "--repo", repo, "--color", "b60205", "--description", "Approved trust-root governance changes", "--force"],
               env=gh_env,
@@ -322,7 +323,6 @@ jobs:
           subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "dual-model-verified"], env=gh_env, check=False)
           subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--remove-label", "needs-human-review"], env=gh_env, capture_output=True, text=True)
 
-          # 2. Wait 10s to check if 'labeled' event already started a fresh Windows CI run with the new label
           time.sleep(10)
           runs_data = json.loads(
               subprocess.check_output(
@@ -336,7 +336,6 @@ jobs:
               for r in runs_data.get("workflow_runs", [])
           )
 
-          # 3. If windows-ci.yml did not trigger on 'labeled', refresh the PR event so github.event.pull_request.labels is fresh
           if not newer_ci_started:
               detail = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/pulls/{pr}"], env=gh_env, text=True))
               if detail.get("mergeable_state") == "behind":
@@ -355,7 +354,6 @@ jobs:
                   time.sleep(2)
                   subprocess.run(["gh", "pr", "reopen", pr, "--repo", repo], env=pat_env, check=True)
 
-          # 4. Optionally auto-approve & enable auto-merge (after any close/reopen so auto-merge persists)
           if auto_merge_after:
               subprocess.run(
                   [

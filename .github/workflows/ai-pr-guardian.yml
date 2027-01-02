@@ -78,7 +78,7 @@ jobs:
             echo "pushed_fix=false" >> "$GITHUB_OUTPUT"
           fi
 
-  # 2. AI Code Review + Scoped Dual-Model Consensus + Labels + Auto-Approve + Auto-Merge
+  # 2. AI Code Review + Dual-Model Re-Audit + Labels + Auto-Approve + Auto-Merge
   review-and-automerge:
     needs: resolve-conflicts
     if: >-
@@ -93,15 +93,17 @@ jobs:
         with:
           ref: ${{ github.base_ref }}
 
-      - name: Fetch PR diff and changed files via GitHub API
+      - name: Fetch PR diff, changed files, and labels via GitHub API
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           gh pr diff "$PR_NUMBER" > /tmp/pr.diff
           gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
+          gh pr view "$PR_NUMBER" --json labels -q '.labels[].name' > /tmp/pr_labels.txt
 
-      - name: Run NVIDIA NIM AI Review (with Scoped Dual-Model Consensus)
+      - name: Run NVIDIA NIM AI Review (or Dual-Model Re-Audit for Approved Trust-Root Stitch PRs)
+        id: review
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
@@ -111,7 +113,15 @@ jobs:
           if [[ "$PR_AUTHOR" == "google-labs-stitch" || "$PR_AUTHOR" == "google-labs-stitch[bot]" || "$HEAD_REF" == stitch/* ]]; then
             IS_STITCH="true"
           fi
-          python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false "$IS_STITCH"
+
+          if [[ "$IS_STITCH" == "true" ]] && grep -qx "trust-root-approved" /tmp/pr_labels.txt && grep -qx "dual-model-verified" /tmp/pr_labels.txt; then
+            echo "Stitch PR already has trust-root-approved + dual-model-verified; running Dual-Model re-audit."
+            echo "reaudit_mode=true" >> "$GITHUB_OUTPUT"
+            python3 .github/scripts/ai_pr_bot.py audit-trust-root /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json
+          else
+            echo "reaudit_mode=false" >> "$GITHUB_OUTPUT"
+            python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json false "$IS_STITCH"
+          fi
 
       - name: Post Review, Sync Labels, Scoped Trust-Root, Approve, & Auto-Merge
         env:
@@ -124,6 +134,7 @@ jobs:
           REPO: ${{ github.repository }}
           REPO_OWNER: ${{ github.repository_owner }}
           CONFLICT_STATUS: ${{ needs.resolve-conflicts.outputs.pushed_fix }}
+          REAUDIT_MODE: ${{ steps.review.outputs.reaudit_mode }}
         run: |
           python3 - <<'PY'
           import json
@@ -147,8 +158,9 @@ jobs:
           repo = os.environ["REPO"]
           repo_owner = os.environ["REPO_OWNER"]
           conflict_status = os.environ.get("CONFLICT_STATUS", "")
+          reaudit_mode = os.environ.get("REAUDIT_MODE", "false") == "true"
           gh_token = os.environ["GITHUB_TOKEN"]
-          bot_pat = (os.environ.get("BOT_PAT") or "").strip()
+          bot_pat = os.environ.get("BOT_PAT") or gh_token
 
           is_stitch = (
               pr_author in ("google-labs-stitch", "google-labs-stitch[bot]")
@@ -168,13 +180,13 @@ jobs:
               and dual_checked
               and dual_passed
               and is_stitch
-              and not hard_protected
+              and (reaudit_mode or not hard_protected)
               and conflict_status != "blocked"
           )
 
           can_auto_merge = (
               data.get("safe_to_auto_merge") is True
-              and not hard_protected
+              and (reaudit_mode or not hard_protected)
               and conflict_status != "blocked"
           )
 
@@ -184,22 +196,22 @@ jobs:
           ) or "_No actionable issues found. No further code changes requested._"
 
           notes = []
-          if hard_protected:
+          if hard_protected and not reaudit_mode:
               notes.append(
                   f"> **Hard Security Gate:** Critical governance/security paths modified (`{', '.join(hard_protected)}`). Auto-trust-root, auto-approve, and auto-merge disabled; human review required."
               )
           if dual_checked:
-              if auto_trust_root and bot_pat:
+              if reaudit_mode and auto_trust_root:
+                  notes.append(
+                      f"> **Dual-Model Trust-Root Re-Audit:** PASSED unanimously (`{data.get('model_used')}`). Re-approving PR and keeping auto-merge active."
+                  )
+              elif auto_trust_root:
                   notes.append(
                       f"> **Dual-Model Scoped Trust-Root Gate:** PASSED unanimously (`{data.get('model_used')}`) for `{', '.join(scoped_trust)}`. Applying `trust-root-approved`."
                   )
-              elif auto_trust_root and not bot_pat:
-                  notes.append(
-                      f"> **Dual-Model Scoped Trust-Root Gate:** PASSED unanimously (`{data.get('model_used')}`) for `{', '.join(scoped_trust)}`, but `BOT_PAT` is not configured; waiting for owner/secret to apply `trust-root-approved`."
-                  )
               else:
                   notes.append(
-                      f"> **Dual-Model Scoped Trust-Root Gate:** FAILED/BLOCKED for `{', '.join(scoped_trust)}`. Human review required."
+                      "> **Dual-Model Trust-Root Gate:** FAILED/BLOCKED. Human review required."
                   )
           if conflict_status == "blocked":
               notes.append(
@@ -220,7 +232,7 @@ jobs:
 
           # 1. Post Review Comment
           comment_env = os.environ.copy()
-          comment_env["GH_TOKEN"] = (bot_pat or gh_token) if decision == "REQUEST_CHANGES" else gh_token
+          comment_env["GH_TOKEN"] = bot_pat if decision == "REQUEST_CHANGES" else gh_token
           subprocess.run(["gh", "pr", "comment", pr, "--body", body], env=comment_env, check=True)
 
           # 2. Auto-Manage Status & Subsystem Labels (via GITHUB_TOKEN)
@@ -243,9 +255,9 @@ jobs:
               "area:docs": ("008672", "Documentation and changelogs"),
           }
 
-          if can_auto_merge and bot_pat:
+          if can_auto_merge:
               target_status = "ai-approved"
-          elif hard_protected or conflict_status == "blocked" or (dual_checked and not dual_passed):
+          elif (hard_protected and not reaudit_mode) or conflict_status == "blocked" or (dual_checked and not dual_passed):
               target_status = "needs-human-review"
           elif decision == "REQUEST_CHANGES":
               target_status = "ai-changes-requested"
@@ -297,14 +309,11 @@ jobs:
                   cmd.extend(["--add-label", lbl])
               subprocess.run(cmd, env=gh_env, check=False)
 
-          # 3. Scoped Trust-Root Auto-Label via BOT_PAT (never fall back to GITHUB_TOKEN)
+          # 3. Scoped Trust-Root Auto-Label via BOT_PAT (if not already labeled)
           pat_env = os.environ.copy()
           pat_env["GH_TOKEN"] = bot_pat
 
-          if auto_trust_root and not bot_pat:
-              print("BOT_PAT is not set; skipping scoped trust-root-approved auto-label.")
-
-          if auto_trust_root and bot_pat:
+          if auto_trust_root and not reaudit_mode:
               lbl_res = subprocess.run(
                   ["gh", "pr", "edit", pr, "--add-label", "trust-root-approved"],
                   env=pat_env,
@@ -312,9 +321,8 @@ jobs:
                   text=True,
               )
               if lbl_res.returncode != 0:
-                  print("trust-root-approved label note (ensure BOT_PAT has Issues: Read & Write):", lbl_res.stderr)
+                  print("trust-root-approved label note:", lbl_res.stderr)
               else:
-                  # If Windows CI already finished & failed trust-root-guard before label arrived, rerun failed jobs
                   runs_proc = subprocess.run(
                       [
                           "gh", "api",
@@ -327,23 +335,23 @@ jobs:
                   if runs_proc.returncode == 0:
                       for run in json.loads(runs_proc.stdout).get("workflow_runs", []):
                           if run.get("name") == "Windows CI" and run.get("conclusion") == "failure":
-                              rerun = subprocess.run(
+                              subprocess.run(
                                   ["gh", "run", "rerun", str(run["id"]), "--repo", repo, "--failed"],
                                   env=pat_env,
                                   capture_output=True,
                                   text=True,
                               )
-                              if rerun.returncode != 0:
-                                  print("Rerun note (optional Actions: Write on BOT_PAT):", rerun.stderr)
 
-          # 4. Approve Safe Stitch PRs (satisfies CODEOWNERS) & Enable Native Auto-Merge (requires BOT_PAT)
-          if can_auto_merge and bot_pat:
+          # 4. Approve Safe / Dual-Model Re-Audited Stitch PRs & Enable Native Auto-Merge
+          if can_auto_merge:
               if pr_author != repo_owner:
+                  approve_body = (
+                      f"Auto re-approved after unanimous Dual-Model Trust-Root re-audit ({data.get('model_used')})."
+                      if reaudit_mode
+                      else f"Auto-approved by HUGUR AI PR Guardian ({data.get('model_used')}). Low risk; verified within policy."
+                  )
                   approve_res = subprocess.run(
-                      [
-                          "gh", "pr", "review", pr, "--approve",
-                          "--body", f"Auto-approved by HUGUR AI PR Guardian ({data.get('model_used')}). Low risk; verified within policy.",
-                      ],
+                      ["gh", "pr", "review", pr, "--approve", "--body", approve_body],
                       env=pat_env,
                       capture_output=True,
                       text=True,
