@@ -64,6 +64,21 @@ export default [
     rules: STRICT_JS_RULES,
   },
   {
+    files: ["desktop/ui/modules/**/*.js"],
+    ignores: ["desktop/ui/modules/compat/globals.js"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "AssignmentExpression[left.type='MemberExpression'][left.object.type='Identifier'][left.object.name=/^(window|globalThis)$/]",
+          message:
+            "Direct window.* or globalThis.* property assignments are banned in desktop/ui/modules/. Use explicit ES exports or compat/globals.js.",
+        },
+      ],
+    },
+  },
+  {
     files: ["desktop/ui/sse_stream.js"],
     languageOptions: {
       globals: {

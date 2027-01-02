@@ -1605,7 +1605,11 @@ const blockMatch = src.match(/let API_BASE = "[^"]+";[\s\S]*?const _bridgeAuth =
 if (!blockMatch) {
   throw new Error("Could not extract _bridgeAuth block from desktop/ui/app.js");
 }
-const bridgeAuthBlock = blockMatch[0];
+const interceptorMatch = src.match(/function installWindowFetchInterceptor\([\s\S]*?\n\}/);
+if (!interceptorMatch) {
+  throw new Error("Could not extract installWindowFetchInterceptor from desktop/ui/modules/compat/globals.js");
+}
+const bridgeAuthBlock = `${interceptorMatch[0]}\n${blockMatch[0]}`;
 
 function startRecordingServer() {
   const received = [];
@@ -1651,7 +1655,7 @@ function closeServer(server) {
       Headers,
     });
     vm.runInContext(
-      `${bridgeAuthBlock}\nAPI_BASE = ${JSON.stringify(bridgeOrigin)};\n_bridgeAuth.setToken("canary-bridge-token-001");`,
+      `${bridgeAuthBlock}\nAPI_BASE = ${JSON.stringify(bridgeOrigin)};\n_bridgeAuth.installFetchHook();\n_bridgeAuth.setToken("canary-bridge-token-001");`,
       context
     );
 
@@ -1735,7 +1739,7 @@ function closeServer(server) {
       Headers,
     });
     vm.runInContext(
-      `${bridgeAuthBlock}\nAPI_BASE = ${JSON.stringify(bridgeOrigin)};\n_bridgeAuth.setToken("canary-bridge-token-001");`,
+      `${bridgeAuthBlock}\nAPI_BASE = ${JSON.stringify(bridgeOrigin)};\n_bridgeAuth.installFetchHook();\n_bridgeAuth.setToken("canary-bridge-token-001");`,
       mockCtx
     );
 

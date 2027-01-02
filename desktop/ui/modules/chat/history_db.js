@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: chat/history_db.js
+import { registerUiActionHandlers } from "../state/store.js";
 import { archiveAllChatSessions, initArchivedChatsModal, initMemoryManagerModal, unarchiveChatSession } from "./archiving.js";
 import {
   chatSelectionMode,
@@ -1592,9 +1593,6 @@ export function setChatHistoryCollapsed(collapsed, options = {}) {
 }
 
 export function initChatHistory({ deferBackendReconcile = false } = {}) {
-  if (typeof uiState === "undefined") {
-    globalThis.uiState = globalThis;
-  }
   if (chatHistoryReadyPromise) return chatHistoryReadyPromise;
 
   if (typeof loadChatDrafts === "function") {
@@ -1621,9 +1619,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
     });
   }
 
-  if (typeof window !== "undefined") {
-    window.setChatHistoryCollapsed = setChatHistoryCollapsed;
-  }
+  if (typeof registerUiActionHandlers === "function") registerUiActionHandlers({ setChatHistoryCollapsed });
 
   const shouldAutoCollapseNarrow = window.innerWidth <= 900;
   const initialCollapsed =
@@ -2095,7 +2091,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
       if (!targetSession) {
         createNewChatSession(false, { ephemeral: false });
       } else {
-        (typeof __set_activeSessionId === "function" ? __set_activeSessionId(targetSession.id) : (globalThis.activeSessionId = (targetSession.id)));
+        __set_activeSessionId(targetSession.id);
         try {
           localStorage.setItem(ACTIVE_CHAT_SESSION_KEY, activeSessionId);
         } catch { /* ignore */ }

@@ -25,6 +25,7 @@
 /tools/apply_ruleset.py @hirushasuhan
 /tools/check_subprocess_win32.py @hirushasuhan
 /tools/check_import_boundaries.py @hirushasuhan
+/tools/check_js_import_boundaries.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
 /tools/mypy_baseline.json @hirushasuhan
 /tools/check_s110_ratchet.py @hirushasuhan
