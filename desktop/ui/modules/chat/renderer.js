@@ -871,7 +871,6 @@ export function setComposerContextPopoverOpen(open, opts) {
 }
 
 let _lastComposerCtxTelemetry = null;
-let _modelCtxUpdatedListenerBound = false;
 
 export function _applyModelCtxUpdateToComposerBar(detail) {
   const nextCtx = Number(detail && detail.ctxSize);
@@ -912,8 +911,12 @@ export function _applyModelCtxUpdateToComposerBar(detail) {
 }
 
 export function initComposerContextBarEvents() {
-  if (!_modelCtxUpdatedListenerBound && typeof window !== "undefined" && typeof window.addEventListener === "function") {
-    _modelCtxUpdatedListenerBound = true;
+  if (
+    typeof window !== "undefined" &&
+    typeof window.addEventListener === "function" &&
+    !window.__hugurModelCtxListenerBound
+  ) {
+    window.__hugurModelCtxListenerBound = true;
     window.addEventListener("hugur:model-ctx-updated", (ev) => {
       _applyModelCtxUpdateToComposerBar(ev && ev.detail);
     });

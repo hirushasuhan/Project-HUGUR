@@ -579,6 +579,10 @@ export function updateActiveRunsSummary() {
     (tasksTable && tasksTable.children.length > 0) ||
     (supContainer && supContainer.children.length > 0)
   );
+  const cardEl = document.getElementById("cowork-active-runs-card");
+  if (cardEl) {
+    cardEl.classList.toggle("hidden", !hasAnyRows);
+  }
   if (emptyEl) {
     emptyEl.classList.toggle("hidden", hasAnyRows);
   }

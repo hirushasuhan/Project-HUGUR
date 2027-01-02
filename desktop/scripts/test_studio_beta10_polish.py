@@ -192,6 +192,194 @@ class TestStudioBeta10PolishStaticContracts(unittest.TestCase):
             "Online + Fact-Check · Prompts and replies sent to web APIs", lifecycle_js
         )
 
+    def test_cowork_active_runs_card_starts_hidden(self) -> None:
+        index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        self.assertRegex(
+            index_html,
+            r'id="cowork-active-runs-card"[^>]*|class="[^"]*\bhidden\b[^"]*"[^>]*id="cowork-active-runs-card"',
+        )
+        match = re.search(
+            r'<section[^>]*id="cowork-active-runs-card"[^>]*>', index_html
+        )
+        self.assertIsNotNone(match)
+        self.assertIn("hidden", match.group(0))
+
+    def test_download_handlers_do_not_emit_fake_1kb_totals(self) -> None:
+        skills_py = (
+            REPO_ROOT / "desktop" / "bridge" / "controllers" / "skills_runtime.py"
+        ).read_text(encoding="utf-8")
+        hardware_js = (UI_DIR / "modules" / "models" / "hardware_fit.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn('"completed": 1024', skills_py)
+        self.assertNotIn('"total": 102400', skills_py)
+        self.assertNotIn("completedKB", hardware_js)
+        self.assertIn("Complete", hardware_js)
+
+
+class TestWhisperOfflineFallbackAndAvShim(unittest.TestCase):
+    def test_cached_whisper_detection_and_base_en_fallback(self) -> None:
+        from desktop.bridge import system_media
+
+        with tempfile.TemporaryDirectory() as td:
+            hub = Path(td)
+            tiny_snap = (
+                hub / "models--Systran--faster-whisper-tiny" / "snapshots" / "abc"
+            )
+            tiny_snap.mkdir(parents=True)
+            (tiny_snap / "model.bin").write_bytes(b"too small")
+
+            base_en_snap = (
+                hub / "models--Systran--faster-whisper-base.en" / "snapshots" / "def"
+            )
+            base_en_snap.mkdir(parents=True)
+            (base_en_snap / "model.bin").write_bytes(b"\0" * (1024 * 1024 + 16))
+
+            with mock.patch.object(
+                system_media, "_hf_hub_cache_dirs", return_value=[hub]
+            ):
+                cached = system_media._detect_cached_whisper_models()
+
+            self.assertEqual(cached, ["base.en"])
+            self.assertEqual(
+                system_media._resolve_cached_whisper_model("base", cached), "base.en"
+            )
+            self.assertEqual(
+                system_media._resolve_cached_whisper_model("small", cached), "base.en"
+            )
+            self.assertEqual(
+                system_media._resolve_cached_whisper_model("base", []), "base"
+            )
+
+    def test_isolated_whisper_uses_no_window_kwargs(self) -> None:
+        from desktop.bridge import system_media
+
+        captured: dict[str, object] = {}
+
+        def fake_run(
+            cmd: list[str], **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(
+                cmd, 0, '{"text":"hello","language":"en"}', ""
+            )
+
+        with mock.patch.object(system_media.subprocess, "run", side_effect=fake_run):
+            code, res = system_media._transcribe_isolated_whisper(
+                Path("python.exe"), "sample.wav", "base.en", "en"
+            )
+
+        self.assertEqual(code, 200)
+        self.assertEqual(res["text"], "hello")
+        if os.name == "nt":
+            self.assertTrue(
+                int(captured.get("creationflags", 0))
+                & getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            )
+
+    def test_av_open_shim_only_strips_metadata_errors(self) -> None:
+        import sys
+        import types
+
+        fake_av = types.SimpleNamespace(open=lambda *a, **kw: None)
+        fake_fw = types.SimpleNamespace(WhisperModel=object)
+        with mock.patch.dict(sys.modules, {"av": fake_av, "faster_whisper": fake_fw}):
+            from desktop.bridge import stt_worker
+
+        calls: list[dict[str, object]] = []
+
+        def strict_open(path: str, **kwargs: object) -> str:
+            calls.append(dict(kwargs))
+            if "metadata_errors" in kwargs:
+                raise TypeError(
+                    "open() got an unexpected keyword argument 'metadata_errors'"
+                )
+            return f"opened:{path}"
+
+        wrapped = stt_worker._compat_av_open(strict_open)
+        self.assertEqual(
+            wrapped("a.wav", mode="r", metadata_errors="ignore"), "opened:a.wav"
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn("metadata_errors", calls[1])
+
+        def unrelated_error(_path: str, **_kwargs: object) -> str:
+            raise TypeError("bad file object")
+
+        wrapped_err = stt_worker._compat_av_open(unrelated_error)
+        with self.assertRaises(TypeError):
+            wrapped_err("a.wav", mode="r", metadata_errors="ignore")
+
+
+class TestPullOllamaBogusSuccessGuard(unittest.TestCase):
+    def test_ollama_pull_rejects_tiny_success_when_model_absent(self) -> None:
+        import io as _io
+
+        from desktop.bridge.controllers import skills_runtime
+
+        written: list[bytes] = []
+
+        class _FakeHandler:
+            def __init__(self) -> None:
+                self.wfile = mock.Mock()
+                self.wfile.write.side_effect = written.append
+                self.close_connection = False
+
+            def send_response(self, _code: int) -> None:
+                pass
+
+            def send_header(self, _k: str, _v: str) -> None:
+                pass
+
+            def _send_cors_headers(self) -> None:
+                pass
+
+            def end_headers(self) -> None:
+                pass
+
+        fake_resp = _io.BytesIO(
+            b'{"status":"pulling manifest","total":487,"completed":487}\n'
+            b'{"status":"success"}\n'
+        )
+        fake_resp.__enter__ = lambda s=fake_resp: s  # type: ignore[attr-defined]
+        fake_resp.__exit__ = lambda *_a: False  # type: ignore[attr-defined]
+
+        handler = _FakeHandler()
+        with (
+            mock.patch.object(skills_runtime, "is_internet_enabled", return_value=True),
+            mock.patch.object(
+                skills_runtime, "ensure_ollama_server", return_value=True
+            ),
+            mock.patch.object(
+                skills_runtime,
+                "assess_install_and_run_readiness",
+                return_value={"disk_ok": True},
+            ),
+            mock.patch.object(
+                skills_runtime, "_open_ollama_loopback", return_value=fake_resp
+            ),
+            mock.patch.object(
+                skills_runtime, "get_all_installed_local_models", return_value=[]
+            ),
+            mock.patch.object(skills_runtime, "invalidate_local_models_cache"),
+            mock.patch.object(
+                skills_runtime, "create_physical_model_folder"
+            ) as create_dir,
+        ):
+            skills_runtime._pull_ollama_model(
+                handler,
+                "fake:tiny",
+                "fake:tiny",
+                "D:/models",
+                lambda: None,
+                lambda obj: written.append(f"data: {obj}\n\n".encode()),
+            )
+            create_dir.assert_not_called()
+
+        combined = b"".join(written).decode("utf-8", errors="replace")
+        self.assertIn('"status": "error"', combined)
+        self.assertIn("without downloading model weights", combined)
+
 
 if __name__ == "__main__":
     unittest.main()

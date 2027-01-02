@@ -46,7 +46,10 @@ def installed_python() -> Path | None:
 def install_status() -> dict[str, str]:
     with _LOCK:
         state = dict(_STATE)
-    if state["status"] != "installing" and installed_python() is not None:
+    if (
+        state["status"] not in ("installing", "failed")
+        and installed_python() is not None
+    ):
         state["status"] = "ready"
     return state
 

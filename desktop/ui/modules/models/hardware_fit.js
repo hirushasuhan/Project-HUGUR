@@ -2349,7 +2349,15 @@ export function handleDownloadSuccess(modelName) {
     });
   }
 
-  syncDownloadUI(100, `Successfully installed ${modelName}!`, activeDownloadBytes, false, "");
+  const finalBytesLabel = (
+    !activeDownloadBytes ||
+    activeDownloadBytes === "0 MB / 0 MB" ||
+    activeDownloadBytes.includes("(Preparing)") ||
+    /\bKB\s*\/\s*\d+\s*KB\b/i.test(activeDownloadBytes)
+  )
+    ? "Complete"
+    : activeDownloadBytes;
+  syncDownloadUI(100, `Successfully installed ${modelName}!`, finalBytesLabel, false, "");
 
   const confirmLabel = document.getElementById("btn-confirm-install-label");
   const cancelBtn = document.getElementById("btn-cancel-install-modal");
@@ -2554,7 +2562,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
             handleDownloadFailure(d.error || "Model download error encountered.");
             return false;
           }
-          if (d.status === "success" || (typeof d.status === "string" && d.status.toLowerCase().includes("installed successfully"))) {
+          if (d.status === "success") {
             hasCompletedSuccess = true;
           }
 
@@ -2595,9 +2603,7 @@ export function startModelDownload(modelInfo, targetPath = "") {
               bytesStr = `${completedMB} MB / ${totalMB} MB`;
             } else {
               pct = Math.max(pct, 1);
-              const completedKB = (d.completed / 1024).toFixed(0);
-              const totalKB = (d.total / 1024).toFixed(0);
-              bytesStr = statusMsg.includes("Connecting") ? statusMsg : `${completedKB} KB / ${totalKB} KB (Preparing)`;
+              bytesStr = statusMsg.includes("Connecting") ? statusMsg : "Preparing model metadata...";
             }
           } else if (statusMsg) {
             pct = Math.max(pct, 1);
