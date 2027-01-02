@@ -6,9 +6,8 @@ on:
     types: [completed]
 
 env:
-  # "true" = Dual-Model pass වුණාම trust-root-approved + approve + auto-merge ඔක්කොම දෙනවා
-  # "false" = trust-root-approved දාලා CI green කරනවා විතරයි (final merge manual)
-  AUTO_MERGE_AFTER_TRUST_APPROVAL: "true"
+  # "false" = never auto-merge solely from trust-root audit; scoped ratchets auto-label only
+  AUTO_MERGE_AFTER_TRUST_APPROVAL: "false"
 
 concurrency:
   group: ai-ci-coach-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.head_branch }}
@@ -65,16 +64,26 @@ jobs:
                   text=True,
               )
 
-          def post_stop_notice(pr_num: str, repo_name: str, existing_comments: list[dict], title: str, reason: str) -> None:
+          def post_stop_notice(
+              pr_num: str,
+              repo_name: str,
+              existing_comments: list[dict],
+              title: str,
+              reason: str,
+              label: str = "needs-human-review",
+          ) -> None:
               ensure_label(repo_name, "ci-coach-stuck", "b60205", "AI CI Coach reached limit or got stuck; manual fix needed")
-              ensure_label(repo_name, "needs-human-review", "d93f0b", "Protected files or blocked conflict; human review required")
+              if label == "ready-to-close":
+                  ensure_label(repo_name, "ready-to-close", "6e7781", "Candidate for manual close (superseded or abandoned)")
+              else:
+                  ensure_label(repo_name, "needs-human-review", "d93f0b", "Genuine security blocker, dual-model failure, or stuck PR")
               subprocess.run(
                   ["gh", "pr", "edit", pr_num, "--repo", repo_name, "--remove-label", "ci-coaching"],
                   capture_output=True,
                   text=True,
               )
               subprocess.run(
-                  ["gh", "pr", "edit", pr_num, "--repo", repo_name, "--add-label", "ci-coach-stuck", "--add-label", "needs-human-review"],
+                  ["gh", "pr", "edit", pr_num, "--repo", repo_name, "--add-label", "ci-coach-stuck", "--add-label", label],
                   check=False,
               )
 
@@ -91,8 +100,7 @@ jobs:
                       "<!-- hugur-ci-coach-limit -->\n"
                       f"### 🛑 {title}\n"
                       f"{reason}\n\n"
-                      "Automatic Stitch CI coaching has stopped for this PR to prevent an infinite loop. "
-                      "Please inspect the failing CI logs manually."
+                      f"Tagged `{label}` (never auto-closed). Automatic Stitch CI coaching paused to prevent an infinite loop."
                   ),
               ], check=False)
 
@@ -123,10 +131,14 @@ jobs:
           author = (pr.get("author") or {}).get("login", "")
 
           is_strict_stitch_bot = author in STITCH_BOT_LOGINS
-          is_stitch_pr = is_strict_stitch_bot or head_branch.startswith("stitch/")
 
-          if pr.get("isDraft") or not is_stitch_pr:
+          if pr.get("isDraft") or not is_strict_stitch_bot:
               print(f"Skipping non-Stitch or draft PR #{pr_num} (author={author}).")
+              set_out("action_mode", "none")
+              raise SystemExit(0)
+
+          if pr_labels & {"hold", "do-not-merge", "ready-to-close"}:
+              print(f"Skipping paused/close-pending PR #{pr_num} (labels={sorted(pr_labels)}).")
               set_out("action_mode", "none")
               raise SystemExit(0)
 
@@ -155,6 +167,38 @@ jobs:
           )
           log_text = log_proc.stdout or log_proc.stderr or "No failed log output captured."
 
+          # 2b. Auto-rerun known timing flakes ONCE before spending a Stitch coaching cycle
+          Path("/tmp/failed.log").write_text(log_text, encoding="utf-8")
+          flake_proc = subprocess.run(
+              ["python3", ".github/scripts/ai_pr_bot.py", "detect-flake", "/tmp/failed.log"],
+              capture_output=True,
+              text=True,
+          )
+          flake_hits = [x.strip() for x in flake_proc.stdout.split(",") if x.strip()]
+          flake_marker = f"<!-- hugur-flake-rerun:{head_sha[:12]}:{run_id} -->"
+          already_reran = any(flake_marker in (c.get("body") or "") for c in comments)
+          if flake_hits and not already_reran:
+              rerun = subprocess.run(
+                  ["gh", "run", "rerun", run_id, "--repo", repo, "--failed"],
+                  capture_output=True,
+                  text=True,
+              )
+              if rerun.returncode == 0:
+                  subprocess.run(
+                      [
+                          "gh", "pr", "comment", pr_num, "--repo", repo,
+                          "--body", (
+                              f"{flake_marker}\n"
+                              f"↻ Detected known timing flake (`{', '.join(flake_hits)}`). "
+                              f"Auto-restarted failed jobs for run `{run_id}` once before coaching Stitch."
+                          ),
+                      ],
+                      check=False,
+                  )
+                  set_out("action_mode", "none")
+                  raise SystemExit(0)
+              print("Flake rerun skipped (check actions:write permission):", rerun.stderr)
+
           # 3. Handle trust-root-guard ONLY when logs confirm missing 'trust-root-approved' label
           trust_guard_failed = any("trust-root-guard" in name for name in failed_jobs)
           missing_trust_label_in_log = (
@@ -167,8 +211,23 @@ jobs:
               already_audited = any(marker in (c.get("body") or "") for c in comments)
 
               if is_strict_stitch_bot and not already_audited:
-                  print(f"Stitch PR #{pr_num} failed trust-root-guard due to missing label; starting Dual-Model audit.")
-                  diff_text = subprocess.check_output(["gh", "pr", "diff", pr_num, "--repo", repo], text=True)
+                  print(f"Stitch PR #{pr_num} failed trust-root-guard due to missing label; starting scoped Dual-Model audit.")
+                  diff_proc = subprocess.run(["gh", "pr", "diff", pr_num, "--repo", repo], capture_output=True, text=True)
+                  if diff_proc.returncode == 0:
+                      diff_text = diff_proc.stdout
+                  else:
+                      pages = subprocess.check_output(
+                          ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_num}/files?per_page=100"],
+                          text=True,
+                      )
+                      diff_parts = []
+                      for page in json.loads(pages):
+                          if isinstance(page, list):
+                              for entry in page:
+                                  if isinstance(entry, dict) and entry.get("patch") and entry.get("filename"):
+                                      fn = str(entry["filename"])
+                                      diff_parts.append(f"diff --git a/{fn} b/{fn}\n--- a/{fn}\n+++ b/{fn}\n{entry['patch']}\n")
+                      diff_text = "".join(diff_parts)
                   files_text = subprocess.check_output(
                       ["gh", "pr", "view", pr_num, "--repo", repo, "--json", "files", "-q", ".files[].path"],
                       text=True,
@@ -191,6 +250,13 @@ jobs:
           ]
           coach_count = len(coach_comments)
 
+          has_superseded_note = any(
+              "superseded by" in (c.get("body") or "").lower()
+              or "duplicate of" in (c.get("body") or "").lower()
+              for c in comments
+          )
+          stop_label = "ready-to-close" if has_superseded_note else "needs-human-review"
+
           if coach_count >= MAX_COACH_ATTEMPTS:
               print(f"PR #{pr_num} reached max CI coach limit ({coach_count}/{MAX_COACH_ATTEMPTS}).")
               post_stop_notice(
@@ -199,6 +265,7 @@ jobs:
                   comments,
                   title=f"CI Coach Limit Reached ({MAX_COACH_ATTEMPTS}/{MAX_COACH_ATTEMPTS})",
                   reason=f"This PR reached the maximum of {MAX_COACH_ATTEMPTS} automated CI fix coaching attempts.",
+                  label=stop_label,
               )
               set_out("action_mode", "none")
               raise SystemExit(0)
@@ -221,6 +288,7 @@ jobs:
                   comments,
                   title=f"CI Coach Early-Stop (Stuck on Same Job {MAX_SAME_JOB_STREAK}x)",
                   reason=f"The same CI job(s) (`{', '.join(failed_jobs)}`) kept failing across {MAX_SAME_JOB_STREAK} consecutive fix attempts.",
+                  label=stop_label,
               )
               set_out("action_mode", "none")
               raise SystemExit(0)
@@ -242,6 +310,7 @@ jobs:
         if: steps.inspect.outputs.action_mode == 'trust_root_audit'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 .github/scripts/ai_pr_bot.py audit-trust-root /tmp/pr.diff /tmp/pr_files.txt /tmp/trust_audit.json
 
@@ -272,12 +341,16 @@ jobs:
 
           gh_env = os.environ.copy()
           gh_env["GH_TOKEN"] = os.environ["GITHUB_TOKEN"]
+          bot_pat = (os.environ.get("BOT_PAT") or "").strip()
           pat_env = os.environ.copy()
-          pat_env["GH_TOKEN"] = os.environ.get("BOT_PAT") or os.environ["GITHUB_TOKEN"]
+          pat_env["GH_TOKEN"] = bot_pat
 
+          touched_hard = data.get("touched_hard_protected_paths", []) or []
+          # NEVER auto-apply trust-root-approved when hard-protected files are modified!
           passed = (
               data.get("auto_trust_root_approved") is True
               and data.get("dual_model_passed") is True
+              and not touched_hard
           )
           issues = data.get("issues", []) or []
           issues_md = "\n".join(
@@ -285,7 +358,14 @@ jobs:
               for i in issues
           ) or "_No security or governance issues detected._"
 
-          status_text = "PASSED — Applying `trust-root-approved`" if passed else "BLOCKED — Human review required"
+          if touched_hard:
+              status_text = "HARD-PROTECTED PATHS — Owner review required (no auto trust-root-approved)"
+          elif passed and bot_pat:
+              status_text = "PASSED (Scoped Ratchet/Baseline) — Applying `trust-root-approved`"
+          elif passed and not bot_pat:
+              status_text = "PASSED — Waiting for `BOT_PAT` secret or owner to apply `trust-root-approved`"
+          else:
+              status_text = "BLOCKED — Human review required"
           body = (
               f"<!-- hugur-auto-trust-root:{head_sha} -->\n"
               f"### 🛡️ Dual-Model Stitch Trust-Root Audit\n"
@@ -297,14 +377,15 @@ jobs:
 
           subprocess.run(["gh", "pr", "comment", pr, "--repo", repo, "--body", body], env=gh_env, check=True)
 
-          if not passed:
-              subprocess.run(
-                  ["gh", "label", "create", "needs-human-review", "--repo", repo, "--color", "d93f0b", "--description", "Protected files or blocked conflict; human review required", "--force"],
-                  env=gh_env,
-                  capture_output=True,
-                  text=True,
-              )
-              subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "needs-human-review"], env=gh_env, check=False)
+          if not passed or not bot_pat:
+              if not passed:
+                  subprocess.run(
+                      ["gh", "label", "create", "needs-human-review", "--repo", repo, "--color", "d93f0b", "--description", "Genuine security blocker, dual-model failure, or stuck PR", "--force"],
+                      env=gh_env,
+                      capture_output=True,
+                      text=True,
+                  )
+                  subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "needs-human-review"], env=gh_env, check=False)
               raise SystemExit(0)
 
           subprocess.run(
@@ -337,28 +418,35 @@ jobs:
           )
 
           if not newer_ci_started:
-              detail = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/pulls/{pr}"], env=gh_env, text=True))
-              if detail.get("mergeable_state") == "behind":
-                  upd = subprocess.run(
-                      ["gh", "api", "-X", "PUT", f"repos/{repo}/pulls/{pr}/update-branch", "-f", f"expected_head_sha={head_sha}"],
-                      env=pat_env,
-                      capture_output=True,
-                      text=True,
-                  )
-                  if upd.returncode == 0:
-                      print(f"[OK] Updated branch for PR #{pr} to trigger fresh Windows CI with trust-root-approved.")
-                      newer_ci_started = True
+              rerun = subprocess.run(
+                  ["gh", "run", "rerun", str(failed_run_id), "--repo", repo, "--failed"],
+                  env=pat_env,
+                  capture_output=True,
+                  text=True,
+              )
+              if rerun.returncode == 0:
+                  print(f"[OK] Reran failed jobs for run {failed_run_id} with trust-root-approved.")
+                  newer_ci_started = True
+              else:
+                  detail = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/pulls/{pr}"], env=gh_env, text=True))
+                  if detail.get("mergeable_state") == "behind":
+                      upd = subprocess.run(
+                          ["gh", "api", "-X", "PUT", f"repos/{repo}/pulls/{pr}/update-branch", "-f", f"expected_head_sha={head_sha}"],
+                          env=pat_env,
+                          capture_output=True,
+                          text=True,
+                      )
+                      if upd.returncode == 0:
+                          print(f"[OK] Updated branch for PR #{pr} to trigger fresh Windows CI.")
+                          newer_ci_started = True
               if not newer_ci_started:
-                  print(f"Cycling PR #{pr} (close -> reopen) so Windows CI receives fresh trust-root-approved label payload.")
-                  subprocess.run(["gh", "pr", "close", pr, "--repo", repo], env=pat_env, check=True)
-                  time.sleep(2)
-                  subprocess.run(["gh", "pr", "reopen", pr, "--repo", repo], env=pat_env, check=True)
+                  print("Note: could not auto-retrigger Windows CI without close/reopen; skipping destructive cycle.")
 
           if auto_merge_after:
               subprocess.run(
                   [
                       "gh", "pr", "review", pr, "--repo", repo, "--approve",
-                      "--body", f"Auto-approved after unanimous Dual-Model Trust-Root audit ({data.get('model_used')}).",
+                      "--body", f"Auto-approved after unanimous Dual-Model scoped audit ({data.get('model_used')}).",
                   ],
                   env=pat_env,
                   capture_output=True,
@@ -377,6 +465,7 @@ jobs:
         if: steps.inspect.outputs.action_mode == 'coach'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WORKFLOW_RUN_NAME: ${{ github.event.workflow_run.name }}
         run: |
           python3 .github/scripts/ai_pr_bot.py diagnose \
@@ -425,7 +514,10 @@ jobs:
           )
           fix_path.write_text(final_body, encoding="utf-8")
 
+          bot_pat = (os.environ.get("BOT_PAT") or "").strip()
+          if not bot_pat:
+              print("BOT_PAT is not set; posting coaching comment with GITHUB_TOKEN.")
           pat_env = os.environ.copy()
-          pat_env["GH_TOKEN"] = os.environ.get("BOT_PAT") or os.environ["GITHUB_TOKEN"]
+          pat_env["GH_TOKEN"] = bot_pat or os.environ["GITHUB_TOKEN"]
           subprocess.run(["gh", "pr", "comment", pr, "--body-file", str(fix_path)], env=pat_env, check=True)
           PY
