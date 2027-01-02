@@ -188,13 +188,57 @@ class TestHandleProjectFilesScandir(unittest.TestCase):
         outside_file.write_text("outside\n", encoding="utf-8")
 
         (self.root / "safe.txt").write_text("inside\n", encoding="utf-8")
+        symlink_created = True
         try:
             os.symlink(outside_file, self.root / "link_file.txt")
-            os.symlink(outside_dir, self.root / "link_dir")
+            os.symlink(outside_dir, self.root / "link_dir", target_is_directory=True)
         except (OSError, NotImplementedError):
-            self.skipTest("Symlinks not supported on this platform")
+            symlink_created = False
 
-        payload = self._list_files()
+        if symlink_created:
+            payload = self._list_files()
+        else:
+            # Windows without symlink creation privilege (WinError 1314):
+            # exercise entry.is_symlink() guard via wrapped os.scandir without skipping.
+            (self.root / "link_file.txt").write_text("outside\n", encoding="utf-8")
+            link_dir = self.root / "link_dir"
+            link_dir.mkdir(exist_ok=True)
+            (link_dir / "escape.txt").write_text("outside\n", encoding="utf-8")
+            symlink_names = {"link_file.txt", "link_dir"}
+            real_scandir = os.scandir
+
+            class _SymlinkDirEntryProxy:
+                def __init__(self, wrapped: os.DirEntry[str]) -> None:
+                    self._wrapped = wrapped
+                    self.name = wrapped.name
+                    self.path = wrapped.path
+
+                def is_symlink(self) -> bool:
+                    return self.name in symlink_names or self._wrapped.is_symlink()
+
+                def is_dir(self, *, follow_symlinks: bool = True) -> bool:
+                    return self._wrapped.is_dir(follow_symlinks=follow_symlinks)
+
+                def is_file(self, *, follow_symlinks: bool = True) -> bool:
+                    return self._wrapped.is_file(follow_symlinks=follow_symlinks)
+
+                def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+                    return self._wrapped.stat(follow_symlinks=follow_symlinks)
+
+            class _WrappedSymlinkScandir:
+                def __init__(self, path: str) -> None:
+                    self._cm = real_scandir(path)
+
+                def __enter__(self) -> Any:
+                    it = self._cm.__enter__()
+                    return (_SymlinkDirEntryProxy(entry) for entry in it)
+
+                def __exit__(self, *args: Any) -> Any:
+                    return self._cm.__exit__(*args)
+
+            with mock.patch.object(os, "scandir", side_effect=_WrappedSymlinkScandir):
+                payload = self._list_files()
+
         rel_paths = [item["relative_path"] for item in payload["files"]]
         self.assertEqual(rel_paths, ["safe.txt"])
 

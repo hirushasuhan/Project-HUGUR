@@ -44,7 +44,10 @@ class _MockStudioHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return  # client disconnected while response was being written
 
     def do_GET(self) -> None:  # noqa: N802
         path = self.path.split("?", 1)[0]
