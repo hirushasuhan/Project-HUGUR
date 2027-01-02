@@ -668,11 +668,41 @@ class TestV2HardeningAndWorkflows(unittest.TestCase):
             )
 
         self.assertEqual(text, '{"ok": true}')
-        self.assertTrue(used.startswith("google/"))
+        self.assertEqual(used, "google/gemini-3.8-flash")
         self.assertNotIn("key=", str(captured["url"]))
         headers_map = captured["headers"]
         assert isinstance(headers_map, dict)
         self.assertEqual(headers_map.get("x-goog-api-key"), "test-placeholder-only")
+
+        # Dual-model must NOT call Gemini when NVIDIA models succeed (emergency-only)
+        approve_json = json.dumps(
+            {
+                "decision": "APPROVE",
+                "risk_level": "LOW",
+                "safe_to_auto_merge": True,
+                "summary": "ok",
+                "issues": [],
+            }
+        )
+        with (
+            mock.patch.dict(
+                os.environ, {"GEMINI_API_KEY": "test-placeholder-only"}, clear=False
+            ),
+            mock.patch.object(
+                ai_pr_bot, "call_specific_model", return_value=approve_json
+            ),
+            mock.patch.object(
+                ai_pr_bot,
+                "call_gemini_api",
+                side_effect=AssertionError(
+                    "Gemini must not be called when NVIDIA succeeds"
+                ),
+            ),
+        ):
+            res = ai_pr_bot._run_dual_model_trust_audit(
+                ["tools/mypy_baseline.json"], ["tools/mypy_baseline.json"], "+x\n"
+            )
+            self.assertTrue(res["dual_model_passed"])
 
     def test_stitch_wave_workflow_invariants(self) -> None:
         wf_dir = REPO_ROOT / ".github" / "workflows"

@@ -39,7 +39,9 @@ MODELS: dict[str, str] = {
     "heavy": "nvidia/nemotron-3-ultra-550b-a55b",
     "dual_alt": os.environ.get("HUGUR_DUAL_ALT_MODEL", "").strip()
     or "qwen/qwen3.5-397b-a17b",
-    "gemini": os.environ.get("HUGUR_GEMINI_MODEL", "").strip() or "gemini-2.5-flash",
+    # Current free-tier Gemini emergency fallback (gemini-2.5-flash was deprecated Dec 2026)
+    "gemini": os.environ.get("HUGUR_GEMINI_MODEL", "").strip() or "gemini-3.8-flash",
+    "gemini_fallback": "gemini-3.5-flash-lite",
 }
 
 KNOWN_FLAKE_PATTERNS: tuple[str, ...] = (
@@ -525,12 +527,14 @@ def call_gemini_api(
     json_mode: bool = False,
     retries: int = 2,
 ) -> tuple[str, str]:
-    """Call optional free Google AI (Gemini API) using x-goog-api-key header (never URL query)."""
+    """Call optional free Google AI (Gemini API) as emergency fallback only, via x-goog-api-key header."""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
 
-    model_id = MODELS["gemini"]
+    candidate_models = list(
+        dict.fromkeys([MODELS["gemini"], MODELS["gemini_fallback"]])
+    )
     system_parts = [
         {"text": str(m.get("content") or "")}
         for m in messages
@@ -561,48 +565,49 @@ def call_gemini_api(
     if system_parts:
         payload["systemInstruction"] = {"parts": system_parts}
 
-    url = f"{GEMINI_API_BASE}/{model_id}:generateContent"
     encoded = json.dumps(payload).encode("utf-8")
     last_exc: Exception | None = None
 
-    for attempt in range(retries):
-        req = urllib.request.Request(
-            url,
-            data=encoded,
-            headers={
-                "x-goog-api-key": api_key,
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req, timeout=180) as resp:
-                data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
-                candidates = data.get("candidates") or []
-                parts = (candidates[0].get("content") or {}).get("parts") or []
-                text = "".join(
-                    str(p.get("text") or "") for p in parts if isinstance(p, dict)
-                ).strip()
-                if text:
-                    return text, f"google/{model_id}"
-                last_exc = RuntimeError(f"Empty response from Gemini {model_id}")
-        except (
-            urllib.error.URLError,
-            TimeoutError,
-            KeyError,
-            IndexError,
-            ValueError,
-            RuntimeError,
-        ) as exc:
-            last_exc = exc
+    for model_id in candidate_models:
+        url = f"{GEMINI_API_BASE}/{model_id}:generateContent"
+        for attempt in range(retries):
+            req = urllib.request.Request(
+                url,
+                data=encoded,
+                headers={
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=180) as resp:
+                    data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+                    candidates = data.get("candidates") or []
+                    parts = (candidates[0].get("content") or {}).get("parts") or []
+                    text = "".join(
+                        str(p.get("text") or "") for p in parts if isinstance(p, dict)
+                    ).strip()
+                    if text:
+                        return text, f"google/{model_id}"
+                    last_exc = RuntimeError(f"Empty response from Gemini {model_id}")
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                KeyError,
+                IndexError,
+                ValueError,
+                RuntimeError,
+            ) as exc:
+                last_exc = exc
 
-        if attempt + 1 < retries:
-            time.sleep(2)
+            if attempt + 1 < retries:
+                time.sleep(2)
 
     raise (
         last_exc
         if last_exc is not None
-        else RuntimeError(f"Empty response from Gemini {model_id}")
+        else RuntimeError("All Gemini fallback models failed.")
     )
 
 
@@ -1212,25 +1217,6 @@ Respond ONLY with valid JSON:
 
     def _call_judge_b() -> tuple[str, str]:
         last_exc: Exception | None = None
-        if os.environ.get("GEMINI_API_KEY", "").strip():
-            try:
-                raw_gem, gem_id = call_gemini_api(
-                    messages=messages,
-                    max_tokens=8192,
-                    temperature=0.0,
-                    json_mode=True,
-                    retries=2,
-                )
-                return gem_id, raw_gem
-            except (
-                urllib.error.URLError,
-                TimeoutError,
-                ValueError,
-                KeyError,
-                IndexError,
-                RuntimeError,
-            ) as exc:
-                last_exc = exc
         for candidate in alt_candidates:
             try:
                 raw_out = call_specific_model(
@@ -1250,6 +1236,16 @@ Respond ONLY with valid JSON:
                 RuntimeError,
             ) as exc:
                 last_exc = exc
+        # Emergency fallback only: use Gemini ONLY if all NVIDIA judge-B models failed
+        if os.environ.get("GEMINI_API_KEY", "").strip():
+            raw_gem, gem_id = call_gemini_api(
+                messages=messages,
+                max_tokens=8192,
+                temperature=0.0,
+                json_mode=True,
+                retries=2,
+            )
+            return gem_id, raw_gem
         raise (
             last_exc
             if last_exc is not None
