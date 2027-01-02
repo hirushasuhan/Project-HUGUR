@@ -6,20 +6,20 @@
       "linux": 28
     },
     "full-suite": {
-      "win32": 2598,
-      "linux": 2598
+      "win32": 2609,
+      "linux": 2609
     },
     "differential": {
       "win32": 116,
       "linux": 116
     },
     "browser-suite": {
-      "win32": 498,
-      "linux": 498
+      "win32": 500,
+      "linux": 500
     },
     "root-unit-suite": {
-      "win32": 377,
-      "linux": 377
+      "win32": 378,
+      "linux": 378
     },
     "desktop-scripts": {
       "win32": 53,
@@ -30,8 +30,8 @@
       "linux": 4
     },
     "tools-unit-suite": {
-      "win32": 300,
-      "linux": 300
+      "win32": 305,
+      "linux": 305
     },
     "js-suite": {
       "win32": 25,

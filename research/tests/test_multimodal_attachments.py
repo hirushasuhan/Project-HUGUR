@@ -680,7 +680,14 @@ const ctx = {{
   activeModel: 'gemini-2.5-flash',
   serverVisionReady: true,
   toggleInternet: {{ checked: false }},
+  storeCloudProviders: [{{ id: 'gemini', key_count: 1, models: ['gemini-2.5-flash'] }}],
+  storeConfiguredCloudModels: [],
   window: {{ __cloudProviders: [{{ id: 'gemini', key_count: 1, models: ['gemini-2.5-flash'] }}], __configuredCloudModels: [] }}
+}};
+ctx._lifecycleHooks = {{
+  getAvailableModels: () => ctx.availableModels,
+  getActiveModel: () => ctx.activeModel,
+  getServerVisionReady: () => ctx.serverVisionReady,
 }};
 vm.runInNewContext({json.dumps(funcs)} + `
   const offlineCloudActive = hasVisionModelInstalled();
