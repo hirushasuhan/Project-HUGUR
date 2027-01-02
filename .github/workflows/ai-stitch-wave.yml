@@ -237,10 +237,21 @@ jobs:
               if not file_paths:
                   continue
 
-              # Keep hard-protected red-line PRs out of automatic wave batches
-              if any(bot.matches_any(fp, hard_protected) for fp in file_paths):
-                  print(f"[SKIP] Stitch PR #{pr_num} touches hard-protected files; keeping outside wave.")
-                  continue
+              # Keep hard-protected red-line PRs out of automatic wave batches,
+              # but allow strict pin-only SHA refreshes (e.g. tools/check_n_plus_1.py tree SHA line).
+              hard_hits = [fp for fp in file_paths if bot.matches_any(fp, hard_protected)]
+              if hard_hits:
+                  all_pin_only = True
+                  for fp in hard_hits:
+                      entry = next((f for f in files if f.get("filename") == fp), None)
+                      patch = str((entry or {}).get("patch") or "")
+                      synth = f"diff --git a/{fp} b/{fp}\n--- a/{fp}\n+++ b/{fp}\n{patch}\n"
+                      if not bot.is_pin_only_refresh_diff(fp, synth):
+                          all_pin_only = False
+                          break
+                  if not all_pin_only:
+                      print(f"[SKIP] Stitch PR #{pr_num} touches hard-protected files ({hard_hits}); keeping outside wave.")
+                      continue
 
               area = bot.classify_wave_area(file_paths)
               buckets[area].append({
