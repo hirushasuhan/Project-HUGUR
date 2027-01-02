@@ -84,9 +84,12 @@ UNCALLED_EXACT_ROUTE_DISPOSITIONS: dict[tuple[str, str], str] = {
     ("POST", "/api/mcp/elicitation_check"): "review_candidate_mcp_api",
     ("POST", "/api/mcp/import"): "review_candidate_mcp_api",
     ("POST", "/api/mcp/resource_read"): "review_candidate_mcp_api",
+    ("POST", "/api/models/recommended/refresh"): "review_candidate_models_api",
     ("POST", "/api/openui/tool_call"): "external_runtime_caller_openui_host_js",
     ("POST", "/api/projects/validate_path"): "review_candidate_projects_api",
     ("POST", "/api/skills/learn_from_chat"): "review_candidate_skills_api",
+    ("POST", "/api/team/debug"): "review_candidate_team_api",
+    ("POST", "/api/team/explore"): "review_candidate_team_api",
     ("POST", "/api/team/plan"): "review_candidate_team_api",
     ("POST", "/api/update/check"): "post_alias_for_get_update_check",
 }

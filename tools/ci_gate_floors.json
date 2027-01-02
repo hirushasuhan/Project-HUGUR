@@ -22,8 +22,8 @@
       "linux": 383
     },
     "desktop-scripts": {
-      "win32": 56,
-      "linux": 56
+      "win32": 63,
+      "linux": 63
     },
     "desktop-unit-suite": {
       "win32": 4,
