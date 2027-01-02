@@ -11,6 +11,7 @@ Verifies:
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from research.multi_agent import MultiAgentTeam, TeamRoleModelRegistry
 
@@ -125,6 +126,132 @@ class TestExplorerSubagent(unittest.TestCase):
                 after_files,
                 "Explorer subagent must strictly remain read-only!",
             )
+
+    def test_exploration_skips_oversized_file_before_reading(self):
+        with tempfile.TemporaryDirectory() as td:
+            p_dir = Path(td)
+            (p_dir / "a_target.py").write_text(
+                "def find_me_symbol():\n    return 42\n",
+                encoding="utf-8",
+            )
+            oversized = p_dir / "b_huge_bundle.json"
+            with oversized.open("wb") as fh:
+                fh.truncate(20 * 1024 * 1024)
+
+            opened_names: list[str] = []
+            real_open = Path.open
+            p_root = p_dir.resolve()
+
+            def spy_open(path_self: Path, *args, **kwargs):
+                if path_self.resolve().is_relative_to(p_root):
+                    opened_names.append(path_self.name)
+                return real_open(path_self, *args, **kwargs)
+
+            team = MultiAgentTeam(executor=lambda _argv: 0, output_fn=lambda _: None)
+            with patch.object(Path, "open", spy_open):
+                res = team.run_code_exploration(
+                    query="find_me_symbol", project_dir=p_dir
+                )
+
+            self.assertIn("a_target.py", res["scanned_files"])
+            self.assertNotIn("b_huge_bundle.json", res["scanned_files"])
+            self.assertNotIn("b_huge_bundle.json", opened_names)
+            self.assertEqual(len(res["citations"]), 1)
+
+    def test_exploration_stops_early_at_max_matches(self):
+        with tempfile.TemporaryDirectory() as td:
+            p_dir = Path(td)
+            for idx in range(10):
+                (p_dir / f"f_{idx:02d}.py").write_text(
+                    f"match_token = {idx}\nmatch_token_two = {idx}\n",
+                    encoding="utf-8",
+                )
+
+            opened_names: list[str] = []
+            real_open = Path.open
+            p_root = p_dir.resolve()
+
+            def spy_open(path_self: Path, *args, **kwargs):
+                if path_self.resolve().is_relative_to(p_root):
+                    opened_names.append(path_self.name)
+                return real_open(path_self, *args, **kwargs)
+
+            team = MultiAgentTeam(executor=lambda _argv: 0, output_fn=lambda _: None)
+            with patch.object(Path, "open", spy_open):
+                res = team.run_code_exploration(
+                    query="MATCH_TOKEN", project_dir=p_dir, max_matches=3
+                )
+
+            self.assertEqual(len(res["citations"]), 3)
+            self.assertEqual(res["scanned_files"], ["f_00.py", "f_01.py"])
+            self.assertEqual(opened_names, ["f_00.py", "f_01.py"])
+
+    def test_exploration_stops_at_max_file_count_and_max_total_bytes(self):
+        with tempfile.TemporaryDirectory() as td:
+            p_dir = Path(td)
+            payload = "alpha_symbol " + ("x" * 100) + "\n"
+            for idx in range(10):
+                (p_dir / f"item_{idx:02d}.py").write_text(payload, encoding="utf-8")
+
+            opened_count_cap: list[str] = []
+            real_open = Path.open
+            p_root = p_dir.resolve()
+
+            def spy_open_count(path_self: Path, *args, **kwargs):
+                if path_self.resolve().is_relative_to(p_root):
+                    opened_count_cap.append(path_self.name)
+                return real_open(path_self, *args, **kwargs)
+
+            team = MultiAgentTeam(executor=lambda _argv: 0, output_fn=lambda _: None)
+            with patch.object(Path, "open", spy_open_count):
+                res_count = team.run_code_exploration(
+                    query="unmatched_token",
+                    project_dir=p_dir,
+                    max_matches=25,
+                    max_file_count=3,
+                )
+
+            self.assertEqual(len(res_count["scanned_files"]), 3)
+            self.assertEqual(
+                opened_count_cap, ["item_00.py", "item_01.py", "item_02.py"]
+            )
+
+            opened_bytes_cap: list[str] = []
+
+            def spy_open_bytes(path_self: Path, *args, **kwargs):
+                if path_self.resolve().is_relative_to(p_root):
+                    opened_bytes_cap.append(path_self.name)
+                return real_open(path_self, *args, **kwargs)
+
+            file_size = (p_dir / "item_00.py").stat().st_size
+            with patch.object(Path, "open", spy_open_bytes):
+                res_bytes = team.run_code_exploration(
+                    query="unmatched_token",
+                    project_dir=p_dir,
+                    max_matches=25,
+                    max_total_bytes=file_size * 2 + 10,
+                )
+
+            self.assertEqual(len(res_bytes["scanned_files"]), 2)
+            self.assertEqual(opened_bytes_cap, ["item_00.py", "item_01.py"])
+
+    def test_exploration_enforces_max_depth(self):
+        with tempfile.TemporaryDirectory() as td:
+            p_dir = Path(td)
+            shallow = p_dir / "lvl1" / "lvl2"
+            deep = shallow / "lvl3"
+            deep.mkdir(parents=True)
+            (shallow / "ok.py").write_text("depth_marker = 1\n", encoding="utf-8")
+            (deep / "too_deep.py").write_text("depth_marker = 2\n", encoding="utf-8")
+
+            team = MultiAgentTeam(executor=lambda _argv: 0, output_fn=lambda _: None)
+            res = team.run_code_exploration(
+                query="depth_marker", project_dir=p_dir, max_depth=2
+            )
+
+            self.assertIn("lvl1/lvl2/ok.py", res["scanned_files"])
+            self.assertNotIn("lvl1/lvl2/lvl3/too_deep.py", res["scanned_files"])
+            self.assertEqual(len(res["citations"]), 1)
 
 
 class TestPlannerSubagent(unittest.TestCase):
