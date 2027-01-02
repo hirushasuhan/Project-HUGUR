@@ -22,9 +22,10 @@ permissions:
 jobs:
   update-outdated-prs:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout trusted master branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: master
           fetch-depth: 0
@@ -58,7 +59,6 @@ jobs:
               out = subprocess.check_output(["gh", "api", endpoint], text=True)
               return json.loads(out)
 
-          # Give GitHub a few seconds after a master push to compute PR mergeable_state
           time.sleep(12)
 
           raw_prs = gh_json(f"repos/{repo}/pulls?state=open&base=master&per_page=30")
@@ -71,7 +71,6 @@ jobs:
               if item.get("draft"):
                   continue
               head_repo = (item.get("head") or {}).get("repo") or {}
-              # Security gate: NEVER touch external fork PRs
               if head_repo.get("full_name") != repo:
                   continue
 
@@ -102,7 +101,6 @@ jobs:
               has_automerge = detail.get("auto_merge") is not None
               is_ai_approved = "ai-approved" in labels
 
-              # Priority: 0 = auto-merge enabled, 1 = ai-approved, 2 = stitch PR, 3 = other same-repo PR
               if has_automerge:
                   prio = 0
               elif is_ai_approved:
@@ -127,7 +125,6 @@ jobs:
 
           candidates.sort(key=lambda x: (x["prio"], x["number"]))
 
-          # Queue mode: if any auto-merge PR is behind, update 1 first so it merges cleanly without CI storms
           has_ready_behind = any(c["has_automerge"] and c["state"] == "behind" for c in candidates)
           effective_cap = 1 if has_ready_behind else max_updates
 
@@ -161,7 +158,6 @@ jobs:
                       print(f"[OK] Updated branch for PR #{num}.")
                       updated_count += 1
                   else:
-                      # e.g. 422 if master touched .github/workflows and BOT_PAT intentionally lacks workflows:write
                       print(f"[SKIP] Could not auto-update PR #{num}: {res.stderr.strip()}")
                   continue
 
