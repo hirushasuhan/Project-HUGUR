@@ -1086,7 +1086,6 @@ export function hasOpenOverlayForEscape() {
   if (isElementVisibleOverlay(document.getElementById("desktop-context-menu"))) return true;
   if (isElementVisibleOverlay(document.getElementById("chat-find-bar"))) return true;
   if (isElementVisibleOverlay(document.getElementById("msg-selection-popover"))) return true;
-  if (isElementVisibleOverlay(document.getElementById("clarification-dock"))) return true;
   const secDrawer = document.getElementById("security-verification-drawer");
   if (secDrawer && !secDrawer.classList.contains("collapsed")) return true;
   const brDrawer = document.getElementById("branches-drawer");

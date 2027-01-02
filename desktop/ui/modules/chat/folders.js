@@ -113,7 +113,6 @@ import {
 } from "./inference_params.js";
 import {
   __set_chatHistory,
-  activateProject,
   activeProjectPath,
   appendAssistantPlaceholder,
   appendUserMessage,
@@ -124,7 +123,6 @@ import {
 import {
   activeChatTagFilters,
   btnAttachFile,
-  btnClearChatProj,
   btnExportCurrentChat,
   btnSend,
   chatDropOverlay,
@@ -4381,12 +4379,6 @@ export function setupChat() {
       }
     }
   });
-
-  if (btnClearChatProj) {
-    btnClearChatProj.addEventListener("click", () => {
-      activateProject("");
-    });
-  }
 }
 
 // Cross-module state setters
