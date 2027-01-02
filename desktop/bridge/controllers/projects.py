@@ -213,11 +213,13 @@ def handle_project_files(handler: Any, query_params: dict[str, list[str]]) -> No
         return
 
     try:
-        from research import ingest
+        from research import ingest, path_security
     except ImportError:
         import ingest  # type: ignore[no-redef]
-    files = []
+        import path_security  # type: ignore[no-redef]
+    files: list[dict[str, Any]] = []
     max_files = 350
+    max_file_size = 1536 * 1024
     excluded_dirs = {
         ".git",
         "node_modules",
@@ -281,64 +283,80 @@ def handle_project_files(handler: Any, query_params: dict[str, list[str]]) -> No
         ".jar",
     }
 
-    try:
-        for root, dirs, fnames in os.walk(base, followlinks=False):
-            # Filter out heavy/build, dot, and symlink/reparse directories in place
-            safe_dirs = []
-            for d in dirs:
-                if d.lower() in excluded_dirs or d.startswith("."):
+    stack: list[tuple[str, str]] = [(str(base), "")]
+    while stack and len(files) < max_files:
+        cur_dir, rel_dir = stack.pop()
+        subdirs: list[tuple[str, str]] = []
+        file_entries: list[os.DirEntry[str]] = []
+        try:
+            with os.scandir(cur_dir) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            name = entry.name
+                            if name.lower() in excluded_dirs or name.startswith("."):
+                                continue
+                            dir_stat = entry.stat(follow_symlinks=False)
+                            if path_security.stat_is_symlink_or_reparse(dir_stat):
+                                continue
+                            subdirs.append((name, entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            file_entries.append(entry)
+                    except OSError:
+                        _log.debug(
+                            "handle_project_files skipped unreadable entry",
+                            exc_info=True,
+                        )
+        except OSError:
+            _log.debug(
+                "handle_project_files skipped unreadable directory",
+                exc_info=True,
+            )
+            continue
+
+        file_entries.sort(key=lambda e: e.name)
+        for entry in file_entries:
+            fname = entry.name
+            _, raw_ext = os.path.splitext(fname)
+            ext = "" if raw_ext == "." else raw_ext.lower()
+            if ext in binary_exts:
+                continue
+            rel = f"{rel_dir}/{fname}" if rel_dir else fname
+            if ingest.is_secret_file(rel):
+                continue
+            try:
+                st = entry.stat(follow_symlinks=False)
+                if path_security.stat_is_symlink_or_reparse(st):
                     continue
-                d_path = Path(root) / d
-                if ingest._is_symlink_or_reparse(str(d_path)):
+                # Skip huge files (> 1.5MB) to prevent browser editor crashes
+                if st.st_size > max_file_size:
                     continue
-                safe_dirs.append(d)
-            dirs[:] = safe_dirs
-            for fname in sorted(fnames):
-                f_path = Path(root) / fname
-                if ingest._is_symlink_or_reparse(str(f_path)) or ingest.is_secret_file(
-                    str(f_path)
-                ):
-                    continue
-                ext = f_path.suffix.lower()
-                if ext in binary_exts:
-                    continue
-                try:
-                    if ingest._is_symlink_or_reparse(str(f_path)):
-                        continue
-                    f_res = f_path.resolve()
-                    if not workspace_guard.is_path_within_root(f_res, base):
-                        continue
-                    rel = f_res.relative_to(base).as_posix()
-                    if ingest.is_secret_file(rel) or ingest.is_secret_file(fname):
-                        continue
-                    stat = f_res.stat()
-                    # Skip huge files (> 1.5MB) to prevent browser editor crashes
-                    if stat.st_size > 1536 * 1024:
-                        continue
-                    files.append(
-                        {
-                            "name": fname,
-                            "relative_path": rel,
-                            "size": stat.st_size,
-                            "modified": time.strftime(
-                                "%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)
-                            ),
-                            "ext": ext,
-                        }
-                    )
-                    if len(files) >= max_files:
-                        break
-                except Exception:
-                    _log.debug(
-                        "PAIBridgeHandler._handle_project_files suppressed exception",
-                        exc_info=True,
-                    )
-            if len(files) >= max_files:
-                break
-    except Exception:
-        _log.debug(
-            "PAIBridgeHandler._handle_project_files walk exception", exc_info=True
-        )
+                files.append(
+                    {
+                        "name": fname,
+                        "relative_path": rel,
+                        "size": st.st_size,
+                        "modified": time.strftime(
+                            "%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)
+                        ),
+                        "ext": ext,
+                    }
+                )
+                if len(files) >= max_files:
+                    break
+            except OSError:
+                _log.debug(
+                    "handle_project_files suppressed entry stat exception",
+                    exc_info=True,
+                )
+
+        if len(files) < max_files and subdirs:
+            subdirs.sort(key=lambda item: item[0], reverse=True)
+            for name, sub_path in subdirs:
+                sub_rel = f"{rel_dir}/{name}" if rel_dir else name
+                stack.append((sub_path, sub_rel))
 
     handler._send_json(
         {"success": True, "path": str(base), "files": files, "count": len(files)}
