@@ -941,11 +941,19 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                     f"Native non-blocking launch blocked for {elapsed:.2f}s",
                 )
             finally:
-                # On Windows the .cmd wrapper can finish writing native.pid just after
-                # the detached helper returns; wait briefly so we clean up both processes
-                # before TemporaryDirectory removes fake_repo.
-                if sys.platform == "win32":
-                    _poll_until(pid_file.is_file, timeout=1.5, interval=0.05)
+                # The spawned native executable (a Python script on POSIX or .cmd wrapper
+                # on Windows) starts asynchronously and can finish writing native.pid just
+                # after the detached helper returns. Wait for it on all platforms so we
+                # terminate the child before TemporaryDirectory removes tmp.
+                def _pid_file_ready() -> bool:
+                    try:
+                        return pid_file.is_file() and bool(
+                            pid_file.read_text(encoding="utf-8").strip()
+                        )
+                    except OSError:
+                        return False
+
+                _poll_until(_pid_file_ready, timeout=2.0, interval=0.05)
                 terminated_pids: list[int] = []
                 if pid_file.is_file():
                     parts = [
@@ -968,16 +976,33 @@ class TestDetachedDesktopBoundary(unittest.TestCase):
                 if helper_pid_file.is_file():
                     try:
                         h_pid = int(helper_pid_file.read_text(encoding="utf-8").strip())
-                        _terminate_pid(h_pid)
+                        _terminate_tracked_helper(h_pid)
                         terminated_pids.append(h_pid)
                     except ValueError:
                         pass
+                desktop_hook._reap_finished_helpers()
                 if terminated_pids:
-                    _poll_until(
+                    exited = _poll_until(
                         lambda: all(not _is_pid_alive(p) for p in terminated_pids),
                         timeout=2.0,
                         interval=0.05,
                     )
+                    if (
+                        not exited
+                        and sys.platform != "win32"
+                        and hasattr(signal, "SIGKILL")
+                    ):
+                        for pid in terminated_pids:
+                            if _is_pid_alive(pid):
+                                try:
+                                    os.kill(pid, signal.SIGKILL)
+                                except OSError:
+                                    pass
+                        _poll_until(
+                            lambda: all(not _is_pid_alive(p) for p in terminated_pids),
+                            timeout=1.0,
+                            interval=0.05,
+                        )
                 desktop_hook._reap_finished_helpers()
 
     def test_browser_app_mode_keeps_bridge_alive_and_closes_on_browser_exit(
