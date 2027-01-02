@@ -7,6 +7,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from typing import Any
 from unittest.mock import patch
@@ -353,8 +354,14 @@ class TestBridgeRuntimeStateSync(unittest.TestCase):
 def _iter_production_desktop_files() -> list[pathlib.Path]:
     files: list[pathlib.Path] = []
     for py_file in sorted((REPO_ROOT / "desktop").rglob("*.py")):
-        rel = py_file.relative_to(REPO_ROOT).as_posix()
-        if rel.startswith("desktop/tests/") or rel.startswith("desktop/scripts/"):
+        if {
+            "tests",
+            "scripts",
+            "target",
+            "node_modules",
+            "__pycache__",
+            ".venv",
+        }.intersection(py_file.relative_to(REPO_ROOT / "desktop").parts):
             continue
         files.append(py_file)
     return files
@@ -421,6 +428,19 @@ def _tarjan_sccs(graph: dict[str, set[str]]) -> list[list[str]]:
 
 class TestBridgeArchitectureGuards(unittest.TestCase):
     """Automated AST checks enforcing acyclic layering, size budgets, route hygiene, and error boundaries."""
+
+    def test_production_inventory_excludes_generated_outputs_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            generated = root / "desktop" / "src-tauri" / "target" / "generated.py"
+            generated.parent.mkdir(parents=True)
+            generated.write_bytes(bytes([0xFF]))
+            source = root / "desktop" / "production.py"
+            source.write_bytes(bytes([0xFF]))
+            with patch(__name__ + ".REPO_ROOT", root):
+                self.assertEqual(_iter_production_desktop_files(), [source])
+                with self.assertRaises(UnicodeDecodeError):
+                    source.read_text(encoding="utf-8")
 
     def test_zero_static_and_lazy_import_cycles_across_desktop(self) -> None:
         prod_files = _iter_production_desktop_files()

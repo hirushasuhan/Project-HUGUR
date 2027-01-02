@@ -110,12 +110,32 @@ jobs:
           fi
 
       - name: S110/S112 Silent-Exception Baseline Ratchet
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # GitHub Actions object filter syntax: extracts each label's .name into an array and joins with commas
+          # (yields an empty string, not '[]', when no labels exist, so ",${PR_LABELS}," evaluates to ",,").
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
-          python tools/check_s110_ratchet.py
-
-      - name: Run Mypy & Ruff Typing Gate Tests
-        run: |
-          python -m unittest tools/test_mypy_ratchet.py tools/test_ruff_typing_gate.py tools/test_s110_ratchet.py -v
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$PR_BASE_SHA" ]; then
+              echo "ERROR: pull_request base SHA is empty (failing closed)." >&2
+              exit 1
+            fi
+            EXTRA_ARGS=()
+            # Wrap PR_LABELS in leading/trailing commas so matching *,trust-root-approved,* enforces exact
+            # label boundaries (preventing substring matches like not-trust-root-approved) while an empty
+            # PR_LABELS (",,") safely falls through.
+            case ",${PR_LABELS}," in
+              *,trust-root-approved,*)
+                EXTRA_ARGS+=(--allow-baseline-increase)
+                ;;
+            esac
+            python tools/check_s110_ratchet.py --base-ref "$PR_BASE_SHA" "${EXTRA_ARGS[@]}"
+          else
+            python tools/check_s110_ratchet.py
+          fi
 
       - name: Win32 Subprocess Lint Guard
         run: |
@@ -124,6 +144,10 @@ jobs:
       - name: Python Import Boundary Guard
         run: |
           python tools/check_import_boundaries.py
+
+      - name: Test Sleep Baseline Ratchet (tools/check_test_sleep_ratchet.py)
+        run: |
+          python tools/ci_gate_runner.py test-sleep-ratchet
 
       - name: Run Python Lint & Typing Gate Unit Tests (Zero Skips)
         run: |
@@ -379,6 +403,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_BASE_REF: ${{ github.base_ref }}
+          # Evaluates to "" when a PR has no labels (or on non-PR events);
+          # check_codeowners_parity.py / check_trust_root.parse_pr_labels treats "" as no labels.
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
         run: |

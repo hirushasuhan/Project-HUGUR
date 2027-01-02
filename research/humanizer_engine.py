@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import bisect
 import hashlib
+import importlib
 import json
 import lzma
 import math
@@ -34,8 +35,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+_np: Any
 try:
-    import numpy as _np  # type: ignore
+    _np = importlib.import_module("numpy")
 except Exception:  # pragma: no cover - stdlib fallback always supported
     _np = None
 

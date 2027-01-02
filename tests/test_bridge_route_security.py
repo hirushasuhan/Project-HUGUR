@@ -350,11 +350,15 @@ class TestBridgeRouteRegistryAndUnifiedWorkspaceGate(unittest.TestCase):
             observed.append((method, path))
             return orig_gate(handler_self, method, path, **kwargs)
 
-        with patch.object(
-            bridge_server.PAIBridgeHandler,
-            "_enforce_workspace_boundary",
-            _spy_gate,
+        with (
+            patch.object(
+                bridge_server.PAIBridgeHandler,
+                "_enforce_workspace_boundary",
+                _spy_gate,
+            ),
+            patch.object(bridge_server, "_assistant_preset_store") as preset_store,
         ):
+            preset_store.delete_preset.return_value = False
             st, payload = self._request("DELETE", "/api/presets/missing_preset_id_xyz")
             self.assertEqual(st, 404)
             self.assertFalse(payload.get("success", True))

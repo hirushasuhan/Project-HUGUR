@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import logging
 import os
 import re
 import sys
@@ -29,6 +30,8 @@ from research._shell_pkg.terminal import (
     get_terminal_dimensions,
     should_enable_color,
 )
+
+_diagnostic_log = logging.getLogger(__name__)
 
 STARTER_SKILLS = [
     {
@@ -155,7 +158,9 @@ def ensure_starter_skills() -> None:
             try:
                 skill_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
             except Exception:
-                pass
+                _diagnostic_log.debug(
+                    "Optional operation unavailable in ensure_starter_skills"
+                )
 
 
 def list_skills() -> list[dict[str, Any]]:
@@ -169,7 +174,7 @@ def list_skills() -> list[dict[str, Any]]:
             if isinstance(content, dict) and "name" in content:
                 skills.append(content)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in list_skills")
     return skills
 
 
@@ -237,7 +242,7 @@ def save_skill(
             old = json.loads(skill_file.read_text(encoding="utf-8"))
             existing_created = old.get("created_at", now_iso)
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in save_skill")
 
     data = {
         "name": slug,

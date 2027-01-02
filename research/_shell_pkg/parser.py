@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from research._shell_pkg.project_ops import (
@@ -15,6 +16,8 @@ from research._shell_pkg.terminal import (
     tokenize_windows_line,
     tokenize_windows_line_with_spans,
 )
+
+_diagnostic_log = logging.getLogger(__name__)
 
 
 def parse_shell_line(line: str) -> tuple[str, list[str]]:
@@ -421,7 +424,7 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
                     f"Error: Please provide modification instructions (e.g. {tokens[0]} Downloads\\game.html add score counter)."
                 ]
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in parse_shell_line")
 
     # Check for save intent (natural language or unslashed command)
     nat_save = parse_natural_save_intent(stripped)
@@ -441,7 +444,7 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
             inst = stripped[spans[1][2] :].strip() if len(spans) > 2 else ""
             return "fix", [target, inst]
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in parse_shell_line")
 
     # Check for natural language model change intent
     if any(
@@ -823,7 +826,7 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
         if _parse_auto_intent(stripped) is not None:
             return "automate", ["auto", stripped]
     except Exception:
-        pass
+        _diagnostic_log.debug("Optional operation unavailable in parse_shell_line")
 
     # Check for natural language editing intent referencing an existing file or active project
     is_creation_intent = lower_unslashed.startswith(
@@ -930,7 +933,7 @@ def parse_shell_line(line: str) -> tuple[str, list[str]]:
                 if resolved and resolved.is_file():
                     return "edit", [str(resolved), stripped]
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in parse_shell_line")
 
         # If no explicit file token, but there is an active project:
         active_p = get_active_project_dir()

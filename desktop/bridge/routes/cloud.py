@@ -11,6 +11,13 @@ from typing import Any
 
 sys.dont_write_bytecode = True
 
+from ..contracts import (
+    ContractValidationError,
+    FinetuneBuildSplitsRequest,
+    FinetuneDatasetRequest,
+    FinetuneGenerateRequest,
+    validate_payload,
+)
 from ..controllers.diagnostics import handle_get_cloud_config
 from ..controllers.skills_runtime import handle_image_save_as
 from ..lazy import (
@@ -35,6 +42,7 @@ from ..lazy import (
 from ..logging_store import _log
 from ..models_service import _get_active_sidecar_manager
 from ..router import RouteContext, RouteRegistry
+from ..stt_installer import start_install
 from ..system_service import (
     _detect_local_audio_capabilities,
     _synthesize_local_speech,
@@ -44,6 +52,26 @@ from ..system_service import (
 
 def get_audio_status(self: Any, ctx: RouteContext) -> None:
     self._send_json(_detect_local_audio_capabilities())
+
+
+def post_audio_install_stt(self: Any, ctx: RouteContext) -> None:
+    if ctx.body:
+        self._send_json(
+            {"success": False, "error": "Installer does not accept parameters."},
+            status=400,
+        )
+        return
+    if not is_internet_enabled():
+        self._send_json(
+            {
+                "success": False,
+                "error": "Enable internet access before installing the offline dictation runtime.",
+            },
+            status=403,
+        )
+        return
+    status, payload = start_install()
+    self._send_json(payload, status=status)
 
 
 def get_cloud_config(self: Any, ctx: RouteContext) -> None:
@@ -469,46 +497,68 @@ def post_image_save_as(self: Any, ctx: RouteContext) -> None:
 
 
 def post_finetune_dataset(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    max_ex = max(5, min(int(body.get("max_examples") or 200), 1000))
-    extra_pairs = (
-        body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, FinetuneDatasetRequest)
+        else validate_payload(FinetuneDatasetRequest, ctx.body or {})
     )
     self._send_json(
         finetune_studio.build_safe_sharegpt_dataset(
-            extra_pairs=extra_pairs, max_examples=max_ex
+            extra_pairs=req.extra_pairs, max_examples=req.max_examples
         )
     )
 
 
 def post_finetune_build_splits(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    max_ex = max(5, min(int(body.get("max_examples") or 400), 2000))
-    extra_pairs = (
-        body.get("extra_pairs") if isinstance(body.get("extra_pairs"), list) else None
-    )
-    self._send_json(
-        finetune_studio.build_group_safe_splits(
-            extra_pairs=extra_pairs, max_examples=max_ex
+    validated = getattr(ctx, "validated_body", None)
+    if isinstance(validated, FinetuneBuildSplitsRequest):
+        req = validated
+    else:
+        try:
+            req = validate_payload(FinetuneBuildSplitsRequest, ctx.body or {})
+        except ContractValidationError as exc:
+            error_msg = (
+                "Invalid max_examples value."
+                if any(fe.field == "max_examples" for fe in exc.field_errors)
+                else exc.message
+            )
+            self._send_json({"success": False, "error": error_msg}, status=400)
+            return
+    try:
+        result = finetune_studio.build_group_safe_splits(
+            extra_pairs=req.extra_pairs, max_examples=req.max_examples
         )
-    )
+    except Exception:
+        _log.exception("Group-safe dataset build failed")
+        self._send_json(
+            {
+                "success": False,
+                "error": "Dataset build failed. Check saved sessions and retry.",
+            },
+            status=500,
+        )
+        return
+    self._send_json(result, status=200 if result.get("success") else 400)
 
 
 def post_finetune_generate(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    rid = str(body.get("recipe_id") or "gemma3-270m").strip()
-    ds_path = "" if body.get("dataset_path") is None else str(body.get("dataset_path"))
-    out_name = str(body.get("output_name") or "hugur-custom-lora").strip()
-    steps = int(body.get("max_steps") or 60)
-    lora_r = int(body.get("lora_r") or 16)
-    enable_grpo = bool(body.get("enable_grpo_stage"))
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, FinetuneGenerateRequest)
+        else validate_payload(FinetuneGenerateRequest, ctx.body or {})
+    )
+    rid = (req.recipe_id or "gemma3-270m").strip()
+    ds_path = "" if req.dataset_path is None else req.dataset_path
+    out_name = (req.output_name or "hugur-custom-lora").strip()
     res_ft = finetune_studio.generate_finetune_artifacts(
         recipe_id=rid,
         dataset_path=ds_path,
         output_name=out_name,
-        max_steps=steps,
-        lora_r=lora_r,
-        enable_grpo_stage=enable_grpo,
+        max_steps=req.max_steps,
+        lora_r=req.lora_r,
+        enable_grpo_stage=req.enable_grpo_stage,
     )
     self._send_json(res_ft, status=200 if res_ft.get("success") else 400)
 
@@ -561,6 +611,9 @@ def post_github_token(self: Any, ctx: RouteContext) -> None:
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `cloud` routes on the central RouteRegistry."""
     registry.register("GET", "/api/audio/status", get_audio_status, namespace="cloud")
+    registry.register(
+        "POST", "/api/audio/install_stt", post_audio_install_stt, namespace="cloud"
+    )
     registry.register("GET", "/api/cloud/config", get_cloud_config, namespace="cloud")
     registry.register(
         "GET", "/api/finetune/status", get_finetune_status, namespace="cloud"
@@ -610,16 +663,25 @@ def register_routes(registry: RouteRegistry) -> None:
         "POST", "/api/image/save_as", post_image_save_as, namespace="cloud"
     )
     registry.register(
-        "POST", "/api/finetune/dataset", post_finetune_dataset, namespace="cloud"
+        "POST",
+        "/api/finetune/dataset",
+        post_finetune_dataset,
+        namespace="cloud",
+        request_schema=FinetuneDatasetRequest,
     )
     registry.register(
         "POST",
         "/api/finetune/build_splits",
         post_finetune_build_splits,
         namespace="cloud",
+        request_schema=FinetuneBuildSplitsRequest,
     )
     registry.register(
-        "POST", "/api/finetune/generate", post_finetune_generate, namespace="cloud"
+        "POST",
+        "/api/finetune/generate",
+        post_finetune_generate,
+        namespace="cloud",
+        request_schema=FinetuneGenerateRequest,
     )
     registry.register("POST", "/api/finetune/run", post_finetune_run, namespace="cloud")
     registry.register(

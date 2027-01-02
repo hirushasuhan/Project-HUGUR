@@ -14,6 +14,7 @@ sys.dont_write_bytecode = True
 
 from ..chat_jobs import _chat_job_manager
 from ..chat_pipeline import _execute_local_ollama_query, _is_ephemeral_request
+from ..contracts import SkillsOptimizeRequest, validate_payload
 from ..controllers.skills_runtime import (
     handle_antigravity_run,
     handle_antigravity_status,
@@ -59,7 +60,12 @@ from ..models_service import (
     is_ollama_running,
     load_plugins_list,
 )
-from ..presets import _ensure_agency_presets_seeded_once, _plugin_mgr, _skill_learner
+from ..presets import (
+    _ensure_agency_presets_seeded_once,
+    _mcp_hub,
+    _plugin_mgr,
+    _skill_learner,
+)
 from ..prompts import get_plugins_config_path
 from ..router import RouteContext, RouteRegistry
 from ..system_service import _can_route_model_via_cloud
@@ -242,15 +248,29 @@ def post_antigravity_run(self: Any, ctx: RouteContext) -> None:
 
 
 def post_skills_optimize(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
-    _ensure_agency_presets_seeded_once()
-    skill_id = str(body.get("skill_id") or "").strip()
-    proj_p = str(body.get("project_path") or "").strip()
-    scenarios = (
-        body.get("scenarios") if isinstance(body.get("scenarios"), list) else None
+    body = ctx.body or {}
+    validated = getattr(ctx, "validated_body", None)
+    req = (
+        validated
+        if isinstance(validated, SkillsOptimizeRequest)
+        else validate_payload(SkillsOptimizeRequest, body)
     )
-    criteria = body.get("criteria") if isinstance(body.get("criteria"), list) else None
-    rounds = max(1, min(int(body.get("max_rounds") or 2), 4))
+    if _is_ephemeral_request(body):
+        self._send_json(
+            {
+                "success": False,
+                "error": "Ephemeral sessions cannot optimize persistent skills.",
+            },
+            status=400,
+        )
+        return
+    _ensure_agency_presets_seeded_once()
+    skill_id = req.skill_id.strip()
+    proj_p = req.project_path.strip()
+    scenarios = req.scenarios
+    criteria = req.criteria
+    rounds = req.max_rounds
+    call_budget = req.max_model_calls
     active_m = get_current_model()
     local_m_list, _ = get_all_installed_local_models()
     inst_names = [m["name"] for m in local_m_list]
@@ -277,12 +297,15 @@ def post_skills_optimize(self: Any, ctx: RouteContext) -> None:
         criteria=criteria,
         max_rounds=rounds,
         project_path=proj_p,
+        held_out_scenarios=req.held_out_scenarios,
+        max_model_calls=call_budget,
+        apply_changes=req.apply_changes,
     )
     self._send_json(opt_res, status=200 if opt_res.get("success") else 400)
 
 
 def post_plugins_save(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     p_name = body.get("name", "").strip()
     p_desc = body.get("description", "").strip()
     p_cat = body.get("category", "Custom Extensions").strip()
@@ -334,7 +357,7 @@ def post_plugins_save(self: Any, ctx: RouteContext) -> None:
 
 
 def post_plugins_delete(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     p_id = body.get("id", "").strip()
     proj_p = str(body.get("project_path") or "").strip()
     resolved_ws: Path | None = Path(proj_p) if proj_p else None
@@ -375,7 +398,7 @@ def post_plugins_delete(self: Any, ctx: RouteContext) -> None:
 
 
 def post_skills_preview_distill(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
     a_reply = str(body.get("response") or "").strip()
@@ -443,7 +466,7 @@ def post_skills_preview_distill(self: Any, ctx: RouteContext) -> None:
 
 
 def post_skills_save_distilled(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     proj_p = str(body.get("project_path") or "").strip()
     scope_val = str(body.get("scope") or "global").strip().lower()
@@ -537,7 +560,7 @@ def post_skills_update(self: Any, ctx: RouteContext) -> None:
 
 
 def post_skills_learn_from_chat(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     _ensure_agency_presets_seeded_once()
     u_prompt = str(body.get("prompt") or "").strip()
     a_reply = str(body.get("response") or "").strip()
@@ -588,7 +611,7 @@ def post_skills_learn_from_chat(self: Any, ctx: RouteContext) -> None:
 
 
 def post_agents_activate(self: Any, ctx: RouteContext) -> None:
-    body = ctx.body
+    body = ctx.body or {}
     agent_id = body.get("id", "").strip()
     enabled_flag = bool(body.get("enabled", True))
     ok_act, msg_act, plug_obj = activate_agent_as_skill(
@@ -615,8 +638,91 @@ def _post_route_supervisor_stop(self: Any, ctx: RouteContext) -> None:
     handle_antigravity_stop(self, ctx.body or {})
 
 
+def _post_plugin_runtime(self: Any, ctx: RouteContext) -> None:
+    from research import plugin_runtime
+
+    body = ctx.body or {}
+    raw_project = body.get("project_path")
+    if not isinstance(raw_project, str) or not raw_project.strip():
+        self._send_json(
+            {"success": False, "error": "A registered project is required."}, status=400
+        )
+        return
+    project = self._resolve_workspace_or_send_error(raw_project)
+    if project is None:
+        return
+    if _is_ephemeral_request(body):
+        self._send_json(
+            {
+                "success": False,
+                "error": "Plugin execution is unavailable in ephemeral sessions.",
+            },
+            status=400,
+        )
+        return
+    try:
+        name = body.get("plugin", "")
+        if not isinstance(name, str):
+            raise ValueError("Invalid plugin name")
+        action = body.get("action", "servers")
+        if action == "servers":
+            result = {
+                "servers": plugin_runtime.registered_mcp_servers(str(project), name)
+            }
+        elif action in {"connect", "hook"}:
+            if body.get("confirm") is not True:
+                self._send_json(
+                    {
+                        "success": False,
+                        "error": "Plugin execution requires confirmation.",
+                    },
+                    status=403,
+                )
+                return
+            root, identity = plugin_runtime.load_registered_plugin(project, name)
+            import hashlib
+
+            digest = hashlib.sha256(
+                json.dumps(identity, sort_keys=True).encode()
+            ).hexdigest()
+            if body.get("approved_digest") != digest:
+                raise ValueError(
+                    "Plugin approval version differs from the active version"
+                )
+            if action == "connect":
+                result = {
+                    "servers": plugin_runtime.connect_plugin_mcp(
+                        str(project),
+                        name,
+                        _mcp_hub,
+                        lambda _: True,
+                        approved_digest=digest,
+                    )
+                }
+            else:
+                payload = body.get("payload", {})
+                if not isinstance(payload, dict):
+                    raise ValueError("Hook payload must be an object")
+                result = plugin_runtime.run_plugin_hooks(
+                    str(project),
+                    name,
+                    body.get("event", ""),
+                    payload,
+                    approved_digest=digest,
+                    confirm_fn=lambda _: True,
+                )
+        else:
+            raise ValueError("Unknown plugin runtime action")
+        self._send_json({"success": True, **result})
+    except (ValueError, OSError, KeyError, TypeError, RuntimeError) as exc:
+        self._send_json({"success": False, "error": str(exc)}, status=400)
+
+
 def register_routes(registry: RouteRegistry) -> None:
     """Register all `agents` routes on the central RouteRegistry."""
+    registry.register(
+        "POST", "/api/plugins/runtime", _post_plugin_runtime, namespace="agents"
+    )
     registry.register("GET", "/api/team/roster", get_team_roster, namespace="agents")
     registry.register("GET", "/api/team/status", get_team_status, namespace="agents")
     registry.register(
@@ -667,7 +773,11 @@ def register_routes(registry: RouteRegistry) -> None:
         namespace="agents",
     )
     registry.register(
-        "POST", "/api/skills/optimize", post_skills_optimize, namespace="agents"
+        "POST",
+        "/api/skills/optimize",
+        post_skills_optimize,
+        namespace="agents",
+        request_schema=SkillsOptimizeRequest,
     )
     registry.register(
         "POST", "/api/plugins/save", post_plugins_save, namespace="agents"

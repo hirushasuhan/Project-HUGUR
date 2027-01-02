@@ -23,6 +23,9 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
         version=f"%(prog)s {get_cli_version()}",
     )
     subparsers = parser.add_subparsers(dest="subcommand", help="Available subcommands")
+    from research.skill_imports import add_parser
+
+    add_parser(subparsers)
 
     # doctor
     p_doc = subparsers.add_parser(
@@ -358,6 +361,9 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     p_chat = subparsers.add_parser(
         "chat",
         help="General and bilingual (Singlish/Sinhala/English) assistant chat (M7)",
+    )
+    p_chat.add_argument(
+        "--answer-profile", choices=("chat", "grounded", "research"), default="chat"
     )
     p_chat.add_argument(
         "prompt",

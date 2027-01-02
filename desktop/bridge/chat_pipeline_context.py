@@ -949,6 +949,9 @@ def assemble_system_and_rag_context(
     actual_model_used = resolved["actual_model_used"]
     station_active_model_label = resolved["station_active_model_label"]
     inf_params = resolved["inf_params"]
+    req["is_deep_think"] = (
+        req["is_deep_think"] or inf_params["answer_profile"] == "research"
+    )
     cognitive_system_prompt = format_cognitive_system_prompt(
         clock_context=ground_ctx["clock_str"],
         workspace_path=project_path if project_path else None,
@@ -960,6 +963,7 @@ def assemble_system_and_rag_context(
         active_model=station_active_model_label,
         context_mode_directive=context_mode_eval.directive,
         custom_system_prompt=inf_params["custom_system_prompt"],
+        answer_profile=inf_params["answer_profile"],
     )
 
     puzzle_eval = detect_puzzle_or_constraints(raw_prompt)

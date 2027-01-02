@@ -28,7 +28,7 @@ try:
     import _bootstrap  # noqa: F401
 except ImportError:
     try:
-        import tests._bootstrap  # noqa: F401
+        from . import _bootstrap  # noqa: F401
     except ImportError:
         pass
 
@@ -210,11 +210,32 @@ class TestNvidiaVramMetrics(unittest.TestCase):
             try:
                 threads[0].start()
                 self.assertTrue(entered.wait(timeout=2.0))
-                for t in threads[1:]:
-                    t.start()
-                # Give follower threads a moment to attach to the in-flight Event
-                time.sleep(0.05)
-                release.set()
+                # Instrument the in-flight Event so we know deterministically when all
+                # 3 follower threads have attached before releasing the leader.
+                key = local_sidecars._vram_probe_cache_key()
+                with local_sidecars._VRAM_PROBE_CACHE_LOCK:
+                    inflight_entry = local_sidecars._VRAM_PROBE_INFLIGHT.get(key)
+                self.assertIsNotNone(inflight_entry)
+                assert inflight_entry is not None
+                inflight_ev = inflight_entry[0]
+                orig_wait = inflight_ev.wait
+                attach_lock = threading.Lock()
+                attached_count = 0
+                all_attached = threading.Event()
+
+                def _tracked_wait(timeout=None):
+                    nonlocal attached_count
+                    with attach_lock:
+                        attached_count += 1
+                        if attached_count >= len(threads) - 1:
+                            all_attached.set()
+                    return orig_wait(timeout=timeout)
+
+                with patch.object(inflight_ev, "wait", side_effect=_tracked_wait):
+                    for t in threads[1:]:
+                        t.start()
+                    self.assertTrue(all_attached.wait(timeout=2.0))
+                    release.set()
             finally:
                 release.set()
                 for t in threads:
@@ -581,18 +602,25 @@ class TestRuntimeLifecycleManager(unittest.TestCase):
 
         v0 = mgr.version
         woke = threading.Event()
+        waiting = threading.Event()
+        orig_cond_wait = mgr._cond.wait
+
+        def _tracked_cond_wait(timeout=None):
+            waiting.set()
+            return orig_cond_wait(timeout=timeout)
 
         def _waiter():
             v1 = mgr.wait_for_change(v0, timeout=2.0)
             if v1 > v0:
                 woke.set()
 
-        t = threading.Thread(target=_waiter, daemon=True)
-        t.start()
-        time.sleep(0.05)
+        with patch.object(mgr._cond, "wait", side_effect=_tracked_cond_wait):
+            t = threading.Thread(target=_waiter, daemon=True)
+            t.start()
+            self.assertTrue(waiting.wait(timeout=2.0))
 
-        mgr.begin_load("qwen2.5-coder:14b", engine="ollama", progress_pct=20)
-        self.assertTrue(woke.wait(timeout=1.0))
+            mgr.begin_load("qwen2.5-coder:14b", engine="ollama", progress_pct=20)
+            self.assertTrue(woke.wait(timeout=1.0))
         self.assertEqual(mgr.state, "LOADING")
         self.assertEqual(mgr.get_lifecycle_dict()["progress_pct"], 20)
 
@@ -1010,12 +1038,17 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                     resp.close()
                 conn.close()
 
-            deadline = time.time() + 5.0
-            while time.time() < deadline:
+            broadcaster = bridge_server._runtime_telemetry_broadcaster
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
                 with bridge_server._RUNTIME_SSE_LOCK:
                     if bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS == 0:
                         break
-                time.sleep(0.05)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                with broadcaster._cond:
+                    broadcaster._cond.wait(timeout=min(0.05, remaining))
             with bridge_server._RUNTIME_SSE_LOCK:
                 self.assertEqual(bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS, 0)
 
@@ -1216,25 +1249,35 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                     _close_conn(conn, resp)
 
             # Broadcaster must stop once all subscribers disconnect
-            deadline = time.time() + 5.0
-            while time.time() < deadline:
+            broadcaster = bridge_server._runtime_telemetry_broadcaster
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
                 with bridge_server._RUNTIME_SSE_LOCK:
                     clients = bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS
-                if (
-                    clients == 0
-                    and not bridge_server._runtime_telemetry_broadcaster.is_running()
-                ):
+                if clients == 0 and not broadcaster.is_running():
                     break
-                time.sleep(0.05)
+                worker = None
+                with broadcaster._lock:
+                    if broadcaster._subscribers == 0:
+                        worker = broadcaster._worker
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if worker is not None and worker.is_alive():
+                    worker.join(timeout=min(0.1, remaining))
+                else:
+                    with broadcaster._cond:
+                        broadcaster._cond.wait(timeout=min(0.05, remaining))
 
             with bridge_server._RUNTIME_SSE_LOCK:
                 self.assertEqual(bridge_server._ACTIVE_RUNTIME_SSE_CLIENTS, 0)
-            self.assertFalse(bridge_server._runtime_telemetry_broadcaster.is_running())
+            self.assertFalse(broadcaster.is_running())
 
             # Zero snapshots while 0 subscribers are connected
             with snap_lock:
                 calls_at_stop = snap_calls["n"]
-            time.sleep(0.25)
+            mo.get_runtime_lifecycle_manager().wake_waiters()
+            threading.Event().wait(timeout=0.1)
             with snap_lock:
                 self.assertEqual(snap_calls["n"], calls_at_stop)
 
@@ -1329,11 +1372,23 @@ class TestRuntimeTelemetryEndpoints(unittest.TestCase):
                     resp.close()
                 conn.close()
 
-            deadline = time.time() + 5.0
-            while time.time() < deadline:
-                if not bridge_server._runtime_telemetry_broadcaster.is_running():
+            broadcaster = bridge_server._runtime_telemetry_broadcaster
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if not broadcaster.is_running():
                     break
-                time.sleep(0.05)
+                worker = None
+                with broadcaster._lock:
+                    if broadcaster._subscribers == 0:
+                        worker = broadcaster._worker
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if worker is not None and worker.is_alive():
+                    worker.join(timeout=min(0.1, remaining))
+                else:
+                    with broadcaster._cond:
+                        broadcaster._cond.wait(timeout=min(0.05, remaining))
 
             # Once broadcaster is inactive, include_apps=False probes fresh
             dummy_handler = object.__new__(PAIBridgeHandler)

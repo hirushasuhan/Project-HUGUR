@@ -26,7 +26,7 @@ _TESTS_DIR = Path(__file__).resolve().parent
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import ed25519_ref  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent

@@ -8,8 +8,9 @@ import logging
 import os
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from research._multi_agent_pkg.office import _MultiAgentOfficeMixin
 from research._multi_agent_pkg.policy import (
     SYNC_TOOL_NAME,
     PermissionDenied,
@@ -28,11 +29,7 @@ from research._multi_agent_pkg.policy import (
 logger = logging.getLogger("pai.multi_agent")
 
 
-class _MultiAgentWorkflowsMixin:
-    if TYPE_CHECKING:
-
-        def __getattr__(self, name: str) -> Any: ...
-
+class _MultiAgentWorkflowsMixin(_MultiAgentOfficeMixin):
     @staticmethod
     def _collect_codebase_context(
         project_dir: Path | None,

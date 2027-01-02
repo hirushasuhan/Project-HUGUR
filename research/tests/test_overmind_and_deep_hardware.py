@@ -456,7 +456,7 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             self.assertFalse(big_arr_res["valid"])
             self.assertIn("array", big_arr_res["error"].lower())
 
-            # T52 Guard 8: header scan budget cap (> MAX_HEADER_SCAN_BYTES)
+            # T52 Guard 8: skipped data cannot seek beyond file size.
             skip_str_budget = Path(td) / "skip_str_budget.gguf"
             skip_str_budget.write_bytes(
                 b"GGUF"
@@ -468,9 +468,9 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
             )
             skip_str_res = model_resource_manager.inspect_gguf_metadata(skip_str_budget)
             self.assertFalse(skip_str_res["valid"])
-            self.assertIn("budget", skip_str_res["error"].lower())
+            self.assertIn("EOF", skip_str_res["error"])
 
-            # Skipped UINT64 array exceeding header scan budget
+            # Skipped UINT64 array exceeding the separate seek budget.
             arr_budget = Path(td) / "arr_budget.gguf"
             arr_budget.write_bytes(
                 b"GGUF"
@@ -479,7 +479,7 @@ class TestDeepHardwareAndResourcePhysics(unittest.TestCase):
                 + struct.pack("<IIQ", 9, 10, 64)
             )
             with mock.patch.object(
-                model_resource_manager, "MAX_HEADER_SCAN_BYTES", 256
+                model_resource_manager, "MAX_HEADER_SKIP_BYTES", 256
             ):
                 arr_budget_res = model_resource_manager.inspect_gguf_metadata(
                     arr_budget
@@ -2117,6 +2117,18 @@ class TestLiveHttpBridgeEndpoints(unittest.TestCase):
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as err:
             return err.code, json.loads(err.read().decode("utf-8"))
+
+    def test_audio_install_requires_auth_and_rejects_parameters(self):
+        path = "/api/audio/install_stt"
+        noauth, _ = self._req(path, method="POST", payload={}, auth=False)
+        self.assertEqual(noauth, 403)
+        with mock.patch("desktop.bridge.routes.cloud.start_install") as start:
+            invalid, data = self._req(
+                path, method="POST", payload={"package": "unexpected"}
+            )
+            self.assertEqual(invalid, 400)
+            self.assertFalse(data["success"])
+            start.assert_not_called()
 
     def test_live_endpoints_auth_hardware_finetune_traces_and_mcp_apps(self):
         # 1. Auth guard (B1) rejects unauthenticated hardware deep_status (403 Forbidden)
