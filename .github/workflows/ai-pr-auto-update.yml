@@ -51,6 +51,7 @@ jobs:
           GH_TOKEN: ${{ secrets.BOT_PAT }}
           FALLBACK_GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           REPO: ${{ github.repository }}
           EVENT_NAME: ${{ github.event_name }}
           MAX_UPDATES: ${{ github.event.inputs.max_updates || '10' }}
@@ -85,6 +86,15 @@ jobs:
           def gh_json(endpoint: str) -> object:
               out = subprocess.check_output(["gh", "api", endpoint], text=True)
               return json.loads(out)
+
+          def gh_json_pages(endpoint: str) -> list[dict]:
+              sep = "&" if "?" in endpoint else "?"
+              out = subprocess.check_output(["gh", "api", "--paginate", "--slurp", f"{endpoint}{sep}per_page=100"], text=True)
+              items: list[dict] = []
+              for page in json.loads(out):
+                  if isinstance(page, list):
+                      items.extend(x for x in page if isinstance(x, dict))
+              return items
 
           def master_ci_healthy() -> tuple[bool, str]:
               """Return (is_healthy, detail). Blocks PR syncing when latest master CI is red."""
@@ -167,8 +177,8 @@ jobs:
           subprocess.run(["git", "fetch", "origin", "master"], check=True)
           master_sha = subprocess.check_output(["git", "rev-parse", "origin/master"], text=True).strip()
 
-          raw_prs = gh_json(f"repos/{repo}/pulls?state=open&base=master&per_page=50")
-          if not isinstance(raw_prs, list):
+          raw_prs = gh_json_pages(f"repos/{repo}/pulls?state=open&base=master")
+          if not raw_prs:
               print("No open PRs found.")
               raise SystemExit(0)
 

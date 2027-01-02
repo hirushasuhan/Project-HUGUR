@@ -310,6 +310,7 @@ jobs:
         if: steps.inspect.outputs.action_mode == 'trust_root_audit'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 .github/scripts/ai_pr_bot.py audit-trust-root /tmp/pr.diff /tmp/pr_files.txt /tmp/trust_audit.json
 
@@ -464,6 +465,7 @@ jobs:
         if: steps.inspect.outputs.action_mode == 'coach'
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WORKFLOW_RUN_NAME: ${{ github.event.workflow_run.name }}
         run: |
           python3 .github/scripts/ai_pr_bot.py diagnose \

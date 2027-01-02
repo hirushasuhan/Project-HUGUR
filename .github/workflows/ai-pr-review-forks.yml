@@ -68,6 +68,7 @@ jobs:
       - name: Run Read-Only AI Review
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json true
 

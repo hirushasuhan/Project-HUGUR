@@ -29,6 +29,7 @@ from typing import Any
 
 NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 NVIDIA_MODELS_URL = "https://integrate.api.nvidia.com/v1/models"
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 
 MODELS: dict[str, str] = {
     "fast": "nvidia/nemotron-3.5-lightning-30b-a3b",
@@ -38,6 +39,7 @@ MODELS: dict[str, str] = {
     "heavy": "nvidia/nemotron-3-ultra-550b-a55b",
     "dual_alt": os.environ.get("HUGUR_DUAL_ALT_MODEL", "").strip()
     or "qwen/qwen3.5-397b-a17b",
+    "gemini": os.environ.get("HUGUR_GEMINI_MODEL", "").strip() or "gemini-2.5-flash",
 }
 
 KNOWN_FLAKE_PATTERNS: tuple[str, ...] = (
@@ -516,6 +518,94 @@ def call_specific_model(
     )
 
 
+def call_gemini_api(
+    messages: list[dict[str, str]],
+    max_tokens: int = 8192,
+    temperature: float = 0.0,
+    json_mode: bool = False,
+    retries: int = 2,
+) -> tuple[str, str]:
+    """Call optional free Google AI (Gemini API) using x-goog-api-key header (never URL query)."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY environment variable is not set.")
+
+    model_id = MODELS["gemini"]
+    system_parts = [
+        {"text": str(m.get("content") or "")}
+        for m in messages
+        if str(m.get("role")) == "system" and str(m.get("content") or "").strip()
+    ]
+    contents = [
+        {
+            "role": "model" if str(m.get("role")) == "assistant" else "user",
+            "parts": [{"text": str(m.get("content") or "")}],
+        }
+        for m in messages
+        if str(m.get("role")) != "system"
+    ]
+    if not contents:
+        raise RuntimeError("Gemini request requires at least one non-system message.")
+
+    gen_cfg: dict[str, Any] = {
+        "temperature": temperature,
+        "maxOutputTokens": max_tokens,
+    }
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+
+    payload: dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": gen_cfg,
+    }
+    if system_parts:
+        payload["systemInstruction"] = {"parts": system_parts}
+
+    url = f"{GEMINI_API_BASE}/{model_id}:generateContent"
+    encoded = json.dumps(payload).encode("utf-8")
+    last_exc: Exception | None = None
+
+    for attempt in range(retries):
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                data: dict[str, Any] = json.loads(resp.read().decode("utf-8"))
+                candidates = data.get("candidates") or []
+                parts = (candidates[0].get("content") or {}).get("parts") or []
+                text = "".join(
+                    str(p.get("text") or "") for p in parts if isinstance(p, dict)
+                ).strip()
+                if text:
+                    return text, f"google/{model_id}"
+                last_exc = RuntimeError(f"Empty response from Gemini {model_id}")
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            KeyError,
+            IndexError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
+            last_exc = exc
+
+        if attempt + 1 < retries:
+            time.sleep(2)
+
+    raise (
+        last_exc
+        if last_exc is not None
+        else RuntimeError(f"Empty response from Gemini {model_id}")
+    )
+
+
 def call_nvidia_api(
     messages: list[dict[str, str]],
     tier: str = "primary",
@@ -523,7 +613,7 @@ def call_nvidia_api(
     temperature: float = 0.0,
     json_mode: bool = False,
 ) -> tuple[str, str]:
-    """Call NVIDIA NIM OpenAI-compatible API with cross-family fallback."""
+    """Call NVIDIA NIM OpenAI-compatible API with cross-family + optional Gemini fallback."""
     if tier == "heavy":
         chain = [MODELS["heavy"], MODELS["dual_alt"], MODELS["primary"]]
     elif tier == "fast":
@@ -569,7 +659,30 @@ def call_nvidia_api(
             print(f"[WARN] Model fallback triggered ({last_err})", file=sys.stderr)
             continue
 
-    raise RuntimeError(f"All NVIDIA models failed. Last error: {last_err}")
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        try:
+            print(
+                "[INFO] Falling back to optional free Google AI (GEMINI_API_KEY).",
+                file=sys.stderr,
+            )
+            return call_gemini_api(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                json_mode=json_mode,
+                retries=2,
+            )
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            KeyError,
+            IndexError,
+            ValueError,
+            RuntimeError,
+        ) as exc:
+            last_err = f"google/{MODELS['gemini']}: {exc}"
+
+    raise RuntimeError(f"All configured AI models failed. Last error: {last_err}")
 
 
 def extract_json(raw: str) -> dict[str, Any]:
@@ -632,6 +745,40 @@ def _validate_resolved_file(path: Path) -> str | None:
                 detail = (proc.stderr or proc.stdout).strip()[:300]
                 return f"JS syntax error: {detail}"
     return None
+
+
+def classify_wave_area(changed_files: Sequence[str]) -> str:
+    """Group a Stitch PR into one subsystem wave (ui, core, research, desktop, tooling)."""
+    counts: dict[str, int] = {
+        "ui": 0,
+        "core": 0,
+        "research": 0,
+        "desktop": 0,
+        "tooling": 0,
+    }
+    for raw_path in changed_files:
+        norm = _normalize_repo_path(raw_path)
+        if not norm:
+            continue
+        if norm.startswith(
+            ("desktop/ui/", "desktop/openui_bundle/", "desktop/rich_bundle/")
+        ):
+            counts["ui"] += 1
+        elif norm.startswith("core/"):
+            counts["core"] += 1
+        elif norm.startswith("research/"):
+            counts["research"] += 1
+        elif norm.startswith("desktop/"):
+            counts["desktop"] += 1
+        else:
+            counts["tooling"] += 1
+    non_zero = [(area, n) for area, n in counts.items() if n > 0]
+    if not non_zero:
+        return "tooling"
+    # Deterministic precedence on ties keeps UI and core cleanly separated
+    precedence = {"core": 0, "research": 1, "desktop": 2, "ui": 3, "tooling": 4}
+    non_zero.sort(key=lambda item: (-item[1], precedence[item[0]]))
+    return non_zero[0][0]
 
 
 def _file_priority(path: str) -> int:
@@ -1065,6 +1212,25 @@ Respond ONLY with valid JSON:
 
     def _call_judge_b() -> tuple[str, str]:
         last_exc: Exception | None = None
+        if os.environ.get("GEMINI_API_KEY", "").strip():
+            try:
+                raw_gem, gem_id = call_gemini_api(
+                    messages=messages,
+                    max_tokens=8192,
+                    temperature=0.0,
+                    json_mode=True,
+                    retries=2,
+                )
+                return gem_id, raw_gem
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                ValueError,
+                KeyError,
+                IndexError,
+                RuntimeError,
+            ) as exc:
+                last_exc = exc
         for candidate in alt_candidates:
             try:
                 raw_out = call_specific_model(

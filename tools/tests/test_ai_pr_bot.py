@@ -607,6 +607,83 @@ class TestV2HardeningAndWorkflows(unittest.TestCase):
         self.assertIn("master-ci-red", master_watch)
         self.assertIn("ready-to-close", auto_upd)
 
+    def test_classify_wave_area_separates_subsystems(self) -> None:
+        self.assertEqual(
+            ai_pr_bot.classify_wave_area(["desktop/ui/app.js", "desktop/ui/a.css"]),
+            "ui",
+        )
+        self.assertEqual(ai_pr_bot.classify_wave_area(["core/src/lib.rs"]), "core")
+        self.assertEqual(
+            ai_pr_bot.classify_wave_area(["research/router.py"]), "research"
+        )
+        self.assertEqual(
+            ai_pr_bot.classify_wave_area(["desktop/bridge/auth.py"]), "desktop"
+        )
+        self.assertEqual(ai_pr_bot.classify_wave_area(["docs/README.md"]), "tooling")
+        self.assertEqual(
+            ai_pr_bot.classify_wave_area(["desktop/ui/app.js", "core/src/lib.rs"]),
+            "core",
+        )
+
+    def test_gemini_fallback_and_header_auth(self) -> None:
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+            with self.assertRaises(RuntimeError):
+                ai_pr_bot.call_gemini_api([{"role": "user", "content": "hi"}])
+
+        captured: dict[str, object] = {}
+
+        class _FakeResp:
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(
+                    {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]}
+                ).encode("utf-8")
+
+        def _fake_urlopen(req: object, timeout: int = 0) -> _FakeResp:
+            captured["url"] = getattr(req, "full_url", "")
+            headers = getattr(req, "headers", {})
+            captured["headers"] = {k.lower(): v for k, v in headers.items()}
+            return _FakeResp()
+
+        with (
+            mock.patch.dict(
+                os.environ, {"GEMINI_API_KEY": "test-placeholder-only"}, clear=False
+            ),
+            mock.patch.object(
+                ai_pr_bot,
+                "call_specific_model",
+                side_effect=RuntimeError("NVIDIA 429"),
+            ),
+            mock.patch.object(
+                ai_pr_bot.urllib.request, "urlopen", side_effect=_fake_urlopen
+            ),
+        ):
+            text, used = ai_pr_bot.call_nvidia_api(
+                [{"role": "user", "content": "review"}], tier="fast"
+            )
+
+        self.assertEqual(text, '{"ok": true}')
+        self.assertTrue(used.startswith("google/"))
+        self.assertNotIn("key=", str(captured["url"]))
+        headers_map = captured["headers"]
+        assert isinstance(headers_map, dict)
+        self.assertEqual(headers_map.get("x-goog-api-key"), "test-placeholder-only")
+
+    def test_stitch_wave_workflow_invariants(self) -> None:
+        wf_dir = REPO_ROOT / ".github" / "workflows"
+        wave = (wf_dir / "ai-stitch-wave.yml").read_text(encoding="utf-8")
+        self.assertIn("--paginate", wave)
+        self.assertIn("google-labs-stitch[bot]", wave)
+        self.assertIn("ready-to-close", wave)
+        self.assertIn("GEMINI_API_KEY", wave)
+        self.assertNotIn('"gh", "pr", "close"', wave)
+        self.assertIn("classify_wave_area", wave)
+
 
 if __name__ == "__main__":
     unittest.main()
