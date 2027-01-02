@@ -495,12 +495,16 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
                     if (navBtn) navBtn.click();
                 }"""
             )
-            page.wait_for_selector(
-                "#cowork-active-runs-card", state="visible", timeout=5000
+            # 1. Verify empty Active Runs card stays auto-hidden so Virtual Software Office sits above the fold (1280x800)
+            self.assertTrue(
+                page.locator("#cowork-active-runs-card").evaluate(
+                    "el => el.classList.contains('hidden')"
+                ),
+                "Active Runs card should auto-hide when there are no active runs or tasks",
             )
-
-            # 1. Verify compact empty state keeps Virtual Software Office visible above the fold (1280x800)
-            count_text = page.locator("#cowork-active-runs-count").inner_text().strip()
+            count_text = (
+                page.locator("#cowork-active-runs-count").text_content().strip()
+            )
             self.assertEqual(count_text, "0 Active")
             office_box = page.locator("#virtual-office-card").bounding_box()
             self.assertIsNotNone(office_box)
@@ -512,11 +516,14 @@ class TestActiveRunsMonitorBrowserE2E(unittest.TestCase):
             if os.environ.get("HUGUR_CAPTURE_SCREENSHOTS") == "1":
                 page.screenshot(path="/tmp/active_runs_empty_1280x800.png")
 
-            # 2. Dispatch Solo Task -> run_auto fails (503) -> error toast + inline retry banner
+            # 2. Dispatch Solo Task -> run_auto fails (503) -> card reveals with error toast + inline retry banner
             page.click('#cowork-run-mode-group [data-run-mode="solo"]')
             page.fill("#team-task-input", "Refactor bridge server auth middleware")
             page.click("#btn-run-team")
 
+            page.wait_for_selector(
+                "#cowork-active-runs-card", state="visible", timeout=5000
+            )
             page.wait_for_selector(
                 ".cowork-task-error-banner", state="visible", timeout=5000
             )

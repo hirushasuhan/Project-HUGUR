@@ -694,25 +694,25 @@ export function applySettings(cfg) {
   if (cfg.size) {
     const sizeMap = {
       "12px": "12px",
-      "13px": "13.5px",
-      "14px": "15px",
-      "16px": "17px",
+      "13px": "13px",
+      "14px": "14px",
+      "16px": "16px",
       small: "12px",
-      medium: "13.5px",
-      large: "15px",
-      xlarge: "17px",
+      medium: "13px",
+      large: "14px",
+      xlarge: "16px",
     };
     const rawSize = String(cfg.size).trim().toLowerCase();
     const resolvedEditorSize = sizeMap[rawSize] || cfg.size;
     const chatSizeMap = {
       "12px": "13px",
       "13px": "14px",
-      "14px": "16px",
-      "16px": "18px",
+      "14px": "15px",
+      "16px": "17px",
       small: "13px",
       medium: "14px",
-      large: "16px",
-      xlarge: "18px",
+      large: "15px",
+      xlarge: "17px",
     };
     const resolvedChatSize = chatSizeMap[rawSize] || resolvedEditorSize;
     document.documentElement.style.setProperty("--font-mono-size", resolvedEditorSize);
