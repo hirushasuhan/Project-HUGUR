@@ -44,10 +44,10 @@ import {
   renderPanelErrorState,
 } from "../client/bridge.js";
 import { showToast, switchTab } from "../client/lifecycle.js";
-import { DisclosureOverlayController, _modalA11yController } from "../models/model_hub.js";
-import { fetchOfficeControlPlane, showPaiConfirm } from "../security/trust_drawer.js";
+import { callIfLoaded, invokeLazyFeature } from "../core/feature_loader.js";
 import { API_BASE } from "../state/store.js";
 import { closeCommandPalette } from "../ui/command_palette.js";
+import { DisclosureOverlayController, _modalA11yController } from "../ui/drawers.js";
 
 
 // =========================================================================
@@ -578,7 +578,7 @@ export function renderArchivedChatsModal() {
     deleteBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>`;
     deleteBtn.addEventListener("click", async (ev) => {
       ev.stopPropagation();
-      const confirmed = await showPaiConfirm({
+      const confirmed = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
         title: "Delete Archived Conversation",
         badge: "Destructive",
         badgeTone: "danger",
@@ -1599,9 +1599,9 @@ async function submitMemoryManagerForm({
       }
       savedKey = String(saveRes.data.slug || trimmedKey);
       memoryManagerState.teamEntries = flattenTeamParaResponse(saveRes.data);
-      if (typeof fetchOfficeControlPlane === "function") {
-        fetchOfficeControlPlane().catch(() => {});
-      }
+      Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch((err) => {
+        console.warn("[archiving] Failed to refresh office control plane after saving team memory:", err);
+      });
     } else {
       const saveRes = await fetchBridgeJson("/api/cowork/memory/save", {
         method: "POST",
@@ -1687,7 +1687,7 @@ async function deleteMemoryManagerEntry(cat, key, options = {}) {
       String(row.dataset.cat || "").toLowerCase() === targetCat &&
       String(row.dataset.key || "") === targetKey
   );
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Delete Memory Entry",
     badge: scope === "team" ? "Team Memory" : "Memory",
     message: `Delete memory entry '${key}' from ${String(cat).toUpperCase()}? This action cannot be undone.`,
@@ -1733,8 +1733,10 @@ async function deleteMemoryManagerEntry(cat, key, options = {}) {
   }
   showToast(`Deleted memory entry '${key}'.`, "success", "Memory Deleted");
   await fetchMemoryManagerEntries();
-  if (scope === "team" && typeof fetchOfficeControlPlane === "function") {
-    fetchOfficeControlPlane().catch(() => {});
+  if (scope === "team") {
+    Promise.resolve(callIfLoaded("trust_drawer", "fetchOfficeControlPlane")).catch((err) => {
+      console.warn("[archiving] Failed to refresh office control plane after deleting team memory:", err);
+    });
   }
   focusAdjacentMemoryManagerControl(deletedIdx >= 0 ? deletedIdx : 0, ".btn-memory-delete");
 }
@@ -1750,7 +1752,7 @@ async function clearAllMemoryManagerEntries() {
   }
   const total = memoryManagerState.personalEntries.length;
   if (total === 0) return;
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Clear All Memories",
     badge: "Destructive",
     badgeTone: "danger",

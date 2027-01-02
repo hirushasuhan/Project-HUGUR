@@ -1,6 +1,5 @@
 // HUGUR Studio ES Module: chat/generation.js
 import { isSessionGenerating, saveTurnToSessionById, syncSendButtonForActiveSession } from "./bulk_select.js";
-import { stopCompareColumnJob } from "./compare.js";
 import {
   activeSessionId,
   applyTurnMetaAttributes,
@@ -12,11 +11,10 @@ import { patchSidebarGeneratingState, renderChatHistorySidebar } from "./folders
 import { getPendingAttachmentWaitLabel, hasPendingAttachmentParses } from "./followups.js";
 import { btnSend, chatForm, chatInput, messagesList } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { escapeHtml, regeneratePrompt } from "../settings/updater_controller.js";
+import { callIfLoaded, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
 import { API_BASE } from "../state/store.js";
-import { activeModel } from "../models/hardware_fit.js";
 import { chatSessions } from "./history_db.js";
-import { chatHistory } from "./renderer.js";
+import { chatHistory, escapeHtml } from "./renderer.js";
 
 
 // -----------------------------------------------------------------------------
@@ -112,7 +110,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
         turn_id: jobInfo.continueTurnId || undefined,
         task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
         userPrompt: jobInfo.promptToSend || "",
-        model: activeModel,
+        model: getLoadedFeatureModule("hardware_fit")?.activeModel || "",
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
       storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, null, partialRecord, {
@@ -134,7 +132,7 @@ export function finalizeAbortedChatJob(jobInfo, payload = {}) {
       aborted: true,
       task_id: jobInfo.isPendingSubmit || jobInfo.isSyncFallback ? undefined : jobInfo.taskId,
       userPrompt: jobInfo.promptToSend || "",
-      model: activeModel,
+      model: getLoadedFeatureModule("hardware_fit")?.activeModel || "",
       timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
     };
     storedRecord = saveTurnToSessionById(jobInfo.targetSessionId, jobInfo.userMsgRecord, partialRecord);
@@ -183,7 +181,7 @@ export function stopChatGenerationForSession(sessionId, options = {}) {
   sessionJobs.forEach((activeJob) => {
     if (activeJob.isCompareChild) {
       stoppedCompare = true;
-      stopCompareColumnJob(activeJob.taskId, { silentToast: true });
+      callIfLoaded("compare", "stopCompareColumnJob", activeJob.taskId, { silentToast: true });
       return;
     }
     try {
@@ -388,10 +386,16 @@ export function renderGenerationStopped(id, userPrompt = "", opts = {}) {
 
   const btnRegen = noticeBar.querySelector(".btn-regenerate-msg");
   if (btnRegen && promptForRetry) {
-    btnRegen.addEventListener("click", () => regeneratePrompt(promptForRetry, {
-      botMsgId: id,
-      sessionMsgRef: opts?.sessionMsgRef || null,
-      sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",
-    }));
+    btnRegen.addEventListener("click", () => {
+      Promise.resolve(
+        invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
+          botMsgId: id,
+          sessionMsgRef: opts?.sessionMsgRef || null,
+          sessionMsgId: msg.dataset.sessionMsgId || opts?.sessionMsgId || "",
+        })
+      ).catch((err) => {
+        console.warn("[generation] Failed to invoke regeneratePrompt:", err);
+      });
+    });
   }
 }

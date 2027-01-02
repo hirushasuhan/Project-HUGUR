@@ -108,11 +108,18 @@ class TestSettingsAutoSaveAndScopedReset(unittest.TestCase):
 
     def _open_settings_view(self):
         self.page.evaluate(
-            """() => {
+            """async () => {
                 document.querySelectorAll('.tab-view').forEach((v) => v.classList.remove('active'));
                 const view = document.getElementById('view-settings');
                 if (view) view.classList.add('active');
+                if (typeof ensureTabFeatures === 'function') {
+                    await ensureTabFeatures('settings');
+                }
             }"""
+        )
+        self.page.wait_for_function(
+            "() => Boolean(document.getElementById('settings-category-tabs')?._settingsNavWired)",
+            timeout=10000,
         )
 
     def test_auto_save_controls_persist_across_reload_without_save_button(self):

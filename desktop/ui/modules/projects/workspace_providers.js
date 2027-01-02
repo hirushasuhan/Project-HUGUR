@@ -1,17 +1,37 @@
 // HUGUR Studio ES Module: projects/workspace_providers.js
-import { onDomReady } from "../compat/globals.js";
 import {
   AriaTabController,
   BridgeConnectionStore,
+  SVG_ICONS,
   antigravityLog,
+  btnBrowseProjFolder,
+  btnCloseProjectsWorkspacesDrawer,
+  btnEmptyBrowseFolder,
+  btnNewFile,
+  btnRefreshFiles,
+  btnRetryOpenFile,
   btnRunTeam,
-  chatInput,
+  btnSaveFile,
+  btnToggleFileTree,
+  btnToggleProjectsWorkspacesDrawer,
+  btnToggleProjectsWorkspacesLabel,
+  codeEditorTextarea,
+  createProjectForm,
+  editorSplitBody,
   fetchBridgeJson,
+  fileTreeContainer,
   formatPanelErrorMessage,
   headerModelSelect,
-  messagesList,
+  headerProjectSelect,
   preflightModal,
+  projNameInput,
+  projPathInput,
+  projectEditorState,
+  projectsListContainer,
+  projectsWorkspacesDrawer,
+  projectsWorkspacesDrawerBackdrop,
   renderPanelErrorState,
+  savedProjectsCount,
   toggleInternet,
 } from "../client/bridge.js";
 import {
@@ -74,11 +94,41 @@ import {
   applyFitMatrixRows,
   syncHardwareProfileSelects,
 } from "../models/header_memory.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
-import { ensureOfficePolling, renderTeamRoster } from "../office/virtual_office.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
+import { DisclosureOverlayController, RightDrawerCoordinator } from "../ui/drawers.js";
+import { ensureOfficePolling, invalidateSkillsCache, renderTeamRoster } from "../office/virtual_office.js";
+import {
+  __set_activeProjectFiles,
+  __set_activeProjectFilesPath,
+  __set_projectEditorLoadSeq,
+  announceProjectEditorState,
+  confirmProjectEditorTransition,
+  deleteProject,
+  ensureActiveProjectFilesLoaded,
+  findMatchingWorkspaceFile,
+  loadProjectFiles,
+  normalizeWorkspaceRelPath,
+  openProjectFile,
+  projectEditorLoadSeq,
+  resetProjectEditorState,
+  saveCurrentProjectFile,
+  showPaiConfirm,
+  showPaiModal,
+  showPaiPrompt,
+  syncProjectEditorUI,
+  updateActiveProjectUI,
+} from "../security/trust_drawer.js";
+import { callIfLoaded } from "../core/feature_loader.js";
 import { showPreflightModal, switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
-import { escapeHtml } from "../settings/updater_controller.js";
+import {
+  __set_activeProjectName,
+  __set_activeProjectPath,
+  __set_projectsData,
+  activeProjectName,
+  activeProjectPath,
+  escapeHtml,
+  pathsMatch,
+  projectsData,
+} from "../chat/renderer.js";
 import {
   API_BASE,
   cloudProviders as storeCloudProviders,
@@ -94,7 +144,6 @@ import {
   setHugurCapabilities,
   setTrustedLoopbackPorts,
 } from "../state/store.js";
-import { activeProjectPath } from "../chat/renderer.js";
 
 export let _detectedPlatformOs = "unknown";
 
@@ -2439,7 +2488,9 @@ export async function activateZeroKeyPreset(preset, { silent = false } = {}) {
         ? openOnlineConsentModalFn
         : typeof globalThis.openOnlineConsentModalFn === "function"
           ? globalThis.openOnlineConsentModalFn
-          : null;
+          : typeof openOnlineConsentModal === "function"
+            ? openOnlineConsentModal
+            : null;
     if (!silent && consentModalFn) {
       consentModalFn("zero_key_cloud", preset);
     }
@@ -3042,6 +3093,7 @@ export function setupZeroKeySetupBanner() {
 
   window.addEventListener("online", updateZeroKeySetupBanner);
   window.addEventListener("offline", updateZeroKeySetupBanner);
+  updateZeroKeySetupBanner();
 }
 
 let preflightRequestInFlight = null;
@@ -3109,53 +3161,7 @@ registerVisibilityListener((hidden) => {
 });
 
 // 10. Startup Preflight Check & Inline Chat Onboarding
-export const STARTER_PROMPTS = [
-  {
-    title: "Debug a code snippet",
-    desc: "Find the root cause and propose a clean fix",
-    prompt: "Debug a code snippet: Find the root cause and propose a clean fix",
-  },
-  {
-    title: "Summarize a document",
-    desc: "Extract key decisions, risks, and action items",
-    prompt: "Summarize a document: Extract key decisions, risks, and action items",
-  },
-  {
-    title: "Compare architectures",
-    desc: "Evaluate tradeoffs across performance and cost",
-    prompt: "Compare architectures: Evaluate tradeoffs across performance and cost",
-  },
-  {
-    title: "Draft a quick script",
-    desc: "Write a tested Python utility for local files",
-    prompt: "Draft a quick script: Write a tested Python utility for local files",
-  },
-];
-
-export function buildStarterCardsHtml() {
-  const cards = STARTER_PROMPTS.map((item) => `
-    <button type="button" class="starter-prompt-card" data-prompt="${escapeHtml(item.prompt)}">
-      <span class="starter-prompt-title">${escapeHtml(item.title)}</span>
-      <span class="starter-prompt-desc">${escapeHtml(item.desc)}</span>
-    </button>
-  `).join("");
-  return `<div class="starter-prompts-grid" id="starter-prompts-grid" role="group" aria-label="Starter prompt suggestions">${cards}</div>`;
-}
-
-onDomReady(() => {
-  if (messagesList) {
-    messagesList.addEventListener("click", (e) => {
-      const card = e.target.closest(".starter-prompt-card");
-      if (!card || !chatInput) return;
-      const promptText = card.getAttribute("data-prompt") || "";
-      if (!promptText) return;
-      chatInput.value = promptText;
-      chatInput.dispatchEvent(new Event("input", { bubbles: true }));
-      chatInput.focus();
-      chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length);
-    });
-  }
-});
+export { STARTER_PROMPTS, buildStarterCardsHtml } from "../chat/renderer.js";
 
 export function dismissInlineSetupCard() {
   preflightDismissed = true;
@@ -3220,6 +3226,675 @@ export function resetInlineSetupDownloadUI(errorMsg = "") {
     }
   }
 }
+
+function updateProjectsWorkspaceToggleLabel(projects, activePath) {
+  const list = Array.isArray(projects) ? projects : [];
+  const count = list.length;
+  const activeObj = activePath ? list.find((p) => pathsMatch(p.path, activePath)) : null;
+  const activeLabel = activePath
+    ? (activeObj && activeObj.name) || activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace"
+    : "";
+
+  if (btnToggleProjectsWorkspacesLabel) {
+    btnToggleProjectsWorkspacesLabel.textContent = activeLabel
+      ? `Workspaces: ${activeLabel}`
+      : `Workspaces (${count})`;
+  }
+  if (btnToggleProjectsWorkspacesDrawer) {
+    btnToggleProjectsWorkspacesDrawer.title = activeLabel
+      ? `Active workspace: ${activeLabel} (${count} saved). Click to manage or switch workspaces.`
+      : `Manage or switch project workspaces (${count} saved)`;
+  }
+}
+
+const PROJECTS_WORKSPACES_DRAWER_INERT_TARGETS = [
+  "#view-projects > .panel-header",
+  "#view-projects > .projects-layout",
+];
+const projectsWorkspacesFallbackInertState = new Map();
+
+function syncProjectsWorkspacesFallbackInert(open) {
+  if (open) {
+    for (const selector of PROJECTS_WORKSPACES_DRAWER_INERT_TARGETS) {
+      const el = document.querySelector(selector);
+      if (!el || projectsWorkspacesFallbackInertState.has(el)) continue;
+      const alreadyInert = Boolean(el.inert) || el.hasAttribute("inert");
+      if (alreadyInert) continue;
+      projectsWorkspacesFallbackInertState.set(el, {
+        prevAriaHidden: el.getAttribute("aria-hidden"),
+      });
+      try { el.inert = true; } catch { /* ignore */ }
+      el.setAttribute("inert", "");
+      el.setAttribute("aria-hidden", "true");
+    }
+    return;
+  }
+
+  for (const [el, prev] of projectsWorkspacesFallbackInertState.entries()) {
+    if (!el) continue;
+    try { el.inert = false; } catch { /* ignore */ }
+    el.removeAttribute("inert");
+    if (prev && prev.prevAriaHidden !== null) {
+      el.setAttribute("aria-hidden", prev.prevAriaHidden);
+    } else {
+      el.removeAttribute("aria-hidden");
+    }
+  }
+  projectsWorkspacesFallbackInertState.clear();
+}
+
+export function setProjectsWorkspacesDrawerOpen(open, options = {}) {
+  const shouldOpen = Boolean(open);
+  const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+  const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+  const toggleBtn = btnToggleProjectsWorkspacesDrawer || document.getElementById("btn-toggle-projects-workspaces-drawer");
+  if (!drawer) return;
+
+  if (shouldOpen && typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
+    RightDrawerCoordinator.beforeOpen("projects-workspaces");
+  }
+
+  const useController =
+    typeof DisclosureOverlayController !== "undefined" &&
+    DisclosureOverlayController.has("projects-workspaces-drawer");
+
+  if (useController) {
+    if (shouldOpen) {
+      DisclosureOverlayController.open("projects-workspaces-drawer", {
+        trigger: options.trigger || toggleBtn || null,
+        focus: options.focus !== false,
+        inertBackground: options.inertBackground !== false,
+      });
+    } else {
+      DisclosureOverlayController.close("projects-workspaces-drawer", {
+        restoreFocus: Boolean(options.restoreFocus),
+      });
+    }
+  } else {
+    drawer.classList.toggle("collapsed", !shouldOpen);
+    drawer.setAttribute("aria-hidden", shouldOpen ? "false" : "true");
+    try { drawer.inert = !shouldOpen; } catch { /* ignore */ }
+    if (shouldOpen) {
+      drawer.removeAttribute("inert");
+    } else {
+      drawer.setAttribute("inert", "");
+    }
+    syncProjectsWorkspacesFallbackInert(shouldOpen && options.inertBackground !== false);
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", shouldOpen ? "true" : "false");
+      toggleBtn.classList.toggle("active", shouldOpen);
+    }
+    if (backdrop) {
+      backdrop.classList.toggle("hidden", !shouldOpen);
+    }
+    if (!shouldOpen && options.restoreFocus && toggleBtn && typeof toggleBtn.focus === "function") {
+      toggleBtn.focus();
+    }
+  }
+}
+
+export function setProjectFileTreeCollapsed(collapsed) {
+  const isCollapsed = Boolean(collapsed);
+  const splitBody = editorSplitBody || document.getElementById("editor-split-body");
+  const pane = fileTreeContainer || document.getElementById("file-tree-container");
+  const toggleBtn = btnToggleFileTree || document.getElementById("btn-toggle-file-tree");
+
+  if (splitBody) {
+    splitBody.classList.toggle("file-tree-collapsed", isCollapsed);
+  }
+  if (pane) {
+    pane.setAttribute("aria-hidden", isCollapsed ? "true" : "false");
+    try { pane.inert = isCollapsed; } catch { /* ignore */ }
+    if (isCollapsed) {
+      pane.setAttribute("inert", "");
+    } else {
+      pane.removeAttribute("inert");
+    }
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", isCollapsed ? "false" : "true");
+    toggleBtn.classList.toggle("active", !isCollapsed);
+    toggleBtn.title = isCollapsed ? "Show project file tree" : "Hide project file tree";
+  }
+}
+
+let _projectsSetupDone = false;
+
+export function setupProjects() {
+  if (_projectsSetupDone) return;
+  _projectsSetupDone = true;
+  if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.register === "function") {
+    RightDrawerCoordinator.register("projects-workspaces", {
+      isOpen: () => {
+        const el = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+        return Boolean(el && !el.classList.contains("collapsed"));
+      },
+      close: () => {
+        setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+      },
+    });
+  }
+  if (typeof DisclosureOverlayController !== "undefined") {
+    DisclosureOverlayController.register("projects-workspaces-drawer", {
+      panel: "#projects-workspaces-drawer",
+      triggers: ["#btn-toggle-projects-workspaces-drawer"],
+      hiddenClass: "collapsed",
+      activeClassOnTrigger: "active",
+      initialFocus: "#btn-close-projects-workspaces-drawer",
+      closeOnOutsideClick: false,
+      closeOnEscape: true,
+      trapFocus: true,
+      inertTargets: PROJECTS_WORKSPACES_DRAWER_INERT_TARGETS,
+      onOpen: () => {
+        const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+        if (backdrop) backdrop.classList.remove("hidden");
+      },
+      onClose: () => {
+        const backdrop = projectsWorkspacesDrawerBackdrop || document.getElementById("projects-workspaces-drawer-backdrop");
+        if (backdrop) backdrop.classList.add("hidden");
+      },
+    });
+  }
+
+  if (btnToggleProjectsWorkspacesDrawer) {
+    btnToggleProjectsWorkspacesDrawer.addEventListener("click", () => {
+      const drawer = projectsWorkspacesDrawer || document.getElementById("projects-workspaces-drawer");
+      const currentlyCollapsed = !drawer || drawer.classList.contains("collapsed");
+      setProjectsWorkspacesDrawerOpen(currentlyCollapsed, {
+        trigger: btnToggleProjectsWorkspacesDrawer,
+        restoreFocus: !currentlyCollapsed,
+      });
+    });
+  }
+
+  if (btnCloseProjectsWorkspacesDrawer) {
+    btnCloseProjectsWorkspacesDrawer.addEventListener("click", () => {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (projectsWorkspacesDrawerBackdrop) {
+    projectsWorkspacesDrawerBackdrop.addEventListener("click", () => {
+      setProjectsWorkspacesDrawerOpen(false, { restoreFocus: true });
+    });
+  }
+
+  if (btnToggleFileTree) {
+    btnToggleFileTree.addEventListener("click", () => {
+      const splitBody = editorSplitBody || document.getElementById("editor-split-body");
+      const isCurrentlyCollapsed = Boolean(splitBody && splitBody.classList.contains("file-tree-collapsed"));
+      setProjectFileTreeCollapsed(!isCurrentlyCollapsed);
+    });
+  }
+
+  setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+  setProjectFileTreeCollapsed(false);
+
+  createProjectForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = projNameInput.value.trim();
+    const folderPath = projPathInput.value.trim();
+    if (!name || !folderPath) return;
+
+    try {
+      const res = await fetch(`${API_BASE}/api/projects/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, path: folderPath }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        showToast(`Saved project "${name}"`, "success", "Workspace Added");
+        projNameInput.value = "";
+        projPathInput.value = "";
+        await loadProjects();
+        const activated = await activateProject(folderPath);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
+      } else {
+        showToast(data.error || "Failed to save project", "error");
+      }
+    } catch (err) {
+      showToast(`Error saving project: ${err.message}`, "error");
+    }
+  });
+
+  btnBrowseProjFolder.addEventListener("click", async () => {
+    const origHtml = btnBrowseProjFolder.innerHTML;
+    btnBrowseProjFolder.disabled = true;
+    btnBrowseProjFolder.textContent = "Browsing...";
+    try {
+      const initPath = projPathInput ? projPathInput.value.trim() : "";
+      const picked = await openNativeFolderDialog("Select Project Workspace Folder", initPath, projPathInput);
+      if (picked && picked.path) {
+        const folderPath = picked.path;
+        const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
+        projPathInput.value = folderPath;
+        projNameInput.value = folderName;
+        // Automatically save and activate the picked project folder immediately
+        await fetch(`${API_BASE}/api/projects/save`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: folderName, path: folderPath }),
+        });
+        await loadProjects();
+        const activated = await activateProject(folderPath);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
+        showToast(`Workspace activated: ${folderName}`, "success", "Active Project");
+      }
+    } catch (err) {
+      console.error("Browse error:", err);
+    } finally {
+      btnBrowseProjFolder.disabled = false;
+      btnBrowseProjFolder.innerHTML = origHtml;
+    }
+  });
+
+  btnEmptyBrowseFolder.addEventListener("click", async () => {
+    await browseAndActivateProjectFolder();
+  });
+
+  btnRefreshFiles.addEventListener("click", () => {
+    if (activeProjectPath) {
+      loadProjectFiles(activeProjectPath);
+      showToast("Refreshed project file tree", "info");
+    }
+  });
+
+  if (codeEditorTextarea) {
+    codeEditorTextarea.addEventListener("input", () => {
+      if (!projectEditorState.filePath || projectEditorState.isLoading || projectEditorState.loadError) {
+        return;
+      }
+      const wasDirty = projectEditorState.isDirty;
+      const nextDirty = codeEditorTextarea.value !== projectEditorState.savedContent;
+      projectEditorState.isDirty = nextDirty;
+      syncProjectEditorUI();
+      if (nextDirty && !wasDirty) {
+        announceProjectEditorState(`Unsaved changes in ${projectEditorState.filePath}.`);
+      } else if (!nextDirty && wasDirty && !projectEditorState.isNewUnsaved) {
+        announceProjectEditorState(`All changes reverted in ${projectEditorState.filePath}.`);
+      }
+    });
+  }
+
+  if (btnRetryOpenFile) {
+    btnRetryOpenFile.addEventListener("click", async () => {
+      if (!projectEditorState.projectPath || !projectEditorState.filePath) return;
+      await openProjectFile(projectEditorState.projectPath, projectEditorState.filePath, null, {
+        skipUnsavedGuard: true,
+        forceReload: true,
+      });
+    });
+  }
+
+  btnNewFile.addEventListener("click", async () => {
+    if (!activeProjectPath) {
+      showToast("Please activate a project first", "warning");
+      return;
+    }
+    const canProceed = await confirmProjectEditorTransition("creating a new file");
+    if (!canProceed) return;
+
+    await ensureActiveProjectFilesLoaded(activeProjectPath);
+
+    let defaultName = "";
+    while (true) {
+      const fname = await showPaiPrompt({
+        title: "Create New File",
+        badge: "Workspace",
+        message: "Enter a new filename inside the active workspace.",
+        placeholder: "e.g. index.html or utils.js",
+        defaultValue: defaultName,
+        confirmText: "Create File",
+        cancelText: "Cancel",
+      });
+      if (!fname || !fname.trim()) return;
+
+      const normalizedName = normalizeWorkspaceRelPath(fname);
+      if (!normalizedName) return;
+
+      const existingMatch = findMatchingWorkspaceFile(normalizedName);
+      if (existingMatch) {
+        const collisionChoice = await showPaiModal({
+          title: "File Already Exists",
+          badge: "Workspace",
+          message: `"${existingMatch}" already exists in ${activeProjectName || "this workspace"}. Opening a blank buffer would overwrite it on save.`,
+          cancelText: "Cancel",
+          cancelResult: "cancel",
+          secondaryText: "Choose Different Name",
+          secondaryDanger: false,
+          secondaryResult: "rename",
+          confirmText: "Open Existing File",
+          confirmResult: "open",
+        });
+        if (collisionChoice === "open") {
+          await openProjectFile(activeProjectPath, existingMatch, null, { skipUnsavedGuard: true });
+          return;
+        }
+        if (collisionChoice === "rename") {
+          defaultName = normalizedName;
+          continue;
+        }
+        return;
+      }
+
+      __set_projectEditorLoadSeq(projectEditorLoadSeq + 1);
+      projectEditorState.projectPath = activeProjectPath;
+      projectEditorState.filePath = normalizedName;
+      projectEditorState.savedContent = "";
+      projectEditorState.isDirty = false;
+      projectEditorState.isNewUnsaved = true;
+      projectEditorState.isLoading = false;
+      projectEditorState.isSaving = false;
+      projectEditorState.loadError = "";
+
+      if (codeEditorTextarea) {
+        codeEditorTextarea.value = "";
+        codeEditorTextarea.placeholder = "File content will appear here when opened...";
+      }
+      syncProjectEditorUI();
+      announceProjectEditorState(`Created unsaved file ${normalizedName}.`);
+      codeEditorTextarea?.focus();
+      return;
+    }
+  });
+
+  btnSaveFile.addEventListener("click", async () => {
+    await saveCurrentProjectFile();
+  });
+}
+
+export async function openNativeFolderDialog(dialogTitle = "Select Project Workspace Folder", initialPath = "", manualInputEl = null) {
+  try {
+    const res = await fetch(`${API_BASE}/api/utils/select_folder`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: dialogTitle, initial_path: initialPath }),
+    });
+    const data = await res.json();
+    if (data.success && data.path) {
+      return data;
+    }
+    if (data && data.error_code === "dialog_unavailable") {
+      showToast(
+        data.error || "Native folder picker is unavailable on this host. Please enter the folder path manually.",
+        "warning",
+        "Manual Path Entry"
+      );
+      if (
+        manualInputEl &&
+        manualInputEl.id === "proj-path-input" &&
+        typeof setProjectsWorkspacesDrawerOpen === "function"
+      ) {
+        const viewProjects = document.getElementById("view-projects");
+        if (viewProjects && viewProjects.classList.contains("active")) {
+          setProjectsWorkspacesDrawerOpen(true, { focus: false });
+        }
+      }
+      if (manualInputEl && typeof manualInputEl.focus === "function") {
+        manualInputEl.focus();
+        if (typeof manualInputEl.select === "function") manualInputEl.select();
+      }
+      return null;
+    }
+  } catch (err) {
+    console.error("Folder dialog error:", err);
+  }
+  return null;
+}
+
+export async function openNativeFileDialog(dialogTitle = "Select Local GGUF Model", initialPath = "") {
+  try {
+    const res = await fetch(`${API_BASE}/api/utils/select_file`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: dialogTitle, initial_path: initialPath }),
+    });
+    const data = await res.json();
+    if (data.success && data.path) {
+      return data;
+    }
+  } catch (err) {
+    console.error("File dialog error:", err);
+  }
+  return null;
+}
+
+export { normalizePath, pathsMatch } from "../chat/renderer.js";
+
+export async function browseAndActivateProjectFolder() {
+  try {
+    const manualInput = projPathInput || document.getElementById("proj-path-input");
+    const picked = await openNativeFolderDialog("Select Project Workspace Folder", activeProjectPath || "", manualInput);
+    if (picked && picked.path) {
+      const folderPath = picked.path;
+      const folderName = picked.name || folderPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
+      const saveRes = await fetch(`${API_BASE}/api/projects/save`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: folderName, path: folderPath }),
+      });
+      const saveData = await saveRes.json();
+      const targetPath = (saveData && saveData.project && saveData.project.path) ? saveData.project.path : folderPath;
+      await activateProject(targetPath);
+      return true;
+    }
+  } catch (e) {
+    console.error("Browse & activate error:", e);
+  }
+  return false;
+}
+
+export async function loadProjects() {
+  const res = await fetchBridgeJson("/api/projects");
+  if (res.ok && res.data && (res.data.success || Array.isArray(res.data.projects))) {
+    const data = res.data;
+    __set_projectsData(data);
+    __set_activeProjectPath(data.active_project || "");
+    const activeObj = (data.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
+    __set_activeProjectName(activeObj ? activeObj.name : (activeProjectPath ? activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : ""));
+
+    if (projectEditorState.projectPath && !pathsMatch(projectEditorState.projectPath, activeProjectPath)) {
+      resetProjectEditorState();
+    }
+
+    BridgeConnectionStore.clearFailedPanel("projects");
+    renderProjectsList(data.projects || [], activeProjectPath);
+    populateHeaderProjectDropdown(data.projects || [], activeProjectPath);
+    updateActiveProjectUI();
+
+    if (activeProjectPath) {
+      loadProjectFiles(activeProjectPath);
+    }
+    callIfLoaded("compare", "loadPromptTemplates");
+    return;
+  }
+  console.error("Failed to load projects:", res.message || res.status);
+  if (projectsListContainer) {
+    renderPanelErrorState(projectsListContainer, {
+      message: formatPanelErrorMessage("saved projects", res),
+      onRetry: loadProjects,
+      panelKey: "projects",
+    });
+  }
+}
+
+export function populateHeaderProjectDropdown(projects, activePath) {
+  headerProjectSelect.innerHTML = `<option value="">No Active Project (Global)</option>`;
+  let matchedIndex = -1;
+
+  const projList = Array.isArray(projects) ? projects : [];
+
+  projList.forEach((p, idx) => {
+    const opt = document.createElement("option");
+    opt.value = p.path;
+    // Show folder name clearly
+    opt.textContent = p.name;
+    opt.title = `${p.name} (${p.path})`;
+    if (activePath && pathsMatch(p.path, activePath)) {
+      opt.selected = true;
+      matchedIndex = idx + 1; // 1-based index (0 is No Active Project)
+    }
+    headerProjectSelect.appendChild(opt);
+  });
+
+  // If activePath is set, but not in projList, add it dynamically!
+  if (activePath && matchedIndex < 0) {
+    const opt = document.createElement("option");
+    opt.value = activePath;
+    const folderName = activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
+    opt.textContent = folderName;
+    opt.title = `${folderName} (${activePath})`;
+    opt.selected = true;
+    headerProjectSelect.appendChild(opt);
+    matchedIndex = headerProjectSelect.options.length - 1;
+  }
+
+  const addOpt = document.createElement("option");
+  addOpt.value = "__NEW_PROJECT__";
+  addOpt.textContent = "+ Add / Open Project Folder...";
+  headerProjectSelect.appendChild(addOpt);
+
+  if (activePath && matchedIndex > 0) {
+    headerProjectSelect.selectedIndex = matchedIndex;
+    const activeObj = projList.find(p => pathsMatch(p.path, activePath));
+    const displayName = activeObj ? activeObj.name : activePath.split(/[/\\]/).filter(Boolean).pop() || "Workspace";
+    headerProjectSelect.title = `Active Project: ${displayName} (${activePath})`;
+  } else {
+    headerProjectSelect.selectedIndex = 0;
+    headerProjectSelect.title = "No Active Project (Global)";
+  }
+}
+
+export function renderProjectsList(projects, activePath) {
+  savedProjectsCount.textContent = (projects || []).length;
+  updateProjectsWorkspaceToggleLabel(projects || [], activePath);
+  if (!projects || projects.length === 0) {
+    projectsListContainer.innerHTML = `<div class="text-muted text-sm" style="padding: 10px;">No projects saved yet. Create one below or click Browse.</div>`;
+    return;
+  }
+
+  projectsListContainer.innerHTML = "";
+  projects.forEach((p) => {
+    const isActive = pathsMatch(p.path, activePath);
+    const card = document.createElement("div");
+    card.className = `project-card ${isActive ? "active" : ""}`;
+    card.innerHTML = `
+      <div class="project-card-header">
+        <span class="project-card-name">${escapeHtml(p.name)}</span>
+        ${isActive ? `<span class="project-card-badge">ACTIVE</span>` : ""}
+      </div>
+      <div class="project-card-path" title="${escapeHtml(p.path)}">${escapeHtml(p.path)}</div>
+      <div class="project-card-actions">
+        ${!isActive ? `<button type="button" class="btn btn-secondary btn-sm btn-activate-proj" data-path="${escapeHtml(p.path)}">Set Active</button>` : ""}
+        ${renderAccessibleIconButtonHtml({
+          label: `Delete project ${p.name || p.path || ""}`.trim(),
+          title: "Delete project",
+          className: "btn btn-secondary btn-sm btn-del-proj",
+          attrs: { "data-path": p.path },
+          iconText: "&times;",
+        })}
+      </div>
+    `;
+
+    const actBtn = card.querySelector(".btn-activate-proj");
+    if (actBtn) {
+      actBtn.addEventListener("click", async () => {
+        const activated = await activateProject(p.path);
+        if (activated) {
+          setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
+        }
+      });
+    }
+    const delBtn = card.querySelector(".btn-del-proj");
+    if (delBtn) {
+      delBtn.addEventListener("click", () => deleteProject(p.path));
+    }
+
+    projectsListContainer.appendChild(card);
+  });
+}
+
+export async function activateProject(folderPath, options = {}) {
+  const nextPath = folderPath || "";
+  const isSwitchingWorkspace = !pathsMatch(nextPath, activeProjectPath || "");
+  if (isSwitchingWorkspace && !options.skipUnsavedGuard) {
+    const targetObj = (projectsData.projects || []).find(p => pathsMatch(p.path, nextPath));
+    const targetLabel = nextPath
+      ? (targetObj ? targetObj.name : (nextPath.split(/[/\\]/).filter(Boolean).pop() || nextPath))
+      : "Global mode";
+    const actionDesc = nextPath ? `switching to ${targetLabel}` : "switching to Global mode";
+    const canProceed = await confirmProjectEditorTransition(actionDesc);
+    if (!canProceed) return false;
+  }
+
+  try {
+    const res = await fetch(`${API_BASE}/api/projects/set_active`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: folderPath }),
+    });
+    const data = await res.json();
+    if (data && (data.success || data.active_project !== undefined)) {
+      const resolvedPath = data.active_project !== undefined ? data.active_project : folderPath;
+      const didChangeProject = !pathsMatch(resolvedPath || "", activeProjectPath || "");
+      __set_activeProjectPath(resolvedPath);
+
+      // Refresh projects list to keep all components completely synchronized
+      try {
+        const listRes = await fetch(`${API_BASE}/api/projects`);
+        const listData = await listRes.json();
+        if (listData && (listData.success || Array.isArray(listData.projects))) {
+          __set_projectsData(listData);
+        }
+      } catch { /* ignore */ }
+
+      const projObj = (projectsData.projects || []).find(p => pathsMatch(p.path, activeProjectPath));
+      __set_activeProjectName(projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : ""));
+
+      if (didChangeProject || !activeProjectPath) {
+        __set_activeProjectFiles([]);
+        __set_activeProjectFilesPath("");
+        resetProjectEditorState();
+      }
+
+      updateActiveProjectUI();
+      renderProjectsList(projectsData.projects || [], activeProjectPath);
+      populateHeaderProjectDropdown(projectsData.projects || [], activeProjectPath);
+
+      if (activeProjectPath) {
+        showToast(`Workspace set to: ${activeProjectName}`, "success", "Active Project");
+        loadProjectFiles(activeProjectPath);
+      }
+      invalidateSkillsCache();
+      if (!activeProjectPath) {
+        showToast("Switched to Global mode (no active project)", "info");
+        fileTreeContainer.innerHTML = `
+          <div class="file-tree-empty">
+            <p class="text-muted mb-3">No active project workspace selected.</p>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-empty-browse-folder-2">
+              ${SVG_ICONS.folder} <span>Select Project Folder</span>
+            </button>
+          </div>
+        `;
+        document.getElementById("btn-empty-browse-folder-2")?.addEventListener("click", browseAndActivateProjectFolder);
+        resetProjectEditorState();
+      }
+      return true;
+    }
+    return false;
+  } catch (err) {
+    showToast(`Failed to activate project: ${err.message}`, "error");
+    return false;
+  }
+}
+
+
+
 
 // Cross-module state setters
 export function __set__detectedPlatformOs(next) {

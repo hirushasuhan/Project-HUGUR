@@ -645,7 +645,16 @@
       if (_loadPromise) {
         return _loadPromise;
       }
-      _loadPromise = Promise.all([_loadOpenUIStylesheet(), _loadOpenUIBundleScript()]).then(
+      const tasks = [_loadOpenUIStylesheet(), _loadOpenUIBundleScript()];
+      if (typeof global.ensureStylesheet === "function") {
+        tasks.push(global.ensureStylesheet("openui_theme.css?v=20261212"));
+      } else if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+        const themeLink = document.querySelector('link[rel="stylesheet"][href*="openui_theme.css"]');
+        if (themeLink && themeLink.media && themeLink.media !== "all" && themeLink.media !== "screen") {
+          themeLink.media = "all";
+        }
+      }
+      _loadPromise = Promise.all(tasks).then(
         () => true,
         (err) => {
           _loadPromise = null;

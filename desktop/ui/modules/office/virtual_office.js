@@ -8,7 +8,8 @@ import {
   getFilteredAgencyAgentsWithTotal,
   isSkillsViewActive,
 } from "../chat/followups.js";
-import { activeProjectPath, openNativeFileDialog, openNativeFolderDialog } from "../chat/renderer.js";
+import { activeProjectPath } from "../chat/renderer.js";
+import { openNativeFileDialog, openNativeFolderDialog } from "../projects/workspace_providers.js";
 import {
   AriaTabController,
   BridgeConnectionStore,

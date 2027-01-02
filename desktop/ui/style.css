@@ -6,4 +6,4 @@
    style.css to override vendor styles cleanly without !important.
    ========================================================================== */
 
-@layer tokens, reset, openui-base, layout, components, views, openui, utilities;
+@layer tokens, reset, openui-base, layout, components, views, responsive, openui, utilities;

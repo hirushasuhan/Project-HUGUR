@@ -1,12 +1,11 @@
 // HUGUR Studio ES Module: chat/inference_params.js
 import { saveChatSessions } from "./bulk_select.js";
-import { clearComposerValidationBanner, syncCompareModeOptionsAndStatusBar } from "./compare.js";
 import { resolveSessionInferenceParams } from "./folders.js";
 import { AriaTabController } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
+import { callIfLoaded } from "../core/feature_loader.js";
 
-import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+import { DisclosureOverlayController, RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
 import { activeSessionId } from "./dag_branches.js";
 import { chatFolders, chatSessions } from "./history_db.js";
 
@@ -474,8 +473,8 @@ export function renderStructuredOutputValidationStatus(schemaText) {
     editorEl.classList.toggle("invalid", !result.valid);
     editorEl.setAttribute("aria-invalid", String(!result.valid));
   }
-  if (result.valid && typeof clearComposerValidationBanner === "function") {
-    clearComposerValidationBanner("structured_output_invalid");
+  if (result.valid) {
+    callIfLoaded("compare", "clearComposerValidationBanner", "structured_output_invalid");
   }
   return result;
 }
@@ -530,12 +529,10 @@ export function updateParamsToggleIndicator(params) {
     dot.classList.toggle("hidden", !hasOverrides);
   }
   const so = params && params.structured_output;
-  if ((!so || !so.enabled || so.mode !== "json_schema") && typeof clearComposerValidationBanner === "function") {
-    clearComposerValidationBanner("structured_output_invalid");
+  if (!so || !so.enabled || so.mode !== "json_schema") {
+    callIfLoaded("compare", "clearComposerValidationBanner", "structured_output_invalid");
   }
-  if (typeof syncCompareModeOptionsAndStatusBar === "function") {
-    syncCompareModeOptionsAndStatusBar();
-  }
+  callIfLoaded("compare", "syncCompareModeOptionsAndStatusBar");
 }
 
 export function syncParamsInspectorFromSession(session) {

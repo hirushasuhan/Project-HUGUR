@@ -1,10 +1,14 @@
 // HUGUR Studio ES Module: ui/command_palette.js
 import {
+  btnSaveFile,
   chatHistorySidebar,
   chatInput,
   contextMentionsPopup,
+  currentColorMode,
   headerModelSelect,
   mentionAgentsPopup,
+  messagesList,
+  setColorMode,
   slashCommandsPopup,
 } from "../client/bridge.js";
 import {
@@ -47,6 +51,10 @@ const _paletteHooks = {
   getCurrentColorMode: null,
   setColorMode: null,
   getActiveModel: null,
+  toggleTemporaryChatMode: null,
+  createChatFolder: null,
+  saveCurrentProjectFile: null,
+  copyToClipboard: null,
 };
 
 export function registerCommandPaletteHooks(hooks = {}) {
@@ -1674,6 +1682,43 @@ export function toggleShortcutsHelpModal() {
   }
 }
 
+export function shouldBlockGlobalShortcutForModal(e) {
+  const modalController = _getModalA11yController();
+  const topModal = modalController
+    ? modalController.getTopModal()
+    : Array.from(document.querySelectorAll('.modal-backdrop, [role="dialog"][aria-modal="true"], #chat-interactive-dock'))
+        .filter(isElementVisibleOverlay)
+        .pop() || null;
+  if (!topModal) return false;
+
+  const modKey = Boolean(e && (e.ctrlKey || e.metaKey));
+  const key = String((e && e.key) || "");
+
+  // Allow Ctrl+K / Cmd+K to close Command Palette when it is topmost
+  if (
+    topModal.id === "command-palette-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "k" || key === "K")
+  ) {
+    return false;
+  }
+
+  // Allow Ctrl+/ / Cmd+/ to close Keyboard Shortcuts Help modal when it is topmost
+  if (
+    topModal.id === "shortcuts-help-modal" &&
+    modKey &&
+    !e.shiftKey &&
+    !e.altKey &&
+    (key === "/" || (e && e.code === "Slash"))
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export function setupCommandPaletteAndShortcuts() {
   const paletteModal = document.getElementById("command-palette-modal");
   const paletteInput = document.getElementById("command-palette-input");
@@ -1738,4 +1783,611 @@ export function setupCommandPaletteAndShortcuts() {
   });
   btnCloseShortcuts?.addEventListener("click", closeShortcutsHelpModal);
   btnDoneShortcuts?.addEventListener("click", closeShortcutsHelpModal);
+
+  if (setupCommandPaletteAndShortcuts._globalShortcutsBound) return;
+  setupCommandPaletteAndShortcuts._globalShortcutsBound = true;
+
+  // Capture-phase Escape tracker: ensures open modals/popups take precedence over generation abort
+  window.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const modal = document.getElementById("command-palette-modal");
+    if (modal && !modal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeCommandPalette();
+      return;
+    }
+    const helpModal = document.getElementById("shortcuts-help-modal");
+    if (helpModal && !helpModal.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeShortcutsHelpModal();
+      return;
+    }
+    const chatFindBar = document.getElementById("chat-find-bar");
+    const hasModalBackdrop = Array.from(document.querySelectorAll(".modal-backdrop")).some(isElementVisibleOverlay);
+    if (!hasModalBackdrop && isElementVisibleOverlay(chatFindBar)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (typeof closeChatFindBar === "function") {
+        closeChatFindBar({ restoreFocus: true });
+      }
+      return;
+    }
+    if (hasOpenOverlayForEscape()) {
+      e.__hugurEscapeHandledOverlay = true;
+    }
+  }, true);
+
+  // Desktop Global Shortcuts & Browser Interceptions
+  window.addEventListener("keydown", (e) => {
+    if (shouldBlockGlobalShortcutForModal(e)) return;
+    const modKey = e.ctrlKey || e.metaKey;
+    const target = e.target;
+    const isEditableTarget = Boolean(
+      target &&
+        (target.isContentEditable ||
+          target.closest?.("input, textarea, select, [contenteditable='true']"))
+    );
+
+    // 1. Toggle Light / Dark Mode: Ctrl + Shift + D (Ctrl + Shift + L is dedicated to Developer Logs)
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "D" || e.key === "d")) {
+      e.preventDefault();
+      const next = (currentColorMode === "light") ? "dark" : "light";
+      setColorMode(next);
+      showToast(`Switched to ${next.toUpperCase()} mode theme!`, "info", "Theme Changed");
+      return;
+    }
+
+    // 1b. Toggle Sidebar Rail: Ctrl + B
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "b" || e.key === "B")) {
+      e.preventDefault();
+      toggleSidebarCollapse();
+      return;
+    }
+
+    // 2. Toggle Command Palette: Ctrl + K / Cmd + K
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      toggleCommandPalette();
+      return;
+    }
+
+    // 2a. In-Chat Find Bar: Ctrl + F / Cmd + F (only on Chat tab; let Projects editor handle its own find)
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+      if (currentTab === "chat" && typeof openChatFindBar === "function") {
+        e.preventDefault();
+        openChatFindBar();
+        return;
+      }
+    }
+
+    // 2a-ii. Sidebar Saved Chats Search: Ctrl + Shift + F / Cmd + Shift + F
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) {
+      if (typeof focusSidebarChatSearch === "function") {
+        e.preventDefault();
+        focusSidebarChatSearch();
+        return;
+      }
+    }
+
+    // 2b. New Chat Session: Ctrl + N / Cmd + N
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      (async () => {
+        if (typeof _paletteHooks.confirmLeaveTemporaryChatIfNeeded === "function" && !(await _paletteHooks.confirmLeaveTemporaryChatIfNeeded())) return;
+        const activeId = _getActiveSessionId();
+        const prevTemp = _getChatSessions().find((s) => s.id === activeId && s.ephemeral);
+        if (prevTemp && typeof _paletteHooks.discardTemporarySession === "function") _paletteHooks.discardTemporarySession(prevTemp.id);
+        _paletteHooks.createNewChatSession?.();
+      })();
+      return;
+    }
+
+    // Temporary Chat: Ctrl + Shift + Quote
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "'" || e.key === '"' || e.code === "Quote")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      _paletteHooks.toggleTemporaryChatMode?.();
+      return;
+    }
+
+    // New Chat Folder: Ctrl + Shift + N
+    if (modKey && e.shiftKey && !e.altKey && (e.key === "n" || e.key === "N")) {
+      e.preventDefault();
+      closeCommandPalette();
+      closeShortcutsHelpModal();
+      switchTab("chat");
+      _paletteHooks.createChatFolder?.({ startRename: true });
+      return;
+    }
+
+    // Keyboard Shortcuts Help: Ctrl + / or Cmd + /
+    if (modKey && !e.shiftKey && !e.altKey && (e.key === "/" || e.code === "Slash")) {
+      e.preventDefault();
+      toggleShortcutsHelpModal();
+      return;
+    }
+
+    // 2d. Escape: Close remaining open modal/popup first, else stop active chat generation
+    if (e.key === "Escape") {
+      if (e.__hugurEscapeHandledOverlay) {
+        if (!e.defaultPrevented) {
+          closeTopmostGenericModal();
+        }
+        return;
+      }
+      if (!e.defaultPrevented && typeof _paletteHooks.isSessionGenerating === "function" && _paletteHooks.isSessionGenerating(_getActiveSessionId())) {
+        e.preventDefault();
+        _paletteHooks.stopCurrentChatGeneration?.();
+      }
+      return;
+    }
+
+    // 3. Tab switching shortcuts: Ctrl/Cmd + 1..8 (when not inside an editable target)
+    if (modKey && !e.shiftKey && !e.altKey && e.key >= "1" && e.key <= "8") {
+      if (!isEditableTarget) {
+        e.preventDefault();
+        const tabs = ["chat", "cowork", "projects", "skills", "models", "cloud", "developer", "settings"];
+        const idx = parseInt(e.key, 10) - 1;
+        if (tabs[idx]) {
+          switchTab(tabs[idx]);
+        }
+        return;
+      }
+    }
+
+    // 4. Block Developer Tools and Save-As Browser Key Shortcuts
+    if (
+      e.key === "F12" ||
+      (e.ctrlKey && e.shiftKey && ["I", "i", "J", "j", "C", "c"].includes(e.key)) ||
+      (e.ctrlKey && ["u", "U", "s", "S", "p", "P"].includes(e.key))
+    ) {
+      // Allow Ctrl+S specifically inside code editor to save file
+      if ((e.key === "s" || e.key === "S") && currentTab === "projects") {
+        e.preventDefault();
+        if (!btnSaveFile?.disabled) {
+          _paletteHooks.saveCurrentProjectFile?.();
+        }
+        return;
+      }
+      e.preventDefault();
+    }
+  });
 }
+
+// 12. Native Desktop Context Menu & Message Selection Popover (Core Chat & Shell Surface)
+
+export function formatSelectionAsBlockquote(rawText) {
+  const normalized = String(rawText || "").replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  return normalized
+    .split("\n")
+    .map((line) => (line.trim() ? `> ${line}` : ">"))
+    .join("\n");
+}
+
+export function insertQuoteIntoChatInput(selectedText, mode = "ask") {
+  const quoteBlock = formatSelectionAsBlockquote(selectedText);
+  if (!quoteBlock) return false;
+  if (typeof switchTab === "function") {
+    switchTab("chat");
+  }
+  const inputEl = chatInput || document.getElementById("chat-input");
+  if (!inputEl) return false;
+
+  const existingDraft = String(inputEl.value || "");
+  const trimmedDraft = existingDraft.trim();
+  let nextValue;
+  if (mode === "explain") {
+    nextValue = trimmedDraft
+      ? `${quoteBlock}\n\nExplain this:\n${existingDraft}`
+      : `${quoteBlock}\n\nExplain this in detail.`;
+  } else {
+    nextValue = trimmedDraft
+      ? `${quoteBlock}\n\n${existingDraft}`
+      : `${quoteBlock}\n\n`;
+  }
+
+  inputEl.value = nextValue;
+  inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+  inputEl.focus();
+  if (typeof inputEl.setSelectionRange === "function") {
+    const endPos = inputEl.value.length;
+    inputEl.setSelectionRange(endPos, endPos);
+  }
+  return true;
+}
+
+export function setupMessageSelectionPopover() {
+  const popover = document.getElementById("msg-selection-popover");
+  const btnAsk = document.getElementById("btn-sel-popover-ask");
+  const btnExplain = document.getElementById("btn-sel-popover-explain");
+  if (!popover || popover._hugurSelectionPopoverWired) return;
+  popover._hugurSelectionPopoverWired = true;
+
+  let currentSelectionText = "";
+
+  function hidePopover() {
+    if (!popover.classList.contains("hidden")) {
+      popover.classList.add("hidden");
+    }
+    currentSelectionText = "";
+  }
+
+  function isEditableOrExcludedNode(node) {
+    const el = node && node.nodeType === 1 ? node : node?.parentElement;
+    if (!el || typeof el.closest !== "function") return true;
+    if (
+      el.closest(
+        "input, textarea, [contenteditable='true'], .msg-header, .msg-footer-actions, .code-copy-btn, .btn-copy-code, .compare-col-header, .compare-col-actions, .compare-toolbar, .compare-footer-bar, .compare-council-header, summary, button, #msg-selection-popover"
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function updatePopoverFromSelection() {
+    const sel = window.getSelection ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      hidePopover();
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      hidePopover();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const commonEl = range.commonAncestorContainer.nodeType === 1
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement;
+    if (!commonEl || typeof commonEl.closest !== "function") {
+      hidePopover();
+      return;
+    }
+    const surface = commonEl.closest(CHAT_CONTENT_SURFACE_SELECTOR);
+    const startEl = range.startContainer.nodeType === 1
+      ? range.startContainer
+      : range.startContainer.parentElement;
+    const endEl = range.endContainer.nodeType === 1
+      ? range.endContainer
+      : range.endContainer.parentElement;
+    const startCol = startEl && typeof startEl.closest === "function"
+      ? startEl.closest(".compare-column")
+      : null;
+    const endCol = endEl && typeof endEl.closest === "function"
+      ? endEl.closest(".compare-column")
+      : null;
+    if (
+      !surface ||
+      !surface.closest(".message") ||
+      startCol !== endCol ||
+      isEditableOrExcludedNode(range.startContainer) ||
+      isEditableOrExcludedNode(range.endContainer)
+    ) {
+      hidePopover();
+      return;
+    }
+
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      hidePopover();
+      return;
+    }
+
+    currentSelectionText = text;
+    popover.classList.remove("hidden");
+
+    const popW = popover.offsetWidth || 152;
+    const popH = popover.offsetHeight || 36;
+    const margin = 8;
+    const viewportW = window.innerWidth || 1280;
+    const viewportH = window.innerHeight || 720;
+
+    let left = rect.left + (rect.width / 2) - (popW / 2);
+    let top = rect.top - popH - 8;
+    if (top < margin) {
+      top = rect.bottom + 8;
+    }
+    left = Math.max(margin, Math.min(left, viewportW - popW - margin));
+    top = Math.max(margin, Math.min(top, viewportH - popH - margin));
+
+    popover.style.left = `${Math.round(left)}px`;
+    popover.style.top = `${Math.round(top)}px`;
+  }
+
+  document.addEventListener("mouseup", (e) => {
+    if (popover.contains(e.target)) return;
+    setTimeout(updatePopoverFromSelection, 0);
+  });
+
+  document.addEventListener("keyup", (e) => {
+    if (e.key === "Escape") {
+      hidePopover();
+      return;
+    }
+    if (popover.contains(e.target)) return;
+    updatePopoverFromSelection();
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !popover.classList.contains("hidden")) {
+      e.preventDefault();
+      e.stopPropagation();
+      hidePopover();
+    }
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (!popover.contains(e.target)) {
+      hidePopover();
+    }
+  });
+
+  const msgContainer = messagesList || document.getElementById("messages-list");
+  if (msgContainer) {
+    msgContainer.addEventListener("scroll", hidePopover, { passive: true });
+  }
+  window.addEventListener("scroll", hidePopover, { passive: true });
+  window.addEventListener("resize", hidePopover);
+  window.addEventListener("blur", hidePopover);
+
+  btnAsk?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const quoted = currentSelectionText || (window.getSelection ? window.getSelection().toString().trim() : "");
+    hidePopover();
+    window.getSelection?.()?.removeAllRanges();
+    insertQuoteIntoChatInput(quoted, "ask");
+  });
+
+  btnExplain?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const quoted = currentSelectionText || (window.getSelection ? window.getSelection().toString().trim() : "");
+    hidePopover();
+    window.getSelection?.()?.removeAllRanges();
+    insertQuoteIntoChatInput(quoted, "explain");
+  });
+}
+
+export function setupDesktopContextMenu() {
+  if (setupDesktopContextMenu._wired) return;
+  setupDesktopContextMenu._wired = true;
+
+  const ctxMenu = document.getElementById("desktop-context-menu");
+  const ctxCopy = document.getElementById("ctx-copy");
+  const ctxCut = document.getElementById("ctx-cut");
+  const ctxPaste = document.getElementById("ctx-paste");
+  const ctxQuoteChat = document.getElementById("ctx-quote-chat");
+  const ctxExplainSelection = document.getElementById("ctx-explain-selection");
+  const ctxWebSearch = document.getElementById("ctx-web-search");
+  const ctxSearchDivider = document.getElementById("ctx-search-divider");
+  const ctxSelectAll = document.getElementById("ctx-select-all");
+
+  let activeTarget = null;
+  let activeSelectedText = "";
+
+  function getMenuItems() {
+    return ctxMenu ? Array.from(ctxMenu.querySelectorAll(".ctx-item")) : [];
+  }
+
+  function getFocusableItems() {
+    return getMenuItems().filter((btn) => btn.style.display !== "none" && !btn.disabled);
+  }
+
+  function setRovingFocus(targetBtn) {
+    getMenuItems().forEach((btn) => {
+      btn.setAttribute("tabindex", btn === targetBtn ? "0" : "-1");
+    });
+    if (targetBtn) targetBtn.focus();
+  }
+
+  function hideContextMenu(options = {}) {
+    if (!ctxMenu || ctxMenu.classList.contains("hidden")) return;
+    const { restoreFocus = false } = options || {};
+    ctxMenu.classList.add("hidden");
+    getMenuItems().forEach((btn) => btn.setAttribute("tabindex", "-1"));
+    if (restoreFocus && activeTarget && activeTarget.isConnected && typeof activeTarget.focus === "function") {
+      activeTarget.focus();
+    }
+  }
+
+  // Intercept Right-Click Globally to Eliminate Browser Devtools/Save-As Menu
+  window.addEventListener("contextmenu", (e) => {
+    e.preventDefault(); // Eliminates default browser context menu (Inspect, Save as, etc.)
+
+    activeTarget = e.target;
+    activeSelectedText = window.getSelection() ? window.getSelection().toString().trim() : "";
+
+    const isEditable = activeTarget && (
+      activeTarget.tagName === "INPUT" ||
+      activeTarget.tagName === "TEXTAREA" ||
+      activeTarget.isContentEditable
+    );
+
+    // If neither editable nor has selected text, keep clean desktop window feel (no popup)
+    if (!isEditable && !activeSelectedText) {
+      hideContextMenu({ restoreFocus: false });
+      return;
+    }
+
+    if (!ctxMenu) return;
+
+    // Toggle menu actions
+    if (ctxCut) ctxCut.style.display = isEditable ? "flex" : "none";
+    if (ctxPaste) ctxPaste.style.display = isEditable ? "flex" : "none";
+    if (ctxCopy) ctxCopy.disabled = !activeSelectedText && !isEditable;
+
+    if (activeSelectedText) {
+      if (ctxQuoteChat) ctxQuoteChat.style.display = "flex";
+      if (ctxExplainSelection) ctxExplainSelection.style.display = "flex";
+      if (ctxWebSearch) {
+        ctxWebSearch.style.display = "flex";
+        const shortQ = activeSelectedText.length > 20 ? activeSelectedText.slice(0, 18) + "..." : activeSelectedText;
+        const textSpan = document.getElementById("ctx-web-search-text");
+        if (textSpan) textSpan.textContent = `Search Web for "${shortQ}"`;
+      }
+      if (ctxSearchDivider) ctxSearchDivider.style.display = "block";
+    } else {
+      if (ctxQuoteChat) ctxQuoteChat.style.display = "none";
+      if (ctxExplainSelection) ctxExplainSelection.style.display = "none";
+      if (ctxWebSearch) ctxWebSearch.style.display = "none";
+      if (ctxSearchDivider) ctxSearchDivider.style.display = "none";
+    }
+
+    // Position context menu
+    ctxMenu.classList.remove("hidden");
+    const menuWidth = ctxMenu.offsetWidth || 200;
+    const menuHeight = ctxMenu.offsetHeight || 160;
+    let posX = e.clientX;
+    let posY = e.clientY;
+
+    // Keyboard-triggered contextmenu (Shift+F10 / ContextMenu key) reports (0, 0)
+    if (posX === 0 && posY === 0 && activeTarget && typeof activeTarget.getBoundingClientRect === "function") {
+      const rect = activeTarget.getBoundingClientRect();
+      posX = rect.left + Math.min(24, rect.width / 2);
+      posY = rect.bottom + 4;
+    }
+
+    if (posX + menuWidth > window.innerWidth) posX = window.innerWidth - menuWidth - 8;
+    if (posY + menuHeight > window.innerHeight) posY = window.innerHeight - menuHeight - 8;
+
+    ctxMenu.style.left = `${Math.max(8, posX)}px`;
+    ctxMenu.style.top = `${Math.max(8, posY)}px`;
+
+    // Move roving focus to the first visible enabled item
+    const focusable = getFocusableItems();
+    if (focusable.length > 0) {
+      setRovingFocus(focusable[0]);
+    }
+  });
+
+  // Keyboard navigation within context menu (WAI-ARIA APG Menu pattern)
+  ctxMenu?.addEventListener("keydown", (e) => {
+    if (ctxMenu.classList.contains("hidden")) return;
+
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      hideContextMenu({ restoreFocus: true });
+      return;
+    }
+
+    if (e.key === "Tab") {
+      e.preventDefault();
+      hideContextMenu({ restoreFocus: true });
+      return;
+    }
+
+    const focusable = getFocusableItems();
+    if (focusable.length === 0) return;
+
+    const currentIndex = focusable.indexOf(document.activeElement);
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const nextIndex = currentIndex === -1 ? 0 : (currentIndex + 1) % focusable.length;
+      setRovingFocus(focusable[nextIndex]);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prevIndex = currentIndex === -1 ? focusable.length - 1 : (currentIndex - 1 + focusable.length) % focusable.length;
+      setRovingFocus(focusable[prevIndex]);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setRovingFocus(focusable[0]);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setRovingFocus(focusable[focusable.length - 1]);
+    }
+  });
+
+  // Hide context menu on click, blur, or resize
+  window.addEventListener("click", () => hideContextMenu({ restoreFocus: false }));
+  window.addEventListener("blur", () => hideContextMenu({ restoreFocus: false }));
+  window.addEventListener("resize", () => hideContextMenu({ restoreFocus: false }));
+
+  // Context Actions
+  ctxCopy?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: true });
+    if (activeSelectedText) {
+      _paletteHooks.copyToClipboard?.(activeSelectedText);
+    } else if (activeTarget && typeof activeTarget.value === "string") {
+      _paletteHooks.copyToClipboard?.(activeTarget.value);
+    }
+  });
+
+  ctxCut?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: true });
+    if (activeTarget && typeof activeTarget.value === "string") {
+      const start = activeTarget.selectionStart || 0;
+      const end = activeTarget.selectionEnd || activeTarget.value.length;
+      const sel = activeTarget.value.substring(start, end);
+      if (sel) {
+        _paletteHooks.copyToClipboard?.(sel);
+        activeTarget.setRangeText("", start, end, "end");
+        activeTarget.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  });
+
+  ctxPaste?.addEventListener("click", async () => {
+    hideContextMenu({ restoreFocus: true });
+    if (activeTarget && typeof activeTarget.value === "string") {
+      try {
+        const text = await navigator.clipboard?.readText();
+        if (text) {
+          const start = activeTarget.selectionStart || activeTarget.value.length;
+          const end = activeTarget.selectionEnd || start;
+          activeTarget.setRangeText(text, start, end, "end");
+          activeTarget.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } catch {
+        showToast("Please press Ctrl+V to paste into field", "info");
+      }
+    }
+  });
+
+  ctxQuoteChat?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: false });
+    if (activeSelectedText) {
+      insertQuoteIntoChatInput(activeSelectedText, "ask");
+    }
+  });
+
+  ctxExplainSelection?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: false });
+    if (activeSelectedText) {
+      insertQuoteIntoChatInput(activeSelectedText, "explain");
+    }
+  });
+
+  ctxWebSearch?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: false });
+    if (activeSelectedText) {
+      switchTab("chat");
+      if (chatInput) {
+        chatInput.value = `/web ${activeSelectedText}`;
+        chatInput.focus();
+      }
+    }
+  });
+
+  ctxSelectAll?.addEventListener("click", () => {
+    hideContextMenu({ restoreFocus: true });
+    if (activeTarget && typeof activeTarget.select === "function") {
+      activeTarget.focus();
+      activeTarget.select();
+    } else {
+      window.getSelection()?.selectAllChildren(document.body);
+    }
+  });
+}
+

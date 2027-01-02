@@ -535,6 +535,10 @@ function createHarness(fetchImpl, options = {}) {
   sandbox._activeTriggerLabel = "Auto (Balanced Routing)";
   sandbox._activeHwProfile = "auto_balanced";
   sandbox._hwProfileInitialized = false;
+  sandbox.getLoadedFeatureModule = () => sandbox;
+  sandbox.callIfLoaded = (_mod, fn, ...args) => (typeof sandbox[fn] === "function" ? sandbox[fn](...args) : undefined);
+  sandbox.invokeLazyFeature = (_mod, fn, ...args) => (typeof sandbox[fn] === "function" ? sandbox[fn](...args) : undefined);
+  sandbox.ensureFeature = async () => sandbox;
   sandbox.uiState = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(MARKDOWN_CORE_SRC, sandbox, { filename: MARKDOWN_CORE_PATH });

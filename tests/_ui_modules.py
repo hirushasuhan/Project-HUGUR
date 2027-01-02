@@ -30,17 +30,22 @@ def _ordered_module_paths() -> list[Path]:
     main_js = (UI_MODULES_DIR / "main.js").read_text(encoding="utf-8")
     ordered: list[Path] = []
     seen: set[str] = set()
-    for match in re.finditer(
-        r'import\s+(?:[\s\S]*?\s+from\s+)?["\']\.\/([^"\']+\.js)["\'];',
-        main_js,
-    ):
-        rel = match.group(1)
+
+    def _add(rel: str) -> None:
         if rel == "compat/globals.js" or rel in seen:
-            continue
+            return
         cand = UI_MODULES_DIR / rel
         if cand.is_file():
             seen.add(rel)
             ordered.append(cand)
+
+    for match in re.finditer(
+        r'import\s+(?:[\s\S]*?\s+from\s+)?["\']\.\/([^"\']+\.js)["\'];',
+        main_js,
+    ):
+        _add(match.group(1))
+    for match in re.finditer(r'"([a-z0-9_]+/[a-z0-9_]+\.js)"', main_js):
+        _add(match.group(1))
     return ordered
 
 

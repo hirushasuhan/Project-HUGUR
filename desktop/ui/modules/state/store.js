@@ -414,6 +414,35 @@ export async function initBridgeConfig() {
 }
 
 // Cross-module state setters
+let _fallbackActivePresetId = null;
+
+export function getStoredActivePresetId() {
+  if (_fallbackActivePresetId !== null) return _fallbackActivePresetId;
+  try {
+    const stored =
+      typeof localStorage !== "undefined" ? localStorage.getItem("hugur_active_preset_id") : "";
+    _fallbackActivePresetId = typeof stored === "string" ? stored.trim() : "";
+  } catch {
+    _fallbackActivePresetId = "";
+  }
+  return _fallbackActivePresetId;
+}
+
+export function setStoredActivePresetId(nextPresetId) {
+  const normalized = typeof nextPresetId === "string" ? nextPresetId.trim() : "";
+  _fallbackActivePresetId = normalized;
+  try {
+    if (typeof localStorage !== "undefined") {
+      if (normalized) {
+        localStorage.setItem("hugur_active_preset_id", normalized);
+      } else {
+        localStorage.removeItem("hugur_active_preset_id");
+      }
+    }
+  } catch { /* ignore */ }
+  return normalized;
+}
+
 export function __set__visibilityListeners(next) {
   _visibilityListeners = next;
   return _visibilityListeners;

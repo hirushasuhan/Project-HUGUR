@@ -27,6 +27,7 @@ TOKENS_CSS = REPO_ROOT / "desktop" / "ui" / "styles" / "tokens.css"
 UI_DIR = REPO_ROOT / "desktop" / "ui"
 LOAD_SETTINGS_JS = UI_DIR / "modules" / "models" / "load_settings_drawer.js"
 MODEL_HUB_JS = UI_DIR / "modules" / "models" / "model_hub.js"
+UI_DRAWERS_JS = UI_DIR / "modules" / "ui" / "drawers.js"
 
 
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -350,9 +351,17 @@ class TestModelLoadSettingsDrawerMarkup(unittest.TestCase):
         self.assertIn("onDomReady(() => _initModelLoadSettingsDrawer())", drawer_js)
         self.assertIn("if (!managedByDisclosure)", drawer_js)
 
-        hub_js = MODEL_HUB_JS.read_text(encoding="utf-8")
-        self.assertIn('case "model-load-settings-drawer":', hub_js)
-        self.assertIn("closeModelLoadSettingsDrawer();", hub_js)
+        drawers_js = UI_DRAWERS_JS.read_text(encoding="utf-8")
+        self.assertIn('case "model-load-settings-drawer":', drawers_js)
+        self.assertIn("uiActionHandlers.closeModelLoadSettingsDrawer();", drawers_js)
+
+        main_js = (REPO_ROOT / "desktop" / "ui" / "modules" / "main.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            'callIfLoaded("load_settings_drawer", "closeModelLoadSettingsDrawer"',
+            main_js,
+        )
 
     def test_switch_contrast_tokens_meet_wcag_aa_in_dark_and_light_themes(
         self,
@@ -1362,6 +1371,20 @@ const sandbox = {
   refreshMemoryOptimizerPill: async () => {},
   closeCustomModelMenu: () => { menuClosedCount += 1; },
   openModelLoadSettingsDrawer: (m) => { drawerOpens.push(m); },
+  getLoadedFeatureModule: (name) => {
+    if (name === 'hardware_fit') return { hwFitCache: {}, refreshHardwareFitCache: sandbox.refreshHardwareFitCache, closeCustomModelMenu: sandbox.closeCustomModelMenu };
+    if (name === 'load_settings_drawer') return { openModelLoadSettingsDrawer: sandbox.openModelLoadSettingsDrawer };
+    return null;
+  },
+  callIfLoaded: (name, fn, ...args) => {
+    if (typeof sandbox[fn] === 'function') return sandbox[fn](...args);
+    return undefined;
+  },
+  invokeLazyFeature: (name, fn, ...args) => {
+    if (typeof sandbox[fn] === 'function') return sandbox[fn](...args);
+    return undefined;
+  },
+  ensureFeature: async (name) => sandbox.getLoadedFeatureModule(name),
   showToast: (msg, type, title) => { toasts.push({ msg, type, title }); },
   fetchBridgeJson: async (path, opts) => {
     fetchCalls.push({ path, opts });

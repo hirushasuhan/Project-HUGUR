@@ -27,25 +27,26 @@
   <link rel="stylesheet" href="styles/views/chat_messages.css?v=20261212" />
   <link rel="stylesheet" href="styles/views/chat_composer.css?v=20261212" />
   <link rel="stylesheet" href="styles/views/chat_overlays.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/projects.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/models.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/providers.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/cowork.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/tools.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/office.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/diagnostics_shell.css?v=20261212" />
+  <!-- Deferred view stylesheets: activated on demand (link.media = "all") by ensureStylesheet() in modules/core/feature_loader.js (and openui_host.js for openui_theme.css) -->
+  <link rel="stylesheet" href="styles/views/projects.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/models.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/providers.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/cowork.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/tools.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/office.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/diagnostics_shell.css?v=20261212" media="not all" />
   <link rel="stylesheet" href="styles/views/responsive.css?v=20261212" />
   <link rel="stylesheet" href="styles/views/drawers.css?v=20261212" />
   <link rel="stylesheet" href="styles/views/drawers_artifacts.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/model_hub.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/developer.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/security_diagnostics.css?v=20261212" />
+  <link rel="stylesheet" href="styles/views/model_hub.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/developer.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/security_diagnostics.css?v=20261212" media="not all" />
   <link rel="stylesheet" href="styles/views/onboarding.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/cowork_composer.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/prompts_presets.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/presets_drawer.css?v=20261212" />
-  <link rel="stylesheet" href="styles/views/settings_panel.css?v=20261212" />
-  <link rel="stylesheet" href="openui_theme.css?v=20261212" />
+  <link rel="stylesheet" href="styles/views/cowork_composer.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/prompts_presets.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/presets_drawer.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="styles/views/settings_panel.css?v=20261212" media="not all" />
+  <link rel="stylesheet" href="openui_theme.css?v=20261212" media="not all" />
   <!-- FINDING-09: Removed external Google Fonts links; using system font stack in CSS -->
 </head>
 <body class="font-jetbrains">
@@ -205,7 +206,12 @@
               <svg class="box-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>
               <label id="header-model-select-label" for="header-model-select" class="nav-control-label">Model:</label>
               <select id="header-model-select" class="nav-control-select hidden-accessible" aria-labelledby="header-model-select-label" aria-label="Select AI Model or Strategy" title="Select AI Model or Strategy">
-                <option value="">Loading installed models...</option>
+                <optgroup label="Auto-Routing Strategies">
+                  <option value="auto">Auto (Smart Router)</option>
+                  <option value="auto:fast">Fast (Speed Optimized)</option>
+                  <option value="auto:smart">Smart (Reasoning / Quality)</option>
+                  <option value="fusion">Fusion (Multi-Model)</option>
+                </optgroup>
               </select>
               <button type="button" class="compare-mode-toggle" id="btn-compare-mode-toggle" aria-pressed="false" title="Compare 2 to 4 models side by side">
                 <svg class="compare-toggle-icon" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="7" height="16" rx="1"></rect><rect x="14" y="4" width="7" height="16" rx="1"></rect></svg>
@@ -6302,10 +6308,9 @@
   <script src="a11y_live.js?v=20261212"></script>
   <script src="markdown_core.js?v=20261221"></script>
   <script src="rich_render.js?v=20261221"></script>
-  <script src="openui_host.js?v=20261210"></script>
   <script src="csp_sanitizer.js?v=20261224"></script>
+  <script src="openui_host.js?v=20261210"></script>
   <script src="mcp_app_host.js?v=20261209b"></script>
-  <script src="assets/artifact_preview_host.js?v=20261221"></script>
   <script src="poller.js?v=20261212"></script>
   <script src="sse_stream.js?v=20261223"></script>
   <script src="keyboard_menu_helper.js?v=20261212"></script>

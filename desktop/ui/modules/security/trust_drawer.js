@@ -11,14 +11,17 @@ import {
   loadAgencyCatalog,
 } from "../chat/followups.js";
 import {
-  activateProject,
   activeProjectName,
   activeProjectPath,
-  browseAndActivateProjectFolder,
-  loadProjects,
   pathsMatch,
   wireDevServerStopButtons,
 } from "../chat/renderer.js";
+import {
+  activateProject,
+  browseAndActivateProjectFolder,
+  loadProjects,
+} from "../projects/workspace_providers.js";
+import { ensureFeature } from "../core/feature_loader.js";
 import {
   AriaTabController,
   BridgeConnectionStore,
@@ -47,7 +50,7 @@ import {
 } from "../client/bridge.js";
 import { _trackedSoloCoworkTasks, showToast, switchTab } from "../client/lifecycle.js";
 import { loadCoworkData } from "../cowork/cowork_controller.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
+import { DisclosureOverlayController } from "../ui/drawers.js";
 import {
   OFFICE_ROLE_UI,
   __set__activeOfficeRunId,
@@ -793,31 +796,44 @@ export const TrustStateStore = {
 
 export function openMcpServerInStudio(serverName) {
   const targetName = String(serverName || "").trim();
-  if (targetName && typeof _mcpSelectedServerName !== "undefined") {
-    __set__mcpSelectedServerName(targetName);
-  }
+  const applySelectionAndFocus = () => {
+    if (targetName && typeof _mcpSelectedServerName !== "undefined") {
+      __set__mcpSelectedServerName(targetName);
+    }
+    if (typeof renderMcpInspector === "function") {
+      renderMcpInspector();
+    }
+    const focusTarget =
+      (targetName
+        ? Array.from(document.querySelectorAll("#mcp-inspector-server-strip .mcp-server-pill")).find(
+            (el) => el.dataset && el.dataset.server === targetName
+          )
+        : null) ||
+      document.querySelector('#mcp-inspector-server-badges [role="switch"]');
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      focusTarget.focus();
+    }
+  };
+  applySelectionAndFocus();
   if (typeof TrustStateStore !== "undefined" && typeof TrustStateStore.setDrawerOpen === "function") {
     TrustStateStore.setDrawerOpen(false, { restoreFocus: false });
   }
   if (typeof switchTab === "function") {
     switchTab("skills");
   }
-  if (typeof renderMcpInspector === "function") {
-    renderMcpInspector();
-  }
+  const ensureAndSelect = async () => {
+    if (typeof ensureFeature === "function") {
+      await ensureFeature("virtual_office");
+    }
+    if (typeof loadMcpServers === "function") {
+      await loadMcpServers(true);
+    }
+    applySelectionAndFocus();
+  };
+  ensureAndSelect().catch(() => {});
   const splitEl = document.getElementById("mcp-studio-split");
   if (splitEl && typeof splitEl.scrollIntoView === "function") {
     splitEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }
-  const focusTarget =
-    (targetName
-      ? Array.from(document.querySelectorAll("#mcp-inspector-server-strip .mcp-server-pill")).find(
-          (el) => el.dataset && el.dataset.server === targetName
-        )
-      : null) ||
-    document.querySelector('#mcp-inspector-server-badges [role="switch"]');
-  if (focusTarget && typeof focusTarget.focus === "function") {
-    focusTarget.focus();
   }
 }
 

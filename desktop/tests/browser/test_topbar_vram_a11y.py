@@ -184,7 +184,12 @@ class TestTopbarVramA11yBrowser(unittest.TestCase):
             "typeof updateUnifiedHeaderTrigger === 'function' && typeof renderRuntimeTelemetry === 'function'"
         )
         page.evaluate(
-            "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
+            """() => {
+                if (typeof pauseRuntimeTelemetryStream === 'function') {
+                    pauseRuntimeTelemetryStream();
+                }
+                return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            }"""
         )
         return browser, context, page
 

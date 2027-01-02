@@ -1,6 +1,20 @@
 /* HUGUR Studio — Branches & Documents Drawers */
 
 @layer views {
+  /* Keep deferred right-side drawers collapsed before lazy view CSS loads on demand */
+  .prompts-drawer.collapsed,
+  .preset-editor-drawer.collapsed,
+  .security-drawer.collapsed {
+    width: 0;
+    min-width: 0;
+    max-width: 0;
+    overflow: hidden;
+    border-left: none;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
   /* ==========================================================================
      ConversationDAG: Version Switcher, Footer Actions & Right-Side Branches Drawer
      ========================================================================== */
@@ -494,6 +508,9 @@
     background: var(--surface-elevated);
     animation: rag-skeleton-pulse 1.4s ease-in-out infinite;
   }
+  .collapsed .rag-skeleton-line {
+    animation: none;
+  }
   .rag-skeleton-line.is-title {
     width: 62%;
   }
@@ -831,5 +848,21 @@
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     color: var(--text-dim);
+  }
+
+  .hugur-aux-drawer {
+    position: fixed;
+    top: 38px;
+    right: 0;
+    width: 460px;
+    max-width: 92vw;
+    bottom: 0;
+    z-index: var(--z-drawer);
+    background: var(--bg-surface);
+    color: var(--text-main);
+    border-left: 1px solid var(--border-frost);
+    display: none;
+    flex-direction: column;
+    box-shadow: var(--shadow-drawer-left);
   }
 }

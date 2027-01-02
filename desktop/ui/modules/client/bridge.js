@@ -1,23 +1,33 @@
 // HUGUR Studio ES Module: api/bridge.js
-import { invokeTauri, isAppWindowHidden, showToast } from "./lifecycle.js";
+import {
+  invokeTauri,
+  isAppWindowHidden,
+  showToast,
+  syncSettingsCategoryTabDom,
+  updateComposerPrivacyBar,
+  updateInternetUIState,
+} from "./lifecycle.js";
 import { API_BASE } from "../state/store.js";
 
 const _bridgeHooks = {
   updateEngineHealthPopoverState: null,
   checkServerHealth: null,
   maybePrependHistoryOnScroll: null,
+  syncMemoryToggleUI: () => {},
+  setAutoTitleEnabled: () => {},
+  isAutoTitleEnabled: () => true,
+  populateTitleGenerationModelSelectors: () => {},
+  setTitleGenerationModel: () => {},
+  getTitleGenerationModel: () => "",
+  getAvailableModels: () => [],
 };
 
 export function registerBridgeHooks(hooks = {}) {
   if (!hooks || typeof hooks !== "object") return;
-  if (typeof hooks.updateEngineHealthPopoverState === "function") {
-    _bridgeHooks.updateEngineHealthPopoverState = hooks.updateEngineHealthPopoverState;
-  }
-  if (typeof hooks.checkServerHealth === "function") {
-    _bridgeHooks.checkServerHealth = hooks.checkServerHealth;
-  }
-  if (typeof hooks.maybePrependHistoryOnScroll === "function") {
-    _bridgeHooks.maybePrependHistoryOnScroll = hooks.maybePrependHistoryOnScroll;
+  for (const [key, val] of Object.entries(hooks)) {
+    if (key in _bridgeHooks && typeof val === "function") {
+      _bridgeHooks[key] = val;
+    }
   }
 }
 
@@ -36,7 +46,6 @@ export function assertBridgeHooksRegistered() {
 
 const _elById = (id) => (typeof document !== "undefined" ? document.getElementById(id) : null);
 const _qsAll = (selector) => (typeof document !== "undefined" ? document.querySelectorAll(selector) : []);
-
 export let _ignoreProgrammaticMessagesScroll = false;
 export let _programmaticMessagesScrollToken = 0;
 export let isMessagesListSticky = true;
@@ -1513,6 +1522,213 @@ export function initAccessibilityEnhancer({ deferHidden = true } = {}) {
   });
 }
 
+export let currentColorMode = "dark"; // "dark" | "light" | "auto"
+
+export function setColorMode(mode, save = true) {
+  currentColorMode = mode;
+  let effectiveMode = mode;
+  if (mode === "auto") {
+    effectiveMode = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (effectiveMode === "light") {
+    document.documentElement.setAttribute("data-theme", "light");
+    if (themeMeta) themeMeta.setAttribute("content", "#ffffff");
+    const iconMoon = document.querySelector(".theme-icon.icon-moon");
+    const iconSun = document.querySelector(".theme-icon.icon-sun");
+    const text = document.getElementById("theme-mode-text");
+    if (iconMoon) iconMoon.classList.add("hidden");
+    if (iconSun) iconSun.classList.remove("hidden");
+    if (text) text.textContent = "Light";
+  } else {
+    document.documentElement.setAttribute("data-theme", "dark");
+    if (themeMeta) themeMeta.setAttribute("content", "#000000");
+    const iconMoon = document.querySelector(".theme-icon.icon-moon");
+    const iconSun = document.querySelector(".theme-icon.icon-sun");
+    const text = document.getElementById("theme-mode-text");
+    if (iconMoon) iconMoon.classList.remove("hidden");
+    if (iconSun) iconSun.classList.add("hidden");
+    if (text) text.textContent = "Dark";
+  }
+
+  const radio = document.querySelector(`input[name="setting-color-mode"][value="${mode}"]`);
+  if (radio) radio.checked = true;
+
+  invokeTauri("set_window_theme", { dark: effectiveMode !== "light" });
+
+  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.rehydrateForTheme === "function") {
+    window.HugurRichRender.rehydrateForTheme(document);
+  }
+
+  if (save) {
+    localStorage.setItem("pai_color_mode", mode);
+  }
+}
+
+export let currentMotionMode = "auto"; // "auto" | "reduce" | "full"
+
+export function setMotionMode(mode, save = true) {
+  const normalized = (mode === "reduce" || mode === "full" || mode === "auto") ? mode : "auto";
+  currentMotionMode = normalized;
+  let reduced = false;
+  if (normalized === "reduce") {
+    reduced = true;
+  } else if (normalized === "auto") {
+    reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+
+  document.documentElement.setAttribute("data-reduced-motion", reduced ? "true" : "false");
+
+  const radio = document.querySelector(`input[name="setting-motion-mode"][value="${normalized}"]`);
+  if (radio) radio.checked = true;
+
+  if (save) {
+    localStorage.setItem("pai_reduced_motion", normalized);
+  }
+}
+
+
+export function applySettings(cfg) {
+  // Fonts
+  document.body.classList.remove("font-jetbrains", "font-fira", "font-cascadia", "font-consolas", "font-inter");
+  document.body.classList.add(`font-${cfg.font || 'jetbrains'}`);
+
+  if (cfg.size) {
+    document.documentElement.style.setProperty("--font-mono-size", cfg.size);
+    if (codeEditorTextarea) codeEditorTextarea.style.fontSize = cfg.size;
+  }
+
+  // Strip any legacy multi-color themes; only pure monochrome Dark/Light mode applies
+  document.body.classList.remove("theme-pai-cyber", "theme-electric-cyan", "theme-neon-purple", "theme-monokai-matrix");
+}
+
+export function applyStoredSettings() {
+  try {
+    document.body.classList.remove("theme-pai-cyber", "theme-electric-cyan", "theme-neon-purple", "theme-monokai-matrix");
+    const savedColorMode = localStorage.getItem("pai_color_mode") || "dark";
+    setColorMode(savedColorMode, false);
+
+    const savedMotionMode = localStorage.getItem("pai_reduced_motion") || "auto";
+    setMotionMode(savedMotionMode, false);
+
+    const stored = localStorage.getItem("pai_settings");
+    if (stored) {
+      const cfg = JSON.parse(stored);
+      applySettings(cfg);
+      if (settingFontFamily) settingFontFamily.value = cfg.font || "jetbrains";
+      if (settingFontSize) settingFontSize.value = cfg.size || "13px";
+    }
+
+    const savedCloseBehavior = localStorage.getItem("pai_close_behavior") || "tray";
+    const radioClose = document.querySelector(`input[name="setting-close-behavior"][value="${savedCloseBehavior}"]`);
+    if (radioClose) radioClose.checked = true;
+    invokeTauri("set_close_behavior", { toTray: savedCloseBehavior === "tray" });
+
+    const savedNotify = localStorage.getItem("pai_notify_complete") !== "false";
+    const chkNotify = document.getElementById("setting-notify-complete");
+    if (chkNotify) chkNotify.checked = savedNotify;
+
+    const savedTempDefault = localStorage.getItem("pai_temp_chat_default") === "true";
+    const chkTempDefault = document.getElementById("setting-temp-chat-default");
+    if (chkTempDefault) chkTempDefault.checked = savedTempDefault;
+
+    _bridgeHooks.setAutoTitleEnabled?.(_bridgeHooks.isAutoTitleEnabled?.());
+    const availModels = _bridgeHooks.getAvailableModels?.();
+    _bridgeHooks.populateTitleGenerationModelSelectors?.(Array.isArray(availModels) ? availModels : []);
+    _bridgeHooks.setTitleGenerationModel?.(_bridgeHooks.getTitleGenerationModel?.());
+
+    try {
+      const savedSettingsTab = sessionStorage.getItem("pai_settings_active_tab");
+      if (savedSettingsTab && ["general", "voice", "integrations", "updates"].includes(savedSettingsTab)) {
+        syncSettingsCategoryTabDom(savedSettingsTab);
+      }
+    } catch { /* ignore */ }
+  } catch (e) {
+    console.warn("Could not read stored settings:", e);
+  }
+}
+
+
+export function updateActiveVersionDisplay(version) {
+  if (!version) return;
+  const cleanV = String(version).trim().replace(/^v/, "");
+  const badgeVer = document.getElementById("badge-current-version");
+  const statusTitle = document.getElementById("update-status-title");
+  const modalCurrVer = document.getElementById("modal-curr-ver");
+  if (badgeVer) {
+    badgeVer.textContent = `v${cleanV} (Installed)`;
+  }
+  if (
+    statusTitle &&
+    (statusTitle.textContent.trim() === "Checking update status..." ||
+      /^HUGUR Studio v/.test(statusTitle.textContent.trim()))
+  ) {
+    statusTitle.textContent = `HUGUR Studio v${cleanV}`;
+  }
+  if (modalCurrVer) {
+    modalCurrVer.textContent = `v${cleanV}`;
+  }
+}
+
+// Server Health Heartbeat
+export function applyHealthStatusPayload(data) {
+  if (!data || typeof data !== "object") return false;
+  const bridgeOk = data.bridge_ok !== false;
+  const ollamaOnline = data.ollama_online !== undefined
+    ? Boolean(data.ollama_online)
+    : undefined;
+  const effectiveStatus = data.engine_status || data.status || (ollamaOnline ? "ready" : "degraded");
+
+  BridgeConnectionStore.setStatus({
+    bridgeOk,
+    ollamaOnline,
+    status: effectiveStatus,
+  });
+
+  if (data.version && typeof updateActiveVersionDisplay === "function") {
+    updateActiveVersionDisplay(data.version);
+  }
+  if (data.internet_enabled !== undefined || data.factcheck_enabled !== undefined) {
+    const isOnline = data.internet_enabled !== undefined
+      ? Boolean(data.internet_enabled)
+      : Boolean(toggleInternet && toggleInternet.checked);
+    const isFactcheck = data.factcheck_enabled !== undefined
+      ? Boolean(isOnline && data.factcheck_enabled)
+      : Boolean(isOnline && toggleFactcheck && toggleFactcheck.checked);
+    const internetChanged = Boolean(toggleInternet && toggleInternet.checked !== isOnline);
+    const factcheckChanged = Boolean(toggleFactcheck && toggleFactcheck.checked !== isFactcheck);
+    if (toggleInternet) toggleInternet.checked = isOnline;
+    if (toggleFactcheck) toggleFactcheck.checked = isFactcheck;
+    if (internetChanged || factcheckChanged) {
+      updateInternetUIState(isOnline, data.active_model, isFactcheck);
+    } else {
+      updateComposerPrivacyBar(isOnline, isFactcheck);
+    }
+  }
+  if (data.memory_enabled !== undefined) {
+    _bridgeHooks.syncMemoryToggleUI?.(Boolean(data.memory_enabled));
+  }
+  return bridgeOk;
+}
+
+export async function checkServerHealth({ manual = false, statusPayload = null } = {}) {
+  if (!manual && statusPayload && typeof statusPayload === "object") {
+    return applyHealthStatusPayload(statusPayload);
+  }
+
+  const res = await fetchBridgeJson("/api/status", {
+    timeoutMs: manual ? 3000 : 2500,
+    skipHealthSync: true,
+  });
+
+  if (!res.ok || !res.data) {
+    BridgeConnectionStore.markOffline(res.message || "The local HUGUR bridge is unreachable.");
+    return false;
+  }
+
+  return applyHealthStatusPayload(res.data);
+}
 // Cross-module state setters
 export function __set__ignoreProgrammaticMessagesScroll(next) {
   _ignoreProgrammaticMessagesScroll = next;
@@ -1525,4 +1741,8 @@ export function __set__programmaticMessagesScrollToken(next) {
 export function __set_isMessagesListSticky(next) {
   isMessagesListSticky = next;
   return isMessagesListSticky;
+}
+export function __set_currentColorMode(next) {
+  currentColorMode = next;
+  return currentColorMode;
 }

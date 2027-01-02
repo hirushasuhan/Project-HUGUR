@@ -1,7 +1,10 @@
 // HUGUR Studio ES Module: diagnostics/health_logs.js
-import { AriaTabController } from "../client/bridge.js";
-import { showToast } from "../client/lifecycle.js";
+import { AriaTabController, updateActiveVersionDisplay } from "../client/bridge.js";
+import { showToast, switchTab } from "../client/lifecycle.js";
 import { API_BASE, hugurOpenExternalUrl } from "../state/store.js";
+import { buildDiagnosticsPlainTextSummary } from "./telemetry_bar.js";
+
+export { buildDiagnosticsPlainTextSummary, updateActiveVersionDisplay };
 
 const _healthLogsHooks = {
   getDisclosureOverlayController: null,
@@ -49,7 +52,6 @@ function _getDisclosureOverlayController() {
     ? _healthLogsHooks.getDisclosureOverlayController()
     : null;
 }
-
 
 // ==========================================================================
 // Engine Health Popover, Developer Log Drawer (SSE) & Diagnostics Exporter
@@ -184,38 +186,6 @@ export async function exportDiagnosticsBundle() {
       btn.textContent = prevText || "Download ZIP Bundle";
     }
   }
-}
-
-export function buildDiagnosticsPlainTextSummary(exportData) {
-  const doc = (exportData && exportData.doctor) || {};
-  const hw = doc.hardware || {};
-  const ram = doc.ram || {};
-  const sidecars = (exportData && exportData.sidecars) || {};
-  const traces = Array.isArray(exportData && exportData.traces) ? exportData.traces : [];
-  const logs = Array.isArray(exportData && exportData.logs) ? exportData.logs : [];
-  const errCount = logs.filter((l) => String(l.level || "").toUpperCase() === "ERROR").length;
-  const warnCount = logs.filter((l) => String(l.level || "").toUpperCase() === "WARN").length;
-  const recentErrors = logs
-    .filter((l) => String(l.level || "").toUpperCase() === "ERROR")
-    .slice(-3)
-    .map((l) => `  - [${l.ts || l.ts_iso || l.time || ""}] (${l.source || "bridge-server"}) ${l.message || ""}`);
-
-  const lines = [
-    "HUGUR Studio Diagnostics Summary (Redacted)",
-    `Generated: ${(exportData && (exportData.generated_at || exportData.exported_at)) || new Date().toISOString()}`,
-    `Version: ${(exportData && exportData.app_version) || "unknown"}`,
-    `OS: ${hw.os || doc.platform || "unknown"} | Python: ${doc.python_version || "unknown"}`,
-    `CPU: ${hw.cpu || "unknown"}`,
-    `RAM: ${ram.total_gb ?? hw.ram_total_gb ?? "?"} GB Total (${ram.available_gb ?? "?"} GB Free)`,
-    `Active Model: ${doc.active_model || "none"} | Internet: ${doc.internet_enabled ? "ON" : "OFF"}`,
-    `Sidecars: llama-server=${sidecars.llama_cpp_running ? "running" : sidecars.llama_cpp_available ? "ready" : "missing"}, sd-cli=${sidecars.sd_cpp_available ? "ready" : "missing"}`,
-    `Recent Traces: ${traces.length} | Buffered Logs: ${logs.length} (${errCount} ERROR, ${warnCount} WARN)`,
-  ];
-  if (recentErrors.length > 0) {
-    lines.push("Recent Errors:");
-    lines.push(...recentErrors);
-  }
-  return lines.join("\n");
 }
 
 export async function copyTextToClipboardSafe(text) {
@@ -526,21 +496,23 @@ export function setupDeveloperLogsAndHealth() {
         refreshRuntimeDiagnosticsSummary();
       },
     });
-    disclosureCtrl.register("developer-log-drawer", {
-      panel: "#developer-log-drawer",
-      triggers: [],
-      hiddenClass: "hidden",
-      initialFocus: "#log-search-input",
-      restoreFocusFallback: "#engine-ready-btn",
-      closeOnOutsideClick: false,
-      closeOnEscape: true,
-      onClose: (_panel, opts) => {
-        devLogDrawerOpen = false;
-        if (!opts || !opts._fromDevLogClose) {
-          stopDeveloperLogStream();
-        }
-      },
-    });
+    if (!disclosureCtrl.has("developer-log-drawer")) {
+      disclosureCtrl.register("developer-log-drawer", {
+        panel: "#developer-log-drawer",
+        triggers: [],
+        hiddenClass: "hidden",
+        initialFocus: "#log-search-input",
+        restoreFocusFallback: "#engine-ready-btn",
+        closeOnOutsideClick: false,
+        closeOnEscape: true,
+        onClose: (_panel, opts) => {
+          devLogDrawerOpen = false;
+          if (!opts || !opts._fromDevLogClose) {
+            stopDeveloperLogStream();
+          }
+        },
+      });
+    }
   }
 
   const closePopover = (opts = {}) => {
@@ -574,6 +546,9 @@ export function setupDeveloperLogsAndHealth() {
 
   document.getElementById("popover-open-diagnostics-btn")?.addEventListener("click", () => {
     closePopover();
+    if (typeof switchTab === "function") {
+      switchTab("settings");
+    }
     if (typeof _healthLogsHooks.navigateToSettingsDiagnostics === "function") {
       _healthLogsHooks.navigateToSettingsDiagnostics();
     }
@@ -697,23 +672,4 @@ export function setupDeveloperLogsAndHealth() {
   });
 }
 
-export function updateActiveVersionDisplay(version) {
-  if (!version) return;
-  const cleanV = String(version).trim().replace(/^v/, "");
-  const badgeVer = document.getElementById("badge-current-version");
-  const statusTitle = document.getElementById("update-status-title");
-  const modalCurrVer = document.getElementById("modal-curr-ver");
-  if (badgeVer) {
-    badgeVer.textContent = `v${cleanV} (Installed)`;
-  }
-  if (
-    statusTitle &&
-    (statusTitle.textContent.trim() === "Checking update status..." ||
-      /^HUGUR Studio v/.test(statusTitle.textContent.trim()))
-  ) {
-    statusTitle.textContent = `HUGUR Studio v${cleanV}`;
-  }
-  if (modalCurrVer) {
-    modalCurrVer.textContent = `v${cleanV}`;
-  }
-}
+

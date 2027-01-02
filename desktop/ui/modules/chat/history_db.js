@@ -55,7 +55,6 @@ import {
   renderChatHistorySidebar,
 } from "./folders.js";
 import { stripAttachmentForStorage } from "./followups.js";
-import { initChatImportUi } from "./import_modal.js";
 import { normalizeChatInferenceParams } from "./inference_params.js";
 import {
   btnChatHeaderTags,
@@ -72,9 +71,7 @@ import {
   projectEditorState,
 } from "../client/bridge.js";
 import { flushChatDrafts, loadChatDrafts, restoreChatDraftForSession, showToast } from "../client/lifecycle.js";
-import { closeChatToolsMenu } from "../models/hardware_fit.js";
-import { initDocumentsDrawer } from "../rag/documents_drawer.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
+import { callIfLoaded, invokeLazyFeature } from "../core/feature_loader.js";
 
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 export let chatFolders = [];
@@ -1788,8 +1785,10 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
   }
 
   // Guided Chat Import button, file input, and sidebar .json drag-and-drop
-  if (typeof initChatImportUi === "function") {
-    initChatImportUi();
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("import_modal", "initChatImportUi");
+  } else if (typeof globalThis.initChatImportUi === "function") {
+    globalThis.initChatImportUi();
   }
 
   // Chat header tags button
@@ -1915,8 +1914,10 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
       e.stopPropagation();
       const fmt = itemBtn.getAttribute("data-export-format") || "md";
       closeAllChatExportMenus();
-      if (typeof closeChatToolsMenu === "function") {
-        closeChatToolsMenu({ restoreFocus: false });
+      if (typeof callIfLoaded === "function") {
+        callIfLoaded("hardware_fit", "closeChatToolsMenu", { restoreFocus: false });
+      } else if (typeof globalThis.closeChatToolsMenu === "function") {
+        globalThis.closeChatToolsMenu({ restoreFocus: false });
       }
       exportChatSession(activeSessionId, fmt);
     });
@@ -2114,7 +2115,7 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
 
   btnClearAllHistory?.addEventListener("click", async () => {
     await ensureChatHistoryReady();
-    const choice = await showPaiConfirm({
+    const choice = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
       title: "Clear Conversation History",
       badge: "Destructive",
       badgeTone: "danger",
@@ -2145,7 +2146,11 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
   });
 
   initBranchesDrawer();
-  initDocumentsDrawer();
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("documents_drawer", "initDocumentsDrawer");
+  } else if (typeof globalThis.initDocumentsDrawer === "function") {
+    globalThis.initDocumentsDrawer();
+  }
   if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.init === "function") {
     window.HugurArtifactPreviewHost.init();
   }

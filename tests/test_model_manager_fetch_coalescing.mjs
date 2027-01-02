@@ -151,6 +151,8 @@ globalThis.HugurMarkdownCore = {
 const hwFitMod = await import("../desktop/ui/modules/models/hardware_fit.js");
 const hubMod = await import("../desktop/ui/modules/models/model_hub.js");
 const lifecycleMod = await import("../desktop/ui/modules/client/lifecycle.js");
+const featureLoaderMod = await import("../desktop/ui/modules/core/feature_loader.js");
+await featureLoaderMod.ensureTabFeatures("models");
 
 lifecycleMod.registerLifecycleHooks({
   loadInstalledModels: hwFitMod.loadInstalledModels,

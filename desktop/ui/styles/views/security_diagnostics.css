@@ -1,64 +1,8 @@
 @layer views {
   /* ==========================================================================
      Centralized Security & Verification Drawer + Inline Status Strip
+     (Topbar trigger button styles live in layout.css for immediate cold-start paint)
      ========================================================================== */
-  .security-drawer-toggle-btn {
-    height: 28px;
-    padding: 0 10px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border-frost);
-    background: var(--bg-elevated);
-    color: var(--text-main);
-    font-size: var(--text-xs);
-    font-weight: 500;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: border-color 0.15s ease, background-color 0.15s ease;
-  }
-
-  .security-drawer-toggle-btn:hover,
-  .security-drawer-toggle-btn.active {
-    border-color: var(--text-muted);
-    background: var(--bg-surface);
-  }
-
-  .sd-indicator-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: var(--radius-full);
-    background: var(--status-success);
-    flex-shrink: 0;
-  }
-
-  .sd-indicator-dot.amber,
-  .security-drawer-toggle-btn.has-pending .sd-indicator-dot {
-    background: var(--status-warn);
-    box-shadow: 0 0 0 2px var(--status-warn-bg);
-  }
-
-  .sd-indicator-dot.danger {
-    background: var(--status-danger);
-  }
-
-  .sd-count-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 16px;
-    height: 16px;
-    padding: 0 4px;
-    border-radius: var(--radius-full);
-    background: var(--status-warn-bg);
-    border: 1px solid var(--status-warn-border);
-    color: var(--status-warn-fg);
-    font-family: var(--font-mono);
-    font-size: var(--text-2xs);
-    font-weight: 600;
-    line-height: 1;
-  }
 
   /* Right-Side Docked Security & Verification Drawer */
   .security-drawer {

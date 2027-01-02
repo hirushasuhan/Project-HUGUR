@@ -10,6 +10,7 @@ import {
 import { activeSessionId, isTemporarySession, toggleTemporaryChatMode } from "../chat/dag_branches.js";
 import { __set_serverContextWindow, populateFollowUpModelSelector, serverContextWindow } from "../chat/followups.js";
 import { ensureChatHistoryReady } from "../chat/history_db.js";
+import { ensurePreviewHost } from "../core/feature_loader.js";
 import {
   BridgeConnectionStore,
   COMPARE_MAX_MODELS,
@@ -358,6 +359,14 @@ export function setupHardwareReadinessControls() {
     btnOpenHw._boundHw = true;
     btnOpenHw.addEventListener("click", async () => {
       syncLegacyApiBaseGlobal(API_BASE);
+      if (!window.HugurMcpAppHost && typeof ensurePreviewHost === "function") {
+        try {
+          await ensurePreviewHost("mcp_app");
+        } catch (err) {
+          showToast(`Failed to load MCP App Host: ${err.message}`, "error");
+          return;
+        }
+      }
       if (window.HugurMcpAppHost && typeof window.HugurMcpAppHost.openPane === "function") {
         try {
           const profSelEl = document.getElementById("setting-hw-profile");
@@ -2263,6 +2272,15 @@ export async function openModelInstallModal(modelInfo) {
 
   if (!modal) return;
 
+  const closeBtn = document.getElementById("btn-close-install-modal");
+  if (closeBtn && !closeBtn.dataset.installCloseFallbackBound) {
+    closeBtn.dataset.installCloseFallbackBound = "1";
+    closeBtn.addEventListener("click", () => {
+      modal.classList.add("hidden");
+      modal.style.display = "none";
+    });
+  }
+
   // Unhide modal immediately for instant click response and ensure display is flex
   modal.classList.remove("hidden");
   modal.style.display = "flex";
@@ -3826,7 +3844,7 @@ export function setupChatOptionsPopover() {
   const btnMoreSettings = document.getElementById("btn-chat-options-more-settings");
   if (btnMoreSettings) {
     btnMoreSettings.addEventListener("click", () => {
-      closeChatOptionsPopover({ restoreFocus: false });
+      closeChatOptionsPopover();
       if (typeof switchTab === "function") {
         switchTab("settings");
       }
@@ -3834,6 +3852,14 @@ export function setupChatOptionsPopover() {
   }
 
   syncChatOptionsUI();
+}
+
+export function initHardwareFit() {
+  setupCustomModelDropdown();
+  setupChatToolsMenu();
+  setupChatOptionsPopover();
+  setupHardwareReadinessControls();
+  setupCloudKeys();
 }
 
 export function updateVirtualModelsBarActive(modelName) {

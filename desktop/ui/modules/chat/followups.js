@@ -1,6 +1,5 @@
 // HUGUR Studio ES Module: chat/followups.js
 import { isSessionGenerating, saveChatSessions } from "./bulk_select.js";
-import { invokePromptTemplate } from "./compare.js";
 import {
   activeSessionId,
   getActiveAssistantVersion,
@@ -42,25 +41,11 @@ import {
   setChatDraft,
   showToast,
 } from "../client/lifecycle.js";
-import {
-  activeModel,
-  availableModels,
-  syncChatOptionsUI,
-  syncChatToolsBadge,
-} from "../models/hardware_fit.js";
-import { renderAgencyDirectory, renderAgencyDivisionOptions } from "../office/virtual_office.js";
-import {
-  fetchRagCollections,
-  ragCollections,
-  ragCollectionsLoadedOnce,
-  ragCollectionsLoading,
-  renderRagCollectionsList,
-} from "../rag/documents_drawer.js";
-import { renderHireCatalogDivisionOptions, renderHireCatalogResults, showPaiConfirm } from "../security/trust_drawer.js";
-import { escapeHtml } from "../settings/updater_controller.js";
+import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature, isFeatureLoaded } from "../core/feature_loader.js";
 import { API_BASE } from "../state/store.js";
 import { isChatInputComposing } from "./folders.js";
 import { chatSessions } from "./history_db.js";
+import { escapeHtml } from "./renderer.js";
 
 export let activeFollowupGhostText = "";
 export let activeRagCollectionIds = [];
@@ -324,7 +309,8 @@ export async function requestAndRenderFollowups(targetSessionId, storedRecord, b
   const controller = new AbortController();
   activeFollowupAbortController = controller;
 
-  const modelToUse = prefs.model || storedRecord.model || activeModel || "";
+  const _hwModFollowup = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit") : null;
+  const modelToUse = prefs.model || storedRecord.model || (_hwModFollowup ? _hwModFollowup.activeModel : globalThis.activeModel) || "";
   try {
     const resp = await fetch(`${API_BASE}/api/chat/followups`, {
       method: "POST",
@@ -415,7 +401,8 @@ export function setupPcControlBar() {
   if (selFollowupModel) {
     const savedModel = localStorage.getItem(FOLLOWUP_PREF_KEYS.model) || "";
     if (savedModel) {
-      populateFollowUpModelSelector(availableModels || []);
+      const _hwModSaved = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit") : null;
+      populateFollowUpModelSelector((_hwModSaved ? _hwModSaved.availableModels : globalThis.availableModels) || []);
       selFollowupModel.value = savedModel;
     }
     selFollowupModel.addEventListener("change", () => {
@@ -466,7 +453,7 @@ export function setupPcControlBar() {
       if (d && d.success) {
         chkPc.checked = !!d.control_enabled;
         if (btnAbort) btnAbort.classList.toggle("hidden", !d.control_enabled);
-        syncChatOptionsUI();
+        callIfLoaded("hardware_fit", "syncChatOptionsUI");
       }
     })
     .catch(() => {});
@@ -474,7 +461,7 @@ export function setupPcControlBar() {
   chkPc.addEventListener("change", async () => {
     const wantOn = chkPc.checked;
     if (wantOn) {
-      const ok = await showPaiConfirm({
+      const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
         title: "Enable PC Control Mode",
         badge: "Desktop Control",
         badgeTone: "warn",
@@ -487,7 +474,7 @@ export function setupPcControlBar() {
       });
       if (!ok) {
         chkPc.checked = false;
-        syncChatOptionsUI();
+        callIfLoaded("hardware_fit", "syncChatOptionsUI");
         return;
       }
     }
@@ -501,19 +488,19 @@ export function setupPcControlBar() {
       if (data.success) {
         chkPc.checked = !!data.control_enabled;
         if (btnAbort) btnAbort.classList.toggle("hidden", !data.control_enabled);
-        syncChatOptionsUI();
+        callIfLoaded("hardware_fit", "syncChatOptionsUI");
         showToast(
           data.control_enabled ? "PC Control Mode enabled (0,0 corner = Emergency Stop)" : "PC Control Mode disabled",
           data.control_enabled ? "info" : "success"
         );
       } else {
         chkPc.checked = !wantOn;
-        syncChatOptionsUI();
+        callIfLoaded("hardware_fit", "syncChatOptionsUI");
         showToast(data.error || "Failed to toggle PC Control Mode", "error");
       }
     } catch (err) {
       chkPc.checked = !wantOn;
-      syncChatOptionsUI();
+      callIfLoaded("hardware_fit", "syncChatOptionsUI");
       showToast(`PC Control error: ${err.message}`, "error");
     }
   });
@@ -828,10 +815,15 @@ export function setupSlashCommands() {
     );
     if (matchedEntry && matchedEntry._isPromptTemplate && matchedEntry._template) {
       chatAutocompleteController.close("slash", { restoreFocus: false });
-      if (typeof invokePromptTemplate === "function") {
-        invokePromptTemplate(matchedEntry._template, { fromSlash: true });
-        return;
-      }
+      Promise.resolve(
+        invokeLazyFeature("compare", "invokePromptTemplate", matchedEntry._template, { fromSlash: true })
+      ).catch((err) => {
+        console.warn("[followups] Failed to invoke prompt template:", err);
+        if (typeof showToast === "function") {
+          showToast("Failed to load prompt template feature.", "error");
+        }
+      });
+      return;
     }
     const isZeroArg = ZERO_ARG_SLASH_COMMANDS.has(lowerCmd);
     chatInput.value = isZeroArg ? cmd : (cmd + (cmd.includes(" ") ? "" : " "));
@@ -848,6 +840,16 @@ export function setupSlashCommands() {
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
+      if (typeof isFeatureLoaded === "function" && !isFeatureLoaded("compare") && typeof ensureFeature === "function") {
+        ensureFeature("compare")
+          .then((mod) => (mod && typeof mod.loadPromptTemplates === "function" ? mod.loadPromptTemplates() : undefined))
+          .then(() => {
+            if (chatInput.value.startsWith("/") && chatAutocompleteController.isOpen("slash")) {
+              renderSlashList(chatInput.value);
+            }
+          })
+          .catch(() => {});
+      }
       chatAutocompleteController.setActiveIndex("slash", 0, { sync: false });
       activeSlashIndex = 0;
       const { hasMatches, count } = renderSlashList(val);
@@ -965,14 +967,24 @@ export async function loadAgencyCatalog(forceRefresh = false) {
         BridgeConnectionStore.clearFailedPanel("agency-catalog");
       }
       if (typeof isSkillsViewActive === "function" ? isSkillsViewActive() : true) {
-        renderAgencyDivisionOptions();
-        renderAgencyDirectory();
+        if (typeof callIfLoaded === "function") {
+          callIfLoaded("virtual_office", "renderAgencyDivisionOptions");
+          callIfLoaded("virtual_office", "renderAgencyDirectory");
+        } else {
+          if (typeof globalThis.renderAgencyDivisionOptions === "function") globalThis.renderAgencyDivisionOptions();
+          if (typeof globalThis.renderAgencyDirectory === "function") globalThis.renderAgencyDirectory();
+        }
         _agencyDirectoryRendered = true;
       } else {
         _agencyDirectoryRendered = false;
       }
-      if (typeof renderHireCatalogDivisionOptions === "function") renderHireCatalogDivisionOptions();
-      if (typeof renderHireCatalogResults === "function") renderHireCatalogResults();
+      if (typeof callIfLoaded === "function") {
+        callIfLoaded("trust_drawer", "renderHireCatalogDivisionOptions");
+        callIfLoaded("trust_drawer", "renderHireCatalogResults");
+      } else {
+        if (typeof globalThis.renderHireCatalogDivisionOptions === "function") globalThis.renderHireCatalogDivisionOptions();
+        if (typeof globalThis.renderHireCatalogResults === "function") globalThis.renderHireCatalogResults();
+      }
       return agencyCatalog;
     }
     console.warn("Agency catalog load skipped/failed:", res.message || res.status);
@@ -1348,7 +1360,11 @@ export function toggleRagCollectionById(collectionId) {
     isNowActive = true;
   }
   if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
-  if (typeof renderRagCollectionsList === "function") renderRagCollectionsList();
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("documents_drawer", "renderRagCollectionsList");
+  } else if (typeof globalThis.renderRagCollectionsList === "function") {
+    globalThis.renderRagCollectionsList();
+  }
   if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
   return isNowActive;
 }
@@ -1415,7 +1431,7 @@ export async function attachUrlToChat(rawUrl) {
         url: normalizedUrl,
         session_id: targetSid,
         ephemeral: isEphemeralUrl,
-        model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
+        model: (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit")?.activeModel : globalThis.activeModel) || "",
       }),
     });
     let data = {};
@@ -1590,21 +1606,25 @@ export function setupContextAutocomplete() {
     const isUrl = isContextUrlQuery(rawQuery);
     const online = typeof isInternetOnline === "function" ? isInternetOnline() : false;
 
-    if (
-      typeof ragCollectionsLoadedOnce !== "undefined" &&
-      !ragCollectionsLoadedOnce &&
-      typeof ragCollectionsLoading !== "undefined" &&
-      !ragCollectionsLoading &&
-      typeof fetchRagCollections === "function"
-    ) {
-      fetchRagCollections().then(() => {
+    const _ragMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer") : null;
+    const _ragLoadedOnce = _ragMod ? _ragMod.ragCollectionsLoadedOnce : Boolean(globalThis.ragCollectionsLoadedOnce);
+    const _ragLoading = _ragMod ? _ragMod.ragCollectionsLoading : Boolean(globalThis.ragCollectionsLoading);
+    const _fetchRagCollections =
+      _ragMod && typeof _ragMod.fetchRagCollections === "function"
+        ? _ragMod.fetchRagCollections
+        : typeof globalThis.fetchRagCollections === "function"
+          ? globalThis.fetchRagCollections
+          : null;
+    if (!_ragLoadedOnce && !_ragLoading && _fetchRagCollections) {
+      _fetchRagCollections().then(() => {
         if (chatAutocompleteController.isOpen("context") && currentContextRange) {
           renderContextList(currentContextRange.query);
         }
       });
     }
 
-    const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
+    const _ragCols = _ragMod ? _ragMod.ragCollections : globalThis.ragCollections;
+    const cols = Array.isArray(_ragCols) ? _ragCols : [];
     const activeIds = typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)
       ? activeRagCollectionIds
       : [];
@@ -1889,8 +1909,10 @@ export function updateDocumentsActiveBadge() {
   const attCount = Array.isArray(currentChatAttachments) ? currentChatAttachments.length : 0;
   const colCount = Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds.length : 0;
   badge.textContent = String(attCount + colCount);
-  if (typeof syncChatToolsBadge === "function") {
-    syncChatToolsBadge();
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("hardware_fit", "syncChatToolsBadge");
+  } else if (typeof globalThis.syncChatToolsBadge === "function") {
+    globalThis.syncChatToolsBadge();
   }
 }
 
@@ -1907,7 +1929,8 @@ export function getActiveModelContextWindow() {
   if (typeof serverContextWindow === "number" && serverContextWindow >= 2048) {
     return serverContextWindow;
   }
-  const m = String(typeof activeModel !== "undefined" ? activeModel : "").toLowerCase();
+  const _hwMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit") : null;
+  const m = String(_hwMod?.activeModel ?? globalThis.activeModel ?? "").toLowerCase();
   if (m.includes("gemini")) return 128000;
   if (m.includes("claude")) return 128000;
   if (m.includes("gpt-4")) return 128000;
@@ -2351,7 +2374,9 @@ export function renderChatAttachmentsTray() {
     : [];
   const activeCols = (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds) ? activeRagCollectionIds : [])
     .map(cid => {
-      const found = (typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : []).find(c => c.id === cid);
+      const _ragModTray = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer") : null;
+      const _ragCols = _ragModTray ? _ragModTray.ragCollections : globalThis.ragCollections;
+      const found = (Array.isArray(_ragCols) ? _ragCols : []).find(c => c.id === cid);
       return found ? { id: found.id, name: found.name, file_count: found.file_count || 0 } : null;
     })
     .filter(Boolean);
@@ -2564,7 +2589,11 @@ export function deactivateRagCollection(colId) {
   if (!colId) return;
   activeRagCollectionIds = activeRagCollectionIds.filter(id => id !== colId);
   saveActiveRagCollections();
-  renderRagCollectionsList();
+  if (typeof callIfLoaded === "function") {
+    callIfLoaded("documents_drawer", "renderRagCollectionsList");
+  } else if (typeof globalThis.renderRagCollectionsList === "function") {
+    globalThis.renderRagCollectionsList();
+  }
   renderChatAttachmentsTray();
 }
 
@@ -2683,7 +2712,7 @@ export async function parseAndAddAttachment(file, options = {}) {
             mime_type: file.type || "",
             session_id: targetSid,
             ephemeral: isEphemeralUpload,
-            model: (typeof activeModel !== "undefined" && activeModel) ? activeModel : "",
+            model: (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("hardware_fit")?.activeModel : globalThis.activeModel) || "",
             source: sourceVal,
             base64: base64Data
           })

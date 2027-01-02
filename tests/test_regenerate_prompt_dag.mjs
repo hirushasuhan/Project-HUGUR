@@ -206,6 +206,12 @@ function createRegenerateHarness({
     showToast(msg, level) {
       toasts.push({ msg, level });
     },
+    getLoadedFeatureModule(name) {
+      if (name === "hardware_fit") return { activeModel: sandbox.activeModel };
+      if (name === "presets_controller") return { activePresetId: sandbox.activePresetId };
+      return null;
+    },
+    callIfLoaded() {},
     ensureMessageId(record) {
       if (!record.id) record.id = `msg-rec-${msgIdCounter++}`;
       return record.id;

@@ -537,7 +537,7 @@ class TestContinueAndPopoverBrowser(unittest.TestCase):
                 wait_until="domcontentloaded",
             )
             cls.page.wait_for_function(
-                "() => typeof updateAssistantMessage === 'function' && typeof insertQuoteIntoChatInput === 'function'",
+                "() => typeof updateAssistantMessage === 'function' && typeof insertQuoteIntoChatInput === 'function' && typeof createCompareTurnCardElement === 'function'",
                 timeout=15000,
             )
             cls.page.evaluate(

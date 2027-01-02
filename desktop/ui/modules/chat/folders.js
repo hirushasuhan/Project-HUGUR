@@ -45,12 +45,6 @@ import {
   toggleSessionSelected,
 } from "./bulk_select.js";
 import {
-  compareMode,
-  dispatchCompareChatRequest,
-  setupPromptsDrawer,
-  validateBeforeChatSubmit,
-} from "./compare.js";
-import {
   __set_lastSentPrompt,
   activeSessionId,
   cloneOrSplitChatSession,
@@ -101,7 +95,6 @@ import {
   handleSidebarSearchBackfillUpdate,
   initChatHistory,
 } from "./history_db.js";
-import { exportChatFolder } from "./import_modal.js";
 import {
   DEFAULT_CHAT_INFERENCE_PARAMS,
   hasActiveInferenceOverrides,
@@ -116,8 +109,10 @@ import {
   activeProjectPath,
   appendAssistantPlaceholder,
   appendUserMessage,
+  buildStarterCardsHtml,
   chatHistory,
   enterUserMessageEditMode,
+  escapeHtml,
   updateAssistantMessage,
 } from "./renderer.js";
 import {
@@ -149,18 +144,13 @@ import {
   setChatDraft,
   showToast,
   switchTab,
+  syncSettingsCategoryTabDom,
   updateAttachmentCapabilities,
   updateChatPlaceholderForActiveModel,
 } from "../client/lifecycle.js";
-import { initSkillDistillModal, openSkillDistillModal } from "../office/virtual_office.js";
-import { buildStarterCardsHtml } from "../projects/workspace_providers.js";
-import { fetchRagCollections, ragCollections, renderRagCollectionsList } from "../rag/documents_drawer.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
-import { switchSettingsCategoryTab } from "../settings/preflight_runtime.js";
-import { escapeHtml } from "../settings/updater_controller.js";
+import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature, isFeatureLoaded } from "../core/feature_loader.js";
 import { API_BASE, uiActionHandlers } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
-import { activeModel } from "../models/hardware_fit.js";
 
 export let activeDragPayload = null;
 export let activeFolderMenu = null;
@@ -570,7 +560,7 @@ export async function deleteChatFolder(folderId, options = {}) {
   const targetParentId = folder.parentId && getFolderById(folder.parentId) ? folder.parentId : null;
   const destLabel = targetParentId ? `parent folder "${getFolderById(targetParentId)?.name}"` : "Saved Chats";
 
-  if (!options.skipConfirm && typeof showPaiConfirm === "function") {
+  if (!options.skipConfirm) {
     const parts = [];
     if (directSessions.length > 0) {
       parts.push(`${directSessions.length} chat${directSessions.length === 1 ? "" : "s"}`);
@@ -582,7 +572,7 @@ export async function deleteChatFolder(folderId, options = {}) {
       parts.length > 0
         ? `This folder contains ${parts.join(" and ")}. They will be safely moved to ${destLabel}.`
         : "This empty folder will be removed.";
-    const ok = await showPaiConfirm({
+    const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
       title: `Delete Folder "${folder.name}"`,
       badge: "Folder",
       badgeTone: "neutral",
@@ -643,7 +633,11 @@ export function createNewChatSessionInFolder(folderId, render = true) {
       if (typeof activeRagCollectionIds !== "undefined" && Array.isArray(activeRagCollectionIds)) {
         __set_activeRagCollectionIds([...defaults.defaultRagCollectionIds]);
         if (typeof saveActiveRagCollections === "function") saveActiveRagCollections();
-        if (typeof renderRagCollectionsList === "function") renderRagCollectionsList();
+        if (typeof callIfLoaded === "function") {
+          callIfLoaded("documents_drawer", "renderRagCollectionsList");
+        } else if (typeof globalThis.renderRagCollectionsList === "function") {
+          globalThis.renderRagCollectionsList();
+        }
         if (typeof renderChatAttachmentsTray === "function") renderChatAttachmentsTray();
       }
     }
@@ -986,7 +980,7 @@ export function openFolderActionsMenu(folderId, triggerBtn, rowEl) {
     } else if (act === "move") {
       openMoveFolderToParentMenu(folderId, triggerBtn, rowEl);
     } else if (act === "export") {
-      await exportChatFolder(folderId);
+      await invokeLazyFeature("import_modal", "exportChatFolder", folderId);
     } else if (act === "delete") {
       await deleteChatFolder(folderId);
     }
@@ -1005,7 +999,9 @@ export function renderFolderSettingsRagList(selectedIds) {
   const listEl = document.getElementById("folder-settings-rag-list");
   if (!listEl) return;
   const selectedSet = new Set(Array.isArray(selectedIds) ? selectedIds : []);
-  const cols = typeof ragCollections !== "undefined" && Array.isArray(ragCollections) ? ragCollections : [];
+  const _ragModCols = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer")?.ragCollections : null;
+  const _ragCols = Array.isArray(_ragModCols) && _ragModCols.length > 0 ? _ragModCols : globalThis.ragCollections;
+  const cols = Array.isArray(_ragCols) ? _ragCols : [];
   listEl.innerHTML = "";
   if (cols.length === 0) {
     const empty = document.createElement("div");
@@ -1097,13 +1093,33 @@ export function openFolderSettingsDrawer(folderId) {
   syncFolderSettingsFormFromParams(folder.defaultInferenceParams || null);
   renderFolderSettingsRagList(folder.defaultRagCollectionIds || []);
 
-  if (typeof fetchRagCollections === "function" && (!Array.isArray(ragCollections) || ragCollections.length === 0)) {
-    fetchRagCollections().then(() => {
-      if (activeFolderSettingsId === folder.id) {
-        const current = getFolderById(folder.id);
-        renderFolderSettingsRagList(current ? current.defaultRagCollectionIds : []);
+  const _ragMod = typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("documents_drawer") : null;
+  const _existingRagCols =
+    Array.isArray(_ragMod?.ragCollections) && _ragMod.ragCollections.length > 0
+      ? _ragMod.ragCollections
+      : Array.isArray(globalThis.ragCollections) && globalThis.ragCollections.length > 0
+        ? globalThis.ragCollections
+        : null;
+  if (!_existingRagCols) {
+    const loadRagAndRender = (ragMod) => {
+      if (!ragMod) return;
+      const done = () => {
+        if (activeFolderSettingsId === folder.id) {
+          const current = getFolderById(folder.id);
+          renderFolderSettingsRagList(current ? current.defaultRagCollectionIds : []);
+        }
+      };
+      if (typeof ragMod.fetchRagCollections === "function" && (!Array.isArray(ragMod.ragCollections) || ragMod.ragCollections.length === 0)) {
+        Promise.resolve(ragMod.fetchRagCollections()).then(done).catch(() => {});
+      } else {
+        done();
       }
-    }).catch(() => {});
+    };
+    if (_ragMod) {
+      loadRagAndRender(_ragMod);
+    } else if (typeof ensureFeature === "function") {
+      ensureFeature("documents_drawer").then(loadRagAndRender).catch(() => {});
+    }
   }
 
   drawer.classList.remove("collapsed");
@@ -2764,11 +2780,21 @@ let _audioNoticeRefreshInFlight = false;
 let _audioInstallInFlight = false;
 
 export function openAudioSettings() {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem("pai_settings_active_tab", "voice");
+    }
+  } catch { /* ignore */ }
   if (typeof switchTab === "function") {
     switchTab("settings");
   }
-  if (typeof switchSettingsCategoryTab === "function") {
-    switchSettingsCategoryTab("voice");
+  if (typeof isFeatureLoaded === "function" && isFeatureLoaded("preflight_runtime")) {
+    callIfLoaded("preflight_runtime", "switchSettingsCategoryTab", "voice");
+  } else if (typeof syncSettingsCategoryTabDom === "function") {
+    // Synchronously reveal the voice panel using the shared DOM helper so
+    // scrollIntoView/focus below succeed immediately while switchTab("settings")
+    // loads preflight_runtime (which reads pai_settings_active_tab === "voice").
+    syncSettingsCategoryTabDom("voice");
   }
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");
@@ -3866,11 +3892,11 @@ export function setupChat() {
   initLocalVoiceDictation();
   initAudioSettings();
   setupSlashCommands();
-  setupPromptsDrawer();
+  callIfLoaded("compare", "setupPromptsDrawer");
   setupMentionAutocomplete();
   setupContextAutocomplete();
   setupPcControlBar();
-  initSkillDistillModal();
+  callIfLoaded("virtual_office", "initSkillDistillModal");
   updateChatPlaceholderForActiveModel();
   updateAttachmentCapabilities();
 
@@ -3881,10 +3907,14 @@ export function setupChat() {
         showToast("Have at least one completed workflow turn in this chat before distilling a session skill.", "info", "Nothing to Distill");
         return;
       }
-      openSkillDistillModal({
-        history: chatHistory,
-        session_id: activeSessionId || "",
-        project_path: activeProjectPath || "",
+      Promise.resolve(
+        invokeLazyFeature("virtual_office", "openSkillDistillModal", {
+          history: chatHistory,
+          session_id: activeSessionId || "",
+          project_path: activeProjectPath || "",
+        })
+      ).catch((err) => {
+        console.warn("[folders] Failed to open skill distill modal:", err);
       });
     });
   }
@@ -4167,10 +4197,11 @@ export function setupChat() {
       appendUserMessage(prompt);
       const botId = "msg-" + Date.now();
       appendAssistantPlaceholder(botId, false);
-      const isVision = isVisionModelName(activeModel);
+      const _activeModel = getLoadedFeatureModule("hardware_fit")?.activeModel || "";
+      const isVision = isVisionModelName(_activeModel);
       const modelNote = isVision
-        ? `Currently active model **\`${activeModel}\`** is a **Vision Understanding model** (it inspects and analyzes uploaded images, but cannot synthesize new images).\n\n`
-        : `Currently active model **\`${activeModel}\`** is a **Local Language model**.\n\n`;
+        ? `Currently active model **\`${_activeModel}\`** is a **Vision Understanding model** (it inspects and analyzes uploaded images, but cannot synthesize new images).\n\n`
+        : `Currently active model **\`${_activeModel}\`** is a **Local Language model**.\n\n`;
       const imgHelpText = `### How to Generate AI Images with \`/image\`\n\n` +
         modelNote +
         `To generate photorealistic images:\n` +
@@ -4181,7 +4212,7 @@ export function setupChat() {
         `2. Enable an Image Generator:\n` +
         `   - **Local Models:** Install **\`sd-turbo\`** or **\`stable-diffusion-v1-5\`** from the Local AI Models tab.\n` +
         `   - **Cloud AI:** Connect **Google Imagen 3** (via Gemini key) or **OpenAI DALL-E 3** in Settings & 3rd-Party Cloud AI.\n\n` +
-        `*Tip:* To inspect or ask questions about an existing image using **${activeModel}**, attach the image file using the attach button and type your question!`;
+        `*Tip:* To inspect or ask questions about an existing image using **${_activeModel}**, attach the image file using the attach button and type your question!`;
       updateAssistantMessage(botId, imgHelpText, null, []);
       return;
     }
@@ -4222,9 +4253,10 @@ export function setupChat() {
       return;
     }
 
+    const _compareMod = getLoadedFeatureModule("compare");
     const preSendCheck =
-      typeof validateBeforeChatSubmit === "function"
-        ? validateBeforeChatSubmit({ isTeam })
+      typeof _compareMod?.validateBeforeChatSubmit === "function"
+        ? _compareMod.validateBeforeChatSubmit({ isTeam })
         : { ok: true };
     if (!preSendCheck.ok) {
       return;
@@ -4299,8 +4331,8 @@ export function setupChat() {
     saveChatSessions(currentSession.id);
     renderChatHistorySidebar();
 
-    if (compareMode && !isTeam) {
-      await dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
+    if (_compareMod?.compareMode && !isTeam) {
+      await _compareMod.dispatchCompareChatRequest(promptToSend, sentAttachments, userMsgRecord);
       return;
     }
 

@@ -1,10 +1,6 @@
 // HUGUR Studio ES Module: settings/preflight_runtime.js
 import { onDomReady } from "../compat/globals.js";
-import { syncMemoryToggleUI } from "../chat/archiving.js";
 import {
-  getTitleGenerationModel,
-  isAutoTitleEnabled,
-  populateTitleGenerationModelSelectors,
   setAutoTitleEnabled,
   setTitleGenerationModel,
 } from "../chat/bulk_select.js";
@@ -12,13 +8,17 @@ import { TEMP_CHAT_DEFAULT_KEY } from "../chat/dag_branches.js";
 import { AUDIO_SETTINGS_STORAGE_KEY, DEFAULT_AUDIO_SETTINGS, syncAudioSettingsControls } from "../chat/folders.js";
 import {
   AriaTabController,
-  BridgeConnectionStore,
   SVG_ICONS,
+  __set_currentColorMode,
+  applyHealthStatusPayload,
+  applySettings,
+  applyStoredSettings,
   btnClosePreflight,
   btnDismissPreflight,
   btnResetSettings,
-  codeEditorTextarea,
-  fetchBridgeJson,
+  checkServerHealth,
+  currentColorMode,
+  currentMotionMode,
   formatPanelErrorMessage,
   preflightActionBox,
   preflightActionButtons,
@@ -26,26 +26,24 @@ import {
   preflightModal,
   preflightStatusItems,
   renderPanelErrorState,
+  setColorMode,
+  setMotionMode,
   settingFontFamily,
   settingFontSize,
-  toggleFactcheck,
-  toggleInternet,
 } from "../client/bridge.js";
 import {
   invokeTauri,
   isLabEnabled,
   showToast,
   switchTab,
+  syncSettingsCategoryTabDom,
   updateAttachmentCapabilities,
-  updateComposerPrivacyBar,
-  updateInternetUIState,
 } from "../client/lifecycle.js";
 import {
   copyDiagnosticsSummary,
   exportDiagnosticsBundle,
   openDeveloperLogDrawer,
   openReportIssuePage,
-  updateActiveVersionDisplay,
 } from "../diagnostics/health_logs.js";
 import {
   __set_availableModels,
@@ -74,10 +72,7 @@ import {
   sanitizeUrl,
   uiActionHandlers,
 } from "../state/store.js";
-import { _modalA11yController } from "../models/model_hub.js";
-
-export let currentColorMode = "dark";
-
+import { _modalA11yController } from "../ui/drawers.js";
 
 // Startup Preflight Check (non-blocking; modal only opens on explicit user request)
 export async function checkStartupPreflight() {
@@ -285,72 +280,6 @@ onDomReady(() => {
   btnClosePreflight?.addEventListener("click", dismissPreflightModal);
   btnDismissPreflight?.addEventListener("click", dismissPreflightModal);
 });
-
- // "dark" | "light" | "auto"
-
-export function setColorMode(mode, save = true) {
-  currentColorMode = mode;
-  let effectiveMode = mode;
-  if (mode === "auto") {
-    effectiveMode = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-  }
-
-  const themeMeta = document.querySelector('meta[name="theme-color"]');
-  if (effectiveMode === "light") {
-    document.documentElement.setAttribute("data-theme", "light");
-    if (themeMeta) themeMeta.setAttribute("content", "#ffffff");
-    const iconMoon = document.querySelector(".theme-icon.icon-moon");
-    const iconSun = document.querySelector(".theme-icon.icon-sun");
-    const text = document.getElementById("theme-mode-text");
-    if (iconMoon) iconMoon.classList.add("hidden");
-    if (iconSun) iconSun.classList.remove("hidden");
-    if (text) text.textContent = "Light";
-  } else {
-    document.documentElement.setAttribute("data-theme", "dark");
-    if (themeMeta) themeMeta.setAttribute("content", "#000000");
-    const iconMoon = document.querySelector(".theme-icon.icon-moon");
-    const iconSun = document.querySelector(".theme-icon.icon-sun");
-    const text = document.getElementById("theme-mode-text");
-    if (iconMoon) iconMoon.classList.remove("hidden");
-    if (iconSun) iconSun.classList.add("hidden");
-    if (text) text.textContent = "Dark";
-  }
-
-  const radio = document.querySelector(`input[name="setting-color-mode"][value="${mode}"]`);
-  if (radio) radio.checked = true;
-
-  invokeTauri("set_window_theme", { dark: effectiveMode !== "light" });
-
-  if (typeof window !== "undefined" && window.HugurRichRender && typeof window.HugurRichRender.rehydrateForTheme === "function") {
-    window.HugurRichRender.rehydrateForTheme(document);
-  }
-
-  if (save) {
-    localStorage.setItem("pai_color_mode", mode);
-  }
-}
-
-let currentMotionMode = "auto"; // "auto" | "reduce" | "full"
-
-export function setMotionMode(mode, save = true) {
-  const normalized = (mode === "reduce" || mode === "full" || mode === "auto") ? mode : "auto";
-  currentMotionMode = normalized;
-  let reduced = false;
-  if (normalized === "reduce") {
-    reduced = true;
-  } else if (normalized === "auto") {
-    reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-  }
-
-  document.documentElement.setAttribute("data-reduced-motion", reduced ? "true" : "false");
-
-  const radio = document.querySelector(`input[name="setting-motion-mode"][value="${normalized}"]`);
-  if (radio) radio.checked = true;
-
-  if (save) {
-    localStorage.setItem("pai_reduced_motion", normalized);
-  }
-}
 
 // 11. Settings & Appearance View
 export function setupSettings() {
@@ -683,58 +612,6 @@ export function setupSettings() {
   document.getElementById("btn-report-issue")?.addEventListener("click", () => {
     openReportIssuePage();
   });
-}
-
-export function applySettings(cfg) {
-  // Fonts
-  document.body.classList.remove("font-jetbrains", "font-fira", "font-cascadia", "font-consolas", "font-inter");
-  document.body.classList.add(`font-${cfg.font || 'jetbrains'}`);
-
-  if (cfg.size) {
-    document.documentElement.style.setProperty("--font-mono-size", cfg.size);
-    if (codeEditorTextarea) codeEditorTextarea.style.fontSize = cfg.size;
-  }
-
-  // Strip any legacy multi-color themes; only pure monochrome Dark/Light mode applies
-  document.body.classList.remove("theme-pai-cyber", "theme-electric-cyan", "theme-neon-purple", "theme-monokai-matrix");
-}
-
-export function applyStoredSettings() {
-  try {
-    document.body.classList.remove("theme-pai-cyber", "theme-electric-cyan", "theme-neon-purple", "theme-monokai-matrix");
-    const savedColorMode = localStorage.getItem("pai_color_mode") || "dark";
-    setColorMode(savedColorMode, false);
-
-    const savedMotionMode = localStorage.getItem("pai_reduced_motion") || "auto";
-    setMotionMode(savedMotionMode, false);
-
-    const stored = localStorage.getItem("pai_settings");
-    if (stored) {
-      const cfg = JSON.parse(stored);
-      applySettings(cfg);
-      if (settingFontFamily) settingFontFamily.value = cfg.font || "jetbrains";
-      if (settingFontSize) settingFontSize.value = cfg.size || "13px";
-    }
-
-    const savedCloseBehavior = localStorage.getItem("pai_close_behavior") || "tray";
-    const radioClose = document.querySelector(`input[name="setting-close-behavior"][value="${savedCloseBehavior}"]`);
-    if (radioClose) radioClose.checked = true;
-    invokeTauri("set_close_behavior", { toTray: savedCloseBehavior === "tray" });
-
-    const savedNotify = localStorage.getItem("pai_notify_complete") !== "false";
-    const chkNotify = document.getElementById("setting-notify-complete");
-    if (chkNotify) chkNotify.checked = savedNotify;
-
-    const savedTempDefault = localStorage.getItem(TEMP_CHAT_DEFAULT_KEY) === "true";
-    const chkTempDefault = document.getElementById("setting-temp-chat-default");
-    if (chkTempDefault) chkTempDefault.checked = savedTempDefault;
-
-    setAutoTitleEnabled(isAutoTitleEnabled());
-    populateTitleGenerationModelSelectors(typeof availableModels !== "undefined" ? availableModels : []);
-    setTitleGenerationModel(getTitleGenerationModel());
-  } catch (e) {
-    console.warn("Could not read stored settings:", e);
-  }
 }
 
 // Runtime Diagnostics Console & Server Health Heartbeat
@@ -1197,16 +1074,7 @@ export function switchSettingsCategoryTab(categoryKey, opts = {}) {
   if (_settingsTabsController) {
     _settingsTabsController.sync(normalized);
   } else {
-    document.querySelectorAll(".settings-category-tab").forEach((btn) => {
-      const isSelected = btn.getAttribute("data-settings-tab") === normalized;
-      btn.classList.toggle("active", isSelected);
-      btn.setAttribute("aria-selected", isSelected ? "true" : "false");
-      btn.setAttribute("tabindex", isSelected ? "0" : "-1");
-    });
-    document.querySelectorAll(".settings-tab-panel").forEach((panel) => {
-      const isSelected = panel.getAttribute("data-settings-panel") === normalized;
-      panel.classList.toggle("hidden", !isSelected);
-    });
+    syncSettingsCategoryTabDom(normalized);
   }
 
   if (opts.focus) {
@@ -1389,69 +1257,20 @@ function setupSettingsCategoryNavigation() {
   clearBtn?.addEventListener("click", clearSettingsSearch);
   clearBarBtn?.addEventListener("click", clearSettingsSearch);
   resetEmptyBtn?.addEventListener("click", clearSettingsSearch);
+
+  if (searchInput && searchInput.value) {
+    applySettingsSearchFilter(searchInput.value);
+  }
 }
 
-// Server Health Heartbeat
-export function applyHealthStatusPayload(data) {
-  if (!data || typeof data !== "object") return false;
-  const bridgeOk = data.bridge_ok !== false;
-  const ollamaOnline = data.ollama_online !== undefined
-    ? Boolean(data.ollama_online)
-    : undefined;
-  const effectiveStatus = data.engine_status || data.status || (ollamaOnline ? "ready" : "degraded");
-
-  BridgeConnectionStore.setStatus({
-    bridgeOk,
-    ollamaOnline,
-    status: effectiveStatus,
-  });
-
-  if (data.version) {
-    updateActiveVersionDisplay(data.version);
-  }
-  if (data.internet_enabled !== undefined || data.factcheck_enabled !== undefined) {
-    const isOnline = data.internet_enabled !== undefined
-      ? Boolean(data.internet_enabled)
-      : Boolean(toggleInternet && toggleInternet.checked);
-    const isFactcheck = data.factcheck_enabled !== undefined
-      ? Boolean(isOnline && data.factcheck_enabled)
-      : Boolean(isOnline && toggleFactcheck && toggleFactcheck.checked);
-    const internetChanged = Boolean(toggleInternet && toggleInternet.checked !== isOnline);
-    const factcheckChanged = Boolean(toggleFactcheck && toggleFactcheck.checked !== isFactcheck);
-    if (toggleInternet) toggleInternet.checked = isOnline;
-    if (toggleFactcheck) toggleFactcheck.checked = isFactcheck;
-    if (internetChanged || factcheckChanged) {
-      updateInternetUIState(isOnline, data.active_model, isFactcheck);
-    } else {
-      updateComposerPrivacyBar(isOnline, isFactcheck);
-    }
-  }
-  if (data.memory_enabled !== undefined && typeof syncMemoryToggleUI === "function") {
-    syncMemoryToggleUI(Boolean(data.memory_enabled));
-  }
-  return bridgeOk;
-}
-
-export async function checkServerHealth({ manual = false, statusPayload = null } = {}) {
-  if (!manual && statusPayload && typeof statusPayload === "object") {
-    return applyHealthStatusPayload(statusPayload);
-  }
-
-  const res = await fetchBridgeJson("/api/status", {
-    timeoutMs: manual ? 3000 : 2500,
-    skipHealthSync: true,
-  });
-
-  if (!res.ok || !res.data) {
-    BridgeConnectionStore.markOffline(res.message || "The local HUGUR bridge is unreachable.");
-    return false;
-  }
-
-  return applyHealthStatusPayload(res.data);
-}
-
-// Cross-module state setters
-export function __set_currentColorMode(next) {
-  currentColorMode = next;
-  return currentColorMode;
-}
+export {
+  __set_currentColorMode,
+  applyHealthStatusPayload,
+  applySettings,
+  applyStoredSettings,
+  checkServerHealth,
+  currentColorMode,
+  currentMotionMode,
+  setColorMode,
+  setMotionMode,
+};

@@ -49,10 +49,9 @@ import {
   toggleInternet,
 } from "../client/bridge.js";
 import { clearChatDraft, invokeTauri, showToast } from "../client/lifecycle.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
-import { escapeHtml } from "../settings/updater_controller.js";
+import { getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
 import { API_BASE, configuredCloudModels } from "../state/store.js";
-import { activeModel, availableModels } from "../models/hardware_fit.js";
+import { escapeHtml } from "./renderer.js";
 
 export let activeTagPopover = null;
 export let activeTagPopoverAnchor = null;
@@ -526,13 +525,7 @@ export async function deleteSelectedChatSessions() {
   if (idsToDelete.length === 0) return;
 
   const count = idsToDelete.length;
-  const _confirmFn =
-    typeof navigator !== "undefined" &&
-    navigator.webdriver === true &&
-    typeof globalThis.showPaiConfirm === "function"
-      ? globalThis.showPaiConfirm
-      : showPaiConfirm;
-  const ok = await _confirmFn({
+  const confirmOpts = {
     title: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
     badge: "Destructive",
     badgeTone: "danger",
@@ -540,8 +533,49 @@ export async function deleteSelectedChatSessions() {
     confirmText: `Delete ${count} Conversation${count === 1 ? "" : "s"}`,
     cancelText: "Cancel",
     danger: true,
-  });
-  if (!ok) return;
+  };
+  // Fail closed on destructive bulk deletion: distinguish explicit cancellation
+  // (false) from dialog load/unavailability failures (null) so failures always
+  // surface an error toast instead of failing silently.
+  let confirmed = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (typeof invokeLazyFeature === "function") {
+        const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
+        if (typeof result === "boolean") {
+          confirmed = result;
+          break;
+        }
+      } else if (typeof globalThis.showPaiConfirm === "function") {
+        confirmed = Boolean(await globalThis.showPaiConfirm(confirmOpts));
+        break;
+      }
+    } catch (err) {
+      console.warn(
+        `[bulk_select] Failed to open bulk-delete confirmation dialog (attempt ${attempt + 1}/2):`,
+        err
+      );
+    }
+  }
+  if (confirmed === null) {
+    console.warn("[bulk_select] Bulk-delete confirmation dialog is unavailable; aborting deletion.");
+    if (typeof showToast === "function") {
+      showToast(
+        "Could not open delete confirmation dialog. No conversations were deleted. Click Retry to try again.",
+        "error",
+        "Delete Conversations",
+        null,
+        {
+          actionLabel: "Retry",
+          onAction: () => {
+            void deleteSelectedChatSessions();
+          },
+        }
+      );
+    }
+    return;
+  }
+  if (!confirmed) return;
 
   if (typeof closeAllChatExportMenus === "function") {
     closeAllChatExportMenus();
@@ -1022,7 +1056,7 @@ export async function reconcileBackendChatJobs() {
             grounding: resObj.grounding,
             is_image: !!resObj.is_image,
             image_url: resObj.image_url,
-            model: resObj.model || job.model || activeModel,
+            model: resObj.model || job.model || (getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
             filename: resObj.filename,
             is_team: !!resObj.is_team,
             teamData: resObj.is_team ? resObj : null,
@@ -1074,7 +1108,7 @@ export async function reconcileBackendChatJobs() {
                 turn_id: continueTurnId,
                 task_id: taskId,
                 userPrompt: (existingMsg && existingMsg.userPrompt) || promptText,
-                model: job.model || (existingMsg && existingMsg.model) || activeModel,
+                model: job.model || (existingMsg && existingMsg.model) || (getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
                 timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
               };
               saveTurnToSessionById(sessionId, null, partialRecord, {
@@ -1094,7 +1128,7 @@ export async function reconcileBackendChatJobs() {
             aborted: true,
             task_id: taskId,
             userPrompt: promptText,
-            model: job.model || activeModel,
+            model: job.model || (getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
             timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           };
           saveTurnToSessionById(sessionId, userRecord, partialRecord);
@@ -2077,7 +2111,8 @@ export function setTitleGenerationModel(modelName) {
 export function populateTitleGenerationModelSelectors(models) {
   const savedModel = getTitleGenerationModel();
   const isOffline = Boolean(typeof toggleInternet !== "undefined" && toggleInternet && !toggleInternet.checked);
-  const localModels = Array.isArray(models) ? models : (typeof availableModels !== "undefined" && Array.isArray(availableModels) ? availableModels : []);
+  const loadedAvailableModels = getLoadedFeatureModule("hardware_fit")?.availableModels;
+  const localModels = Array.isArray(models) ? models : (Array.isArray(loadedAvailableModels) ? loadedAvailableModels : []);
   const cloudModels = !isOffline && Array.isArray(configuredCloudModels) ? configuredCloudModels : [];
 
   [
@@ -2245,7 +2280,7 @@ export async function requestSessionTitleGeneration(sessionId, options = {}) {
         session_id: session.id,
         messages: compactMessages,
         model: getTitleGenerationModel(),
-        active_model: typeof activeModel !== "undefined" ? String(activeModel || "") : "",
+        active_model: String(getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
         force,
         ephemeral: Boolean(session.ephemeral),
       }),

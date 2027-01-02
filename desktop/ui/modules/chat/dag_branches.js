@@ -17,7 +17,6 @@ import {
   syncChatHeaderTagsUi,
   syncSendButtonForActiveSession,
 } from "./bulk_select.js";
-import { getCompareSiblingsForDagNode, getMergedCouncilSiblingForDagNode, renderHydratedCompareTurnCard, setPromptsDrawerOpen } from "./compare.js";
 import { _invalidateStreamingMarkdownAll, activeChatJobs, dispatchChatRequest, renderStreamingJobPreview } from "./dispatcher.js";
 import {
   __set_editingSessionId,
@@ -46,6 +45,7 @@ import {
   __set_chatHistory,
   appendAssistantPlaceholder,
   appendUserMessage,
+  buildStarterCardsHtml,
   chatHistory,
   resetAssistantBubbleToLoading,
   syncComposerContextBarFromMessages,
@@ -54,6 +54,8 @@ import {
   updateAssistantMessageImage,
   updateAssistantTeamMessage,
   updateComposerContextBar,
+  escapeHtml,
+  formatMarkdown,
 } from "./renderer.js";
 import {
   __set__ignoreProgrammaticMessagesScroll,
@@ -76,16 +78,10 @@ import {
   setChatDraft,
   showToast,
 } from "../client/lifecycle.js";
-import { closeChatToolsMenu, syncChatOptionsUI, syncChatToolsBadge } from "../models/hardware_fit.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
-import { closePresetEditorDrawer, syncPresetFromSession } from "../presets/presets_controller.js";
-import { buildStarterCardsHtml } from "../projects/workspace_providers.js";
-import { setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
-import { showPaiConfirm, showPaiPrompt } from "../security/trust_drawer.js";
-import { escapeHtml, formatMarkdown, regeneratePrompt } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { API_BASE, setStoredActivePresetId } from "../state/store.js";
 import { clearChatFindHighlights } from "../ui/command_palette.js";
-import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
+import { DisclosureOverlayController, RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
 export let _historyRenderGen = 0;
 export let activeDagState = {
   sessionId: null,
@@ -127,15 +123,13 @@ export function toggleBranchesDrawer(forceOpen, options = {}) {
   if (shouldOpen) {
     if (typeof RightDrawerCoordinator !== "undefined" && typeof RightDrawerCoordinator.beforeOpen === "function") {
       RightDrawerCoordinator.beforeOpen("branches");
-    } else if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false, { restoreFocus: false });
+    } else {
+      callIfLoaded("documents_drawer", "setDocumentsDrawerOpen", false, { restoreFocus: false });
     }
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
-    if (typeof setPromptsDrawerOpen === "function") {
-      setPromptsDrawerOpen(false, { restoreFocus: false });
-    }
+    callIfLoaded("compare", "setPromptsDrawerOpen", false, { restoreFocus: false });
   }
 
   if (managedByDisclosure) {
@@ -176,18 +170,12 @@ export function toggleBranchesDrawer(forceOpen, options = {}) {
   }
 
   if (shouldOpen) {
-    if (typeof setDocumentsDrawerOpen === "function") {
-      setDocumentsDrawerOpen(false, { restoreFocus: false });
-    }
-    if (typeof closePresetEditorDrawer === "function") {
-      closePresetEditorDrawer({ restoreFocus: false });
-    }
+    callIfLoaded("documents_drawer", "setDocumentsDrawerOpen", false, { restoreFocus: false });
+    callIfLoaded("presets", "closePresetEditorDrawer", { restoreFocus: false });
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.closeDrawer === "function") {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
-    if (typeof setPromptsDrawerOpen === "function") {
-      setPromptsDrawerOpen(false, { restoreFocus: false });
-    }
+    callIfLoaded("compare", "setPromptsDrawerOpen", false, { restoreFocus: false });
     // Ensure visibility: hidden removal is applied before focusing a descendant.
     void drawer.offsetWidth;
     const focusTarget =
@@ -228,9 +216,7 @@ export function initBranchesDrawer() {
   if (btnToggle && !btnToggle.dataset.bound) {
     btnToggle.dataset.bound = "1";
     btnToggle.addEventListener("click", () => {
-      if (typeof closeChatToolsMenu === "function") {
-        closeChatToolsMenu({ restoreFocus: false });
-      }
+      callIfLoaded("hardware_fit", "closeChatToolsMenu", { restoreFocus: false });
       toggleBranchesDrawer(undefined, { trigger: btnToggle });
       if (activeSessionId && !document.getElementById("branches-drawer")?.classList.contains("collapsed")) {
         fetchAndHydrateSessionDag(activeSessionId, { updateBranchesOnly: true });
@@ -292,9 +278,7 @@ export function renderBranchesDrawer(options = {}) {
       toggleBtn.setAttribute("aria-label", "Branches 0");
     }
   }
-  if (typeof syncChatToolsBadge === "function") {
-    syncChatToolsBadge();
-  }
+  callIfLoaded("hardware_fit", "syncChatToolsBadge");
   if (subtitle) {
     subtitle.textContent = `Conversation branches · ${count} ${countWord}`;
   }
@@ -682,6 +666,8 @@ export function syncLocalSessionFromDagPath(sessionId, activePath, options = {})
   return false;
 }
 
+const _compareHydrationStateBySession = new Map();
+
 export function applyDagTreeToUi(sessionId, dagData, options = {}) {
   if (!dagData || activeSessionId !== sessionId) return;
   activeDagState = {
@@ -766,6 +752,57 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
   );
   const activePath = activeDagState.activePath;
 
+  const hasCompareNodes = activePath.some(
+    (n) => n && n.role === "assistant" && Boolean(n.compare_group_id)
+  );
+  if (hasCompareNodes && typeof getLoadedFeatureModule === "function" && !getLoadedFeatureModule("compare") && !options._compareHydrationRetried) {
+    const _cmpMap =
+      typeof _compareHydrationStateBySession !== "undefined" && _compareHydrationStateBySession instanceof Map
+        ? _compareHydrationStateBySession
+        : (applyDagTreeToUi._compareHydrationStateBySession || (applyDagTreeToUi._compareHydrationStateBySession = new Map()));
+    const _cmpKey = String(sessionId || "__default__");
+    let _cmpState = _cmpMap.get(_cmpKey);
+    if (!_cmpState) {
+      if (_cmpMap.size >= 64) {
+        const oldestKey = _cmpMap.keys().next().value;
+        if (oldestKey !== undefined) _cmpMap.delete(oldestKey);
+      }
+      _cmpState = { failures: 0, inFlight: false, circuitOpen: false };
+      _cmpMap.set(_cmpKey, _cmpState);
+    }
+    const MAX_COMPARE_HYDRATION_FAILURES = 3;
+    if (!_cmpState.inFlight && _cmpState.failures < MAX_COMPARE_HYDRATION_FAILURES) {
+      _cmpState.inFlight = true;
+      console.warn("[dag_branches] Compare turns detected before compare feature loaded; loading compare module to re-hydrate.");
+      ensureFeature("compare")
+        .then(() => {
+          _cmpState.failures = 0;
+          _cmpState.inFlight = false;
+          _cmpState.circuitOpen = false;
+          if (activeSessionId === sessionId) {
+            applyDagTreeToUi(sessionId, dagData, {
+              ...options,
+              forceSave: false,
+              _compareHydrationRetried: true,
+            });
+          }
+        })
+        .catch((err) => {
+          _cmpState.inFlight = false;
+          _cmpState.failures += 1;
+          if (_cmpState.failures >= MAX_COMPARE_HYDRATION_FAILURES && !_cmpState.circuitOpen) {
+            _cmpState.circuitOpen = true;
+            console.warn(
+              `[dag_branches] Compare feature failed to load ${_cmpState.failures} times for session "${_cmpKey}"; pausing automatic compare hydration retries.`,
+              err
+            );
+          } else {
+            console.warn("[dag_branches] Failed to lazy-load compare feature for DAG hydration:", err);
+          }
+        });
+    }
+  }
+
   const buildNodeTurnMeta = (node) => ({
     turn_id: node.turn_id,
     parent_turn_id: node.parent_turn_id || null,
@@ -801,12 +838,15 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
     const elTurnId = el.getAttribute("data-turn-id") || "";
     if (elTurnId && node.turn_id && elTurnId !== node.turn_id) break;
 
-    const compareSibsForCheck = getCompareSiblingsForDagNode(node, dagData.turns);
+    const _compareMod = getLoadedFeatureModule("compare");
+    const compareSibsForCheck = typeof _compareMod?.getCompareSiblingsForDagNode === "function"
+      ? _compareMod.getCompareSiblingsForDagNode(node, dagData.turns)
+      : [];
     const isCompareNode = compareSibsForCheck.length >= 2;
     const isCompareEl = el.classList.contains("compare-turn-message");
     if (isCompareNode !== isCompareEl) break;
     if (isCompareNode) {
-      const mergedCheck = getMergedCouncilSiblingForDagNode(node, dagData.turns);
+      const mergedCheck = _compareMod.getMergedCouncilSiblingForDagNode(node, dagData.turns);
       const expectedCompareSig = `${node.compare_group_id || ""}|${node.turn_id || ""}|${compareSibsForCheck.map((s) => s.turn_id).join(",")}|${mergedCheck ? mergedCheck.turn_id : ""}`;
       if ((el.getAttribute("data-compare-sig") || "") !== expectedCompareSig) break;
       prefixLen++;
@@ -871,10 +911,13 @@ export function applyDagTreeToUi(sessionId, dagData, options = {}) {
           skipScroll: true,
         });
       } else if (node.role === "assistant") {
-        const compareSibs = getCompareSiblingsForDagNode(node, dagData.turns);
+        const _compareMod = getLoadedFeatureModule("compare");
+        const compareSibs = typeof _compareMod?.getCompareSiblingsForDagNode === "function"
+          ? _compareMod.getCompareSiblingsForDagNode(node, dagData.turns)
+          : [];
         if (compareSibs.length >= 2) {
-          const mergedCouncilNode = getMergedCouncilSiblingForDagNode(node, dagData.turns);
-          const compareEl = renderHydratedCompareTurnCard({
+          const mergedCouncilNode = _compareMod.getMergedCouncilSiblingForDagNode(node, dagData.turns);
+          const compareEl = _compareMod.renderHydratedCompareTurnCard({
             activeNode: node,
             siblings: compareSibs,
             mergedCouncilNode,
@@ -1014,7 +1057,7 @@ export async function forkFromTurnId(turnId, previewText = "") {
   }
   const cleanPreview = String(previewText || "").replace(/\s+/g, " ").trim().slice(0, 36);
   const defaultLabel = cleanPreview ? `Fork: ${cleanPreview}` : "Forked Branch";
-  const label = await showPaiPrompt({
+  const label = await invokeLazyFeature("trust_drawer", "showPaiPrompt", {
     title: "Fork Conversation Branch",
     badge: "Conversation Branch",
     message: "Create a new branch rooted at this turn without modifying the original thread.",
@@ -1278,7 +1321,7 @@ export async function renameDagBranch(topicId, currentLabel = "", options = {}) 
     showToast("Please wait or stop current generation before renaming a branch", "info");
     return;
   }
-  const newLabel = await showPaiPrompt({
+  const newLabel = await invokeLazyFeature("trust_drawer", "showPaiPrompt", {
     title: "Rename Branch",
     badge: "Conversation Branch",
     message: "Enter a new label for this conversation branch.",
@@ -1332,7 +1375,7 @@ export async function deleteDagBranch(topicId, branchLabel = "", options = {}) {
     return;
   }
   const displayLabel = branchLabel || "Untitled Branch";
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Delete Branch",
     badge: "Conversation Branch",
     badgeTone: "danger",
@@ -1371,7 +1414,7 @@ export async function deleteTurnId(turnId, msgEl = null) {
     showToast("Please wait or stop current generation before deleting", "info");
     return;
   }
-  const ok = await showPaiConfirm({
+  const ok = await invokeLazyFeature("trust_drawer", "showPaiConfirm", {
     title: "Delete Message",
     badge: "Single Turn",
     badgeTone: "danger",
@@ -1537,10 +1580,14 @@ export function regenerateAssistantMessage(msgEl, promptForRetry, opts = {}) {
   }
   const parentUserTurnId = msgEl?.getAttribute("data-parent-turn-id") || "";
   if (!parentUserTurnId) {
-    regeneratePrompt(promptForRetry, {
-      botMsgId: msgEl?.id || "",
-      sessionMsgRef: opts?.sessionMsgRef || null,
-      sessionMsgId: msgEl?.dataset?.sessionMsgId || "",
+    Promise.resolve(
+      invokeLazyFeature("updater_controller", "regeneratePrompt", promptForRetry, {
+        botMsgId: msgEl?.id || "",
+        sessionMsgRef: opts?.sessionMsgRef || null,
+        sessionMsgId: msgEl?.dataset?.sessionMsgId || "",
+      })
+    ).catch((err) => {
+      console.warn("[dag_branches] Failed to invoke regeneratePrompt:", err);
     });
     return;
   }
@@ -1641,9 +1688,7 @@ export function syncTemporaryChatUi(sessionOverride = null) {
   if (currentChatTitle && ses) {
     currentChatTitle.textContent = isTemp ? (ses.title || "Temporary Chat") : (ses.title || "New Conversation");
   }
-  if (typeof syncChatOptionsUI === "function") {
-    syncChatOptionsUI();
-  }
+  callIfLoaded("hardware_fit", "syncChatOptionsUI");
 }
 
 export function syncArchivedChatUi(sessionOverride = null) {
@@ -1782,18 +1827,55 @@ export async function confirmLeaveTemporaryChatIfNeeded() {
   if (!activeSes || !activeSes.ephemeral) return true;
   const hasMessages = Array.isArray(activeSes.messages) && activeSes.messages.length > 0;
   if (!hasMessages) return true;
-  if (typeof showPaiConfirm === "function") {
-    return await showPaiConfirm({
-      title: "Leave Temporary Chat?",
-      badge: "Unsaved",
-      badgeTone: "warning",
-      message: "This temporary chat is not saved to history or memory. Leaving now will discard its messages unless you click Save Chat first.",
-      confirmText: "Discard & Leave",
-      cancelText: "Stay",
-      danger: true,
-    });
+  const confirmOpts = {
+    title: "Leave Temporary Chat?",
+    badge: "Unsaved",
+    badgeTone: "warning",
+    message: "This temporary chat is not saved to history or memory. Leaving now will discard its messages unless you click Save Chat first.",
+    confirmText: "Discard & Leave",
+    cancelText: "Stay",
+    danger: true,
+  };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      if (typeof invokeLazyFeature === "function") {
+        const result = await invokeLazyFeature("trust_drawer", "showPaiConfirm", confirmOpts);
+        if (typeof result === "boolean") return result;
+      } else if (typeof globalThis.showPaiConfirm === "function") {
+        return Boolean(await globalThis.showPaiConfirm(confirmOpts));
+      }
+    } catch (err) {
+      console.warn(
+        `[dag_branches] Failed to load leave-temporary-chat confirmation dialog (attempt ${attempt + 1}/2):`,
+        err
+      );
+    }
   }
-  return true;
+  // Intentionally fail closed: returning false protects unsaved temporary chat
+  // messages from silent data loss if trust_drawer fails to load, while offering
+  // an explicit "Force Leave" recovery action in the toast so users are never trapped.
+  if (typeof showToast === "function") {
+    const sessionIdToDiscard = activeSes.id;
+    showToast(
+      "Could not open leave confirmation dialog. Stayed in temporary chat to protect unsaved messages. Click Save Chat to keep them or Force Leave to discard.",
+      "error",
+      "Temporary Chat",
+      null,
+      {
+        actionLabel: "Force Leave",
+        onAction: () => {
+          discardTemporarySession(sessionIdToDiscard);
+          const saved = Array.isArray(chatSessions) ? chatSessions.filter((s) => s && !s.ephemeral) : [];
+          if (saved.length > 0 && typeof switchChatSession === "function") {
+            void switchChatSession(saved[0].id, { skipTempConfirm: true });
+          } else if (typeof createNewChatSession === "function") {
+            createNewChatSession(true, { ephemeral: false });
+          }
+        },
+      }
+    );
+  }
+  return false;
 }
 
 export function createNewTemporaryChatSession(render = true) {
@@ -1931,8 +2013,17 @@ export function createNewChatSession(render = true) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(newSession);
   }
-  if (typeof syncPresetFromSession === "function") {
-    syncPresetFromSession(newSession);
+  if (typeof getLoadedFeatureModule === "function") {
+    const presetsMod = getLoadedFeatureModule("presets");
+    if (presetsMod && typeof presetsMod.syncPresetFromSession === "function") {
+      presetsMod.syncPresetFromSession(newSession);
+    } else if (typeof setStoredActivePresetId === "function") {
+      setStoredActivePresetId(
+        newSession && typeof newSession.presetId === "string" ? newSession.presetId.trim() : ""
+      );
+    }
+  } else if (typeof globalThis.syncPresetFromSession === "function") {
+    globalThis.syncPresetFromSession(newSession);
   }
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(newSession);
@@ -2805,8 +2896,17 @@ export function activateChatSession(session) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
-  if (typeof syncPresetFromSession === "function") {
-    syncPresetFromSession(session);
+  if (typeof getLoadedFeatureModule === "function") {
+    const presetsMod = getLoadedFeatureModule("presets");
+    if (presetsMod && typeof presetsMod.syncPresetFromSession === "function") {
+      presetsMod.syncPresetFromSession(session);
+    } else if (typeof setStoredActivePresetId === "function") {
+      setStoredActivePresetId(
+        session && typeof session.presetId === "string" ? session.presetId.trim() : ""
+      );
+    }
+  } else if (typeof globalThis.syncPresetFromSession === "function") {
+    globalThis.syncPresetFromSession(session);
   }
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(session.id);

@@ -148,6 +148,9 @@ const _lifecycleHooks = {
   isSoftwareUpdateActive: null,
   applySoftwareUpdateState: null,
   pollSoftwareUpdateProgress: null,
+  // lazy feature loader (optional; default to no-op for standalone tests)
+  areTabFeaturesLoaded: () => true,
+  ensureTabFeatures: () => Promise.resolve(),
 };
 
 export function registerLifecycleHooks(hooks = {}) {
@@ -1906,87 +1909,125 @@ export function switchTab(tab) {
     }
   });
 
-  if (tab === "models") {
-    _lifecycleHooks.loadInstalledModels?.({ forceFit: false });
-    const hubState = typeof _lifecycleHooks.getHubState === "function" ? _lifecycleHooks.getHubState() : null;
-    const activeHubTab = (hubState && hubState.activeTab) || "discover";
-    if (activeHubTab === "local") {
-      _lifecycleHooks.loadHubWatchFolders?.();
-    } else if (activeHubTab === "queue") {
-      _lifecycleHooks.loadHubQueue?.();
-    } else {
-      _lifecycleHooks.loadHubSearch?.();
-    }
-  }
-  if (tab === "cloud") _lifecycleHooks.loadCloudModels?.();
   if (tab !== "projects" && typeof _lifecycleHooks.setProjectsWorkspacesDrawerOpen === "function") {
     _lifecycleHooks.setProjectsWorkspacesDrawerOpen(false, { restoreFocus: false });
   }
-  if (tab === "projects" && typeof _lifecycleHooks.loadProjects === "function") {
-    _lifecycleHooks.loadProjects().then(() => {
-      const viewProjects = document.getElementById("view-projects");
-      if (!viewProjects || !viewProjects.classList.contains("active")) return;
-      const pData = typeof _lifecycleHooks.getProjectsData === "function" ? _lifecycleHooks.getProjectsData() : null;
-      const savedList = Array.isArray(pData?.projects) ? pData.projects : [];
-      const curProjPath = typeof _lifecycleHooks.getActiveProjectPath === "function" ? _lifecycleHooks.getActiveProjectPath() : "";
-      if (!curProjPath && savedList.length === 0) {
-        _lifecycleHooks.setProjectsWorkspacesDrawerOpen?.(true, { focus: false, inertBackground: false });
-        showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
+  if (tab !== "developer") {
+    _lifecycleHooks.onLeaveDeveloperTab?.();
+  }
+
+  const runTabActivation = () => {
+    if (currentTab !== tab) return;
+    if (tab === "models") {
+      _lifecycleHooks.loadInstalledModels?.({ forceFit: false });
+      const hubState = typeof _lifecycleHooks.getHubState === "function" ? _lifecycleHooks.getHubState() : null;
+      const activeHubTab = (hubState && hubState.activeTab) || "discover";
+      if (activeHubTab === "local") {
+        _lifecycleHooks.loadHubWatchFolders?.();
+      } else if (activeHubTab === "queue") {
+        _lifecycleHooks.loadHubQueue?.();
+      } else {
+        _lifecycleHooks.loadHubSearch?.();
       }
-    });
-  }
-  if (tab === "team" || tab === "cowork") {
-    _lifecycleHooks.loadCoworkData?.();
-    _lifecycleHooks.loadTeamRoster?.();
-    if (typeof uiActionHandlers.populateCoworkRunComposerSelectors === "function") {
-      uiActionHandlers.populateCoworkRunComposerSelectors();
     }
-    if (requestedSupervisorMode && typeof uiActionHandlers.setCoworkRunMode === "function") {
-      uiActionHandlers.switchCoworkSubnav?.("sessions");
-      uiActionHandlers.setCoworkRunMode("supervisor");
-    }
-    const officeDirty = typeof _lifecycleHooks.getOfficeRenderDirty === "function" && Boolean(_lifecycleHooks.getOfficeRenderDirty());
-    const lastOffice = typeof _lifecycleHooks.getLastOfficeState === "function" ? _lifecycleHooks.getLastOfficeState() : null;
-    if (officeDirty && lastOffice && typeof _lifecycleHooks.isVirtualOfficeVisible === "function" && _lifecycleHooks.isVirtualOfficeVisible()) {
-      _lifecycleHooks.flushVirtualOfficeRender?.({ forceWires: true });
-    }
-  }
-  if (tab === "skills") {
-    _lifecycleHooks.loadSkills?.(false);
-    if (typeof _lifecycleHooks.loadAgencyCatalog === "function") {
-      _lifecycleHooks.loadAgencyCatalog(false).then(() => {
-        const loaded = typeof _lifecycleHooks.getAgencyCatalogLoaded === "function" && Boolean(_lifecycleHooks.getAgencyCatalogLoaded());
-        const skillsActive = typeof _lifecycleHooks.isSkillsViewActive === "function" && Boolean(_lifecycleHooks.isSkillsViewActive());
-        const rendered = typeof _lifecycleHooks.getAgencyDirectoryRendered === "function" && Boolean(_lifecycleHooks.getAgencyDirectoryRendered());
-        if (loaded && skillsActive && !rendered) {
-          _lifecycleHooks.renderAgencyDivisionOptions?.();
-          _lifecycleHooks.renderAgencyDirectory?.();
-          _lifecycleHooks.setAgencyDirectoryRendered?.(true);
+    if (tab === "cloud") _lifecycleHooks.loadCloudModels?.();
+    if (tab === "projects" && typeof _lifecycleHooks.loadProjects === "function") {
+      Promise.resolve(_lifecycleHooks.loadProjects()).then(() => {
+        const viewProjects = document.getElementById("view-projects");
+        if (!viewProjects || !viewProjects.classList.contains("active")) return;
+        const pData = typeof _lifecycleHooks.getProjectsData === "function" ? _lifecycleHooks.getProjectsData() : null;
+        const savedList = Array.isArray(pData?.projects) ? pData.projects : [];
+        const curProjPath = typeof _lifecycleHooks.getActiveProjectPath === "function" ? _lifecycleHooks.getActiveProjectPath() : "";
+        if (!curProjPath && savedList.length === 0) {
+          _lifecycleHooks.setProjectsWorkspacesDrawerOpen?.(true, { focus: false, inertBackground: false });
+          showToast("Select a project folder to browse files and enable AI Team features.", "info", "Workspace Setup");
         }
       });
     }
-    _lifecycleHooks.loadMcpServers?.();
-  }
-  if (tab === "tools") {
-    if (typeof uiActionHandlers.refreshHumanizerStatus === "function") {
-      uiActionHandlers.refreshHumanizerStatus();
+    if (tab === "team" || tab === "cowork") {
+      _lifecycleHooks.loadCoworkData?.();
+      _lifecycleHooks.loadTeamRoster?.();
+      if (typeof uiActionHandlers.populateCoworkRunComposerSelectors === "function") {
+        uiActionHandlers.populateCoworkRunComposerSelectors();
+      }
+      if (requestedSupervisorMode && typeof uiActionHandlers.setCoworkRunMode === "function") {
+        uiActionHandlers.switchCoworkSubnav?.("sessions");
+        uiActionHandlers.setCoworkRunMode("supervisor");
+      }
+      const officeDirty = typeof _lifecycleHooks.getOfficeRenderDirty === "function" && Boolean(_lifecycleHooks.getOfficeRenderDirty());
+      const lastOffice = typeof _lifecycleHooks.getLastOfficeState === "function" ? _lifecycleHooks.getLastOfficeState() : null;
+      if (officeDirty && lastOffice && typeof _lifecycleHooks.isVirtualOfficeVisible === "function" && _lifecycleHooks.isVirtualOfficeVisible()) {
+        _lifecycleHooks.flushVirtualOfficeRender?.({ forceWires: true });
+      }
     }
-    setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
-  }
-  if (tab === "settings") {
-    _lifecycleHooks.loadSystemCapabilities?.();
-    _lifecycleHooks.loadDoctorTelemetry?.();
-    _lifecycleHooks.refreshMemorySummaryCount?.();
-    if (typeof _lifecycleHooks.initRuntimeDiagnosticsConsole === "function") {
-      _lifecycleHooks.initRuntimeDiagnosticsConsole();
-      _lifecycleHooks.refreshRuntimeDiagnostics?.({ includeCounts: true });
+    if (tab === "skills") {
+      _lifecycleHooks.loadSkills?.(false);
+      if (typeof _lifecycleHooks.loadAgencyCatalog === "function") {
+        _lifecycleHooks.loadAgencyCatalog(false).then(() => {
+          const loaded = typeof _lifecycleHooks.getAgencyCatalogLoaded === "function" && Boolean(_lifecycleHooks.getAgencyCatalogLoaded());
+          const skillsActive = typeof _lifecycleHooks.isSkillsViewActive === "function" && Boolean(_lifecycleHooks.isSkillsViewActive());
+          const rendered = typeof _lifecycleHooks.getAgencyDirectoryRendered === "function" && Boolean(_lifecycleHooks.getAgencyDirectoryRendered());
+          if (loaded && skillsActive && !rendered) {
+            _lifecycleHooks.renderAgencyDivisionOptions?.();
+            _lifecycleHooks.renderAgencyDirectory?.();
+            _lifecycleHooks.setAgencyDirectoryRendered?.(true);
+          }
+        });
+      }
+      _lifecycleHooks.loadMcpServers?.();
     }
-  }
-  if (tab === "developer") {
-    _lifecycleHooks.onEnterDeveloperTab?.();
+    if (tab === "tools") {
+      if (typeof uiActionHandlers.refreshHumanizerStatus === "function") {
+        uiActionHandlers.refreshHumanizerStatus();
+      }
+      setTimeout(() => document.getElementById("humanizer-input-text")?.focus(), 50);
+    }
+    if (tab === "settings") {
+      _lifecycleHooks.loadSystemCapabilities?.();
+      _lifecycleHooks.loadDoctorTelemetry?.();
+      _lifecycleHooks.refreshMemorySummaryCount?.();
+      if (typeof _lifecycleHooks.initRuntimeDiagnosticsConsole === "function") {
+        _lifecycleHooks.initRuntimeDiagnosticsConsole();
+        _lifecycleHooks.refreshRuntimeDiagnostics?.({ includeCounts: true });
+      }
+    }
+    if (tab === "developer") {
+      _lifecycleHooks.onEnterDeveloperTab?.();
+    }
+  };
+
+  if (
+    tab === "chat" ||
+    typeof _lifecycleHooks.ensureTabFeatures !== "function" ||
+    (typeof _lifecycleHooks.areTabFeaturesLoaded === "function" && _lifecycleHooks.areTabFeaturesLoaded(tab))
+  ) {
+    runTabActivation();
   } else {
-    _lifecycleHooks.onLeaveDeveloperTab?.();
+    _lifecycleHooks.ensureTabFeatures(tab)
+      .then(runTabActivation)
+      .catch((err) => {
+        console.warn(`[switchTab] lazy feature load failed for ${tab}:`, err);
+        runTabActivation();
+      });
   }
+}
+
+export function syncSettingsCategoryTabDom(categoryKey) {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return false;
+  const tabs = document.querySelectorAll(".settings-category-tab");
+  const panels = document.querySelectorAll(".settings-tab-panel");
+  if (tabs.length === 0 && panels.length === 0) return false;
+  tabs.forEach((btn) => {
+    const isSelected = btn.getAttribute("data-settings-tab") === categoryKey;
+    btn.classList.toggle("active", isSelected);
+    btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+    btn.setAttribute("tabindex", isSelected ? "0" : "-1");
+  });
+  panels.forEach((panel) => {
+    const isSelected = panel.getAttribute("data-settings-panel") === categoryKey;
+    panel.classList.toggle("hidden", !isSelected);
+  });
+  return true;
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration

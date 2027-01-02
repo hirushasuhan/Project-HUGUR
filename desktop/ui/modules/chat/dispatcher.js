@@ -1,6 +1,5 @@
 // HUGUR Studio ES Module: chat/dispatcher.js
 import { isSessionGenerating, saveTurnToSessionById, showSystemNotification, syncSendButtonForActiveSession } from "./bulk_select.js";
-import { buildChatSubmitPayload } from "./compare.js";
 import {
   activeDagState,
   activeSessionId,
@@ -19,13 +18,6 @@ import { maybeAutoReadAssistantMessage, patchSidebarGeneratingState, renderChatH
 import { activeRagCollectionIds, requestAndRenderFollowups } from "./followups.js";
 import { finalizeAbortedChatJob, setSendButtonState } from "./generation.js";
 import { DEFAULT_CHAT_INFERENCE_PARAMS, ensureStructuredOutputValidBeforeSend, getActiveSessionInferenceParams, normalizeReasoningEffort } from "./inference_params.js";
-import { activeProjectPath, chatHistory, updateAssistantError } from "./renderer.js";
-import { _scrollMessagesListToBottom, chatForm, chatInput, isMessagesListSticky, messagesList } from "../client/bridge.js";
-import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
-import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
-import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
-import { ragSettings } from "../rag/documents_drawer.js";
-import { loadProjectFiles, showPaiConfirm } from "../security/trust_drawer.js";
 import {
   _applyInlineMd,
   _buildCodeBlockHeaderInnerHtml,
@@ -34,11 +26,17 @@ import {
   _isMdTableSep,
   _renderMdTableRowCellsHtml,
   _splitTableCells,
+  activeProjectPath,
+  chatHistory,
   escapeHtml,
   formatMarkdown,
-} from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
-import { activeModel } from "../models/hardware_fit.js";
+  updateAssistantError,
+} from "./renderer.js";
+import { _scrollMessagesListToBottom, chatForm, chatInput, isMessagesListSticky, messagesList } from "../client/bridge.js";
+import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
+import { callIfLoaded, ensureFeature, ensurePreviewHost, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
+import { API_BASE, getStoredActivePresetId } from "../state/store.js";
 import { chatSessions } from "./history_db.js";
 
 // -----------------------------------------------------------------------------
@@ -176,11 +174,56 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     pendingJobInfo.responseFormat = activeInfParams.response_format || null;
     const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
     const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
+    const _getMod = (name) => (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule(name) : null);
+    const _readFallbackPresetId = () =>
+      typeof getStoredActivePresetId === "function" ? getStoredActivePresetId() : (globalThis.activePresetId || "");
+    const _headerModelSelect = typeof document !== "undefined" ? document.getElementById("header-model-select") : null;
+    const _hwModInitial = _getMod("hardware_fit");
+    const _presetsModInitial = _getMod("presets");
+    const _hasInitialModel = Boolean(
+      (_hwModInitial ? _hwModInitial.activeModel : (_headerModelSelect && _headerModelSelect.value) || globalThis.activeModel)
+    );
+    const _candidatePresetId =
+      (_presetsModInitial ? _presetsModInitial.activePresetId : _readFallbackPresetId()) ||
+      (targetSessionObj && typeof targetSessionObj.presetId === "string" ? targetSessionObj.presetId.trim() : "") ||
+      "";
+    if (typeof ensureFeature === "function") {
+      const _neededFeatures = [];
+      if (!_hwModInitial && !_hasInitialModel) {
+        _neededFeatures.push("hardware_fit");
+      }
+      if (_candidatePresetId && !_presetsModInitial) {
+        _neededFeatures.push("presets");
+      }
+      if (activeRagCollectionIds && activeRagCollectionIds.size > 0 && !_getMod("documents_drawer")) {
+        _neededFeatures.push("documents_drawer");
+      }
+      if (_neededFeatures.length > 0) {
+        await Promise.allSettled(_neededFeatures.map((name) => ensureFeature(name)));
+      }
+    }
+    const _compareMod = _getMod("compare");
+    const _hwMod = _getMod("hardware_fit");
+    const _presetsMod = _getMod("presets");
+    const _ragMod = _getMod("documents_drawer");
+    const _activeModel =
+      (_hwMod ? _hwMod.activeModel : (_headerModelSelect && _headerModelSelect.value) || globalThis.activeModel) ||
+      (_headerModelSelect && _headerModelSelect.value) ||
+      "";
+    const _activePresetId =
+      (_presetsMod ? _presetsMod.activePresetId : _readFallbackPresetId()) || null;
+    const _ragSettings = _ragMod ? _ragMod.ragSettings : globalThis.ragSettings;
+    const _buildChatSubmitPayload = _compareMod
+      ? (typeof _compareMod.buildChatSubmitPayload === "function" ? _compareMod.buildChatSubmitPayload : null)
+      : (typeof globalThis.buildChatSubmitPayload === "function" ? globalThis.buildChatSubmitPayload : null);
+    const _getActivePresetObject = _presetsMod
+      ? (typeof _presetsMod.getActivePresetObject === "function" ? _presetsMod.getActivePresetObject : null)
+      : (typeof globalThis.getActivePresetObject === "function" ? globalThis.getActivePresetObject : null);
     const payload =
-      typeof buildChatSubmitPayload === "function"
-        ? buildChatSubmitPayload({
+      _buildChatSubmitPayload
+        ? _buildChatSubmitPayload({
             prompt: promptToSend,
-            model: activeModel,
+            model: _activeModel,
             sessionId: targetSessionId,
             projectPath: activeProjectPath,
             isTeam,
@@ -192,8 +235,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             attachments: sentAttachments,
             inferenceParams: activeInfParams,
             collectionIds: [...activeRagCollectionIds],
-            presetId: activePresetId,
-            presetObj: typeof getActivePresetObject === "function" ? getActivePresetObject() : null,
+            presetId: _activePresetId,
+            presetObj: _getActivePresetObject ? _getActivePresetObject() : null,
             includeHistory: !omitClientHistory,
             history: effectiveHistory,
             isEphemeral: isEphemeralSession,
@@ -204,7 +247,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
           })
         : {
             prompt: promptToSend,
-            model: activeModel,
+            model: _activeModel,
             session_id: targetSessionId,
             project_path: activeProjectPath,
             is_team_mode: isTeam || trimmedLower.startsWith("/swarm"),
@@ -223,11 +266,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
             response_format: activeInfParams.response_format,
             collection_ids: [...activeRagCollectionIds],
             rag_top_k:
-              typeof ragSettings !== "undefined" && ragSettings && Number.isInteger(Number(ragSettings.top_k))
-                ? Math.max(1, Math.min(12, Number(ragSettings.top_k)))
+              _ragSettings && Number.isInteger(Number(_ragSettings.top_k))
+                ? Math.max(1, Math.min(12, Number(_ragSettings.top_k)))
                 : 6,
             rag_search_mode:
-              typeof ragSettings !== "undefined" && ragSettings && ragSettings.search_mode === "keyword"
+              _ragSettings && _ragSettings.search_mode === "keyword"
                 ? "keyword"
                 : "hybrid",
           };
@@ -237,10 +280,13 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (activeInfParams.top_k !== undefined) payload.top_k = activeInfParams.top_k;
     if (activeInfParams.seed !== undefined) payload.seed = activeInfParams.seed;
     if (activeInfParams.stop !== undefined) payload.stop = activeInfParams.stop;
+    if (_activePresetId && !payload.preset_id) {
+      payload.preset_id = _activePresetId;
+    }
     if (payload.reasoning_effort === undefined && activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
-      if (activePresetId) {
-        const presetObj = typeof getActivePresetObject === "function" ? getActivePresetObject() : null;
+      if (_activePresetId) {
+        const presetObj = _getActivePresetObject ? _getActivePresetObject() : null;
         if (
           presetObj &&
           payload.reasoning_effort === DEFAULT_CHAT_INFERENCE_PARAMS.reasoning_effort &&
@@ -404,7 +450,7 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
         rag_meta: data.rag_meta || null,
         is_image: !!data.is_image,
         image_url: data.image_url,
-        model: data.model || activeModel,
+        model: data.model || _activeModel,
         filename: data.filename,
         is_team: !!data.is_team,
         teamData: data.is_team ? data : null,
@@ -455,7 +501,11 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
           maybeAutoReadAssistantMessage(botMsgId, storedRecord?.content || data.response || "");
         }
         if (data.is_team && activeProjectPath) {
-          loadProjectFiles(activeProjectPath);
+          if (typeof callIfLoaded === "function") {
+            callIfLoaded("trust_drawer", "loadProjectFiles", activeProjectPath);
+          } else if (typeof globalThis.loadProjectFiles === "function") {
+            globalThis.loadProjectFiles(activeProjectPath);
+          }
         }
         if (messagesList && typeof messagesList.setAttribute === "function") {
           messagesList.setAttribute("aria-busy", "false");
@@ -1238,7 +1288,7 @@ export function _getOpenUIActionCallbacks() {
       }
     },
     onConfirmMutation: async (toolName, args, hitlInfo) => {
-      return showPaiConfirm({
+      return invokeLazyFeature("trust_drawer", "showPaiConfirm", {
         title: "Approve OpenUI Action",
         badge: "ToolBroker",
         badgeTone: "warn",
@@ -1272,7 +1322,20 @@ export function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
 
   const hasOpenUIInput = preParsedSegments
     ? preParsedSegments.some((s) => s && s.type === "openui")
-    : !!(host && host.hasOpenUISegments(raw));
+    : Boolean(
+        (window.HugurMarkdownCore && typeof window.HugurMarkdownCore.hasOpenUISegments === "function" && window.HugurMarkdownCore.hasOpenUISegments(raw)) ||
+        (host && typeof host.hasOpenUISegments === "function" && host.hasOpenUISegments(raw))
+      );
+
+  if (hasOpenUIInput && !host && typeof ensurePreviewHost === "function") {
+    ensurePreviewHost("openui")
+      .then((loadedHost) => {
+        if (loadedHost && containerEl.isConnected) {
+          renderHybridContentIntoContainer(containerEl, text, opts);
+        }
+      })
+      .catch(() => {});
+  }
 
   if (!host || !hasOpenUIInput) {
     if (containerState && containerState.mode === "hybrid") {
@@ -1365,7 +1428,7 @@ export function renderHybridContentIntoContainer(containerEl, text, opts = {}) {
             }
           },
           onConfirmMutation: async (toolName, args, hitlInfo) => {
-            return showPaiConfirm({
+            return invokeLazyFeature("trust_drawer", "showPaiConfirm", {
               title: "Approve OpenUI Action",
               badge: "ToolBroker",
               badgeTone: "warn",
@@ -1694,7 +1757,7 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
     grounding: res.grounding,
     is_image: !!res.is_image,
     image_url: res.image_url,
-    model: res.model || activeModel,
+    model: res.model || (getLoadedFeatureModule("hardware_fit")?.activeModel || ""),
     filename: res.filename,
     is_team: !!res.is_team,
     teamData: res.is_team ? res : null,
@@ -1774,7 +1837,7 @@ export function finalizeCompletedChatJob(taskId, jobInfo, result) {
         turnMeta: assistantTurnMeta,
       });
       if (res.is_team && activeProjectPath) {
-        loadProjectFiles(activeProjectPath);
+        callIfLoaded("trust_drawer", "loadProjectFiles", activeProjectPath);
       }
     }
     if (window.HugurArtifactPreviewHost && typeof window.HugurArtifactPreviewHost.registerAssistantMessage === "function") {
