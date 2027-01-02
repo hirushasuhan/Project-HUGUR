@@ -25,7 +25,7 @@ ESLINT_CONFIG = REPO_ROOT / "eslint.config.mjs"
 DESKTOP_CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "desktop-ci.yml"
 PRE_COMMIT_CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 EXPECTED_FIRST_PARTY_UI_JS_COUNT = 52
-EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 91
+EXPECTED_TOTAL_FIRST_PARTY_JS_COUNT = 92
 ESLINT_ALL_TARGETS = (
     "desktop/ui",
     "tests",

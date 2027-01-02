@@ -41,6 +41,7 @@ jobs:
           HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
           python3 - <<'PY'
           import json
@@ -105,6 +106,7 @@ jobs:
               ], check=False)
 
           repo = os.environ["REPO"]
+          repo_owner = os.environ["REPO_OWNER"]
           head_branch = os.environ["HEAD_BRANCH"]
           head_sha = os.environ["HEAD_SHA"]
           run_id = os.environ["RUN_ID"]
@@ -131,9 +133,10 @@ jobs:
           author = (pr.get("author") or {}).get("login", "")
 
           is_strict_stitch_bot = author in STITCH_BOT_LOGINS
+          is_owner_pr = author == repo_owner
 
-          if pr.get("isDraft") or not is_strict_stitch_bot:
-              print(f"Skipping non-Stitch or draft PR #{pr_num} (author={author}).")
+          if pr.get("isDraft") or not (is_strict_stitch_bot or is_owner_pr):
+              print(f"Skipping non-Owner/non-Stitch or draft PR #{pr_num} (author={author}).")
               set_out("action_mode", "none")
               raise SystemExit(0)
 
