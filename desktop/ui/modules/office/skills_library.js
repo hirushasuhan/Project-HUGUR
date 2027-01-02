@@ -19,7 +19,7 @@ import {
   renderPanelErrorState,
   skillsCatalogGrid,
 } from "../client/bridge.js";
-import { showToast, switchTab } from "../client/lifecycle.js";
+import { refreshSkillSlashCommands, showToast, switchTab } from "../client/lifecycle.js";
 import { DisclosureOverlayController } from "../models/model_hub.js";
 import { _focusAdjacentOfficeControl, fetchOfficeControlPlane } from "./control_plane.js";
 import {
@@ -31,7 +31,6 @@ import {
   MCP_PRESETS,
   lintMcpJsonEditor,
   parseMcpEditorConfigForMerge,
-  syncDynamicMcpPromptsToSlashCommands,
 } from "./mcp_registry.js";
 import { setupMcpForm } from "./mcp_studio.js";
 import { PLUGIN_PRESETS, renderSkillsList, setupPluginForm } from "./skill_distillation.js";
@@ -41,6 +40,31 @@ import { API_BASE, escapeHtml } from "../state/store.js";
 import { showPaiAlert } from "../ui/modals.js";
 
 export let _scanExternalWorkspaceSkills = false;
+
+let _mcpPromptsSyncInFlight = null;
+
+export async function syncDynamicMcpPromptsToSlashCommands() {
+  if (_mcpPromptsSyncInFlight) {
+    return _mcpPromptsSyncInFlight;
+  }
+  const run = (async () => {
+    try {
+      const pq = encodeURIComponent(activeProjectPath || "");
+      const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
+      const data = await res.json();
+      if (!data || !data.success) return;
+      refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
+    } catch {
+      // Non-fatal slash-command sync failure; next trigger will retry.
+    } finally {
+      if (_mcpPromptsSyncInFlight === run) {
+        _mcpPromptsSyncInFlight = null;
+      }
+    }
+  })();
+  _mcpPromptsSyncInFlight = run;
+  return run;
+}
 
 export function setupSkills() {
   setupMcpForm();

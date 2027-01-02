@@ -242,7 +242,7 @@ export function primeSessionSearchCache(session, bodyText) {
 let chatHistoryLifecycleBound = false;
 
 export let chatHistoryReadyPromise = null;
-export const chatHistoryStore = (() => {
+export var chatHistoryStore = (() => {
   let dbPromise = null;
   let cachedDb = null;
   let fallbackMode = false;

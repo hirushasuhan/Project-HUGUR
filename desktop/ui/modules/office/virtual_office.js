@@ -1440,8 +1440,8 @@ export function __set_teamRosterData(next) {
   return teamRosterData;
 }
 // Thin domain facade re-exports for backward compatibility
-export * from "./skills_library.js";
-export * from "./mcp_registry.js";
-export * from "./mcp_studio.js";
-export * from "./skill_distillation.js";
-export * from "../models/fine_tune_lab.js";
+export { _scanExternalWorkspaceSkills, syncDynamicMcpPromptsToSlashCommands, setupSkills, ECC_SKILLS_PAGE_SIZE, AGENCY_DIRECTORY_PAGE_SIZE, createCatalogPaginationController, renderCatalogPaginationControls, initEccSkillDetailDrawer, closeEccSkillDetailDrawer, openEccSkillDetailDrawer, renderEccSkillCategoryOptions, renderEccSkillsLibrary, _getSkillsCacheKey, _renderSkillsPayload, invalidateSkillsCache, loadSkills, renderAgencyDivisionOptions, patchAgencyDirectoryCard, createAgencyDirectoryCard, renderAgencyDirectory, __set__scanExternalWorkspaceSkills } from "./skills_library.js";
+export { registerMcpRegistryHooks, assertMcpRegistryHooksRegistered, MCP_PRESETS, _formatStarCount, renderMcpVerifiedRegistry, loadMcpVerifiedRegistry, _mcpVaultStorageMeta, _mcpSecretModalState, __set__mcpSecretModalState, getMcpVaultStoragePhrase, updateMcpVaultStorageCopy, sanitizeMcpVaultRef, analyzeMcpJsonInsertionPoint, insertMcpVaultPlaceholder, _resetMcpSecretModalToVaultDefaults, closeMcpSecretModal, MCP_VAULT_PLACEHOLDER_RE, MCP_SECRET_KEY_RE, MCP_SECRET_VALUE_RE, detectPlaintextSecretsInMcpJson, renderMcpJsonErrorBar, parseMcpEditorConfigForMerge, isMcpEditorDirty, showMcpSyncBanner, hideMcpSyncBanner, lintMcpJsonEditor } from "./mcp_registry.js";
+export { registerMcpStudioHooks, assertMcpStudioHooksRegistered, _mcpExpandedToolKeys, _mcpSelectedServerName, _mcpStudioLiveTools, _mcpStudioProbeCache, _mcpStudioServers, mcpInstalledNamesSet, _mcpServerErrors, _mcpLastValidJsonSnapshot, _mcpVaultRefsSet, getInspectorServerList, wireMcpPolicyToggles, renderMcpInspector, loadMcpServers, connectMcpServer, setupMcpForm, __set__mcpExpandedToolKeys, __set__mcpSelectedServerName, __set__mcpStudioLiveTools, __set__mcpStudioProbeCache, __set__mcpStudioServers } from "./mcp_studio.js";
+export { registerSkillDistillationHooks, assertSkillDistillationHooksRegistered, PLUGIN_PRESETS, setupPluginForm, initSkillDistillModal, openSkillDistillModal, renderSkillsList } from "./skill_distillation.js";
+export { setupFineTuneLab } from "../models/fine_tune_lab.js";

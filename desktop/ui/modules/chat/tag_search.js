@@ -10,12 +10,12 @@ import {
   chatTagFilterBar,
 } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-const _hooks = {};
+const _chatTagSearchHooks = {};
 export function registerTagSearchHooks(hooks = {}) {
-  Object.assign(_hooks, hooks);
+  Object.assign(_chatTagSearchHooks, hooks);
 }
 export function assertTagSearchHooksRegistered() {
-  const missing = ["closeAllChatExportMenus", "getSessionSearchCache", "get_activeSessionId", "get_chatSessions", "renderChatHistorySidebar", "saveChatSessions"].filter((k) => typeof _hooks[k] !== "function");
+  const missing = ["closeAllChatExportMenus", "getSessionSearchCache", "get_activeSessionId", "get_chatSessions", "renderChatHistorySidebar", "saveChatSessions"].filter((k) => typeof _chatTagSearchHooks[k] !== "function");
   if (missing.length > 0) {
     throw new Error(`[chat/tag_search] Missing required hooks: ${missing.join(", ")}`);
   }
@@ -76,7 +76,7 @@ export function matchChatSearchWithSnippet(session, query, maxLen = 76, selected
     }
     const qText = parsed.textQuery.toLowerCase();
     if (!qText) return { matched: true, snippet: "" };
-    const cache = typeof (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function" ? (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session) : null;
+    const cache = typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function" ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session) : null;
     const snippet = cache && cache.bodyLower
       ? extractSnippetFromNormalizedText(cache.bodyText, cache.bodyLower, qText, maxLen)
       : (typeof getChatSearchSnippet === "function" ? getChatSearchSnippet(session, parsed.textQuery, maxLen) : "");
@@ -84,7 +84,7 @@ export function matchChatSearchWithSnippet(session, query, maxLen = 76, selected
   }
   const q = parsed.textQuery.toLowerCase();
   if (!q) return { matched: true, snippet: "" };
-  const cache = typeof (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function" ? (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session) : null;
+  const cache = typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function" ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session) : null;
   if (cache) {
     const titleMatch = Boolean(cache.titleLower && cache.titleLower.includes(q));
     const snippet = cache.bodyLower
@@ -199,7 +199,7 @@ export function invalidateSavedChatTagsCache() {
 }
 
 export function getAllSavedChatTags() {
-  const sessionsList = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : [];
+  const sessionsList = Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions) : [];
   if (
     _cachedSavedChatTags !== null &&
     _cachedSavedChatTagsSessionsRef === sessionsList &&
@@ -230,7 +230,7 @@ export function syncChatHeaderTagsUi(session) {
   if (!btn || !label) return;
   const target =
     session ||
-    (Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) : null);
+    (Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_activeSessionId === "function" ? _chatTagSearchHooks.get_activeSessionId() : globalThis.activeSessionId)) : null);
   if (!target || target.ephemeral) {
     btn.classList.add("hidden");
     btn.setAttribute("aria-expanded", "false");
@@ -255,7 +255,7 @@ export function syncChatHeaderTagsUi(session) {
 }
 
 export function addTagToChatSession(sessionId, rawTag) {
-  const session = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId) : null;
+  const session = Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId) : null;
   if (!session || session.ephemeral) return { added: false, reason: "invalid_session" };
   const slug = normalizeChatTag(rawTag);
   if (!slug) return { added: false, reason: "invalid_tag" };
@@ -272,14 +272,14 @@ export function addTagToChatSession(sessionId, rawTag) {
   }
   session.tags = [...current, slug];
   invalidateSavedChatTagsCache();
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.saveChatSessions === "function" ? _chatTagSearchHooks.saveChatSessions : globalThis.saveChatSessions) === "function") {
+    (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.saveChatSessions === "function" ? _chatTagSearchHooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
   }
-  if (session.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
+  if (session.id === (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_activeSessionId === "function" ? _chatTagSearchHooks.get_activeSessionId() : globalThis.activeSessionId)) {
     syncChatHeaderTagsUi(session);
   }
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ preserveTagPopover: true });
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.renderChatHistorySidebar === "function" ? _chatTagSearchHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar) === "function") {
+    (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.renderChatHistorySidebar === "function" ? _chatTagSearchHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ preserveTagPopover: true });
   }
   if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
     window.HugurA11y.announceStatus(`Added tag ${slug}`);
@@ -288,7 +288,7 @@ export function addTagToChatSession(sessionId, rawTag) {
 }
 
 export function removeTagFromChatSession(sessionId, tag) {
-  const session = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId) : null;
+  const session = Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId) : null;
   if (!session || session.ephemeral) return false;
   const slug = normalizeChatTag(tag);
   const current = normalizeChatTags(session.tags);
@@ -296,14 +296,14 @@ export function removeTagFromChatSession(sessionId, tag) {
   if (next.length === current.length) return false;
   session.tags = next;
   invalidateSavedChatTagsCache();
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.saveChatSessions === "function" ? _chatTagSearchHooks.saveChatSessions : globalThis.saveChatSessions) === "function") {
+    (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.saveChatSessions === "function" ? _chatTagSearchHooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
   }
-  if (session.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
+  if (session.id === (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_activeSessionId === "function" ? _chatTagSearchHooks.get_activeSessionId() : globalThis.activeSessionId)) {
     syncChatHeaderTagsUi(session);
   }
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ preserveTagPopover: true });
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.renderChatHistorySidebar === "function" ? _chatTagSearchHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar) === "function") {
+    (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.renderChatHistorySidebar === "function" ? _chatTagSearchHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ preserveTagPopover: true });
   }
   if (typeof window !== "undefined" && window.HugurA11y && typeof window.HugurA11y.announceStatus === "function") {
     window.HugurA11y.announceStatus(`Removed tag ${slug}`);
@@ -319,7 +319,7 @@ export function renderChatTagFilterBar() {
   const focusedFilterKey = wasFocusedInBar && activeEl.dataset ? (activeEl.dataset.tagFilter || null) : null;
   const filterSet = typeof activeChatTagFilters !== "undefined" && activeChatTagFilters instanceof Set ? activeChatTagFilters : new Set();
   const untaggedKey = typeof CHAT_TAG_UNTAGGED_FILTER === "string" ? CHAT_TAG_UNTAGGED_FILTER : "__untagged__";
-  const rawSessions = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions) : [];
+  const rawSessions = Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions) : [];
   const savedTags =
     _cachedSavedChatTags !== null &&
     _cachedSavedChatTagsSessionsRef === rawSessions &&
@@ -400,7 +400,7 @@ export function renderChatTagFilterBar() {
       } else {
         filterSet.add(filterKey);
       }
-      (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ announceSearch: true });
+      (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.renderChatHistorySidebar === "function" ? _chatTagSearchHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ announceSearch: true });
     });
     btn.addEventListener("keydown", (e) => {
       const chips = Array.from(bar.querySelectorAll(".chat-tag-filter-chip"));
@@ -414,7 +414,7 @@ export function renderChatTagFilterBar() {
       } else if (e.key === "Escape" && filterSet.size > 0) {
         e.preventDefault();
         filterSet.clear();
-        (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ announceSearch: true });
+        (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.renderChatHistorySidebar === "function" ? _chatTagSearchHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)({ announceSearch: true });
         const allChip = typeof bar.querySelector === "function"
           ? bar.querySelector('.chat-tag-filter-chip[data-tag-filter="__all__"]')
           : null;
@@ -528,14 +528,14 @@ export function openChatTagPopover(sessionId, triggerBtn, rowEl) {
     activeTagPopoverSessionId === sessionId &&
     activeTagPopoverAnchor === triggerBtn
   );
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.closeAllChatExportMenus === "function" ? _chatTagSearchHooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
+    (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.closeAllChatExportMenus === "function" ? _chatTagSearchHooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
   } else {
     closeChatTagPopover();
   }
   if (wasSame) return;
 
-  const session = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId) : null;
+  const session = Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions)) ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId) : null;
   if (!session || session.ephemeral) return;
 
   const popover = document.createElement("div");
@@ -581,8 +581,8 @@ export function openChatTagPopover(sessionId, triggerBtn, rowEl) {
   let currentSuggestions = [];
 
   const renderPopoverContents = () => {
-    const liveSession = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions))
-      ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId)
+    const liveSession = Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions))
+      ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId)
       : session;
     const sessionTags = normalizeChatTags(liveSession ? liveSession.tags : []);
 
@@ -723,8 +723,8 @@ export function openChatTagPopover(sessionId, triggerBtn, rowEl) {
         renderPopoverContents();
       }
     } else if (e.key === "Backspace" && !input.value) {
-      const liveSession = Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions))
-        ? (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId)
+      const liveSession = Array.isArray((typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions))
+        ? (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === sessionId)
         : session;
       const tags = normalizeChatTags(liveSession ? liveSession.tags : []);
       if (tags.length > 0) {
@@ -825,8 +825,8 @@ export function matchesChatSearch(session, query, selectedTagFilters) {
 
   const q = parsed.textQuery.toLowerCase();
   if (!q) return true;
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function") {
-    const cache = (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session);
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function") {
+    const cache = (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session);
     if (cache.titleLower && cache.titleLower.includes(q)) return true;
     return Boolean(cache.bodyLower && cache.bodyLower.includes(q));
   }
@@ -850,8 +850,8 @@ export function getChatSearchSnippet(session, query, maxLen = 76) {
   if (!q || !session || typeof session !== "object") return "";
   const limit = Number.isFinite(maxLen) && maxLen >= 16 ? Math.floor(maxLen) : 76;
 
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function" && typeof extractSnippetFromNormalizedText === "function") {
-    const cache = (typeof _hooks !== "undefined" && typeof _hooks.getSessionSearchCache === "function" ? _hooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session);
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache) === "function" && typeof extractSnippetFromNormalizedText === "function") {
+    const cache = (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.getSessionSearchCache === "function" ? _chatTagSearchHooks.getSessionSearchCache : globalThis.getSessionSearchCache)(session);
     return extractSnippetFromNormalizedText(cache.bodyText, cache.bodyLower, q, limit);
   }
 
@@ -914,14 +914,14 @@ export function renderSearchSnippetHtml(snippet, query) {
 
 export function togglePinChatSession(id, e) {
   e?.stopPropagation();
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.closeAllChatExportMenus === "function" ? _hooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
+  if (typeof (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.closeAllChatExportMenus === "function" ? _chatTagSearchHooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus) === "function") {
+    (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.closeAllChatExportMenus === "function" ? _chatTagSearchHooks.closeAllChatExportMenus : globalThis.closeAllChatExportMenus)();
   }
-  const session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === id);
+  const session = (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.get_chatSessions === "function" ? _chatTagSearchHooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === id);
   if (!session) return;
   session.pinned = !session.pinned;
-  (typeof _hooks !== "undefined" && typeof _hooks.saveChatSessions === "function" ? _hooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
-  (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
+  (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.saveChatSessions === "function" ? _chatTagSearchHooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
+  (typeof _chatTagSearchHooks !== "undefined" && typeof _chatTagSearchHooks.renderChatHistorySidebar === "function" ? _chatTagSearchHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
   showToast(session.pinned ? "Conversation pinned" : "Conversation unpinned", "info");
 }
 

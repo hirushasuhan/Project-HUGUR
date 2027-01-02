@@ -662,4 +662,4 @@ export function initArchivedChatsModal() {
   });
 }
 // Thin domain facade re-exports for backward compatibility
-export * from "../cowork/memory_hub.js";
+export { registerMemoryHubHooks, assertMemoryHubHooksRegistered, formatMemoryEntryCount, syncMemoryCountBadges, syncMemoryToggleUI, setMemoryManagerScope, refreshMemorySummaryCount, fetchMemoryManagerEntries, openMemoryManagerModal, initCoworkMemoryHub, initMemoryManagerModal } from "../cowork/memory_hub.js";

@@ -449,6 +449,7 @@ officeMcpRegistryMod.registerMcpRegistryHooks({
 
 officeMcpStudioMod.registerMcpStudioHooks({
   get_TrustStateStore: () => securityTrustDrawerMod.TrustStateStore,
+  syncDynamicMcpPromptsToSlashCommands: officeSkillsLibraryMod.syncDynamicMcpPromptsToSlashCommands,
 });
 
 securityTrustDrawerMod.registerTrustDrawerHooks({

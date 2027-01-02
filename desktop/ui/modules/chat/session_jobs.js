@@ -8,12 +8,12 @@ import {
 import { currentChatTitle } from "../client/bridge.js";
 import { invokeTauri } from "../client/lifecycle.js";
 import { API_BASE } from "../state/store.js";
-const _hooks = {};
+const _chatSessionJobsHooks = {};
 export function registerSessionJobsHooks(hooks = {}) {
-  Object.assign(_hooks, hooks);
+  Object.assign(_chatSessionJobsHooks, hooks);
 }
 export function assertSessionJobsHooksRegistered() {
-  const missing = ["buildAssistantVersionSnapshot", "ensureMessageId", "ensureSessionMessagesLoaded", "formatBytes", "getActiveModelContextWindow", "get_MAX_STORED_THUMBNAIL_CHARS", "get_activeChatJobs", "get_activeModel", "get_activeSessionId", "get_chatHistoryStore", "get_chatSessions", "invalidateSessionSearchCache", "isErrorAssistantRecord", "isSafeImageDataUrl", "loadSessionMessages", "renderChatHistorySidebar", "streamChatJobUntilComplete", "syncRecordTopLevelFromVersion"].filter((k) => typeof _hooks[k] !== "function");
+  const missing = ["buildAssistantVersionSnapshot", "ensureMessageId", "ensureSessionMessagesLoaded", "formatBytes", "getActiveModelContextWindow", "get_MAX_STORED_THUMBNAIL_CHARS", "get_activeChatJobs", "get_activeModel", "get_activeSessionId", "get_chatHistoryStore", "get_chatSessions", "invalidateSessionSearchCache", "isErrorAssistantRecord", "isSafeImageDataUrl", "loadSessionMessages", "renderChatHistorySidebar", "streamChatJobUntilComplete", "syncRecordTopLevelFromVersion"].filter((k) => typeof _chatSessionJobsHooks[k] !== "function");
   if (missing.length > 0) {
     throw new Error(`[chat/session_jobs] Missing required hooks: ${missing.join(", ")}`);
   }
@@ -22,7 +22,7 @@ export function assertSessionJobsHooksRegistered() {
 
 export function sanitizeAttachmentForStorage(att, includeThumbnail = true) {
   if (!att || typeof att !== "object") return att;
-  const safeThumb = includeThumbnail && (typeof _hooks !== "undefined" && typeof _hooks.isSafeImageDataUrl === "function" ? _hooks.isSafeImageDataUrl : globalThis.isSafeImageDataUrl)(att.thumbnail_data_url) && att.thumbnail_data_url.length <= (typeof _hooks !== "undefined" && typeof _hooks.get_MAX_STORED_THUMBNAIL_CHARS === "function" ? _hooks.get_MAX_STORED_THUMBNAIL_CHARS() : globalThis.MAX_STORED_THUMBNAIL_CHARS)
+  const safeThumb = includeThumbnail && (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.isSafeImageDataUrl === "function" ? _chatSessionJobsHooks.isSafeImageDataUrl : globalThis.isSafeImageDataUrl)(att.thumbnail_data_url) && att.thumbnail_data_url.length <= (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_MAX_STORED_THUMBNAIL_CHARS === "function" ? _chatSessionJobsHooks.get_MAX_STORED_THUMBNAIL_CHARS() : globalThis.MAX_STORED_THUMBNAIL_CHARS)
     ? att.thumbnail_data_url
     : "";
   const tokEst = typeof att.token_estimate === "number"
@@ -33,12 +33,12 @@ export function sanitizeAttachmentForStorage(att, includeThumbnail = true) {
     : (typeof att.sheet_count === "number" && att.sheet_count > 0 ? att.sheet_count : null);
   return {
     attachment_id: att.attachment_id || "",
-    session_id: att.session_id || ((typeof (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) ? (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId) : "default_session"),
+    session_id: att.session_id || ((typeof (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeSessionId === "function" ? _chatSessionJobsHooks.get_activeSessionId() : globalThis.activeSessionId) !== "undefined" && (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeSessionId === "function" ? _chatSessionJobsHooks.get_activeSessionId() : globalThis.activeSessionId)) ? (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeSessionId === "function" ? _chatSessionJobsHooks.get_activeSessionId() : globalThis.activeSessionId) : "default_session"),
     name: att.name || att.filename || "attachment",
     type: att.type || "file",
     mime_type: att.mime_type || "",
     size: Number(att.size) || 0,
-    size_str: att.size_str || (typeof _hooks !== "undefined" && typeof _hooks.formatBytes === "function" ? _hooks.formatBytes : globalThis.formatBytes)(att.size),
+    size_str: att.size_str || (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.formatBytes === "function" ? _chatSessionJobsHooks.formatBytes : globalThis.formatBytes)(att.size),
     char_count: Number(att.char_count) || 0,
     estimated_tokens: tokEst,
     token_estimate: tokEst,
@@ -52,7 +52,7 @@ export function sanitizeAttachmentForStorage(att, includeThumbnail = true) {
     fit_mode: att.fit_mode || att.recommended_fit_mode || "inline",
     recommended_fit_mode: att.recommended_fit_mode || att.fit_mode || "inline",
     exceeds_window: Boolean(att.exceeds_window),
-    context_window: typeof att.context_window === "number" ? att.context_window : (typeof _hooks !== "undefined" && typeof _hooks.getActiveModelContextWindow === "function" ? _hooks.getActiveModelContextWindow : globalThis.getActiveModelContextWindow)(),
+    context_window: typeof att.context_window === "number" ? att.context_window : (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.getActiveModelContextWindow === "function" ? _chatSessionJobsHooks.getActiveModelContextWindow : globalThis.getActiveModelContextWindow)(),
     thumbnail_url: att.thumbnail_url || "",
     preview_url: att.preview_url || "",
     vault_saved: Boolean(att.vault_saved || att.attachment_id),
@@ -81,15 +81,19 @@ export function sanitizeSessionsForStorage(sessions, includeThumbnails = true) {
   });
 }
 
-export function saveChatSessions(sessionId = (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId), options = {}) {
-  const targetId = sessionId || (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId);
-  if (targetId && Array.isArray((typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions)) && typeof (typeof _hooks !== "undefined" && typeof _hooks.invalidateSessionSearchCache === "function" ? _hooks.invalidateSessionSearchCache : globalThis.invalidateSessionSearchCache) === "function") {
-    const targetSession = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find((s) => s && s.id === targetId);
+export function saveChatSessions(sessionId, options = {}) {
+  const activeId = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeSessionId === "function" ? _chatSessionJobsHooks.get_activeSessionId() : globalThis.activeSessionId);
+  const targetId = sessionId || activeId;
+  const sessions = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_chatSessions === "function" ? _chatSessionJobsHooks.get_chatSessions() : globalThis.chatSessions);
+  const invalidateFn = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.invalidateSessionSearchCache === "function" ? _chatSessionJobsHooks.invalidateSessionSearchCache : globalThis.invalidateSessionSearchCache);
+  if (targetId && Array.isArray(sessions) && typeof invalidateFn === "function") {
+    const targetSession = sessions.find((s) => s && s.id === targetId);
     if (targetSession) {
-      (typeof _hooks !== "undefined" && typeof _hooks.invalidateSessionSearchCache === "function" ? _hooks.invalidateSessionSearchCache : globalThis.invalidateSessionSearchCache)(targetSession);
+      invalidateFn(targetSession);
     }
   }
-  return (typeof _hooks !== "undefined" && typeof _hooks.get_chatHistoryStore === "function" ? _hooks.get_chatHistoryStore() : globalThis.chatHistoryStore).markDirty(targetId, options);
+  const chatHistoryStore = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_chatHistoryStore === "function" ? _chatSessionJobsHooks.get_chatHistoryStore() : globalThis.chatHistoryStore);
+  return chatHistoryStore.markDirty(targetId, options);
 }
 
 export function showSystemNotification(title, body) {
@@ -129,7 +133,7 @@ export function showSystemNotification(title, body) {
 }
 
 export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, options = {}) {
-  let session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === sessionId);
+  let session = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_chatSessions === "function" ? _chatSessionJobsHooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === sessionId);
   if (!session) {
     session = {
       id: sessionId || ("session_" + Date.now()),
@@ -141,15 +145,15 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
       messages: [],
       _messagesLoaded: true,
     };
-    (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).unshift(session);
+    (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_chatSessions === "function" ? _chatSessionJobsHooks.get_chatSessions() : globalThis.chatSessions).unshift(session);
   }
   if (!Array.isArray(session.messages)) {
     session.messages = [];
   }
   session._messagesLoaded = true;
 
-  (typeof _hooks !== "undefined" && typeof _hooks.ensureMessageId === "function" ? _hooks.ensureMessageId : globalThis.ensureMessageId)(assistantRecord);
-  if (userRecord) (typeof _hooks !== "undefined" && typeof _hooks.ensureMessageId === "function" ? _hooks.ensureMessageId : globalThis.ensureMessageId)(userRecord);
+  (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.ensureMessageId === "function" ? _chatSessionJobsHooks.ensureMessageId : globalThis.ensureMessageId)(assistantRecord);
+  if (userRecord) (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.ensureMessageId === "function" ? _chatSessionJobsHooks.ensureMessageId : globalThis.ensureMessageId)(userRecord);
 
   let storedRecord;
   if (options && options.isContinue) {
@@ -222,7 +226,7 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
 
     if (targetIdx !== -1) {
       const existing = session.messages[targetIdx];
-      if ((typeof _hooks !== "undefined" && typeof _hooks.isErrorAssistantRecord === "function" ? _hooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord)) {
+      if ((typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.isErrorAssistantRecord === "function" ? _chatSessionJobsHooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord)) {
         // Preserve any prior valid versions if regenerating an already-versioned reply fails
         existing.status = "error";
         existing.errorText = assistantRecord.errorText || "Execution error";
@@ -231,14 +235,14 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
         existing.userPrompt = assistantRecord.userPrompt || existing.userPrompt || (userRecord ? userRecord.text : "");
         storedRecord = existing;
       } else {
-        const newSnap = (typeof _hooks !== "undefined" && typeof _hooks.buildAssistantVersionSnapshot === "function" ? _hooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(assistantRecord, assistantRecord.timestamp);
-        const hadValidContent = !(typeof _hooks !== "undefined" && typeof _hooks.isErrorAssistantRecord === "function" ? _hooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(existing) && (
+        const newSnap = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.buildAssistantVersionSnapshot === "function" ? _chatSessionJobsHooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(assistantRecord, assistantRecord.timestamp);
+        const hadValidContent = !(typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.isErrorAssistantRecord === "function" ? _chatSessionJobsHooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(existing) && (
           (Array.isArray(existing.versions) && existing.versions.length > 0) ||
           !!(existing.text || existing.is_image || existing.is_team)
         );
         if (hadValidContent) {
           if (!Array.isArray(existing.versions) || existing.versions.length === 0) {
-            existing.versions = [(typeof _hooks !== "undefined" && typeof _hooks.buildAssistantVersionSnapshot === "function" ? _hooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(existing, existing.timestamp)];
+            existing.versions = [(typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.buildAssistantVersionSnapshot === "function" ? _chatSessionJobsHooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(existing, existing.timestamp)];
           }
           existing.versions.push(newSnap);
           existing.activeVersionIndex = existing.versions.length - 1;
@@ -252,12 +256,12 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
         delete existing.status;
         delete existing.errorText;
         existing.userPrompt = assistantRecord.userPrompt || existing.userPrompt || (userRecord ? userRecord.text : "");
-        (typeof _hooks !== "undefined" && typeof _hooks.syncRecordTopLevelFromVersion === "function" ? _hooks.syncRecordTopLevelFromVersion : globalThis.syncRecordTopLevelFromVersion)(existing, newSnap);
+        (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.syncRecordTopLevelFromVersion === "function" ? _chatSessionJobsHooks.syncRecordTopLevelFromVersion : globalThis.syncRecordTopLevelFromVersion)(existing, newSnap);
         storedRecord = existing;
       }
     } else {
-      if (!(typeof _hooks !== "undefined" && typeof _hooks.isErrorAssistantRecord === "function" ? _hooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord)) {
-        const snap = (typeof _hooks !== "undefined" && typeof _hooks.buildAssistantVersionSnapshot === "function" ? _hooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(assistantRecord, assistantRecord.timestamp);
+      if (!(typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.isErrorAssistantRecord === "function" ? _chatSessionJobsHooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord)) {
+        const snap = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.buildAssistantVersionSnapshot === "function" ? _chatSessionJobsHooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(assistantRecord, assistantRecord.timestamp);
         assistantRecord.versions = [snap];
         assistantRecord.activeVersionIndex = 0;
       }
@@ -270,8 +274,8 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
     if (userRecord && !alreadyHasUser) {
       session.messages.push(userRecord);
     }
-    if (!(typeof _hooks !== "undefined" && typeof _hooks.isErrorAssistantRecord === "function" ? _hooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord) && (!Array.isArray(assistantRecord.versions) || assistantRecord.versions.length === 0)) {
-      const snap = (typeof _hooks !== "undefined" && typeof _hooks.buildAssistantVersionSnapshot === "function" ? _hooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(assistantRecord, assistantRecord.timestamp);
+    if (!(typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.isErrorAssistantRecord === "function" ? _chatSessionJobsHooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord) && (!Array.isArray(assistantRecord.versions) || assistantRecord.versions.length === 0)) {
+      const snap = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.buildAssistantVersionSnapshot === "function" ? _chatSessionJobsHooks.buildAssistantVersionSnapshot : globalThis.buildAssistantVersionSnapshot)(assistantRecord, assistantRecord.timestamp);
       assistantRecord.versions = [snap];
       assistantRecord.activeVersionIndex = 0;
     }
@@ -283,7 +287,7 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
 
   if (userRecord && !session.titleEdited && (session.title === "New Conversation" || session.messages.filter(m => m.role === 'user').length <= 1)) {
     session.title = buildHeuristicChatTitle(userRecord.text || "", 60, "Conversation");
-    if (currentChatTitle && session.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) {
+    if (currentChatTitle && session.id === (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeSessionId === "function" ? _chatSessionJobsHooks.get_activeSessionId() : globalThis.activeSessionId)) {
       currentChatTitle.textContent = session.title;
     }
   }
@@ -291,11 +295,11 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
   if (!(options && options.skipSave)) {
     saveChatSessions(session.id);
   }
-  (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
+  (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.renderChatHistorySidebar === "function" ? _chatSessionJobsHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
 
   // Trigger background LLM auto-titling once after the first completed user+assistant exchange
   const hasUserMsg = session.messages.some((m) => m && m.role === "user" && String(m.text || "").trim());
-  const hasValidAssistantMsg = !(typeof _hooks !== "undefined" && typeof _hooks.isErrorAssistantRecord === "function" ? _hooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord) && Boolean(String(assistantRecord?.text || "").trim());
+  const hasValidAssistantMsg = !(typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.isErrorAssistantRecord === "function" ? _chatSessionJobsHooks.isErrorAssistantRecord : globalThis.isErrorAssistantRecord)(assistantRecord) && Boolean(String(assistantRecord?.text || "").trim());
   if (
     !session.ephemeral &&
     !session.titleEdited &&
@@ -311,7 +315,7 @@ export function saveTurnToSessionById(sessionId, userRecord, assistantRecord, op
 
 export function getActiveJobForSession(sessionId) {
   if (!sessionId) return undefined;
-  return Array.from((typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs).values()).find(j => j.targetSessionId === sessionId);
+  return Array.from((typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeChatJobs === "function" ? _chatSessionJobsHooks.get_activeChatJobs() : globalThis.activeChatJobs).values()).find(j => j.targetSessionId === sessionId);
 }
 
 export function isSessionGenerating(sessionId) {
@@ -319,7 +323,7 @@ export function isSessionGenerating(sessionId) {
 }
 
 export function syncSendButtonForActiveSession() {
-  setSendButtonState(isSessionGenerating((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId)) ? "generating" : "idle");
+  setSendButtonState(isSessionGenerating((typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeSessionId === "function" ? _chatSessionJobsHooks.get_activeSessionId() : globalThis.activeSessionId)) ? "generating" : "idle");
 }
 
 export function _sessionHasTurnForJob(session, taskId, userText, assistantText) {
@@ -349,7 +353,7 @@ export async function reconcileBackendChatJobs() {
       if (!job || !job.task_id || !job.session_id) continue;
       if (job.ephemeral) continue;
       const taskId = job.task_id;
-      const existingJob = typeof (typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs) !== "undefined" ? (typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs).get(taskId) : null;
+      const existingJob = typeof (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeChatJobs === "function" ? _chatSessionJobsHooks.get_activeChatJobs() : globalThis.activeChatJobs) !== "undefined" ? (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeChatJobs === "function" ? _chatSessionJobsHooks.get_activeChatJobs() : globalThis.activeChatJobs).get(taskId) : null;
       if (job.compare_group_id || (existingJob && existingJob.isCompareChild)) continue;
       const sessionId = job.session_id;
       const promptText = String(job.prompt || (job.user_record && job.user_record.text) || "").trim();
@@ -359,7 +363,7 @@ export async function reconcileBackendChatJobs() {
         timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
       };
 
-      let session = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === sessionId);
+      let session = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_chatSessions === "function" ? _chatSessionJobsHooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === sessionId);
       if (!session) {
         let cleanTitle = promptText.replace(/^[/#*\-\s]+/, "").trim();
         if (cleanTitle.length > 28) cleanTitle = cleanTitle.substring(0, 28) + "...";
@@ -371,15 +375,15 @@ export async function reconcileBackendChatJobs() {
           messages: [],
           _messagesLoaded: true,
         };
-        (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).unshift(session);
+        (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_chatSessions === "function" ? _chatSessionJobsHooks.get_chatSessions() : globalThis.chatSessions).unshift(session);
         sessionsChanged = true;
         dirtyReconciledIds.add(sessionId);
       } else {
-        await (typeof _hooks !== "undefined" && typeof _hooks.ensureSessionMessagesLoaded === "function" ? _hooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(session);
+        await (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.ensureSessionMessagesLoaded === "function" ? _chatSessionJobsHooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(session);
       }
 
       if (job.status === "running") {
-        if ((typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs).has(taskId)) continue;
+        if ((typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeChatJobs === "function" ? _chatSessionJobsHooks.get_activeChatJobs() : globalThis.activeChatJobs).has(taskId)) continue;
         const msgs = session.messages || [];
         const lastMsg = msgs[msgs.length - 1];
         if (promptText && (!lastMsg || lastMsg.role !== "user" || lastMsg.text !== promptText)) {
@@ -404,7 +408,7 @@ export async function reconcileBackendChatJobs() {
           streamOffset: hasEventCount ? job.event_count : 0,
           startTime: job.created_at ? job.created_at * 1000 : Date.now(),
         };
-        (typeof _hooks !== "undefined" && typeof _hooks.get_activeChatJobs === "function" ? _hooks.get_activeChatJobs() : globalThis.activeChatJobs).set(taskId, jobInfo);
+        (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeChatJobs === "function" ? _chatSessionJobsHooks.get_activeChatJobs() : globalThis.activeChatJobs).set(taskId, jobInfo);
         reattachedTaskIds.push(taskId);
       } else if (job.status === "completed" && job.result) {
         const resObj = job.result || {};
@@ -421,7 +425,7 @@ export async function reconcileBackendChatJobs() {
             grounding: resObj.grounding,
             is_image: !!resObj.is_image,
             image_url: resObj.image_url,
-            model: resObj.model || job.model || (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel),
+            model: resObj.model || job.model || (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeModel === "function" ? _chatSessionJobsHooks.get_activeModel() : globalThis.activeModel),
             filename: resObj.filename,
             is_team: !!resObj.is_team,
             teamData: resObj.is_team ? resObj : null,
@@ -473,7 +477,7 @@ export async function reconcileBackendChatJobs() {
                 turn_id: continueTurnId,
                 task_id: taskId,
                 userPrompt: (existingMsg && existingMsg.userPrompt) || promptText,
-                model: job.model || (existingMsg && existingMsg.model) || (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel),
+                model: job.model || (existingMsg && existingMsg.model) || (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeModel === "function" ? _chatSessionJobsHooks.get_activeModel() : globalThis.activeModel),
                 timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
               };
               saveTurnToSessionById(sessionId, null, partialRecord, {
@@ -493,7 +497,7 @@ export async function reconcileBackendChatJobs() {
             aborted: true,
             task_id: taskId,
             userPrompt: promptText,
-            model: job.model || (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel),
+            model: job.model || (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeModel === "function" ? _chatSessionJobsHooks.get_activeModel() : globalThis.activeModel),
             timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           };
           saveTurnToSessionById(sessionId, userRecord, partialRecord);
@@ -507,15 +511,15 @@ export async function reconcileBackendChatJobs() {
     }
 
     if (sessionsChanged || reattachedTaskIds.length > 0) {
-      const curSession = (typeof _hooks !== "undefined" && typeof _hooks.get_chatSessions === "function" ? _hooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === (typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId));
+      const curSession = (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_chatSessions === "function" ? _chatSessionJobsHooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.get_activeSessionId === "function" ? _chatSessionJobsHooks.get_activeSessionId() : globalThis.activeSessionId));
       if (curSession) {
-        (typeof _hooks !== "undefined" && typeof _hooks.loadSessionMessages === "function" ? _hooks.loadSessionMessages : globalThis.loadSessionMessages)(curSession);
+        (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.loadSessionMessages === "function" ? _chatSessionJobsHooks.loadSessionMessages : globalThis.loadSessionMessages)(curSession);
       }
-      (typeof _hooks !== "undefined" && typeof _hooks.renderChatHistorySidebar === "function" ? _hooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
+      (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.renderChatHistorySidebar === "function" ? _chatSessionJobsHooks.renderChatHistorySidebar : globalThis.renderChatHistorySidebar)();
     }
 
     for (const tid of reattachedTaskIds) {
-      (typeof _hooks !== "undefined" && typeof _hooks.streamChatJobUntilComplete === "function" ? _hooks.streamChatJobUntilComplete : globalThis.streamChatJobUntilComplete)(tid);
+      (typeof _chatSessionJobsHooks !== "undefined" && typeof _chatSessionJobsHooks.streamChatJobUntilComplete === "function" ? _chatSessionJobsHooks.streamChatJobUntilComplete : globalThis.streamChatJobUntilComplete)(tid);
     }
   } catch (e) {
     console.debug("Could not reconcile backend chat jobs:", e);

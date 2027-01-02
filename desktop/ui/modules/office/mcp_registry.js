@@ -12,7 +12,7 @@ import {
   mcpSyncBannerText,
   renderPanelErrorState,
 } from "../client/bridge.js";
-import { refreshSkillSlashCommands, showToast } from "../client/lifecycle.js";
+import { showToast } from "../client/lifecycle.js";
 import {
   _mcpLastValidJsonSnapshot,
   _mcpVaultRefsSet,
@@ -21,12 +21,12 @@ import {
 } from "./mcp_studio.js";
 import { API_BASE, sanitizeUrl, escapeHtml } from "../state/store.js";
 import { showPaiConfirm } from "../ui/modals.js";
-const _hooks = {};
+const _officeMcpRegistryHooks = {};
 export function registerMcpRegistryHooks(hooks = {}) {
-  Object.assign(_hooks, hooks);
+  Object.assign(_officeMcpRegistryHooks, hooks);
 }
 export function assertMcpRegistryHooksRegistered() {
-  const missing = ["get__modalA11yController", "get_activeProjectPath"].filter((k) => typeof _hooks[k] !== "function");
+  const missing = ["get__modalA11yController", "get_activeProjectPath"].filter((k) => typeof _officeMcpRegistryHooks[k] !== "function");
   if (missing.length > 0) {
     throw new Error(`[office/mcp_registry] Missing required hooks: ${missing.join(", ")}`);
   }
@@ -135,30 +135,6 @@ export const MCP_PRESETS = {
     desc: "Microsoft MarkItDown MCP: convert PDF, Word, Excel, PPT & HTML to Markdown"
   }
 };
-let _mcpPromptsSyncInFlight = null;
-
-export async function syncDynamicMcpPromptsToSlashCommands() {
-  if (_mcpPromptsSyncInFlight) {
-    return _mcpPromptsSyncInFlight;
-  }
-  const run = (async () => {
-    try {
-      const pq = encodeURIComponent((typeof _hooks !== "undefined" && typeof _hooks.get_activeProjectPath === "function" ? _hooks.get_activeProjectPath() : globalThis.activeProjectPath) || "");
-      const res = await fetch(`${API_BASE}/api/mcp/prompts?project_path=${pq}`);
-      const data = await res.json();
-      if (!data || !data.success) return;
-      refreshSkillSlashCommands(data.plugin_commands || [], data.prompts || []);
-    } catch {
-      // Non-fatal slash-command sync failure; next trigger will retry.
-    } finally {
-      if (_mcpPromptsSyncInFlight === run) {
-        _mcpPromptsSyncInFlight = null;
-      }
-    }
-  })();
-  _mcpPromptsSyncInFlight = run;
-  return run;
-}
 let mcpVerifiedCatalog = [];
 
 
@@ -562,12 +538,12 @@ export function closeMcpSecretModal(options = {}) {
   if (modal) {
     modal.classList.add("hidden");
     if (
-      typeof (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController) !== "undefined" &&
-      (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController) &&
-      typeof (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync === "function"
+      typeof (typeof _officeMcpRegistryHooks !== "undefined" && typeof _officeMcpRegistryHooks.get__modalA11yController === "function" ? _officeMcpRegistryHooks.get__modalA11yController() : globalThis._modalA11yController) !== "undefined" &&
+      (typeof _officeMcpRegistryHooks !== "undefined" && typeof _officeMcpRegistryHooks.get__modalA11yController === "function" ? _officeMcpRegistryHooks.get__modalA11yController() : globalThis._modalA11yController) &&
+      typeof (typeof _officeMcpRegistryHooks !== "undefined" && typeof _officeMcpRegistryHooks.get__modalA11yController === "function" ? _officeMcpRegistryHooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync === "function"
     ) {
       // closeMcpSecretModal handles focus restoration itself (including after registry re-renders).
-      (typeof _hooks !== "undefined" && typeof _hooks.get__modalA11yController === "function" ? _hooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync(modal, { skipRestoreFocus: true });
+      (typeof _officeMcpRegistryHooks !== "undefined" && typeof _officeMcpRegistryHooks.get__modalA11yController === "function" ? _officeMcpRegistryHooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync(modal, { skipRestoreFocus: true });
     }
   }
   const prev = _mcpSecretModalState.previousFocus;

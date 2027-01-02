@@ -520,6 +520,9 @@ export const MODEL_TIER_STRATEGY = {
   balanced: "auto",
   general: "auto",
 };
+if (typeof globalThis !== "undefined" && !("MODEL_TIER_STRATEGY" in globalThis)) {
+  Object.assign(globalThis, { MODEL_TIER_STRATEGY });
+}
 
 export function classifyModelTier(modelName) {
   const m = String(modelName || "").toLowerCase();

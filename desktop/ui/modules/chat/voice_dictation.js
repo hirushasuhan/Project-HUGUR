@@ -2,12 +2,12 @@
 import { chatInput } from "../client/bridge.js";
 import { showToast, switchTab } from "../client/lifecycle.js";
 import { API_BASE } from "../state/store.js";
-const _hooks = {};
+const _chatVoiceDictationHooks = {};
 export function registerVoiceDictationHooks(hooks = {}) {
-  Object.assign(_hooks, hooks);
+  Object.assign(_chatVoiceDictationHooks, hooks);
 }
 export function assertVoiceDictationHooksRegistered() {
-  const missing = ["switchSettingsCategoryTab", "syncComposerFollowupGhost"].filter((k) => typeof _hooks[k] !== "function");
+  const missing = ["switchSettingsCategoryTab", "syncComposerFollowupGhost"].filter((k) => typeof _chatVoiceDictationHooks[k] !== "function");
   if (missing.length > 0) {
     throw new Error(`[chat/voice_dictation] Missing required hooks: ${missing.join(", ")}`);
   }
@@ -130,8 +130,8 @@ export function openAudioSettings() {
   if (typeof switchTab === "function") {
     switchTab("settings");
   }
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.switchSettingsCategoryTab === "function" ? _hooks.switchSettingsCategoryTab : globalThis.switchSettingsCategoryTab) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.switchSettingsCategoryTab === "function" ? _hooks.switchSettingsCategoryTab : globalThis.switchSettingsCategoryTab)("voice");
+  if (typeof (typeof _chatVoiceDictationHooks !== "undefined" && typeof _chatVoiceDictationHooks.switchSettingsCategoryTab === "function" ? _chatVoiceDictationHooks.switchSettingsCategoryTab : globalThis.switchSettingsCategoryTab) === "function") {
+    (typeof _chatVoiceDictationHooks !== "undefined" && typeof _chatVoiceDictationHooks.switchSettingsCategoryTab === "function" ? _chatVoiceDictationHooks.switchSettingsCategoryTab : globalThis.switchSettingsCategoryTab)("voice");
   }
   loadAudioRuntimeStatus();
   const card = document.getElementById("audio-voice-settings-card");
@@ -565,7 +565,7 @@ export function _resetDictationUi() {
   const meterEl = document.getElementById("recording-level-meter");
 
   if (form) form.classList.remove("is-recording");
-  (typeof _hooks !== "undefined" && typeof _hooks.syncComposerFollowupGhost === "function" ? _hooks.syncComposerFollowupGhost : globalThis.syncComposerFollowupGhost)();
+  (typeof _chatVoiceDictationHooks !== "undefined" && typeof _chatVoiceDictationHooks.syncComposerFollowupGhost === "function" ? _chatVoiceDictationHooks.syncComposerFollowupGhost : globalThis.syncComposerFollowupGhost)();
   if (recBar) recBar.classList.add("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "false");
   if (btnConfirm) {
@@ -1053,7 +1053,7 @@ export async function startLocalDictation() {
   const btnConfirm = document.getElementById("btn-recording-confirm");
   const btnCancel = document.getElementById("btn-recording-cancel");
   if (form) form.classList.add("is-recording");
-  (typeof _hooks !== "undefined" && typeof _hooks.syncComposerFollowupGhost === "function" ? _hooks.syncComposerFollowupGhost : globalThis.syncComposerFollowupGhost)();
+  (typeof _chatVoiceDictationHooks !== "undefined" && typeof _chatVoiceDictationHooks.syncComposerFollowupGhost === "function" ? _chatVoiceDictationHooks.syncComposerFollowupGhost : globalThis.syncComposerFollowupGhost)();
   if (recBar) recBar.classList.remove("hidden");
   if (btnDictate) btnDictate.setAttribute("aria-pressed", "true");
   if (btnSendEl) btnSendEl.disabled = true;

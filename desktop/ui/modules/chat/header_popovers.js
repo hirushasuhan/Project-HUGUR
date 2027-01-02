@@ -2,12 +2,12 @@
 import { headerModelSelect } from "../client/bridge.js";
 import { switchTab } from "../client/lifecycle.js";
 import { registerUiActionHandlers } from "../state/store.js";
-const _hooks = {};
+const _chatHeaderPopoversHooks = {};
 export function registerHeaderPopoversHooks(hooks = {}) {
-  Object.assign(_hooks, hooks);
+  Object.assign(_chatHeaderPopoversHooks, hooks);
 }
 export function assertHeaderPopoversHooksRegistered() {
-  const missing = ["classifyModelTier", "ensureChatHistoryReady", "get_DisclosureOverlayController", "get_MODEL_TIER_STRATEGY", "get_activeModel", "get_activeSessionId", "isTemporarySession", "syncCompareModeOptionsAndStatusBar", "toggleTemporaryChatMode"].filter((k) => typeof _hooks[k] !== "function");
+  const missing = ["classifyModelTier", "ensureChatHistoryReady", "get_DisclosureOverlayController", "get_MODEL_TIER_STRATEGY", "get_activeModel", "get_activeSessionId", "isTemporarySession", "syncCompareModeOptionsAndStatusBar", "toggleTemporaryChatMode"].filter((k) => typeof _chatHeaderPopoversHooks[k] !== "function");
   if (missing.length > 0) {
     throw new Error(`[chat/header_popovers] Missing required hooks: ${missing.join(", ")}`);
   }
@@ -22,8 +22,10 @@ export function classifyModelStrategy(modelName) {
   if (m === "auto:smart" || m === "smart") return "auto:smart";
   if (m === "fusion" || m === "auto:fusion") return "fusion";
 
-  const tier = (typeof _hooks !== "undefined" && typeof _hooks.classifyModelTier === "function" ? _hooks.classifyModelTier : globalThis.classifyModelTier)(modelName);
-  return (typeof _hooks !== "undefined" && typeof _hooks.get_MODEL_TIER_STRATEGY === "function" ? _hooks.get_MODEL_TIER_STRATEGY() : globalThis.MODEL_TIER_STRATEGY)[tier] || "auto";
+  const classifyModelTier = typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.classifyModelTier === "function" ? _chatHeaderPopoversHooks.classifyModelTier : globalThis.classifyModelTier;
+  const MODEL_TIER_STRATEGY = typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_MODEL_TIER_STRATEGY === "function" ? _chatHeaderPopoversHooks.get_MODEL_TIER_STRATEGY() : globalThis.MODEL_TIER_STRATEGY;
+  const tier = classifyModelTier(modelName);
+  return MODEL_TIER_STRATEGY[tier] || "auto";
 }
 
 export const CHAT_OPTION_MODE_CHIPS = [
@@ -96,8 +98,8 @@ export function closeChatToolsMenu({ restoreFocus = false } = {}) {
   if (exportMenu) exportMenu.classList.add("hidden");
   if (exportBtn) exportBtn.setAttribute("aria-expanded", "false");
   if (!menu || !trigger) return;
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-tools-menu")) {
-    (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("chat-tools-menu", { restoreFocus });
+  if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-tools-menu")) {
+    (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("chat-tools-menu", { restoreFocus });
     return;
   }
   const wasOpen = !menu.classList.contains("hidden");
@@ -144,8 +146,8 @@ export function setupChatToolsMenu() {
   });
 
   if (trigger && menu) {
-    if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
-      (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("chat-tools-menu", {
+    if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
+      (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("chat-tools-menu", {
         panel: "#chat-tools-menu",
         triggers: ["#btn-chat-tools"],
         hiddenClass: "hidden",
@@ -168,8 +170,8 @@ export function setupChatToolsMenu() {
 
     trigger.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-tools-menu")) {
-        (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).toggle("chat-tools-menu", { trigger });
+      if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-tools-menu")) {
+        (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).toggle("chat-tools-menu", { trigger });
         return;
       }
       const willOpen = menu.classList.contains("hidden");
@@ -189,8 +191,8 @@ export function setupChatToolsMenu() {
     trigger.addEventListener("keydown", (e) => {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-tools-menu")) {
-          (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).open("chat-tools-menu", { trigger });
+        if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-tools-menu")) {
+          (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).open("chat-tools-menu", { trigger });
         } else {
           trigger.click();
         }
@@ -252,8 +254,8 @@ export function closeChatOptionsPopover({ restoreFocus = false } = {}) {
   const popover = document.getElementById("chat-options-popover");
   const trigger = document.getElementById("btn-chat-options");
   if (!popover || !trigger) return;
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-options-popover")) {
-    (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("chat-options-popover", { restoreFocus });
+  if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-options-popover")) {
+    (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("chat-options-popover", { restoreFocus });
     return;
   }
   const wasOpen = !popover.classList.contains("hidden");
@@ -282,18 +284,18 @@ export function syncChatOptionsUI() {
 
   const btnTempChat = document.getElementById("btn-toggle-temp-chat");
   const isTempActive =
-    (typeof (typeof _hooks !== "undefined" && typeof _hooks.isTemporarySession === "function" ? _hooks.isTemporarySession : globalThis.isTemporarySession) === "function" && (typeof _hooks !== "undefined" && typeof _hooks.isTemporarySession === "function" ? _hooks.isTemporarySession : globalThis.isTemporarySession)((typeof _hooks !== "undefined" && typeof _hooks.get_activeSessionId === "function" ? _hooks.get_activeSessionId() : globalThis.activeSessionId))) ||
+    (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.isTemporarySession === "function" ? _chatHeaderPopoversHooks.isTemporarySession : globalThis.isTemporarySession) === "function" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.isTemporarySession === "function" ? _chatHeaderPopoversHooks.isTemporarySession : globalThis.isTemporarySession)((typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_activeSessionId === "function" ? _chatHeaderPopoversHooks.get_activeSessionId() : globalThis.activeSessionId))) ||
     Boolean(btnTempChat && btnTempChat.getAttribute("aria-pressed") === "true");
   if (isTempActive) {
     activeModes.push({
       id: "btn-toggle-temp-chat",
       label: "Temp Chat",
       onRemove: async () => {
-        if (typeof (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady) === "function") {
-          await (typeof _hooks !== "undefined" && typeof _hooks.ensureChatHistoryReady === "function" ? _hooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
+        if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.ensureChatHistoryReady === "function" ? _chatHeaderPopoversHooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady) === "function") {
+          await (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.ensureChatHistoryReady === "function" ? _chatHeaderPopoversHooks.ensureChatHistoryReady : globalThis.ensureChatHistoryReady)();
         }
-        if (typeof (typeof _hooks !== "undefined" && typeof _hooks.toggleTemporaryChatMode === "function" ? _hooks.toggleTemporaryChatMode : globalThis.toggleTemporaryChatMode) === "function") {
-          await (typeof _hooks !== "undefined" && typeof _hooks.toggleTemporaryChatMode === "function" ? _hooks.toggleTemporaryChatMode : globalThis.toggleTemporaryChatMode)();
+        if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.toggleTemporaryChatMode === "function" ? _chatHeaderPopoversHooks.toggleTemporaryChatMode : globalThis.toggleTemporaryChatMode) === "function") {
+          await (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.toggleTemporaryChatMode === "function" ? _chatHeaderPopoversHooks.toggleTemporaryChatMode : globalThis.toggleTemporaryChatMode)();
         }
       },
     });
@@ -337,8 +339,8 @@ export function syncChatOptionsUI() {
       chipsContainer.appendChild(chip);
     });
 
-    if (hadFocusInChips && typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
-      (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).recoverFocus({
+    if (hadFocusInChips && typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
+      (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).recoverFocus({
         container: chipsContainer,
         itemSelector: ".chat-mode-chip-remove",
         previousIndex: prevIdx >= 0 ? prevIdx : 0,
@@ -352,8 +354,8 @@ export function syncChatOptionsUI() {
     badge.textContent = String(activeModes.length);
     badge.classList.toggle("hidden", activeModes.length === 0);
   }
-  if (typeof (typeof _hooks !== "undefined" && typeof _hooks.syncCompareModeOptionsAndStatusBar === "function" ? _hooks.syncCompareModeOptionsAndStatusBar : globalThis.syncCompareModeOptionsAndStatusBar) === "function") {
-    (typeof _hooks !== "undefined" && typeof _hooks.syncCompareModeOptionsAndStatusBar === "function" ? _hooks.syncCompareModeOptionsAndStatusBar : globalThis.syncCompareModeOptionsAndStatusBar)();
+  if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.syncCompareModeOptionsAndStatusBar === "function" ? _chatHeaderPopoversHooks.syncCompareModeOptionsAndStatusBar : globalThis.syncCompareModeOptionsAndStatusBar) === "function") {
+    (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.syncCompareModeOptionsAndStatusBar === "function" ? _chatHeaderPopoversHooks.syncCompareModeOptionsAndStatusBar : globalThis.syncCompareModeOptionsAndStatusBar)();
   }
 }
 
@@ -362,8 +364,8 @@ export function setupChatOptionsPopover() {
   const popover = document.getElementById("chat-options-popover");
 
   if (trigger && popover) {
-    if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
-      (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("chat-options-popover", {
+    if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
+      (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("chat-options-popover", {
         panel: "#chat-options-popover",
         triggers: ["#btn-chat-options"],
         hiddenClass: "hidden",
@@ -380,8 +382,8 @@ export function setupChatOptionsPopover() {
 
     trigger.addEventListener("click", (e) => {
       e.stopPropagation();
-      if (typeof (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-options-popover")) {
-        (typeof _hooks !== "undefined" && typeof _hooks.get_DisclosureOverlayController === "function" ? _hooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).toggle("chat-options-popover", { trigger });
+      if (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-options-popover")) {
+        (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_DisclosureOverlayController === "function" ? _chatHeaderPopoversHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).toggle("chat-options-popover", { trigger });
         return;
       }
       const willOpen = popover.classList.contains("hidden");
@@ -415,7 +417,7 @@ export function setupChatOptionsPopover() {
 }
 
 export function updateVirtualModelsBarActive(modelName) {
-  const current = modelName || (typeof _hooks !== "undefined" && typeof _hooks.get_activeModel === "function" ? _hooks.get_activeModel() : globalThis.activeModel) || "auto";
+  const current = modelName || (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_activeModel === "function" ? _chatHeaderPopoversHooks.get_activeModel() : globalThis.activeModel) || "auto";
 
   // Synchronize header dropdown to match active model if present
   if (headerModelSelect && headerModelSelect.value !== current) {
