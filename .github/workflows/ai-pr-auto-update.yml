@@ -53,6 +53,7 @@ jobs:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
           EVENT_NAME: ${{ github.event_name }}
           MAX_UPDATES: ${{ github.event.inputs.max_updates || '10' }}
           MAX_CONFLICT_RESOLVES: ${{ github.event.inputs.max_conflict_resolves || '3' }}
@@ -68,6 +69,7 @@ jobs:
           STITCH_BOT_LOGINS = {"google-labs-stitch", "google-labs-stitch[bot]", "app/google-labs-stitch"}
 
           repo = os.environ["REPO"]
+          repo_owner = os.environ["REPO_OWNER"]
           event_name = os.environ.get("EVENT_NAME", "")
           bot_pat = (os.environ.get("GH_TOKEN") or "").strip()
           read_token = bot_pat or os.environ.get("FALLBACK_GH_TOKEN", "")
@@ -214,8 +216,8 @@ jobs:
                   print(f"[SKIP] PR #{num} is paused/close-pending ({sorted(labels)}).")
                   continue
               is_strict_stitch = author in STITCH_BOT_LOGINS
-              if not is_strict_stitch:
-                  print(f"[SKIP] PR #{num} is not authored by Stitch Loop (author={author}).")
+              if not is_strict_stitch and author != repo_owner:
+                  print(f"[SKIP] PR #{num} is not authored by Owner or Stitch Loop (author={author}).")
                   continue
 
               comments: list[dict] | None = None
