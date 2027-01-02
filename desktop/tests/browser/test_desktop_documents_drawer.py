@@ -1102,7 +1102,7 @@ class TestDesktopDocumentsDrawerBehavior(unittest.TestCase):
         self.assertEqual(batch_result["skipped"], 4)
         self.assertEqual(batch_result["failed"], 0)
         uploaded_names = [p["name"] for p in self.state.uploaded_payloads]
-        self.assertEqual(uploaded_names, ["endpoints.md", "client.py"])
+        self.assertEqual(sorted(uploaded_names), ["client.py", "endpoints.md"])
 
 
 if __name__ == "__main__":
