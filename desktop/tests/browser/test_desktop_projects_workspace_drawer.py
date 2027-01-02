@@ -582,6 +582,20 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
                 self.page.evaluate(
                     "() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))"
                 )
+                self.page.wait_for_function(
+                    """() => {
+                        const sb = document.querySelector('.sidebar');
+                        if (!sb) return true;
+                        const animating = typeof sb.getAnimations === 'function'
+                            && sb.getAnimations().some((a) => a.playState === 'running');
+                        if (animating) return false;
+                        if (window.innerWidth > 992 && !sb.classList.contains('collapsed')) {
+                            return Math.abs(sb.getBoundingClientRect().width - 228) <= 2;
+                        }
+                        return true;
+                    }""",
+                    timeout=5000,
+                )
                 metrics = self.page.evaluate(
                     """() => {
                         const treeRect = document.getElementById('file-tree-container').getBoundingClientRect();
