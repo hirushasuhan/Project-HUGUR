@@ -38,6 +38,7 @@ from packaging.build_portable_zip import (  # noqa: E402
 from tools import package_release as pkg_mod  # noqa: E402
 from tools import update_installed_desktop_pai as upd_mod  # noqa: E402
 from tools import verify_release_archive as ver_mod  # noqa: E402
+from tools.check_release_version import semver_to_pep440  # noqa: E402
 from tools.finalize_signed_release import finalize_signed_release  # noqa: E402
 from tools.sign_exact_manifest import sign_exact_manifest  # noqa: E402
 
@@ -94,6 +95,10 @@ def _create_fake_repo(root: Path, version: str = "1.5.2") -> None:
 
     # Canonical version metadata files
     _write_bytes(root / "VERSION", f"{version}\n".encode())
+    _write_bytes(
+        root / "pyproject.toml",
+        f'[project]\nname = "hugur-ai"\nversion = "{semver_to_pep440(version)}"\n'.encode(),
+    )
     _write_bytes(
         root / "desktop" / "src-tauri" / "Cargo.toml",
         (
