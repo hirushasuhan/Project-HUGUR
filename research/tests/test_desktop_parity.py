@@ -684,6 +684,7 @@ class TestAssetManifestParity(unittest.TestCase):
             # Version metadata aligned with repo VERSION
             (fake_repo / "VERSION").parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(REPO_ROOT / "VERSION", fake_repo / "VERSION")
+            shutil.copy2(REPO_ROOT / "pyproject.toml", fake_repo / "pyproject.toml")
             (fake_repo / "desktop" / "src-tauri").mkdir(parents=True, exist_ok=True)
             shutil.copy2(
                 REPO_ROOT / "desktop" / "src-tauri" / "Cargo.toml",

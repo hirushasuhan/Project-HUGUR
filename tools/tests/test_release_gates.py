@@ -4,7 +4,7 @@ Unit and negative-control tests for release gating, version alignment,
 archive smoke tests, and local preflight checks.
 
 Covers:
-  - tools/check_release_version.py (5 canonical files + opt-in core/Cargo.toml)
+  - tools/check_release_version.py (6 canonical files incl. pyproject.toml + opt-in core/Cargo.toml)
   - tools/package_release.py (version mismatch rejection + post-packaging smoke test)
   - tools/publish_release.py (fail-closed dirty tree, version mismatch, secret scan)
   - .github/workflows/windows-ci.yml (workflow_call + preserved triggers/jobs)
@@ -36,16 +36,31 @@ except ModuleNotFoundError:
 TOOLS_DIR = REPO_ROOT / "tools"
 
 from check_release_version import main as check_version_main  # noqa: E402
-from check_release_version import verify_release_versions  # noqa: E402
+from check_release_version import (  # noqa: E402
+    semver_to_pep440,
+    verify_release_versions,
+)
 from package_release import main as package_main  # noqa: E402
 from package_release import package_release, smoke_test_release  # noqa: E402
 
 
 def _create_mock_repo(
-    root: Path, version: str = "1.5.4-beta.1", core_version: str = "0.1.0"
+    root: Path,
+    version: str = "1.5.4-beta.1",
+    core_version: str = "0.1.0",
+    pyproject_version: str | None = None,
 ) -> None:
     """Populate a minimal mock repository with canonical version files and dummy binaries."""
     (root / "VERSION").write_text(f"{version}\n", encoding="utf-8")
+    py_ver = (
+        pyproject_version
+        if pyproject_version is not None
+        else semver_to_pep440(version)
+    )
+    (root / "pyproject.toml").write_text(
+        f'[project]\nname = "hugur-ai"\nversion = "{py_ver}"\n',
+        encoding="utf-8",
+    )
 
     ui_dir = root / "desktop" / "ui"
     ui_dir.mkdir(parents=True, exist_ok=True)
@@ -277,9 +292,11 @@ class TestReleaseVersionCheck(unittest.TestCase):
                 "desktop/ui/index.html",
                 "desktop/src-tauri/Cargo.toml",
                 "desktop/src-tauri/tauri.conf.json",
+                "pyproject.toml",
             },
         )
         self.assertTrue(target)
+        self.assertEqual(versions["pyproject.toml"], semver_to_pep440(target))
 
     def test_core_cargo_toml_independent_by_default_and_checked_on_opt_in(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -397,6 +414,181 @@ class TestReleaseVersionCheck(unittest.TestCase):
                     self.assertTrue(passed, f"Unexpected errors: {errors}")
                     self.assertEqual(versions["desktop/ui/index.html"], "1.5.4-beta.9")
 
+    def test_semver_to_pep440_supported_mappings(self) -> None:
+        cases = [
+            ("1.6.0", "1.6.0"),
+            ("v1.6.0", "1.6.0"),
+            ("1.5.4-alpha.1", "1.5.4a1"),
+            ("1.5.4-beta.9", "1.5.4b9"),
+            ("1.5.4-beta.10", "1.5.4b10"),
+            ("1.5.4-rc.2", "1.5.4rc2"),
+            ("1.5.4-dev.0", "1.5.4.dev0"),
+        ]
+        for semver, expected_pep440 in cases:
+            with self.subTest(semver=semver):
+                self.assertEqual(semver_to_pep440(semver), expected_pep440)
+
+    def test_semver_to_pep440_rejects_ambiguous_or_unsupported_prereleases(
+        self,
+    ) -> None:
+        invalid = [
+            "1.5.4-preview.1",
+            "1.5.4-beta",
+            "1.5.4-beta.01",
+            "1.5.4-BETA.1",
+            "1.5.4-rc.1.2",
+            "01.5.4",
+        ]
+        for raw in invalid:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    semver_to_pep440(raw)
+
+    def test_pyproject_aligned_stable_and_prerelease_versions_pass(self) -> None:
+        for version, expected_pep440 in (
+            ("1.6.0", "1.6.0"),
+            ("1.5.4-beta.10", "1.5.4b10"),
+            ("1.5.4-alpha.2", "1.5.4a2"),
+            ("1.5.4-rc.1", "1.5.4rc1"),
+            ("1.5.4-dev.3", "1.5.4.dev3"),
+        ):
+            with self.subTest(version=version):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _create_mock_repo(root, version=version)
+
+                    passed, target, versions, errors = verify_release_versions(
+                        version, repo_root=root
+                    )
+                    self.assertTrue(passed, f"Unexpected errors: {errors}")
+                    self.assertEqual(target, version)
+                    self.assertEqual(versions["pyproject.toml"], expected_pep440)
+                    self.assertEqual(
+                        check_version_main(
+                            ["--version", version, "--repo-root", str(root)]
+                        ),
+                        0,
+                    )
+
+    def test_negative_control_stale_pyproject_version_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(
+                root, version="1.5.4-beta.10", pyproject_version="1.5.4b9"
+            )
+
+            passed, _, versions, errors = verify_release_versions(
+                "1.5.4-beta.10", repo_root=root
+            )
+            self.assertFalse(passed)
+            self.assertEqual(versions["pyproject.toml"], "1.5.4b9")
+            self.assertTrue(
+                any(
+                    "pyproject.toml" in e and "1.5.4b10" in e and "1.5.4b9" in e
+                    for e in errors
+                ),
+                f"Expected pyproject.toml PEP 440 mismatch error, got: {errors}",
+            )
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-beta.10", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
+    def test_negative_control_raw_semver_and_non_canonical_pep440_in_pyproject_fail(
+        self,
+    ) -> None:
+        for bad_py_ver in ("1.5.4-beta.10", "1.5.4b010", "v1.5.4b10", " 1.5.4b10 "):
+            with self.subTest(bad_py_ver=bad_py_ver):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    _create_mock_repo(
+                        root, version="1.5.4-beta.10", pyproject_version=bad_py_ver
+                    )
+
+                    passed, _, _, errors = verify_release_versions(
+                        "1.5.4-beta.10", repo_root=root
+                    )
+                    self.assertFalse(passed)
+                    self.assertTrue(
+                        any(
+                            "pyproject.toml" in e and "non-canonical PEP 440" in e
+                            for e in errors
+                        ),
+                        f"Expected non-canonical PEP 440 error, got: {errors}",
+                    )
+                    self.assertEqual(
+                        check_version_main(
+                            ["--version", "1.5.4-beta.10", "--repo-root", str(root)]
+                        ),
+                        1,
+                    )
+
+    def test_negative_control_missing_pyproject_file_and_missing_version_fail(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(root, version="1.5.4-beta.10")
+            pyproject = root / "pyproject.toml"
+
+            # Missing [project].version
+            pyproject.write_text('[project]\nname = "hugur-ai"\n', encoding="utf-8")
+            passed, _, _, errors = verify_release_versions(
+                "1.5.4-beta.10", repo_root=root
+            )
+            self.assertFalse(passed)
+            self.assertTrue(
+                any("pyproject.toml" in e and "[project].version" in e for e in errors),
+                f"Expected missing [project].version error, got: {errors}",
+            )
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-beta.10", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
+            # Missing pyproject.toml file
+            pyproject.unlink()
+            passed_missing, _, _, errors_missing = verify_release_versions(
+                "1.5.4-beta.10", repo_root=root
+            )
+            self.assertFalse(passed_missing)
+            self.assertTrue(
+                any("pyproject.toml" in e for e in errors_missing),
+                f"Expected missing pyproject.toml error, got: {errors_missing}",
+            )
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-beta.10", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
+    def test_negative_control_unsupported_target_prerelease_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(
+                root, version="1.5.4-preview.1", pyproject_version="1.5.4b1"
+            )
+
+            passed, _, _, errors = verify_release_versions(
+                "1.5.4-preview.1", repo_root=root
+            )
+            self.assertFalse(passed)
+            self.assertTrue(
+                any("pyproject.toml" in e and "-beta.N" in e for e in errors),
+                f"Expected PEP 440 remediation guidance, got: {errors}",
+            )
+            self.assertEqual(
+                check_version_main(
+                    ["--version", "1.5.4-preview.1", "--repo-root", str(root)]
+                ),
+                1,
+            )
+
 
 def _fake_build_launcher(out_path: Path, *args: object, **kwargs: object) -> Path:
     """Stub native launcher builder for mock-repo packaging tests."""
@@ -482,6 +674,31 @@ class TestPackageReleaseGates(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertFalse(
                 (out_dir / "pai-payload-1.5.4-beta.1-win-x64.zip").exists()
+            )
+
+    def test_negative_control_stale_pyproject_version_blocks_packaging(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(
+                root, version="1.5.4-beta.10", pyproject_version="1.5.4b9"
+            )
+            out_dir = root / "dist"
+
+            rc = package_main(
+                [
+                    "--version",
+                    "1.5.4-beta.10",
+                    "--channel",
+                    "beta",
+                    "--output-dir",
+                    str(out_dir),
+                    "--repo-root",
+                    str(root),
+                ]
+            )
+            self.assertEqual(rc, 1)
+            self.assertFalse(
+                (out_dir / "pai-payload-1.5.4-beta.10-win-x64.zip").exists()
             )
 
     def test_negative_control_corrupted_archive_fails_smoke_test(self) -> None:
@@ -637,6 +854,18 @@ class TestPublishReleasePreflight(unittest.TestCase):
             res = self._run_publish_dry_run(root, "2.0.0")
             self.assertNotEqual(res.returncode, 0)
             self.assertIn("does not match", res.stderr.lower())
+
+    def test_negative_control_pyproject_drift_fails_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _create_mock_repo(
+                root, version="1.5.4-beta.10", pyproject_version="1.5.4b9"
+            )
+            _init_clean_git_repo(root)
+
+            res = self._run_publish_dry_run(root, "1.5.4-beta.10")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("pyproject.toml", res.stderr)
 
     def test_negative_control_secret_leak_fails_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
