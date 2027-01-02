@@ -19,7 +19,7 @@ import {
   chatHistoryStore,
   chatSessions,
   ensureChatHistoryReady,
-  ensureSessionMessagesLoaded,
+  ensureSessionsMessagesLoaded,
 } from "./history_db.js";
 import { chatHistorySidebar } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
@@ -1102,7 +1102,7 @@ export async function exportChatFolder(folderId) {
   const subtreeIds = collectDescendantFolderIds(folderId, foldersArr);
   subtreeIds.add(folderId);
   const targetSessions = chatSessions.filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
-  await Promise.all(targetSessions.map((s) => ensureSessionMessagesLoaded(s)));
+  await ensureSessionsMessagesLoaded(targetSessions, { skipSearchPrime: true });
   const baseName = sanitizeExportFilename(`${folder.name || "folder"}-folder`, "hugur-folder");
   const jsonText = formatFolderAsJson(folder, foldersArr, chatSessions);
   triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");
