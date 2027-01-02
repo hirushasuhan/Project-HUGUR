@@ -39,11 +39,12 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
 
-      - name: Cache trusted AI bot script from master
+      - name: Cache trusted AI bot script strictly from origin/master
         run: |
+          git fetch origin master
           mkdir -p /tmp/trusted-bot
-          cp .github/scripts/ai_pr_bot.py /tmp/trusted-bot/ai_pr_bot.py
-          cp tools/check_trust_root.py /tmp/trusted-bot/check_trust_root.py
+          git show "origin/master:.github/scripts/ai_pr_bot.py" > /tmp/trusted-bot/ai_pr_bot.py
+          git show "origin/master:tools/check_trust_root.py" > /tmp/trusted-bot/check_trust_root.py
 
       - name: Cross-PR overlap check, auto-close superseded PRs, sync behind PRs, & resolve/coach conflicts
         env:
