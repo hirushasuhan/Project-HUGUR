@@ -296,8 +296,12 @@ class TestCatalogPaginationAndEccDrawerE2E(unittest.TestCase):
         page.select_option("#ecc-skills-category-filter", "ECC Design")
         design_shown_text = (page.text_content("#ecc-skills-shown-count") or "").strip()
         self.assertRegex(design_shown_text, r"^Showing \d+ of \d+ skills?$")
-        # Searching a specific query updates count immediately and hides pagination footer
+        # Searching a specific query updates count after debounce and hides pagination footer
         page.fill("#ecc-skills-search-input", "ECC: Accessibility")
+        page.wait_for_function(
+            "() => (document.getElementById('ecc-skills-shown-count')?.textContent || '').trim() === 'Showing 1 of 1 skill'",
+            timeout=5000,
+        )
         self.assertEqual(
             (page.text_content("#ecc-skills-shown-count") or "").strip(),
             "Showing 1 of 1 skill",

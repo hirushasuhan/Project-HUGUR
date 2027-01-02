@@ -11,6 +11,7 @@ import "./client/lifecycle.js";
 import "./chat/followups.js";
 import "./chat/inference_params.js";
 import "./ui/drawers.js";
+import "./ui/input_debounce.js";
 import "./rag/documents_drawer.js";
 import "./presets/presets_controller.js";
 import "./chat/history_db.js";
@@ -47,6 +48,7 @@ import * as clientLifecycleMod from "./client/lifecycle.js";
 import * as chatFollowupsMod from "./chat/followups.js";
 import * as chatInferenceParamsMod from "./chat/inference_params.js";
 import * as uiDrawersMod from "./ui/drawers.js";
+import * as uiInputDebounceMod from "./ui/input_debounce.js";
 import * as ragDocumentsDrawerMod from "./rag/documents_drawer.js";
 import * as presetsControllerMod from "./presets/presets_controller.js";
 import * as chatHistoryDbMod from "./chat/history_db.js";
@@ -85,6 +87,7 @@ export const LOADED_UI_MODULES = Object.freeze([
   "chat/followups.js",
   "chat/inference_params.js",
   "ui/drawers.js",
+  "ui/input_debounce.js",
   "rag/documents_drawer.js",
   "presets/presets_controller.js",
   "chat/history_db.js",
@@ -123,6 +126,7 @@ const DOMAIN_MODULE_NAMESPACES = [
   chatFollowupsMod,
   chatInferenceParamsMod,
   uiDrawersMod,
+  uiInputDebounceMod,
   ragDocumentsDrawerMod,
   presetsControllerMod,
   chatHistoryDbMod,
