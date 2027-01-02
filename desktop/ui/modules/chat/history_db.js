@@ -39,7 +39,6 @@ import {
   promoteTemporaryChatSession,
   switchChatSession,
   syncSplitOriginUi,
-  toggleTemporaryChatMode,
 } from "./dag_branches.js";
 import {
   activeFolderMenu,
@@ -1899,11 +1898,6 @@ export function initChatHistory({ deferBackendReconcile = false } = {}) {
     if (window.innerWidth <= 900) {
       setChatHistoryCollapsed(true);
     }
-  });
-
-  document.getElementById("btn-toggle-temp-chat")?.addEventListener("click", async () => {
-    await ensureChatHistoryReady();
-    await toggleTemporaryChatMode();
   });
 
   document.getElementById("btn-save-temp-chat")?.addEventListener("click", async () => {

@@ -80,8 +80,7 @@ export function formatLiveMemorySummary() {
     const vramPart = hasGpuVram && g0.vram_free_mb != null ? `VRAM ${(Number(g0.vram_free_mb) / 1024).toFixed(1)}G` : "CPU";
     return `${ramPart} · ${vramPart}`;
   }
-  const pillText = document.getElementById("header-memory-text");
-  return (pillText && pillText.textContent) || "RAM --";
+  return "RAM --";
 }
 
 export function renderHardwareReadinessSummary() {

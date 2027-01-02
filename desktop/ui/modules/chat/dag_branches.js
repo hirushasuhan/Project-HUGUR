@@ -263,7 +263,6 @@ export function initBranchesDrawer() {
 
 export function renderBranchesDrawer(options = {}) {
   const badge = document.getElementById("branches-count-badge");
-  const pillLabel = document.getElementById("branches-pill-label");
   const toggleBtn = document.getElementById("btn-toggle-branches-drawer");
   const subtitle = document.getElementById("branches-drawer-subtitle");
   const listEl = document.getElementById("branches-drawer-list");
@@ -280,7 +279,6 @@ export function renderBranchesDrawer(options = {}) {
   if (badge) badge.textContent = String(count);
   if (count > 0 && activeBranch) {
     const activeLabel = activeBranch.label || "Untitled Branch";
-    if (pillLabel) pillLabel.textContent = activeLabel;
     if (toggleBtn) {
       toggleBtn.title = `Active branch: ${activeLabel} (${count} ${countWord}) — Toggle conversation branches drawer`;
       toggleBtn.setAttribute(
@@ -289,7 +287,6 @@ export function renderBranchesDrawer(options = {}) {
       );
     }
   } else {
-    if (pillLabel) pillLabel.textContent = "Branches";
     if (toggleBtn) {
       toggleBtn.title = "Toggle conversation branches drawer";
       toggleBtn.setAttribute("aria-label", "Branches 0");
@@ -1633,15 +1630,10 @@ export function syncTemporaryChatUi(sessionOverride = null) {
   const ses = sessionOverride || (Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === activeSessionId) : null);
   const isTemp = Boolean(ses && ses.ephemeral);
   const banner = document.getElementById("temporary-chat-banner");
-  const btnHeaderToggle = document.getElementById("btn-toggle-temp-chat");
   const btnSidebarTemp = document.getElementById("btn-new-temp-chat");
 
   if (banner) {
     banner.classList.toggle("hidden", !isTemp);
-  }
-  if (btnHeaderToggle) {
-    btnHeaderToggle.setAttribute("aria-pressed", isTemp ? "true" : "false");
-    btnHeaderToggle.classList.toggle("is-active", isTemp);
   }
   if (btnSidebarTemp) {
     btnSidebarTemp.classList.toggle("is-active", isTemp);

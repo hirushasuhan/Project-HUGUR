@@ -774,7 +774,7 @@ export function renderUpdateVerificationUI(updateData) {
   applyTone(document.getElementById("modal-verif-digest"), dig.status, dig.label);
   applyTone(document.getElementById("modal-verif-trust-root"), root.status, root.label);
 
-  const modalBadge = document.getElementById("modal-security-badge") || document.getElementById("modal-update-security-badge");
+  const modalBadge = document.getElementById("modal-security-badge");
   if (modalBadge) {
     modalBadge.classList.remove("badge-success", "badge-warn", "badge-danger", "badge-info");
     if (sig.status === "verified") {
@@ -795,7 +795,7 @@ export function renderUpdateVerificationUI(updateData) {
     }
   }
 
-  const readySub = document.getElementById("update-ready-desc") || document.getElementById("update-ready-sub");
+  const readySub = document.getElementById("update-ready-desc");
   if (readySub && updateData.status === "ready") {
     if (sig.status === "verified") {
       readySub.textContent = "Ed25519 signature and SHA-256 digest verified against trust.json. Restart HUGUR Studio to apply.";
@@ -813,14 +813,6 @@ export function initSecurityDrawer() {
 
   const toggleBtn = document.getElementById("security-drawer-toggle");
   const closeBtn = document.getElementById("btn-close-security-drawer");
-  const modePill = document.getElementById("sd-mode-pill");
-
-  const updateResponsiveMode = () => {
-    const isNarrow = window.innerWidth <= 1320;
-    if (modePill) modePill.textContent = isNarrow ? "OVERLAY" : "DOCKED";
-  };
-  updateResponsiveMode();
-  window.addEventListener("resize", updateResponsiveMode);
 
   if (typeof (typeof _securityTrustDrawerHooks !== "undefined" && typeof _securityTrustDrawerHooks.get_DisclosureOverlayController === "function" ? _securityTrustDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
     (typeof _securityTrustDrawerHooks !== "undefined" && typeof _securityTrustDrawerHooks.get_DisclosureOverlayController === "function" ? _securityTrustDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("security-verification-drawer", {

@@ -20,14 +20,12 @@ import {
   isDownloadPaused,
   isModelDownloading,
   isSameModelTag,
-  latestRecommendedModels,
   loadInstalledModels,
   loadRecommendedModels,
   openModelInstallModal,
   pauseActiveDownload,
   pendingDeleteBtn,
   pendingDeleteModel,
-  renderRecommendedModels,
   resumeActiveDownload,
   startModelDownload,
 } from "./hardware_fit.js";
@@ -37,7 +35,6 @@ import {
   initModelHub,
   loadHubWatchFolders,
 } from "./model_hub.js";
-import { __set_recommendedCategoryFilter, __set_recommendedSearchQuery } from "./model_crud.js";
 import {
   API_BASE,
   hugurCapabilities,
@@ -62,67 +59,6 @@ export function setupModels() {
   }
   if (typeof initModelHub === "function") {
     initModelHub();
-  }
-
-  const btnRefreshRec = document.getElementById("btn-refresh-recommended");
-  const recSyncStatus = document.getElementById("recommended-sync-status");
-  if (btnRefreshRec) {
-    btnRefreshRec.addEventListener("click", async () => {
-      btnRefreshRec.disabled = true;
-      if (recSyncStatus) recSyncStatus.textContent = "Checking remote catalog...";
-      try {
-        const res = await fetch(`${API_BASE}/api/models/recommended/refresh`, { method: "POST" });
-        const data = await res.json();
-        if (data.recommended) {
-          renderRecommendedModels(data.recommended);
-          const sync = data.sync || {};
-          if (sync.synced) {
-            if (recSyncStatus) {
-              recSyncStatus.textContent = sync.added_count > 0
-                ? `Synced just now (+${sync.added_count} new)`
-                : "Synced just now";
-            }
-            showToast(sync.message || "Recommended models catalog synced from remote feed.", "success", "Catalog Synced");
-          } else if (sync.source === "offline_cache") {
-            if (recSyncStatus) recSyncStatus.textContent = "Offline · cached defaults";
-            showToast(sync.message || "Offline Mode active; using cached default catalog.", "info", "Offline Catalog");
-          } else {
-            if (recSyncStatus) recSyncStatus.textContent = "Fallback · cached defaults";
-            showToast(sync.message || "Remote feed unavailable; using cached defaults.", "warning", "Cached Defaults");
-          }
-        }
-      } catch (err) {
-        if (recSyncStatus) recSyncStatus.textContent = "Sync failed";
-        showToast(`Failed to refresh catalog: ${err.message}`, "error");
-      } finally {
-        btnRefreshRec.disabled = false;
-      }
-    });
-  }
-
-  // Recommended Models inline search & category filter pills
-  const recFilterInput = document.getElementById("recommended-filter-input");
-  if (recFilterInput) {
-    recFilterInput.addEventListener("input", () => {
-      __set_recommendedSearchQuery(recFilterInput.value.trim().toLowerCase());
-      renderRecommendedModels(latestRecommendedModels);
-    });
-  }
-
-  const recCategoryPills = document.getElementById("recommended-category-pills");
-  if (recCategoryPills) {
-    recCategoryPills.addEventListener("click", (e) => {
-      const btn = e.target.closest(".rec-category-pill");
-      if (!btn) return;
-      const cat = (btn.getAttribute("data-category") || "all").toLowerCase();
-      __set_recommendedCategoryFilter(cat);
-      recCategoryPills.querySelectorAll(".rec-category-pill").forEach((pill) => {
-        const isActive = pill === btn;
-        pill.classList.toggle("active", isActive);
-        pill.setAttribute("aria-pressed", isActive ? "true" : "false");
-      });
-      renderRecommendedModels(latestRecommendedModels);
-    });
   }
 
   // Unified Import Local Model Slide-Over Drawer (Single GGUF File | Watch Folder)

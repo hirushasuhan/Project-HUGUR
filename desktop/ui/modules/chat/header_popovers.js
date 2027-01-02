@@ -282,10 +282,8 @@ export function syncChatOptionsUI() {
     }
   });
 
-  const btnTempChat = document.getElementById("btn-toggle-temp-chat");
   const isTempActive =
-    (typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.isTemporarySession === "function" ? _chatHeaderPopoversHooks.isTemporarySession : globalThis.isTemporarySession) === "function" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.isTemporarySession === "function" ? _chatHeaderPopoversHooks.isTemporarySession : globalThis.isTemporarySession)((typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_activeSessionId === "function" ? _chatHeaderPopoversHooks.get_activeSessionId() : globalThis.activeSessionId))) ||
-    Boolean(btnTempChat && btnTempChat.getAttribute("aria-pressed") === "true");
+    typeof (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.isTemporarySession === "function" ? _chatHeaderPopoversHooks.isTemporarySession : globalThis.isTemporarySession) === "function" && (typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.isTemporarySession === "function" ? _chatHeaderPopoversHooks.isTemporarySession : globalThis.isTemporarySession)((typeof _chatHeaderPopoversHooks !== "undefined" && typeof _chatHeaderPopoversHooks.get_activeSessionId === "function" ? _chatHeaderPopoversHooks.get_activeSessionId() : globalThis.activeSessionId));
   if (isTempActive) {
     activeModes.push({
       id: "btn-toggle-temp-chat",

@@ -3,9 +3,6 @@ import {
   SVG_ICONS,
   btnSaveFile,
   btnSaveFileLabel,
-  chatProjectBanner,
-  chatProjectName,
-  chatProjectPath,
   codeEditorTextarea,
   currentOpenFilename,
   editorDirtyBadge,
@@ -76,15 +73,6 @@ export function updateActiveProjectUI() {
 
   if ((typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectPath === "function" ? _projectsProjectEditorHooks.get_activeProjectPath() : globalThis.activeProjectPath) && (typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectName === "function" ? _projectsProjectEditorHooks.get_activeProjectName() : globalThis.activeProjectName)) {
     const fullTooltip = `Active Project: ${(typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectName === "function" ? _projectsProjectEditorHooks.get_activeProjectName() : globalThis.activeProjectName)} (${(typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectPath === "function" ? _projectsProjectEditorHooks.get_activeProjectPath() : globalThis.activeProjectPath)})`;
-    if (chatProjectBanner) {
-      chatProjectBanner.classList.remove("hidden");
-    }
-    if (chatProjectName) {
-      chatProjectName.textContent = (typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectName === "function" ? _projectsProjectEditorHooks.get_activeProjectName() : globalThis.activeProjectName);
-    }
-    if (chatProjectPath) {
-      chatProjectPath.textContent = (typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectPath === "function" ? _projectsProjectEditorHooks.get_activeProjectPath() : globalThis.activeProjectPath);
-    }
     if (headerProjControl) {
       headerProjControl.title = fullTooltip;
     }
@@ -100,9 +88,6 @@ export function updateActiveProjectUI() {
       teamTargetProjNote.textContent = `Target: ${(typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectName === "function" ? _projectsProjectEditorHooks.get_activeProjectName() : globalThis.activeProjectName)} (${(typeof _projectsProjectEditorHooks !== "undefined" && typeof _projectsProjectEditorHooks.get_activeProjectPath === "function" ? _projectsProjectEditorHooks.get_activeProjectPath() : globalThis.activeProjectPath)})`;
     }
   } else {
-    if (chatProjectBanner) {
-      chatProjectBanner.classList.add("hidden");
-    }
     if (headerProjControl) {
       headerProjControl.title = "No Active Project (Global)";
     }

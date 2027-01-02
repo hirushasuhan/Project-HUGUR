@@ -30,7 +30,6 @@ import {
   renderDeliverableTab,
   renderOfficeWires,
   renderVirtualOfficeStage,
-  startAsyncOfficeAction,
   startAsyncTeamSprint,
   stopOfficePolling,
 } from "./virtual_office.js";
@@ -73,40 +72,6 @@ export function setupTeam() {
       showToast("Copied deliverables to clipboard!", "success");
     }
   });
-
-  const btnQuickScout = document.getElementById("btn-team-quick-scout");
-  if (btnQuickScout) {
-    btnQuickScout.addEventListener("click", async () => {
-      const q = teamTaskInput.value.trim() || "project codebase structure";
-      await startAsyncOfficeAction(`${API_BASE}/api/team/explore`, {
-        query: q,
-        project_dir: activeProjectPath || "",
-        async_mode: true,
-      }, {
-        triggerBtn: btnQuickScout,
-        startLabel: `Scouting codebase symbols for "${q}"...`,
-        doneTitle: "Codebase Scout Complete",
-        deliverableTab: "explore",
-      });
-    });
-  }
-
-  const btnQuickDebug = document.getElementById("btn-team-quick-debug");
-  if (btnQuickDebug) {
-    btnQuickDebug.addEventListener("click", async () => {
-      const bug = teamTaskInput.value.trim() || "Diagnose runtime defect or gameplay/UI bug in codebase";
-      await startAsyncOfficeAction(`${API_BASE}/api/team/debug`, {
-        bug: bug,
-        project_dir: activeProjectPath || "",
-        async_mode: true,
-      }, {
-        triggerBtn: btnQuickDebug,
-        startLabel: `Triaging defect in Virtual Software Office: "${bug}"...`,
-        doneTitle: "Defect Triage & Repair Done",
-        deliverableTab: "debug",
-      });
-    });
-  }
 
   const openWebPreviewFromUi = async (btnEl) => {
     const srvUrl = (_lastOfficeState && _lastOfficeState.preview_url) || "";

@@ -43,7 +43,6 @@ import { chatSessions, ensureChatHistoryReady, initChatHistory } from "./history
 import { initChatParamsInspector } from "./inference_params.js";
 import {
   __set_chatHistory,
-  activateProject,
   activeProjectPath,
   appendAssistantPlaceholder,
   appendUserMessage,
@@ -55,7 +54,6 @@ import { renderChatHistorySidebar } from "./sidebar_render.js";
 import { initAudioSettings, initLocalVoiceDictation } from "./voice_dictation.js";
 import {
   btnAttachFile,
-  btnClearChatProj,
   btnSend,
   chatDropOverlay,
   chatFileInput,
@@ -606,10 +604,4 @@ export function setupChat() {
       }
     }
   });
-
-  if (btnClearChatProj) {
-    btnClearChatProj.addEventListener("click", () => {
-      activateProject("");
-    });
-  }
 }
