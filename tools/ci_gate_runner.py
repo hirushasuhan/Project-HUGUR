@@ -168,9 +168,10 @@ DEFAULT_MIN_TESTS: dict[str, dict[str, int]] = {
         "win32": 420,
         "linux": 420,
     },
+    # Minimum passing test count floor (tightened 285 -> 290 for 383 discovered tests).
     "root-unit-suite": {
-        "win32": 285,
-        "linux": 285,
+        "win32": 290,
+        "linux": 290,
     },
     "desktop-unit-suite": {
         "win32": 4,
