@@ -110,8 +110,32 @@ jobs:
           fi
 
       - name: S110/S112 Silent-Exception Baseline Ratchet
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          # GitHub Actions object filter syntax: extracts each label's .name into an array and joins with commas
+          # (yields an empty string, not '[]', when no labels exist, so ",${PR_LABELS}," evaluates to ",,").
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
-          python tools/check_s110_ratchet.py
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if [ -z "$PR_BASE_SHA" ]; then
+              echo "ERROR: pull_request base SHA is empty (failing closed)." >&2
+              exit 1
+            fi
+            EXTRA_ARGS=()
+            # Wrap PR_LABELS in leading/trailing commas so matching *,trust-root-approved,* enforces exact
+            # label boundaries (preventing substring matches like not-trust-root-approved) while an empty
+            # PR_LABELS (",,") safely falls through.
+            case ",${PR_LABELS}," in
+              *,trust-root-approved,*)
+                EXTRA_ARGS+=(--allow-baseline-increase)
+                ;;
+            esac
+            python tools/check_s110_ratchet.py --base-ref "$PR_BASE_SHA" "${EXTRA_ARGS[@]}"
+          else
+            python tools/check_s110_ratchet.py
+          fi
 
       - name: Win32 Subprocess Lint Guard
         run: |
