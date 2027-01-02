@@ -1650,7 +1650,6 @@ console.log("JSON_INSERT_VM_OK");
 
     def test_bulk_probe_both_branches_parallel_ordered_isolated_403_and_speedup(self):
         self._cfg_path.write_text(json.dumps([]), encoding="utf-8")
-        delay_sec = 0.15
 
         # 1. config branch: concurrent overlap, ordering, isolated failure, speedup
         barrier = threading.Barrier(3, timeout=3.0)
@@ -1673,10 +1672,8 @@ console.log("JSON_INSERT_VM_OK");
                     max_in_flight = in_flight
             try:
                 if name == "probe-fail":
-                    time.sleep(delay_sec)
                     raise RuntimeError("simulated probe failure")
                 barrier.wait()
-                time.sleep(delay_sec)
                 return {
                     "name": name,
                     "transport": cfg.get("transport", "stdio"),
@@ -1779,10 +1776,13 @@ console.log("JSON_INSERT_VM_OK");
         self.assertIn("json branch failure", data2["results"][1]["error"])
 
         # 3. Negative control: PermissionError from probe_server_config -> HTTP 403 in both branches
+        perm_raised = threading.Event()
+
         def fake_probe_perm(cfg, **kwargs):
             if cfg["name"] == "probe-2":
+                perm_raised.set()
                 raise PermissionError("vault scope denied during probe")
-            time.sleep(0.05)
+            perm_raised.wait(timeout=1.0)
             return {
                 "name": cfg["name"],
                 "transport": cfg.get("transport", "stdio"),
@@ -1799,6 +1799,7 @@ console.log("JSON_INSERT_VM_OK");
                 "/api/mcp/probe",
                 {"confirm": True, "config": {"mcpServers": servers_obj}},
             )
+            perm_raised.clear()
             st_json_403, body_json_403 = self._req(
                 "POST",
                 "/api/mcp/probe",
@@ -1813,7 +1814,6 @@ console.log("JSON_INSERT_VM_OK");
 
     def test_bulk_import_parallel_vault_before_connect_dedup_order_and_speedup(self):
         self._cfg_path.write_text(json.dumps([]), encoding="utf-8")
-        delay_sec = 0.15
         barrier = threading.Barrier(3, timeout=3.0)
         events: list[str] = []
         events_lock = threading.Lock()
@@ -1843,10 +1843,8 @@ console.log("JSON_INSERT_VM_OK");
                     max_in_flight = in_flight
             try:
                 if name == "imp-fail":
-                    time.sleep(delay_sec)
                     raise RuntimeError("import connect failed")
                 barrier.wait()
-                time.sleep(delay_sec)
                 return {
                     "name": name,
                     "connected": True,
@@ -2020,19 +2018,24 @@ class TestMCPHubBatchHelpers(unittest.TestCase):
         # 1. Verify worker pool is capped at MAX_BATCH_WORKERS (8) even with 12 servers
         in_flight = 0
         max_in_flight = 0
-        lock = threading.Lock()
+        wave_reached = False
+        cond = threading.Condition()
 
         def slow_connect(cfg, confirm_fn=None, allow_unpinned=False):
-            nonlocal in_flight, max_in_flight
-            with lock:
+            nonlocal in_flight, max_in_flight, wave_reached
+            with cond:
                 in_flight += 1
                 if in_flight > max_in_flight:
                     max_in_flight = in_flight
+                if in_flight >= self.hub.MAX_BATCH_WORKERS:
+                    wave_reached = True
+                    cond.notify_all()
+                elif not wave_reached:
+                    cond.wait(timeout=3.0)
             try:
-                time.sleep(0.06)
                 return {"name": cfg["name"], "connected": True, "tools_count": 1}
             finally:
-                with lock:
+                with cond:
                     in_flight -= 1
 
         many_cfgs = [
