@@ -258,7 +258,7 @@ TRIGGER_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
 EXCLUDED_PATTERNS: Tuple[str, ...] = (
     "research/tests/*",
     "tests/*",
-    "tools/test_*.py",
+    "tools/tests/*",
     "desktop/ui/style.css",
     "desktop/ui/*.css",
     "desktop/ui/styles/*",

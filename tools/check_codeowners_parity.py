@@ -79,12 +79,12 @@ _TRUST_ROOT_PATH_CONSTANTS: Tuple[str, ...] = (
 )
 
 # Explicit allowlist for non-gate scripts invoked in `.github/workflows/*.yml`.
-# Unit test runners under tools/test_* are test suites rather than merge-gate scripts.
+# Unit test runners under tools/tests/ and tests/ui/ are test suites rather than merge-gate scripts.
 WORKFLOW_GATE_EXEMPT_GLOBS: Tuple[str, ...] = (
-    "tools/test_*.py",
-    "tools/test_*.js",
-    "tools/test_*.mjs",
-    "tools/test_*.cjs",
+    "tools/tests/test_*.py",
+    "tests/ui/test_*.js",
+    "tests/test_*.mjs",
+    "tests/test_*.cjs",
 )
 
 # Documented non-gate workflow scripts under tools/ or desktop/scripts/.

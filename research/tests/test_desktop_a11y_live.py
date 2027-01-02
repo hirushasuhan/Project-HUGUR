@@ -28,10 +28,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UI_DIR = REPO_ROOT / "desktop" / "ui"
-NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_a11y_live_js.js"
-VIRTUAL_OFFICE_NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_virtual_office_a11y_js.js"
+NODE_TEST_SCRIPT = REPO_ROOT / "tests" / "ui" / "test_a11y_live_js.js"
+VIRTUAL_OFFICE_NODE_TEST_SCRIPT = (
+    REPO_ROOT / "tests" / "ui" / "test_virtual_office_a11y_js.js"
+)
 DICTATION_AUDIO_NODE_TEST_SCRIPT = (
-    REPO_ROOT / "tools" / "test_dictation_audio_a11y_js.js"
+    REPO_ROOT / "tests" / "ui" / "test_dictation_audio_a11y_js.js"
 )
 
 

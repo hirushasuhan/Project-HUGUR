@@ -81,7 +81,7 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
         "explicit:tools/check_js_import_boundaries.py",
     ),
     (
-        "tools/test_check_js_import_boundaries.py",
+        "tools/tests/test_check_js_import_boundaries.py",
         "explicit:desktop-frontend-test",
     ),
     (
@@ -93,16 +93,16 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
     ("tools/playwright_test_helper.py", "explicit:desktop-playwright-helper"),
     ("tests/_ui_modules.py", "explicit:desktop-ui-test-loader"),
     ("tests/_ui_module_loader.mjs", "explicit:desktop-ui-test-loader"),
-    ("tools/_ui_module_loader.cjs", "explicit:desktop-ui-test-loader"),
+    ("tests/_ui_module_loader.cjs", "explicit:desktop-ui-test-loader"),
     ("research/tests/_desktop_sources.py", "explicit:desktop-ui-test-loader"),
     ("research/tests/_bootstrap.py", "explicit:desktop-test-bootstrap"),
     (
-        "tools/test_header_model_memory_popover_js.js",
+        "tests/ui/test_header_model_memory_popover_js.js",
         "explicit:desktop-frontend-test",
     ),
-    ("tools/test_chat_find_bar_js.js", "explicit:desktop-frontend-test"),
+    ("tests/ui/test_chat_find_bar_js.js", "explicit:desktop-frontend-test"),
     (
-        "tools/test_ui_eslint_gate.py",
+        "tools/tests/test_ui_eslint_gate.py",
         "explicit:desktop-frontend-test",
     ),
 )
@@ -563,8 +563,8 @@ def match_path(path: str, rules: DesktopDependencyRules) -> str | None:
 def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
     """Return True if `path` is a deleted `test_*.py` under `desktop/tests/`,
     `tests/`, or `research/tests/`, a deleted `test_*.mjs` under `tests/` or
-    `research/tests/`, or a deleted `test_*_js.js` under `tools/`."""
-    if not path.startswith(("desktop/tests/", "tests/", "research/tests/", "tools/")):
+    `research/tests/`, or a deleted `test_*_js.js` under `tests/ui/`."""
+    if not path.startswith(("desktop/tests/", "tests/", "research/tests/")):
         return False
     rel_path = Path(path)
     if (
@@ -584,12 +584,12 @@ def _is_deleted_browser_test_candidate(path: str, repo_root: Path) -> bool:
         and filename.startswith("test_")
         and filename.endswith(".mjs")
     )
-    is_tools_js_test = (
-        path.startswith("tools/")
+    is_ui_js_test = (
+        path.startswith("tests/ui/")
         and filename.startswith("test_")
         and filename.endswith("_js.js")
     )
-    if not (is_py_test or is_mjs_test or is_tools_js_test):
+    if not (is_py_test or is_mjs_test or is_ui_js_test):
         return False
     return not (repo_root / rel_path).exists()
 
