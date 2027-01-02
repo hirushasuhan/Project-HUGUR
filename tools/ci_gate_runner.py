@@ -123,6 +123,9 @@ TOOLS_SUITE_PROFILE_ORDER: tuple[str, ...] = (
 # tools-suite fails closed if any tools/tests/test_*.py file on disk is unassigned
 # or if any mapped file is missing.
 TOOLS_SUITE_MANIFEST: dict[str, ToolsSuiteSpec] = {
+    "test_ai_pr_bot.py": ToolsSuiteSpec(
+        profiles=("trust-root-guard",),
+    ),
     "test_build_payload.py": ToolsSuiteSpec(
         profiles=("packaging-linux", "packaging-win32"),
         run_in_tools_unit=False,
