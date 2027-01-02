@@ -1,14 +1,19 @@
 // HUGUR Studio ES Module: chat/inference_params.js
-import { saveChatSessions } from "./bulk_select.js";
-import { clearComposerValidationBanner, syncCompareModeOptionsAndStatusBar } from "./compare.js";
-import { resolveSessionInferenceParams } from "./folders.js";
 import { AriaTabController } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
-import { DisclosureOverlayController } from "../models/model_hub.js";
 
 import { RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
-import { activeSessionId } from "./dag_branches.js";
-import { chatFolders, chatSessions } from "./history_db.js";
+const _chatInferenceParamsHooks = {};
+export function registerInferenceParamsHooks(hooks = {}) {
+  Object.assign(_chatInferenceParamsHooks, hooks);
+}
+export function assertInferenceParamsHooksRegistered() {
+  const missing = ["clearComposerValidationBanner", "get_DisclosureOverlayController", "get_activeSessionId", "get_chatFolders", "get_chatSessions", "resolveSessionInferenceParams", "saveChatSessions", "syncCompareModeOptionsAndStatusBar"].filter((k) => typeof _chatInferenceParamsHooks[k] !== "function");
+  if (missing.length > 0) {
+    throw new Error(`[chat/inference_params] Missing required hooks: ${missing.join(", ")}`);
+  }
+}
+
 
 
 // ==========================================================================
@@ -474,8 +479,8 @@ export function renderStructuredOutputValidationStatus(schemaText) {
     editorEl.classList.toggle("invalid", !result.valid);
     editorEl.setAttribute("aria-invalid", String(!result.valid));
   }
-  if (result.valid && typeof clearComposerValidationBanner === "function") {
-    clearComposerValidationBanner("structured_output_invalid");
+  if (result.valid && typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.clearComposerValidationBanner === "function" ? _chatInferenceParamsHooks.clearComposerValidationBanner : globalThis.clearComposerValidationBanner) === "function") {
+    (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.clearComposerValidationBanner === "function" ? _chatInferenceParamsHooks.clearComposerValidationBanner : globalThis.clearComposerValidationBanner)("structured_output_invalid");
   }
   return result;
 }
@@ -508,13 +513,13 @@ export function ensureStructuredOutputValidBeforeSend(params, options) {
 }
 
 export function getActiveSessionObj() {
-  return chatSessions.find(s => s.id === activeSessionId) || null;
+  return (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_chatSessions === "function" ? _chatInferenceParamsHooks.get_chatSessions() : globalThis.chatSessions).find(s => s.id === (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_activeSessionId === "function" ? _chatInferenceParamsHooks.get_activeSessionId() : globalThis.activeSessionId)) || null;
 }
 
 export function getActiveSessionInferenceParams() {
   const session = getActiveSessionObj();
-  if (typeof resolveSessionInferenceParams === "function") {
-    return resolveSessionInferenceParams(session, typeof chatFolders !== "undefined" ? chatFolders : []);
+  if (typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.resolveSessionInferenceParams === "function" ? _chatInferenceParamsHooks.resolveSessionInferenceParams : globalThis.resolveSessionInferenceParams) === "function") {
+    return (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.resolveSessionInferenceParams === "function" ? _chatInferenceParamsHooks.resolveSessionInferenceParams : globalThis.resolveSessionInferenceParams)(session, typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_chatFolders === "function" ? _chatInferenceParamsHooks.get_chatFolders() : globalThis.chatFolders) !== "undefined" ? (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_chatFolders === "function" ? _chatInferenceParamsHooks.get_chatFolders() : globalThis.chatFolders) : []);
   }
   return normalizeChatInferenceParams(session ? session.inferenceParams : null);
 }
@@ -530,11 +535,11 @@ export function updateParamsToggleIndicator(params) {
     dot.classList.toggle("hidden", !hasOverrides);
   }
   const so = params && params.structured_output;
-  if ((!so || !so.enabled || so.mode !== "json_schema") && typeof clearComposerValidationBanner === "function") {
-    clearComposerValidationBanner("structured_output_invalid");
+  if ((!so || !so.enabled || so.mode !== "json_schema") && typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.clearComposerValidationBanner === "function" ? _chatInferenceParamsHooks.clearComposerValidationBanner : globalThis.clearComposerValidationBanner) === "function") {
+    (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.clearComposerValidationBanner === "function" ? _chatInferenceParamsHooks.clearComposerValidationBanner : globalThis.clearComposerValidationBanner)("structured_output_invalid");
   }
-  if (typeof syncCompareModeOptionsAndStatusBar === "function") {
-    syncCompareModeOptionsAndStatusBar();
+  if (typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.syncCompareModeOptionsAndStatusBar === "function" ? _chatInferenceParamsHooks.syncCompareModeOptionsAndStatusBar : globalThis.syncCompareModeOptionsAndStatusBar) === "function") {
+    (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.syncCompareModeOptionsAndStatusBar === "function" ? _chatInferenceParamsHooks.syncCompareModeOptionsAndStatusBar : globalThis.syncCompareModeOptionsAndStatusBar)();
   }
 }
 
@@ -700,7 +705,7 @@ export function persistActiveSessionInferenceParams(partialUpdate) {
   const merged = normalizeChatInferenceParams({ ...current, ...partialUpdate });
   if (session) {
     session.inferenceParams = merged;
-    saveChatSessions(session.id);
+    (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.saveChatSessions === "function" ? _chatInferenceParamsHooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
   }
   updateParamsToggleIndicator(merged);
   return merged;
@@ -719,11 +724,11 @@ export function setParamsInspectorOpen(isOpen, options = {}) {
       window.HugurArtifactPreviewHost.closeDrawer({ restoreFocus: false });
     }
   }
-  if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-params-inspector")) {
+  if (typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-params-inspector")) {
     if (open) {
-      DisclosureOverlayController.open("chat-params-inspector", options);
+      (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).open("chat-params-inspector", options);
     } else {
-      DisclosureOverlayController.close("chat-params-inspector", options);
+      (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("chat-params-inspector", options);
     }
     return;
   }
@@ -781,8 +786,8 @@ export function initChatParamsInspector() {
   const maxTokAutoBtn = document.getElementById("btn-chat-param-max-tokens-auto");
   const ctxSelect = document.getElementById("chat-param-num-ctx");
 
-  if (typeof DisclosureOverlayController !== "undefined") {
-    DisclosureOverlayController.register("chat-params-inspector", {
+  if (typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined") {
+    (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("chat-params-inspector", {
       panel: "#chat-params-inspector",
       triggers: ["#btn-toggle-params-inspector"],
       hiddenClass: "collapsed",
@@ -821,7 +826,7 @@ export function initChatParamsInspector() {
     document.documentElement.dataset.paramsInspectorEscBound = "1";
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (typeof DisclosureOverlayController !== "undefined" && DisclosureOverlayController.has("chat-params-inspector")) return;
+      if (typeof (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" && (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.get_DisclosureOverlayController === "function" ? _chatInferenceParamsHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("chat-params-inspector")) return;
       const drawer = document.getElementById("chat-params-inspector");
       if (!drawer || drawer.classList.contains("collapsed")) return;
       const chatOptionsPopover = document.getElementById("chat-options-popover");
@@ -1171,7 +1176,7 @@ export function initChatParamsInspector() {
     const defaults = normalizeChatInferenceParams(DEFAULT_CHAT_INFERENCE_PARAMS);
     if (session) {
       session.inferenceParams = defaults;
-      saveChatSessions(session.id);
+      (typeof _chatInferenceParamsHooks !== "undefined" && typeof _chatInferenceParamsHooks.saveChatSessions === "function" ? _chatInferenceParamsHooks.saveChatSessions : globalThis.saveChatSessions)(session.id);
     }
     setAdvancedSamplingExpanded(false);
     syncParamsInspectorFromSession(session);

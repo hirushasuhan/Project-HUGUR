@@ -55,8 +55,8 @@ class TestValidateBridgeRoutes(unittest.TestCase):
         self.assertGreaterEqual(stats["registered_routes"], 270)
         self.assertEqual(
             stats["allowlisted_dynamic"],
-            len(ALLOWED_DYNAMIC_URL_EXPRESSIONS) + 1,
-            "virtual_office.js uses `${API_BASE}${endpoint}` twice across 5 unique allowlist keys",
+            len(ALLOWED_DYNAMIC_URL_EXPRESSIONS),
+            "Each allowlisted dynamic `${API_BASE}${...}` expression matches once across the 6 unique keys",
         )
 
     def test_valid_fixture_exact_dynamic_ternary_and_query_routes_pass(self) -> None:

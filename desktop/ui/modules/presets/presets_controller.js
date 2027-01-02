@@ -16,13 +16,13 @@ import {
   populateModelSelectors,
 } from "../models/hardware_fit.js";
 import { fetchRagCollections, ragCollections, setDocumentsDrawerOpen } from "../rag/documents_drawer.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
-import { escapeHtml } from "../settings/updater_controller.js";
+import { showPaiConfirm } from "../ui/modals.js";
 import {
   API_BASE,
   cloudProviders as storeCloudProviders,
   configuredCloudModels as storeConfiguredCloudModels,
   modelsHydratedOnce,
+  escapeHtml,
 } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 export let activePresetId = "";

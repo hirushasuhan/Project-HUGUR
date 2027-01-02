@@ -67,12 +67,15 @@ ALLOWED_DYNAMIC_URL_EXPRESSIONS: dict[tuple[str, str], str] = {
         "used in fetchBridgeJson fallback branch."
     ),
     (
-        "modules/office/virtual_office.js",
+        "modules/office/skills_library.js",
+        "${API_BASE}${endpoint}",
+    ): ("Local variable endpoint (`/api/skills?...`) in skill fetch handler."),
+    (
+        "modules/office/skill_distillation.js",
         "${API_BASE}${endpoint}",
     ): (
-        "Local variable endpoint (`/api/skills?...` or "
-        "`/api/skills/update` | `/api/skills/save_distilled`) "
-        "in skill fetch/save handlers."
+        "Local variable endpoint (`/api/skills/update` | `/api/skills/save_distilled`) "
+        "in skill save handler."
     ),
 }
 

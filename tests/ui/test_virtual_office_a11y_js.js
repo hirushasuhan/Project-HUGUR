@@ -656,7 +656,7 @@ function buildHarness(options = {}) {
   let agencySlice = sliceBetween(
     APP_JS_SRC,
     "function patchAgencyDirectoryCard(",
-    "let mcpVerifiedCatalog = [];"
+    "// Cross-module state setters"
   );
 
   if (typeof options.mutateControlSlice === "function") {

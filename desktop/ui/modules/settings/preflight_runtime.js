@@ -67,12 +67,12 @@ import {
   stopPreflightPolling,
   updateZeroKeySetupBanner,
 } from "../projects/workspace_providers.js";
-import { escapeHtml } from "./updater_controller.js";
 import {
   API_BASE,
   registerUiActionHandlers,
   sanitizeUrl,
   uiActionHandlers,
+  escapeHtml,
 } from "../state/store.js";
 import { _modalA11yController } from "../models/model_hub.js";
 

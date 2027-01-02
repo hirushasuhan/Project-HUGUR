@@ -74,7 +74,7 @@ import {
 import { flushChatDrafts, loadChatDrafts, restoreChatDraftForSession, showToast } from "../client/lifecycle.js";
 import { closeChatToolsMenu } from "../models/hardware_fit.js";
 import { initDocumentsDrawer } from "../rag/documents_drawer.js";
-import { showPaiConfirm } from "../security/trust_drawer.js";
+import { showPaiConfirm } from "../ui/modals.js";
 
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 export let chatFolders = [];
@@ -250,7 +250,7 @@ export function primeSessionSearchCache(session, bodyText) {
 let chatHistoryLifecycleBound = false;
 
 export let chatHistoryReadyPromise = null;
-export const chatHistoryStore = (() => {
+export var chatHistoryStore = (() => {
   let dbPromise = null;
   let cachedDb = null;
   let fallbackMode = false;

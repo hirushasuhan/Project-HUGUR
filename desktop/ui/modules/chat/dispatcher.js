@@ -25,7 +25,8 @@ import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } fro
 import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
 import { activePresetId, getActivePresetObject } from "../presets/presets_controller.js";
 import { ragSettings } from "../rag/documents_drawer.js";
-import { loadProjectFiles, showPaiConfirm } from "../security/trust_drawer.js";
+import { loadProjectFiles } from "../projects/project_editor.js";
+import { showPaiConfirm } from "../ui/modals.js";
 import {
   _applyInlineMd,
   _buildCodeBlockHeaderInnerHtml,
@@ -34,10 +35,9 @@ import {
   _isMdTableSep,
   _renderMdTableRowCellsHtml,
   _splitTableCells,
-  escapeHtml,
   formatMarkdown,
 } from "../settings/updater_controller.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, escapeHtml } from "../state/store.js";
 import { activeModel } from "../models/hardware_fit.js";
 import { chatSessions } from "./history_db.js";
 

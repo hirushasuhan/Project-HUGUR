@@ -518,16 +518,28 @@ describe("3. DocumentFragment batching, a11yEnhanced flags, and fetch abort guar
 
   it("all 9 active search inputs are wired through bindDebouncedSearchInput", () => {
     const sources = {
-      virtual_office: fs.readFileSync(
-        path.join(REPO_ROOT, "desktop/ui/modules/office/virtual_office.js"),
+      skills_library: fs.readFileSync(
+        path.join(REPO_ROOT, "desktop/ui/modules/office/skills_library.js"),
+        "utf8"
+      ),
+      mcp_registry: fs.readFileSync(
+        path.join(REPO_ROOT, "desktop/ui/modules/office/mcp_registry.js"),
+        "utf8"
+      ),
+      mcp_studio: fs.readFileSync(
+        path.join(REPO_ROOT, "desktop/ui/modules/office/mcp_studio.js"),
         "utf8"
       ),
       archiving: fs.readFileSync(
         path.join(REPO_ROOT, "desktop/ui/modules/chat/archiving.js"),
         "utf8"
       ),
-      trust_drawer: fs.readFileSync(
-        path.join(REPO_ROOT, "desktop/ui/modules/security/trust_drawer.js"),
+      memory_hub: fs.readFileSync(
+        path.join(REPO_ROOT, "desktop/ui/modules/cowork/memory_hub.js"),
+        "utf8"
+      ),
+      hire_catalog: fs.readFileSync(
+        path.join(REPO_ROOT, "desktop/ui/modules/office/hire_catalog.js"),
         "utf8"
       ),
       presets_controller: fs.readFileSync(
@@ -536,19 +548,19 @@ describe("3. DocumentFragment batching, a11yEnhanced flags, and fetch abort guar
       ),
     };
 
-    assert.match(sources.virtual_office, /ecc-skills-search-input[\s\S]{0,160}bindDebouncedSearchInput/);
-    assert.match(sources.virtual_office, /agency-search-input[\s\S]{0,160}bindDebouncedSearchInput/);
-    assert.match(sources.virtual_office, /mcp-registry-search[\s\S]{0,220}bindDebouncedSearchInput/);
-    assert.match(sources.virtual_office, /bindDebouncedSearchInput\(mcpToolFilterInput/);
+    assert.match(sources.skills_library, /ecc-skills-search-input[\s\S]{0,160}bindDebouncedSearchInput/);
+    assert.match(sources.skills_library, /agency-search-input[\s\S]{0,160}bindDebouncedSearchInput/);
+    assert.match(sources.mcp_registry, /mcp-registry-search[\s\S]{0,220}bindDebouncedSearchInput/);
+    assert.match(sources.mcp_studio, /bindDebouncedSearchInput\(mcpToolFilterInput/);
     assert.match(sources.archiving, /bindDebouncedSearchInput\(\s*searchInput,[\s\S]{0,80}renderArchivedChatsModal/);
-    const coworkInitIdx = sources.archiving.indexOf("export function initCoworkMemoryHub()");
-    const memInitIdx = sources.archiving.indexOf("export function initMemoryManagerModal()");
+    const coworkInitIdx = sources.memory_hub.indexOf("export function initCoworkMemoryHub()");
+    const memInitIdx = sources.memory_hub.indexOf("export function initMemoryManagerModal()");
     assert.ok(coworkInitIdx >= 0 && memInitIdx > coworkInitIdx);
-    const coworkInitBody = sources.archiving.slice(coworkInitIdx, memInitIdx);
-    const memInitBody = sources.archiving.slice(memInitIdx);
+    const coworkInitBody = sources.memory_hub.slice(coworkInitIdx, memInitIdx);
+    const memInitBody = sources.memory_hub.slice(memInitIdx);
     assert.ok(coworkInitBody.includes("cowork-memory-search") && coworkInitBody.includes("bindDebouncedSearchInput"));
     assert.ok(memInitBody.includes("memory-manager-search") && memInitBody.includes("bindDebouncedSearchInput"));
-    assert.match(sources.trust_drawer, /bindDebouncedSearchInput\(document\.getElementById\("hire-catalog-search"\)/);
+    assert.match(sources.hire_catalog, /bindDebouncedSearchInput\(document\.getElementById\("hire-catalog-search"\)/);
     assert.match(sources.presets_controller, /bindDebouncedSearchInput\(agencySearch/);
   });
 });

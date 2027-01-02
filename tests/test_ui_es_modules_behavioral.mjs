@@ -73,16 +73,24 @@ const importMod = await import("../desktop/ui/modules/chat/import_modal.js");
 const historyMod = await import("../desktop/ui/modules/chat/history_db.js");
 const archivingMod = await import("../desktop/ui/modules/chat/archiving.js");
 const trustMod = await import("../desktop/ui/modules/security/trust_drawer.js");
+const projectEditorMod = await import("../desktop/ui/modules/projects/project_editor.js");
 const diagMod = await import("../desktop/ui/modules/diagnostics/health_logs.js");
 const loadSettingsMod = await import("../desktop/ui/modules/models/load_settings_drawer.js");
 const cmdPaletteMod = await import("../desktop/ui/modules/ui/command_palette.js");
 const compareMod = await import("../desktop/ui/modules/chat/compare.js");
+const skillDistillMod = await import("../desktop/ui/modules/office/skill_distillation.js");
 const compatMod = await import("../desktop/ui/modules/compat/globals.js");
 
 describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js)", () => {
-  it("loads all 36 domain ES modules and exposes only allowlisted legacy-script globals", () => {
+  it("loads all 58 domain ES modules and exposes only allowlisted legacy-script globals", () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.equal(mainMod.LOADED_UI_MODULES.length, 36);
+    assert.equal(mainMod.LOADED_UI_MODULES.length, 58);
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("ui/input_debounce.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("models/model_hub.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("models/header_memory.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("models/load_settings_drawer.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("chat/compare.js"));
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("settings/updater_controller.js"));
     assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
     assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
     assert.equal(typeof globalThis.showToast, "function");
@@ -196,11 +204,12 @@ describe("6. Chat archiving helpers (modules/chat/archiving.js)", () => {
   });
 });
 
-describe("7. TrustStateStore & workspace path normalization (modules/security/trust_drawer.js)", () => {
+describe("7. TrustStateStore & workspace path normalization (modules/security/trust_drawer.js, projects/project_editor.js)", () => {
   it("normalizes workspace relative paths across POSIX and Windows separators", () => {
     assert.equal(typeof trustMod.TrustStateStore, "object");
-    assert.equal(trustMod.normalizeWorkspaceRelPath("src\\app\\main.py"), "src/app/main.py");
-    assert.equal(trustMod.normalizeWorkspaceRelPath("./desktop/ui/index.html"), "desktop/ui/index.html");
+    assert.equal(typeof trustMod.normalizeWorkspaceRelPath, "undefined");
+    assert.equal(projectEditorMod.normalizeWorkspaceRelPath("src\\app\\main.py"), "src/app/main.py");
+    assert.equal(projectEditorMod.normalizeWorkspaceRelPath("./desktop/ui/index.html"), "desktop/ui/index.html");
   });
 });
 
@@ -426,5 +435,62 @@ describe("12. Startup hydration, /api/status reuse & scoped a11y (modules/client
       const assertIdx = mainSrc.indexOf(`${assertFn}()`);
       assert.ok(assertIdx > 0 && assertIdx < domReadyIdx, `main.js must call ${assertFn}() before onDomReady()`);
     }
+  });
+
+  it("renderSkillsList() returns safely when skillsCatalogGrid is missing from DOM", () => {
+    assert.doesNotThrow(() => {
+      skillDistillMod.assertSkillDistillationHooksRegistered();
+      skillDistillMod.renderSkillsList([
+        { id: "custom_test", name: "Test Skill", category: "Testing", description: "Desc", enabled: true },
+      ]);
+    });
+  });
+
+  it("sanitizeSkillProjectPath allows valid workspace paths and rejects traversal or null bytes", () => {
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("/workspace/Project-HUGUR"), "/workspace/Project-HUGUR");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("C:\\Users\\demo\\repo"), "C:\\Users\\demo\\repo");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("  /tmp/proj  "), "/tmp/proj");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("../etc/passwd"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("/workspace/../etc/passwd"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("C:\\repo\\..\\secret"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath("/workspace/proj\0bad"), "");
+    assert.equal(skillDistillMod.sanitizeSkillProjectPath(""), "");
+  });
+
+  it("skill_distillation.js throws descriptive error on assert before hook registration and uses safe optional chaining for global fallbacks", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const repoRoot = new URL("..", import.meta.url);
+    const modSrc = readFileSync(new URL("../desktop/ui/modules/office/skill_distillation.js", import.meta.url), "utf8");
+    assert.equal(modSrc.includes("globalThis.invalidateSkillsCache()"), false);
+    assert.equal(modSrc.includes("globalThis.syncChatOptionsUI)();"), false);
+    const script = `
+      globalThis.window = globalThis;
+      globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+      globalThis.sessionStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+      globalThis.document = {
+        readyState: "loading",
+        addEventListener: () => {},
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        documentElement: { getAttribute: () => "dark", setAttribute: () => {}, style: {} },
+        body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, appendChild: () => {} },
+      };
+      globalThis.location = { origin: "http://127.0.0.1:8765", protocol: "http:", hostname: "127.0.0.1", port: "8765", href: "http://127.0.0.1:8765/" };
+      const mod = await import("./desktop/ui/modules/office/skill_distillation.js");
+      let threw = false;
+      try {
+        mod.assertSkillDistillationHooksRegistered();
+      } catch (err) {
+        threw = /Missing required hooks: get_activeProjectPath, invalidateSkillsCache, syncChatOptionsUI/.test(String(err));
+      }
+      if (!threw) {
+        throw new Error("Expected assertSkillDistillationHooksRegistered() to throw before registration");
+      }
+    `;
+    execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+      cwd: repoRoot,
+      stdio: "pipe",
+    });
   });
 });

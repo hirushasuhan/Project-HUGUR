@@ -75,13 +75,9 @@ import {
   loadTeamRoster,
   renderOfficeWires,
 } from "../office/virtual_office.js";
-import {
-  TrustStateStore,
-  openDeliverableProjectFile,
-  renderUpdateVerificationUI,
-  saveCurrentProjectFile,
-  showPaiAlert,
-} from "../security/trust_drawer.js";
+import { openDeliverableProjectFile, saveCurrentProjectFile } from "../projects/project_editor.js";
+import { TrustStateStore, renderUpdateVerificationUI } from "../security/trust_drawer.js";
+import { showPaiAlert } from "../ui/modals.js";
 import { currentColorMode, setColorMode } from "./preflight_runtime.js";
 import {
   API_BASE,
