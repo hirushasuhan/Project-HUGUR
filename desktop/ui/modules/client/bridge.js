@@ -722,10 +722,6 @@ if (messagesList) {
 export const chatForm = _elById("chat-form");
 export const chatInput = _elById("chat-input");
 export const btnSend = _elById("btn-send");
-export const chatProjectBanner = _elById("chat-project-banner");
-export const chatProjectName = _elById("chat-project-name");
-export const chatProjectPath = _elById("chat-project-path");
-export const btnClearChatProj = _elById("btn-clear-chat-proj");
 export const btnAttachFile = _elById("btn-attach-file");
 export const chatFileInput = _elById("chat-file-input");
 export const chatAttachmentsTray = _elById("chat-attachments-tray");
@@ -966,7 +962,6 @@ export const skillsCatalogGrid = _elById("skills-catalog-grid");
 
 // Models DOM
 export const installedModelsList = _elById("installed-models-list");
-export const recommendedModelsGrid = _elById("recommended-models-grid");
 export const btnRefreshModels = _elById("btn-refresh-models");
 export const pullModelNameInput = _elById("pull-model-name");
 export const btnPullModel = _elById("btn-pull-model");

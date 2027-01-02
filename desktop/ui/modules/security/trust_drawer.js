@@ -29,9 +29,6 @@ import {
   btnRunTeam,
   btnSaveFile,
   btnSaveFileLabel,
-  chatProjectBanner,
-  chatProjectName,
-  chatProjectPath,
   codeEditorTextarea,
   currentOpenFilename,
   editorDirtyBadge,
@@ -76,7 +73,6 @@ import {
   renderMcpInspector,
   renderOfficeWires,
   renderVirtualOfficeStage,
-  startAsyncOfficeAction,
   startAsyncTeamSprint,
   stopOfficePolling,
 } from "../office/virtual_office.js";
@@ -871,7 +867,7 @@ export function renderUpdateVerificationUI(updateData) {
   applyTone(document.getElementById("modal-verif-digest"), dig.status, dig.label);
   applyTone(document.getElementById("modal-verif-trust-root"), root.status, root.label);
 
-  const modalBadge = document.getElementById("modal-security-badge") || document.getElementById("modal-update-security-badge");
+  const modalBadge = document.getElementById("modal-security-badge");
   if (modalBadge) {
     modalBadge.classList.remove("badge-success", "badge-warn", "badge-danger", "badge-info");
     if (sig.status === "verified") {
@@ -892,7 +888,7 @@ export function renderUpdateVerificationUI(updateData) {
     }
   }
 
-  const readySub = document.getElementById("update-ready-desc") || document.getElementById("update-ready-sub");
+  const readySub = document.getElementById("update-ready-desc");
   if (readySub && updateData.status === "ready") {
     if (sig.status === "verified") {
       readySub.textContent = "Ed25519 signature and SHA-256 digest verified against trust.json. Restart HUGUR Studio to apply.";
@@ -910,14 +906,6 @@ export function initSecurityDrawer() {
 
   const toggleBtn = document.getElementById("security-drawer-toggle");
   const closeBtn = document.getElementById("btn-close-security-drawer");
-  const modePill = document.getElementById("sd-mode-pill");
-
-  const updateResponsiveMode = () => {
-    const isNarrow = window.innerWidth <= 1320;
-    if (modePill) modePill.textContent = isNarrow ? "OVERLAY" : "DOCKED";
-  };
-  updateResponsiveMode();
-  window.addEventListener("resize", updateResponsiveMode);
 
   if (typeof DisclosureOverlayController !== "undefined") {
     DisclosureOverlayController.register("security-verification-drawer", {
@@ -1292,15 +1280,6 @@ export function updateActiveProjectUI() {
 
   if (activeProjectPath && activeProjectName) {
     const fullTooltip = `Active Project: ${activeProjectName} (${activeProjectPath})`;
-    if (chatProjectBanner) {
-      chatProjectBanner.classList.remove("hidden");
-    }
-    if (chatProjectName) {
-      chatProjectName.textContent = activeProjectName;
-    }
-    if (chatProjectPath) {
-      chatProjectPath.textContent = activeProjectPath;
-    }
     if (headerProjControl) {
       headerProjControl.title = fullTooltip;
     }
@@ -1316,9 +1295,6 @@ export function updateActiveProjectUI() {
       teamTargetProjNote.textContent = `Target: ${activeProjectName} (${activeProjectPath})`;
     }
   } else {
-    if (chatProjectBanner) {
-      chatProjectBanner.classList.add("hidden");
-    }
     if (headerProjControl) {
       headerProjControl.title = "No Active Project (Global)";
     }
@@ -1856,40 +1832,6 @@ export function setupTeam() {
       showToast("Copied deliverables to clipboard!", "success");
     }
   });
-
-  const btnQuickScout = document.getElementById("btn-team-quick-scout");
-  if (btnQuickScout) {
-    btnQuickScout.addEventListener("click", async () => {
-      const q = teamTaskInput.value.trim() || "project codebase structure";
-      await startAsyncOfficeAction(`${API_BASE}/api/team/explore`, {
-        query: q,
-        project_dir: activeProjectPath || "",
-        async_mode: true,
-      }, {
-        triggerBtn: btnQuickScout,
-        startLabel: `Scouting codebase symbols for "${q}"...`,
-        doneTitle: "Codebase Scout Complete",
-        deliverableTab: "explore",
-      });
-    });
-  }
-
-  const btnQuickDebug = document.getElementById("btn-team-quick-debug");
-  if (btnQuickDebug) {
-    btnQuickDebug.addEventListener("click", async () => {
-      const bug = teamTaskInput.value.trim() || "Diagnose runtime defect or gameplay/UI bug in codebase";
-      await startAsyncOfficeAction(`${API_BASE}/api/team/debug`, {
-        bug: bug,
-        project_dir: activeProjectPath || "",
-        async_mode: true,
-      }, {
-        triggerBtn: btnQuickDebug,
-        startLabel: `Triaging defect in Virtual Software Office: "${bug}"...`,
-        doneTitle: "Defect Triage & Repair Done",
-        deliverableTab: "debug",
-      });
-    });
-  }
 
   const openWebPreviewFromUi = async (btnEl) => {
     const srvUrl = (_lastOfficeState && _lastOfficeState.preview_url) || "";

@@ -118,7 +118,6 @@ import {
 import {
   activeChatTagFilters,
   btnAttachFile,
-  btnClearChatProj,
   btnExportCurrentChat,
   btnSend,
   chatDropOverlay,
@@ -4412,14 +4411,6 @@ export function setupChat() {
       }
     }
   });
-
-  if (btnClearChatProj) {
-    btnClearChatProj.addEventListener("click", () => {
-      Promise.resolve(invokeLazyFeature("workspace_providers", "activateProject", "")).catch((err) => {
-        console.warn("[folders] Failed to clear active project:", err);
-      });
-    });
-  }
 }
 
 // Cross-module state setters

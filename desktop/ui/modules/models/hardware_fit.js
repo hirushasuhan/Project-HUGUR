@@ -14,7 +14,6 @@ import { ensurePreviewHost } from "../core/feature_loader.js";
 import {
   BridgeConnectionStore,
   COMPARE_MAX_MODELS,
-  SVG_ICONS,
   btnPullModel,
   btnToggleKeyVis,
   cfgApiKey,
@@ -29,7 +28,6 @@ import {
   pullProgressBar,
   pullProgressContainer,
   pullStatusText,
-  recommendedModelsGrid,
   renderPanelErrorState,
   toggleInternet,
 } from "../client/bridge.js";
@@ -66,7 +64,7 @@ import {
 } from "./header_memory.js";
 import { _findActiveLocalGgufModel, openModelLoadSettingsDrawer } from "./load_settings_drawer.js";
 import { DisclosureOverlayController, _sanitizeHubErrorMessage, switchHubTab } from "./model_hub.js";
-import { loadModelStoragePath, recommendedCategoryFilter, recommendedSearchQuery } from "../office/virtual_office.js";
+import { loadModelStoragePath } from "../office/virtual_office.js";
 import {
   assistantPresets,
   clearActivePreset,
@@ -200,8 +198,7 @@ export function formatLiveMemorySummary() {
     const vramPart = hasGpuVram && g0.vram_free_mb != null ? `VRAM ${(Number(g0.vram_free_mb) / 1024).toFixed(1)}G` : "CPU";
     return `${ramPart} · ${vramPart}`;
   }
-  const pillText = document.getElementById("header-memory-text");
-  return (pillText && pillText.textContent) || "RAM --";
+  return "RAM --";
 }
 
 export function renderHardwareReadinessSummary() {
@@ -449,13 +446,6 @@ export async function loadInstalledModels(options = {}) {
       message: formatPanelErrorMessage("installed models", res),
       onRetry: () => loadInstalledModels({ forceFit: true }),
       panelKey: "installed-models",
-    });
-  }
-  if (recommendedModelsGrid && (recommendedModelsGrid.querySelector(".loading-spinner") || recommendedModelsGrid.children.length === 0)) {
-    renderPanelErrorState(recommendedModelsGrid, {
-      message: formatPanelErrorMessage("recommended models", res),
-      onRetry: loadRecommendedModels,
-      panelKey: "recommended-models",
     });
   }
 }
@@ -776,85 +766,8 @@ export function matchesRecommendedCategory(rec, categoryFilter) {
   return hay.includes(categoryFilter);
 }
 
-export function renderRecommendedModels(recs) {
-  if (!recommendedModelsGrid) return;
-  latestRecommendedModels = recs || [];
-  recommendedModelsGrid.innerHTML = "";
-
-  const q = (recommendedSearchQuery || "").trim().toLowerCase();
-  const filtered = latestRecommendedModels.filter((rec) => {
-    if (!matchesRecommendedCategory(rec, recommendedCategoryFilter)) return false;
-    if (!q) return true;
-    const hay = `${rec.name || ""} ${rec.tag || ""} ${rec.category || ""} ${rec.desc || ""}`.toLowerCase();
-    return hay.includes(q);
-  });
-
-  if (filtered.length === 0) {
-    recommendedModelsGrid.innerHTML = `<div class="text-muted text-xs" style="grid-column: 1 / -1; padding: 12px 2px;">No recommended models match your current filter.</div>`;
-    return;
-  }
-
-  const normActive = (activeDownloadingModelTag || "").trim().toLowerCase();
-
-  filtered.forEach((rec) => {
-    const card = document.createElement("div");
-    card.className = "recommended-model-card";
-
-    const normTag = (rec.tag || "").trim().toLowerCase();
-    const normName = (rec.name || "").trim().toLowerCase();
-
-    const isDownloadingThis = (isModelDownloading || isDownloadPaused) && normActive && (
-      isSameModelTag(normActive, normTag) ||
-      isSameModelTag(normActive, normName)
-    );
-
-    let footerBtnHtml;
-    if (rec.is_installed) {
-      footerBtnHtml = `<span class="active-badge">${SVG_ICONS.check} Installed</span>`;
-    } else if (isDownloadingThis) {
-      if (isDownloadPaused) {
-        footerBtnHtml = `<button type="button" class="btn btn-warning btn-sm btn-download-rec downloading-paused" data-tag="${escapeHtml(rec.tag)}" title="Click to view download popup or resume"><svg class="btn-icon-xs" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> <span>Paused (${activeDownloadPct || 0}%)</span></button>`;
-      } else {
-        footerBtnHtml = `<button type="button" class="btn btn-primary btn-sm btn-download-rec downloading-active" data-tag="${escapeHtml(rec.tag)}" title="Click to view live download progress in popup"><span class="spinner-inline"></span> <span>Downloading (${activeDownloadPct || 0}%)...</span></button>`;
-      }
-    } else if (isModelDownloading || isDownloadPaused) {
-      footerBtnHtml = `<button type="button" class="btn btn-secondary btn-sm btn-download-rec" data-tag="${escapeHtml(rec.tag)}" title="Download in progress (${activeDownloadingModelTag || 'another model'}). Click to view details or switch.">Install Model</button>`;
-    } else {
-      footerBtnHtml = `<button type="button" class="btn btn-primary btn-sm btn-download-rec" data-tag="${escapeHtml(rec.tag)}">Install Model</button>`;
-    }
-
-    const fitMode = rec.vram_fit && rec.vram_fit.fit_mode ? String(rec.vram_fit.fit_mode) : "";
-    const fitClass = fitMode === "GPU_FULL"
-      ? "fit-full"
-      : (fitMode.includes("HYBRID") || fitMode.includes("OFFLOAD"))
-        ? "fit-hybrid"
-        : (fitMode.includes("WARN") || fitMode.includes("CPU"))
-          ? "fit-warn"
-          : "";
-    const fitBadge = fitMode
-      ? `<span class="rec-fit-badge ${fitClass}" title="${escapeHtml(rec.vram_fit.advisory || "")}">${escapeHtml(fitMode)}</span>`
-      : `<span></span>`;
-    card.innerHTML = `
-      <div class="rec-model-header">
-        <span class="rec-model-name">${escapeHtml(rec.name)}</span>
-        <span class="rec-model-size">${escapeHtml(rec.size)}</span>
-      </div>
-      <div class="rec-model-desc">${escapeHtml(rec.desc)}</div>
-      <div class="rec-model-footer">
-        ${fitBadge}
-        ${footerBtnHtml}
-      </div>
-    `;
-
-    const dlBtn = card.querySelector(".btn-download-rec");
-    if (dlBtn) {
-      dlBtn.addEventListener("click", () => {
-        openModelInstallModal(rec, false);
-      });
-    }
-
-    recommendedModelsGrid.appendChild(card);
-  });
+export function renderRecommendedModels() {
+  // Legacy #recommended-models-grid container was retired from index.html.
 }
 
 export function syncDownloadUI(pct, statusText, bytesText, isPaused = false, speedText = undefined) {
@@ -1034,13 +947,6 @@ export async function loadRecommendedModels() {
     return;
   }
   console.warn("Failed to load recommended models:", res.message || res.status);
-  if (recommendedModelsGrid) {
-    renderPanelErrorState(recommendedModelsGrid, {
-      message: formatPanelErrorMessage("recommended models", res),
-      onRetry: loadRecommendedModels,
-      panelKey: "recommended-models",
-    });
-  }
 }
 
 export function pauseActiveDownload() {
@@ -3816,10 +3722,8 @@ export function syncChatOptionsUI() {
     }
   });
 
-  const btnTempChat = document.getElementById("btn-toggle-temp-chat");
   const isTempActive =
-    (typeof isTemporarySession === "function" && isTemporarySession(activeSessionId)) ||
-    Boolean(btnTempChat && btnTempChat.getAttribute("aria-pressed") === "true");
+    typeof isTemporarySession === "function" && isTemporarySession(activeSessionId);
   if (isTempActive) {
     activeModes.push({
       id: "btn-toggle-temp-chat",

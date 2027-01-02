@@ -2122,7 +2122,7 @@ export function applySystemCapabilitiesToUI(caps) {
   }
 }
 
-export function renderInlineFitMatrix(matrixRows, deepSnap, isWinPlatform) {
+export function renderInlineFitMatrix(_matrixRows, deepSnap, isWinPlatform) {
   const snap = deepSnap || {};
   const tierBadge = document.getElementById("hw-compute-tier-badge");
   const tier = (snap.budget && snap.budget.compute_tier) || "BALANCED";
@@ -2143,36 +2143,6 @@ export function renderInlineFitMatrix(matrixRows, deepSnap, isWinPlatform) {
       advEl.classList.add("hidden");
     }
   }
-  const listEl = document.getElementById("hw-fit-matrix-list");
-  if (!listEl) return;
-  listEl.replaceChildren();
-  const rows = Array.isArray(matrixRows) ? matrixRows : [];
-  if (rows.length === 0) {
-    const emptyMsg = document.createElement("div");
-    emptyMsg.className = "hw-fit-meta";
-    emptyMsg.textContent = "No local GGUF/Ollama models found for KV-cache sizing.";
-    listEl.appendChild(emptyMsg);
-    return;
-  }
-  rows.slice(0, 6).forEach((m) => {
-    const row = document.createElement("div");
-    row.className = "hw-fit-row";
-    const top = document.createElement("div");
-    top.className = "hw-fit-row-top";
-    const titleEl = document.createElement("strong");
-    titleEl.textContent = m.model || m.model_id || m.name || "model";
-    const badgeEl = document.createElement("span");
-    badgeEl.className = "badge " + (m.fit_mode === "GPU_FULL" ? "badge-verified" : m.fit_mode === "LOW_HEADROOM_WARN" ? "badge-contradicted" : "badge-unverified");
-    badgeEl.textContent = m.fit_mode || "UNKNOWN";
-    top.appendChild(titleEl);
-    top.appendChild(badgeEl);
-    const metaEl = document.createElement("div");
-    metaEl.className = "hw-fit-meta";
-    metaEl.textContent = `ctx=${m.recommended_ctx_size ?? "?"} · kv=${m.kv_dtype || "q8_0"} (${m.kv_cache_gb ?? "?"} GB) · layers=${m.n_gpu_layers ?? "?"} · cache_ram=${m.cache_ram_mb ?? 0} MB`;
-    row.appendChild(top);
-    row.appendChild(metaEl);
-    listEl.appendChild(row);
-  });
 }
 
 export function applyDoctorHardwareTelemetry(data, options) {
