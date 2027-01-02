@@ -22,6 +22,10 @@ _EXPORT_PREFIX_RE = re.compile(
     r"^export\s+(?=(?:async\s+)?function\b|const\b|let\b|var\b|class\b)",
     re.MULTILINE,
 )
+_REEXPORT_LINE_RE = re.compile(
+    r"^\s*export\s*\{[^}]*\}(?:\s*from\s*[\"'][^\"']+[\"'])?\s*;\s*$",
+    re.MULTILINE,
+)
 _COMPAT_GLUE_RE = re.compile(
     r"^\s*(?:registerCompatGlobals|defineGlobalState)\([^\n]*\);\s*$",
     re.MULTILINE,
@@ -32,6 +36,7 @@ _CSS_IMPORT_RE = re.compile(r'@import\s+url\(["\']\.\/(views\/[^"\']+\.css)["\']
 
 def _strip_esm_for_eval(text: str) -> str:
     text = _IMPORT_LINE_RE.sub("", text)
+    text = _REEXPORT_LINE_RE.sub("", text)
     text = _EXPORT_PREFIX_RE.sub("", text)
     text = _COMPAT_GLUE_RE.sub("", text)
     text = re.sub(
