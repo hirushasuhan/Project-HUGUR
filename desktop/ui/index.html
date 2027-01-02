@@ -1004,20 +1004,33 @@
 
               <!-- Composer Outbound Privacy Status Strip -->
               <div id="composer-privacy-bar" class="composer-privacy-bar is-local-only" role="status" aria-live="polite">
-                <div class="composer-privacy-status">
-                  <svg id="composer-privacy-icon-local" class="composer-privacy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-                    <path d="M9 12l2 2 4-4"></path>
-                  </svg>
-                  <svg id="composer-privacy-icon-online" class="composer-privacy-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-                    <circle cx="12" cy="12" r="10"></circle>
-                    <line x1="2" y1="12" x2="22" y2="12"></line>
-                    <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-                  </svg>
-                  <span id="composer-privacy-text" class="composer-privacy-text">Local-Only · Prompts stay on device</span>
-                </div>
                 <span id="composer-attachment-wait-status" class="composer-attachment-wait-status hidden" role="status" aria-live="polite" aria-atomic="true"></span>
-                <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
+                <div class="composer-privacy-detail" id="composer-privacy-detail">
+                  <div class="composer-privacy-status">
+                    <svg id="composer-privacy-icon-local" class="composer-privacy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                      <path d="M9 12l2 2 4-4"></path>
+                    </svg>
+                    <svg id="composer-privacy-icon-online" class="composer-privacy-icon hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                      <circle cx="12" cy="12" r="10"></circle>
+                      <line x1="2" y1="12" x2="22" y2="12"></line>
+                      <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                    </svg>
+                    <span id="composer-privacy-text" class="composer-privacy-text">Local-Only · Prompts stay on device</span>
+                  </div>
+                  <button type="button" id="btn-composer-privacy-action" class="composer-privacy-action-btn">Enable Online...</button>
+                </div>
+                <button
+                  type="button"
+                  id="btn-composer-privacy-dot"
+                  class="composer-privacy-pill"
+                  aria-expanded="false"
+                  aria-controls="composer-privacy-detail"
+                  title="Local-Only · Prompts stay on device"
+                >
+                  <span class="composer-privacy-dot" aria-hidden="true"></span>
+                  <span id="composer-privacy-pill-label" class="composer-privacy-pill-label">Local</span>
+                </button>
               </div>
 
               <!-- Inline Context Overflow Warning Banner -->
@@ -4989,8 +5002,8 @@
               <span id="load-settings-native-ctx" class="model-load-meta font-mono-target">Native max: --</span>
             </div>
             <div class="model-load-slider-row">
-              <input type="range" id="load-settings-ctx-slider" class="model-load-slider" min="512" max="131072" step="512" value="8192" aria-label="Context Length Slider" />
-              <input type="number" id="load-settings-ctx-input" class="model-load-number font-mono-target" min="512" max="131072" step="512" value="8192" />
+              <input type="range" id="load-settings-ctx-slider" class="model-load-slider" min="512" max="262144" step="512" value="8192" aria-label="Context Length Slider" />
+              <input type="number" id="load-settings-ctx-input" class="model-load-number font-mono-target" min="512" max="262144" step="512" value="8192" />
             </div>
           </div>
 

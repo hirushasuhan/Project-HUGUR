@@ -1469,9 +1469,41 @@ export function setupNavigation() {
 
   initOnlineConsentModal();
 
+  const btnComposerPrivacyDot = document.getElementById("btn-composer-privacy-dot");
+  const composerPrivacyBar = document.getElementById("composer-privacy-bar");
+  const setPrivacyExpanded = (expanded) => {
+    if (!composerPrivacyBar) return;
+    const next = Boolean(expanded);
+    composerPrivacyBar.classList.toggle("is-expanded", next);
+    if (btnComposerPrivacyDot) {
+      btnComposerPrivacyDot.setAttribute("aria-expanded", next ? "true" : "false");
+    }
+  };
+  if (btnComposerPrivacyDot && composerPrivacyBar) {
+    btnComposerPrivacyDot.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setPrivacyExpanded(!composerPrivacyBar.classList.contains("is-expanded"));
+    });
+    document.addEventListener("click", (e) => {
+      if (
+        composerPrivacyBar.classList.contains("is-expanded") &&
+        !composerPrivacyBar.contains(e.target)
+      ) {
+        setPrivacyExpanded(false);
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && composerPrivacyBar.classList.contains("is-expanded")) {
+        setPrivacyExpanded(false);
+        btnComposerPrivacyDot.focus();
+      }
+    });
+  }
+
   const btnComposerPrivacyAction = document.getElementById("btn-composer-privacy-action");
   if (btnComposerPrivacyAction) {
     btnComposerPrivacyAction.addEventListener("click", async () => {
+      setPrivacyExpanded(false);
       const isOnline = isInternetOnline();
       if (!isOnline) {
         openOnlineConsentModal("internet");
@@ -1741,13 +1773,29 @@ export function updateComposerPrivacyBar(isOnline, isFactcheck) {
   const online = Boolean(isOnline);
   const factcheck = Boolean(online && isFactcheck);
 
+  const dotBtn = document.getElementById("btn-composer-privacy-dot");
+  const pillLabel = document.getElementById("composer-privacy-pill-label");
   if (bar) {
     bar.classList.toggle("is-local-only", !online);
     bar.classList.toggle("is-online", online);
+    bar.classList.remove("is-expanded");
     const setupBanner = document.getElementById("zero-key-setup-banner");
     const setupVisible = Boolean(setupBanner && !setupBanner.classList.contains("hidden"));
     bar.classList.toggle("hidden", setupVisible);
     bar.setAttribute("aria-hidden", setupVisible ? "true" : "false");
+  }
+  if (dotBtn) {
+    dotBtn.setAttribute("aria-expanded", "false");
+    const summaryText = !online
+      ? "Local-Only · Prompts stay on device"
+      : (factcheck
+        ? "Online + Fact-Check · Prompts and replies sent to web APIs"
+        : "Online · Prompts sent to web APIs");
+    dotBtn.title = summaryText;
+    dotBtn.setAttribute("aria-label", summaryText);
+  }
+  if (pillLabel) {
+    pillLabel.textContent = !online ? "Local" : (factcheck ? "Online+" : "Online");
   }
   if (iconLocal) iconLocal.classList.toggle("hidden", online);
   if (iconOnline) iconOnline.classList.toggle("hidden", !online);

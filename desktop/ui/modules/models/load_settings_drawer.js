@@ -787,6 +787,12 @@ export function _initModelLoadSettingsDrawer() {
         if (_modelLoadDrawerState.modelName !== targetModel) return;
         if (res.ok && res.data && res.data.success) {
           _applyLoadConfigResponseToDrawer(res.data);
+          const resetCtx = Number(res.data?.effective?.ctx_size);
+          if (typeof window !== "undefined" && Number.isFinite(resetCtx) && resetCtx > 0) {
+            window.dispatchEvent(new CustomEvent("hugur:model-ctx-updated", {
+              detail: { model: targetModel, ctxSize: resetCtx },
+            }));
+          }
           if (typeof refreshHardwareFitCache === "function") {
             await refreshHardwareFitCache({ force: true });
           }
@@ -826,6 +832,12 @@ export function _initModelLoadSettingsDrawer() {
       if (_modelLoadDrawerState.modelName !== targetModel) return;
       if (res.ok && res.data && res.data.success) {
         _applyLoadConfigResponseToDrawer(res.data);
+        const savedCtx = Number(res.data?.effective?.ctx_size || cfg.ctx_size);
+        if (typeof window !== "undefined" && Number.isFinite(savedCtx) && savedCtx > 0) {
+          window.dispatchEvent(new CustomEvent("hugur:model-ctx-updated", {
+            detail: { model: targetModel, ctxSize: savedCtx },
+          }));
+        }
         if (typeof refreshHardwareFitCache === "function") {
           await refreshHardwareFitCache({ force: true });
         }

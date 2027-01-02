@@ -500,6 +500,98 @@ class TestChatBannersAndTelemetryCollapse(unittest.TestCase):
             self.assertTrue(after_dismiss["bannerHidden"])
             self.assertTrue(after_dismiss["privacyVisible"])
             self.assertEqual(after_dismiss["enableOnlineVisibleCount"], 1)
+
+            # Verify compact green-dot online indicator expands/collapses on click & Escape,
+            # and hugur:model-ctx-updated updates #composer-context-summary immediately.
+            page.evaluate(
+                """() => {
+                    window.dispatchEvent(new CustomEvent('hugur:model-ctx-updated', {
+                        detail: { model: '', ctxSize: 262144 },
+                    }));
+                }"""
+            )
+            page.wait_for_function(
+                """() => {
+                    const s = document.getElementById('btn-composer-context-summary');
+                    return s && s.textContent.includes('262,144');
+                }""",
+                timeout=5000,
+            )
+
+            # Switch privacy bar into online state (DOM class contract) and test toggle
+            page.evaluate(
+                """() => {
+                    const bar = document.getElementById('composer-privacy-bar');
+                    const dot = document.getElementById('btn-composer-privacy-dot');
+                    const label = document.getElementById('composer-privacy-pill-label');
+                    const text = document.getElementById('composer-privacy-text');
+                    const action = document.getElementById('btn-composer-privacy-action');
+                    bar.classList.remove('is-local-only', 'is-expanded');
+                    bar.classList.add('is-online');
+                    if (label) label.textContent = 'Online+';
+                    if (text) text.textContent = 'Online + Fact-Check · Prompts and replies sent to web APIs';
+                    if (action) action.textContent = 'Go Offline';
+                    if (dot) dot.setAttribute('aria-expanded', 'false');
+                }"""
+            )
+            online_collapsed = page.evaluate(
+                """() => {
+                    const isVisible = (el) => {
+                        if (!el) return false;
+                        const cs = getComputedStyle(el);
+                        const r = el.getBoundingClientRect();
+                        return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                    };
+                    return {
+                        pillVisible: isVisible(document.getElementById('btn-composer-privacy-dot')),
+                        detailVisible: isVisible(document.getElementById('composer-privacy-detail')),
+                    };
+                }"""
+            )
+            self.assertTrue(online_collapsed["pillVisible"])
+            self.assertFalse(online_collapsed["detailVisible"])
+
+            page.click("#btn-composer-privacy-dot")
+            online_expanded = page.evaluate(
+                """() => {
+                    const isVisible = (el) => {
+                        if (!el) return false;
+                        const cs = getComputedStyle(el);
+                        const r = el.getBoundingClientRect();
+                        return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                    };
+                    const dot = document.getElementById('btn-composer-privacy-dot');
+                    return {
+                        ariaExpanded: dot ? dot.getAttribute('aria-expanded') : null,
+                        detailVisible: isVisible(document.getElementById('composer-privacy-detail')),
+                        actionVisible: isVisible(document.getElementById('btn-composer-privacy-action')),
+                    };
+                }"""
+            )
+            self.assertEqual(online_expanded["ariaExpanded"], "true")
+            self.assertTrue(online_expanded["detailVisible"])
+            self.assertTrue(online_expanded["actionVisible"])
+
+            page.keyboard.press("Escape")
+            online_escaped = page.evaluate(
+                """() => {
+                    const isVisible = (el) => {
+                        if (!el) return false;
+                        const cs = getComputedStyle(el);
+                        const r = el.getBoundingClientRect();
+                        return cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                    };
+                    const dot = document.getElementById('btn-composer-privacy-dot');
+                    return {
+                        ariaExpanded: dot ? dot.getAttribute('aria-expanded') : null,
+                        detailVisible: isVisible(document.getElementById('composer-privacy-detail')),
+                        focusedDot: document.activeElement === dot,
+                    };
+                }"""
+            )
+            self.assertEqual(online_escaped["ariaExpanded"], "false")
+            self.assertFalse(online_escaped["detailVisible"])
+            self.assertTrue(online_escaped["focusedDot"])
         finally:
             page.close()
 

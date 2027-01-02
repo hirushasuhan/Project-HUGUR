@@ -3316,7 +3316,8 @@ export async function _installOfflineDictation() {
     if (!response.ok || result.success !== true) {
       throw new Error(result.error || `Install failed (HTTP ${response.status}).`);
     }
-    for (let attempt = 0; attempt < 400; attempt++) {
+    let lastProgressMsg = "Installing offline dictation runtime...";
+    for (let attempt = 0; attempt < 600; attempt++) {
       const status = await loadAudioRuntimeStatus();
       const install = status?.stt?.install;
       if (install?.status === "ready") {
@@ -3326,7 +3327,16 @@ export async function _installOfflineDictation() {
       if (install?.status === "failed") {
         throw new Error(install.message || "Offline dictation installation failed.");
       }
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (install?.message && install.message !== lastProgressMsg) {
+        lastProgressMsg = install.message;
+        const noticeText = document.getElementById("composer-audio-notice-text");
+        if (noticeText) {
+          noticeText.textContent = `Installing offline dictation: ${lastProgressMsg}`;
+        } else {
+          _showDictationPreflightNotice(`Installing offline dictation: ${lastProgressMsg}`);
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
     }
     throw new Error("Dictation installation timed out. Refresh status to check the result.");
   } catch (err) {
