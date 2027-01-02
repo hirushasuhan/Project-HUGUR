@@ -404,6 +404,182 @@ class TestModeAuditTrustRootAndDualModel(unittest.TestCase):
             self.assertFalse(result["safe_to_auto_merge"])
             self.assertEqual(result["risk_level"], "HIGH")
 
+    def test_oversized_mixed_scoped_trust_root_diff_disables_auto_merge_and_marks_partial(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            diff_file = tmp_path / "pr.diff"
+            files_file = tmp_path / "pr_files.txt"
+            out_file = tmp_path / "audit.json"
+
+            trust_section = (
+                "diff --git a/tools/demo_baseline.json b/tools/demo_baseline.json\n"
+                '+{"count": 1}\n'
+            )
+            unreviewed_section = (
+                "diff --git a/research/demo_unreviewed.py b/research/demo_unreviewed.py\n"
+                "+# INERT_OMITTED_DIFF_MARKER\n" + ("+x = 1\n" * 45_000)
+            )
+            full_diff = trust_section + unreviewed_section
+            self.assertGreater(len(full_diff), ai_pr_bot.MAX_REVIEW_DIFF_CHARS)
+
+            diff_file.write_text(full_diff, encoding="utf-8")
+            files_file.write_text(
+                "tools/demo_baseline.json\nresearch/demo_unreviewed.py\n",
+                encoding="utf-8",
+            )
+
+            approve_payload = json.dumps(
+                {
+                    "decision": "APPROVE",
+                    "risk_level": "LOW",
+                    "safe_to_auto_merge": True,
+                    "summary": "Scoped baseline update looks clean.",
+                    "issues": [],
+                }
+            )
+            marker_seen_in_prompt = False
+
+            def fake_call_model(
+                model_id: str, messages: list[dict[str, str]], **_kwargs: object
+            ) -> str:
+                del model_id
+                nonlocal marker_seen_in_prompt
+                joined = "\n".join(str(m.get("content", "")) for m in messages)
+                if "INERT_OMITTED_DIFF_MARKER" in joined:
+                    marker_seen_in_prompt = True
+                return approve_payload
+
+            with mock.patch.object(
+                ai_pr_bot, "call_specific_model", side_effect=fake_call_model
+            ):
+                rc = ai_pr_bot.mode_audit_trust_root(
+                    str(diff_file), str(files_file), str(out_file)
+                )
+
+            self.assertEqual(rc, 0)
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertFalse(marker_seen_in_prompt)
+            self.assertTrue(result["partial_diff_audited"])
+            self.assertFalse(result["safe_to_auto_merge"])
+            self.assertFalse(
+                not marker_seen_in_prompt
+                and result.get("auto_trust_root_approved") is True
+                and result.get("safe_to_auto_merge") is True
+            )
+
+    def test_oversized_diff_with_unextractable_trust_root_file_fails_closed(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            diff_file = tmp_path / "pr.diff"
+            files_file = tmp_path / "pr_files.txt"
+            out_file = tmp_path / "audit.json"
+
+            # Binary/renamed trust-root file missing from unified diff headers
+            unreviewed_section = (
+                "diff --git a/research/demo_unreviewed.py b/research/demo_unreviewed.py\n"
+                + ("+x = 1\n" * 45_000)
+            )
+            self.assertGreater(len(unreviewed_section), ai_pr_bot.MAX_REVIEW_DIFF_CHARS)
+            diff_file.write_text(unreviewed_section, encoding="utf-8")
+            files_file.write_text(
+                "tools/demo_baseline.json\nresearch/demo_unreviewed.py\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(
+                ai_pr_bot,
+                "call_specific_model",
+                side_effect=AssertionError(
+                    "Must fail closed instead of slicing full_diff[:max_chars]"
+                ),
+            ):
+                rc = ai_pr_bot.mode_audit_trust_root(
+                    str(diff_file), str(files_file), str(out_file)
+                )
+
+            self.assertEqual(rc, 0)
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertFalse(result["auto_trust_root_approved"])
+            self.assertFalse(result["dual_model_passed"])
+            self.assertFalse(result["safe_to_auto_merge"])
+            self.assertFalse(result["dual_model_checked"])
+            self.assertEqual(result["risk_level"], "HIGH")
+
+    def test_oversized_diff_without_trust_files_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            diff_file = tmp_path / "pr.diff"
+            files_file = tmp_path / "pr_files.txt"
+            out_file = tmp_path / "audit.json"
+
+            huge_diff = (
+                "diff --git a/research/demo_unreviewed.py b/research/demo_unreviewed.py\n"
+                + ("+x = 1\n" * 45_000)
+            )
+            self.assertGreater(len(huge_diff), ai_pr_bot.MAX_REVIEW_DIFF_CHARS)
+            diff_file.write_text(huge_diff, encoding="utf-8")
+            files_file.write_text("research/demo_unreviewed.py\n", encoding="utf-8")
+
+            with mock.patch.object(
+                ai_pr_bot,
+                "call_specific_model",
+                side_effect=AssertionError("Must fail closed before calling models"),
+            ):
+                rc = ai_pr_bot.mode_audit_trust_root(
+                    str(diff_file), str(files_file), str(out_file)
+                )
+
+            self.assertEqual(rc, 0)
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertFalse(result["auto_trust_root_approved"])
+            self.assertFalse(result["dual_model_passed"])
+            self.assertFalse(result["safe_to_auto_merge"])
+
+    def test_exact_280k_boundary_diff_audits_full_diff_without_partial_flag(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            diff_file = tmp_path / "pr.diff"
+            files_file = tmp_path / "pr_files.txt"
+            out_file = tmp_path / "audit.json"
+
+            header = (
+                "diff --git a/tools/demo_baseline.json b/tools/demo_baseline.json\n+# "
+            )
+            pad_len = ai_pr_bot.MAX_REVIEW_DIFF_CHARS - len(header) - 1
+            boundary_diff = header + ("a" * pad_len) + "\n"
+            self.assertEqual(len(boundary_diff), ai_pr_bot.MAX_REVIEW_DIFF_CHARS)
+
+            diff_file.write_text(boundary_diff, encoding="utf-8")
+            files_file.write_text("tools/demo_baseline.json\n", encoding="utf-8")
+
+            approve_payload = json.dumps(
+                {
+                    "decision": "APPROVE",
+                    "risk_level": "LOW",
+                    "safe_to_auto_merge": True,
+                    "summary": "Exact boundary diff approved.",
+                    "issues": [],
+                }
+            )
+            with mock.patch.object(
+                ai_pr_bot, "call_specific_model", return_value=approve_payload
+            ):
+                rc = ai_pr_bot.mode_audit_trust_root(
+                    str(diff_file), str(files_file), str(out_file)
+                )
+
+            self.assertEqual(rc, 0)
+            result = json.loads(out_file.read_text(encoding="utf-8"))
+            self.assertFalse(result["partial_diff_audited"])
+            self.assertTrue(result["auto_trust_root_approved"])
+            self.assertTrue(result["safe_to_auto_merge"])
+
     def test_dual_model_fails_closed_when_one_model_errors(self) -> None:
         approve_payload = json.dumps(
             {
@@ -595,6 +771,9 @@ class TestV2HardeningAndWorkflows(unittest.TestCase):
         master_watch = (wf_dir / "ai-master-watch.yml").read_text(encoding="utf-8")
 
         self.assertIn('AUTO_MERGE_AFTER_TRUST_APPROVAL: "false"', coach)
+        self.assertIn('data.get("safe_to_auto_merge") is True', coach)
+        self.assertIn('data.get("partial_diff_audited") is not True', coach)
+        self.assertIn("if partial_diff_audited:", coach)
         self.assertIn("google-labs-stitch[bot]", guardian)
         self.assertIn("app/google-labs-stitch", guardian)
         self.assertIn("is_strict_stitch_bot", coach)

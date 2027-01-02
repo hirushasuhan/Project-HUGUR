@@ -1404,13 +1404,38 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
         ]
 
     max_chars = MAX_REVIEW_DIFF_CHARS
-    if len(full_diff) > max_chars and trust_files:
-        focused_diff = _extract_file_diffs(full_diff, set(trust_files))
-        diff_to_audit = focused_diff if focused_diff.strip() else full_diff[:max_chars]
-    else:
-        diff_to_audit = full_diff
+    partial_diff_audited = False
+    fail_closed_detail: str | None = None
+    diff_to_audit = full_diff
 
-    if len(diff_to_audit) > max_chars:
+    if len(full_diff) > max_chars:
+        if not trust_files:
+            fail_closed_detail = (
+                "PR diff exceeds 280,000 characters and has no trust-root diff "
+                "sections to extract; refusing to audit a truncated diff."
+            )
+        else:
+            focused_diff = _extract_file_diffs(full_diff, set(trust_files))
+            extracted_headers = re.findall(
+                r"^diff --git a/(.+?) b/(.+?)$", focused_diff, flags=re.MULTILINE
+            )
+            extracted_paths = {p for pair in extracted_headers for p in pair}
+            missing_trust_files = [f for f in trust_files if f not in extracted_paths]
+            if not focused_diff.strip() or missing_trust_files:
+                fail_closed_detail = (
+                    "Oversized diff (>280,000 characters) and trust-root diff "
+                    "sections could not be extracted completely; refusing to audit "
+                    "a truncated diff."
+                )
+            elif len(focused_diff) > max_chars:
+                fail_closed_detail = (
+                    "Trust-root diff too large to audit completely without truncation."
+                )
+            else:
+                diff_to_audit = focused_diff
+                partial_diff_audited = True
+
+    if fail_closed_detail is not None:
         result: dict[str, Any] = {
             "decision": "COMMENT",
             "risk_level": "HIGH",
@@ -1418,6 +1443,8 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
             "auto_trust_root_approved": False,
             "dual_model_checked": False,
             "dual_model_passed": False,
+            "partial_diff_audited": False,
+            "touched_trust_root_paths": trust_files or changed_files,
             "touched_hard_protected_paths": touched_hard,
             "model_used": f"{MODELS['heavy']} + {MODELS['dual_alt']}",
             "summary": "Trust-root diff exceeds 280,000 characters; fail-closed for auto trust-root-approved label. Human review required.",
@@ -1425,7 +1452,7 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
                 {
                     "severity": "WARNING",
                     "file": "diff-size-guard",
-                    "detail": "Trust-root diff too large to audit completely without truncation.",
+                    "detail": fail_closed_detail,
                 }
             ],
         }
@@ -1437,6 +1464,9 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
     )
     result["touched_trust_root_paths"] = trust_files or changed_files
     result["touched_hard_protected_paths"] = touched_hard
+    result["partial_diff_audited"] = partial_diff_audited
+    if partial_diff_audited:
+        result["safe_to_auto_merge"] = False
     Path(output_file).write_text(json.dumps(result, indent=2), encoding="utf-8")
     return 0
 

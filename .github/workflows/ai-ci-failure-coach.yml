@@ -346,6 +346,7 @@ jobs:
           pat_env["GH_TOKEN"] = bot_pat
 
           touched_hard = data.get("touched_hard_protected_paths", []) or []
+          partial_diff_audited = data.get("partial_diff_audited") is True
           # NEVER auto-apply trust-root-approved when hard-protected files are modified!
           passed = (
               data.get("auto_trust_root_approved") is True
@@ -360,6 +361,8 @@ jobs:
 
           if touched_hard:
               status_text = "HARD-PROTECTED PATHS — Owner review required (no auto trust-root-approved)"
+          elif passed and partial_diff_audited and bot_pat:
+              status_text = "PASSED (Scoped Ratchet/Baseline, Partial Diff) — Applying `trust-root-approved`; `needs-human-review` required (auto-merge disabled)"
           elif passed and bot_pat:
               status_text = "PASSED (Scoped Ratchet/Baseline) — Applying `trust-root-approved`"
           elif passed and not bot_pat:
@@ -377,15 +380,18 @@ jobs:
 
           subprocess.run(["gh", "pr", "comment", pr, "--repo", repo, "--body", body], env=gh_env, check=True)
 
+          def add_needs_human_review() -> None:
+              subprocess.run(
+                  ["gh", "label", "create", "needs-human-review", "--repo", repo, "--color", "d93f0b", "--description", "Genuine security blocker, dual-model failure, or stuck PR", "--force"],
+                  env=gh_env,
+                  capture_output=True,
+                  text=True,
+              )
+              subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "needs-human-review"], env=gh_env, check=False)
+
           if not passed or not bot_pat:
-              if not passed:
-                  subprocess.run(
-                      ["gh", "label", "create", "needs-human-review", "--repo", repo, "--color", "d93f0b", "--description", "Genuine security blocker, dual-model failure, or stuck PR", "--force"],
-                      env=gh_env,
-                      capture_output=True,
-                      text=True,
-                  )
-                  subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "needs-human-review"], env=gh_env, check=False)
+              if not passed or partial_diff_audited:
+                  add_needs_human_review()
               raise SystemExit(0)
 
           subprocess.run(
@@ -402,7 +408,10 @@ jobs:
           )
           subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "trust-root-approved"], env=pat_env, check=True)
           subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--add-label", "dual-model-verified"], env=gh_env, check=False)
-          subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--remove-label", "needs-human-review"], env=gh_env, capture_output=True, text=True)
+          if partial_diff_audited:
+              add_needs_human_review()
+          else:
+              subprocess.run(["gh", "pr", "edit", pr, "--repo", repo, "--remove-label", "needs-human-review"], env=gh_env, capture_output=True, text=True)
 
           time.sleep(10)
           runs_data = json.loads(
@@ -442,7 +451,11 @@ jobs:
               if not newer_ci_started:
                   print("Note: could not auto-retrigger Windows CI without close/reopen; skipping destructive cycle.")
 
-          if auto_merge_after:
+          if (
+              auto_merge_after
+              and data.get("safe_to_auto_merge") is True
+              and data.get("partial_diff_audited") is not True
+          ):
               subprocess.run(
                   [
                       "gh", "pr", "review", pr, "--repo", repo, "--approve",
