@@ -1257,6 +1257,10 @@ function setupSettingsCategoryNavigation() {
   clearBtn?.addEventListener("click", clearSettingsSearch);
   clearBarBtn?.addEventListener("click", clearSettingsSearch);
   resetEmptyBtn?.addEventListener("click", clearSettingsSearch);
+
+  if (searchInput && searchInput.value) {
+    applySettingsSearchFilter(searchInput.value);
+  }
 }
 
 export {
