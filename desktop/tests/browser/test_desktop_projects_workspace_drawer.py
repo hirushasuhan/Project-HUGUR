@@ -889,7 +889,17 @@ class TestDesktopProjectsWorkspaceDrawer(unittest.TestCase):
         with self.mock_state.lock:
             self.mock_state.files_error_response = {"success": False}
 
-        self._open_projects_view(expect_file=None)
+        # Wait for both the deferred startup loadProjects() -> loadProjectFiles()
+        # and the tab-switch loadProjects() -> loadProjectFiles() responses to
+        # settle before asserting on the rendered error state and Retry button.
+        with self.page.expect_response(lambda r: "/api/projects/files" in r.url):
+            self.page.goto(
+                f"http://127.0.0.1:{self.port}/index.html", wait_until="load"
+            )
+        self.page.wait_for_selector(".nav-item[data-tab='projects']")
+        with self.page.expect_response(lambda r: "/api/projects/files" in r.url):
+            self.page.click(".nav-item[data-tab='projects']")
+        self.page.wait_for_selector("#view-projects.active")
         self.page.wait_for_selector(
             "#file-tree-container .file-tree-error[role='alert']"
         )
