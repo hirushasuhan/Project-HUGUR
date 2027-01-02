@@ -27,13 +27,48 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
         run: |
-          gh pr diff "$PR_NUMBER" > /tmp/pr.diff
-          gh pr view "$PR_NUMBER" --json files -q '.files[].path' > /tmp/pr_files.txt
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          repo = os.environ["REPO"]
+          pr = os.environ["PR_NUMBER"]
+          files_out = subprocess.check_output(
+              ["gh", "pr", "view", pr, "--repo", repo, "--json", "files", "-q", ".files[].path"],
+              text=True,
+          )
+          Path("/tmp/pr_files.txt").write_text(files_out, encoding="utf-8")
+
+          diff_proc = subprocess.run(
+              ["gh", "pr", "diff", pr, "--repo", repo],
+              capture_output=True,
+              text=True,
+          )
+          if diff_proc.returncode == 0:
+              Path("/tmp/pr.diff").write_text(diff_proc.stdout, encoding="utf-8")
+          else:
+              pages = subprocess.check_output(
+                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/files?per_page=100"],
+                  text=True,
+              )
+              chunks = []
+              for page in json.loads(pages):
+                  if isinstance(page, list):
+                      for entry in page:
+                          if isinstance(entry, dict) and entry.get("patch") and entry.get("filename"):
+                              fn = str(entry["filename"])
+                              chunks.append(f"diff --git a/{fn} b/{fn}\n--- a/{fn}\n+++ b/{fn}\n{entry['patch']}\n")
+              Path("/tmp/pr.diff").write_text("".join(chunks), encoding="utf-8")
+          PY
 
       - name: Run Read-Only AI Review
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python3 .github/scripts/ai_pr_bot.py review /tmp/pr.diff /tmp/pr_files.txt /tmp/review.json true
 
@@ -62,5 +97,8 @@ jobs:
               f"**Findings:**\n{issues_md}\n"
           )
 
-          subprocess.run(["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body", body], check=True)
+          from pathlib import Path
+
+          Path("/tmp/fork_review.md").write_text(body, encoding="utf-8")
+          subprocess.run(["gh", "pr", "comment", os.environ["PR_NUMBER"], "--body-file", "/tmp/fork_review.md"], check=True)
           PY
