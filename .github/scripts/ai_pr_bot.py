@@ -407,6 +407,31 @@ SCOPED_TRUST_ROOT_PATHS: list[str] = [
     "tools/tests/test_*_ratchet.py",
 ]
 
+# Files eligible for scoped Dual-Model treatment ONLY when the diff strictly updates hex SHA pins
+PIN_REFRESH_PATHS: frozenset[str] = frozenset(
+    {
+        "tools/check_n_plus_1.py",
+        "packaging/release_pins.json",
+        "docs/FREEZE_CHECKLIST.md",
+    }
+)
+
+_PIN_LINE_PATTERNS: dict[str, tuple[re.Pattern[str], ...]] = {
+    "tools/check_n_plus_1.py": (
+        re.compile(r'^PINNED_(?:CORE|RESEARCH)_TREE\s*=\s*"[0-9a-f]{40}"$'),
+        re.compile(r'^PINNED_BINARY_SHA256\s*=\s*"[0-9a-f]{64}"$'),
+        re.compile(r'^"[0-9a-f]{64}"$'),
+    ),
+    "packaging/release_pins.json": (
+        re.compile(r'^"expected_(?:core|research)_tree":\s*"[0-9a-f]{40}",?$'),
+        re.compile(r'^"expected_binary_sha256":\s*"[0-9a-f]{64}",?$'),
+    ),
+    "docs/FREEZE_CHECKLIST.md": (
+        re.compile(r"^-\s*`(?:core|research)/`\s*tree ID:\s*`[0-9a-f]{40}`$"),
+        re.compile(r"^-\s*`pai-core\.exe`\s*SHA-256:\s*`[0-9a-f]{64}`$"),
+    ),
+}
+
 # Paths safe for direct AI conflict auto-resolution (excludes HARD_PROTECTED_PATHS & frozen research/**)
 SAFE_CONFLICT_PATHS: list[str] = [
     "desktop/ui/**",
@@ -722,6 +747,28 @@ def _extract_file_diffs(full_diff: str, target_files: set[str]) -> str:
         if m and (m.group(1) in target_files or m.group(2) in target_files):
             kept.append(sec)
     return "".join(kept)
+
+
+def is_pin_only_refresh_diff(file_path: str, full_diff: str) -> bool:
+    """Return True strictly when file_path is a pin file and EVERY changed line updates a hex SHA pin."""
+    norm = _normalize_repo_path(file_path)
+    patterns = _PIN_LINE_PATTERNS.get(norm)
+    if not patterns:
+        return False
+    section = _extract_file_diffs(full_diff, {norm})
+    if not section.strip():
+        return False
+    changed_lines = 0
+    for raw_line in section.splitlines():
+        if raw_line.startswith(("+++ ", "--- ", "@@ ", "diff --git ", "index ")):
+            continue
+        if not raw_line.startswith(("+", "-")):
+            continue
+        content = raw_line[1:].strip()
+        if not content or not any(pat.match(content) for pat in patterns):
+            return False
+        changed_lines += 1
+    return changed_lines > 0
 
 
 def _validate_resolved_file(path: Path) -> str | None:
@@ -1388,7 +1435,14 @@ def mode_audit_trust_root(diff_file: str, files_file: str, output_file: str) -> 
     full_diff = Path(diff_file).read_text(encoding="utf-8", errors="replace")
 
     hard_protected = get_hard_protected_paths()
-    touched_hard = [f for f in changed_files if matches_any(f, hard_protected)]
+    raw_hard = [f for f in changed_files if matches_any(f, hard_protected)]
+    pin_only_files = [
+        f
+        for f in raw_hard
+        if _normalize_repo_path(f) in PIN_REFRESH_PATHS
+        and is_pin_only_refresh_diff(f, full_diff)
+    ]
+    touched_hard = [f for f in raw_hard if f not in pin_only_files]
     trust_files = [
         f
         for f in changed_files
@@ -1457,13 +1511,25 @@ def mode_review_pr(
     diff_text = Path(diff_file).read_text(encoding="utf-8", errors="replace")
 
     hard_protected = get_hard_protected_paths()
-    touched_hard = [f for f in changed_files if matches_any(f, hard_protected)]
-    touched_scoped = [
+    raw_hard = [f for f in changed_files if matches_any(f, hard_protected)]
+    pin_only_files = [
         f
-        for f in changed_files
-        if matches_any(f, SCOPED_TRUST_ROOT_PATHS)
-        and not matches_any(f, hard_protected)
+        for f in raw_hard
+        if _normalize_repo_path(f) in PIN_REFRESH_PATHS
+        and is_pin_only_refresh_diff(f, diff_text)
     ]
+    touched_hard = [f for f in raw_hard if f not in pin_only_files]
+    touched_scoped = list(
+        dict.fromkeys(
+            [
+                f
+                for f in changed_files
+                if matches_any(f, SCOPED_TRUST_ROOT_PATHS)
+                and not matches_any(f, hard_protected)
+            ]
+            + pin_only_files
+        )
+    )
 
     chunks, diff_truncated = _build_prioritized_diff_chunks(
         diff_text,
