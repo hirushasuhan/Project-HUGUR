@@ -458,6 +458,10 @@ class TestMemoryManagerBrowserE2E(unittest.TestCase):
 
             # 3. Search filter
             page.fill("#memory-manager-search", "TypeScript")
+            page.wait_for_function(
+                "() => document.querySelectorAll('.memory-manager-row').length === 1",
+                timeout=5000,
+            )
             self.assertEqual(page.locator(".memory-manager-row").count(), 1)
             self.assertIn(
                 "preferred_language",
