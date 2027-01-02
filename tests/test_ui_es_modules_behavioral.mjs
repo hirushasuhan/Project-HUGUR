@@ -82,9 +82,10 @@ const skillDistillMod = await import("../desktop/ui/modules/office/skill_distill
 const compatMod = await import("../desktop/ui/modules/compat/globals.js");
 
 describe("1. Module entrypoint & compatibility registry (modules/main.js, compat/globals.js)", () => {
-  it("loads all 57 domain ES modules and exposes only allowlisted legacy-script globals", () => {
+  it("loads all 58 domain ES modules and exposes only allowlisted legacy-script globals", () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.equal(mainMod.LOADED_UI_MODULES.length, 57);
+    assert.equal(mainMod.LOADED_UI_MODULES.length, 58);
+    assert.ok(mainMod.LOADED_UI_MODULES.includes("ui/input_debounce.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("models/model_hub.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("models/header_memory.js"));
     assert.ok(mainMod.LOADED_UI_MODULES.includes("models/load_settings_drawer.js"));

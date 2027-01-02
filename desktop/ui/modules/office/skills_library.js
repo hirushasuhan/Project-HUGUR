@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: office/skills_library.js
+import { bindDebouncedSearchInput, cancelDebouncedSearchInput } from "../ui/input_debounce.js";
 import {
   agencyCatalog,
   agencyDivisions,
@@ -544,10 +545,15 @@ export function renderEccSkillsLibrary(query = "") {
 
   grid.innerHTML = "";
   if (shown.length === 0) {
-    grid.innerHTML = `<div class="text-muted p-3">No matching ECC skills found.</div>`;
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "text-muted p-3";
+    emptyEl.textContent = "No matching ECC skills found.";
+    if (emptyEl.dataset) emptyEl.dataset.a11yEnhanced = "true";
+    grid.appendChild(emptyEl);
     return;
   }
-  const frag = document.createDocumentFragment();
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || grid;
   shown.forEach((sk) => {
     const sid = String(sk.id || sk.slug || "");
     const isEnabled = sk.enabled !== false;
@@ -555,6 +561,7 @@ export function renderEccSkillsLibrary(query = "") {
     const card = document.createElement("article");
     card.className = `skill-card ecc-skill-card ${isEnabled ? "active" : "disabled-skill"}${isSelected ? " selected" : ""}`;
     card.setAttribute("data-ecc-skill-id", sid);
+    if (card.dataset) card.dataset.a11yEnhanced = "true";
     card.innerHTML = `
       <div class="skill-header">
         <div class="skill-identity">
@@ -568,7 +575,7 @@ export function renderEccSkillsLibrary(query = "") {
       <div class="skill-desc">${escapeHtml(sk.description || "")}</div>
       <div class="skill-footer">
         <span class="mcp-policy-pill live">${escapeHtml(sk.trust_badge || "VERIFIED")} (${Number(sk.trust_score || 95)})</span>
-        <button type="button" class="btn-ecc-view-details">View Details</button>
+        <button type="button" class="btn-ecc-view-details" aria-label="View details for ${escapeHtml(sk.name || sk.id)}">View Details</button>
       </div>
     `;
     const viewBtn = card.querySelector(".btn-ecc-view-details");
@@ -581,9 +588,9 @@ export function renderEccSkillsLibrary(query = "") {
     card.addEventListener("click", () => {
       openEccSkillDetailDrawer(sid, viewBtn || card);
     });
-    frag.appendChild(card);
+    target.appendChild(card);
   });
-  grid.appendChild(frag);
+  if (frag) grid.appendChild(frag);
 }
 
 let _skillsCacheData = null;
@@ -611,7 +618,7 @@ export function _renderSkillsPayload(data, cacheKey) {
     const searchEl = document.getElementById("ecc-skills-search-input");
     if (searchEl && !searchEl._wired) {
       searchEl._wired = true;
-      searchEl.addEventListener("input", () => {
+      bindDebouncedSearchInput(searchEl, () => {
         if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.ecc) {
           _catalogPagination.ecc.reset();
         }
@@ -749,6 +756,7 @@ export function renderAgencyDivisionOptions() {
   if (!divSelect._wired) {
     divSelect._wired = true;
     divSelect.addEventListener("change", () => {
+      cancelDebouncedSearchInput("agency-search-input");
       if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
         _catalogPagination.agency.reset();
       }
@@ -758,7 +766,7 @@ export function renderAgencyDivisionOptions() {
   const searchEl = document.getElementById("agency-search-input");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
-    searchEl.addEventListener("input", () => {
+    bindDebouncedSearchInput(searchEl, () => {
       if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
         _catalogPagination.agency.reset();
       }
@@ -826,6 +834,7 @@ export function createAgencyDirectoryCard(ag) {
   const card = document.createElement("div");
   card.className = "skill-card agency-role-card";
   card.setAttribute("data-agency-id", agId);
+  if (card.dataset) card.dataset.a11yEnhanced = "true";
   card._agencyData = ag;
   card.innerHTML = `
       <div class="skill-header">
@@ -997,6 +1006,7 @@ export function renderAgencyDirectory() {
       emptyEl.className = "text-muted p-3";
       emptyEl.setAttribute("data-agency-empty", "1");
       emptyEl.textContent = "No matching specialist agents found.";
+      if (emptyEl.dataset) emptyEl.dataset.a11yEnhanced = "true";
       grid.appendChild(emptyEl);
     }
     if (focusedEl) {

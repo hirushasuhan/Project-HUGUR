@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: office/mcp_studio.js
+import { bindDebouncedSearchInput } from "../ui/input_debounce.js";
 import {
   BridgeConnectionStore,
   btnMcpDismissProbe,
@@ -185,6 +186,8 @@ export function renderMcpInspector() {
   } else {
     mcpInspectorServerStrip.setAttribute("role", "tablist");
     mcpInspectorServerStrip.setAttribute("aria-label", "Configured MCP Servers");
+    const serverFrag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+    const serverTarget = serverFrag || mcpInspectorServerStrip;
     servers.forEach((srv, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -199,7 +202,10 @@ export function renderMcpInspector() {
       btn.setAttribute("aria-selected", isSelected ? "true" : "false");
       btn.setAttribute("aria-controls", "mcp-inspector-tools-list");
       btn.setAttribute("tabindex", isSelected ? "0" : "-1");
-      btn.dataset.server = srv.name;
+      if (btn.dataset) {
+        btn.dataset.server = srv.name;
+        btn.dataset.a11yEnhanced = "true";
+      }
 
       const probe = _mcpStudioProbeCache[srv.name];
       const srvErr = serverErrors[srv.name];
@@ -233,8 +239,9 @@ export function renderMcpInspector() {
         }
         renderMcpInspector();
       });
-      mcpInspectorServerStrip.appendChild(btn);
+      serverTarget.appendChild(btn);
     });
+    if (serverFrag) mcpInspectorServerStrip.appendChild(serverFrag);
 
     if (
       typeof window !== "undefined" &&
@@ -374,6 +381,7 @@ export function renderMcpInspector() {
     const errBanner = document.createElement("div");
     errBanner.className = "mcp-server-error-banner";
     errBanner.setAttribute("role", "alert");
+    if (errBanner.dataset) errBanner.dataset.a11yEnhanced = "true";
     const errPrefix = activeServerError.source === "probe"
       ? "Probe failed for"
       : "Could not connect to";
@@ -427,6 +435,8 @@ export function renderMcpInspector() {
       _mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
     }
 
+    const toolsFrag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+    const toolsTarget = toolsFrag || mcpInspectorToolsList;
     tools.forEach((t, idx) => {
       const key = `${serverPrefix}${t.tool}`;
       const isExpanded = _mcpExpandedToolKeys.has(key);
@@ -450,6 +460,7 @@ export function renderMcpInspector() {
       card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}${isToolEnabled ? "" : " is-disabled"}`;
       if (card.dataset) {
         card.dataset.toolName = String(t.tool || "");
+        card.dataset.a11yEnhanced = "true";
       }
       card.innerHTML = `
         <div class="mcp-tool-card-row">
@@ -543,8 +554,9 @@ export function renderMcpInspector() {
           }
         });
       }
-      mcpInspectorToolsList.appendChild(card);
+      toolsTarget.appendChild(card);
     });
+    if (toolsFrag) mcpInspectorToolsList.appendChild(toolsFrag);
   }
 
   // Restore focus only if focus was inside one of the wiped containers (WCAG 2.2 SC 2.4.3)
@@ -1410,7 +1422,7 @@ export function setupMcpForm() {
   }
 
   if (mcpToolFilterInput) {
-    mcpToolFilterInput.addEventListener("input", () => renderMcpInspector());
+    bindDebouncedSearchInput(mcpToolFilterInput, () => renderMcpInspector());
   }
 
   if (btnMcpInspectorConnect) {

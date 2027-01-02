@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: office/mcp_registry.js
+import { bindDebouncedSearchInput } from "../ui/input_debounce.js";
 import {
   BridgeConnectionStore,
   fetchBridgeJson,
@@ -155,15 +156,25 @@ export function renderMcpVerifiedRegistry() {
     : mcpVerifiedCatalog;
   grid.innerHTML = "";
   if (filtered.length === 0) {
-    grid.innerHTML = `<div class="text-muted p-2">No matching GitHub verified MCP servers found.</div>`;
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "text-muted p-2";
+    emptyEl.textContent = "No matching GitHub verified MCP servers found.";
+    if (emptyEl.dataset) emptyEl.dataset.a11yEnhanced = "true";
+    grid.appendChild(emptyEl);
     return;
   }
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || grid;
   filtered.forEach((item) => {
     const isAdded = mcpInstalledNamesSet.has(String(item.name || "").toLowerCase());
     const stars = Number(item.github_stars || 0);
     const card = document.createElement("div");
     card.className = "mcp-registry-card";
-    card.dataset.mcpRegName = String(item.name || "").trim().toLowerCase();
+    if (card.dataset) {
+      card.dataset.mcpRegName = String(item.name || "").trim().toLowerCase();
+      card.dataset.a11yEnhanced = "true";
+    }
+    const itemDisplayName = String(item.title || item.name || "MCP server");
     card.innerHTML = `
       <div class="mcp-reg-head">
         <div class="mcp-reg-title-row">
@@ -171,7 +182,7 @@ export function renderMcpVerifiedRegistry() {
           <span class="mcp-tier-badge ${(item.trust_tier || "verified").toLowerCase()}">${escapeHtml(item.trust_tier || "Verified")}</span>
           ${stars > 0 ? `<span class="mcp-star-badge" title="GitHub Repository Stars">&#9733; ${_formatStarCount(stars)}</span>` : ""}
         </div>
-        <button type="button" class="btn ${isAdded ? "btn-secondary" : "btn-primary"} btn-xs btn-install-mcp-reg" ${isAdded ? "disabled" : ""}>
+        <button type="button" class="btn ${isAdded ? "btn-secondary" : "btn-primary"} btn-xs btn-install-mcp-reg" aria-label="${escapeHtml(`${isAdded ? "Added" : "Add"} ${itemDisplayName} MCP server`)}" ${isAdded ? "disabled" : ""}>
           ${isAdded ? "Added ✓" : "+ Add MCP"}
         </button>
       </div>
@@ -228,8 +239,9 @@ export function renderMcpVerifiedRegistry() {
         }
       });
     }
-    grid.appendChild(card);
+    target.appendChild(card);
   });
+  if (frag) grid.appendChild(frag);
 }
 
 export async function loadMcpVerifiedRegistry(refreshLive = false) {
@@ -238,7 +250,7 @@ export async function loadMcpVerifiedRegistry(refreshLive = false) {
   const registryGrid = document.getElementById("mcp-verified-registry-grid");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
-    searchEl.addEventListener("input", () => renderMcpVerifiedRegistry());
+    bindDebouncedSearchInput(searchEl, () => renderMcpVerifiedRegistry());
   }
   if (syncBtn && !syncBtn._wired) {
     syncBtn._wired = true;

@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: chat/archiving.js
+import { bindDebouncedSearchInput, cancelDebouncedSearchInput } from "../ui/input_debounce.js";
 import {
   __set_editingSessionReturnSelector,
   editingSessionReturnSelector,
@@ -469,6 +470,7 @@ export function renderArchivedChatsModal() {
     const empty = document.createElement("div");
     empty.className = "archived-chats-empty";
     empty.textContent = "No archived conversations yet.";
+    if (empty.dataset) empty.dataset.a11yEnhanced = "true";
     listEl.appendChild(empty);
     restoreArchivedChatsFocus();
     return;
@@ -477,16 +479,22 @@ export function renderArchivedChatsModal() {
     const empty = document.createElement("div");
     empty.className = "archived-chats-empty";
     empty.textContent = "No archived conversations match your search.";
+    if (empty.dataset) empty.dataset.a11yEnhanced = "true";
     listEl.appendChild(empty);
     restoreArchivedChatsFocus();
     return;
   }
 
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || listEl;
   filtered.forEach((session) => {
     const row = document.createElement("div");
     row.className = "archived-chat-row";
     row.setAttribute("role", "listitem");
-    row.dataset.sessionId = session.id;
+    if (row.dataset) {
+      row.dataset.sessionId = session.id;
+      row.dataset.a11yEnhanced = "true";
+    }
 
     const titleText = session.title || "New Conversation";
     const relTime = formatRelativeArchiveTime(session.archivedAt || session.updatedAt);
@@ -583,8 +591,9 @@ export function renderArchivedChatsModal() {
 
     row.appendChild(openBtn);
     row.appendChild(actions);
-    listEl.appendChild(row);
+    target.appendChild(row);
   });
+  if (frag) listEl.appendChild(frag);
 
   restoreArchivedChatsFocus();
 }
@@ -598,6 +607,7 @@ export async function openArchivedChatsModal() {
   }
   const searchInput = document.getElementById("archived-chats-search");
   const sortSelect = document.getElementById("archived-chats-sort");
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
   archivedChatsSearchQuery = "";
   if (searchInput) searchInput.value = "";
   if (sortSelect) sortSelect.value = archivedChatsSortMode;
@@ -609,6 +619,7 @@ export async function openArchivedChatsModal() {
 }
 
 export function closeArchivedChatsModal(options = {}) {
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput("archived-chats-search");
   const modal = document.getElementById("archived-chats-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
@@ -646,11 +657,26 @@ export function initArchivedChatsModal() {
       closeArchivedChatsModal();
     }
   });
-  searchInput?.addEventListener("input", () => {
-    archivedChatsSearchQuery = searchInput.value || "";
-    renderArchivedChatsModal();
-  });
+  if (typeof bindDebouncedSearchInput === "function") {
+    bindDebouncedSearchInput(
+      searchInput,
+      () => {
+        renderArchivedChatsModal();
+      },
+      {
+        onInput: () => {
+          archivedChatsSearchQuery = searchInput.value || "";
+        },
+      }
+    );
+  } else {
+    searchInput?.addEventListener("input", () => {
+      archivedChatsSearchQuery = searchInput.value || "";
+      renderArchivedChatsModal();
+    });
+  }
   sortSelect?.addEventListener("change", () => {
+    if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
     archivedChatsSortMode = sortSelect.value || "archivedAt_desc";
     renderArchivedChatsModal();
   });

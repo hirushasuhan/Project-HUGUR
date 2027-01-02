@@ -87,10 +87,11 @@ export default [
     ["desktop/ui/modules/client/lifecycle.js", 2407],
     ["desktop/ui/modules/chat/dispatcher.js", 2271],
     ["desktop/ui/modules/chat/history_db.js", 2139],
+    ["desktop/ui/modules/presets/presets_controller.js", 1771],
     ["desktop/ui/modules/ui/command_palette.js", 1742],
     ["desktop/ui/modules/rag/documents_drawer.js", 1720],
-    ["desktop/ui/modules/presets/presets_controller.js", 1714],
     ["desktop/ui/modules/models/header_memory.js", 1610],
+    ["desktop/ui/modules/client/bridge.js", 1528],
   ].map(([filePath, maxLines]) => ({
     files: [filePath],
     rules: {

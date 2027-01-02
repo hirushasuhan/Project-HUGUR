@@ -7,6 +7,7 @@ import {
 } from "../client/bridge.js";
 import { showToast } from "../client/lifecycle.js";
 import { closeCommandPalette } from "../ui/command_palette.js";
+import { bindDebouncedSearchInput, cancelDebouncedSearchInput } from "../ui/input_debounce.js";
 import { showPaiConfirm } from "../ui/modals.js";
 const _coworkMemoryHubHooks = {};
 export function registerMemoryHubHooks(hooks = {}) {
@@ -1141,9 +1142,12 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
   syncMemoryManagerListSemantics(listEl, hasListItems);
   listEl.textContent = "";
 
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || listEl;
+
   if (memoryManagerState.addingNew && memoryManagerState.activeSurface === surface) {
     appendMemoryInlineForm(
-      listEl,
+      target,
       buildMemoryInlineFormElement({ mode: "add", surface }),
       hasListItems
     );
@@ -1159,6 +1163,7 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
           ? "No Team (PARA) memories yet. Click '+ Add Memory' to store shared project conventions."
           : "No saved memories yet. Click '+ Add Memory' or tell HUGUR \"Remember that...\" in chat."
         : "No memories match the current search or category filter.";
+    if (empty.dataset) empty.dataset.a11yEnhanced = "true";
     listEl.appendChild(empty);
     return;
   }
@@ -1171,7 +1176,7 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
       memoryManagerState.editingKey === entry.key
     ) {
       appendMemoryInlineForm(
-        listEl,
+        target,
         buildMemoryInlineFormElement({
           mode: "edit",
           oldCat: entry.cat,
@@ -1187,9 +1192,12 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
     const row = document.createElement("div");
     row.className = surface === "cowork" ? "cowork-memory-row" : "memory-manager-row";
     row.setAttribute("role", "listitem");
-    row.dataset.scope = scope;
-    row.dataset.cat = entry.cat;
-    row.dataset.key = entry.key;
+    if (row.dataset) {
+      row.dataset.scope = scope;
+      row.dataset.cat = entry.cat;
+      row.dataset.key = entry.key;
+      row.dataset.a11yEnhanced = "true";
+    }
 
     const copy = document.createElement("div");
     copy.className = "memory-manager-row-copy";
@@ -1266,8 +1274,9 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
 
     row.appendChild(copy);
     row.appendChild(actions);
-    listEl.appendChild(row);
+    target.appendChild(row);
   });
+  if (frag) listEl.appendChild(frag);
 }
 
 function renderMemoryManagerList() {
@@ -1298,6 +1307,7 @@ export async function openMemoryManagerModal(options = {}) {
     closeCommandPalette({ skipRestoreFocus: true });
   }
   const searchInput = document.getElementById("memory-manager-search");
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
   const requestedScope = options && options.scope === "team" ? "team" : "personal";
   memoryManagerState.activeSurface = "modal";
   memoryManagerState.scope = requestedScope;
@@ -1321,6 +1331,7 @@ export async function openMemoryManagerModal(options = {}) {
 }
 
 function closeMemoryManagerModal(options = {}) {
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput("memory-manager-search");
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
@@ -1342,15 +1353,15 @@ export function initCoworkMemoryHub() {
 
   scopeTabs?.querySelectorAll(".memory-scope-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
       memoryManagerState.activeSurface = "cowork";
       const nextScope = btn.getAttribute("data-memory-scope") || "personal";
       setMemoryManagerScope(nextScope);
     });
   });
 
-  searchInput?.addEventListener("input", () => {
-    memoryManagerState.searchQuery = searchInput.value || "";
-    renderAllMemorySurfaces();
+  bindDebouncedSearchInput(searchInput, () => renderAllMemorySurfaces(), {
+    onInput: () => { memoryManagerState.searchQuery = searchInput.value || ""; },
   });
 
   addBtn?.addEventListener("click", () => {
@@ -1421,15 +1432,15 @@ export function initMemoryManagerModal() {
 
   scopeTabs?.querySelectorAll(".memory-scope-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
       memoryManagerState.activeSurface = "modal";
       const nextScope = btn.getAttribute("data-memory-scope") || "personal";
       setMemoryManagerScope(nextScope);
     });
   });
 
-  searchInput?.addEventListener("input", () => {
-    memoryManagerState.searchQuery = searchInput.value || "";
-    renderAllMemorySurfaces();
+  bindDebouncedSearchInput(searchInput, () => renderAllMemorySurfaces(), {
+    onInput: () => { memoryManagerState.searchQuery = searchInput.value || ""; },
   });
 
   addBtn?.addEventListener("click", () => {

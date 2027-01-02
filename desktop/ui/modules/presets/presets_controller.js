@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: presets/presets_controller.js
+import { bindDebouncedSearchInput, cancelDebouncedSearchInput } from "../ui/input_debounce.js";
 import { saveChatSessions } from "../chat/bulk_select.js";
 import { setPromptsDrawerOpen, syncCompareModeOptionsAndStatusBar } from "../chat/compare.js";
 import { toggleBranchesDrawer } from "../chat/dag_branches.js";
@@ -666,6 +667,7 @@ export async function openPresetEditorDrawer(preset = null, options = {}) {
 }
 
 export function closePresetEditorDrawer(options = {}) {
+  _cancelPresetAgencyPickerPending();
   const drawer = document.getElementById("preset-editor-drawer");
   if (!drawer) return;
   _presetDrawerOpenToken += 1;
@@ -926,37 +928,89 @@ export async function cloneAgencyRoleIntoPresetDrawer(agentId, options = {}) {
   }
 }
 
+let _presetAgencyPickerFetchSeq = 0;
+let _presetAgencyPickerAbortController = null;
+
+function _cancelPresetAgencyPickerPending() {
+  cancelDebouncedSearchInput("preset-agency-picker-search");
+  _presetAgencyPickerFetchSeq += 1;
+  if (_presetAgencyPickerAbortController) {
+    try {
+      _presetAgencyPickerAbortController.abort();
+    } catch { /* ignore */ }
+    _presetAgencyPickerAbortController = null;
+  }
+}
+
 export async function renderPresetAgencyPickerList(query = "") {
   const listEl = document.getElementById("preset-agency-picker-list");
   if (!listEl) return;
+  const reqSeq = ++_presetAgencyPickerFetchSeq;
+  if (_presetAgencyPickerAbortController) {
+    try {
+      _presetAgencyPickerAbortController.abort();
+    } catch { /* ignore */ }
+    _presetAgencyPickerAbortController = null;
+  }
   let items = [];
   if (typeof getFilteredAgencyAgents === "function" && Array.isArray(agencyCatalog) && agencyCatalog.length > 0) {
     items = getFilteredAgencyAgents(query, "all", 25);
   } else {
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    _presetAgencyPickerAbortController = controller;
     try {
-      const res = await fetch(`${API_BASE}/api/agents/catalog?q=${encodeURIComponent(query)}&limit=25`);
+      const fetchOpts = controller ? { signal: controller.signal } : undefined;
+      const res = await fetch(`${API_BASE}/api/agents/catalog?q=${encodeURIComponent(query)}&limit=25`, fetchOpts);
+      if (reqSeq !== _presetAgencyPickerFetchSeq) return;
       const data = await res.json().catch(() => ({}));
+      if (reqSeq !== _presetAgencyPickerFetchSeq) return;
       if (data.success && Array.isArray(data.agents)) {
         items = data.agents;
       }
-    } catch { /* ignore */ }
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (reqSeq !== _presetAgencyPickerFetchSeq) return;
+    } finally {
+      if (_presetAgencyPickerAbortController === controller) {
+        _presetAgencyPickerAbortController = null;
+      }
+    }
   }
+  if (reqSeq !== _presetAgencyPickerFetchSeq) return;
+  listEl.textContent = "";
   if (!items.length) {
-    listEl.innerHTML = `<div class="preset-checklist-empty">No matching Agency roles found.</div>`;
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "preset-checklist-empty";
+    emptyEl.textContent = "No matching Agency roles found.";
+    if (emptyEl.dataset) emptyEl.dataset.a11yEnhanced = "true";
+    listEl.appendChild(emptyEl);
     return;
   }
-  listEl.innerHTML = items.map((ag, idx) => `
-    <button type="button" class="preset-agency-option" role="option" aria-selected="${idx === 0 ? "true" : "false"}" tabindex="${idx === 0 ? "0" : "-1"}" data-agency-id="${escapeHtml(ag.id)}">
-      <span>${escapeHtml(ag.name)}</span>
-      <span class="preset-agency-option-sub">@${escapeHtml(ag.short_alias || ag.id)} · ${escapeHtml(ag.division || "")}</span>
-    </button>
-  `).join("");
   const setSelectedAgencyOption = (targetBtn) => {
     listEl.querySelectorAll(".preset-agency-option").forEach((el) => {
       el.setAttribute("aria-selected", el === targetBtn ? "true" : "false");
     });
   };
-  listEl.querySelectorAll(".preset-agency-option").forEach((btn) => {
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || listEl;
+  items.forEach((ag, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "preset-agency-option";
+    btn.setAttribute("role", "option");
+    btn.setAttribute("aria-selected", idx === 0 ? "true" : "false");
+    btn.tabIndex = idx === 0 ? 0 : -1;
+    btn.setAttribute("data-agency-id", String(ag.id || ""));
+    if (btn.dataset) btn.dataset.a11yEnhanced = "true";
+
+    const nameSpan = document.createElement("span");
+    nameSpan.textContent = String(ag.name || "");
+    const subSpan = document.createElement("span");
+    subSpan.className = "preset-agency-option-sub";
+    subSpan.textContent = `@${String(ag.short_alias || ag.id || "")} · ${String(ag.division || "")}`;
+    btn.appendChild(nameSpan);
+    btn.appendChild(subSpan);
+
     btn.addEventListener("click", () => {
       setSelectedAgencyOption(btn);
       if (listEl._rovingListboxController) {
@@ -967,7 +1021,9 @@ export async function renderPresetAgencyPickerList(query = "") {
         fillInPlace: true,
       });
     });
+    target.appendChild(btn);
   });
+  if (frag) listEl.appendChild(frag);
   if (
     !listEl._rovingListboxController &&
     window.HugurKeyboardMenu &&
@@ -1657,6 +1713,7 @@ export function initAssistantPresets() {
   if (cloneAgencyBtn && agencyPicker) {
     cloneAgencyBtn.addEventListener("click", () => {
       const willOpen = agencyPicker.classList.contains("hidden");
+      _cancelPresetAgencyPickerPending();
       agencyPicker.classList.toggle("hidden", !willOpen);
       cloneAgencyBtn.setAttribute("aria-expanded", willOpen ? "true" : "false");
       if (willOpen) {
@@ -1667,7 +1724,7 @@ export function initAssistantPresets() {
     });
   }
   if (agencySearch) {
-    agencySearch.addEventListener("input", () => {
+    bindDebouncedSearchInput(agencySearch, () => {
       renderPresetAgencyPickerList(agencySearch.value);
     });
   }
