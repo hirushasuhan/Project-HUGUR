@@ -172,6 +172,9 @@ TOOLS_SUITE_MANIFEST: dict[str, ToolsSuiteSpec] = {
         run_in_tools_unit=False,
         exclude_reason="dedicated rust-core / linux-portability job",
     ),
+    "test_check_workflow_hygiene.py": ToolsSuiteSpec(
+        profiles=("python-lint",),
+    ),
     "test_ci_gate_runner_timeout.py": ToolsSuiteSpec(
         profiles=("trust-root-guard",),
     ),
