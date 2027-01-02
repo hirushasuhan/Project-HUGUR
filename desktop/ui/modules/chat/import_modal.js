@@ -9,7 +9,7 @@ export function registerImportModalHooks(hooks = {}) {
   Object.assign(_chatImportModalHooks, hooks);
 }
 export function assertImportModalHooksRegistered() {
-  const missing = ["closeAllChatExportMenus", "collectDescendantFolderIds", "ensureChatHistoryReady", "ensureSessionMessagesLoaded", "fetchAndHydrateSessionDag", "get_activeSessionId", "get_chatFolders", "get_chatHistoryStore", "get_chatSessions", "loadSessionMessages", "renderChatHistorySidebar", "switchChatSession"].filter((k) => typeof _chatImportModalHooks[k] !== "function");
+  const missing = ["closeAllChatExportMenus", "collectDescendantFolderIds", "ensureChatHistoryReady", "ensureSessionsMessagesLoaded", "fetchAndHydrateSessionDag", "get_activeSessionId", "get_chatFolders", "get_chatHistoryStore", "get_chatSessions", "loadSessionMessages", "renderChatHistorySidebar", "switchChatSession"].filter((k) => typeof _chatImportModalHooks[k] !== "function");
   if (missing.length > 0) {
     throw new Error(`[chat/import_modal] Missing required hooks: ${missing.join(", ")}`);
   }
@@ -1093,7 +1093,7 @@ export async function exportChatFolder(folderId) {
   const subtreeIds = (typeof _chatImportModalHooks !== "undefined" && typeof _chatImportModalHooks.collectDescendantFolderIds === "function" ? _chatImportModalHooks.collectDescendantFolderIds : globalThis.collectDescendantFolderIds)(folderId, foldersArr);
   subtreeIds.add(folderId);
   const targetSessions = (typeof _chatImportModalHooks !== "undefined" && typeof _chatImportModalHooks.get_chatSessions === "function" ? _chatImportModalHooks.get_chatSessions() : globalThis.chatSessions).filter((s) => s && s.folderId && subtreeIds.has(s.folderId));
-  await Promise.all(targetSessions.map((s) => (typeof _chatImportModalHooks !== "undefined" && typeof _chatImportModalHooks.ensureSessionMessagesLoaded === "function" ? _chatImportModalHooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(s)));
+  await (typeof _chatImportModalHooks !== "undefined" && typeof _chatImportModalHooks.ensureSessionsMessagesLoaded === "function" ? _chatImportModalHooks.ensureSessionsMessagesLoaded : globalThis.ensureSessionsMessagesLoaded)(targetSessions, { skipSearchPrime: true });
   const baseName = sanitizeExportFilename(`${folder.name || "folder"}-folder`, "hugur-folder");
   const jsonText = formatFolderAsJson(folder, foldersArr, (typeof _chatImportModalHooks !== "undefined" && typeof _chatImportModalHooks.get_chatSessions === "function" ? _chatImportModalHooks.get_chatSessions() : globalThis.chatSessions));
   triggerBlobDownload(jsonText, `${baseName}.json`, "application/json;charset=utf-8");

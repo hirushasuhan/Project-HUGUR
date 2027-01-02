@@ -16,7 +16,7 @@ export function registerBulkSelectHooks(hooks = {}) {
   Object.assign(_chatBulkSelectHooks, hooks);
 }
 export function assertBulkSelectHooksRegistered() {
-  const missing = ["__set_chatSessions", "__set_editingSessionId", "activateFallbackChatSession", "announceChatHistorySearchStatus", "closeAllChatExportMenus", "ensureChatHistoryReady", "ensureSessionMessagesLoaded", "getFolderById", "get_activeSessionId", "get_chatFolders", "get_chatHistoryStore", "get_chatSessions", "get_editingSessionId", "get_lastRenderedVisibleSessionIds", "patchSidebarSelectionState", "renderChatHistorySidebar"].filter((k) => typeof _chatBulkSelectHooks[k] !== "function");
+  const missing = ["__set_chatSessions", "__set_editingSessionId", "activateFallbackChatSession", "announceChatHistorySearchStatus", "closeAllChatExportMenus", "ensureChatHistoryReady", "ensureSessionsMessagesLoaded", "getFolderById", "get_activeSessionId", "get_chatFolders", "get_chatHistoryStore", "get_chatSessions", "get_editingSessionId", "get_lastRenderedVisibleSessionIds", "patchSidebarSelectionState", "renderChatHistorySidebar"].filter((k) => typeof _chatBulkSelectHooks[k] !== "function");
   if (missing.length > 0) {
     throw new Error(`[chat/bulk_select] Missing required hooks: ${missing.join(", ")}`);
   }
@@ -420,7 +420,7 @@ export async function exportSelectedChatSessions() {
     }
     return;
   }
-  await Promise.all(selected.map((s) => (typeof _chatBulkSelectHooks !== "undefined" && typeof _chatBulkSelectHooks.ensureSessionMessagesLoaded === "function" ? _chatBulkSelectHooks.ensureSessionMessagesLoaded : globalThis.ensureSessionMessagesLoaded)(s)));
+  await (typeof _chatBulkSelectHooks !== "undefined" && typeof _chatBulkSelectHooks.ensureSessionsMessagesLoaded === "function" ? _chatBulkSelectHooks.ensureSessionsMessagesLoaded : globalThis.ensureSessionsMessagesLoaded)(selected, { skipSearchPrime: true });
   const foldersArg =
     typeof (typeof _chatBulkSelectHooks !== "undefined" && typeof _chatBulkSelectHooks.get_chatFolders === "function" ? _chatBulkSelectHooks.get_chatFolders() : globalThis.chatFolders) !== "undefined" && Array.isArray((typeof _chatBulkSelectHooks !== "undefined" && typeof _chatBulkSelectHooks.get_chatFolders === "function" ? _chatBulkSelectHooks.get_chatFolders() : globalThis.chatFolders)) ? (typeof _chatBulkSelectHooks !== "undefined" && typeof _chatBulkSelectHooks.get_chatFolders === "function" ? _chatBulkSelectHooks.get_chatFolders() : globalThis.chatFolders) : [];
   const referencedFolders = collectReferencedFoldersForExport(selected, foldersArg);

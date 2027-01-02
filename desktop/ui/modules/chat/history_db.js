@@ -132,9 +132,18 @@ export function buildSessionSearchText(messages, maxChars = CHAT_SEARCH_DIGEST_M
   return parts.join(" ");
 }
 
+function setSessionSearchCache(session, value) {
+  Object.defineProperty(session, "_searchCache", {
+    value,
+    writable: true,
+    configurable: true,
+    enumerable: false,
+  });
+}
+
 export function invalidateSessionSearchCache(session) {
   if (!session || typeof session !== "object") return;
-  session._searchCache = null;
+  setSessionSearchCache(session, null);
 }
 
 export function getSessionSearchCache(session) {
@@ -172,7 +181,7 @@ export function getSessionSearchCache(session) {
       bodyText,
       bodyLower: bodyText.toLowerCase(),
     };
-    session._searchCache = entry;
+    setSessionSearchCache(session, entry);
     return entry;
   }
 
@@ -197,7 +206,7 @@ export function getSessionSearchCache(session) {
     bodyText,
     bodyLower: bodyText.toLowerCase(),
   };
-  session._searchCache = entry;
+  setSessionSearchCache(session, entry);
   return entry;
 }
 
@@ -210,7 +219,7 @@ export function primeSessionSearchCache(session, bodyText) {
     const msgLen = msgs.length;
     const lastMsg = msgLen > 0 ? msgs[msgLen - 1] : null;
     const lastMsgText = lastMsg && typeof lastMsg.text === "string" ? lastMsg.text : "";
-    session._searchCache = {
+    setSessionSearchCache(session, {
       isMessages: true,
       messagesRef: msgs,
       messagesLen: msgLen,
@@ -220,10 +229,10 @@ export function primeSessionSearchCache(session, bodyText) {
       titleLower: curTitle.toLowerCase(),
       bodyText: normalized,
       bodyLower: normalized.toLowerCase(),
-    };
+    });
   } else {
     const clean = normalized ? normalized.replace(/\s+/g, " ").trim() : "";
-    session._searchCache = {
+    setSessionSearchCache(session, {
       isMessages: false,
       messagesRef: null,
       messagesLen: 0,
@@ -233,7 +242,7 @@ export function primeSessionSearchCache(session, bodyText) {
       titleLower: curTitle.toLowerCase(),
       bodyText: clean,
       bodyLower: clean.toLowerCase(),
-    };
+    });
   }
 }
 
@@ -787,6 +796,54 @@ export var chatHistoryStore = (() => {
         reject(err);
       }
     });
+  }
+
+  async function loadSessionMessagesBatch(sessionIds) {
+    const results = new Map();
+    if (!Array.isArray(sessionIds) || sessionIds.length === 0) return results;
+    const uniqueIds = Array.from(new Set(sessionIds.filter((id) => Boolean(id))));
+    if (uniqueIds.length === 0) return results;
+
+    const db = await openDb();
+    if (!db) {
+      for (const id of uniqueIds) {
+        const msgs = memoryMessages.get(id);
+        results.set(id, Array.isArray(msgs) ? msgs : []);
+      }
+      return results;
+    }
+
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err) => {
+        if (settled) return;
+        settled = true;
+        reject(err || new Error("Failed to batch-read session messages"));
+      };
+      try {
+        const tx = db.transaction([CHAT_STORE_MESSAGES], "readonly");
+        const store = tx.objectStore(CHAT_STORE_MESSAGES);
+        for (const id of uniqueIds) {
+          const req = store.get(id);
+          req.onsuccess = () => {
+            const rec = req.result;
+            results.set(id, rec && Array.isArray(rec.messages) ? rec.messages : []);
+          };
+          req.onerror = () => fail(req.error || new Error("Failed to read session messages"));
+        }
+        tx.oncomplete = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        tx.onerror = () => fail(tx.error || new Error("Batch session message read transaction failed"));
+        tx.onabort = () => fail(tx.error || new Error("Batch session message read transaction aborted"));
+      } catch (err) {
+        fail(err);
+      }
+    });
+    return results;
   }
 
   function writeSessionsWithDb(db, sessionsToWrite, writeSeq) {
@@ -1484,6 +1541,7 @@ export var chatHistoryStore = (() => {
     openDb,
     loadAllSessionMeta,
     loadSessionMessagesById,
+    loadSessionMessagesBatch,
     loadAllFolders,
     saveFolder,
     saveFolders,
@@ -1513,19 +1571,22 @@ export function ensureChatHistoryReady(options) {
   return chatHistoryReadyPromise;
 }
 
-export async function ensureSessionMessagesLoaded(session) {
+export async function ensureSessionMessagesLoaded(session, options = {}) {
   if (!session) return [];
   if (session._messagesLoaded && Array.isArray(session.messages)) {
     return session.messages;
   }
+  const skipSearchPrime = Boolean(options && options.skipSearchPrime);
   try {
     const msgs = await chatHistoryStore.loadSessionMessagesById(session.id);
     session.messages = Array.isArray(msgs) ? msgs : [];
     session._messagesLoaded = true;
-    const digest = buildSessionSearchText(session.messages);
-    session.searchText = digest;
-    session.searchIndexed = true;
-    primeSessionSearchCache(session, digest);
+    if (!skipSearchPrime) {
+      const digest = buildSessionSearchText(session.messages);
+      session.searchText = digest;
+      session.searchIndexed = true;
+      primeSessionSearchCache(session, digest);
+    }
     return session.messages;
   } catch (err) {
     console.warn("Could not load messages for session:", session.id, err);
@@ -1537,6 +1598,51 @@ export async function ensureSessionMessagesLoaded(session) {
     invalidateSessionSearchCache(session);
     return session.messages;
   }
+}
+
+export async function ensureSessionsMessagesLoaded(sessions, options = {}) {
+  if (!Array.isArray(sessions) || sessions.length === 0) return [];
+  const skipSearchPrime = Boolean(options && options.skipSearchPrime);
+  const unloaded = [];
+  for (const s of sessions) {
+    if (!s || typeof s !== "object") continue;
+    if (s._messagesLoaded && Array.isArray(s.messages)) continue;
+    if (!s.id) {
+      s.messages = Array.isArray(s.messages) ? s.messages : [];
+      s._messagesLoaded = true;
+      continue;
+    }
+    unloaded.push(s);
+  }
+  if (unloaded.length === 0) {
+    return sessions;
+  }
+
+  try {
+    const msgsById = await chatHistoryStore.loadSessionMessagesBatch(unloaded.map((s) => s.id));
+    for (const session of unloaded) {
+      const loaded = msgsById && typeof msgsById.get === "function" ? msgsById.get(session.id) : null;
+      session.messages = Array.isArray(loaded) ? loaded : [];
+      session._messagesLoaded = true;
+      if (!skipSearchPrime) {
+        const digest = buildSessionSearchText(session.messages);
+        session.searchText = digest;
+        session.searchIndexed = true;
+        primeSessionSearchCache(session, digest);
+      }
+    }
+  } catch (err) {
+    console.warn("Could not batch-load messages for sessions:", err);
+    if (typeof showToast === "function") {
+      showToast(`Failed to load conversation messages: ${err?.message || "Storage error"}`, "error");
+    }
+    for (const session of unloaded) {
+      session.messages = Array.isArray(session.messages) ? session.messages : [];
+      session._messagesLoaded = true;
+      invalidateSessionSearchCache(session);
+    }
+  }
+  return sessions;
 }
 
 let chatHistorySearchDebounceTimer = null;
