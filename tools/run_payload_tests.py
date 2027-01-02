@@ -98,14 +98,12 @@ class TemporaryPayloadOverlay:
         self.created_junctions: list[Path] = []
         self.created_dirs: list[Path] = []
         self.orig_env: dict[str, str] = {}
-        self.orig_sys_path: list[str] = []
 
     def __enter__(self) -> TemporaryPayloadOverlay:
         if not self.enable or not self.payload_dir:
             return self
 
         self.orig_env = dict(os.environ)
-        self.orig_sys_path = list(sys.path)
 
         # 1. Set PAI_CORE_BIN if payload has bin/pai-core.exe
         core_bin = (
@@ -154,18 +152,18 @@ class TemporaryPayloadOverlay:
                 self.created_junctions.append(payload_tools)
 
         # 4. Configure PYTHONPATH so tools/ and research/tests are importable
+        # by child test processes without mutating in-process sys.path.
         extra_paths = [
             str(self.payload_dir / "research" / "tests"),
             str(self.payload_dir / "research"),
             str(self.payload_dir / "tools"),
+            str(self.payload_dir),
         ]
         curr_py_path = os.environ.get("PYTHONPATH", "")
         new_py_path = os.pathsep.join(
             extra_paths + ([curr_py_path] if curr_py_path else [])
         )
         os.environ["PYTHONPATH"] = new_py_path
-
-        sys.path[:0] = [p for p in extra_paths if p not in sys.path]
 
         return self
 
@@ -191,11 +189,9 @@ class TemporaryPayloadOverlay:
             except Exception:
                 pass
 
-        # Restore environment and sys.path
+        # Restore environment
         os.environ.clear()
         os.environ.update(self.orig_env)
-        sys.path.clear()
-        sys.path.extend(self.orig_sys_path)
 
 
 def create_filtered_suite(

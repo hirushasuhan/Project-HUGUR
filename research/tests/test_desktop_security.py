@@ -4953,7 +4953,7 @@ class TestBridgeStoreAndBoundedPollerJS(unittest.TestCase):
     BridgeConnectionStore, and Office SSE fallback compatibility (#267/#262).
     """
 
-    NODE_TEST_SCRIPT = REPO_ROOT / "tools" / "test_bridge_poller_store_js.js"
+    NODE_TEST_SCRIPT = REPO_ROOT / "tests" / "ui" / "test_bridge_poller_store_js.js"
 
     def _run_node_case(self, case_name: str) -> None:
         node_bin = shutil.which("node")

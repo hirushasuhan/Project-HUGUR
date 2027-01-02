@@ -51,7 +51,7 @@ HARD_PROTECTED_PATHS: list[str] = [
 SCOPED_TRUST_ROOT_PATHS: list[str] = [
     "tools/check_*_ratchet.py",
     "tools/*_baseline.json",
-    "tools/test_*_ratchet.py",
+    "tools/tests/test_*_ratchet.py",
 ]
 
 # Paths safe for AI conflict auto-resolution

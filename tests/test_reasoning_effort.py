@@ -697,7 +697,7 @@ class TestFrontendReasoningEffortContract(unittest.TestCase):
         node_script = r"""
 const fs = require("fs");
 const vm = require("vm");
-const src = require("./tools/_ui_module_loader.cjs").readAllUiModulesSource();
+const src = require("./tests/_ui_module_loader.cjs").readAllUiModulesSource();
 
 function extractBlock(startMarker, endMarker) {
   const s = src.indexOf(startMarker);
