@@ -587,9 +587,13 @@ def _pull_ollama_model(
         if has_succeeded:
             if max_total_bytes < 1024 * 1024:
                 invalidate_local_models_cache()
+                installed_raw = get_all_installed_local_models()
+                installed_list: list[dict[str, Any]] = (
+                    installed_raw if isinstance(installed_raw, list) else []
+                )
                 installed_names = {
                     str(m.get("name") or "").lower()
-                    for m in (get_all_installed_local_models() or [])
+                    for m in installed_list
                     if isinstance(m, dict)
                 }
                 if clean_model not in installed_names and not any(

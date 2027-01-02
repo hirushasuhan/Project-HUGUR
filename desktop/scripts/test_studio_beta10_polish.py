@@ -102,8 +102,9 @@ class TestSttInstallerProgressAndNoWindow(unittest.TestCase):
         if os.name == "nt":
             create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             for kwargs in (*captured_run_kwargs, pip_kwargs):
+                cflags = kwargs.get("creationflags", 0)
                 self.assertTrue(
-                    int(kwargs.get("creationflags", 0)) & create_no_window,
+                    isinstance(cflags, int) and bool(cflags & create_no_window),
                     f"Missing CREATE_NO_WINDOW in {kwargs}",
                 )
 
@@ -172,7 +173,7 @@ class TestStudioBeta10PolishStaticContracts(unittest.TestCase):
             match = re.search(
                 rf'<input[^>]*id="{re.escape(el_id)}"[^>]*max="(\d+)"', index_html
             )
-            self.assertIsNotNone(match, f"Missing max attr on #{el_id}")
+            assert match is not None
             self.assertEqual(int(match.group(1)), 262144)
 
     def test_privacy_pill_and_disclosure_text_preserved(self) -> None:
@@ -201,7 +202,7 @@ class TestStudioBeta10PolishStaticContracts(unittest.TestCase):
         match = re.search(
             r'<section[^>]*id="cowork-active-runs-card"[^>]*>', index_html
         )
-        self.assertIsNotNone(match)
+        assert match is not None
         self.assertIn("hidden", match.group(0))
 
     def test_download_handlers_do_not_emit_fake_1kb_totals(self) -> None:
@@ -272,9 +273,10 @@ class TestWhisperOfflineFallbackAndAvShim(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(res["text"], "hello")
         if os.name == "nt":
+            cflags = captured.get("creationflags", 0)
             self.assertTrue(
-                int(captured.get("creationflags", 0))
-                & getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                isinstance(cflags, int)
+                and bool(cflags & getattr(subprocess, "CREATE_NO_WINDOW", 0))
             )
 
     def test_av_open_shim_only_strips_metadata_errors(self) -> None:
@@ -337,12 +339,17 @@ class TestPullOllamaBogusSuccessGuard(unittest.TestCase):
             def end_headers(self) -> None:
                 pass
 
-        fake_resp = _io.BytesIO(
+        class _FakeResp(_io.BytesIO):
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *_a: object) -> None:
+                return None
+
+        fake_resp = _FakeResp(
             b'{"status":"pulling manifest","total":487,"completed":487}\n'
             b'{"status":"success"}\n'
         )
-        fake_resp.__enter__ = lambda s=fake_resp: s  # type: ignore[attr-defined]
-        fake_resp.__exit__ = lambda *_a: False  # type: ignore[attr-defined]
 
         handler = _FakeHandler()
         with (
@@ -390,22 +397,29 @@ class TestChatUxFlowContracts(unittest.TestCase):
                 "role": "user",
                 "content": "Goal: refactor desktop/bridge/audio.py cleanly.",
             },
-            {"role": "assistant", "content": "Okay, starting audit. " + ("x" * 1800)},
+            {"role": "assistant", "content": "Okay, starting audit. " + ("x" * 2400)},
             {
                 "role": "user",
                 "content": "Important constraint: never break offline air-gap mode. "
-                + ("y" * 1800),
+                + ("y" * 2400),
             },
             {
                 "role": "assistant",
                 "content": "Fixed error in desktop/bridge/stt_worker.py. "
-                + ("z" * 1800),
+                + ("z" * 2400),
             },
             {"role": "user", "content": "Turn 5 recent question"},
             {"role": "assistant", "content": "Turn 6 recent answer"},
             {"role": "user", "content": "Turn 7 recent question"},
             {"role": "assistant", "content": "Turn 8 latest answer"},
         ]
+        # Negative control: below 90% of budget must NOT compact prematurely
+        untouched_mid, mid_count = cpc._auto_compact_history_for_budget(
+            turns, available_input_tokens=4000, keep_recent=4
+        )
+        self.assertEqual(mid_count, 0)
+        self.assertEqual(untouched_mid, turns)
+
         compacted, count = cpc._auto_compact_history_for_budget(
             turns, available_input_tokens=1600, keep_recent=4
         )
@@ -448,6 +462,26 @@ class TestChatUxFlowContracts(unittest.TestCase):
             'resetActiveDagState(newId);\n  if (typeof updateComposerContextBar === "function")',
             dag_js,
         )
+
+    def test_premature_compaction_banner_suppressed_and_font_size_labels(self) -> None:
+        index_html = (UI_DIR / "index.html").read_text(encoding="utf-8")
+        renderer_js = (UI_DIR / "modules" / "chat" / "renderer.js").read_text(
+            encoding="utf-8"
+        )
+        css_text = (UI_DIR / "styles" / "components_dock_compare.css").read_text(
+            encoding="utf-8"
+        )
+        preflight_js = (
+            UI_DIR / "modules" / "settings" / "preflight_runtime.js"
+        ).read_text(encoding="utf-8")
+        # Context limit banner must not fire below 85% utilization when nothing dropped/exceeded
+        self.assertIn("!exceeded && dropped <= 0 && utilPct < 85", renderer_js)
+        # Font size dropdown uses clean labels (no px in option labels) and wires CSS vars
+        for label in (">Small<", ">Medium (Recommended)<", ">Large<", ">Extra Large<"):
+            self.assertIn(label, index_html)
+        self.assertIn("--app-chat-font-size", preflight_js)
+        self.assertIn("var(--app-chat-font-size", css_text)
+        self.assertIn("var(--font-mono-size", css_text)
 
 
 if __name__ == "__main__":

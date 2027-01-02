@@ -915,9 +915,12 @@ export function initComposerContextBarEvents() {
   if (
     typeof window !== "undefined" &&
     typeof window.addEventListener === "function" &&
-    !window.__hugurModelCtxListenerBound
+    typeof document !== "undefined" &&
+    document.documentElement &&
+    document.documentElement.dataset &&
+    !document.documentElement.dataset.hugurModelCtxBound
   ) {
-    window.__hugurModelCtxListenerBound = true;
+    document.documentElement.dataset.hugurModelCtxBound = "1";
     window.addEventListener("hugur:model-ctx-updated", (ev) => {
       _applyModelCtxUpdateToComposerBar(ev && ev.detail);
     });
@@ -1113,7 +1116,21 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
     ? `${totalTokStr || numCtxStr} > ${inputBudgetStr} input budget (${outputReserveStr} output + ${headroomStr} headroom reserved)`
     : "";
 
+  const utilPctRaw = Number(ctxTelemetry.utilization_pct);
+  const utilPct = Number.isFinite(utilPctRaw) ? utilPctRaw : (
+    Number.isFinite(numCtxRaw) && numCtxRaw > 0 && Number.isFinite(totalTokRaw)
+      ? (totalTokRaw / numCtxRaw) * 100
+      : 0
+  );
+
   if (!exceeded && compacted <= 0 && dropped <= 0) {
+    hideOverflowBanner();
+    banner.dataset.overflowSig = "";
+    return;
+  }
+  // Do not warn "Context limit reached" when background phase-compaction ran
+  // while the context window is still well below capacity (e.g. 49%).
+  if (!exceeded && dropped <= 0 && utilPct < 85) {
     hideOverflowBanner();
     banner.dataset.overflowSig = "";
     return;

@@ -886,7 +886,7 @@ def _auto_compact_history_for_budget(
     if not history_turns or available_input_tokens <= 0:
         return history_turns, 0
     total_chars = sum(len(str(t.get("content") or "")) for t in history_turns)
-    trigger_chars = max(2400, int(available_input_tokens * 4 * 0.55))
+    trigger_chars = max(4000, int(available_input_tokens * 4 * 0.90))
     if total_chars <= trigger_chars or len(history_turns) <= keep_recent + 1:
         return history_turns, 0
 
