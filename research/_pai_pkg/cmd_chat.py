@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -30,6 +31,8 @@ from research._shell_pkg.terminal import (
 from research._shell_pkg.terminal import (
     should_enable_color as should_enable_color,
 )
+
+_diagnostic_log = logging.getLogger(__name__)
 
 # Finding ES (Layer 3): Deterministic time-sensitive notice and keyword heuristic
 TIME_SENSITIVE_NOTICE = (
@@ -293,6 +296,7 @@ def cmd_chat(args) -> int:
     )
     if route_err is not None:
         return route_err
+    assert model_name is not None
 
     # Finding ES (Layers 1 & 2): Local clock context and offline boundaries
     import datetime
@@ -330,7 +334,7 @@ def cmd_chat(args) -> int:
                     + "\n\n"
                 )
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in cmd_chat")
 
     skills_context = ""
     skills_hint_arg = os.environ.get("PAI_SKILL_HINTS")
@@ -338,7 +342,7 @@ def cmd_chat(args) -> int:
         try:
             skills_context = f"Relevant Learned Skills & Methodologies:\n{skills_hint_arg.strip()}\n\n"
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in cmd_chat")
 
     history_context = ""
     history_arg = getattr(args, "history", None) or os.environ.get("PAI_CHAT_HISTORY")
@@ -360,7 +364,7 @@ def cmd_chat(args) -> int:
                         + "\n\n"
                     )
         except Exception:
-            pass
+            _diagnostic_log.debug("Optional operation unavailable in cmd_chat")
 
     from research.auto_memory import AutoMemoryManager, detect_memory_intent
     from research.stylometry import StylometryAnalyzer
@@ -424,6 +428,7 @@ def cmd_chat(args) -> int:
         user_voice_profile=voice_ctx,
         oververbosity=3,
         active_model=model_name,
+        answer_profile=getattr(args, "answer_profile", "chat"),
     )
     puzzle_guidance = (
         f"\n<puzzle_guidance>{puzzle_eval.guidance}</puzzle_guidance>\n"
@@ -468,8 +473,8 @@ def cmd_chat(args) -> int:
             try:
                 from research.router import ModelRouter
 
-                model_router = ModelRouter()
-                inst_m = list(model_router.candidates.keys())
+                local_router = ModelRouter()
+                inst_m = list(local_router.candidates.keys())
             except Exception:
                 inst_m = []
             target_local_model = resolve_local_virtual_model(model_name, inst_m)
@@ -707,7 +712,7 @@ def cmd_voice(args: argparse.Namespace) -> int:
                 try:
                     samples.append(f.read_text(encoding="utf-8"))
                 except Exception:
-                    pass
+                    _diagnostic_log.debug("Optional operation unavailable in cmd_voice")
 
         if not samples:
             print(

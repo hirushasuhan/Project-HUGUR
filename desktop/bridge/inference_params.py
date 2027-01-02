@@ -269,6 +269,9 @@ def _parse_inference_params(body: dict[str, Any] | None) -> dict[str, Any]:
         "seed": seed,
         "stop": stop,
         "reasoning_effort": reasoning_effort,
+        "answer_profile": src.get("answer_profile")
+        if src.get("answer_profile") in ("chat", "grounded", "research")
+        else "chat",
         "context_overflow_policy": context_overflow_policy,
         "custom_system_prompt": custom_system_prompt,
         "response_format": response_format,

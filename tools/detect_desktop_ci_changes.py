@@ -77,6 +77,14 @@ EXPLICIT_EXACT_RULES: tuple[tuple[str, str], ...] = (
         "explicit:tools/check_import_boundaries.py",
     ),
     (
+        "tools/check_js_import_boundaries.py",
+        "explicit:tools/check_js_import_boundaries.py",
+    ),
+    (
+        "tools/test_check_js_import_boundaries.py",
+        "explicit:desktop-frontend-test",
+    ),
+    (
         "tools/detect_desktop_ci_changes.py",
         "explicit:tools/detect_desktop_ci_changes.py",
     ),
@@ -333,7 +341,9 @@ def collect_desktop_ast_research_dependencies(
     desktop_py_files = [
         p
         for p in sorted(desktop_dir.rglob("*.py"))
-        if "tests" not in p.relative_to(desktop_dir).parts
+        if not {"tests", "target", "node_modules", "__pycache__", ".venv"}.intersection(
+            p.relative_to(desktop_dir).parts
+        )
     ]
     if not desktop_py_files:
         raise DependencyDiscoveryError(f"No Python files found under {desktop_dir}")

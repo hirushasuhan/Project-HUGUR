@@ -34,7 +34,7 @@ import unittest
 try:
     import _bootstrap  # noqa: E402, F401
 except ImportError:
-    from research.tests import _bootstrap  # noqa: E402, F401
+    from . import _bootstrap  # noqa: E402, F401
 from research import eval_harness
 from research.eval_sets.hidden_tests.test_coding_tasks import HIDDEN_TESTS
 

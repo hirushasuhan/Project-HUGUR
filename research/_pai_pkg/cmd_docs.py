@@ -373,7 +373,7 @@ def cmd_docs(args) -> int:
         return 1
 
     # 2. Format specific processing (CSV sampling & formula protection)
-    csv_metadata = None
+    csv_metadata: dict[str, Any] | None = None
     extracted_table_rows = []
     sampling_info = None
 
@@ -499,6 +499,7 @@ def cmd_docs(args) -> int:
     )
     if route_err is not None:
         return route_err
+    assert model_name is not None
 
     if not getattr(args, "json", False):
         print(f"Analyzing document with model '{model_name}'...")
@@ -800,6 +801,7 @@ def cmd_forecast(args) -> int:
         )
         if route_err is not None:
             return route_err
+        assert model_name is not None
 
         report_dict = report.to_dict()
         point_summary_lines = [

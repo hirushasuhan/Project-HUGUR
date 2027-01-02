@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -19,7 +21,68 @@ if str(REPO_ROOT) not in sys.path:
 from tools import check_mypy_ratchet  # noqa: E402
 
 
+def _require_mypy_tests() -> bool:
+    return os.environ.get("HUGUR_REQUIRE_MYPY_TESTS", "").strip() == "1"
+
+
+def _should_run_mypy_tests() -> bool:
+    return bool(shutil.which("mypy")) or _require_mypy_tests()
+
+
+def _require_ruff_tests() -> bool:
+    return os.environ.get("HUGUR_REQUIRE_RUFF_TESTS", "").strip() == "1"
+
+
+def _should_run_ruff_tests() -> bool:
+    return bool(shutil.which("ruff")) or _require_ruff_tests()
+
+
+_MYPY_SKIP_REASON = (
+    "mypy CLI not installed (set HUGUR_REQUIRE_MYPY_TESTS=1 to fail closed)"
+)
+_RUFF_SKIP_REASON = (
+    "ruff CLI not installed (set HUGUR_REQUIRE_RUFF_TESTS=1 to fail closed)"
+)
+
+
 class TestMypyRatchetGate(unittest.TestCase):
+    def _require_mypy_exe(self) -> str:
+        mypy_exe = shutil.which("mypy")
+        self.assertIsNotNone(mypy_exe, _MYPY_SKIP_REASON)
+        assert mypy_exe is not None
+        return mypy_exe
+
+    def _run_ruff_check(
+        self, probe_path: str, snippet: str
+    ) -> subprocess.CompletedProcess[str]:
+        ruff_exe = shutil.which("ruff")
+        self.assertIsNotNone(ruff_exe, _RUFF_SKIP_REASON)
+        assert ruff_exe is not None
+        return subprocess.run(
+            [
+                ruff_exe,
+                "check",
+                "--stdin-filename",
+                probe_path,
+                "-",
+            ],
+            input=snippet,
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_mypy_target_platform_is_stable_across_hosts(self) -> None:
+        with (
+            patch.object(check_mypy_ratchet.shutil, "which", return_value="mypy"),
+            patch.object(check_mypy_ratchet.subprocess, "run") as run,
+        ):
+            run.return_value = subprocess.CompletedProcess([], 0, "", "")
+            check_mypy_ratchet.run_mypy(["research/config.py"], repo_root=REPO_ROOT)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("--platform") + 1], "linux")
+
     def test_pyproject_has_mypy_config_and_targeted_ruff_rules(self) -> None:
         config = tomllib.loads(
             (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
@@ -193,8 +256,9 @@ class TestMypyRatchetGate(unittest.TestCase):
         self.assertFalse(ok_leg_reg)
         self.assertIn("MYPY RATCHET VERDICT: FAIL", "\n".join(leg_reg_lines))
 
-    @unittest.skipUnless(shutil.which("mypy"), "mypy CLI not installed")
+    @unittest.skipUnless(_should_run_mypy_tests(), _MYPY_SKIP_REASON)
     def test_end_to_end_synthetic_repo_ratchet(self) -> None:
+        self._require_mypy_exe()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "research").mkdir()
@@ -355,8 +419,20 @@ class TestMypyRatchetGate(unittest.TestCase):
         self.assertTrue(ok_auth, "\n".join(lines_auth))
         self.assertIn("AUTHORIZED OVERRIDE", "\n".join(lines_auth))
 
-    @unittest.skipUnless(shutil.which("mypy"), "mypy CLI not installed")
+    @unittest.skipUnless(_should_run_mypy_tests(), _MYPY_SKIP_REASON)
     def test_base_ref_monotonicity_end_to_end_git_repo(self) -> None:
+        self._require_mypy_exe()
+        # Windows environment restoration can remove an empty Git config value
+        # while retaining its count. This fixture uses an independent repository.
+        git_env = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith("GIT_CONFIG_")
+        }
+        env_patch = patch.dict(os.environ, git_env, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+
         def _git(cwd: Path, *args: str) -> None:
             proc = subprocess.run(
                 ["git", *args],
@@ -509,7 +585,7 @@ class TestMypyRatchetGate(unittest.TestCase):
                 1,
             )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_ruff_negative_controls_b015_b023_b033_s314(self) -> None:
         snippet = (
             "import xml.etree.ElementTree as ET\n\n"
@@ -521,20 +597,7 @@ class TestMypyRatchetGate(unittest.TestCase):
             "        fns.append(lambda: i)\n"
             "    _ = ET.fromstring('<a/>')\n"
         )
-        proc = subprocess.run(
-            [
-                "ruff",
-                "check",
-                "--stdin-filename",
-                "research/_synthetic_bug_probe.py",
-                "-",
-            ],
-            input=snippet,
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = self._run_ruff_check("research/_synthetic_bug_probe.py", snippet)
         self.assertNotEqual(proc.returncode, 0)
         combined = proc.stdout + proc.stderr
         for code in ("B015", "B023", "B033", "S314"):
@@ -542,7 +605,7 @@ class TestMypyRatchetGate(unittest.TestCase):
                 code, combined, f"Expected {code} in ruff output:\n{combined}"
             )
 
-    @unittest.skipUnless(shutil.which("ruff"), "ruff CLI not installed")
+    @unittest.skipUnless(_should_run_ruff_tests(), _RUFF_SKIP_REASON)
     def test_ruff_negative_controls_newly_enabled_bug_rules(self) -> None:
         snippet = (
             "import subprocess\n"
@@ -573,20 +636,7 @@ class TestMypyRatchetGate(unittest.TestCase):
             "        with self.assertRaises(Exception):\n"
             "            int('x')\n"
         )
-        proc = subprocess.run(
-            [
-                "ruff",
-                "check",
-                "--stdin-filename",
-                "research/_synthetic_wave2_probe.py",
-                "-",
-            ],
-            input=snippet,
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        proc = self._run_ruff_check("research/_synthetic_wave2_probe.py", snippet)
         self.assertNotEqual(proc.returncode, 0)
         combined = proc.stdout + proc.stderr
         for code in (
@@ -605,6 +655,38 @@ class TestMypyRatchetGate(unittest.TestCase):
             self.assertIn(
                 code, combined, f"Expected {code} in ruff output:\n{combined}"
             )
+
+    def test_require_mypy_and_ruff_tests_fail_closed_when_binary_missing(self) -> None:
+        with (
+            patch.object(shutil, "which", return_value=None),
+            patch.dict(os.environ, {}, clear=False),
+        ):
+            os.environ.pop("HUGUR_REQUIRE_MYPY_TESTS", None)
+            os.environ.pop("HUGUR_REQUIRE_RUFF_TESTS", None)
+            self.assertFalse(_require_mypy_tests())
+            self.assertFalse(_should_run_mypy_tests())
+            self.assertFalse(_require_ruff_tests())
+            self.assertFalse(_should_run_ruff_tests())
+
+        with (
+            patch.object(shutil, "which", return_value=None),
+            patch.dict(
+                os.environ,
+                {
+                    "HUGUR_REQUIRE_MYPY_TESTS": "1",
+                    "HUGUR_REQUIRE_RUFF_TESTS": "1",
+                },
+                clear=False,
+            ),
+        ):
+            self.assertTrue(_require_mypy_tests())
+            self.assertTrue(_should_run_mypy_tests())
+            self.assertTrue(_require_ruff_tests())
+            self.assertTrue(_should_run_ruff_tests())
+            with self.assertRaises(AssertionError):
+                self._require_mypy_exe()
+            with self.assertRaises(AssertionError):
+                self._run_ruff_check("research/_synthetic_probe.py", "x = 1\n")
 
 
 if __name__ == "__main__":

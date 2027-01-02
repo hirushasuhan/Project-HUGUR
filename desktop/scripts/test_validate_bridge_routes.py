@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 from desktop.bridge.router import RouteRegistry
@@ -12,6 +13,7 @@ from desktop.scripts.validate_bridge_routes import (
     ALLOWED_DYNAMIC_URL_EXPRESSIONS,
     extract_ui_route_calls,
     validate_bridge_routes,
+    validate_route_schemas,
 )
 
 
@@ -201,6 +203,65 @@ async function check() {
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0].method, "GET")
         self.assertEqual(calls[0].normalized_path, "/api/status")
+
+    def test_schema_ratchet_passes_for_repo_and_reports_namespace_coverage(
+        self,
+    ) -> None:
+        errors, stats = validate_route_schemas()
+        self.assertEqual(errors, [], f"Unexpected schema ratchet errors: {errors}")
+        self.assertGreaterEqual(stats["typed_api_routes"], 8)
+        self.assertIn("agents", stats["schema_coverage_by_namespace"])
+        self.assertIn("cloud", stats["schema_coverage_by_namespace"])
+        self.assertIn("rag", stats["schema_coverage_by_namespace"])
+        self.assertIn("system", stats["schema_coverage_by_namespace"])
+
+    def test_negative_control_untyped_new_api_route_fails_schema_ratchet(self) -> None:
+        router = RouteRegistry()
+        router.register("GET", "/api/legacy_ok", _dummy_handler, namespace="core")
+        router.register("POST", "/api/new_untyped", _dummy_handler, namespace="core")
+        errors, _ = validate_route_schemas(
+            router=router,
+            legacy_untyped_routes={("GET", "/api/legacy_ok")},
+        )
+        self.assertTrue(
+            any("Untyped new API route POST /api/new_untyped" in e for e in errors),
+            errors,
+        )
+
+    def test_positive_control_typed_new_api_route_passes_and_stale_legacy_fails(
+        self,
+    ) -> None:
+        @dataclass(frozen=True)
+        class _NewReq:
+            count: int = 1
+
+        router = RouteRegistry()
+        router.register(
+            "POST",
+            "/api/new_typed",
+            _dummy_handler,
+            namespace="core",
+            request_schema=_NewReq,
+        )
+        errors, stats = validate_route_schemas(
+            router=router,
+            legacy_untyped_routes=set(),
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(stats["typed_api_routes"], 1)
+
+        # Negative control: stale legacy entry for a now-typed route fails ratchet
+        stale_errors, _ = validate_route_schemas(
+            router=router,
+            legacy_untyped_routes={("POST", "/api/new_typed")},
+        )
+        self.assertTrue(
+            any(
+                "Stale legacy untyped route baseline entry POST /api/new_typed" in e
+                for e in stale_errors
+            ),
+            stale_errors,
+        )
 
 
 if __name__ == "__main__":

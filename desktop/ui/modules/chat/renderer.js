@@ -121,7 +121,7 @@ import {
   regeneratePrompt,
   renderRichVisualCard,
 } from "../settings/updater_controller.js";
-import { API_BASE, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
+import { API_BASE, currentOpenFile, sanitizeImageDataUrl, sanitizeUrl } from "../state/store.js";
 import { RightDrawerCoordinator } from "../ui/drawers.js";
 import { chatSessions } from "./history_db.js";
 
@@ -455,7 +455,7 @@ export function executeEditAndRegenerate(userMsgEl, newPrompt, attachments = [])
     timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   };
 
-  (typeof __set_lastSentPrompt === "function" ? __set_lastSentPrompt(newPrompt) : (globalThis.lastSentPrompt = (newPrompt)));
+  __set_lastSentPrompt(newPrompt);
   dispatchChatRequest(newPrompt, botMsgId, attachments, userMsgRecord, isTeam, {
     parentTurnId,
     hasExplicitParent: true,
@@ -1049,6 +1049,15 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   const numCtxStr = Number.isFinite(numCtxRaw) && numCtxRaw > 0 ? Math.round(numCtxRaw).toLocaleString() : "";
   const totalTokRaw = Number(ctxTelemetry.total_tokens_est);
   const totalTokStr = Number.isFinite(totalTokRaw) && totalTokRaw > 0 ? Math.round(totalTokRaw).toLocaleString() : "";
+  const inputBudgetRaw = Number(ctxTelemetry.available_input_tokens);
+  const outputReserveRaw = Number(ctxTelemetry.reserved_output_tokens);
+  const headroomRaw = Number(ctxTelemetry.context_headroom_tokens);
+  const inputBudgetStr = Number.isFinite(inputBudgetRaw) && inputBudgetRaw > 0 ? Math.round(inputBudgetRaw).toLocaleString() : "";
+  const outputReserveStr = Number.isFinite(outputReserveRaw) && outputReserveRaw > 0 ? Math.round(outputReserveRaw).toLocaleString() : "";
+  const headroomStr = Number.isFinite(headroomRaw) && headroomRaw >= 0 ? Math.round(headroomRaw).toLocaleString() : "";
+  const budgetDetail = inputBudgetStr && outputReserveStr && headroomStr
+    ? `${totalTokStr || numCtxStr} > ${inputBudgetStr} input budget (${outputReserveStr} output + ${headroomStr} headroom reserved)`
+    : "";
 
   if (!exceeded && compacted <= 0 && dropped <= 0) {
     hideOverflowBanner();
@@ -1056,7 +1065,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
     return;
   }
 
-  const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}`;
+  const sig = `${activeSessionId || ""}:${policy}:${compacted}:${dropped}:${exceeded ? 1 : 0}:${totalTokStr}:${numCtxStr}:${inputBudgetStr}`;
   banner.dataset.overflowSig = sig;
   if (_dismissedOverflowBannerSig && _dismissedOverflowBannerSig === sig) {
     hideOverflowBanner();
@@ -1073,7 +1082,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
     nextPolicy = "truncate_middle";
     nextPolicyLabel = "Switch to Truncate middle";
     message = numCtxStr
-      ? `Stopped at context limit (${totalTokStr || numCtxStr} / ${numCtxStr} tokens). Increase Context Length or switch policy to continue.`
+      ? `Stopped at context limit (${budgetDetail || `${totalTokStr || numCtxStr} / ${numCtxStr} tokens`}). Increase Context Length or switch policy to continue.`
       : "Stopped at context limit. Increase Context Length or switch policy to continue.";
   } else if (policy === "rolling_window" && dropped > 0) {
     const turnWord = dropped === 1 ? "turn" : "turns";
@@ -1094,7 +1103,7 @@ export function updateComposerOverflowBanner(ctxTelemetry, options) {
   } else if (exceeded) {
     severity = "danger";
     message = numCtxStr
-      ? `Context budget exceeded (${totalTokStr || numCtxStr} / ${numCtxStr} tokens).`
+      ? `Context budget exceeded (${budgetDetail || `${totalTokStr || numCtxStr} / ${numCtxStr} tokens`}).`
       : "Context budget exceeded.";
   }
 
@@ -1943,7 +1952,7 @@ export function updateAssistantMessage(id, text, factcheck, grounding, userPromp
         pre.setAttribute("tabindex", "0");
         pre.setAttribute("role", "region");
         pre.setAttribute("aria-label", "OpenUI source");
-        pre.textContent = String(text || "");
+        pre.textContent = String(text || "").replace(/<\/?openui_generative_ui_spec\b[^>]*>/gi, "");
         srcDetails.appendChild(sum);
         srcDetails.appendChild(pre);
         hybridHost.appendChild(srcDetails);
@@ -2468,7 +2477,7 @@ export function updateAssistantTeamMessage(id, data, userPrompt = "", options = 
   if (data.saved_files && data.saved_files.length > 0) {
     filesHtml = `
       <div class="chat-team-files-list">
-        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (typeof globalThis.currentOpenFile !== "undefined" ? globalThis.currentOpenFile : (typeof window !== "undefined" && typeof window.currentOpenFile !== "undefined" ? window.currentOpenFile : ""))) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
+        ${data.saved_files.map(f => `<button type="button" class="team-file-pill" data-action="open-team-file" data-project-path="${escapeHtml(activeProjectPath || "")}" data-file-path="${escapeHtml(f)}" aria-label="Open project file ${escapeHtml(f)}" aria-current="${f === (typeof projectEditorState !== "undefined" ? projectEditorState.filePath : (currentOpenFile || "")) ? "true" : "false"}">${SVG_ICONS.file} ${escapeHtml(f)}</button>`).join("")}
       </div>
     `;
   }
@@ -3179,7 +3188,7 @@ export function setupProjects() {
         return;
       }
 
-      (typeof __set_projectEditorLoadSeq === "function" ? __set_projectEditorLoadSeq(projectEditorLoadSeq + (1)) : (globalThis.projectEditorLoadSeq = projectEditorLoadSeq + (1)));
+      __set_projectEditorLoadSeq(projectEditorLoadSeq + (1));
       projectEditorState.projectPath = activeProjectPath;
       projectEditorState.filePath = normalizedName;
       projectEditorState.savedContent = "";
@@ -3469,8 +3478,8 @@ export async function activateProject(folderPath, options = {}) {
       activeProjectName = projObj ? projObj.name : (activeProjectPath ? activeProjectPath.split(/[/\\]/).filter(Boolean).pop() || "Workspace" : "");
 
       if (didChangeProject || !activeProjectPath) {
-        (typeof __set_activeProjectFiles === "function" ? __set_activeProjectFiles([]) : (globalThis.activeProjectFiles = ([])));
-        (typeof __set_activeProjectFilesPath === "function" ? __set_activeProjectFilesPath("") : (globalThis.activeProjectFilesPath = ("")));
+        __set_activeProjectFiles([]);
+        __set_activeProjectFilesPath("");
         resetProjectEditorState();
       }
 
@@ -3521,4 +3530,18 @@ export function __set_chatHistory(next) {
 export function __set_projectsData(next) {
   projectsData = next;
   return projectsData;
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("projects-workspaces", {
+    isOpen: () => {
+      const el = document.getElementById("projects-workspaces-drawer");
+      return Boolean(el && !el.classList.contains("collapsed"));
+    },
+    close: (opts = {}) => {
+      if (typeof setProjectsWorkspacesDrawerOpen === "function") {
+        setProjectsWorkspacesDrawerOpen(false, { restoreFocus: opts.restoreFocus !== false });
+      }
+    },
+  });
 }

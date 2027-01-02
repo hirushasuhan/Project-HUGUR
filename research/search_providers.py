@@ -23,7 +23,6 @@ Security Properties (Threats T22, T220):
 
 from __future__ import annotations
 
-import importlib
 import ipaddress
 import json
 import os
@@ -43,10 +42,8 @@ from research import credential_store, net_guard
 _duckduckgo_search_fn: Callable[..., list[dict[str, str]]] | None = None
 
 
-def register_duckduckgo_search_fn(
-    fn: Callable[..., list[dict[str, str]]],
-) -> None:
-    """Register the built-in DuckDuckGo Lite search callable."""
+def register_duckduckgo_search_fn(fn: Callable[..., list[dict[str, str]]]) -> None:
+    """Register a facade-compatible search callable without importing its owner."""
     global _duckduckgo_search_fn
     _duckduckgo_search_fn = fn
 
@@ -845,8 +842,9 @@ class DuckDuckGoLiteProvider(SearchProvider):
             )
         fn = _duckduckgo_search_fn
         if fn is None:
-            mod = importlib.import_module("research.internet_service")
-            fn = mod.search_duckduckgo_lite
+            from research.web_search_builtin import search_duckduckgo_lite
+
+            fn = search_duckduckgo_lite
         return fn(query, max_results=max_results, timeout=timeout)
 
 

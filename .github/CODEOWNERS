@@ -25,9 +25,13 @@
 /tools/apply_ruleset.py @hirushasuhan
 /tools/check_subprocess_win32.py @hirushasuhan
 /tools/check_import_boundaries.py @hirushasuhan
+/tools/check_js_import_boundaries.py @hirushasuhan
 /tools/check_mypy_ratchet.py @hirushasuhan
 /tools/mypy_baseline.json @hirushasuhan
 /tools/check_s110_ratchet.py @hirushasuhan
+/tools/s110_baseline.json @hirushasuhan
+/tools/check_test_sleep_ratchet.py @hirushasuhan
+/tools/test_sleep_baseline.json @hirushasuhan
 /tools/check_release_version.py @hirushasuhan
 /tools/check_dead_css.py @hirushasuhan
 /tools/check_playwright_waits.py @hirushasuhan
@@ -249,3 +253,20 @@
 /research/gguf_utils.py @hirushasuhan
 /research/sidecar_memory_hooks.py @hirushasuhan
 /research/updater_errors.py @hirushasuhan
+# Refactored boundary implementations and verified plugin harness
+/research/_pai_pkg/* @hirushasuhan
+/research/_shell_pkg/* @hirushasuhan
+/research/_multi_agent_pkg/* @hirushasuhan
+/research/_bridge_pkg/* @hirushasuhan
+/research/answer_profiles.py @hirushasuhan
+/research/thinking_engine.py @hirushasuhan
+/research/web_search_builtin.py @hirushasuhan
+/research/harness_benchmark.py @hirushasuhan
+/research/plugin_runtime.py @hirushasuhan
+/research/plugin_paths.py @hirushasuhan
+/research/plugin_search_terms.py @hirushasuhan
+/research/skill_imports.py @hirushasuhan
+/research/skill_optimization.py @hirushasuhan
+/research/_verify_loop_pkg/* @hirushasuhan
+/research/nvidia_signatures.py @hirushasuhan
+/research/nvidia_agent_root.pem @hirushasuhan

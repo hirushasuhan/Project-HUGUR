@@ -1,0 +1,24 @@
+{
+  "status": "blocked",
+  "identity": {
+    "model": "gemma4:e2b",
+    "transport": "loopback_openai",
+    "endpoint": "http://127.0.0.1:11434",
+    "seeds": [
+      42,
+      43
+    ],
+    "temperature": 0,
+    "max_tokens": 256,
+    "timeout_seconds": 45,
+    "corpus_sha256": "44160ac3700ab5378d36a0df5f40ac901d355c997039b43ade5c2195be449899",
+    "seed_control": "request_seed",
+    "grader_version": 2,
+    "response_format": "json_schema_with_supplied_source_ids",
+    "reasoning_effort": "provider_default",
+    "harness_sha256": "eccbe927815eea4d048a2f758d24ae6b12ce6439ca8746be9755549759aeb5fc"
+  },
+  "quality_evaluated": false,
+  "error_type": "RuntimeError",
+  "reason": "Live model availability probe failed. Supply a working model endpoint or configured provider."
+}

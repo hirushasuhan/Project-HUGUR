@@ -29,7 +29,18 @@ export const _modelLoadDrawerState = {
   previewTimer: null,
   previewSeq: 0,
   lastTriggerEl: null,
+  savedPayload: "",
 };
+
+export function _syncLoadSettingsDirtyState() {
+  const drawer = document.getElementById("model-load-settings-drawer");
+  const saveBtn = document.getElementById("btn-load-settings-save");
+  if (!drawer || !saveBtn) return;
+  const dirty = _modelLoadDrawerState.status === "ready" &&
+    JSON.stringify(_collectLoadSettingsPayload()) !== _modelLoadDrawerState.savedPayload;
+  drawer.setAttribute("data-dirty", dirty ? "true" : "false");
+  saveBtn.textContent = dirty ? "Save Changes" : "Save";
+}
 
 export function _isLocalGgufModelEntry(m) {
   if (!m || typeof m !== "object") return false;
@@ -211,6 +222,7 @@ export function _setLoadSettingsControlsDisabled(disabled) {
 }
 
 export function _resetLoadSettingsDrawerInputs() {
+  _modelLoadDrawerState.savedPayload = "";
   _modelLoadDrawerState.nativeCtx = 32768;
   _modelLoadDrawerState.totalLayers = 32;
   _modelLoadDrawerState.hasCustomOverride = false;
@@ -321,6 +333,7 @@ export function _setLoadSettingsDrawerState(state, errorMessage = "") {
 
   if (state === "ready") {
     _setLoadSettingsControlsDisabled(false);
+    _syncLoadSettingsDirtyState();
     if (errBanner) errBanner.classList.add("hidden");
   } else if (state === "error") {
     _setLoadSettingsControlsDisabled(true);
@@ -555,6 +568,8 @@ export function _applyLoadConfigResponseToDrawer(data) {
   _applyLoadSettingsIdleTtlMinutes(eff.idle_ttl_minutes);
 
   if (data.fit) _renderLoadSettingsFitBar(data.fit);
+  _modelLoadDrawerState.savedPayload = JSON.stringify(_collectLoadSettingsPayload());
+  _syncLoadSettingsDirtyState();
 }
 
 export function _scheduleLoadSettingsFitPreview(immediate = false) {
@@ -673,6 +688,7 @@ export function _initModelLoadSettingsDrawer() {
     ctxSlider.addEventListener("input", () => {
       if (_modelLoadDrawerState.status !== "ready") return;
       ctxInput.value = ctxSlider.value;
+      _syncLoadSettingsDirtyState();
       _scheduleLoadSettingsFitPreview();
     });
     ctxInput.addEventListener("input", () => {
@@ -680,6 +696,7 @@ export function _initModelLoadSettingsDrawer() {
       const v = parseInt(ctxInput.value, 10);
       if (Number.isFinite(v)) {
         ctxSlider.value = String(Math.max(512, Math.min(_modelLoadDrawerState.nativeCtx, v)));
+        _syncLoadSettingsDirtyState();
         _scheduleLoadSettingsFitPreview();
       }
     });
@@ -693,13 +710,14 @@ export function _initModelLoadSettingsDrawer() {
       if (nglReadout) {
         nglReadout.textContent = `${nglSlider.value} / ${_modelLoadDrawerState.totalLayers} layers`;
       }
+      _syncLoadSettingsDirtyState();
       _scheduleLoadSettingsFitPreview();
     });
   }
 
   ["load-settings-kv-k", "load-settings-kv-v"].forEach((id) => {
     const sel = document.getElementById(id);
-    if (sel) sel.addEventListener("change", () => _scheduleLoadSettingsFitPreview());
+    if (sel) sel.addEventListener("change", () => { _syncLoadSettingsDirtyState(); _scheduleLoadSettingsFitPreview(); });
   });
 
   const draftSel = document.getElementById("load-settings-draft-model");
@@ -707,6 +725,7 @@ export function _initModelLoadSettingsDrawer() {
     draftSel.addEventListener("change", () => {
       if (_modelLoadDrawerState.status !== "ready") return;
       _syncLoadSettingsDraftUi();
+      _syncLoadSettingsDirtyState();
       _scheduleLoadSettingsFitPreview();
     });
   }
@@ -716,6 +735,7 @@ export function _initModelLoadSettingsDrawer() {
     if (inp) {
       inp.addEventListener("input", () => {
         if (_modelLoadDrawerState.status !== "ready") return;
+        _syncLoadSettingsDirtyState();
         _scheduleLoadSettingsFitPreview();
       });
     }
@@ -728,6 +748,7 @@ export function _initModelLoadSettingsDrawer() {
       if (_modelLoadDrawerState.status !== "ready" || sw.disabled) return;
       const next = sw.getAttribute("aria-checked") !== "true";
       sw.setAttribute("aria-checked", next ? "true" : "false");
+      _syncLoadSettingsDirtyState();
       if (id !== "load-settings-auto-evict") {
         _scheduleLoadSettingsFitPreview();
       }
@@ -745,8 +766,10 @@ export function _initModelLoadSettingsDrawer() {
       } else {
         ttlCustom.classList.add("hidden");
       }
+      _syncLoadSettingsDirtyState();
     });
   }
+  if (ttlCustom) ttlCustom.addEventListener("input", _syncLoadSettingsDirtyState);
 
   const resetBtn = document.getElementById("btn-load-settings-reset");
   if (resetBtn) {
@@ -831,6 +854,7 @@ export function _initModelLoadSettingsDrawer() {
         btn.disabled = _modelLoadDrawerState.status !== "ready";
         btn.textContent = origText;
       }
+      _syncLoadSettingsDirtyState();
     }
   };
 
@@ -971,4 +995,14 @@ export function closeModelLoadSettingsDrawer(opts = {}) {
 }
 if (typeof onDomReady === "function") {
   onDomReady(() => _initModelLoadSettingsDrawer());
+}
+
+if (typeof RightDrawerCoordinator !== "undefined") {
+  RightDrawerCoordinator.register("model-load-settings", {
+    isOpen: () => {
+      const el = document.getElementById("model-load-settings-drawer");
+      return Boolean(el && !el.classList.contains("hidden"));
+    },
+    close: (opts = {}) => closeModelLoadSettingsDrawer({ restoreFocus: opts.restoreFocus !== false }),
+  });
 }

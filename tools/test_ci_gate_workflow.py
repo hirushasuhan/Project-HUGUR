@@ -2557,6 +2557,21 @@ class TestDesktopCiGateWorkflow(unittest.TestCase):
 class TestDesktopCiPathFilter(unittest.TestCase):
     """Tests for tools/detect_desktop_ci_changes.py manifest & AST path filtering."""
 
+    def test_generated_build_bytes_are_excluded_but_invalid_source_is_rejected(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "desktop").mkdir()
+            (root / "desktop" / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
+            generated = root / "desktop" / "src-tauri" / "target" / "assets" / "hash.py"
+            generated.parent.mkdir(parents=True)
+            generated.write_bytes(b"\xff\xfe\x00")
+            self.helper.collect_desktop_ast_research_dependencies(root)
+            (root / "desktop" / "main.py").write_bytes(b"\xff\xfe\x00")
+            with self.assertRaises(self.helper.DependencyDiscoveryError):
+                self.helper.collect_desktop_ast_research_dependencies(root)
+
     @classmethod
     def setUpClass(cls) -> None:
         tools_dir = str(REPO_ROOT / "tools")
@@ -3585,12 +3600,34 @@ class TestMasterRulesetAndDocs(unittest.TestCase):
         windows_ci_text = (
             REPO_ROOT / ".github" / "workflows" / "windows-ci.yml"
         ).read_text(encoding="utf-8")
+        python_lint_block = extract_job_block(windows_ci_text, "python-lint")
+        self.assertIn(
+            "python tools/ci_gate_runner.py tools-suite --profile python-lint",
+            python_lint_block,
+        )
+        self.assertIn(
+            "python tools/ci_gate_runner.py test-sleep-ratchet",
+            python_lint_block,
+        )
+        self.assertNotIn(
+            "python -m unittest tools/test_mypy_ratchet.py",
+            python_lint_block,
+        )
+        python_lint_profile = set(ci_gate_runner.TOOLS_SUITE_PROFILES["python-lint"])
         for lint_suite in (
             "tools/test_mypy_ratchet.py",
             "tools/test_ruff_typing_gate.py",
         ):
             self.assertIn(lint_suite, ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES)
-            self.assertIn(lint_suite, windows_ci_text)
+            self.assertIn(Path(lint_suite).name, python_lint_profile)
+        self.assertIn("test_check_test_sleep_ratchet.py", python_lint_profile)
+        self.assertEqual(
+            ci_gate_runner.TOOLS_PROFILE_ENV.get("python-lint"),
+            {
+                "HUGUR_REQUIRE_MYPY_TESTS": "1",
+                "HUGUR_REQUIRE_RUFF_TESTS": "1",
+            },
+        )
         self.assertIn(
             "tools/test_ui_eslint_gate.py", ci_gate_runner.TOOLS_UNIT_EXCLUDED_FILES
         )
@@ -4465,6 +4502,10 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
         self.assertIn('tools/__init__.py"', cp_block)
         self.assertIn('PYTHONPATH="$BASE_PARITY_DIR"', cp_block)
         self.assertIn('--repo-root "$PWD"', cp_block)
+        self.assertIn(
+            "PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}",
+            cp_block,
+        )
 
         step_script = (
             self._extract_step_run_script(
@@ -4625,6 +4666,282 @@ class TestWorkflowSupplyChainHardening(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(proc_push_bad.returncode, 0)
+
+    def test_codeowners_parity_base_ref_ast_protected_paths_and_superset_scenarios(
+        self,
+    ) -> None:
+        from tools import check_codeowners_parity
+
+        step_script = (
+            self._extract_step_run_script(
+                "codeowners-parity",
+                "Verify CODEOWNERS Security-Boundary Parity",
+            )
+            .replace(
+                'python "${BASE_PARITY_DIR}/tools/check_codeowners_parity.py"',
+                f'"{sys.executable}" "${{BASE_PARITY_DIR}}/tools/check_codeowners_parity.py"',
+            )
+            .replace(
+                "python tools/check_codeowners_parity.py",
+                f'"{sys.executable}" tools/check_codeowners_parity.py',
+            )
+        )
+        bash_bin = self._find_bash_bin()
+
+        with tempfile.TemporaryDirectory(prefix="hugur-pr-parity-") as tmpdir:
+            repo = Path(tmpdir) / "repo"
+            repo.mkdir(parents=True)
+            sentinel_path = Path(tmpdir) / "pr_head_executed.sentinel"
+
+            def _git(*git_args: str) -> str:
+                res = subprocess.run(
+                    ["git", *git_args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return res.stdout.strip()
+
+            # Build a lightweight, self-contained synthetic git repo with stub
+            # files for tracked core/governance paths so the test runs fast and
+            # avoids cloning the full working tree or coupling to unrelated files.
+            stub_paths: set[str] = set()
+            for (
+                _,
+                domain_files,
+            ) in check_codeowners_parity.CORE_SECURITY_BOUNDARY_DOMAINS:
+                stub_paths.update(domain_files)
+            for raw_path in check_codeowners_parity.REQUIRED_GOVERNANCE_PATHS:
+                norm = raw_path.strip().replace("\\", "/").lstrip("/")
+                if norm.endswith("/"):
+                    stub_paths.add(f"{norm}__stub__.txt")
+                elif norm:
+                    stub_paths.add(norm)
+            for rel_path in sorted(stub_paths):
+                target = repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("", encoding="utf-8")
+
+            for rel_script in (
+                "tools/check_codeowners_parity.py",
+                "tools/check_trust_root.py",
+                "tools/check_threat_model_sync.py",
+            ):
+                shutil.copyfile(REPO_ROOT / rel_script, repo / rel_script)
+
+            base_trust_root_text = (repo / "tools" / "check_trust_root.py").read_text(
+                encoding="utf-8"
+            )
+            base_codeowners_text = "* @hirushasuhan\n"
+            base_pre_commit_pattern = (
+                "^("
+                + "|".join(
+                    re.escape(p.rstrip("/")) + ("/.*" if p.endswith("/") else "")
+                    for p in check_trust_root.PROTECTED_TRUST_ROOT_FILES
+                )
+                + ")$"
+            )
+            base_pre_commit_text = textwrap.dedent(
+                f"""\
+                repos:
+                  - repo: local
+                    hooks:
+                      - id: check-trust-root
+                        name: Check Trust Root
+                        entry: python tools/check_trust_root.py
+                        language: system
+                        pass_filenames: false
+                        files: '{base_pre_commit_pattern}'
+                """
+            )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                base_codeowners_text, encoding="utf-8"
+            )
+            (repo / ".pre-commit-config.yaml").write_text(
+                base_pre_commit_text, encoding="utf-8"
+            )
+
+            _git("init")
+            _git("config", "user.email", "ci@example.com")
+            _git("config", "user.name", "CI")
+            _git("add", ".")
+            _git("commit", "-m", "synthetic base parity repo")
+            c0 = _git("rev-parse", "HEAD")
+
+            def _run_pr_parity(
+                base_sha: str,
+                *,
+                pr_labels: str = "",
+            ) -> subprocess.CompletedProcess[str]:
+                env_pr = dict(os.environ)
+                env_pr.update(
+                    {
+                        "EVENT_NAME": "pull_request",
+                        "PR_BASE_SHA": base_sha,
+                        "PR_LABELS": pr_labels,
+                    }
+                )
+                return subprocess.run(
+                    [bash_bin, "-c", step_script],
+                    cwd=repo,
+                    env=env_pr,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            new_gate_workflow = textwrap.dedent(
+                """\
+                name: Synthetic New Gate CI
+                on: [pull_request]
+                jobs:
+                  new-gate:
+                    runs-on: ubuntu-latest
+                    steps:
+                      - name: Run new gate
+                        run: python tools/check_new_gate.py
+                """
+            )
+
+            # Scenario 1: PR invokes new gate script WITHOUT registering it in
+            # PR HEAD tools/check_trust_root.py -> must fail closed.
+            (repo / "tools" / "check_new_gate.py").write_text(
+                'print("new gate ok")\n', encoding="utf-8"
+            )
+            (repo / ".github" / "workflows" / "synthetic-new-gate.yml").write_text(
+                new_gate_workflow, encoding="utf-8"
+            )
+            _git(
+                "add",
+                "tools/check_new_gate.py",
+                ".github/workflows/synthetic-new-gate.yml",
+            )
+            _git("commit", "-m", "add unregistered workflow gate")
+            proc_unregistered = _run_pr_parity(c0)
+            self.assertNotEqual(
+                proc_unregistered.returncode,
+                0,
+                "Unregistered PR workflow gate script must fail codeowners-parity",
+            )
+            self.assertIn("tools/check_new_gate.py", proc_unregistered.stdout)
+
+            # Scenario 2: PR registers new gate in PR HEAD tools/check_trust_root.py,
+            # .github/CODEOWNERS, and .pre-commit-config.yaml -> passes from BASE_REF.
+            updated_trust_root = base_trust_root_text.replace(
+                '    "tools/check_codeowners_parity.py",\n',
+                '    "tools/check_codeowners_parity.py",\n    "tools/check_new_gate.py",\n',
+            )
+            self.assertEqual(
+                updated_trust_root.count('"tools/check_new_gate.py"'),
+                2,
+                "Expected tools/check_new_gate.py in both REQUIRED_CODEOWNERS_PATHS and PROTECTED_TRUST_ROOT_FILES",
+            )
+            (repo / "tools" / "check_trust_root.py").write_text(
+                updated_trust_root, encoding="utf-8"
+            )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                base_codeowners_text + "/tools/check_new_gate.py @hirushasuhan\n",
+                encoding="utf-8",
+            )
+            updated_pre_commit = base_pre_commit_text.replace(
+                ")$'",
+                "|tools/check_new_gate\\.py)$'",
+                1,
+            )
+            self.assertNotEqual(updated_pre_commit, base_pre_commit_text)
+            (repo / ".pre-commit-config.yaml").write_text(
+                updated_pre_commit, encoding="utf-8"
+            )
+            _git(
+                "add",
+                "tools/check_trust_root.py",
+                ".github/CODEOWNERS",
+                ".pre-commit-config.yaml",
+            )
+            _git("commit", "-m", "register new workflow gate in PR HEAD")
+            c1 = _git("rev-parse", "HEAD")
+
+            proc_registered = _run_pr_parity(c0)
+            self.assertEqual(
+                proc_registered.returncode,
+                0,
+                f"Registered PR workflow gate must pass from BASE_REF:\nSTDOUT:\n{proc_registered.stdout}\nSTDERR:\n{proc_registered.stderr}",
+            )
+            self.assertIn("CODEOWNERS PARITY VERDICT: PASS", proc_registered.stdout)
+
+            # Scenario 3: PR removes a BASE_REF protected entry (tools/check_new_gate.py
+            # relative to c1). Must fail closed without trust-root-approved and list
+            # the removed path, and pass when trust-root-approved is present.
+            _git(
+                "rm",
+                "tools/check_new_gate.py",
+                ".github/workflows/synthetic-new-gate.yml",
+            )
+            (repo / "tools" / "check_trust_root.py").write_text(
+                base_trust_root_text, encoding="utf-8"
+            )
+            (repo / ".github" / "CODEOWNERS").write_text(
+                base_codeowners_text, encoding="utf-8"
+            )
+            (repo / ".pre-commit-config.yaml").write_text(
+                base_pre_commit_text, encoding="utf-8"
+            )
+            _git(
+                "add",
+                "tools/check_trust_root.py",
+                ".github/CODEOWNERS",
+                ".pre-commit-config.yaml",
+            )
+            _git("commit", "-m", "retire synthetic workflow gate")
+
+            proc_removed_unapproved = _run_pr_parity(c1, pr_labels="")
+            self.assertNotEqual(
+                proc_removed_unapproved.returncode,
+                0,
+                "Removing BASE_REF protected path without trust-root-approved must fail closed",
+            )
+            self.assertIn("tools/check_new_gate.py", proc_removed_unapproved.stderr)
+            self.assertIn("trust-root-approved", proc_removed_unapproved.stderr)
+
+            proc_removed_approved = _run_pr_parity(c1, pr_labels="trust-root-approved")
+            self.assertEqual(
+                proc_removed_approved.returncode,
+                0,
+                f"Authorized removal with trust-root-approved must pass:\nSTDOUT:\n{proc_removed_approved.stdout}\nSTDERR:\n{proc_removed_approved.stderr}",
+            )
+            self.assertIn(
+                "CODEOWNERS PARITY VERDICT: PASS", proc_removed_approved.stdout
+            )
+
+            # Scenario 4: PR injects a function call / non-literal expression into
+            # PROTECTED_TRUST_ROOT_FILES -> fails closed in AST parser without executing
+            # PR HEAD code.
+            tampered_expr = (
+                f'    (__import__("pathlib").Path({str(sentinel_path)!r})'
+                '.write_text("executed", encoding="utf-8") or "tools/check_codeowners_parity.py"),\n'
+            )
+            tampered_trust_root = base_trust_root_text.replace(
+                '    "tools/check_codeowners_parity.py",\n',
+                tampered_expr,
+            )
+            (repo / "tools" / "check_trust_root.py").write_text(
+                tampered_trust_root, encoding="utf-8"
+            )
+            _git("add", "tools/check_trust_root.py")
+            _git("commit", "-m", "inject non-literal call into check_trust_root.py")
+
+            proc_tampered = _run_pr_parity(c0, pr_labels="trust-root-approved")
+            self.assertNotEqual(
+                proc_tampered.returncode,
+                0,
+                "Non-literal expression in PR HEAD check_trust_root.py must fail closed",
+            )
+            self.assertIn("disallowed non-literal AST", proc_tampered.stderr)
+            self.assertFalse(
+                sentinel_path.exists(),
+                "PR HEAD Python code must never be executed by codeowners-parity",
+            )
 
     def test_packaging_ci_pins_inno_setup_with_sha256_verification(self) -> None:
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")

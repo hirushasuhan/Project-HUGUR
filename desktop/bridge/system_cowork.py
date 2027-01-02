@@ -347,9 +347,15 @@ def _finalize_cowork_task(
                 exc_info=True,
             )
 
-    _cowork_orchestrator.complete_task(
+    completed = _cowork_orchestrator.complete_task(
         task_id, summary=final_summary, deliverables=deliv
     )
+    if not completed:
+        _publish_cowork_event(task_id, action="verification_failed")
+        append_log(
+            f"[CoworkDaemon] Task #{task_id} did not pass completion verification."
+        )
+        return
     _publish_cowork_event(task_id, action="complete")
     try:
         _skill_learner.learn_from_sprint(

@@ -1,0 +1,212 @@
+name: AI PR Auto-Update & Conflict Sync
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      max_updates:
+        description: "Max out-of-date PRs to update in this run"
+        required: false
+        default: "3"
+        type: string
+
+concurrency:
+  group: ai-pr-auto-update-master
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-outdated-prs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted master branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+
+      - name: Cache trusted AI bot script from master
+        run: |
+          mkdir -p /tmp/trusted-bot
+          cp .github/scripts/ai_pr_bot.py /tmp/trusted-bot/ai_pr_bot.py
+
+      - name: Auto-update behind PRs & resolve safe conflicts
+        env:
+          GH_TOKEN: ${{ secrets.BOT_PAT || secrets.GITHUB_TOKEN }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          REPO: ${{ github.repository }}
+          MAX_UPDATES: ${{ github.event.inputs.max_updates || '3' }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import time
+
+          repo = os.environ["REPO"]
+          try:
+              max_updates = max(1, min(10, int(os.environ.get("MAX_UPDATES", "3"))))
+          except ValueError:
+              max_updates = 3
+
+          def gh_json(endpoint: str) -> object:
+              out = subprocess.check_output(["gh", "api", endpoint], text=True)
+              return json.loads(out)
+
+          time.sleep(12)
+
+          raw_prs = gh_json(f"repos/{repo}/pulls?state=open&base=master&per_page=30")
+          if not isinstance(raw_prs, list):
+              print("No open PRs found.")
+              raise SystemExit(0)
+
+          candidates: list[dict] = []
+          for item in raw_prs:
+              if item.get("draft"):
+                  continue
+              head_repo = (item.get("head") or {}).get("repo") or {}
+              if head_repo.get("full_name") != repo:
+                  continue
+
+              num = item["number"]
+              detail = gh_json(f"repos/{repo}/pulls/{num}")
+              if not isinstance(detail, dict):
+                  continue
+
+              state = detail.get("mergeable_state")
+              if state in (None, "unknown"):
+                  time.sleep(5)
+                  detail = gh_json(f"repos/{repo}/pulls/{num}")
+                  if not isinstance(detail, dict):
+                      continue
+                  state = detail.get("mergeable_state")
+
+              if state not in ("behind", "dirty"):
+                  continue
+
+              labels = {lbl["name"] for lbl in (detail.get("labels") or []) if isinstance(lbl, dict)}
+              author = ((detail.get("user") or {}).get("login")) or ""
+              head_ref = ((detail.get("head") or {}).get("ref")) or ""
+              is_stitch = (
+                  "stitch-loop" in labels
+                  or author in ("google-labs-stitch", "google-labs-stitch[bot]")
+                  or head_ref.startswith("stitch/")
+              )
+              has_automerge = detail.get("auto_merge") is not None
+              is_ai_approved = "ai-approved" in labels
+
+              if has_automerge:
+                  prio = 0
+              elif is_ai_approved:
+                  prio = 1
+              elif is_stitch:
+                  prio = 2
+              else:
+                  prio = 3
+
+              candidates.append({
+                  "number": num,
+                  "state": state,
+                  "head_ref": head_ref,
+                  "head_sha": ((detail.get("head") or {}).get("sha")) or "",
+                  "prio": prio,
+                  "has_automerge": has_automerge,
+              })
+
+          if not candidates:
+              print("All open same-repo PRs are already up-to-date.")
+              raise SystemExit(0)
+
+          candidates.sort(key=lambda x: (x["prio"], x["number"]))
+
+          has_ready_behind = any(c["has_automerge"] and c["state"] == "behind" for c in candidates)
+          effective_cap = 1 if has_ready_behind else max_updates
+
+          updated_count = 0
+          conflict_resolved_count = 0
+
+          subprocess.run(["git", "config", "user.name", "hugur-ai-bot[bot]"], check=True)
+          subprocess.run(["git", "config", "user.email", "hugur-ai-bot@users.noreply.github.com"], check=True)
+
+          for pr in candidates:
+              if updated_count >= effective_cap:
+                  break
+
+              num = pr["number"]
+              state = pr["state"]
+              head_ref = pr["head_ref"]
+              head_sha = pr["head_sha"]
+
+              if state == "behind":
+                  print(f"Updating behind PR #{num} ({head_ref}) via GitHub update-branch API...")
+                  res = subprocess.run(
+                      [
+                          "gh", "api", "-X", "PUT",
+                          f"repos/{repo}/pulls/{num}/update-branch",
+                          "-f", f"expected_head_sha={head_sha}",
+                      ],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if res.returncode == 0:
+                      print(f"[OK] Updated branch for PR #{num}.")
+                      updated_count += 1
+                  else:
+                      print(f"[SKIP] Could not auto-update PR #{num}: {res.stderr.strip()}")
+                  continue
+
+              if state == "dirty" and conflict_resolved_count < 1:
+                  print(f"Attempting safe AI conflict resolution for dirty PR #{num} ({head_ref})...")
+                  subprocess.run(["git", "fetch", "origin", head_ref], check=False)
+                  co = subprocess.run(
+                      ["git", "checkout", "-B", f"ai-sync-pr-{num}", f"origin/{head_ref}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if co.returncode != 0:
+                      print(f"[SKIP] Checkout failed for PR #{num}: {co.stderr.strip()}")
+                      continue
+
+                  last_msg = subprocess.check_output(["git", "log", "-1", "--pretty=%B"], text=True)
+                  if "[ai-conflict-resolved]" in last_msg or "[ai-sync]" in last_msg:
+                      print(f"[SKIP] PR #{num} last commit is already from AI bot.")
+                      subprocess.run(["git", "checkout", "master"], check=False)
+                      continue
+
+                  res = subprocess.run(
+                      ["python3", "/tmp/trusted-bot/ai_pr_bot.py", "resolve", "master"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  print(res.stdout)
+                  if res.stderr:
+                      print(res.stderr)
+
+                  if res.returncode == 0 and (
+                      "RESOLVED_CONFLICTS=" in res.stdout or "MERGED_CLEANLY=" in res.stdout
+                  ):
+                      push = subprocess.run(
+                          ["git", "push", "origin", f"HEAD:{head_ref}"],
+                          capture_output=True,
+                          text=True,
+                      )
+                      if push.returncode == 0:
+                          print(f"[OK] Pushed conflict resolution for PR #{num}.")
+                          updated_count += 1
+                          conflict_resolved_count += 1
+                      else:
+                          print(f"[SKIP] Push failed for PR #{num}: {push.stderr.strip()}")
+                  else:
+                      print(f"[SKIP] PR #{num} conflict requires manual resolution (exit={res.returncode}).")
+
+                  subprocess.run(["git", "merge", "--abort"], capture_output=True, check=False)
+                  subprocess.run(["git", "checkout", "master"], check=False)
+
+          print(f"Done. Updated/synced {updated_count} PR(s).")
+          PY
