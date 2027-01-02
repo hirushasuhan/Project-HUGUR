@@ -646,15 +646,30 @@ function _getLoadSettingsRestoreFocusFallback() {
   );
 }
 
+function _getDisclosureOverlayController() {
+  return typeof _modelsLoadSettingsDrawerHooks !== "undefined" &&
+    typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function"
+    ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController()
+    : globalThis.DisclosureOverlayController;
+}
+
+function _getModalA11yController() {
+  return typeof _modelsLoadSettingsDrawerHooks !== "undefined" &&
+    typeof _modelsLoadSettingsDrawerHooks.get__modalA11yController === "function"
+    ? _modelsLoadSettingsDrawerHooks.get__modalA11yController()
+    : globalThis._modalA11yController;
+}
+
 export function _initModelLoadSettingsDrawer() {
   if (_modelLoadDrawerState.initialized) return;
   _modelLoadDrawerState.initialized = true;
 
+  const DisclosureOverlayController = _getDisclosureOverlayController();
   const managedByDisclosure =
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" &&
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register === "function";
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.register === "function";
   if (managedByDisclosure) {
-    (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).register("model-load-settings-drawer", {
+    DisclosureOverlayController.register("model-load-settings-drawer", {
       panel: "#model-load-settings-drawer",
       hiddenClass: "hidden",
       initialFocus: "#btn-close-load-settings-drawer",
@@ -912,12 +927,13 @@ export async function openModelLoadSettingsDrawer(modelName) {
   _resetLoadSettingsDrawerInputs();
   _setLoadSettingsDrawerState("loading");
 
+  const DisclosureOverlayController = _getDisclosureOverlayController();
   const managedByDisclosure =
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" &&
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has === "function" &&
-    (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("model-load-settings-drawer");
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.has === "function" &&
+    DisclosureOverlayController.has("model-load-settings-drawer");
   if (managedByDisclosure) {
-    (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).open("model-load-settings-drawer", {
+    DisclosureOverlayController.open("model-load-settings-drawer", {
       trigger: _modelLoadDrawerState.lastTriggerEl,
       focus: true,
     });
@@ -963,19 +979,21 @@ export function closeModelLoadSettingsDrawer(opts = {}) {
     _modelLoadDrawerState.previewTimer = null;
   }
   _modelLoadDrawerState.status = "idle";
+  const _modalA11yController = _getModalA11yController();
   if (
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get__modalA11yController === "function" ? _modelsLoadSettingsDrawerHooks.get__modalA11yController() : globalThis._modalA11yController) !== "undefined" &&
-    (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get__modalA11yController === "function" ? _modelsLoadSettingsDrawerHooks.get__modalA11yController() : globalThis._modalA11yController) &&
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get__modalA11yController === "function" ? _modelsLoadSettingsDrawerHooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync === "function"
+    typeof _modalA11yController !== "undefined" &&
+    _modalA11yController &&
+    typeof _modalA11yController.closeModalSync === "function"
   ) {
-    (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get__modalA11yController === "function" ? _modelsLoadSettingsDrawerHooks.get__modalA11yController() : globalThis._modalA11yController).closeModalSync(drawer, { skipRestoreFocus: true });
+    _modalA11yController.closeModalSync(drawer, { skipRestoreFocus: true });
   }
+  const DisclosureOverlayController = _getDisclosureOverlayController();
   const managedByDisclosure =
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController) !== "undefined" &&
-    typeof (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has === "function" &&
-    (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).has("model-load-settings-drawer");
+    typeof DisclosureOverlayController !== "undefined" &&
+    typeof DisclosureOverlayController.has === "function" &&
+    DisclosureOverlayController.has("model-load-settings-drawer");
   if (managedByDisclosure) {
-    (typeof _modelsLoadSettingsDrawerHooks !== "undefined" && typeof _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController === "function" ? _modelsLoadSettingsDrawerHooks.get_DisclosureOverlayController() : globalThis.DisclosureOverlayController).close("model-load-settings-drawer", {
+    DisclosureOverlayController.close("model-load-settings-drawer", {
       restoreFocus: opts.restoreFocus !== false,
     });
     return;
