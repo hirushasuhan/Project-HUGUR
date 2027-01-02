@@ -1661,3 +1661,16 @@ T246 combined-alias follow-up: trusted workspace spellings include the original 
 | Elevation of privilege | `desktop/scripts/validate_bridge_routes.py` enforces a CI schema ratchet blocking new untyped `/api/*` routes from landing without a declared `request_schema`/`query_schema`/`response_schema`. | Baseline updates can be requested in PR review; CI enforces that baseline entries match live routes without stale drift. |
 
 Verified by `tests/test_bridge_route_contracts.py` (`TestBridgeRouteSchemaAndErrorContracts`), `desktop/scripts/test_validate_bridge_routes.py`, and `tests/test_desktop_ui_sse_stream.mjs` (consuming Python-generated SSE fixtures with positive and negative controls).
+
+### T251 — Persistent session metadata index and bounded `GET /api/sessions` summary projection (B1/B7; 2027-01-02)
+
+| STRIDE | Threat and implemented control | Residual gap |
+| --- | --- | --- |
+| Spoofing | `GET /api/sessions` continues to execute behind B1 `Host`/`Origin` and `X-PAI-Token` authentication (`403` before query parsing or index reads). | Any local same-user process holding the bridge token remains an authorized B1 caller. |
+| Tampering | `.sessions_index.json` is written atomically via `_atomic_write_json` inside `sessions_dir` (`is_relative_to(base)` containment), validates schema/types on load, reconciles `(st_mtime_ns, st_size, st_ino)` stat signatures against flat JSON and WAL files on every read, and rebuilds cleanly if deleted or corrupted. | Same-user local filesystem edits or TOCTOU races under `~/.pai/sessions` remain possible (`T48`). |
+| Repudiation | Index rebuilds and stat/parse errors emit structured debug diagnostics via `_log.debug` without masking malformed requests (`400` on invalid `status`, `limit`, or `offset`). | Diagnostics are stored locally without tamper-evident external audit logging. |
+| Information disclosure | `GET /api/sessions` omits full `messages` arrays by default (returning only metadata summaries and pagination counts) unless callers explicitly opt in via `include_messages=true`; internal stat fields (`flat_stat`, `wal_stat`) are stripped from responses. | `.sessions_index.json` stores session titles, tags, and timestamps in plaintext under `~/.pai/sessions` protected by OS user-profile ACLs. |
+| Denial of service | Warm `GET /api/sessions` serves bounded pages (`limit` default `200`, max `500`; negative/non-integer `limit`/`offset` rejected with HTTP `400`) without parsing full session message histories, reducing response size and latency; lock ordering (`get_session_lock` before `_session_index_lock`) avoids deadlocks under concurrent mutations. | A cold rebuild after index deletion still performs one-time `O(S)` disk parsing of existing session files. |
+| Elevation of privilege | Dot-prefixed `.sessions_index.json` is ignored by session ID scans (`_list_session_ids_on_disk` and `_scan_session_disk_stats`) so the index file cannot be addressed or mutated as a session ID. | Local callers with `X-PAI-Token` can still request `include_messages=true` for paginated sessions within B1 authorization. |
+
+Verified by `tests/test_sessions_metadata_index.py`, `research/tests/test_session_persistence.py`, and `desktop/tests/browser/test_chat_archiving.py`.

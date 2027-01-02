@@ -165,6 +165,23 @@ def get_path_startswith_api_chat_attachments(self: Any, ctx: RouteContext) -> No
     )
 
 
+def _parse_non_negative_int_query_param(
+    query_params: dict[str, list[str]],
+    name: str,
+    default: int,
+) -> tuple[int | None, str | None]:
+    if name not in query_params:
+        return default, None
+    raw_list = query_params.get(name) or []
+    raw = str(raw_list[0]).strip() if raw_list else ""
+    if not raw or not re.fullmatch(r"-?\d+", raw):
+        return None, f"Invalid {name} parameter. Must be a non-negative integer."
+    val = int(raw)
+    if val < 0:
+        return None, f"Invalid {name} parameter. Must be a non-negative integer."
+    return val, None
+
+
 def get_sessions(self: Any, ctx: RouteContext) -> None:
     query_params = ctx.query_params
     status_filter = (
@@ -179,52 +196,68 @@ def get_sessions(self: Any, ctx: RouteContext) -> None:
             status=400,
         )
         return
-    sess_mtimes: dict[str, float] = {}
-    for f in _chat_job_manager.sessions_dir.glob("*.json"):
-        if f.name.endswith("_dag.json") or f.name.startswith("."):
-            continue
-        try:
-            sid = f.stem
-            mtime = os.path.getmtime(f)
-            if sid not in sess_mtimes or mtime > sess_mtimes[sid]:
-                sess_mtimes[sid] = mtime
-        except OSError:
-            _log.debug(
-                "PAIBridgeHandler.do_GET /api/sessions stat failed",
-                exc_info=True,
-            )
-    for wf in _chat_job_manager.sessions_dir.glob("*_dag.wal.jsonl"):
-        if wf.name.startswith("."):
-            continue
-        try:
-            sid = wf.name[: -len("_dag.wal.jsonl")]
-            if not sid:
-                continue
-            mtime = os.path.getmtime(wf)
-            if sid not in sess_mtimes or mtime > sess_mtimes[sid]:
-                sess_mtimes[sid] = mtime
-        except OSError:
-            _log.debug(
-                "PAIBridgeHandler.do_GET /api/sessions WAL stat failed",
-                exc_info=True,
-            )
-    sess_list = []
-    for sid, _ in sorted(sess_mtimes.items(), key=lambda kv: kv[1], reverse=True):
-        try:
-            loaded = _chat_job_manager.load_flat_session(sid)
-            if isinstance(loaded, dict):
-                is_arch = bool(loaded.get("archived", False))
-                if status_filter == "active" and is_arch:
-                    continue
-                if status_filter == "archived" and not is_arch:
-                    continue
-                sess_list.append(loaded)
-        except Exception:
-            _log.debug(
-                "PAIBridgeHandler.do_GET (line 4845) suppressed exception",
-                exc_info=True,
-            )
-    self._send_json({"success": True, "sessions": sess_list})
+
+    default_limit = int(getattr(_chat_job_manager, "DEFAULT_SESSIONS_LIMIT", 200))
+    max_limit = int(getattr(_chat_job_manager, "MAX_SESSIONS_LIMIT", 500))
+
+    parsed_limit, limit_err = _parse_non_negative_int_query_param(
+        query_params, "limit", default_limit
+    )
+    if limit_err is not None or parsed_limit is None:
+        self._send_json(
+            {"success": False, "error": limit_err or "Invalid limit parameter."},
+            status=400,
+        )
+        return
+    limit = min(parsed_limit, max_limit)
+
+    parsed_offset, offset_err = _parse_non_negative_int_query_param(
+        query_params, "offset", 0
+    )
+    if offset_err is not None or parsed_offset is None:
+        self._send_json(
+            {"success": False, "error": offset_err or "Invalid offset parameter."},
+            status=400,
+        )
+        return
+    offset = parsed_offset
+
+    include_messages_raw = (
+        (query_params.get("include_messages", [""])[0] or "").strip().lower()
+    )
+    include_messages = include_messages_raw in ("1", "true", "yes")
+
+    page_items, total = _chat_job_manager.list_session_summaries(
+        status=status_filter,
+        limit=limit,
+        offset=offset,
+    )
+
+    if include_messages:
+        sess_list: list[dict[str, Any]] = []
+        for sid, _summary in page_items:
+            try:
+                loaded = _chat_job_manager.load_flat_session(sid)
+                if isinstance(loaded, dict):
+                    sess_list.append(loaded)
+            except Exception:
+                _log.debug(
+                    "PAIBridgeHandler.do_GET /api/sessions include_messages load failed",
+                    exc_info=True,
+                )
+    else:
+        sess_list = [summary for _sid, summary in page_items]
+
+    self._send_json(
+        {
+            "success": True,
+            "sessions": sess_list,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "has_more": (offset + len(page_items)) < total,
+        }
+    )
 
 
 def get_path_startswith_api_sessions_and_path_endswith_dag(
