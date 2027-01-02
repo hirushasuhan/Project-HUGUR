@@ -932,9 +932,27 @@ const _LAZY_ASYNC_STUBS = Object.freeze(
 
 const _ALLOWED_LAZY_STUBS = new Map(_LAZY_ASYNC_STUBS);
 
+const _LAZY_STUB_NAMESPACE = Object.create(null);
+
+function _ensureLazyStubNamespaceOnGlobal() {
+  if (!Object.prototype.hasOwnProperty.call(globalThis, "__HUGUR_LAZY_STUBS__")) {
+    try {
+      Object.defineProperty(globalThis, "__HUGUR_LAZY_STUBS__", {
+        value: _LAZY_STUB_NAMESPACE,
+        writable: false,
+        configurable: true,
+        enumerable: false,
+      });
+    } catch {
+      /* ignore read-only host globals */
+    }
+  }
+}
+
 /**
- * Register a frozen allow-listed async proxy on `globalThis` that loads a feature
- * on first call and forwards to the real implementation.
+ * Register a frozen allow-listed async proxy on `globalThis` (non-enumerable) and
+ * `globalThis.__HUGUR_LAZY_STUBS__` that loads a feature on first call and forwards
+ * to the real implementation.
  * @param {string} fnName
  * @param {string} featureKey
  */
@@ -960,12 +978,14 @@ export function registerLazyAsyncStub(fnName, featureKey) {
   };
   stub.__hugurLazyStub = featureKey;
   Object.freeze(stub);
+  _ensureLazyStubNamespaceOnGlobal();
+  _LAZY_STUB_NAMESPACE[fnName] = stub;
   try {
     Object.defineProperty(globalThis, fnName, {
       value: stub,
       writable: true,
       configurable: true,
-      enumerable: true,
+      enumerable: false,
     });
   } catch {
     // Ignore non-configurable properties
@@ -990,25 +1010,46 @@ export function setupLazyFeatureTriggers() {
           value: [],
           writable: true,
           configurable: true,
-          enumerable: true,
+          enumerable: false,
         });
       } catch {
         /* ignore read-only host globals */
       }
     }
     if (!("activePresetId" in globalThis)) {
-      let initialPresetId;
-      try {
-        initialPresetId = localStorage.getItem("hugur_active_preset_id") || "";
-      } catch {
-        initialPresetId = "";
-      }
       try {
         Object.defineProperty(globalThis, "activePresetId", {
-          value: initialPresetId,
-          writable: true,
+          get() {
+            const presetsMod = getLoadedFeatureModule("presets");
+            if (presetsMod && typeof presetsMod.activePresetId === "string") {
+              return presetsMod.activePresetId;
+            }
+            try {
+              return (typeof localStorage !== "undefined" && localStorage.getItem("hugur_active_preset_id")) || "";
+            } catch {
+              return "";
+            }
+          },
+          set(next) {
+            const normalized = typeof next === "string" ? next.trim() : "";
+            const presetsMod = getLoadedFeatureModule("presets");
+            if (presetsMod && typeof presetsMod.__set_activePresetId === "function") {
+              presetsMod.__set_activePresetId(normalized);
+            }
+            try {
+              if (typeof localStorage !== "undefined") {
+                if (normalized) {
+                  localStorage.setItem("hugur_active_preset_id", normalized);
+                } else {
+                  localStorage.removeItem("hugur_active_preset_id");
+                }
+              }
+            } catch {
+              /* ignore */
+            }
+          },
           configurable: true,
-          enumerable: true,
+          enumerable: false,
         });
       } catch {
         /* ignore read-only host globals */
@@ -1069,12 +1110,14 @@ export function setupLazyFeatureTriggers() {
       };
       devLogOpenStub.__hugurLazyStub = "health_logs";
       Object.freeze(devLogOpenStub);
+      _ensureLazyStubNamespaceOnGlobal();
+      _LAZY_STUB_NAMESPACE.openDeveloperLogDrawer = devLogOpenStub;
       try {
         Object.defineProperty(globalThis, "openDeveloperLogDrawer", {
           value: devLogOpenStub,
           writable: true,
           configurable: true,
-          enumerable: true,
+          enumerable: false,
         });
       } catch {
         /* ignore read-only host globals */

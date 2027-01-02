@@ -2013,17 +2013,21 @@ export function switchTab(tab) {
 }
 
 export function syncSettingsCategoryTabDom(categoryKey) {
-  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
-  document.querySelectorAll(".settings-category-tab").forEach((btn) => {
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return false;
+  const tabs = document.querySelectorAll(".settings-category-tab");
+  const panels = document.querySelectorAll(".settings-tab-panel");
+  if (tabs.length === 0 && panels.length === 0) return false;
+  tabs.forEach((btn) => {
     const isSelected = btn.getAttribute("data-settings-tab") === categoryKey;
     btn.classList.toggle("active", isSelected);
     btn.setAttribute("aria-selected", isSelected ? "true" : "false");
     btn.setAttribute("tabindex", isSelected ? "0" : "-1");
   });
-  document.querySelectorAll(".settings-tab-panel").forEach((panel) => {
+  panels.forEach((panel) => {
     const isSelected = panel.getAttribute("data-settings-panel") === categoryKey;
     panel.classList.toggle("hidden", !isSelected);
   });
+  return true;
 }
 
 // 2. Chat System with Native AI Team & Slash Commands Integration

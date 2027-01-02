@@ -752,6 +752,11 @@ describe("13. Lazy feature contracts, deferred stylesheets, & HugurMarkdownCore 
       assert.equal(typeof globalThis.showPaiModal, "function");
       assert.equal(Object.isFrozen(globalThis.showPaiModal), true, "Registered lazy async stub must be frozen");
       assert.equal(globalThis.showPaiModal.__hugurLazyStub, "trust_drawer");
+      const stubDesc = Object.getOwnPropertyDescriptor(globalThis, "showPaiModal");
+      assert.equal(stubDesc?.enumerable, false, "Registered lazy async stub must be non-enumerable on globalThis");
+      const nsDesc = Object.getOwnPropertyDescriptor(globalThis, "__HUGUR_LAZY_STUBS__");
+      assert.equal(nsDesc?.enumerable, false, "__HUGUR_LAZY_STUBS__ namespace must be non-enumerable on globalThis");
+      assert.equal(globalThis.__HUGUR_LAZY_STUBS__?.showPaiModal, globalThis.showPaiModal);
     } finally {
       if (orig) Object.defineProperty(globalThis, "showPaiModal", orig);
       else delete globalThis.showPaiModal;

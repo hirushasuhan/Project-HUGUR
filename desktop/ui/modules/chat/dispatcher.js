@@ -36,7 +36,7 @@ import { _scrollMessagesListToBottom, chatForm, chatInput, isMessagesListSticky,
 import { connectStatusStream, hasPendingBackgroundTasks, isAppWindowHidden } from "../client/lifecycle.js";
 import { callIfLoaded, ensureFeature, ensurePreviewHost, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
 import { refreshMemoryOptimizerPill } from "../models/header_memory.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, getStoredActivePresetId } from "../state/store.js";
 import { chatSessions } from "./history_db.js";
 
 // -----------------------------------------------------------------------------
@@ -175,8 +175,21 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     const targetSessionObj = Array.isArray(chatSessions) ? chatSessions.find((s) => s && s.id === targetSessionId) : null;
     const isEphemeralSession = Boolean(targetSessionObj && targetSessionObj.ephemeral);
     const _getMod = (name) => (typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule(name) : null);
+    const _readFallbackPresetId = () =>
+      typeof getStoredActivePresetId === "function" ? getStoredActivePresetId() : (globalThis.activePresetId || "");
+    const _presetsModInitial = _getMod("presets");
+    const _candidatePresetId =
+      (_presetsModInitial ? _presetsModInitial.activePresetId : _readFallbackPresetId()) ||
+      (targetSessionObj && typeof targetSessionObj.presetId === "string" ? targetSessionObj.presetId.trim() : "") ||
+      "";
     if (typeof ensureFeature === "function") {
-      const _neededFeatures = ["hardware_fit", "presets", "compare", "documents_drawer"].filter((name) => !_getMod(name));
+      const _neededFeatures = [];
+      if (_candidatePresetId && !_presetsModInitial) {
+        _neededFeatures.push("presets");
+      }
+      if (activeRagCollectionIds && activeRagCollectionIds.size > 0 && !_getMod("documents_drawer")) {
+        _neededFeatures.push("documents_drawer");
+      }
       if (_neededFeatures.length > 0) {
         await Promise.allSettled(_neededFeatures.map((name) => ensureFeature(name)));
       }
@@ -190,7 +203,8 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
       (_hwMod ? _hwMod.activeModel : globalThis.activeModel) ||
       (_headerModelSelect && _headerModelSelect.value) ||
       "";
-    const _activePresetId = (_presetsMod ? _presetsMod.activePresetId : globalThis.activePresetId) ?? null;
+    const _activePresetId =
+      (_presetsMod ? _presetsMod.activePresetId : _readFallbackPresetId()) || null;
     const _ragSettings = _ragMod ? _ragMod.ragSettings : globalThis.ragSettings;
     const _buildChatSubmitPayload = _compareMod
       ? (typeof _compareMod.buildChatSubmitPayload === "function" ? _compareMod.buildChatSubmitPayload : null)
@@ -259,6 +273,9 @@ export async function dispatchChatRequest(promptToSend, botMsgId, sentAttachment
     if (activeInfParams.top_k !== undefined) payload.top_k = activeInfParams.top_k;
     if (activeInfParams.seed !== undefined) payload.seed = activeInfParams.seed;
     if (activeInfParams.stop !== undefined) payload.stop = activeInfParams.stop;
+    if (_activePresetId && !payload.preset_id) {
+      payload.preset_id = _activePresetId;
+    }
     if (payload.reasoning_effort === undefined && activeInfParams.reasoning_effort !== undefined) {
       payload.reasoning_effort = activeInfParams.reasoning_effort;
       if (_activePresetId) {

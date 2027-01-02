@@ -79,7 +79,7 @@ import {
   showToast,
 } from "../client/lifecycle.js";
 import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
-import { API_BASE } from "../state/store.js";
+import { API_BASE, setStoredActivePresetId } from "../state/store.js";
 import { clearChatFindHighlights } from "../ui/command_palette.js";
 import { DisclosureOverlayController, RightDrawerCoordinator, hasOpenModalForDrawerEscape } from "../ui/drawers.js";
 export let _historyRenderGen = 0;
@@ -1913,6 +1913,24 @@ export async function promoteTemporaryChatSession() {
   }
 }
 
+function syncSessionActivePreset(session) {
+  const presetsMod =
+    typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("presets") : null;
+  if (presetsMod && typeof presetsMod.syncPresetFromSession === "function") {
+    presetsMod.syncPresetFromSession(session);
+    return;
+  }
+  if (typeof globalThis.syncPresetFromSession === "function") {
+    globalThis.syncPresetFromSession(session);
+    return;
+  }
+  const boundPresetId =
+    session && typeof session.presetId === "string" ? session.presetId.trim() : "";
+  if (typeof setStoredActivePresetId === "function") {
+    setStoredActivePresetId(boundPresetId);
+  }
+}
+
 export function createNewChatSession(render = true) {
   const opts = arguments.length > 1 && arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
   const isEphemeral = typeof opts.ephemeral === "boolean"
@@ -1965,29 +1983,7 @@ export function createNewChatSession(render = true) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(newSession);
   }
-  const _presetsModNew =
-    typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("presets") : null;
-  if (_presetsModNew && typeof _presetsModNew.syncPresetFromSession === "function") {
-    _presetsModNew.syncPresetFromSession(newSession);
-  } else if (typeof globalThis.syncPresetFromSession === "function") {
-    globalThis.syncPresetFromSession(newSession);
-  } else {
-    const _boundPresetId = newSession && typeof newSession.presetId === "string" ? newSession.presetId.trim() : "";
-    try {
-      if (_boundPresetId) {
-        localStorage.setItem("hugur_active_preset_id", _boundPresetId);
-      } else {
-        localStorage.removeItem("hugur_active_preset_id");
-      }
-    } catch { /* ignore */ }
-    if ("activePresetId" in globalThis || (typeof navigator !== "undefined" && navigator.webdriver === true)) {
-      Object.defineProperty(globalThis, "activePresetId", {
-        value: _boundPresetId,
-        writable: true,
-        configurable: true,
-      });
-    }
-  }
+  syncSessionActivePreset(newSession);
   if (typeof syncChatHeaderTagsUi === "function") {
     syncChatHeaderTagsUi(newSession);
   }
@@ -2859,32 +2855,7 @@ export function activateChatSession(session) {
   if (typeof syncParamsInspectorFromSession === "function") {
     syncParamsInspectorFromSession(session);
   }
-  const _presetsModAct =
-    typeof getLoadedFeatureModule === "function" ? getLoadedFeatureModule("presets") : null;
-  if (_presetsModAct && typeof _presetsModAct.syncPresetFromSession === "function") {
-    _presetsModAct.syncPresetFromSession(session);
-  } else if (typeof globalThis.syncPresetFromSession === "function") {
-    globalThis.syncPresetFromSession(session);
-  } else {
-    const _boundPresetId = session && typeof session.presetId === "string" ? session.presetId.trim() : "";
-    try {
-      if (_boundPresetId) {
-        localStorage.setItem("hugur_active_preset_id", _boundPresetId);
-      } else {
-        localStorage.removeItem("hugur_active_preset_id");
-      }
-    } catch { /* ignore */ }
-    if ("activePresetId" in globalThis || (typeof navigator !== "undefined" && navigator.webdriver === true)) {
-      try {
-        Object.defineProperty(globalThis, "activePresetId", {
-          value: _boundPresetId,
-          writable: true,
-          configurable: true,
-          enumerable: true,
-        });
-      } catch { /* ignore */ }
-    }
-  }
+  syncSessionActivePreset(session);
   if (typeof restoreChatDraftForSession === "function") {
     restoreChatDraftForSession(session.id);
   }

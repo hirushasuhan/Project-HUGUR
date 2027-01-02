@@ -41,7 +41,7 @@ import {
   setChatDraft,
   showToast,
 } from "../client/lifecycle.js";
-import { callIfLoaded, getLoadedFeatureModule, invokeLazyFeature } from "../core/feature_loader.js";
+import { callIfLoaded, ensureFeature, getLoadedFeatureModule, invokeLazyFeature, isFeatureLoaded } from "../core/feature_loader.js";
 import { API_BASE } from "../state/store.js";
 import { isChatInputComposing } from "./folders.js";
 import { chatSessions } from "./history_db.js";
@@ -840,6 +840,16 @@ export function setupSlashCommands() {
 
     const val = chatInput.value;
     if (val.startsWith("/")) {
+      if (typeof isFeatureLoaded === "function" && !isFeatureLoaded("compare") && typeof ensureFeature === "function") {
+        ensureFeature("compare")
+          .then((mod) => (mod && typeof mod.loadPromptTemplates === "function" ? mod.loadPromptTemplates() : undefined))
+          .then(() => {
+            if (chatInput.value.startsWith("/") && chatAutocompleteController.isOpen("slash")) {
+              renderSlashList(chatInput.value);
+            }
+          })
+          .catch(() => {});
+      }
       chatAutocompleteController.setActiveIndex("slash", 0, { sync: false });
       activeSlashIndex = 0;
       const { hasMatches, count } = renderSlashList(val);

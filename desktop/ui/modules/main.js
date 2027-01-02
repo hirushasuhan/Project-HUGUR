@@ -451,10 +451,7 @@ export function hydrateDeferredStartupCatalogs() {
   if (typeof modelsHeaderMemoryMod.refreshMemoryOptimizerPill === "function") {
     tasks.push(modelsHeaderMemoryMod.refreshMemoryOptimizerPill(false));
   }
-  if (
-    featureLoaderMod.isFeatureLoaded("trust_drawer") &&
-    featureLoaderMod.isFeatureLoaded("workspace_providers")
-  ) {
+  if (featureLoaderMod.isFeatureLoaded("workspace_providers")) {
     tasks.push(featureLoaderMod.getLoadedFeatureModule("workspace_providers")?.loadProjects());
   }
   if (featureLoaderMod.isFeatureLoaded("virtual_office")) {
@@ -575,7 +572,14 @@ onDomReady(async () => {
   // Defer heavy background hydration (projects, storage, team roster, MCP servers, trust state, prompt sync, hidden view a11y & low-priority idle prefetch) until after reveal
   setTimeout(() => {
     clientBridgeMod.scheduleDeferredAccessibilityEnhancement();
-    hydrateDeferredStartupCatalogs();
+    hydrateDeferredStartupCatalogs().then((results) => {
+      if (!Array.isArray(results)) return;
+      for (const res of results) {
+        if (res && res.status === "rejected") {
+          console.warn("[startup] Deferred catalog hydration task failed:", res.reason);
+        }
+      }
+    });
     const prefetchPromise =
       typeof featureLoaderMod.scheduleIdleFeaturePrefetch === "function"
         ? featureLoaderMod.scheduleIdleFeaturePrefetch()
