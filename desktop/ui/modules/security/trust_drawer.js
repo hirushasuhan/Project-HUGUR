@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: security/trust_drawer.js
+import { bindDebouncedSearchInput, cancelDebouncedSearchInput } from "../ui/input_debounce.js";
 import { fetchMemoryManagerEntries, setMemoryManagerScope } from "../chat/archiving.js";
 import {
   __set__agencyDirectoryRendered,
@@ -2828,6 +2829,9 @@ export function setOfficeHireDrawerOpen(open, options = {}) {
   const triggerBtn = document.getElementById("btn-office-hire-agent");
   if (!hireDrawer) return;
   const isOpen = Boolean(open);
+  if (!isOpen) {
+    cancelDebouncedSearchInput("hire-catalog-search");
+  }
   const managedByDisclosure =
     typeof DisclosureOverlayController !== "undefined" &&
     DisclosureOverlayController.has("office-hire-drawer");
@@ -3015,6 +3019,8 @@ export function renderHireCatalogResults(options = {}) {
   let focusRestoreBtn = null;
   let firstNewOptionBtn = null;
   const previousCount = Number.isInteger(options.previousCount) ? options.previousCount : -1;
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || listEl;
   matches.forEach((ag, idx) => {
     const key = matchKeys[idx];
     const handle = ag.short_alias || ag.id;
@@ -3028,6 +3034,7 @@ export function renderHireCatalogResults(options = {}) {
     item.setAttribute("aria-selected", isSelected ? "true" : "false");
     item.setAttribute("data-agent-key", key);
     item.tabIndex = isTabTarget ? 0 : -1;
+    if (item.dataset) item.dataset.a11yEnhanced = "true";
     item.innerHTML = `
       <div class="office-hire-catalog-item-head">
         <span class="office-hire-catalog-item-name">${escapeHtml(ag.name || handle)}</span>
@@ -3037,7 +3044,7 @@ export function renderHireCatalogResults(options = {}) {
       <div class="office-hire-catalog-item-desc">${escapeHtml(ag.description || ag.vibe || "")}</div>
     `;
     item.addEventListener("click", () => selectHireCatalogAgent(ag));
-    listEl.appendChild(item);
+    target.appendChild(item);
     if (hadFocusInList && isTabTarget) {
       focusRestoreBtn = item;
     }
@@ -3045,6 +3052,7 @@ export function renderHireCatalogResults(options = {}) {
       firstNewOptionBtn = item;
     }
   });
+  if (frag) listEl.appendChild(frag);
 
   const remaining = Math.max(0, total - matches.length);
   if (footerEl && loadMoreBtn) {
@@ -3105,6 +3113,9 @@ export function bindOfficeControlPlaneEvents() {
         renderHireCatalogDivisionOptions();
         renderHireCatalogResults();
       },
+      onClose: () => {
+        cancelDebouncedSearchInput("hire-catalog-search");
+      },
     });
   }
   hireToggleBtn?.addEventListener("click", () => {
@@ -3152,10 +3163,11 @@ export function bindOfficeControlPlaneEvents() {
     });
     options[nextIdx].focus();
   });
-  document.getElementById("hire-catalog-search")?.addEventListener("input", () => {
+  bindDebouncedSearchInput(document.getElementById("hire-catalog-search"), () => {
     renderHireCatalogResults({ announce: true, resetPagination: true });
   });
   document.getElementById("hire-catalog-division")?.addEventListener("change", () => {
+    cancelDebouncedSearchInput("hire-catalog-search");
     renderHireCatalogResults({ announce: true, resetPagination: true });
   });
   document.getElementById("btn-hire-catalog-load-more")?.addEventListener("click", () => {

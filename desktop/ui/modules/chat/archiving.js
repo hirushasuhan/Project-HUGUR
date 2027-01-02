@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: chat/archiving.js
+import { bindDebouncedSearchInput, cancelDebouncedSearchInput } from "../ui/input_debounce.js";
 import {
   __set_editingSessionReturnSelector,
   editingSessionReturnSelector,
@@ -476,6 +477,7 @@ export function renderArchivedChatsModal() {
     const empty = document.createElement("div");
     empty.className = "archived-chats-empty";
     empty.textContent = "No archived conversations yet.";
+    if (empty.dataset) empty.dataset.a11yEnhanced = "true";
     listEl.appendChild(empty);
     restoreArchivedChatsFocus();
     return;
@@ -484,16 +486,22 @@ export function renderArchivedChatsModal() {
     const empty = document.createElement("div");
     empty.className = "archived-chats-empty";
     empty.textContent = "No archived conversations match your search.";
+    if (empty.dataset) empty.dataset.a11yEnhanced = "true";
     listEl.appendChild(empty);
     restoreArchivedChatsFocus();
     return;
   }
 
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || listEl;
   filtered.forEach((session) => {
     const row = document.createElement("div");
     row.className = "archived-chat-row";
     row.setAttribute("role", "listitem");
-    row.dataset.sessionId = session.id;
+    if (row.dataset) {
+      row.dataset.sessionId = session.id;
+      row.dataset.a11yEnhanced = "true";
+    }
 
     const titleText = session.title || "New Conversation";
     const relTime = formatRelativeArchiveTime(session.archivedAt || session.updatedAt);
@@ -590,8 +598,9 @@ export function renderArchivedChatsModal() {
 
     row.appendChild(openBtn);
     row.appendChild(actions);
-    listEl.appendChild(row);
+    target.appendChild(row);
   });
+  if (frag) listEl.appendChild(frag);
 
   restoreArchivedChatsFocus();
 }
@@ -605,6 +614,7 @@ export async function openArchivedChatsModal() {
   }
   const searchInput = document.getElementById("archived-chats-search");
   const sortSelect = document.getElementById("archived-chats-sort");
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
   archivedChatsSearchQuery = "";
   if (searchInput) searchInput.value = "";
   if (sortSelect) sortSelect.value = archivedChatsSortMode;
@@ -616,6 +626,7 @@ export async function openArchivedChatsModal() {
 }
 
 export function closeArchivedChatsModal(options = {}) {
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput("archived-chats-search");
   const modal = document.getElementById("archived-chats-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
@@ -653,11 +664,26 @@ export function initArchivedChatsModal() {
       closeArchivedChatsModal();
     }
   });
-  searchInput?.addEventListener("input", () => {
-    archivedChatsSearchQuery = searchInput.value || "";
-    renderArchivedChatsModal();
-  });
+  if (typeof bindDebouncedSearchInput === "function") {
+    bindDebouncedSearchInput(
+      searchInput,
+      () => {
+        renderArchivedChatsModal();
+      },
+      {
+        onInput: () => {
+          archivedChatsSearchQuery = searchInput.value || "";
+        },
+      }
+    );
+  } else {
+    searchInput?.addEventListener("input", () => {
+      archivedChatsSearchQuery = searchInput.value || "";
+      renderArchivedChatsModal();
+    });
+  }
   sortSelect?.addEventListener("change", () => {
+    if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
     archivedChatsSortMode = sortSelect.value || "archivedAt_desc";
     renderArchivedChatsModal();
   });
@@ -1793,9 +1819,12 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
   syncMemoryManagerListSemantics(listEl, hasListItems);
   listEl.textContent = "";
 
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || listEl;
+
   if (memoryManagerState.addingNew && memoryManagerState.activeSurface === surface) {
     appendMemoryInlineForm(
-      listEl,
+      target,
       buildMemoryInlineFormElement({ mode: "add", surface }),
       hasListItems
     );
@@ -1811,6 +1840,7 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
           ? "No Team (PARA) memories yet. Click '+ Add Memory' to store shared project conventions."
           : "No saved memories yet. Click '+ Add Memory' or tell HUGUR \"Remember that...\" in chat."
         : "No memories match the current search or category filter.";
+    if (empty.dataset) empty.dataset.a11yEnhanced = "true";
     listEl.appendChild(empty);
     return;
   }
@@ -1823,7 +1853,7 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
       memoryManagerState.editingKey === entry.key
     ) {
       appendMemoryInlineForm(
-        listEl,
+        target,
         buildMemoryInlineFormElement({
           mode: "edit",
           oldCat: entry.cat,
@@ -1839,9 +1869,12 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
     const row = document.createElement("div");
     row.className = surface === "cowork" ? "cowork-memory-row" : "memory-manager-row";
     row.setAttribute("role", "listitem");
-    row.dataset.scope = scope;
-    row.dataset.cat = entry.cat;
-    row.dataset.key = entry.key;
+    if (row.dataset) {
+      row.dataset.scope = scope;
+      row.dataset.cat = entry.cat;
+      row.dataset.key = entry.key;
+      row.dataset.a11yEnhanced = "true";
+    }
 
     const copy = document.createElement("div");
     copy.className = "memory-manager-row-copy";
@@ -1918,8 +1951,9 @@ function renderMemoryListIntoContainer(listEl, { surface }) {
 
     row.appendChild(copy);
     row.appendChild(actions);
-    listEl.appendChild(row);
+    target.appendChild(row);
   });
+  if (frag) listEl.appendChild(frag);
 }
 
 function renderMemoryManagerList() {
@@ -1950,6 +1984,7 @@ export async function openMemoryManagerModal(options = {}) {
     closeCommandPalette({ skipRestoreFocus: true });
   }
   const searchInput = document.getElementById("memory-manager-search");
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
   const requestedScope = options && options.scope === "team" ? "team" : "personal";
   memoryManagerState.activeSurface = "modal";
   memoryManagerState.scope = requestedScope;
@@ -1973,6 +2008,7 @@ export async function openMemoryManagerModal(options = {}) {
 }
 
 function closeMemoryManagerModal(options = {}) {
+  if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput("memory-manager-search");
   const modal = document.getElementById("memory-manager-modal");
   if (!modal) return { closed: false, previousFocus: null };
   const opts = options && typeof options === "object" && !(options instanceof Event) ? options : {};
@@ -1994,16 +2030,31 @@ export function initCoworkMemoryHub() {
 
   scopeTabs?.querySelectorAll(".memory-scope-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
       memoryManagerState.activeSurface = "cowork";
       const nextScope = btn.getAttribute("data-memory-scope") || "personal";
       setMemoryManagerScope(nextScope);
     });
   });
 
-  searchInput?.addEventListener("input", () => {
-    memoryManagerState.searchQuery = searchInput.value || "";
-    renderAllMemorySurfaces();
-  });
+  if (typeof bindDebouncedSearchInput === "function") {
+    bindDebouncedSearchInput(
+      searchInput,
+      () => {
+        renderAllMemorySurfaces();
+      },
+      {
+        onInput: () => {
+          memoryManagerState.searchQuery = searchInput.value || "";
+        },
+      }
+    );
+  } else {
+    searchInput?.addEventListener("input", () => {
+      memoryManagerState.searchQuery = searchInput.value || "";
+      renderAllMemorySurfaces();
+    });
+  }
 
   addBtn?.addEventListener("click", () => {
     const cats = getCategoriesForScope(memoryManagerState.scope);
@@ -2073,16 +2124,31 @@ export function initMemoryManagerModal() {
 
   scopeTabs?.querySelectorAll(".memory-scope-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (typeof cancelDebouncedSearchInput === "function") cancelDebouncedSearchInput(searchInput);
       memoryManagerState.activeSurface = "modal";
       const nextScope = btn.getAttribute("data-memory-scope") || "personal";
       setMemoryManagerScope(nextScope);
     });
   });
 
-  searchInput?.addEventListener("input", () => {
-    memoryManagerState.searchQuery = searchInput.value || "";
-    renderAllMemorySurfaces();
-  });
+  if (typeof bindDebouncedSearchInput === "function") {
+    bindDebouncedSearchInput(
+      searchInput,
+      () => {
+        renderAllMemorySurfaces();
+      },
+      {
+        onInput: () => {
+          memoryManagerState.searchQuery = searchInput.value || "";
+        },
+      }
+    );
+  } else {
+    searchInput?.addEventListener("input", () => {
+      memoryManagerState.searchQuery = searchInput.value || "";
+      renderAllMemorySurfaces();
+    });
+  }
 
   addBtn?.addEventListener("click", () => {
     const cats = getCategoriesForScope(memoryManagerState.scope);

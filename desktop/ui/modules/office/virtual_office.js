@@ -1,4 +1,5 @@
 // HUGUR Studio ES Module: office/virtual_office.js
+import { bindDebouncedSearchInput, cancelDebouncedSearchInput } from "../ui/input_debounce.js";
 import { showSystemNotification } from "../chat/bulk_select.js";
 import {
   agencyCatalog,
@@ -2166,10 +2167,15 @@ export function renderEccSkillsLibrary(query = "") {
 
   grid.innerHTML = "";
   if (shown.length === 0) {
-    grid.innerHTML = `<div class="text-muted p-3">No matching ECC skills found.</div>`;
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "text-muted p-3";
+    emptyEl.textContent = "No matching ECC skills found.";
+    if (emptyEl.dataset) emptyEl.dataset.a11yEnhanced = "true";
+    grid.appendChild(emptyEl);
     return;
   }
-  const frag = document.createDocumentFragment();
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || grid;
   shown.forEach((sk) => {
     const sid = String(sk.id || sk.slug || "");
     const isEnabled = sk.enabled !== false;
@@ -2177,6 +2183,7 @@ export function renderEccSkillsLibrary(query = "") {
     const card = document.createElement("article");
     card.className = `skill-card ecc-skill-card ${isEnabled ? "active" : "disabled-skill"}${isSelected ? " selected" : ""}`;
     card.setAttribute("data-ecc-skill-id", sid);
+    if (card.dataset) card.dataset.a11yEnhanced = "true";
     card.innerHTML = `
       <div class="skill-header">
         <div class="skill-identity">
@@ -2190,7 +2197,7 @@ export function renderEccSkillsLibrary(query = "") {
       <div class="skill-desc">${escapeHtml(sk.description || "")}</div>
       <div class="skill-footer">
         <span class="mcp-policy-pill live">${escapeHtml(sk.trust_badge || "VERIFIED")} (${Number(sk.trust_score || 95)})</span>
-        <button type="button" class="btn-ecc-view-details">View Details</button>
+        <button type="button" class="btn-ecc-view-details" aria-label="View details for ${escapeHtml(sk.name || sk.id)}">View Details</button>
       </div>
     `;
     const viewBtn = card.querySelector(".btn-ecc-view-details");
@@ -2203,9 +2210,9 @@ export function renderEccSkillsLibrary(query = "") {
     card.addEventListener("click", () => {
       openEccSkillDetailDrawer(sid, viewBtn || card);
     });
-    frag.appendChild(card);
+    target.appendChild(card);
   });
-  grid.appendChild(frag);
+  if (frag) grid.appendChild(frag);
 }
 
 let _skillsCacheData = null;
@@ -2233,7 +2240,7 @@ export function _renderSkillsPayload(data, cacheKey) {
     const searchEl = document.getElementById("ecc-skills-search-input");
     if (searchEl && !searchEl._wired) {
       searchEl._wired = true;
-      searchEl.addEventListener("input", () => {
+      bindDebouncedSearchInput(searchEl, () => {
         if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.ecc) {
           _catalogPagination.ecc.reset();
         }
@@ -2371,6 +2378,7 @@ export function renderAgencyDivisionOptions() {
   if (!divSelect._wired) {
     divSelect._wired = true;
     divSelect.addEventListener("change", () => {
+      cancelDebouncedSearchInput("agency-search-input");
       if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
         _catalogPagination.agency.reset();
       }
@@ -2380,7 +2388,7 @@ export function renderAgencyDivisionOptions() {
   const searchEl = document.getElementById("agency-search-input");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
-    searchEl.addEventListener("input", () => {
+    bindDebouncedSearchInput(searchEl, () => {
       if (typeof _catalogPagination !== "undefined" && _catalogPagination && _catalogPagination.agency) {
         _catalogPagination.agency.reset();
       }
@@ -2448,6 +2456,7 @@ export function createAgencyDirectoryCard(ag) {
   const card = document.createElement("div");
   card.className = "skill-card agency-role-card";
   card.setAttribute("data-agency-id", agId);
+  if (card.dataset) card.dataset.a11yEnhanced = "true";
   card._agencyData = ag;
   card.innerHTML = `
       <div class="skill-header">
@@ -2619,6 +2628,7 @@ export function renderAgencyDirectory() {
       emptyEl.className = "text-muted p-3";
       emptyEl.setAttribute("data-agency-empty", "1");
       emptyEl.textContent = "No matching specialist agents found.";
+      if (emptyEl.dataset) emptyEl.dataset.a11yEnhanced = "true";
       grid.appendChild(emptyEl);
     }
     if (focusedEl) {
@@ -2700,15 +2710,25 @@ export function renderMcpVerifiedRegistry() {
     : mcpVerifiedCatalog;
   grid.innerHTML = "";
   if (filtered.length === 0) {
-    grid.innerHTML = `<div class="text-muted p-2">No matching GitHub verified MCP servers found.</div>`;
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "text-muted p-2";
+    emptyEl.textContent = "No matching GitHub verified MCP servers found.";
+    if (emptyEl.dataset) emptyEl.dataset.a11yEnhanced = "true";
+    grid.appendChild(emptyEl);
     return;
   }
+  const frag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+  const target = frag || grid;
   filtered.forEach((item) => {
     const isAdded = mcpInstalledNamesSet.has(String(item.name || "").toLowerCase());
     const stars = Number(item.github_stars || 0);
     const card = document.createElement("div");
     card.className = "mcp-registry-card";
-    card.dataset.mcpRegName = String(item.name || "").trim().toLowerCase();
+    if (card.dataset) {
+      card.dataset.mcpRegName = String(item.name || "").trim().toLowerCase();
+      card.dataset.a11yEnhanced = "true";
+    }
+    const itemDisplayName = String(item.title || item.name || "MCP server");
     card.innerHTML = `
       <div class="mcp-reg-head">
         <div class="mcp-reg-title-row">
@@ -2716,7 +2736,7 @@ export function renderMcpVerifiedRegistry() {
           <span class="mcp-tier-badge ${(item.trust_tier || "verified").toLowerCase()}">${escapeHtml(item.trust_tier || "Verified")}</span>
           ${stars > 0 ? `<span class="mcp-star-badge" title="GitHub Repository Stars">&#9733; ${_formatStarCount(stars)}</span>` : ""}
         </div>
-        <button type="button" class="btn ${isAdded ? "btn-secondary" : "btn-primary"} btn-xs btn-install-mcp-reg" ${isAdded ? "disabled" : ""}>
+        <button type="button" class="btn ${isAdded ? "btn-secondary" : "btn-primary"} btn-xs btn-install-mcp-reg" aria-label="${escapeHtml(`${isAdded ? "Added" : "Add"} ${itemDisplayName} MCP server`)}" ${isAdded ? "disabled" : ""}>
           ${isAdded ? "Added ✓" : "+ Add MCP"}
         </button>
       </div>
@@ -2773,8 +2793,9 @@ export function renderMcpVerifiedRegistry() {
         }
       });
     }
-    grid.appendChild(card);
+    target.appendChild(card);
   });
+  if (frag) grid.appendChild(frag);
 }
 
 export async function loadMcpVerifiedRegistry(refreshLive = false) {
@@ -2783,7 +2804,7 @@ export async function loadMcpVerifiedRegistry(refreshLive = false) {
   const registryGrid = document.getElementById("mcp-verified-registry-grid");
   if (searchEl && !searchEl._wired) {
     searchEl._wired = true;
-    searchEl.addEventListener("input", () => renderMcpVerifiedRegistry());
+    bindDebouncedSearchInput(searchEl, () => renderMcpVerifiedRegistry());
   }
   if (syncBtn && !syncBtn._wired) {
     syncBtn._wired = true;
@@ -3566,6 +3587,8 @@ export function renderMcpInspector() {
   } else {
     mcpInspectorServerStrip.setAttribute("role", "tablist");
     mcpInspectorServerStrip.setAttribute("aria-label", "Configured MCP Servers");
+    const serverFrag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+    const serverTarget = serverFrag || mcpInspectorServerStrip;
     servers.forEach((srv, idx) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -3580,7 +3603,10 @@ export function renderMcpInspector() {
       btn.setAttribute("aria-selected", isSelected ? "true" : "false");
       btn.setAttribute("aria-controls", "mcp-inspector-tools-list");
       btn.setAttribute("tabindex", isSelected ? "0" : "-1");
-      btn.dataset.server = srv.name;
+      if (btn.dataset) {
+        btn.dataset.server = srv.name;
+        btn.dataset.a11yEnhanced = "true";
+      }
 
       const probe = _mcpStudioProbeCache[srv.name];
       const srvErr = serverErrors[srv.name];
@@ -3614,8 +3640,9 @@ export function renderMcpInspector() {
         }
         renderMcpInspector();
       });
-      mcpInspectorServerStrip.appendChild(btn);
+      serverTarget.appendChild(btn);
     });
+    if (serverFrag) mcpInspectorServerStrip.appendChild(serverFrag);
 
     if (
       typeof window !== "undefined" &&
@@ -3755,6 +3782,7 @@ export function renderMcpInspector() {
     const errBanner = document.createElement("div");
     errBanner.className = "mcp-server-error-banner";
     errBanner.setAttribute("role", "alert");
+    if (errBanner.dataset) errBanner.dataset.a11yEnhanced = "true";
     const errPrefix = activeServerError.source === "probe"
       ? "Probe failed for"
       : "Could not connect to";
@@ -3808,6 +3836,8 @@ export function renderMcpInspector() {
       _mcpExpandedToolKeys.add(`${serverPrefix}${tools[0].tool}`);
     }
 
+    const toolsFrag = typeof document.createDocumentFragment === "function" ? document.createDocumentFragment() : null;
+    const toolsTarget = toolsFrag || mcpInspectorToolsList;
     tools.forEach((t, idx) => {
       const key = `${serverPrefix}${t.tool}`;
       const isExpanded = _mcpExpandedToolKeys.has(key);
@@ -3831,6 +3861,7 @@ export function renderMcpInspector() {
       card.className = `mcp-tool-card ${isExpanded ? "expanded" : ""}${isToolEnabled ? "" : " is-disabled"}`;
       if (card.dataset) {
         card.dataset.toolName = String(t.tool || "");
+        card.dataset.a11yEnhanced = "true";
       }
       card.innerHTML = `
         <div class="mcp-tool-card-row">
@@ -3924,8 +3955,9 @@ export function renderMcpInspector() {
           }
         });
       }
-      mcpInspectorToolsList.appendChild(card);
+      toolsTarget.appendChild(card);
     });
+    if (toolsFrag) mcpInspectorToolsList.appendChild(toolsFrag);
   }
 
   // Restore focus only if focus was inside one of the wiped containers (WCAG 2.2 SC 2.4.3)
@@ -4791,7 +4823,7 @@ export function setupMcpForm() {
   }
 
   if (mcpToolFilterInput) {
-    mcpToolFilterInput.addEventListener("input", () => renderMcpInspector());
+    bindDebouncedSearchInput(mcpToolFilterInput, () => renderMcpInspector());
   }
 
   if (btnMcpInspectorConnect) {

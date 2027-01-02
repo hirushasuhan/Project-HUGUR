@@ -107,14 +107,14 @@ describe("1. Module entrypoint & compatibility registry (modules/main.js, compat
         `Non-initial module ${lazyMod} must not be statically imported in main.js`
       );
     }
-    assert.ok(staticImports.size <= 20);
+    assert.ok(staticImports.size <= 21);
   });
 
-  it("exports full 35-module manifest, exposes only allowlisted legacy-script globals, and deduplicates lazy module loading", async () => {
+  it("exports full 36-module manifest, exposes only allowlisted legacy-script globals, and deduplicates lazy module loading", async () => {
     assert.ok(Array.isArray(mainMod.LOADED_UI_MODULES));
-    assert.equal(mainMod.LOADED_UI_MODULES.length, 35);
+    assert.equal(mainMod.LOADED_UI_MODULES.length, 36);
     assert.ok(Array.isArray(mainMod.ALL_UI_MODULES));
-    assert.ok(mainMod.ALL_UI_MODULES.length >= 35);
+    assert.ok(mainMod.ALL_UI_MODULES.length >= 36);
     assert.ok(Array.isArray(compatMod.LEGACY_SCRIPT_GLOBALS));
     assert.ok(compatMod.LEGACY_SCRIPT_GLOBALS.length <= 23);
     assert.equal(typeof globalThis.showToast, "function");

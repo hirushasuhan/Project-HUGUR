@@ -798,6 +798,10 @@ class TestChatArchivingBrowserE2E(unittest.TestCase):
 
             # Search by message digest
             page.fill("#archived-chats-search", "UniqueDigestNeedle9941")
+            page.wait_for_function(
+                "() => document.querySelectorAll('#archived-chats-list .archived-chat-row').length === 1",
+                timeout=5000,
+            )
             self.assertEqual(
                 page.locator("#archived-chats-list .archived-chat-row").count(), 1
             )

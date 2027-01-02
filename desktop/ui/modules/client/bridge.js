@@ -1130,6 +1130,9 @@ let _a11yObserver = null;
 let _a11yVisibilityObserver = null;
 let _a11yEnhancedContainers = new WeakSet();
 let _a11yDeferredScheduled = false;
+let _a11yPendingNodes = new Set();
+let _a11yPendingFlushHandle = null;
+let _a11yPendingFlushUsesRaf = false;
 
 const DEFERRED_OVERLAY_SELECTOR = [
   '.modal-backdrop',
@@ -1433,6 +1436,16 @@ export function initAccessibilityEnhancer({ deferHidden = true } = {}) {
   if (_a11yObserver) {
     _a11yObserver.disconnect();
   }
+  if (_a11yPendingFlushHandle !== null) {
+    if (_a11yPendingFlushUsesRaf && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(_a11yPendingFlushHandle);
+    } else {
+      clearTimeout(_a11yPendingFlushHandle);
+    }
+    _a11yPendingFlushHandle = null;
+    _a11yPendingFlushUsesRaf = false;
+  }
+  _a11yPendingNodes.clear();
 
   const excludedContainers = ["messages-list", "chat-messages"]
     .map((id) => document.getElementById(id))
@@ -1440,15 +1453,46 @@ export function initAccessibilityEnhancer({ deferHidden = true } = {}) {
   const isExcludedNode = (node) =>
     excludedContainers.some((excluded) => node === excluded || excluded.contains(node));
 
+  const flushPendingA11yNodes = () => {
+    _a11yPendingFlushHandle = null;
+    _a11yPendingFlushUsesRaf = false;
+    if (_a11yPendingNodes.size === 0) return;
+    const batch = Array.from(_a11yPendingNodes);
+    _a11yPendingNodes.clear();
+    for (const node of batch) {
+      if (!node || node.nodeType !== 1) continue;
+      if (node.isConnected === false) continue;
+      if (isExcludedNode(node)) continue;
+      if (node.dataset && node.dataset.a11yEnhanced === "true") continue;
+      enhanceControlAccessibility(node);
+    }
+  };
+
+  const schedulePendingA11yFlush = () => {
+    if (_a11yPendingFlushHandle !== null || _a11yPendingNodes.size === 0) return;
+    if (typeof requestAnimationFrame === "function") {
+      _a11yPendingFlushUsesRaf = true;
+      _a11yPendingFlushHandle = requestAnimationFrame(flushPendingA11yNodes);
+    } else {
+      _a11yPendingFlushUsesRaf = false;
+      _a11yPendingFlushHandle = setTimeout(flushPendingA11yNodes, 0);
+    }
+  };
+
   _a11yObserver = new MutationObserver((mutations) => {
+    let addedAny = false;
     for (const mutation of mutations) {
       if (mutation.type !== "childList" || !mutation.addedNodes.length) continue;
       for (const node of mutation.addedNodes) {
-        if (node.nodeType !== 1) continue;
+        if (!node || node.nodeType !== 1) continue;
         if (isExcludedNode(node)) continue;
         if (node.dataset && node.dataset.a11yEnhanced === "true") continue;
-        enhanceControlAccessibility(node);
+        _a11yPendingNodes.add(node);
+        addedAny = true;
       }
+    }
+    if (addedAny) {
+      schedulePendingA11yFlush();
     }
   });
 

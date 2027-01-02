@@ -12,6 +12,7 @@ import "./client/lifecycle.js";
 import "./chat/followups.js";
 import "./chat/inference_params.js";
 import "./ui/drawers.js";
+import "./ui/input_debounce.js";
 import "./chat/history_db.js";
 import "./chat/dag_branches.js";
 import "./chat/archiving.js";
@@ -32,6 +33,7 @@ import * as clientLifecycleMod from "./client/lifecycle.js";
 import * as chatFollowupsMod from "./chat/followups.js";
 import * as chatInferenceParamsMod from "./chat/inference_params.js";
 import * as uiDrawersMod from "./ui/drawers.js";
+import * as uiInputDebounceMod from "./ui/input_debounce.js";
 import * as chatHistoryDbMod from "./chat/history_db.js";
 import * as chatDagBranchesMod from "./chat/dag_branches.js";
 import * as chatArchivingMod from "./chat/archiving.js";
@@ -54,6 +56,7 @@ export const CORE_UI_MODULES = Object.freeze([
   "chat/followups.js",
   "chat/inference_params.js",
   "ui/drawers.js",
+  "ui/input_debounce.js",
   "chat/history_db.js",
   "chat/dag_branches.js",
   "chat/archiving.js",
@@ -92,7 +95,7 @@ export const ALL_UI_MODULES = Object.freeze([
   ...LAZY_UI_MODULES,
 ]);
 
-// Backwards-compatible manifest listing all 35 domain ES modules
+// Backwards-compatible manifest listing all 36 domain ES modules
 export const LOADED_UI_MODULES = Object.freeze([
   ...CORE_UI_MODULES.filter((m) => m !== "core/feature_loader.js"),
   ...LAZY_UI_MODULES,
@@ -107,6 +110,7 @@ const DOMAIN_MODULE_NAMESPACES = [
   chatFollowupsMod,
   chatInferenceParamsMod,
   uiDrawersMod,
+  uiInputDebounceMod,
   chatHistoryDbMod,
   chatDagBranchesMod,
   chatArchivingMod,
